@@ -102,6 +102,9 @@ var mcpTools = []mcpTool{
 			"ai_review":    map[string]any{"type": "boolean", "description": "run the AI review after import (default true)"},
 			"include_info": map[string]any{"type": "boolean", "description": "also import info-level detections"},
 		}, "scan_id")},
+	{Name: "sync_platform_reports",
+		Description: "Pull submitted reports from all configured platform accounts (HackerOne, YesWeHack) and import them as findings. Returns per-account stats.",
+		InputSchema: obj(map[string]any{})},
 	{Name: "ai_review_finding",
 		Description: "Run the AI review on one finding now (any severity; uses one unit of the daily AI budget). Returns the updated finding.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
@@ -658,6 +661,9 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		withAI = withAI && brain.Available()
 		enqueueTriage(triageJob{ScanID: id, Reason: "mcp import", AI: withAI, IncludeInfo: info}, true)
 		return mcpText(fmt.Sprintf("queued import of %s (ai_review=%v include_info=%v)", id, withAI, info))
+	case "sync_platform_reports":
+		results := syncPlatformReports()
+		return mcpText(mcpJSON(results))
 	case "ai_review_finding":
 		f, err := db.GetFinding(int64(getInt("id", 0)))
 		if err != nil {

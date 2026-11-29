@@ -571,3 +571,31 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 	args = append(args, id)
 	return c.exec(`UPDATE findings SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
 }
+
+// GetFindingByFKey looks up a finding by its unique fingerprint key.
+// Returns nil, nil when no match exists.
+func GetFindingByFKey(fkey string) (*Finding, error) {
+	if fkey == "" {
+		return nil, nil
+	}
+	rows, _, err := ListFindings(FindingFilter{FKey: fkey, Limit: 1})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rows[0], nil
+}
+
+// UpdateFindingPlatformSync refreshes the mutable fields of a finding
+// imported from a platform report (status, severity, notes, evidence, etc.)
+// without overwriting the operator's report markdown or AI verdicts.
+func UpdateFindingPlatformSync(id int64, status, severity string, cvss float64, notes, evidence, reportRef string, lastSeen int64) error {
+	c, _, err := findingDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE findings SET status=?, severity=?, cvss=?, notes=?, evidence=?, report_ref=?, last_seen=?, updated_at=? WHERE id=?`,
+		status, severity, cvss, notes, evidence, reportRef, lastSeen, time.Now().UTC().Unix(), id)
+}

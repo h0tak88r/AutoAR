@@ -69,7 +69,7 @@
  const SCOPES = ['in', 'out', 'paused'];
  const STATUSES = [['discovered', 'New'], ['validated', 'Validated'], ['drafted', 'Drafted'], ['approved', 'Approved'], ['submitted', 'Submitted'], ['resolved', 'Resolved'], ['dup', 'Duplicate'], ['rejected', 'Rejected'], ['wontfix', "Won't fix"]];
  const STATUS_KEYS = STATUSES.map(([k]) => k);
- const MODULES = ['nuclei', 'zerodays', 'misconfig', 'dns-takeover', 'exposure', 'dalfox', 'sqlmap', 'depconf', 'buckets', 'firebase', 'mcp-server', 'backup', 'aem', 'manual'];
+ const MODULES = ['nuclei', 'zerodays', 'misconfig', 'dns-takeover', 'exposure', 'dalfox', 'sqlmap', 'depconf', 'buckets', 'firebase', 'mcp-server', 'backup', 'aem', 'platform-report', 'manual'];
 
  function isAdmin() {
  const me = window.state && window.state._me;
@@ -916,6 +916,31 @@
  form.elements.scan.focus();
  }
 
+ // ── Sync platform reports ────────────────────────────────────────────
+ async function syncPlatformReports() {
+ const btn = document.getElementById('fx-sync-reports-btn');
+ if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+ try {
+ const res = await window.apiPost('/api/findings/sync-reports', {});
+ const t = res.total || {};
+ const msg = `Fetched ${t.fetched || 0} report(s) · ${t.created || 0} new · ${t.updated || 0} updated`;
+ if (res.warnings && res.warnings.length) {
+ window.showToast('warning', 'Sync done with warnings', msg + '\n' + res.warnings.join('\n'));
+ } else {
+ window.showToast('success', 'Reports synced', msg);
+ }
+ // Switch to the platform-report module filter to show what just came in.
+ state.module = 'platform-report';
+ state.offset = 0;
+ syncControls();
+ loadFindingsPage();
+ } catch (e) {
+ window.showToast('error', 'Report sync failed', e.message || String(e));
+ } finally {
+ if (btn) { btn.disabled = false; btn.textContent = 'Sync reports'; }
+ }
+ }
+
  // Jump to Findings filtered to one scan (all labels).
  function focusScan(scanId) {
  Object.assign(state, { scanId: String(scanId || ''), ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', q: '', offset: 0 });
@@ -1139,6 +1164,7 @@
  if (t.closest('[data-fx-scanclear]')) { state.scanId = ''; syncControls(); reload(); return; }
  if (t.closest('[data-fx-import-info]')) { importScan(state.scanId, { ai: true, includeInfo: true }); return; }
  if (t.closest('#fx-import-btn')) { importDialog(); return; }
+ if (t.closest('#fx-sync-reports-btn')) { syncPlatformReports(); return; }
  if (t.closest('#findings-add-btn')) { addFinding(); return; }
  if (t.closest('#fx-refresh-btn')) { loadFindingsPage(); return; }
  if (t.closest('#fx-closed-toggle')) {

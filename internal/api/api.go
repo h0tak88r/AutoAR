@@ -590,6 +590,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/import-scan", requireAdmin(), apiFindingsImportScan)
 		apiGroup.POST("/findings/agent-validate", requireAdmin(), apiFindingsAgentValidate)
 		apiGroup.POST("/findings/bulk-delete", requireAdmin(), apiFindingsBulkDelete)
+		apiGroup.POST("/findings/sync-reports", requireAdmin(), apiSyncPlatformReports)
 		apiGroup.GET("/digest/preview", apiDigestPreview)
 		apiGroup.POST("/digest/send", requireAdmin(), apiDigestSend)
 		apiGroup.POST("/ports/run", apiRunPortSurface)
