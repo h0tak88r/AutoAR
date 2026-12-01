@@ -16,12 +16,10 @@ function applyRoleNav(me) {
  // Settings stays reachable for everyone: non-admins only get its Users tab
  // (change own password).
  ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics'].forEach((id) => show(document.getElementById(id), isAdmin));
- // Members: hide the Bug Bounty group and the System group entirely — the
- // group heads and sub-items never render for them.
- if (!isAdmin) {
-  ['nav-group-bb', 'nav-group-system'].forEach((id) => show(document.getElementById(id), false));
-  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), false));
- }
+ // Reset every role-controlled item on each login. Without this, items hidden
+ // for a member stay hidden when an admin subsequently signs in in-place.
+ ['nav-group-bb', 'nav-group-system'].forEach((id) => show(document.getElementById(id), isAdmin));
+ MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
  }
 
  // Drop everything the previous session loaded that a different user must not
@@ -190,5 +188,6 @@ function applyRoleNav(me) {
  startDashboard,
  boot,
  clearSessionState,
+ applyRoleNav,
  };
 })();

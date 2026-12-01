@@ -629,11 +629,11 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/scans/clear-all", apiClearAllScans)
 		apiGroup.DELETE("/scans/:id", apiDeleteScan)
 		apiGroup.PATCH("/scans/:id", ownScanOnly(apiUpdateScanMeta))
-		apiGroup.POST("/scans/:id/cancel", apiCancelScan)
-		apiGroup.POST("/scans/:id/pause", apiPauseScan)
-		apiGroup.POST("/scans/:id/resume", apiResumeScan)                   // SIGCONT a paused live process
-		apiGroup.POST("/scans/:id/resume-run", apiResumeScanFromCheckpoint) // resume a failed/timed-out workflow from its last completed phase
-		apiGroup.POST("/scans/:id/rescan", apiRescan)
+		apiGroup.POST("/scans/:id/cancel", ownScanOnly(apiCancelScan))
+		apiGroup.POST("/scans/:id/pause", ownScanOnly(apiPauseScan))
+		apiGroup.POST("/scans/:id/resume", ownScanOnly(apiResumeScan))                   // SIGCONT a paused live process
+		apiGroup.POST("/scans/:id/resume-run", ownScanOnly(apiResumeScanFromCheckpoint)) // resume a failed/timed-out workflow from its last completed phase
+		apiGroup.POST("/scans/:id/rescan", ownScanOnly(apiRescan))
 		apiGroup.POST("/smarty/run", apiSmartyRun)
 		apiGroup.POST("/zammad/run", apiZammadRun)
 		apiGroup.POST("/scans/recount-findings", func(c *gin.Context) {
@@ -756,9 +756,9 @@ func SetupAPI() *gin.Engine {
 		api.POST("/misconfig", scanMisconfig) // Cloud misconfiguration scan
 		api.POST("/zerodays", scanZerodays)   // Zerodays scan (CVE-2025-55182 React2Shell, CVE-2025-14847 MongoDB)
 		api.POST("/asr", scanASR)             // Attack Surface Reduction scan
-		api.GET("/:scan_id/status", getScanStatus)
-		api.GET("/:scan_id/results", getScanResults)
-		api.GET("/:scan_id/download", downloadScanResults)
+		api.GET("/:scan_id/status", ownScanOnly(getScanStatus))
+		api.GET("/:scan_id/results", ownScanOnly(getScanResults))
+		api.GET("/:scan_id/download", ownScanOnly(downloadScanResults))
 	}
 
 	// KeyHack endpoints

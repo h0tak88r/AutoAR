@@ -49,6 +49,41 @@ type Result struct {
 	HostsScanned int // For domain mode: number of hosts scanned
 }
 
+// resolveWordlistPath confines every FFuf wordlist to the AutoAR Wordlists
+// directory. User input is a scan parameter, so accepting an arbitrary path
+// would disclose any local file through fuzz results. Symlinks are resolved and
+// checked as well, preventing a safe-looking in-tree link from escaping.
+func resolveWordlistPath(rootDir, name string) (string, error) {
+	root := filepath.Join(rootDir, "Wordlists")
+	candidate := strings.TrimSpace(name)
+	if candidate == "" {
+		candidate = "quick_fuzz.txt"
+	}
+	if !filepath.IsAbs(candidate) {
+		clean := filepath.Clean(candidate)
+		// Accept both "quick_fuzz.txt" and the legacy
+		// "Wordlists/quick_fuzz.txt" spelling, but nothing outside that root.
+		if strings.HasPrefix(clean, "Wordlists"+string(os.PathSeparator)) {
+			clean = strings.TrimPrefix(clean, "Wordlists"+string(os.PathSeparator))
+		}
+		candidate = filepath.Join(root, clean)
+	}
+
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("wordlist directory is not accessible: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", fmt.Errorf("wordlist file not found or not accessible: %w", err)
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolved)
+	if err != nil || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("wordlist must be inside %s", root)
+	}
+	return resolved, nil
+}
+
 // RunFFuf executes ffuf fuzzing with custom filtering
 // If Domain is set, it runs in domain mode (fuzz all live hosts for the domain)
 // Otherwise, it runs in single target mode
@@ -73,38 +108,18 @@ func RunFFuf(opts Options) (*Result, error) {
 		opts.Threads = 40
 	}
 
-	// Default wordlist
-	if opts.Wordlist == "" {
-		wordlistPath := filepath.Join(utils.GetRootDir(), "Wordlists", "quick_fuzz.txt")
-		if _, err := os.Stat(wordlistPath); err == nil {
-			opts.Wordlist = wordlistPath
-		} else {
-			return nil, fmt.Errorf("wordlist not found: %s", wordlistPath)
-		}
+	wordlistPath, err := resolveWordlistPath(utils.GetRootDir(), opts.Wordlist)
+	if err != nil {
+		return nil, err
 	}
 
-	// Convert wordlist to absolute path and validate it exists
-	wordlistPath := opts.Wordlist
-	if !filepath.IsAbs(wordlistPath) {
-		// Try relative to root dir first
-		absPath := filepath.Join(utils.GetRootDir(), wordlistPath)
-		if _, err := os.Stat(absPath); err == nil {
-			wordlistPath = absPath
-		} else {
-			// Try relative to current working directory
-			if cwd, err := os.Getwd(); err == nil {
-				absPath = filepath.Join(cwd, wordlistPath)
-				if _, err := os.Stat(absPath); err == nil {
-					wordlistPath = absPath
-				}
-			}
-		}
-	}
-
-	// Validate wordlist file exists and is readable
+	// Validate wordlist file exists, is a regular file and is non-empty.
 	info, err := os.Stat(wordlistPath)
 	if err != nil {
 		return nil, fmt.Errorf("wordlist file not found or not accessible: %s (error: %w)", wordlistPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("wordlist is not a regular file: %s", wordlistPath)
 	}
 	if info.Size() == 0 {
 		return nil, fmt.Errorf("wordlist file is empty: %s", wordlistPath)
@@ -825,38 +840,18 @@ func RunFFufDomainMode(opts Options) (*Result, error) {
 		opts.Concurrency = 5 // Default: 5 hosts concurrently
 	}
 
-	// Default wordlist
-	if opts.Wordlist == "" {
-		wordlistPath := filepath.Join(utils.GetRootDir(), "Wordlists", "quick_fuzz.txt")
-		if _, err := os.Stat(wordlistPath); err == nil {
-			opts.Wordlist = wordlistPath
-		} else {
-			return nil, fmt.Errorf("wordlist not found: %s", wordlistPath)
-		}
+	wordlistPath, err := resolveWordlistPath(utils.GetRootDir(), opts.Wordlist)
+	if err != nil {
+		return nil, err
 	}
 
-	// Convert wordlist to absolute path and validate it exists
-	wordlistPath := opts.Wordlist
-	if !filepath.IsAbs(wordlistPath) {
-		// Try relative to root dir first
-		absPath := filepath.Join(utils.GetRootDir(), wordlistPath)
-		if _, err := os.Stat(absPath); err == nil {
-			wordlistPath = absPath
-		} else {
-			// Try relative to current working directory
-			if cwd, err := os.Getwd(); err == nil {
-				absPath = filepath.Join(cwd, wordlistPath)
-				if _, err := os.Stat(absPath); err == nil {
-					wordlistPath = absPath
-				}
-			}
-		}
-	}
-
-	// Validate wordlist file exists and is readable
+	// Validate wordlist file exists, is a regular file and is non-empty.
 	info, err := os.Stat(wordlistPath)
 	if err != nil {
 		return nil, fmt.Errorf("wordlist file not found or not accessible: %s (error: %w)", wordlistPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("wordlist is not a regular file: %s", wordlistPath)
 	}
 	if info.Size() == 0 {
 		return nil, fmt.Errorf("wordlist file is empty: %s", wordlistPath)
@@ -1057,38 +1052,18 @@ func runFFufSingleTarget(opts Options) (*Result, error) {
 		opts.Threads = 40
 	}
 
-	// Default wordlist
-	if opts.Wordlist == "" {
-		wordlistPath := filepath.Join(utils.GetRootDir(), "Wordlists", "quick_fuzz.txt")
-		if _, err := os.Stat(wordlistPath); err == nil {
-			opts.Wordlist = wordlistPath
-		} else {
-			return nil, fmt.Errorf("wordlist not found: %s", wordlistPath)
-		}
+	wordlistPath, err := resolveWordlistPath(utils.GetRootDir(), opts.Wordlist)
+	if err != nil {
+		return nil, err
 	}
 
-	// Convert wordlist to absolute path and validate it exists
-	wordlistPath := opts.Wordlist
-	if !filepath.IsAbs(wordlistPath) {
-		// Try relative to root dir first
-		absPath := filepath.Join(utils.GetRootDir(), wordlistPath)
-		if _, err := os.Stat(absPath); err == nil {
-			wordlistPath = absPath
-		} else {
-			// Try relative to current working directory
-			if cwd, err := os.Getwd(); err == nil {
-				absPath = filepath.Join(cwd, wordlistPath)
-				if _, err := os.Stat(absPath); err == nil {
-					wordlistPath = absPath
-				}
-			}
-		}
-	}
-
-	// Validate wordlist file exists and is readable
+	// Validate wordlist file exists, is a regular file and is non-empty.
 	info, err := os.Stat(wordlistPath)
 	if err != nil {
 		return nil, fmt.Errorf("wordlist file not found or not accessible: %s (error: %w)", wordlistPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("wordlist is not a regular file: %s", wordlistPath)
 	}
 	if info.Size() == 0 {
 		return nil, fmt.Errorf("wordlist file is empty: %s", wordlistPath)

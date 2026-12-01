@@ -887,14 +887,19 @@ func apiMCPStatus(c *gin.Context) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Settings tools — broad control with two hard denials and secret masking.
+// Settings tools — broad control with hard auth/credential denials and secret masking.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// mcpDeniedSettings can never be read (unmasked) or written over MCP: the
-// local JWT signing secret and the MCP token itself.
+// mcpDeniedSettings can never be read (unmasked) or written over MCP. In
+// particular, an agent must not be able to disable dashboard authentication or
+// rotate the credentials/signing keys that protect the dashboard and MCP itself.
 var mcpDeniedSettings = map[string]bool{
-	"local_auth_jwt_secret": true,
-	mcpTokenKey:             true,
+	"local_auth_jwt_secret":    true,
+	"autoar_jwt_secret":        true,
+	"autoar_api_auth_disabled": true,
+	"dashboard_user":           true,
+	"dashboard_password":       true,
+	mcpTokenKey:                true,
 }
 
 // mcpSecretKeyShape reports whether a value looks like a credential (masked

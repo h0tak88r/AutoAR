@@ -55,11 +55,21 @@
  const grid = document.getElementById('filtered-file-grid');
  if (grid) {
  grid.innerHTML = filtered.map(f =>
- `<div class="file-grid-item" onclick="window.loadScanFilePreview('${scanId}', '${esc(f.file_name)}')">
+ `<div class="file-grid-item" data-file-name="${esc(f.file_name)}">
  <div class="file-grid-name">${esc(f.file_name)}</div>
  <div class="file-grid-meta">${fmtSize(f.size_bytes)} · ${f.is_json ? 'JSON' : 'TXT'}</div>
  </div>`
  ).join('');
+ // Keep filenames out of inline JavaScript: HTML entities are decoded before
+ // an onclick handler runs, which makes esc() unsafe in that context.
+ if (grid.dataset.previewWired !== '1') {
+ grid.dataset.previewWired = '1';
+ grid.addEventListener('click', (event) => {
+ const item = event.target.closest('.file-grid-item');
+ if (!item || !grid.contains(item)) return;
+ window.loadScanFilePreview(scanId, item.dataset.fileName || '');
+ });
+ }
  }
  };
 

@@ -24,10 +24,14 @@ func scanVisible(c *gin.Context, rec *db.ScanRecord) bool {
 	return u != "" && rec != nil && rec.CreatedBy == u
 }
 
-// ownScanOnly wraps a /scans/:id read handler with the visibility gate.
+// ownScanOnly wraps scan handlers with the visibility gate. It accepts both
+// /api/scans/:id and the legacy /scan/:scan_id routes, including mutations.
 func ownScanOnly(h gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
+		if id == "" {
+			id = c.Param("scan_id")
+		}
 		if id == "" {
 			h(c)
 			return
