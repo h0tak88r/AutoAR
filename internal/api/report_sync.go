@@ -33,23 +33,23 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 type platformReport struct {
-	Platform    string  `json:"platform"`     // h1 | ywh
-	ReportID    string  `json:"report_id"`    // platform's numeric/string id
-	Title       string  `json:"title"`
-	State       string  `json:"state"`        // platform's raw state
-	Status      string  `json:"status"`       // mapped to finding status
-	Severity    string  `json:"severity"`
-	CVSS        float64 `json:"cvss,omitempty"`
-	Program     string  `json:"program"`      // handle
-	ProgramName string  `json:"program_name"`
-	ReportURL   string  `json:"report_url"`
-	CreatedAt   string  `json:"created_at"`
-	TriagedAt   string  `json:"triaged_at,omitempty"`
-	ClosedAt    string  `json:"closed_at,omitempty"`
-	BountyTotal float64 `json:"bounty_total,omitempty"`
-	Currency    string  `json:"currency,omitempty"`
-	CVEs        string  `json:"cves,omitempty"`
-	AccountLabel string `json:"account_label"`
+	Platform     string  `json:"platform"`  // h1 | ywh
+	ReportID     string  `json:"report_id"` // platform's numeric/string id
+	Title        string  `json:"title"`
+	State        string  `json:"state"`  // platform's raw state
+	Status       string  `json:"status"` // mapped to finding status
+	Severity     string  `json:"severity"`
+	CVSS         float64 `json:"cvss,omitempty"`
+	Program      string  `json:"program"` // handle
+	ProgramName  string  `json:"program_name"`
+	ReportURL    string  `json:"report_url"`
+	CreatedAt    string  `json:"created_at"`
+	TriagedAt    string  `json:"triaged_at,omitempty"`
+	ClosedAt     string  `json:"closed_at,omitempty"`
+	BountyTotal  float64 `json:"bounty_total,omitempty"`
+	Currency     string  `json:"currency,omitempty"`
+	CVEs         string  `json:"cves,omitempty"`
+	AccountLabel string  `json:"account_label"`
 }
 
 // fkey builds the dedup key: "h1:report:12345" or "ywh:report:67890".
@@ -288,14 +288,14 @@ func fetchYWHReports(acct accounts.Account) ([]platformReport, error) {
 
 		var payload struct {
 			Items []struct {
-				ID         int    `json:"id"`
-				Title      string `json:"title"`
-				Status     string `json:"status"`
-				LocalID    string `json:"local_id"`
-				CreatedAt  string `json:"created_at"`
-				TriagedAt  string `json:"triaged_at"`
-				ClosedAt   string `json:"closed_at"`
-				BugType    struct {
+				ID        int    `json:"id"`
+				Title     string `json:"title"`
+				Status    string `json:"status"`
+				LocalID   string `json:"local_id"`
+				CreatedAt string `json:"created_at"`
+				TriagedAt string `json:"triaged_at"`
+				ClosedAt  string `json:"closed_at"`
+				BugType   struct {
 					Name string `json:"name"`
 				} `json:"bug_type"`
 				Severity struct {
