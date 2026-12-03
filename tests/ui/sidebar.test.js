@@ -1,0 +1,51 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '../..');
+const html = fs.readFileSync(path.join(root, 'internal/api/ui/index.html'), 'utf8');
+const sidebarMatch = html.match(/<nav class="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>/);
+assert.ok(sidebarMatch, 'sidebar navigation exists');
+const sidebar = sidebarMatch[1];
+
+function group(id) {
+  const head = sidebar.indexOf(`id="${id}"`);
+  assert.notEqual(head, -1, `${id} exists`);
+  const start = sidebar.lastIndexOf('<div class="nav-group">', head);
+  const next = sidebar.indexOf('\n <div class="nav-group">', head + 1);
+  return sidebar.slice(start, next === -1 ? sidebar.length : next);
+}
+
+test('sidebar uses explicit workflow categories in reading order', () => {
+  const labels = Array.from(sidebar.matchAll(/<div class="nav-section-label">([^<]+)<\/div>/g), (match) => match[1]);
+  assert.deepEqual(labels, ['Command center', 'Bug bounty', 'Toolbox', 'Workspace']);
+});
+
+test('program discovery and every resulting asset view share one group', () => {
+  const assets = group('nav-group-assets');
+  for (const id of ['nav-program-lookup', 'nav-programs', 'nav-targets', 'nav-domains', 'nav-subdomains', 'nav-ports']) {
+    assert.ok(assets.includes(`id="${id}"`), `${id} belongs to Programs & Assets`);
+  }
+  assert.match(assets, /data-label="Programs &amp; Assets"/);
+  assert.equal(sidebar.includes('id="nav-group-bb"'), false, 'the overlapping Bug Bounty group is removed');
+});
+
+function section(label) {
+  const marker = `<div class="nav-section-label">${label}</div>`;
+  const start = sidebar.indexOf(marker);
+  assert.notEqual(start, -1, `${label} section exists`);
+  const next = sidebar.indexOf('<div class="nav-section"', start + marker.length);
+  return sidebar.slice(start, next === -1 ? sidebar.length : next);
+}
+
+test('CVE Radar and Money are direct destinations in their intended sections', () => {
+  assert.match(section('Bug bounty'), /<div class="nav-item" id="nav-cve-radar"/);
+  assert.match(section('Workspace'), /<div class="nav-item" id="nav-money"/);
+  assert.equal(group('nav-group-system').includes('id="nav-money"'), false);
+});
+
+test('sidebar navigation IDs remain unique after regrouping', () => {
+  const ids = Array.from(sidebar.matchAll(/\bid="([^"]+)"/g), (match) => match[1]);
+  assert.equal(new Set(ids).size, ids.length);
+});

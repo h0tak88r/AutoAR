@@ -20,7 +20,8 @@ function applyRoleNav(me) {
  // Reset every role-controlled item on each login. Without this, items hidden
  // for a member stay hidden when an admin subsequently signs in in-place.
  show(document.getElementById('nav-group-system'), isAdmin);
- show(document.getElementById('nav-group-bb'), true);
+ show(document.getElementById('nav-money'), isAdmin);
+ show(document.getElementById('nav-section-workspace'), isAdmin);
  show(document.getElementById('nav-programs'), true);
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
  }

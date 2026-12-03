@@ -25,7 +25,7 @@
  }
  });
 
- // Expandable nav groups (Asset Management, Mobile, Security Lab): the head toggles
+ // Expandable nav groups (Programs & Assets, Mobile, Security Lab, System): the head toggles
  // its submenu, and the open/closed choice is remembered across reloads.
  const GROUPS_KEY = 'autoar.sidebar.groups';
  const saveGroupState = () => {

@@ -333,7 +333,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   flex-shrink: 0;
 }
 
-/* Expandable nav groups (Asset Management, Mobile, Security Lab) */
+/* Expandable nav groups (Programs & Assets, Mobile, Security Lab, System) */
 .nav-caret {
   margin-left: auto;
   flex-shrink: 0;

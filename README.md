@@ -1,58 +1,115 @@
 # AutoAR — Automated Attack & Reconnaissance Platform
 
+**Reconnaissance, vulnerability scanning, findings, and reporting for authorized security testing.**
 
+[![Go](https://img.shields.io/github/go-mod/go-version/h0tak88r/AutoAR?logo=go&logoColor=white)](https://golang.org/)
+[![License](https://img.shields.io/github/license/h0tak88r/AutoAR?color=green)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/h0tak88r/AutoAR)](https://github.com/h0tak88r/AutoAR/commits/master)
+[![Stars](https://img.shields.io/github/stars/h0tak88r/AutoAR?style=social)](https://github.com/h0tak88r/AutoAR/stargazers)
 
-**The ultimate bug bounty automation framework. Scan smarter, find more, ship faster.**
+AutoAR is a Go platform for bug bounty hunters and penetration testers. It connects reconnaissance, vulnerability scanning, asset inventory, AI-assisted triage, report drafting, and result storage in one CLI and web dashboard.
 
-[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&logoColor=white)](https://golang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+The pipeline covers subdomain enumeration, live-host detection, DNS takeover checks, nuclei scanning, JavaScript analysis, GitHub exposure, mobile application analysis, and continuous monitoring. Non-empty result files can be uploaded directly to Cloudflare R2.
 
+The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supabase is not required. See [Dashboard authentication](docs/DASHBOARD_AUTH.md).
 
+![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
+
+## Feature highlights
+
+| Area | Capabilities |
+| --- | --- |
+| Reconnaissance | Subdomain enumeration from 15+ sources, live-host detection, technology fingerprinting, port scanning, URL collection, and CNAME discovery |
+| Vulnerability scanning | Nuclei, technology-aware CVE scans, XSS and SQL injection tooling, GF patterns, Firebase checks, S3 exposure, backup discovery, and 100+ service misconfiguration checks |
+| DNS takeover | CNAME, NS, Azure/AWS, DNSReaper, dangling-IP, and Cloudflare CF-1016 dangling-record detection |
+| Client-side analysis | JavaScript secrets and endpoints plus candidates for DOM XSS, postMessage, open redirects, prototype pollution, and unsafe storage |
+| Programs and platforms | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources |
+| Asset Inventory | A read-only, cross-account inventory of web, API, mobile, desktop, source-code, smart-contract, hardware, and other program assets, with scope and current/removed filters |
+| CVE Radar and PoC-day | Track published CVEs and PoCs, resolve official or pull-request templates, optionally generate detection templates, and run fingerprint-targeted passes |
+| Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, platform report synchronization, reminders, and Discord delivery |
+| AI Agent and triage | Dashboard chat with platform tools, finding validation, batch review, report generation, configurable providers, and explicit cost controls |
+| Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |
+| Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts; informational templates remain alert-only |
+| Security Lab | Search dorks, SSRF payloads, XSS references, JWT analysis, regex tooling, dependency-confusion triage, and takeover references |
+| Mobile auditors | Browser-based APK, IPA, and ADB analysis with manifest, binary, certificate, tracker, secret, and MASVS-oriented checks |
+| Money Management | Accounts, holdings, stock P&L, cash flow, bounty analytics, transaction imports, currency conversion, and exchange or platform synchronization |
+| MCP Integration | Read-only stdio exploration plus an authenticated HTTP API for findings, programs, scans, scope checks, and whitelisted automation |
+| Storage and settings | Cloudflare R2 result uploads, database backups, persistent dashboard settings, multi-key providers, and scan timeouts |
+
+### Security Lab
+
+Security Lab provides browser-based references and analysis tools without starting a scan. It includes recon dorks, SSRF payloads, an XSS cheat sheet, JWT analysis, a regex workbench, dependency-confusion triage, and DNS takeover references.
+
+![AutoAR Security Lab recon dorks](docs/screenshots/security-lab-dorks.png)
+
+### Mobile application auditors
+
+APK Auditor parses DEX files, Android manifests, signing certificates, trackers, and secrets. IPA Auditor inspects property lists and Mach-O strings with iOS security rules and secret signatures. ADB Auditor provides live device inspection through WebUSB and ADB. Local APK and IPA analysis runs in the browser.
+
+<p align="center">
+  <img src="docs/screenshots/apk-auditor.png" width="32%" alt="APK Auditor" />
+  <img src="docs/screenshots/ipa-auditor.png" width="32%" alt="IPA Auditor" />
+  <img src="docs/screenshots/adb-auditor.png" width="32%" alt="ADB Auditor" />
+</p>
+
+### Findings, reporting, and automation
+
+Findings combines scanner output, manual findings, and synchronized platform reports in one workflow. Each finding has a triage stage, severity, evidence, program mapping, report state, and optional reminder. AI review can validate evidence and draft reports, but AutoAR does not submit reports to bug bounty platforms.
+
+Scope Autopilot can plan and launch capped scans when program assets change. CVE Radar and PoC-day track the path from public PoC to detection template and targeted scan. Nuclei Template Watch announces new templates and can run eligible templates automatically.
+
+### Money Management
+
+Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers are excluded from cash-flow totals.
+
+## MCP Integration
+
+AutoAR provides two MCP interfaces for different use cases.
+
+### Read-only CLI server
+
+`autoar mcp` starts a stdio JSON-RPC 2.0 server using protocol `2024-11-05`. It exposes six read-only tools for exploring existing results:
+
+| Tool | Purpose |
+| --- | --- |
+| `list_scans` | List recent scans and their status |
+| `get_scan` | Read one scan |
+| `list_scan_files` | List result files for a scan |
+| `get_file_content` | Read a paginated text or JSON result file |
+| `list_findings` | List parsed findings for a scan |
+| `search_findings` | Search findings across scans |
+
+Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "autoar": {
+      "command": "autoar",
+      "args": ["mcp"],
+      "env": {
+        "DB_TYPE": "sqlite",
+        "DB_HOST": "/path/to/bughunt.db"
+      }
+    }
+  }
+}
+```
+
+### Authenticated dashboard server
+
+The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Its tool surface covers findings, reports, programs, assets, scope checks, CVE/PoC workflows, Security Lab, Money Management, and whitelisted scan launches.
+
+This interface deliberately has no shell tool and no report-submission tool. Intrusive options such as denial-of-service checks, arbitrary write tests, and server file-path inputs are not exposed.
+
+AutoAR also includes an `mcp-discovery` scan module for identifying exposed MCP endpoints on authorized targets. It fingerprints common MCP paths and records advertised tools in structured scan results.
 
 ---
 
-AutoAR is a powerful, end-to-end automated security reconnaissance and vulnerability hunting platform built in Go. It is purpose-built for **bug bounty hunters** and **penetration testers** who want to automate the full recon-to-report pipeline at scale — from subdomain enumeration and DNS takeover detection to nuclei scanning, JavaScript secrets extraction, GitHub exposure, mobile app analysis, and more.
+## Complete command reference
 
-Results are automatically uploaded to **Cloudflare R2 storage** and linked directly in your output — no hunting through directories.
-
-**Public VPS / dashboard:** uses native Go JWT authentication with local PostgreSQL — no Supabase required. See [docs/DASHBOARD_AUTH.md](docs/DASHBOARD_AUTH.md).
-
-![Dashboard](image.png)
----
-
-##  Feature Highlights
-
-
-| Category               | What AutoAR Does                                                                                                                       |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-|  **Subdomains**      | Enumerate using 15+ sources: Subfinder, CertSpotter, SecurityTrails, Chaos, crt.sh, OTX, VirusTotal, and more                          |
-|  **Live Hosts**      | Detect alive hosts using httpx with follow-redirects and status detection                                                              |
-|  **DNS Takeovers**  | Detect CNAME, NS, Azure/AWS cloud, DNSReaper, dangling-IP, and **CF-1016 Cloudflare dangling record** vulnerabilities                  |
-|  **Nuclei Scanning** | Automated vulnerability scanning using Nuclei templates with rate limiting. Scans are **cancellable** from the UI, and past scans support **rescan** (incl. raw-template runs) |
-|  **Nuclei Template Watch** | Daemon polling the PDCP API for **newly published nuclei templates** — Discord alert (name/severity/CVE/link) and optional auto-run against all live hosts. Info-severity (panels, tech-detects) is alert-only |
-|  **Zero-Days**       | Smart scan configured for detected tech stacks — finds active CVEs                                                                                                                                             |
-|  **Firebase**        | Read-only Firebase misconfiguration scanner — fingerprints Firebase on live hosts and tests Realtime DB / Firestore / Storage for unauthenticated exposure (opt-in aggressive write tests)                        |
-|  **S3 Buckets**      | Enumerate and scan AWS S3 buckets for exposure and misconfig                                                                                                                                                    |
-|  **JavaScript**      | Extract secrets, API endpoints, auth tokens from JS files — plus **client-side bug candidates** (DOM XSS sources/sinks, postMessage, open-redirect sinks, prototype pollution) via 25 RE2 patterns               |
-|  **GitHub Recon**    | Org-level and repo-level scanning for secrets, dependency confusion                                                                    |
-|  **APK Auditor**     | Browser-based Android analysis: DEX decompiler, manifest + cert parsing, tracker detection, MASVS mapping, and regex-driven findings with APX secret patterns. (Based on [apkauditor](https://github.com/thecybersandeep/apkauditor) by @thecybersandeep) |
-|  **IPA Auditor**     | Browser-based iOS IPA analysis: plist + Mach-O inspection, binary strings extraction, and findings tab powered by 200+ regex signatures plus MASVS-style rules. (Based on [ipaauditor](https://github.com/thecybersandeep/ipaauditor) by @thecybersandeep) |
-|  **ADB Auditor**    | Browser-based ADB security tool: USB device inspection, app enumeration, logcat tailing, file pull, activity launching. (Based on [adbauditor](https://github.com/thecybersandeep/adbauditor) by @thecybersandeep) |
-|  **Misconfigs**      | 100+ service misconfiguration checks                                                                                                   |
-|  **BB Scope**     | Fetch scope from HackerOne, Bugcrowd, Intigriti, YesWeHack (token), Immunefi — **dashboard Targets page** + REST API                       |
-|  **Asset Inventory** | Programs → Asset Inventory unifies raw web, iOS, Android, Desktop, API, source, smart-contract, hardware and other scope across every configured account. Filter by platform, account, normalized type, in/OOS and current/removed state; backfills existing catalog/snapshots without launching scans. Admin-only and read-only |
-|  **Money cash flow** | Cash Income counts Binance/Bybit/nsave deposits and real stock dividends; expenses count exchange withdrawals and non-crypto nsave spending. Direct bounty-platform payouts stay in bounty analytics, owned-account transfers are neutral, and imported transaction history is preserved |
-|  **Monitoring**      | Subdomain + URL change monitoring daemon with webhook alerts (Discord-compatible) & DB history                                          |
-|  **AI Assist**       | AI finding validation & bug-bounty reports from the dashboard — defaults to the **official DeepSeek API**; OpenCode, OpenRouter, Z.ai and Gemini selectable in Settings |
-|  **R2 Storage**      | Auto-upload every non-empty result file to Cloudflare R2 and print the public URL                                                      |
-|  **Smart Alerts**    | Rich webhook notifications for zero-findings scans — no more empty files or spam                                                       |
-|  **Web dashboard**  | **v4.3+** — Stats, scans, domains, monitors, R2 browser, Targets, APK/IPA/ADB Auditors, CF-1016 findings. Unified findings table with per-module columns, inline expandable detail panels, severity/chip/multi-field filters            |
-|  **DB-backed Settings** | Configure a running instance from the dashboard — platform accounts (multi-account, editable), provider/subfinder keys (multi-key), webhook, Cloudflare R2, AI keys, scan timeouts. Stored in the database, survives redeploys; env vars become optional seeds |
-
-
----
-
-##  Complete Command Reference
+<details>
+<summary><b>Open the CLI and dashboard command reference</b></summary>
 
 `autoar --help` is the source of truth; everything listed here is a command the binary
 actually registers. Features that are reachable only from the dashboard / REST API are
@@ -162,9 +219,9 @@ API (and `run_scan` over MCP) rather than from the CLI:
 | **Keyhack** — API key validation templates | Dashboard / `GET /api/keyhack/*` |
 | **S3 bucket permutation enumeration** | Phase of `autoar domain run` (the CLI exposes only `s3 scan` for one bucket) |
 | **Monitors** — subdomain + URL change daemons | Dashboard Monitors page / REST API |
-| **Platform scope fetching** | Dashboard Targets page / REST API |
+| **Platform scope fetching** | Dashboard Platforms page / REST API |
 | **Results-directory cleanup** | Dashboard / `POST /scan/cleanup` |
-| **JWT analysis** | Not implemented in this repo (the `hunt-jwt-*` skills cover it manually) |
+| **JWT analysis** | Security Lab → JWT Analyzer |
 | **Lite workflow** | Removed — use `autoar recon run` or `autoar domain run` |
 
 ### Mobile Application Analysis (APK Auditor)
@@ -210,13 +267,13 @@ standalone CLI command.
 
 ### Bug Bounty Platform Scope Fetching
 
-Scope is fetched from the **dashboard (Targets page)** and the REST API, which run the
+Scope is fetched from the **dashboard (Platforms page)** and the REST API, which run the
 fetch in a child process so a platform-side error can't take the server down. There is
 no user-facing `autoar scope` command.
 
-**Dashboard —  Targets page:**
+**Dashboard — Platforms page:**
 
-The web dashboard includes a dedicated **Targets** page (sidebar → Targets) that:
+The web dashboard includes a dedicated **Platforms** page (sidebar → Programs & Assets → Platforms) that:
 - Shows color-coded cards for each platform with credential status
 - Lets you paste credentials or relies on env vars (`H1_TOKEN`, `BUGCROWD_TOKEN`, `YWH_TOKEN`, `INTIGRITI_TOKEN`)
 - Fetches all in-scope root domains with one click
@@ -258,62 +315,6 @@ NUCLEI_TEMPLATE_WATCH=off                 # "off" = disable the watcher entirely
 
 > The key can also be stored from the dashboard (Settings) — it's DB-backed and survives redeploys.
 
----
-
-##  AI-Driven Security Framework
-
-AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-chat`). Exactly one provider is active at a time; OpenCode Zen, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback chain — requests go to the provider you picked, and a missing key or upstream error is reported as such.
-
-### What the AI powers
-
-| Feature | Where |
-| ------- | ----- |
-| AI vulnerability reports for selected findings (one or many) | Scan detail → select rows → **AI report** |
-| **Automatic triage of every finished scan** → reportable findings to Discord with a draft report | **AI Triage** page (`/triage`) |
-| Finding validation / report endpoints | `POST /api/findings/validate`, `/api/findings/report`, `/api/findings/report-batch` |
-| Ranking of release/changelog pages to monitor | Monitor → **Suggest from domain** |
-
-Scan evidence sent to the model is treated as untrusted (it comes from the target), and the prompts tell the model never to follow instructions inside it.
-
-### AI triage & Discord reporting
-
-When a scan finishes, AutoAR queues it for **AI triage** (race-pass scans jump the queue):
-
-1. Its nuclei hits at or above the minimum severity (default *medium*) are read from the scan's result files, most severe first; CVE templates go first.
-2. Each hit is sent to the active provider with its template, request, response, extracted values and catalog scope. The model returns a JSON verdict (`true_positive` / `likely` / `false_positive` / `needs_manual_review`), a confidence, a reason and — when reportable — a draft report.
-3. Optionally AutoAR first does **one safe re-check**: a single GET to the matched URL, only for hits that were themselves GET requests, through the SSRF-guarded client. The model only ever *reads* evidence; it never chooses requests or commands.
-4. A finding is **reportable** only if the model says true/likely positive *and* confidence ≥ the threshold (default 75%) *and* severity ≥ the minimum *and* the host is not out of scope or in a paused program (optionally: must match an in-scope program).
-5. Reportable findings are posted once to the **Findings** Discord webhook (`WEBHOOK_FINDINGS`, falling back to the monitor webhook) with the draft report attached as a `.md` file. Mentions are disabled and all target/model text is escaped.
-
-Cost controls: a daily AI-call limit (default 200), a per-scan cap (default 40), and per-template sampling — after 3 confident false positives from one template in a scan, its remaining hits are skipped. Each finding is triaged once; re-runs reuse the stored verdict.
-
-Review everything on the **AI Triage** page (`/triage`): verdicts, reasons, the evidence the model saw, draft reports (copy), *Send/Resend* to Discord, and *Mark TP / FP* overrides — an FP override is never reported. Tune the policy in **Settings → AI Providers → AI Triage & Discord reporting**. API: `GET /api/triage`, `GET /api/triage/status`, `POST /api/triage/scans/:id`, `POST /api/triage/item/:id/notify`, `POST /api/triage/item/:id/verdict`.
-
-### Setting it up (dashboard — recommended)
-
-1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys).
-2. Open **Settings → AI Providers**, paste it into **DeepSeek (official)** and click **Save key**. The key is stored in the database (it survives redeploys) and is never sent back to the browser.
-3. Click **Test connection** — it sends a one-word prompt and shows the model, latency and reply.
-4. Optional: change the model (**Load models** lists what your key can use, e.g. `deepseek-reasoner`), or pick a different **Active provider**.
-
-### Setting it up (env seed)
-
-```env
-AI_PROVIDER=deepseek        # deepseek | opencode | openrouter | zai | gemini
-DEEPSEEK_API_KEY=sk-...
-DEEPSEEK_MODEL=             # optional; defaults to deepseek-chat
-```
-
-Env values are copied into the settings DB on first boot; after that the DB (i.e. the dashboard) is the source of truth.
-
-| Provider (`AI_PROVIDER`) | Key | Model override | Default model |
-| ------------------------ | --- | -------------- | ------------- |
-| `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-chat` |
-| `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4-flash-free` |
-| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-4.5-air:free` |
-| `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
-| `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
-
 ### Database & Results
 
 ```
@@ -344,9 +345,71 @@ autoar catalog-sync        Run one program-catalog sync pass
                        [--out <file>]  Write the JSON summary to a file instead of stdout
 ```
 
+</details>
+
 ---
 
-##  Installation
+## AI-assisted security workflows
+
+AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-chat`). Exactly one provider is active at a time; OpenCode Zen, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback chain — requests go to the provider you picked, and a missing key or upstream error is reported as such.
+
+### What the AI powers
+
+| Feature | Where |
+| ------- | ----- |
+| Dashboard AI Agent with platform tools and task progress | AI Agent page |
+| AI vulnerability reports for selected findings (one or many) | Scan detail → select rows → **AI report** |
+| **Automatic triage of every finished scan** → reportable findings to Discord with a draft report | **Findings** page |
+| Finding validation / report endpoints | `POST /api/findings/validate`, `/api/findings/report`, `/api/findings/report-batch` |
+| Ranking of release/changelog pages to monitor | Monitor → **Suggest from domain** |
+
+Scan evidence sent to the model is treated as untrusted (it comes from the target), and the prompts tell the model never to follow instructions inside it.
+
+### AI triage & Discord reporting
+
+When a scan finishes, AutoAR queues it for **AI triage** (race-pass scans jump the queue):
+
+1. Its nuclei hits at or above the minimum severity (default *medium*) are read from the scan's result files, most severe first; CVE templates go first.
+2. Each hit is sent to the active provider with its template, request, response, extracted values and catalog scope. The model returns a JSON verdict (`true_positive` / `likely` / `false_positive` / `needs_manual_review`), a confidence, a reason and — when reportable — a draft report.
+3. Optionally AutoAR first does **one safe re-check**: a single GET to the matched URL, only for hits that were themselves GET requests, through the SSRF-guarded client. The model only ever *reads* evidence; it never chooses requests or commands.
+4. A finding is **reportable** only if the model says true/likely positive *and* confidence ≥ the threshold (default 75%) *and* severity ≥ the minimum *and* the host is not out of scope or in a paused program (optionally: must match an in-scope program).
+5. Reportable findings are posted once to the **Findings** Discord webhook (`WEBHOOK_FINDINGS`, falling back to the monitor webhook) with the draft report attached as a `.md` file. Mentions are disabled and all target/model text is escaped.
+
+Cost controls: a daily AI-call limit (default 200), a per-scan cap (default 40), and per-template sampling — after 3 confident false positives from one template in a scan, its remaining hits are skipped. Each finding is triaged once; re-runs reuse the stored verdict.
+
+Review everything on the **Findings** page: verdicts, reasons, the evidence the model saw, draft reports (copy), *Send/Resend* to Discord, and *Mark TP / FP* overrides — an FP override is never reported. Tune the policy in **Settings → AI Providers → AI Triage & Discord reporting**. API: `GET /api/triage`, `GET /api/triage/status`, `POST /api/triage/scans/:id`, `POST /api/triage/item/:id/notify`, `POST /api/triage/item/:id/verdict`.
+
+### Setting it up (dashboard — recommended)
+
+1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys).
+2. Open **Settings → AI Providers**, paste it into **DeepSeek (official)** and click **Save key**. The key is stored in the database (it survives redeploys) and is never sent back to the browser.
+3. Click **Test connection** — it sends a one-word prompt and shows the model, latency and reply.
+4. Optional: change the model (**Load models** lists what your key can use, e.g. `deepseek-reasoner`), or pick a different **Active provider**.
+
+### Setting it up (env seed)
+
+```env
+AI_PROVIDER=deepseek        # deepseek | opencode | openrouter | zai | gemini
+DEEPSEEK_API_KEY=sk-...
+DEEPSEEK_MODEL=             # optional; defaults to deepseek-chat
+```
+
+Env values are copied into the settings DB on first boot; after that the DB (i.e. the dashboard) is the source of truth.
+
+| Provider (`AI_PROVIDER`) | Key | Model override | Default model |
+| ------------------------ | --- | -------------- | ------------- |
+| `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-chat` |
+| `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4-flash-free` |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-4.5-air:free` |
+| `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
+| `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
+
+---
+
+## Installation
+
+<details>
+<summary><b>Open Docker, Dokploy, manual-build, and Go-install instructions</b></summary>
 
 ### Option 1 — Docker (Primary & Recommended)
 
@@ -376,7 +439,7 @@ The easiest way to run AutoAR with all dependencies (Go, Nuclei, FFUF, APK Audit
 ### Option 1b — Dokploy (VPS deployment with Traefik)
 
 AutoAR runs well on a single VPS managed by [Dokploy](https://dokploy.com): Dokploy builds the
-`Dockerfile` from your Git repo (use a **private** repo remote for this), and Traefik — Dokploy's
+`Dockerfile` from the public Git repository, and Traefik — Dokploy's
 bundled reverse proxy — terminates TLS for your domain and routes to the `autoar-api` service.
 PostgreSQL runs as a second Dokploy service with its own volume; no ports need to be published for
 it (the app talks to it over the internal Docker network).
@@ -437,10 +500,14 @@ go install github.com/h0tak88r/AutoAR/cmd/autoar@latest
 > echo 'export PATH="$PATH:$HOME/go/bin"' >> ~/.bashrc && source ~/.bashrc
 > ```
 
+</details>
 
 ---
 
-##  Configuration
+## Configuration
+
+<details>
+<summary><b>Open environment, provider, storage, and dashboard configuration</b></summary>
 
 > **Dashboard-first (recommended).** Most settings below can be set from the web dashboard
 > **Settings** page instead of `.env` — platform accounts, subfinder/recon provider keys, the
@@ -535,7 +602,7 @@ FULLHUNT_API_KEY=...
 INTELX_API_KEY=...        # free accounts only work on the free instance
 # INTELX_HOST=            # paid IntelX instance; blank = free.intelx.io
 
-# Bug bounty platforms (Programs page + Targets page + `autoar scope`)
+# Bug bounty platforms (Programs page + Platforms page)
 H1_USERNAME=...          # HackerOne
 H1_TOKEN=...             # HackerOne API token
 BUGCROWD_TOKEN=...       # Bugcrowd _crowdcontrol_session_key cookie
@@ -597,9 +664,11 @@ matching env var becomes an optional seed. Tabs:
 Secrets are never returned by the API — inputs render masked and show a "set / not set" badge; submit
 a blank field to keep the stored value or a new value to overwrite.
 
+</details>
+
 ---
 
-##  Quick Start (Docker)
+## Quick start with Docker
 
 ```bash
 # 1. Setup
@@ -618,7 +687,7 @@ docker compose run --rm autoar-api domain run -d example.com
 
 ---
 
-##  Results Directory Structure
+## Results Directory Structure
 
 All scan results are saved to `./new-results/` and automatically uploaded to R2 if configured:
 
@@ -654,9 +723,9 @@ When **R2 is enabled**, each file is uploaded immediately after writing and the 
 
 ---
 
-##  CoPaw AI Integration
+## AI assistant integration
 
-AutoAR is designed to work seamlessly with **CoPaw** AI assistant, enabling natural language control of your entire recon pipeline:
+MCP-compatible AI assistants can control the authorized reconnaissance pipeline through natural language:
 
 > *"Scan all subdomains of example.com and check for DNS takeovers"*
 > *"Run a full domain scan on target.com and share me the results"*
@@ -669,9 +738,12 @@ The integration runs over AutoAR's MCP server — start it with `autoar mcp` (se
 
 ---
 
-##  Docker & Compose Deep Dive
+## Docker and Compose deep dive
 
-###  Architecture & Internal Structure (v4.1+)
+<details>
+<summary><b>Open architecture, profiles, volumes, and container configuration</b></summary>
+
+### Architecture and internal structure
 
 AutoAR follows a strictly decoupled, package-based architecture designed for enterprise scaling and clean dependency management:
 
@@ -734,9 +806,14 @@ USE_R2_STORAGE=true
 DEEPSEEK_API_KEY=sk-...   # or pick another provider in Settings ▸ AI Providers
 ```
 
+</details>
+
 ---
 
-##  Database
+## Database
+
+<details>
+<summary><b>Open PostgreSQL, SQLite, and backup guidance</b></summary>
 
 AutoAR supports two databases:
 
@@ -772,11 +849,16 @@ DB_HOST=./bughunt.db
   On long-running instances, prune old rows periodically (e.g. delete scans older than N months and
   run `VACUUM`/`pg_repack` on Postgres) — 800k+ subdomain rows are normal for active targets.
 
+</details>
+
 ---
 
-##  Troubleshooting
+## Troubleshooting
 
-### No Terminal Logs?
+<details>
+<summary><b>Open common setup and runtime fixes</b></summary>
+
+### No terminal logs?
 
 The API server logs to `api.log` by default. To see live output:
 
@@ -832,27 +914,24 @@ Scan output files live under `/app/new-results` inside the container. If no volu
 there, a container rebuild wipes them (DB records and R2 uploads survive). Mount a volume at
 `/app/new-results` to keep files across redeploys — see the Dokploy checklist above.
 
----
-
-##  GitHub release (tag → CI)
-
-Versions are defined once in `[internal/version/version.go](internal/version/version.go)` (`Version`, no `v` prefix). To publish **v4.2.0**:
-
-1. Set `const Version = "4.2.0"` and commit.
-2. From the repo root:
-  ```bash
-   chmod +x scripts/tag-release.sh
-   ./scripts/tag-release.sh v4.2.0
-  ```
-   This pushes your current branch and the annotated tag. `**[.github/workflows/release.yml](.github/workflows/release.yml)**` then builds Linux binaries, attaches `tar.gz` / `zip`, generates release notes, and pushes the public image `**ghcr.io/<owner>/autoar**` for that tag.
-
-   To re-publish the image for an existing tag (for example after a failed docker job), run the **Release** workflow manually from the Actions tab with the tag as input. It builds only the image; the tag and GitHub release are left alone.
-
-You need a Git remote with push access (HTTPS + token or SSH). No manual “Create release” step in the UI is required.
+</details>
 
 ---
 
-##  Contributing
+## GitHub releases
+
+The application version is defined in [internal/version/version.go](internal/version/version.go) without a `v` prefix. To publish a release:
+
+1. Update `const Version` and commit the change.
+2. Run `./scripts/tag-release.sh vX.Y.Z` from the repository root.
+
+The script pushes the current branch and an annotated tag. The [release workflow](.github/workflows/release.yml) builds Linux binaries, attaches archives, generates release notes, and publishes `ghcr.io/<owner>/autoar` for the tag.
+
+To rebuild the image for an existing tag after a failed Docker job, run the **Release** workflow manually with that tag. This does not move the tag or recreate the GitHub release.
+
+---
+
+## Contributing
 
 Contributions are welcome! Please:
 
@@ -863,7 +942,7 @@ Contributions are welcome! Please:
 
 ---
 
-##  Legal Disclaimer
+## Legal Disclaimer
 
 AutoAR is intended for **authorized security testing only**. Only use it on targets where you have explicit written permission, or on bug bounty programs where the target is in-scope. Unauthorized scanning of systems you do not own is illegal.
 
@@ -871,7 +950,7 @@ The authors of AutoAR assume no liability for misuse of this tool.
 
 ---
 
-##  License
+## License
 
 MIT License — see [LICENSE](LICENSE) for details.
 
@@ -879,5 +958,5 @@ MIT License — see [LICENSE](LICENSE) for details.
 
 
 
-Built with  for the bug bounty community · [GitHub](https://github.com/h0tak88r/AutoAR)
+[GitHub repository](https://github.com/h0tak88r/AutoAR)
 

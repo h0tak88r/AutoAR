@@ -21,13 +21,18 @@ test('role navigation is restored when an admin signs in after a member', () => 
   const nav = window.DashboardBootstrapPage.applyRoleNav;
   nav({ role: 'member' });
   assert.equal(document.getElementById('nav-targets').style.display, 'none');
+  assert.equal(document.getElementById('nav-money').style.display, 'none');
+  assert.equal(document.getElementById('nav-section-workspace').style.display, 'none');
   assert.equal(document.getElementById('nav-group-system').style.display, 'none');
   nav({ role: 'admin' });
   assert.equal(document.getElementById('nav-targets').style.display, '');
   assert.equal(document.getElementById('nav-cve-radar').style.display, '');
+  assert.equal(document.getElementById('nav-money').style.display, '');
+  assert.equal(document.getElementById('nav-section-workspace').style.display, '');
   assert.equal(document.getElementById('nav-group-system').style.display, '');
   nav({ role: 'member' });
   assert.equal(document.getElementById('nav-targets').style.display, 'none');
+  assert.equal(document.getElementById('nav-money').style.display, 'none');
   assert.equal(document.getElementById('nav-programs').style.display, '');
 });
 
