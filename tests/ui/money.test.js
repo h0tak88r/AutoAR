@@ -31,6 +31,7 @@ const tx = (o) => ({
   account: o.account || '',
   entry: o.entry || '',
   notes: o.notes || '',
+  status: o.status || '',
   amount: o.amount || 0,
   currency: o.currency || 'USD',
   ts: new Date(`${o.date}T00:00:00`),
@@ -250,7 +251,7 @@ test('general income counts a same-value direct H1 bounty and Binance deposit on
   assert.deepEqual(Array.from(monthlyBountySeries(rows), monthRow), [`${monthShift(0)}:500:1`]);
 });
 
-test('general income uses only exchange and nsave deposits plus stock dividends', () => {
+test('general income uses only Binance, Bybit and nsave deposits', () => {
   const rows = [
     tx({ date: '2026-01-01', type: 'Deposit', platform: 'Binance', entry: 'Binance cash in', amount: 100 }),
     tx({ date: '2026-01-02', type: 'Deposit', platform: 'Bybit', entry: 'Bybit cash in', amount: 200 }),
@@ -265,12 +266,12 @@ test('general income uses only exchange and nsave deposits plus stock dividends'
     tx({ date: '2026-01-10', type: 'Transfer', platform: 'nsave', entry: 'Transfer from Binance', amount: 1100 }),
     tx({ date: '2026-01-11', type: 'Income', platform: 'nsave', entry: 'Positive non-deposit', amount: 1200 }),
   ];
-  assert.equal(incomeStats(rows).totalIncome, 690);
+  assert.equal(incomeStats(rows).totalIncome, 650);
   assert.deepEqual(Array.from(incomeBySource(rows), (s) => `${s.name}:${s.total}`), [
-    'nsave:350', 'Bybit:200', 'Binance:100', 'Stock dividends:40',
+    'nsave:350', 'Bybit:200', 'Binance:100',
   ]);
   assert.deepEqual(Array.from(filterTransactions(rows, 'income', 'all'), (t) => t.entry), [
-    'Binance cash in', 'Bybit cash in', 'Deposit from friend', 'COMI dividend', 'Deposit from ACH Deposit',
+    'Binance cash in', 'Bybit cash in', 'Deposit from friend', 'Deposit from ACH Deposit',
   ]);
 });
 
@@ -306,6 +307,37 @@ test('general expenses include merchant debits and exchange withdrawals but excl
     'Binance withdrawal USDT', 'Bybit withdrawal USDT', 'OVH SAS', 'GOOGLE*CLOUD',
     'CLAUDE.AI SUBSCRIPTION', 'Withdrawal to OVH',
   ]);
+});
+
+test('pending and failed exchange rows do not affect general cash flow', () => {
+  const rows = [
+    tx({ date: `${monthShift(0)}-01`, type: 'Deposit', platform: 'Binance', entry: 'Pending deposit', status: 'Pending', amount: 100 }),
+    tx({ date: `${monthShift(0)}-02`, type: 'Deposit', platform: 'Bybit', entry: 'Failed deposit', status: 'Failed', amount: 200 }),
+    tx({ date: `${monthShift(0)}-03`, type: 'Deposit', platform: 'Bybit', entry: 'Completed deposit', status: 'Completed', amount: 300 }),
+    tx({ date: `${monthShift(0)}-04`, type: 'Withdrawal', platform: 'Binance', entry: 'Failed withdrawal', status: 'Failed', amount: -50 }),
+    tx({ date: `${monthShift(0)}-05`, type: 'Withdrawal', platform: 'Bybit', entry: 'Pending withdrawal', status: 'Pending', amount: -60 }),
+    tx({ date: `${monthShift(0)}-06`, type: 'Withdrawal', platform: 'Binance', entry: 'Completed withdrawal', status: 'completed', amount: -70 }),
+  ];
+  const stats = incomeStats(rows);
+  assert.equal(stats.totalIncome, 300);
+  assert.equal(stats.totalExpense, 70);
+  assert.equal(stats.net, 230);
+  assert.deepEqual(Array.from(filterTransactions(rows, 'income', 'all'), (t) => t.entry), ['Completed deposit']);
+  assert.deepEqual(Array.from(filterTransactions(rows, 'expenses', 'all'), (t) => t.entry), ['Completed withdrawal']);
+  assert.equal(txKind(rows[0]), 'other');
+  assert.equal(txKind(rows[3]), 'other');
+});
+
+test('manual Paid nsave rows remain settled cash flow', () => {
+  const rows = [
+    tx({ date: `${monthShift(0)}-01`, type: 'Deposit', platform: 'nsave', entry: 'Paid deposit', status: 'Paid', amount: 125 }),
+    tx({ date: `${monthShift(0)}-02`, type: 'Expense', platform: 'nsave', entry: 'Paid expense', status: 'Paid', amount: -25 }),
+  ];
+  const stats = incomeStats(rows);
+  assert.equal(stats.totalIncome, 125);
+  assert.equal(stats.totalExpense, 25);
+  assert.deepEqual(Array.from(filterTransactions(rows, 'income', 'all'), (t) => t.entry), ['Paid deposit']);
+  assert.deepEqual(Array.from(filterTransactions(rows, 'expenses', 'all'), (t) => t.entry), ['Paid expense']);
 });
 
 test('owned-account movements between nsave, Binance and Bybit create no cash flow', () => {
@@ -392,7 +424,7 @@ test('recategorized nsave ACH rows resolve to nsave in filters and display; dire
   assert.deepEqual(Array.from(incomeBySource([direct, recat]), (s) => `${s.name}:${s.total}`), ['nsave:500']);
 });
 
-test('stock dividends need a stocks/broker source; crypto and fund dividends are not mislabelled', () => {
+test('stock dividends stay outside the three-source general cash flow', () => {
   const rows = [
     tx({ date: '2026-04-01', type: 'Dividend', platform: 'Thndr', account: 'Thndr', entry: 'COMI dividend', amount: 40 }),
     tx({ date: '2026-04-02', type: 'Dividend', platform: 'Interactive Brokers', account: 'broker', entry: 'AAPL dividend', amount: 25 }),
@@ -400,12 +432,9 @@ test('stock dividends need a stocks/broker source; crypto and fund dividends are
     tx({ date: '2026-04-04', type: 'Dividend', platform: 'nsave', account: 'nsave', entry: 'Fund distribution dividend', amount: 200 }),
     tx({ date: '2026-04-05', type: 'Dividend', platform: 'h1', entry: 'Referral dividend', amount: 300 }),
   ];
-  assert.equal(incomeStats(rows).totalIncome, 65);
-  assert.deepEqual(Array.from(incomeBySource(rows), (s) => `${s.name}:${s.total}`), ['Stock dividends:65']);
-  assert.deepEqual(Array.from(filterTransactions(rows, 'income', 'all'), (t) => t.entry), ['COMI dividend', 'AAPL dividend']);
-  const names = Array.from(incomeBySource(rows), (s) => s.name);
-  assert.ok(!names.includes('Binance'));
-  assert.ok(!names.includes('nsave'));
+  assert.equal(incomeStats(rows).totalIncome, 0);
+  assert.deepEqual(Array.from(incomeBySource(rows)), []);
+  assert.deepEqual(Array.from(filterTransactions(rows, 'income', 'all')), []);
 });
 
 test('summary labels say Cash Income and spending names exchange withdrawals', () => {

@@ -2149,12 +2149,18 @@ func moneyExternalTxKey(tx MoneyTransaction) string {
 // PDF statements, HackerOne payments, YesWeHack reports, exchange histories and
 // CSV bundles — writes through here, so re-running an import is safe.
 func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, err error) {
+	moneyTransactionsMu.Lock()
+	defer moneyTransactionsMu.Unlock()
+	return moneyImportTransactionsLocked(newTxs, false)
+}
+
+// moneyImportTransactionsLocked is shared with the relay's account+history
+// savepoint. The caller must hold moneyTransactionsMu. Relay imports may adopt
+// legacy rows; existing importers retain their historical no-mutation behavior.
+func moneyImportTransactionsLocked(newTxs []MoneyTransaction, adoptLegacy bool) (imported, skipped int, err error) {
 	if len(newTxs) == 0 {
 		return 0, 0, nil
 	}
-
-	moneyTransactionsMu.Lock()
-	defer moneyTransactionsMu.Unlock()
 
 	existing, err := loadMoneyJSON[MoneyTransaction](moneyTransactionsKey)
 	if err != nil {
@@ -2167,25 +2173,29 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 	// a single collapsed legacy row must not hide several distinct source IDs.
 	existingAnyLegacy := make(map[string]bool, len(existing))
 	legacyOnlyCount := make(map[string]int, len(existing))
-	existingExt := make(map[string]bool, len(existing))
-	for _, tx := range existing {
+	legacyOnlyIndices := make(map[string][]int, len(existing))
+	existingExt := make(map[string]int, len(existing))
+	for i, tx := range existing {
 		if legacy := moneyLegacyTxKey(tx); legacy != "" {
 			existingAnyLegacy[legacy] = true
 			if strings.TrimSpace(tx.ExternalID) == "" {
 				legacyOnlyCount[legacy]++
+				legacyOnlyIndices[legacy] = append(legacyOnlyIndices[legacy], i)
 			}
 		}
 		if strings.TrimSpace(tx.ExternalID) != "" {
-			existingExt[moneyExternalTxKey(tx)] = true
+			existingExt[moneyExternalTxKey(tx)] = i
 		}
 	}
 
 	// Rows accepted earlier in this same batch, for within-batch de-duplication.
-	batchExt := make(map[string]bool, len(newTxs))
+	batchExt := make(map[string]int, len(newTxs))
 	batchLegacy := make(map[string]bool, len(newTxs))
 	batchExtLegacy := make(map[string]bool, len(newTxs))
+	legacyOnlyAdded := make(map[string][]int, len(newTxs))
 
 	added := make([]MoneyTransaction, 0, len(newTxs))
+	existingUpdated := false
 	for _, tx := range newTxs {
 		tx.Entry = strings.TrimSpace(tx.Entry)
 		tx.Date = strings.TrimSpace(tx.Date)
@@ -2198,7 +2208,11 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 		if tx.Status == "" {
 			tx.Status = "Completed"
 		}
-		tx.Amount = moneyRound2(tx.Amount)
+		// Crypto amounts may have significant sub-cent precision. Keep relay
+		// exchange rows exact; statement/cash imports retain their cent rounding.
+		if tx.Platform != "binance" && tx.Platform != "bybit" {
+			tx.Amount = moneyRound2(tx.Amount)
+		}
 		// Every importer funnels through here, so a fresh nsave statement row
 		// arrives already sorted into income / expense / transfer.
 		moneyCategorizeTransaction(&tx)
@@ -2209,16 +2223,50 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 			// Same ID twice is always a duplicate. Otherwise consume at most
 			// one pre-existing/accepted ID-less row with the same projection;
 			// additional distinct source IDs must still import.
-			if existingExt[extKey] || batchExt[extKey] {
+			if index, exists := existingExt[extKey]; exists {
+				// Provider status is mutable even though the external ID is stable.
+				// A replay must settle a previously pending row without duplicating it.
+				if tx.Status != "" && existing[index].Status != tx.Status {
+					existing[index].Status = tx.Status
+					existingUpdated = true
+				}
 				skipped++
 				continue
 			}
-			batchExt[extKey] = true
+			if index, ok := batchExt[extKey]; ok {
+				if index >= 0 && added[index].Status != tx.Status {
+					added[index].Status = tx.Status
+				}
+				skipped++
+				continue
+			}
 			if legacyKey != "" && legacyOnlyCount[legacyKey] > 0 {
 				legacyOnlyCount[legacyKey]--
+				if adoptLegacy {
+					if indices := legacyOnlyIndices[legacyKey]; len(indices) > 0 {
+						index := indices[0]
+						legacyOnlyIndices[legacyKey] = indices[1:]
+						existing[index].ExternalID = tx.ExternalID
+						existing[index].Status = tx.Status
+						existingExt[extKey] = index
+						existingUpdated = true
+					} else {
+						indices := legacyOnlyAdded[legacyKey]
+						index := indices[0]
+						legacyOnlyAdded[legacyKey] = indices[1:]
+						added[index].ExternalID = tx.ExternalID
+						added[index].Status = tx.Status
+						batchExt[extKey] = index
+					}
+				} else {
+					// Reserve the ID without changing the legacy row. Another copy
+					// in this batch must still dedupe after the legacy count is used.
+					batchExt[extKey] = -1
+				}
 				skipped++
 				continue
 			}
+			batchExt[extKey] = len(added)
 			if legacyKey != "" {
 				batchExtLegacy[legacyKey] = true
 			}
@@ -2230,11 +2278,12 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 			}
 			batchLegacy[legacyKey] = true
 			legacyOnlyCount[legacyKey]++
+			legacyOnlyAdded[legacyKey] = append(legacyOnlyAdded[legacyKey], len(added))
 		}
 		added = append(added, tx)
 	}
 
-	if len(added) == 0 {
+	if len(added) == 0 && !existingUpdated {
 		return 0, skipped, nil
 	}
 	if err := saveMoneyJSON(moneyTransactionsKey, append(existing, added...)); err != nil {
