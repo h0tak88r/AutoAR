@@ -33,6 +33,16 @@ var persistedEnvKeys = []string{
 	"H1_USERNAME", "H1_TOKEN",
 	"BUGCROWD_TOKEN", "INTIGRITI_TOKEN", "YWH_TOKEN",
 	"HACKADVISOR_TOKEN", "HACKADVISOR_INCLUDE_NATIVE",
+	// bugbounty.sa (Settings ▸ Platforms & Keys). The platform publishes no
+	// API, so its programs are read from the operator's Notion database:
+	// NOTION_TOKEN is the integration token, BBSA_NOTION_DATABASE_ID the
+	// database holding the programs.
+	"NOTION_TOKEN", "BBSA_NOTION_DATABASE_ID",
+	// Binance read-only API keys — Settings ▸ Platforms & Keys → Money
+	// Management. Used by the /api/money/sync-binance endpoint to pull
+	// wallet balances.
+	"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_API_BASE",
+	"BYBIT_API_KEY", "BYBIT_API_SECRET",
 	"CHAOS_API_KEY",
 	"SHODAN_API_KEY", "SHODAN_API_KEYS",
 	// ProjectDiscovery Cloud key — powers the nuclei template watch (falls back
@@ -44,12 +54,22 @@ var persistedEnvKeys = []string{
 	// Cloudflare R2 storage — managed from Settings ▸ System ▸ Cloudflare R2.
 	"USE_R2_STORAGE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_KEY",
 	"R2_BUCKET_NAME", "R2_PUBLIC_URL",
+	// Database backups (internal/dbbackup). R2_BACKUP_BUCKET_NAME must be a
+	// PRIVATE bucket distinct from R2_BUCKET_NAME — backups hold every secret.
+	"R2_BACKUP_BUCKET_NAME", "AUTOAR_BACKUP_ENABLED", "AUTOAR_BACKUP_INTERVAL_HOURS",
+	"AUTOAR_BACKUP_KEEP", "AUTOAR_AUTO_RESTORE",
 	// Global wall-clock scan ceilings (Go duration strings, e.g. "72h").
 	// Managed from Settings ▸ Timeouts; 0 in the UI resets to the 24h default.
 	"AUTOAR_SCAN_TIMEOUT", "AUTOAR_PIPELINE_TIMEOUT",
 	// Purpose-routed Discord webhooks — Settings ▸ Notifications. Each falls
 	// back to MONITOR_WEBHOOK_URL when unset.
-	"WEBHOOK_SCANS", "WEBHOOK_NEW_SCOPES", "WEBHOOK_MONITORING", "WEBHOOK_FINDINGS",
+	"WEBHOOK_SCANS", "WEBHOOK_NEW_SCOPES", "WEBHOOK_MONITORING", "WEBHOOK_FINDINGS", "WEBHOOK_CREDENTIALS",
+	// Per-channel mute flags — Settings ▸ Notifications. "1" silences that
+	// purpose entirely (no send, and no fallback to MONITOR_WEBHOOK_URL).
+	"WEBHOOK_SCANS_MUTED", "WEBHOOK_NEW_SCOPES_MUTED", "WEBHOOK_MONITORING_MUTED", "WEBHOOK_FINDINGS_MUTED", "WEBHOOK_CREDENTIALS_MUTED",
+	// Global mute-all — "1" silences every purpose at once (per-channel mutes
+	// are kept and resume when this is off).
+	"WEBHOOK_MUTE_ALL",
 }
 
 // subfinderProviderKeys are the subfinder passive-source API keys manageable from
@@ -64,20 +84,38 @@ var subfinderProviderKeys = []string{
 	"SECURITYTRAILS_API_KEY",
 	"VIRUSTOTAL_API_KEY",
 	"BEVIGIL_API_KEY",
-	"BINARYEDGE_API_KEY",
 	"URLSCAN_API_KEY",
-	"CENSYS_API_ID", "CENSYS_API_SECRET",
 	"CERTSPOTTER_API_KEY",
 	"FOFA_EMAIL", "FOFA_KEY",
 	"FULLHUNT_API_KEY",
-	"INTELX_API_KEY",
-	"PASSIVETOTAL_USERNAME", "PASSIVETOTAL_API_KEY",
-	"QUAKE_USERNAME", "QUAKE_PASSWORD",
+	"INTELX_API_KEY", "INTELX_HOST",
+	"QUAKE_API_KEY",
 	"THREATBOOK_API_KEY",
 	"WHOISXMLAPI_API_KEY",
-	"ZOOMEYE_USERNAME", "ZOOMEYE_PASSWORD",
 	"ZOOMEYEAPI_API_KEY",
 }
+
+// Dropped deliberately, not forgotten:
+//
+//   - QUAKE_USERNAME/QUAKE_PASSWORD — the pinned subfinder's quake source
+//     authenticates with a single X-QuakeToken, so a username/password pair could
+//     never work. Use QUAKE_API_KEY.
+//   - ZOOMEYE_USERNAME/ZOOMEYE_PASSWORD and WORDPRESS_API_KEY — no "zoomeye" or
+//     "wordpress" source exists in subfinder v2.6.7 at all. zoomeyeapi is the
+//     live ZoomEye source and is still here.
+//   - PASSIVETOTAL_USERNAME/PASSIVETOTAL_API_KEY — RiskIQ PassiveTotal is retired.
+//     Its Community tier was folded into Microsoft Defender Threat Intelligence,
+//     which no longer issues the credentials this source needs, and newer
+//     subfinder has removed the source outright.
+//   - BINARYEDGE_API_KEY — subfinder dropped the binaryedge source; v2.17.0 has
+//     no such provider, so the key named a config section nothing reads.
+//   - CENSYS_API_ID/CENSYS_API_SECRET — Censys issues only Personal Access Tokens
+//     now, so the ID/secret pair the pinned source signs with (HTTP Basic against
+//     the legacy search.censys.io) can no longer be created. A PAT cannot be
+//     substituted: wrong scheme, wrong host. Bumping subfinder would bring back a
+//     censys source that takes a PAT, and that is when to re-add a Censys field.
+//
+// Rows left in the settings table under any of these names are inert.
 
 // subfinderProviderKeySet gates which keys the settings save endpoint accepts, so
 // an arbitrary key from a request body can never be written to the env/DB.

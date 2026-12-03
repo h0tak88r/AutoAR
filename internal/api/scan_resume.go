@@ -77,7 +77,7 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, failed []string)
 		return
 	}
 	log.Printf("[resume] after restart: %d scan(s) resumed, %d left failed", len(resumed), len(failed))
-	msg := "🔁 **AutoAR restarted**"
+	msg := "[RESTART] **AutoAR restarted**"
 	if len(resumed) > 0 {
 		msg += fmt.Sprintf("\nResumed %d scan(s) where they stopped:%s", len(resumed), bulletList(resumed, 8))
 	}
@@ -114,11 +114,33 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 	if fn := checkpointResumeFunc(rec.ScanType, rec.Target, rec.Command); fn != nil {
 		return fn, ""
 	}
+	// php2shell global sweeps checkpoint between host pages (see
+	// runPhp2ShellSweep); a single-root run is small and restarts fresh.
+	if strings.EqualFold(rec.ScanType, "php2shell") {
+		if rec.Target != "global-subdomains" {
+			return nil, "a single-root php2shell run isn't checkpointed"
+		}
+		scanID, target := rec.ScanID, rec.Target
+		phpOnly := commandFlag(rec.Command, "php_only")
+		workers := commandIntFlag(rec.Command, "workers")
+		return func() error { _, err := runPhp2ShellSweep(scanID, target, phpOnly, workers, false); return err }, ""
+	}
 	if !strings.EqualFold(rec.ScanType, "nuclei") {
 		return nil, "no resume support for " + rec.ScanType + " scans"
 	}
 	if isRacePassTarget(rec.Target) {
 		return nil, "a race pass's host list isn't stored"
+	}
+	// Fingerprint-targeted runs matched their hosts at launch (not stored).
+	if strings.Contains(rec.Command, "targeted=true") {
+		return nil, "a fingerprint-targeted run's host set isn't stored"
+	}
+	// Resumability is keyed on the COMMAND, not the DB target label: a global
+	// sweep's command is `target=global-subdomains template=<path>` whoever
+	// launched it (manual run, the template watcher, the PoC-scan bridge — each
+	// uses its own target label but the same checkpointed sweep).
+	if !strings.Contains(rec.Command, "target=global-subdomains template=") {
+		return nil, "no resume support for nuclei scans of " + rec.Target
 	}
 	template := commandTemplate(rec.Command)
 	if template == "" {
@@ -130,23 +152,26 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 		}
 	}
 	scanID := rec.ScanID
-	switch rec.Target {
-	case "global-subdomains":
-		return func() error { return runGlobalNucleiScan(scanID, template) }, ""
-	case watcherSweepTarget:
+	// A staged directory of templates (the watcher and the PoC-scan bridge)
+	// is run sandboxed with the mass-FP tally; a single template file (a
+	// manual run) runs plain.
+	if st, err := os.Stat(template); err == nil && st.IsDir() {
+		watcher := rec.Target == watcherSweepTarget
 		return func() error {
-			nucleiWatchSweepBusy.Store(true) // no new watcher sweep while this one runs
-			defer nucleiWatchSweepBusy.Store(false)
+			if watcher {
+				nucleiWatchSweepBusy.Store(true) // no new watcher sweep while this one runs
+				defer nucleiWatchSweepBusy.Store(false)
+			}
 			revs := stagedTemplateRevs(template)
 			return runGlobalNucleiScanOpts(scanID, template, globalScanOpts{
 				Sandbox: true,
 				OnFinish: func(totalHosts int) {
-					utils.GuardedRun("nuclei-watch:quantify", func() { suspectFPQuantify(scanID, totalHosts, revs) })
+					utils.GuardedRun("nuclei:quantify", func() { suspectFPQuantify(scanID, totalHosts, revs) })
 				},
 			})
 		}, ""
 	}
-	return nil, "no resume support for nuclei scans of " + rec.Target
+	return func() error { return runGlobalNucleiScan(scanID, template) }, ""
 }
 
 // checkpointResumeFunc continues a phase-checkpointed workflow under its own

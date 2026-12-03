@@ -3,6 +3,8 @@
 // for AutoAR workflows.
 //
 // The original project is available at:
-//   https://github.com/musana/fuzzuli
+//
+//	https://github.com/musana/fuzzuli
+//
 // and is licensed under the terms specified in that repository.
 package fuzzuli

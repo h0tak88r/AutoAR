@@ -1,3 +1,19 @@
+//go:build ignore
+
+// Command parse_takeover_tables converts the can-i-take-over-xyz markdown
+// tables into the JSON fingerprint grid the DNS takeover scanner loads.
+//
+// It is tagged `ignore` so it stays out of `go build ./...` and, more
+// importantly, out of `go install ./...`, which would otherwise drop a second
+// binary next to `autoar`. Run it from the repo root:
+//
+//	go run scripts/parse_takeover_tables.go
+//
+// Inputs are hardcoded: /tmp/can-i-take-over-xyz.md and
+// /tmp/can-i-take-over-dns.md. Outputs overwrite
+// web/static/data/subdomain-takeover.json and
+// web/static/data/dns-takeover.json.
+
 package main
 
 import (
@@ -195,7 +211,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := os.WriteFile("internal/seclab/data/takeover-subdomain.json", subdomainJSON, 0644); err != nil {
+	if err := os.WriteFile("web/static/data/subdomain-takeover.json", subdomainJSON, 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing subdomain JSON: %v\n", err)
 		os.Exit(1)
 	}
@@ -207,12 +223,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := os.WriteFile("internal/seclab/data/takeover-dns.json", dnsJSON, 0644); err != nil {
+	if err := os.WriteFile("web/static/data/dns-takeover.json", dnsJSON, 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing DNS JSON: %v\n", err)
 		os.Exit(1)
 	}
 
 	fmt.Printf(" Parsed %d subdomain takeover entries\n", len(subdomainEntries))
 	fmt.Printf(" Parsed %d DNS takeover entries\n", len(dnsEntries))
-	fmt.Println(" JSON files written to internal/seclab/data/")
+	fmt.Println(" JSON files written to web/static/data/")
 }

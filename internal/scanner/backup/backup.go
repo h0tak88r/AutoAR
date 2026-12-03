@@ -261,10 +261,3 @@ func sanitizeDomainForPath(domain string) string {
 	domain = strings.TrimRight(domain, "/")
 	return domain
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

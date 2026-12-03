@@ -140,7 +140,7 @@ func handleScan(opts Options, resultsDir string) error {
 		ServiceID:     opts.ServiceID,
 		Delay:         delay,
 		TemplatesPath: tplDir,
-		AsDomain:      false, // false = replace {TARGET} in baseURL (correct for services like {TARGET}.atlassian.net)
+		AsDomain:      false,            // false = replace {TARGET} in baseURL (correct for services like {TARGET}.atlassian.net)
 		EnablePerms:   opts.EnablePerms, // Use flag value (default: false for speed)
 		SkipChecks:    false,
 		Timeout:       timeout,

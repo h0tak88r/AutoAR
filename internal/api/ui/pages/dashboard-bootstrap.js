@@ -4,9 +4,10 @@
  // full nav back. An unknown identity is treated as a viewer (UX only — the
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
- // Member-restricted views: the whole Bug Bounty group, the System group and
-// Monitor. Members see their own scans, triage, assets and the auditors.
-const MEMBER_HIDDEN_VIEWS = ['targets', 'programs', 'program-lookup', 'cve-radar', 'findings', 'ports',
+ // Member-restricted views: most of the Bug Bounty group, the System group and
+// Monitor. Members see their own scans, triage, assets, the auditors — and the
+// read-only Programs tab (program updates), the one Bug Bounty view they keep.
+const MEMBER_HIDDEN_VIEWS = ['targets', 'program-lookup', 'cve-radar', 'findings', 'ports',
  'r2', 'report-templates', 'monitor', 'triage', 'ai-agent'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
@@ -18,7 +19,9 @@ function applyRoleNav(me) {
  ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics'].forEach((id) => show(document.getElementById(id), isAdmin));
  // Reset every role-controlled item on each login. Without this, items hidden
  // for a member stay hidden when an admin subsequently signs in in-place.
- ['nav-group-bb', 'nav-group-system'].forEach((id) => show(document.getElementById(id), isAdmin));
+ show(document.getElementById('nav-group-system'), isAdmin);
+ show(document.getElementById('nav-group-bb'), true);
+ show(document.getElementById('nav-programs'), true);
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
  }
 
@@ -39,6 +42,9 @@ function applyRoleNav(me) {
  state.monitorChanges = [];
  ['settings-container', 'monitor-url-container', 'monitor-sub-container', 'monitor-hunter-container', 'monitor-ai-suggest-results']
  .forEach((id) => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+ if (window.ProgramAssetsPage && typeof window.ProgramAssetsPage.clearSessionState === 'function') {
+ window.ProgramAssetsPage.clearSessionState();
+ }
  // Keep only the public config; the full payload is re-fetched after sign-in.
  if (state.config) {
  state.config = { version: state.config.version, auth_enabled: state.config.auth_enabled, auth_provider: state.config.auth_provider, public: true };
@@ -93,12 +99,6 @@ function applyRoleNav(me) {
  if (versionEl && state.config?.version) {
  versionEl.textContent = `v${state.config.version}`;
  }
- // Edition gating: the public edition hides edge-only controls (full-corpus
- // nuclei sweep, PoC-day race, scope autopilot). Elements marked with the
- // [data-edition-private] attribute are hidden by CSS when edition=public.
- const edition = state.config?.edition || 'private';
- window.APP_EDITION = edition;
- document.body.dataset.edition = edition;
  const collapseBtn = document.getElementById('sidebar-collapse-btn');
  const sidebarEl = document.getElementById('app-sidebar');
  if (collapseBtn && sidebarEl && !collapseBtn.dataset.wired) {
@@ -137,6 +137,10 @@ function applyRoleNav(me) {
  applyRoleNav(window.state._me);
  // System metrics are admin-only on the server.
  if (window.state._me.role === 'admin') window.startMetricsPolling();
+ // Offer to continue from a backup when this instance is empty and one exists.
+ if (window.state._me.role === 'admin' && window.BackupUI) window.BackupUI.checkBanner();
+ // In-app notification bell (admin-only; hides itself for others).
+ if (window.NotificationsPage) window.NotificationsPage.init();
  const deepScan = window.pathScanId();
  if (deepScan) {
  await window.openScanResultsPage(deepScan, { replace: true });

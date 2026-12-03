@@ -48,7 +48,7 @@ function makeEl(id) {
 
 function load(items, opts = {}) {
   const els = {};
-  for (const id of ['fx-root', 'fx-results', 'fx-kpis', 'fx-status', 'fx-lastrun', 'fx-pager', 'fx-pager-top', 'fx-scan-chip', 'fx-search', 'fx-status-filter', 'fx-severity-filter', 'fx-module-filter', 'fx-program-filter', 'fx-program-list', 'fx-platform-filter', 'fx-report-filter', 'fx-closed-toggle', 'fx-remind-toggle']) {
+  for (const id of ['fx-root', 'fx-results', 'fx-kpis', 'fx-status', 'fx-lastrun', 'fx-pager', 'fx-pager-top', 'fx-scan-chip', 'fx-search', 'fx-status-filter', 'fx-severity-filter', 'fx-module-filter', 'fx-program-filter', 'fx-program-list', 'fx-target-filter', 'fx-target-list', 'fx-platform-filter', 'fx-report-filter', 'fx-closed-toggle', 'fx-remind-toggle']) {
     els[id] = makeEl(id);
   }
   const created = [];
@@ -72,7 +72,7 @@ function load(items, opts = {}) {
       calls.fetch.push(p);
       if (p.startsWith('/api/triage/status')) return { ai_available: true, provider: 'deepseek', model: 'deepseek-flash', auto: true, notify: true, used_today: 3, daily_limit: 200, pending: [], running: null, recent: [] };
       if (/^\/api\/findings\/\d+/.test(p)) return { finding: items[0] };
-      return { findings: items, total: opts.total ?? items.length, facets: opts.facets || { total: items.length, ai: { reportable: 4, needs_manual_review: 2, unreviewed: 9 }, status: { validated: 1, drafted: 2, submitted: 3 } } };
+      return { findings: items, total: opts.total ?? items.length, facets: opts.facets || { total: 15, ai: { reportable: 4, needs_manual_review: 2, unreviewed: 9 }, stages: { not_reviewed: 9, reportable: 4, reported: 3, not_reportable: 7 }, remind_due: 5, status: { validated: 1, drafted: 2, submitted: 3 } } };
     },
     apiPost: async (p, body) => { calls.post.push([p, body]); return { ai: true, finding: items[0] }; },
     apiPatch: async (p, body) => { calls.patch.push([p, body]); if (opts.patchError) throw new Error(opts.patchError); return {}; },
@@ -84,20 +84,46 @@ function load(items, opts = {}) {
     openAgentWith: (t) => calls.agent.push(t),
   };
   vm.createContext(context);
+  const helpersRel = 'internal/api/ui/pages/ui-helpers.js';
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, helpersRel), 'utf8'), context, { filename: helpersRel });
+  // ui-helpers also installs the real DOM dialogs; keep the scripted doubles so
+  // a test never waits on a click that only a browser can make.
+  context.window.uiConfirm = async () => opts.confirm !== false;
+  context.window.uiPrompt = async (msg, o) => { calls.prompt.push([msg, o]); return opts.promptAnswer === undefined ? null : opts.promptAnswer; };
   const rel = 'internal/api/ui/pages/findings.js';
   vm.runInContext(fs.readFileSync(path.join(repoRoot, rel), 'utf8'), context, { filename: rel });
-  return { win: context.window, els, created, calls };
+  return { win: context.window, els, created, calls, toasts: () => calls.toast };
 }
 
 function assertInert(html) {
-  assert.doesNotMatch(html, /<(img|svg|iframe|script|object|embed|link)\b/i, 'injected element');
+  const svgIcons = html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi) || [];
+  const iconOpen = /^<svg class="ui-icon ui-icon-[a-z-]+" data-icon="[a-z-]+" width="\d+" height="\d+" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">/;
+  const iconBody = /^(?:\s*<(?:path|circle|rect|line|polyline|polygon|ellipse)\b[^>]*\/>\s*)*$/i;
+  for (const icon of svgIcons) {
+    assert.match(icon, iconOpen, 'only the shared decorative SVG icons are allowed');
+    const opening = icon.match(iconOpen)[0];
+    const body = icon.slice(opening.length, -'</svg>'.length);
+    assert.match(body, iconBody, `SVG icon body contains unsafe markup: ${icon}`);
+    assert.doesNotMatch(body, /\son[a-z]+\s*=/i, `event-handler attribute in: ${icon}`);
+  }
+  const withoutIcons = html.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '');
+  assert.doesNotMatch(withoutIcons, /<(img|svg|iframe|script|object|embed|link)\b/i, 'injected element');
   for (const tag of html.match(/<[a-z][^>]*>/gi) || []) {
     const bare = tag.replace(/"[^"]*"/g, '""');
     assert.doesNotMatch(bare, /\son[a-z]+\s*=/i, `event-handler attribute in: ${tag}`);
     assert.doesNotMatch(bare, /javascript:/i, `javascript: URL in: ${tag}`);
   }
+  for (const href of html.match(/href="[^"]*"/g) || []) {
+    assert.doesNotMatch(href, /javascript:/i, href);
+  }
 }
 const attrValues = (html, attr) => [...html.matchAll(new RegExp(`\\s${attr}="([^"]*)"`, 'g'))].map((m) => m[1]);
+
+test('the inert-HTML canary rejects markup hidden inside an icon-shaped SVG', () => {
+  const open = '<svg class="ui-icon ui-icon-user" data-icon="user" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">';
+  assert.throws(() => assertInert(`${open}<script>alert(1)</script></svg>`), /unsafe markup/);
+  assert.throws(() => assertInert(`${open}<path d="M0 0" onload="alert(1)"/></svg>`), /event-handler/);
+});
 
 test('table renders hostile finding fields as inert, visible text', async () => {
   const { win, els } = load([HOSTILE]);
@@ -113,9 +139,7 @@ test('data-* attributes only carry whitelisted values', async () => {
   await win.loadFindingsPage();
   const html = els['fx-results'].innerHTML;
   const ok = (attr, allowed) => { for (const v of attrValues(html, attr)) assert.ok(allowed.includes(v), `${attr}="${v}"`); };
-  ok('data-v', ['', 'true_positive', 'likely', 'needs_manual_review', 'false_positive', 'error']);
-  ok('data-src', ['none', 'status', 'ai', 'human']);
-  ok('data-agree', ['0']);
+  ok('data-v', ['', 'true_positive', 'likely', 'needs_manual_review', 'needs_more_impact', 'false_positive', 'error']);
   ok('data-sev', ['', 'critical', 'high', 'medium', 'low', 'info']);
   ok('data-s', ['', 'in', 'out', 'paused', 'related', 'guess']);
   ok('data-st', ['discovered', 'validated', 'drafted', 'approved', 'submitted', 'resolved', 'dup', 'rejected', 'wontfix']);
@@ -139,6 +163,9 @@ test('drawer shows evidence, AI reason and report as plain text', async () => {
   assert.ok(overlay.innerHTML.includes('role="dialog"') && overlay.innerHTML.includes('aria-modal="true"'));
   assert.ok(overlay.innerHTML.includes('![b](https://evil.example/b.png)'), 'markdown stays literal');
   assert.ok(overlay.innerHTML.includes('data-act="report"'), 'report can be edited');
+  // Finding id and scan id are copyable for talking to the agent.
+  assert.match(overlay.innerHTML, /#7 <button type="button" class="tri-copy" data-copy="7" title="Copy finding id">/);
+  assert.match(overlay.innerHTML, /data-copy="s1" title="Copy scan id"/);
 });
 
 test('a finding with no report offers Draft report; the AI draft is offered when present', async () => {
@@ -153,16 +180,38 @@ test('a finding with no report offers Draft report; the AI draft is offered when
   assert.ok(html.includes("AI review's draft") && html.includes('Use & edit'));
 });
 
-test('KPIs and segment counts come from the facets', async () => {
+test('the label bar shows the four counts plus All, and Due as its own chip', async () => {
   const { win, els } = load([]);
   await win.loadFindingsPage();
   const k = els['fx-kpis'].innerHTML;
-  assert.ok(k.includes('Ready to file') && k.includes('>4<'), 'the reportable queue is called Ready to file');
-  assert.ok(k.includes('Needs review') && k.includes('>2<'));
-  assert.ok(k.includes('Not reviewed') && k.includes('>9<'));
-  assert.ok(k.includes('Submitted') && k.includes('>3<'), 'the submitted facet, not an aggregate that the filter cannot show');
-  assert.ok(!k.includes('Reportable'), 'no second name for the same queue');
+  const count = (key) => {
+    const m = k.match(new RegExp(`data-fx-stage="${key}"[^>]*>[^<]*<span class="n">([\\d,]+)</span>`));
+    return m && m[1];
+  };
+  assert.equal(count('not_reviewed'), '9');
+  assert.equal(count('reportable'), '4');
+  assert.equal(count('reported'), '3');
+  assert.equal(count('not_reportable'), '7');
+  assert.equal(count(''), '15', 'the All chip shows the total');
+  // 9+4+3+7 = 23 chips' worth of findings over a total of 15 is fine here (the
+  // stub facets are arbitrary) — what matters is that only four label chips
+  // render, and nothing from the old vocabulary.
+  assert.equal((k.match(/data-fx-stage="/g) || []).length, 5, 'All + exactly four labels');
+  for (const dead of ['needs_review', 'true_positive', 'false_positive', 'needs_impact', 'data-fx-stage="due"', 'data-fx-stage="later"']) {
+    assert.ok(!k.includes(dead), `${dead} still in the bar`);
+  }
+  // The reminder is a separate axis, so it gets its own chip, not a label.
+  assert.match(k, /data-fx-due[^>]*><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> Due<span class="n">5<\/span>/, 'due count comes from facets.remind_due');
   assert.ok(els['fx-status'].innerHTML.includes('AI budget <b>3</b> / 200'));
+});
+
+test('Due stacks on top of the selected label instead of replacing it', async () => {
+  const { win, calls } = load([]);
+  Object.assign(win.FindingsPage.state, { stage: 'reportable', remind: 'due' });
+  await win.loadFindingsPage();
+  const last = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
+  assert.match(last, /stage=reportable/, 'the label filter survives');
+  assert.match(last, /remind=due/, 'and the due filter rides alongside it');
 });
 
 test('AI review is offered on unreviewed rows only, and only to admins', async () => {
@@ -173,6 +222,36 @@ test('AI review is offered on unreviewed rows only, and only to admins', async (
   ({ win, els } = load([unreviewed], { role: 'member' }));
   await win.loadFindingsPage();
   assert.doesNotMatch(els['fx-results'].innerHTML, /data-fx-review=|data-fx-check=/);
+});
+
+test('each row offers a per-row delete, admins only', async () => {
+  let { win, els } = load([HOSTILE, { ...HOSTILE, id: 8 }]);
+  await win.loadFindingsPage();
+  const html = els['fx-results'].innerHTML;
+  assert.deepEqual(attrValues(html, 'data-fx-del').sort(), ['7', '8']);
+  ({ win, els } = load([HOSTILE], { role: 'member' }));
+  await win.loadFindingsPage();
+  assert.doesNotMatch(els['fx-results'].innerHTML, /data-fx-del=/);
+});
+
+test('deleting one row posts a single id and reloads', async () => {
+  const { win, els, calls } = load([{ ...HOSTILE, id: 7 }]);
+  await win.loadFindingsPage();
+  const before = calls.fetch.length;
+  const ok = await win.FindingsPage.deleteOne(7);
+  assert.equal(ok, true);
+  const last = calls.post.at(-1);
+  assert.equal(last[0], '/api/findings/bulk-delete');
+  assert.deepEqual([...last[1].ids], [7]);
+  assert.ok(calls.fetch.length > before, 'list reloaded after delete');
+  assert.ok(calls.toast.some((t) => t[1] === 'Deleted'));
+});
+
+test('declining the delete confirm posts nothing', async () => {
+  const { win, calls } = load([{ ...HOSTILE, id: 7 }], { confirm: false });
+  const ok = await win.FindingsPage.deleteOne(7);
+  assert.equal(ok, false);
+  assert.doesNotMatch(JSON.stringify(calls.post), /bulk-delete/);
 });
 
 test('filters become query parameters', async () => {
@@ -208,12 +287,15 @@ test('an empty scan view explains why and offers the info-level import', async (
   assert.ok(html.includes('data-fx-import-info'));
 });
 
-test('auto-review is a toggle button for admins', async () => {
+test('auto-review and Discord are both toggle buttons for admins', async () => {
   const { win, els } = load([]);
   await win.loadFindingsPage();
   const st = els['fx-status'].innerHTML;
   assert.match(st, /<button type="button" class="tri-chip fx-toggle" data-state="ok" data-fx-auto="1" aria-pressed="true"/);
   assert.match(st, /Auto-review <b>on<\/b>/);
+  // The Discord chip is a real toggle (not a read-only pill) wired to notify.
+  assert.match(st, /<button type="button" class="tri-chip fx-toggle" data-state="ok" data-fx-notify="1" aria-pressed="true"/);
+  assert.match(st, /Discord <b>on<\/b>/);
 });
 
 test('agent validation chips are whitelisted and hostile text stays inert', async () => {
@@ -228,29 +310,9 @@ test('agent validation chips are whitelisted and hostile text stays inert', asyn
   const html = els['fx-results'].innerHTML;
   assertInert(html);
   for (const v of attrValues(html, 'data-av')) assert.ok(['', 'true_positive', 'likely', 'needs_manual_review', 'false_positive', 'error', 'busy'].includes(v), `data-av="${v}"`);
-  assert.match(html, /agent likely · 70%/);
-  assert.match(html, /agent \? · 100%/, 'unknown verdict shows ?, confidence clamped');
-  assert.match(html, /agent validating…/);
-});
-
-test('the agent badge never re-says the verdict pill or the reportable queue', async () => {
-  const f = { ...HOSTILE, id: 40, status: 'discovered', ai: { verdict: 'true_positive', confidence: 88, status: 'done', reportable: true },
-    validation: { status: 'done', verdict: 'true_positive', confidence: 91, reportable: true, steps: 4 } };
-  const { win, els } = load([f]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assert.match(html, /agent confirmed · 91%/, 'the agent uses its own word');
-  assert.ok(!/Agent TP/.test(html), 'no TP shorthand that mirrors the pill');
-  assert.ok(!/reportable/i.test(html), 'reportable is the KPI/filter queue, not a row pill');
-});
-
-test('the agent badge flags disagreement with the verdict', async () => {
-  const f = { ...HOSTILE, id: 41, status: 'discovered', ai: { verdict: 'true_positive', confidence: 88, status: 'done' },
-    validation: { status: 'done', verdict: 'false_positive', confidence: 92, reportable: false, steps: 3 } };
-  const { win, els } = load([f]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assert.match(html, /data-agree="0"[^>]*>⚠ agent ruled out · 92%/, 'disagreement is called out');
+  assert.match(html, /Agent likely · 70%/);
+  assert.match(html, /Agent \? · 100%/, 'unknown verdict shows ?, confidence clamped');
+  assert.match(html, /Agent validating…/);
 });
 
 test('the drawer shows the agent evidence as text and offers validation', async () => {
@@ -261,36 +323,49 @@ test('the drawer shows the agent evidence as text and offers validation', async 
   const overlay = created.find((e) => e.innerHTML.includes('tri-drawer'));
   assertInert(overlay.innerHTML);
   assert.ok(overlay.innerHTML.includes('Agent validation'));
-  assert.match(overlay.innerHTML, /agent confirmed · 90%/, 'the agent keeps its own vocabulary');
-  assert.match(overlay.innerHTML, /Worth filing — the agent would report this\./, 'the filing decision is a sentence, not a second pill');
-  assert.ok(!/>reportable</.test(overlay.innerHTML), 'no reportable pill next to a true positive pill');
   assert.ok(overlay.innerHTML.includes('data-act="validate"') && overlay.innerHTML.includes('Re-validate'));
   assert.ok(overlay.innerHTML.includes('validate-f7-1'));
 });
 
-test('the verdict pill follows the workflow status before the AI, and says where it came from', async () => {
+test('every finding gets exactly one of the four labels; a reminder is not a label', async () => {
   const base = { ...HOSTILE, title: 'x', module: 'nuclei', severity: 'high', status: 'discovered' };
+  const now = Math.floor(Date.now() / 1000);
   const items = [
-    { ...base, id: 31, status: 'submitted', ai: null },
-    { ...base, id: 32, status: 'approved', ai: { verdict: 'needs_manual_review', confidence: 50, status: 'done' } },
-    { ...base, id: 33, status: 'rejected', ai: null },
-    { ...base, id: 34, status: 'discovered', ai: { verdict: 'likely', confidence: 70, status: 'done' } },
-    { ...base, id: 35, status: 'discovered', ai: { verdict: 'likely', confidence: 70, status: 'done', human_verdict: 'true_positive' } },
+    { ...base, id: 31, status: 'submitted', ai: null },                                                   // filed
+    { ...base, id: 32, status: 'approved', ai: { verdict: 'needs_manual_review', confidence: 50, status: 'done' } }, // confirmed by the operator
+    { ...base, id: 33, status: 'rejected', ai: null },                                                    // rejected = not reportable
+    { ...base, id: 34, status: 'discovered', ai: { verdict: 'likely', confidence: 70, status: 'done' } }, // likely folds into reportable
+    { ...base, id: 35, status: 'discovered', remind_at: now - 10, ai: { verdict: 'needs_manual_review', status: 'done' } }, // due reminder keeps the label
+    { ...base, id: 36, status: 'discovered', remind_at: now + 86400, ai: { verdict: 'true_positive', reportable: true, status: 'done' } }, // deferred stays reportable
+    { ...base, id: 37, status: 'discovered', ai: { human_verdict: 'needs_more_impact', verdict: 'true_positive', reportable: true, status: 'done' } }, // too weak to file
+    { ...base, id: 38, status: 'dup', ai: null },                                                         // you only learn it's a dup by filing it
+    { ...base, id: 39, status: 'discovered', ai: null },                                                  // nobody looked
   ];
   const { win, els } = load(items);
   await win.loadFindingsPage();
   const html = els['fx-results'].innerHTML;
-  const pills = [...html.matchAll(/<span class="tri-pill" data-v="([^"]*)" data-src="([^"]*)"[^>]*>(.*?)<\/span>/g)]
-    .map((m) => `${m[1]}|${m[2]}|${m[3].replace(/<[^>]+>/g, '')}`);
-  assert.deepEqual(pills.slice(0, 5), [
-    'true_positive|status|True positive (from workflow status)',
-    'true_positive|status|True positive (from workflow status)',
-    'false_positive|status|False positive (from workflow status)',
-    'likely|ai|Likely',
-    'true_positive|human|True positive · you',
+  // Admin rows render the stage pill as a clickable button (click-to-set);
+  // the drawer and non-admins use a span. Match either form.
+  const pills = [...html.matchAll(/<(?:span|button)[^>]*class="tri-pill[^"]*"[^>]*data-stage="([^"]*)"[^>]*>([^<]*)<\/(?:span|button)>/g)].map((m) => `${m[1]}:${m[2]}`);
+  assert.deepEqual(pills.slice(0, 9), [
+    'reported:Reported · you',
+    'reportable:Reportable · you',
+    'not_reportable:Not reportable · you',
+    'reportable:Reportable',
+    'not_reviewed:Not reviewed',      // the reminder badge says "revisit", the label still says unjudged
+    'reportable:Reportable',          // deferred, but still worth filing
+    'not_reportable:Not reportable · you',
+    'reported:Reported · you',
+    'not_reviewed:Not reviewed',
   ]);
-  assert.ok(!html.includes('True positive · you (from workflow status)'), 'a status-derived verdict never claims to be your label');
-  assert.equal((html.match(/<span class="fx-sr"> \(from workflow status\)<\/span>/g) || []).length, 3, 'the source is announced, not only drawn');
+  // Four labels and no more: nothing from the old nine-stage vocabulary leaks.
+  const seen = new Set(pills.map((p) => p.split(':')[0]));
+  for (const k of seen) assert.ok(['not_reviewed', 'reportable', 'reported', 'not_reportable'].includes(k), `unexpected label ${k}`);
+  for (const dead of ['needs_review', 'true_positive', 'false_positive', 'needs_impact', 'data-stage="due"', 'data-stage="later"']) {
+    assert.ok(!html.includes(dead), `${dead} still rendered`);
+  }
+  // The reminder still shows as its own badge, next to the label.
+  assert.match(html, /fx-remind/, 'reminder badge survives');
 });
 
 test('program chip says how the program was found, and only a catalog match reads as scope', async () => {
@@ -336,14 +411,31 @@ test('the program chip links to the program page; only http(s) URLs become links
   await win.loadFindingsPage();
   const html = els['fx-results'].innerHTML;
   assertInert(html);
-  assert.match(html, /<span class="tri-scope" data-s="related" title="[^"]*Open https:\/\/hackerone.com\/sea"><a class="fx-proglink" href="https:\/\/hackerone.com\/sea" target="_blank" rel="noopener noreferrer">h1 sea · root<\/a><\/span><span class="fx-acct" title="Accounts that can see this program: 0x88, Samii">👤 0x88, Samii<\/span>/);
+  assert.match(html, /<span class="tri-scope" data-s="related" title="[^"]*Open https:\/\/hackerone.com\/sea"><a class="fx-proglink" href="https:\/\/hackerone.com\/sea" target="_blank" rel="noopener noreferrer">h1 sea · root<\/a><\/span><button type="button" class="fx-acct" data-fx-acct="h1" data-fx-acct-handle="sea" title="Accounts that can see this program: 0x88, Samii[^"]*"><svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> 0x88, Samii<\/button>/);
   assert.match(html, /<span class="tri-scope" data-s="" title="h1 x"><span>h1 x<\/span><\/span>/);
   assert.match(html, /<span class="tri-scope" data-s="" title="it y"><span>it y<\/span><\/span>/);
   // Only the first 3 labels are shown, with a +N overflow.
-  assert.match(html, /👤 a, b, c \+2<\/span>/);
-  // A program with no account list shows no accounts line.
-  assert.ok(!/h1 x<\/span><\/span><span class="fx-acct"/.test(html));
+  assert.match(html, /<svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> a, b, c \+2<\/button>/);
+  // A known program with no synced visibility shows the sync hint, not a real
+  // accounts line.
+  assert.match(html, /h1 x<\/span><\/span><button type="button" class="fx-acct fx-acct-hint"[^>]*><svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> \?<\/button>/);
   assert.ok(!html.includes('javascript:'));
+});
+
+test('the scope cell hints to sync when the program is known but visibility is empty', async () => {
+  const base = { status: 'discovered', severity: 'high', module: 'nuclei', title: 't', host: 'h.example.com' };
+  const { win, els } = load([
+    { ...base, id: 1, platform: 'ywh', program: 'gfk-bug-bounty', program_match: 'related' }, // known program, no accounts → hint
+    { ...base, id: 2, platform: 'h1', program: 'sea', program_accounts: ['0x88'] },            // has accounts → real line, no hint
+    { ...base, id: 3 },                                                                         // no program → neither
+  ]);
+  await win.loadFindingsPage();
+  const html = els['fx-results'].innerHTML;
+  const hints = [...html.matchAll(/fx-acct-hint/g)].length;
+  assert.equal(hints, 1, 'exactly the known-but-empty program gets a hint');
+  assert.match(html, /class="fx-acct" data-fx-acct="h1" data-fx-acct-handle="sea" title="Accounts that can see this program: 0x88[^"]*"><svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> 0x88<\/button>/);
+  // The finding with no program at all shows neither a hint nor an accounts line.
+  assert.ok(!/Scope unverified<\/span><\/span><(span|button)[^>]*class="fx-acct/.test(html));
 });
 
 test('submitFinding: previews, confirms, files via API, reports the URL', async () => {
@@ -407,7 +499,7 @@ test('submitFinding: picks an account when several can see the program', async (
   assert.equal(sent[1].account_label, 'Samii');
 });
 
-test('reminders: a set reminder shows a badge, due shows due, and the control + filter work', async () => {
+test('reminders: an addable tag (set shows countdown, unset offers "Remind"), plus picker, bulk, and filter', async () => {
   const now = Math.floor(Date.now() / 1000);
   const items = [
     { id: 1, title: 'soon', status: 'drafted', remind_at: now + 30 * 86400 },
@@ -418,18 +510,33 @@ test('reminders: a set reminder shows a badge, due shows due, and the control + 
   await win.loadFindingsPage();
   const html = els['fx-results'].innerHTML;
   assertInert(html);
-  assert.match(html, /class="fx-remind" title="Reminder:[^"]*">⏰ 30d<\/span>/);
-  assert.match(html, /class="fx-remind due" title="Reminder:[^"]*">⏰ due<\/span>/);
-  // Exactly two reminder badges (ids 1 and 2; id 3 has none).
-  assert.equal((html.match(/class="fx-remind/g) || []).length, 2);
+  // A set reminder is a clickable tag showing the countdown / "due"; both carry
+  // the edit hook so you change or clear from the row — no drawer.
+  assert.match(html, /<button type="button" class="fx-remind" data-fx-remindedit="1" title="Reminder:[^"]*"><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> 30d<\/button>/);
+  assert.match(html, /<button type="button" class="fx-remind due" data-fx-remindedit="2" title="Reminder:[^"]*"><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> due<\/button>/);
+  // An unset finding offers the Remind add-chip (admin), so a reminder is a
+  // tag you add, not something buried in the drawer.
+  assert.match(html, /<button type="button" class="fx-remind fx-remind-add" data-fx-remindedit="3" title="[^"]*"><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> Remind<\/button>/);
+  // The picker (remindSelect) offers the "after a week" default the user asked
+  // for plus longer options, and Clear only once a reminder is set. (editRemind
+  // swaps it into the row on click — a real-DOM path, exercised in-browser.)
+  assert.match(win.FindingsPage.remindSelect({ id: 3 }), /<option value="7">1 week<\/option>[\s\S]*<option value="90">90 days<\/option>/);
+  assert.ok(!win.FindingsPage.remindSelect({ id: 3 }).includes('Clear reminder'), 'unset finding has no Clear option');
+  assert.ok(win.FindingsPage.remindSelect({ id: 1, remind_at: now + 86400 }).includes('Clear reminder'), 'a set reminder can be cleared from the picker');
   // The control POSTs the chosen days; clearing posts 0.
-  win.apiPost = async (p, b) => { calls.post.push([p, b]); return { remind_at: now + 60 * 86400 }; };
+  win.apiPost = async (p, b) => { calls.post.push([p, b]); return { remind_at: now + 7 * 86400 }; };
   assert.equal(await win.FindingsPage.remind(1, 60), true);
   let sent = calls.post.pop();
   assert.equal(sent[0], '/api/findings/1/remind');
   assert.equal(sent[1].days, 60);
   assert.equal(await win.FindingsPage.remind(1, 0), true);
   assert.equal(calls.post.pop()[1].days, 0);
+  // Bulk: remind every selected finding at once.
+  win.FindingsPage.state.selected = new Set([1, 2]);
+  await win.FindingsPage.bulkRemind('7');
+  const bulk = calls.post.filter((c) => c[0].endsWith('/remind'));
+  assert.deepEqual(bulk.map((c) => c[0]).sort(), ['/api/findings/1/remind', '/api/findings/2/remind']);
+  assert.ok(bulk.every((c) => c[1].days === 7), 'each bulk reminder posts the chosen days');
   // The "due" filter adds remind=due to the query.
   win.FindingsPage.state.remind = 'due';
   await win.loadFindingsPage();
@@ -566,4 +673,199 @@ test('closed findings are hidden by default; the toggle shows how many and bring
   ({ win, els } = load([{ id: 1, title: 't', status: 'discovered' }], { facets: { total: 1, ai: {}, status: {}, closed: 0 } }));
   await win.loadFindingsPage();
   assert.equal(els['fx-closed-toggle'].hidden, true, 'nothing closed: no toggle');
+});
+
+test('comments render as inert, escaped text; delete is admin-only', () => {
+  const { win } = load([HOSTILE]);
+  const list = [{ id: 1, author: EVIL, body: `${EVIL} retested, still vuln`, created_at: 1700000000 }];
+  const adminHTML = win.FindingsPage.renderComments(list, true);
+  assertInert(adminHTML);
+  assert.ok(adminHTML.includes('&lt;img src=x onerror=alert(1)&gt;'), 'hostile comment body stays escaped text');
+  assert.ok(adminHTML.includes('data-act="comment-del"'), 'admin gets a per-comment delete');
+  const memberHTML = win.FindingsPage.renderComments(list, false);
+  assert.ok(!memberHTML.includes('comment-del'), 'non-admin gets no delete button');
+  assert.equal(win.FindingsPage.renderComments([], true), '<p class="tri-why fx-muted">No comments yet.</p>');
+});
+
+test('drawer has a Comments section; the add box is admin-only', async () => {
+  let res = load([HOSTILE]);
+  await res.win.FindingsPage.openDetail(7);
+  let html = res.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  assert.ok(html.includes('<h3>Comments</h3>'), 'comments section present');
+  assertInert(html);
+  assert.ok(html.includes('data-act="comment-add"'), 'admin gets the add box');
+  res = load([HOSTILE], { role: 'member' });
+  await res.win.FindingsPage.openDetail(7);
+  html = res.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  assert.ok(html.includes('<h3>Comments</h3>'), 'members still see the thread');
+  assert.ok(!html.includes('data-act="comment-add"'), 'members get no add box');
+});
+
+test('the Stage column is the control: an admin row pill is a click-to-set button, no separate stage column', async () => {
+  const { win, els } = load([{ id: 1, title: 't', status: 'discovered', severity: 'high', module: 'nuclei' }]);
+  await win.loadFindingsPage();
+  const html = els['fx-results'].innerHTML;
+  assert.ok(html.includes('data-fx-stageedit="1"'), 'the pill is a click-to-set control');
+  assert.ok(html.includes('tri-pill-btn'), 'pill rendered as a button');
+  assert.ok(!html.includes('data-fx-setstage'), 'the standalone Set stage column is gone from the table');
+  assert.ok(!html.includes('<th>Set stage</th>'), 'no Set stage header');
+  // A member gets a read-only span pill, not a button.
+  const m = load([{ id: 1, title: 't', status: 'discovered' }], { role: 'member' });
+  await m.win.loadFindingsPage();
+  const mhtml = m.els['fx-results'].innerHTML;
+  assert.ok(!mhtml.includes('data-fx-stageedit'), 'members get no stage control');
+  assert.ok(!mhtml.includes('tri-pill-btn'), 'members get a plain span pill');
+});
+
+test('a comment count shows as an icon badge on the row', async () => {
+  let { win, els } = load([{ id: 1, title: 't', status: 'discovered', comment_count: 3 }]);
+  await win.loadFindingsPage();
+  assert.match(els['fx-results'].innerHTML, /class="fx-cmt"[^>]*>\s*<svg class="ui-icon ui-icon-comment" data-icon="comment"[^>]*>.*?<\/svg> 3</);
+  ({ win, els } = load([{ id: 1, title: 't', status: 'discovered', comment_count: 0 }]));
+  await win.loadFindingsPage();
+  assert.ok(!els['fx-results'].innerHTML.includes('fx-cmt'), 'no badge when there are no comments');
+});
+
+test('the drawer uses the one label control — no leftover verdict pill or Mark TP/FP/Clear buttons', async () => {
+  const { win, created } = load([HOSTILE]);
+  await win.FindingsPage.openDetail(7);
+  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  // The 4-label select is the sole verdict control; the old verdict mutators are gone.
+  assert.ok(html.includes('data-fx-setstage'), 'the label select is there');
+  assert.ok(html.includes('class="fx-dlabel"'), 'the select is captioned "Label"');
+  for (const act of ['tp', 'fp', 'clear', 'impact']) {
+    assert.ok(!html.includes(`data-act="${act}"`), `no leftover data-act="${act}" button`);
+  }
+  assert.ok(!/·\s*you<\/span>/.test(html.replace(/data-stage="[^"]*"/g, '')), 'no old "· you" verdict pill competing with the label');
+  const opts = [...html.matchAll(/<option value="([a-z_]+)"/g)].map((m) => m[1]);
+  const labels = opts.filter((o) => ['not_reviewed', 'reportable', 'reported', 'not_reportable', 'needs_impact', 'needs_review', 'true_positive', 'false_positive', 'due', 'later'].includes(o));
+  assert.deepEqual([...new Set(labels)], ['not_reviewed', 'reportable', 'reported', 'not_reportable'], 'only the four labels are settable');
+});
+
+test('the drawer shows the AI\u2019s own call as separate "AI:" metadata, not a second verdict', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  // Untouched finding whose only verdict is the model's — shows as AI metadata.
+  const { win, created } = load([{ id: 9, title: 'ai only', status: 'discovered', ai: { verdict: 'true_positive', confidence: 92, status: 'done' } }]);
+  await win.FindingsPage.openDetail(9);
+  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  assert.match(html, /class="fx-agent" data-av="true_positive"[^>]*>AI: [^<]*92%/);
+  // A finding the operator labelled shows NO "AI:" pill (the label is theirs).
+  const r2 = load([{ id: 10, title: 'human', status: 'validated', ai: { verdict: 'true_positive', human_verdict: 'true_positive' } }]);
+  await r2.win.FindingsPage.openDetail(10);
+  const h2 = r2.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  assert.ok(!h2.includes('>AI: '), 'no AI pill when the operator set the label');
+});
+
+// ── Bulk delete ──────────────────────────────────────────────────────────
+// Two shapes: an explicit id set (the checkboxes) and the whole filtered set
+// ("delete all N matching", which reaches rows that aren't on screen). The
+// second one must send the SAME filter the list is showing.
+
+test('bulk delete by ids posts the selection', async () => {
+  const items = [{ id: 1, title: 'a', status: 'discovered' }, { id: 2, title: 'b', status: 'discovered' }];
+  const { win, calls } = load(items);
+  await win.loadFindingsPage();
+  win.FindingsPage.state.selected.add(1);
+  win.FindingsPage.state.selected.add(2);
+  win.FindingsPage.render();
+  await win.FindingsPage.bulkDelete();
+  const [url, body] = calls.post.filter(([p]) => p === '/api/findings/bulk-delete').pop();
+  assert.equal(url, '/api/findings/bulk-delete');
+  // JSON round-trip: the body is built inside the vm realm, so its prototype
+  // isn't this realm's Object and a deep-equal on it alone fails.
+  assert.deepEqual(JSON.parse(JSON.stringify(body)), { ids: [1, 2] });
+});
+
+test('"delete all matching" sends the live filter, not the page of ids', async () => {
+  const { win, calls } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 412 });
+  Object.assign(win.FindingsPage.state, { stage: 'not_reportable', severity: 'info', module: 'nuclei' });
+  await win.loadFindingsPage();
+  await win.FindingsPage.deleteFiltered();
+  const [, body] = calls.post.filter(([p]) => p === '/api/findings/bulk-delete').pop();
+  assert.deepEqual(JSON.parse(JSON.stringify(body)), { filter: { stage: 'not_reportable', severity: 'info', module: 'nuclei', closed: '0' } });
+  assert.ok(!('ids' in body), 'never mixes ids into a filter delete');
+});
+
+test('"delete all matching" refuses to run with no filter at all', async () => {
+  const { win, calls, toasts } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 9 });
+  await win.loadFindingsPage();
+  await win.FindingsPage.deleteFiltered();
+  assert.equal(calls.post.filter(([p]) => p === '/api/findings/bulk-delete').length, 0, 'nothing posted');
+  assert.match(JSON.stringify(toasts()), /narrow it/i, 'and it says why');
+});
+
+test('the bulk bar offers the filtered delete only when the filter holds more than the selection', async () => {
+  let { win, els } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 1 });
+  await win.loadFindingsPage();
+  win.FindingsPage.state.selected.add(1);
+  win.FindingsPage.render();
+  assert.ok(!els['fx-results'].innerHTML.includes('data-fx-delfiltered'), 'selection already covers the filter');
+  ({ win, els } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 412 }));
+  await win.loadFindingsPage();
+  win.FindingsPage.state.selected.add(1);
+  win.FindingsPage.render();
+  assert.match(els['fx-results'].innerHTML, /data-fx-delfiltered[^>]*>Delete all 412 matching/, 'offers the wider delete with its count');
+});
+
+test('the manual evidence note is labelled "Evidence" in the drawer, matching the Add dialog', async () => {
+  const { win, created } = load([HOSTILE]);
+  await win.FindingsPage.openDetail(7);
+  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  assert.ok(html.includes('<h3>Evidence</h3>'), 'notes section relabelled to Evidence');
+  assert.ok(!html.includes('<h3>Notes</h3>'), 'old Notes label gone');
+});
+
+// ── Target filter ────────────────────────────────────────────────────────
+// Scoping the list to one hunted domain: the datalist is built from the
+// facets and its entries are target names read off scanned hosts, so they
+// are untrusted text like every other field on this page.
+
+test('the target filter reaches the API as ?target= and the datalist is built from the facets', async () => {
+  const facets = {
+    total: 3, ai: {}, stages: {}, status: {},
+    targets: [{ target: 'example.com', count: 12 }, { target: 'other.org', count: 3 }],
+  };
+  const { win, els, calls } = load([HOSTILE], { facets });
+  await win.loadFindingsPage();
+
+  // No target set: the parameter is left off entirely.
+  const first = calls.fetch.find((p) => p.startsWith('/api/findings?'));
+  assert.ok(first, 'findings were loaded');
+  assert.doesNotMatch(first, /[?&]target=/, 'an empty target must not be sent');
+
+  // The datalist offers every target the facets reported, with its count.
+  const list = els['fx-target-list'].innerHTML;
+  assert.match(list, /<option value="example\.com" label="12 findings">/);
+  assert.match(list, /<option value="other\.org" label="3 findings">/);
+
+  // Picking one filters the list. focusTarget sets the state and navigates;
+  // the reload is the Findings tab loading, which the harness stands in for.
+  win.FindingsPage.focusTarget('example.com');
+  assert.ok(calls.nav.includes('findings'), 'focusTarget opens the Findings tab');
+  await win.loadFindingsPage();
+  const after = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
+  assert.match(after, /[?&]target=example\.com(&|$)/);
+});
+
+test('focusTarget drops the other filters so the target is what you see', async () => {
+  const { win, calls } = load([HOSTILE]);
+  await win.loadFindingsPage();
+  Object.assign(win.FindingsPage.state, { scanId: 's1', program: 'acme', platform: 'h1', severity: 'low', q: 'junk', stage: 'reported' });
+  win.FindingsPage.focusTarget('example.com');
+  await win.loadFindingsPage();
+  const url = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
+  assert.match(url, /[?&]target=example\.com(&|$)/);
+  for (const stale of ['scan_id=', 'program=', 'platform=', 'severity=', 'q=', 'stage=']) {
+    assert.ok(!url.includes(stale), `${stale} survived focusTarget: ${url}`);
+  }
+});
+
+test('a hostile target name stays inert in the datalist', async () => {
+  const facets = {
+    total: 1, ai: {}, stages: {}, status: {},
+    targets: [{ target: '"><img src=x onerror=alert(1)>', count: 1 }],
+  };
+  const { win, els } = load([HOSTILE], { facets });
+  await win.loadFindingsPage();
+  assertInert(els['fx-target-list'].innerHTML);
 });

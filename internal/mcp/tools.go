@@ -152,11 +152,11 @@ func isScanFindingType(scanType string) bool {
 	return false
 }
 
-func findingIcon(scanType string) string {
+func findingKindTag(scanType string) string {
 	if isScanFindingType(scanType) {
-		return "\U0001f3af"
+		return "[FINDINGS]"
 	}
-	return "\U0001f4c1"
+	return "[FILES]"
 }
 
 func getStr(args map[string]interface{}, key string) string {
@@ -223,13 +223,13 @@ func (s *Server) listScans(args map[string]interface{}) (string, error) {
 		if sc == nil {
 			continue
 		}
-		icon := findingIcon(sc.ScanType)
+		tag := findingKindTag(sc.ScanType)
 		label := scanTypeLabel(sc.ScanType)
 		fl := "findings"
 		if !isScanFindingType(sc.ScanType) {
 			fl = "files"
 		}
-		fmt.Fprintf(&b, "  %s %s (%s)\n", icon, sc.ScanID, label)
+		fmt.Fprintf(&b, "  %s %s (%s)\n", tag, sc.ScanID, label)
 		fmt.Fprintf(&b, "     Target: %s | Status: %s | %d %s | Started: %s\n",
 			sc.Target, sc.Status, sc.FilesUploaded, fl,
 			sc.StartedAt.Format("2006-01-02 15:04"))
@@ -262,7 +262,7 @@ func (s *Server) getScan(args map[string]interface{}) (string, error) {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s Scan: %s\n", findingIcon(rec.ScanType), rec.ScanID)
+	fmt.Fprintf(&b, "%s Scan: %s\n", findingKindTag(rec.ScanType), rec.ScanID)
 	fmt.Fprintf(&b, "  Type:       %s\n", scanTypeLabel(rec.ScanType))
 	fmt.Fprintf(&b, "  Target:     %s\n", rec.Target)
 	fmt.Fprintf(&b, "  Status:     %s\n", rec.Status)

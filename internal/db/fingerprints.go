@@ -124,6 +124,15 @@ type FingerprintResult struct {
 }
 
 // SaveFingerprints stores a batch of probe results.
+// fpSafe makes httpx-derived text safe for a Postgres text column: trimmed,
+// valid UTF-8, no NUL bytes. Server headers and page titles routinely carry raw
+// Latin-1 (0x8e/0xa0/…) or NUL, which Postgres rejects (SQLSTATE 22021) and which
+// would otherwise abort the whole backfill batch.
+func fpSafe(s string) string {
+	s = strings.ToValidUTF8(strings.TrimSpace(s), "")
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
 func SaveFingerprints(rs []FingerprintResult) error {
 	c, _, err := fingerprintDB()
 	if err != nil {
@@ -135,10 +144,10 @@ func SaveFingerprints(rs []FingerprintResult) error {
 		if at == 0 {
 			at = now
 		}
-		techs := truncateRunes(strings.TrimSpace(r.Techs), 1000)
+		techs := truncateRunes(fpSafe(r.Techs), 1000)
 		if err := c.exec(`UPDATE subdomains SET techs = CASE WHEN ? <> '' THEN ? ELSE COALESCE(techs,'') END,
 			fp_title = ?, fp_server = ?, fp_at = ? WHERE id = ?`,
-			techs, techs, truncateRunes(strings.TrimSpace(r.Title), 300), truncateRunes(strings.TrimSpace(r.Server), 120), at, r.ID); err != nil {
+			techs, techs, truncateRunes(fpSafe(r.Title), 300), truncateRunes(fpSafe(r.Server), 120), at, r.ID); err != nil {
 			return err
 		}
 	}

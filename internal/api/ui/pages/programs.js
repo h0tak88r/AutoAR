@@ -4,9 +4,12 @@
  bc: { bg: '#2e1e10', border: '#5a3820', accent: '#e67e22', text: '#e67e22' },
  it: { bg: '#1a1430', border: '#3a2a6a', accent: '#9b8cff', text: '#b3a6ff' },
  ha: { bg: '#2e1020', border: '#5a2040', accent: '#f472b6', text: '#f472b6' },
+ sa: { bg: '#10281e', border: '#1f5a42', accent: '#34d399', text: '#34d399' },
  };
 
- const PLATFORM_LABELS = { h1: 'H1', bc: 'BC', it: 'IT', ha: 'HA' };
+ const PLATFORM_LABELS = { h1: 'H1', bc: 'BC', it: 'IT', ha: 'HA', sa: 'SA' };
+ // Spelled out wherever there is room: "SA" on its own says nothing.
+ const PLATFORM_NAMES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ha: 'HackAdvisor', ywh: 'YesWeHack', sa: 'bugbounty.sa' };
  const STATE_LABELS = {
  public_mode: 'Public',
  soft_launched: 'Private',
@@ -16,8 +19,20 @@
  launched: 'Launched',
  };
 
+ // Members read the Programs tab but cannot record decisions or fire the watch
+ // test (the server refuses those writes); hide those controls for them.
+ function isAdmin() { const me = window.state && window.state._me; return !me || me.role === 'admin'; }
+
  let programsData = [];
  let tokenHints = [];
+ let decisionsData = [];
+ let decisionReasonCodes = [];
+ // Hall of Fame: per-program labels + notes (how a program behaves on triage).
+ let intelData = [];
+ let intelLabelDefs = [];
+ // Merged credentials view: "platform:slug" -> {accounts:[labels], claimed, available, total, rows:[]}.
+ let credByProgram = {};
+ let credsFilter = ''; // '' all · 'any' has creds · 'claimed' usable now · 'pending' requested
  let loadSeq = 0;
  let scopeLoadedCount = 0;
  let cacheWarm = false;
@@ -88,6 +103,13 @@
  return `${String(p.platform || '').toLowerCase()}:${String(p.handle || '').toLowerCase()}`;
  }
 
+ function decisionForProgram(p) {
+ for (const d of decisionsData) {
+ if (`${String(d.platform || '').toLowerCase()}:${String(d.program || '').toLowerCase()}` === programKey(p)) return d;
+ }
+ return null;
+ }
+
  function renderStats(hydrating = false) {
  const statsBar = document.getElementById('programs-stats-bar');
  if (!statsBar) return;
@@ -95,6 +117,7 @@
  const bcCount = programsData.filter(p => p.platform === 'bc').length;
  const itCount = programsData.filter(p => p.platform === 'it').length;
  const haCount = programsData.filter(p => p.platform === 'ha').length;
+ const saCount = programsData.filter(p => p.platform === 'sa').length;
  const scopeCount = programsData.filter(p => p.latest_target || p.scope_targets > 0 || p._scope_loaded).length;
  const scopeStatus = hydrating
  ? `<span style="color:var(--accent-primary);">Latest: <strong>${scopeLoadedCount}/${programsData.length}</strong> checked</span>`
@@ -109,7 +132,7 @@
  const staleNote = cacheStale ? ' · refreshing…' : '';
  cacheStatus = `<span style="color:var(--text-muted);" title="${esc(cacheGeneratedAt)}">Updated ${esc(age)}${staleNote}</span><a href="#" onclick="window.ProgramsPage.forceRefresh();return false;" style="color:var(--accent-primary);text-decoration:none;">Refresh now</a>`;
  }
- statsBar.innerHTML = `<span>Total: <strong>${programsData.length}</strong> bounty programs</span><span style="color:var(--accent-emerald);">H1: <strong>${h1Count}</strong></span><span style="color:var(--accent-amber);">BC: <strong>${bcCount}</strong></span><span style="color:var(--accent-purple);">IT: <strong>${itCount}</strong></span>${haCount ? `<span style="color:var(--accent-purple);">HA: <strong>${haCount}</strong></span>` : ''}${scopeStatus}${cacheStatus}` +
+ statsBar.innerHTML = `<span>Total: <strong>${programsData.length}</strong> bounty programs</span><span style="color:var(--accent-emerald);">H1: <strong>${h1Count}</strong></span><span style="color:var(--accent-amber);">BC: <strong>${bcCount}</strong></span><span style="color:var(--accent-purple);">IT: <strong>${itCount}</strong></span>${haCount ? `<span style="color:var(--accent-purple);">HA: <strong>${haCount}</strong></span>` : ''}${saCount ? `<span style="color:var(--accent-emerald);" title="bugbounty.sa — imported from the Notion program database">SA: <strong>${saCount}</strong></span>` : ''}${scopeStatus}${cacheStatus}` +
  // Missing-token hints get their own full-width row instead of being
  // squeezed into the counts row as narrow wrapped columns.
  (tokenHints.length ? `<div style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:4px 16px">${tokenHints.join('')}</div>` : '');
@@ -257,8 +280,49 @@
  scopeSearchDebounce = setTimeout(hydrateMatchingScope, 350);
  }
 
+ // Credentials merged into the Programs table (admin-only). Groups the per-account
+ // credential rows by program so each row shows its status + which accounts hold a
+ // set, and the detail drawer lists them with reveal/claim.
+ async function loadCredentials() {
+ if (!isAdmin()) { credByProgram = {}; return; }
+ try {
+ const res = await window.apiFetch('/api/credentials');
+ const map = {};
+ (res.credentials || []).forEach((r) => {
+ const key = `${String(r.platform || '').toLowerCase()}:${String(r.program_slug || '').toLowerCase()}`;
+ const g = map[key] || (map[key] = { accounts: [], claimed: 0, available: 0, total: 0, rows: [] });
+ g.rows.push(r);
+ g.total++;
+ if (r.status === 'claimed') g.claimed++; else g.available++;
+ const al = r.account_label || '';
+ if (al && !g.accounts.includes(al)) g.accounts.push(al);
+ });
+ credByProgram = map;
+ const w = document.getElementById('programs-creds-filter');
+ if (w) w.style.display = 'inline-block';
+ const sc = document.getElementById('programs-scan-creds');
+ if (sc) sc.style.display = 'inline-block';
+ renderPrograms();
+ } catch (e) { credByProgram = {}; }
+ }
+
+ function credSummaryFor(p) { return credByProgram[programKey(p)] || null; }
+ function setCredsFilter(v) { credsFilter = v || ''; renderPrograms(); }
+ // Back-compat for the old checkbox entry point.
+ function toggleCredsOnly(on) { setCredsFilter(on ? 'any' : ''); }
+ function scanCreds(btn) {
+ if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+ window.apiPost('/api/credentials/scan', {}).then(() => {
+ if (window.showToast) window.showToast('info', 'Credentials', 'Scan started — refreshing shortly.');
+ setTimeout(() => { loadCredentials(); if (btn) { btn.disabled = false; btn.textContent = 'Sync credentials'; } }, 8000);
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Scan failed', (err && err.message) || String(err)); if (btn) { btn.disabled = false; btn.textContent = 'Sync credentials'; } });
+ }
+
  async function loadWatchStatus() {
  if (typeof window.loadScopeAutopilot === 'function') window.loadScopeAutopilot();
+ loadDecisions();
+ loadIntel();
+ loadCredentials();
  try {
  const res = await window.apiFetch('/api/scope/watch-status');
  renderWatchStatus(res || {});
@@ -267,33 +331,216 @@
  }
  }
 
+ // ── Product validation (program decisions) ─────────────────────────────
+ // The chosen/refused/killed record. Kills made here land in the panel as
+ // FAILED with their reason; the log is the corpus for "why we pick some
+ // programs and refuse others".
+
+ async function loadDecisions() {
+ try {
+ const res = await window.apiFetch('/api/programs/decisions');
+ decisionsData = res.decisions || [];
+ decisionReasonCodes = res.reason_codes || [];
+ // Product-validation panel removed as noise; decisionsData still drives the
+ // compact per-row verdict chip (decisionForProgram).
+ } catch (e) {
+ const el = document.getElementById('programs-decisions');
+ if (el) el.innerHTML = '';
+ }
+ }
+
+ function decisionBadge(d) {
+ const map = {
+ killed: { label: 'FAILED', bg: 'rgba(231,76,60,0.15)', fg: '#e74c3c' },
+ refused: { label: 'REFUSED', bg: 'rgba(241,196,15,0.15)', fg: '#f1c40f' },
+ chosen: { label: 'CHOSEN', bg: 'rgba(46,204,113,0.15)', fg: '#2ecc71' },
+ hold: { label: 'HOLD', bg: 'rgba(52,152,219,0.15)', fg: '#3498db' },
+ };
+ const m = map[d.decision] || { label: String(d.decision || '?').toUpperCase(), bg: 'var(--bg-raise)', fg: 'var(--text-muted)' };
+ return `<span style="font-size:10px;font-weight:700;letter-spacing:0.05em;padding:2px 7px;border-radius:4px;background:${m.bg};color:${m.fg};">${m.label}</span>`;
+ }
+
+ function renderDecisions() {
+ const el = document.getElementById('programs-decisions');
+ if (!el) return;
+ if (!decisionsData.length) {
+ el.innerHTML = '';
+ return;
+ }
+ const counts = {};
+ decisionsData.forEach(d => { counts[d.decision] = (counts[d.decision] || 0) + 1; });
+ const killedFirst = decisionsData.slice().sort((a, b) => {
+ const rank = d => (d.decision === 'killed' ? 0 : d.decision === 'refused' ? 1 : 2);
+ return rank(a) - rank(b) || (b.decided_at || 0) - (a.decided_at || 0);
+ });
+ const rows = killedFirst.slice(0, 30).map(d => `
+ <tr style="border-bottom:1px solid var(--bg-raise);">
+ <td style="padding:7px 10px;font-size:11px;color:var(--text-muted);">${esc(String(d.platform || '').toUpperCase())}</td>
+ <td style="padding:7px 10px;"><span style="font-size:12px;font-weight:600;color:var(--text-primary);">${esc(d.program_name || d.program)}</span><div style="font-size:10px;color:var(--text-faint);">${esc(d.program)}</div></td>
+ <td style="padding:7px 10px;">${decisionBadge(d)}${d.reason_code ? `<div style="font-size:10px;color:var(--text-faint);margin-top:3px;">${esc(d.reason_code)}</div>` : ''}</td>
+ <td style="padding:7px 10px;font-size:11px;color:var(--text-secondary);max-width:420px;">${esc(truncateText(d.reason || '', 160))}${d.outcome ? ` <span style="color:var(--text-faint);">· outcome: ${esc(d.outcome)}</span>` : ''}</td>
+ <td style="padding:7px 10px;font-size:10px;color:var(--text-faint);white-space:nowrap;">${esc(relativeAge(new Date((d.decided_at || 0) * 1000).toISOString()))} · ${esc(d.decided_by || '')}</td>
+ </tr>`).join('');
+ el.innerHTML = `
+ <details style="background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:10px 14px;">
+ <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--text-primary);display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+ <span>Product validation</span>
+ <span style="color:#e74c3c;">failed: <strong>${counts.killed || 0}</strong></span>
+ <span style="color:#f1c40f;">refused: <strong>${counts.refused || 0}</strong></span>
+ <span style="color:#2ecc71;">chosen: <strong>${counts.chosen || 0}</strong></span>
+ <span style="color:#3498db;">hold: <strong>${counts.hold || 0}</strong></span>
+ <a href="/api/programs/decisions/export" target="_blank" rel="noopener" style="margin-left:auto;font-size:10px;color:var(--accent-primary);text-decoration:none;">export log</a>
+ </summary>
+ <div style="overflow-x:auto;margin-top:10px;">
+ <table style="width:100%;border-collapse:collapse;">
+ <thead><tr style="border-bottom:1px solid var(--border);color:var(--text-muted);font-size:10px;text-transform:uppercase;">
+ <th style="padding:6px 10px;text-align:left;">Platform</th><th style="padding:6px 10px;text-align:left;">Program</th>
+ <th style="padding:6px 10px;text-align:left;">Verdict</th><th style="padding:6px 10px;text-align:left;">Reason</th>
+ <th style="padding:6px 10px;text-align:left;">When / By</th>
+ </tr></thead>
+ <tbody>${rows}</tbody>
+ </table>
+ </div>
+ ${decisionsData.length > 30 ? `<div style="font-size:10px;color:var(--text-faint);margin-top:6px;">showing 30 of ${decisionsData.length} — full log in the export</div>` : ''}
+ </details>`;
+ }
+
+ // ── Hall of Fame (program intel: labels + notes) ───────────────────────
+ // How a program actually behaves on triage. The one label the pipeline reads
+ // is accepts-version-only (the zap icon): it lifts the fleet-wide version-only
+ // suppression for that program's hosts. Edited per-program in the drawer.
+
+ function intelLabelDef(slug) { return intelLabelDefs.find((d) => d.slug === slug) || null; }
+ function intelLabelDisplay(slug) { const d = intelLabelDef(slug); return d ? d.display : slug; }
+ function intelLabelMeaning(slug) { const d = intelLabelDef(slug); return d ? d.meaning : 'Custom label.'; }
+ function intelLabelDrives(slug) { const d = intelLabelDef(slug); return !!(d && d.drives_pipeline); }
+
+ // A read-only label chip (driver labels get the zap icon and the accent color).
+ function intelChipSpan(slug) {
+ const drives = intelLabelDrives(slug);
+ const bg = drives ? 'rgba(46,204,113,0.15)' : 'var(--bg-raise)';
+ const fg = drives ? '#2ecc71' : 'var(--text-secondary)';
+ return `<span title="${esc(intelLabelMeaning(slug))}" style="display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:600;padding:2px 7px;border-radius:4px;background:${bg};color:${fg};border:1px solid var(--border);">${drives ? window.uiIcon('zap', 11) + ' ' : ''}${esc(intelLabelDisplay(slug))}</span>`;
+ }
+
+ async function loadIntel() {
+ try {
+ const res = await window.apiFetch('/api/programs/intel');
+ intelData = res.programs || [];
+ intelLabelDefs = res.labels || [];
+ renderHallOfFame();
+ } catch (e) {
+ const el = document.getElementById('programs-halloffame');
+ if (el) el.innerHTML = '';
+ }
+ }
+
+ function renderHallOfFame() {
+ const el = document.getElementById('programs-halloffame');
+ if (!el) return;
+ if (!intelData.length) {
+ el.innerHTML = isAdmin()
+ // Same .ap-card chrome as the two strips around it; it used to be the only
+ // one with a dashed border.
+ ? `<details class="ap-card"><summary class="ap-head"><span class="ap-chevron" aria-hidden="true">▸</span><span class="ap-title">Hall of Fame</span><span class="ap-sub">empty</span></summary><p style="font-size:11px;color:var(--text-muted);margin:8px 0 0;line-height:1.5;">Label a program to track it here: open any program's card → <b>Hall of Fame — labels &amp; notes</b> → add a label like <b>accepts-version-only</b>, <b>generous</b>, or <b>pays-cve</b>, then Save.</p></details>`
+ : '';
+ return;
+ }
+ const driverCount = intelData.filter((pi) => (pi.labels || []).includes('accepts-version-only')).length;
+ const rows = intelData.slice(0, 50).map((pi) => {
+ const labels = (pi.labels || []).map(intelChipSpan).join(' ');
+ const ev = (pi.evidence || []).filter((e) => e && (e.url || e.outcome || e.severity));
+ const evHTML = ev.length
+ ? ev.map((e) => {
+ const label = esc([e.outcome, e.severity, e.bounty].filter(Boolean).join(' · ') || 'ref');
+ return e.url ? `<a href="${safeHref(e.url)}" target="_blank" rel="noopener" style="color:var(--accent-primary);text-decoration:none;font-size:10px;">${label} ${window.uiIcon('external', 10)}</a>` : `<span style="font-size:10px;color:var(--text-secondary);">${label}</span>`;
+ }).join('<br>')
+ : '<span style="color:var(--text-faint);">—</span>';
+ return `<tr style="border-bottom:1px solid var(--bg-raise);">
+ <td style="padding:7px 10px;font-size:11px;color:var(--text-muted);">${esc(String(pi.platform || '').toUpperCase())}</td>
+ <td style="padding:7px 10px;"><span style="font-size:12px;font-weight:600;color:var(--text-primary);">${esc(pi.program_name || pi.program)}</span><div style="font-size:10px;color:var(--text-faint);">${esc(pi.program)}</div></td>
+ <td style="padding:7px 10px;"><div style="display:flex;flex-wrap:wrap;gap:4px;">${labels || '<span style="color:var(--text-faint);">—</span>'}</div></td>
+ <td style="padding:7px 10px;font-size:11px;color:var(--text-secondary);max-width:360px;">${esc(truncateText(pi.note || '', 160))}</td>
+ <td style="padding:7px 10px;">${evHTML}</td>
+ <td style="padding:7px 10px;font-size:10px;color:var(--text-faint);white-space:nowrap;">${esc(relativeAge(new Date((pi.updated_at || 0) * 1000).toISOString()))}</td>
+ </tr>`;
+ }).join('');
+ el.innerHTML = `
+ <details class="ap-card">
+ <summary class="ap-head">
+ <span class="ap-chevron" aria-hidden="true">▸</span>
+ <span class="ap-title">Hall of Fame</span>
+ <span class="ap-sub">labeled <strong style="color:var(--text-secondary)">${intelData.length}</strong></span>
+ <span class="ap-sub">accepts-version-only <strong style="color:var(--scope-in)">${driverCount}</strong></span>
+ <span class="ap-sub" style="margin-left:auto;font-size:10px;color:var(--text-faint)">open a program to edit its labels &amp; notes</span>
+ </summary>
+ <div style="overflow-x:auto;margin-top:10px;">
+ <table style="width:100%;border-collapse:collapse;">
+ <thead><tr style="border-bottom:1px solid var(--border);color:var(--text-muted);font-size:10px;text-transform:uppercase;">
+ <th style="padding:6px 10px;text-align:left;">Platform</th><th style="padding:6px 10px;text-align:left;">Program</th>
+ <th style="padding:6px 10px;text-align:left;">Labels</th><th style="padding:6px 10px;text-align:left;">Note</th>
+ <th style="padding:6px 10px;text-align:left;">Evidence</th><th style="padding:6px 10px;text-align:left;">Updated</th>
+ </tr></thead>
+ <tbody>${rows}</tbody>
+ </table>
+ </div>
+ ${intelData.length > 50 ? `<div style="font-size:10px;color:var(--text-faint);margin-top:6px;">showing 50 of ${intelData.length}</div>` : ''}
+ </details>`;
+ }
+
+ // killProgram is the per-row Kill action: records a killed decision with a
+ // reason, which then shows as FAILED in the Product validation panel.
+ function killProgram(platform, handle, name) {
+ const codes = decisionReasonCodes.length ? decisionReasonCodes : ['vdp_no_bounty','scope_mismatch','scope_wildcard_oos','policy_exclusion_class','program_gone','private_no_invite','cve_window','informative_class_version_arm','triage_precedent','waf_blocked','submission_gate','low_value','too_competitive','other'];
+ const code = window.prompt(`Kill ${name} (${platform}) — reason code:\n\n${codes.join('\n')}\n\nEnter one code (or leave empty for "other"):`);
+ if (code === null) return;
+ const reason = window.prompt(`One honest sentence on WHY ${name} is killed:`);
+ if (reason === null || !reason.trim()) return;
+ window.apiPost('/api/programs/decisions', {
+ platform, program: handle, program_name: name,
+ decision: 'killed',
+ reason_code: codes.includes((code || 'other').trim()) ? (code || 'other').trim() : 'other',
+ reason: reason.trim(),
+ source: 'ui-kill',
+ }).then(() => {
+ if (window.showToast) window.showToast('success', 'Kill recorded', `${name} moved to Product validation as FAILED.`);
+ loadDecisions();
+ }).catch(e => {
+ if (window.showToast) window.showToast('error', 'Kill failed', e?.message || String(e));
+ });
+ }
+
  function renderWatchStatus(s) {
  const el = document.getElementById('programs-watch-status');
  if (!el) return;
- const dot = (color) => `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${color};box-shadow:0 0 6px ${color};margin-right:6px"></span>`;
- const okColor = '#34d399', warnColor = '#fbbf24', badColor = '#f87171';
- const statusDot = s.enabled ? dot(okColor) : (s.webhook_configured ? dot(warnColor) : dot(badColor));
+ // The same state chip the autopilot strip below uses, instead of a
+ // hand-rolled glowing dot in three hardcoded dark-theme pastels.
+ const state = s.enabled ? 'ok' : (s.webhook_configured ? 'warn' : 'bad');
  const statusLabel = s.enabled ? 'watching' : (s.webhook_configured ? 'disabled (PROGRAM_MONITOR=off)' : 'no webhook');
+ const statusChip = `<span class="tri-chip" data-state="${state}"><span class="dot"></span>${esc(statusLabel)}</span>`;
  const freshest = s.freshest_program
  ? `<strong>${esc(s.freshest_program)}</strong>${s.freshest_asset ? ` · <span style="color:var(--text-secondary)">${esc(s.freshest_asset)}</span>` : ''}`
  : '<span style="color:var(--text-muted)">—</span>';
  const watermark = s.watermark_iso
  ? `<span title="${esc(s.watermark_iso)}">${esc(s.watermark_human || s.watermark_iso)}</span>`
  : '<span style="color:var(--text-muted)">not yet baselined</span>';
- const testBtn = s.webhook_configured
+ const testBtn = !isAdmin()
+ ? ''
+ : s.webhook_configured
  ? `<button type="button" class="btn btn-sm" onclick="window.ProgramsPage.testWatch()">Test webhook</button>`
  : `<span style="color:var(--text-faint);font-size:11px">Set <code>MONITOR_WEBHOOK_URL</code> to enable</span>`;
+ // .ap-card / .ap-head is the chrome the autopilot strip below already uses;
+ // this one was its own inline box with the facts run together by pipes.
  el.innerHTML = `
- <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:10px 14px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;font-size:12px;color:var(--text-secondary)">
- <span style="font-weight:600;color:var(--text-primary)">Scope Update Watch</span>
- <span>${statusDot}${esc(statusLabel)}</span>
- <span style="color:var(--text-muted)">|</span>
- <span>Freshest update: ${freshest}</span>
- <span style="color:var(--text-muted)">|</span>
- <span>Watermark: ${watermark}</span>
- <span style="color:var(--text-muted)">|</span>
- <span>Alerts this session: <strong>${Number(s.alerts_this_session) || 0}</strong></span>
+ <div class="ap-card">
+ <div class="ap-head">
+ <span class="ap-title">Scope update watch</span>
+ ${statusChip}
+ <span class="ap-sub">Freshest update <span style="color:var(--text-secondary)">${freshest}</span></span>
+ <span class="ap-sub">Watermark <span style="color:var(--text-secondary)">${watermark}</span></span>
+ <span class="ap-sub">Alerts this session <strong style="color:var(--text-secondary)">${Number(s.alerts_this_session) || 0}</strong></span>
  <span style="margin-left:auto">${testBtn}</span>
+ </div>
  </div>
  `;
  }
@@ -309,6 +556,8 @@
  }
 
  async function loadPrograms(force = false) {
+ if (window.ProgramAssetsPage) window.ProgramAssetsPage.syncAccess();
+ if (window.ProgramAssetsPage?.isActive()) return window.ProgramAssetsPage.loadAssets();
  const seq = ++loadSeq;
  const platform = document.getElementById('programs-platform-filter')?.value || 'all';
  const container = document.getElementById('programs-container');
@@ -369,6 +618,8 @@
  let lastForcedAt = 0;
 
  function refreshNow() {
+ if (window.ProgramAssetsPage) window.ProgramAssetsPage.syncAccess();
+ if (window.ProgramAssetsPage?.isActive()) return window.ProgramAssetsPage.loadAssets();
  const manual = Date.now() - manualRefreshAt < 2000;
  manualRefreshAt = 0;
  if (!manual) {
@@ -408,10 +659,17 @@
  (p.latest_target_brief || '').toLowerCase().includes(query)
  );
  }
+ if (credsFilter) filtered = filtered.filter((p) => {
+ const cs = credSummaryFor(p);
+ if (!cs) return false;
+ if (credsFilter === 'claimed') return cs.claimed > 0;
+ if (credsFilter === 'pending') return cs.claimed === 0 && cs.available > 0;
+ return true;
+ });
  filtered = filtered.slice().sort(comparePrograms);
 
  if (filtered.length === 0) {
- container.innerHTML = '<div class="empty-state"><div class="empty-icon">0</div><div class="empty-title">No programs found</div><div class="empty-sub">Try adjusting your filters or check your API credentials</div></div>';
+ container.innerHTML = window.emptyState('', 'No programs found', 'Try adjusting your filters, or check your API credentials in Settings.');
  return;
  }
 
@@ -420,10 +678,28 @@
  const badge = esc(PLATFORM_LABELS[p.platform] || String(p.platform || '').toUpperCase());
  const stateLabel = esc(STATE_LABELS[p.state] || p.state || '?');
  const href = safeHref(p.url);
- const nameStyle = 'color:var(--text-primary);text-decoration:none;font-weight:600;font-size:13px;';
- const nameCell = href
- ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="${nameStyle}" onmouseenter="this.style.textDecoration='underline'" onmouseleave="this.style.textDecoration='none'">${esc(p.name)}</a>`
- : `<span style="${nameStyle}">${esc(p.name)}</span>`;
+ const decision = decisionForProgram(p);
+ // Accent colour + underline-on-hover so it reads as a link; clicking it (or the
+ // row) opens the in-app detail drawer. The external platform page is the
+ // external-link icon beside it.
+ const nameStyle = 'color:var(--accent-primary);text-decoration:none;font-weight:600;font-size:13px;cursor:pointer;';
+ const extLink = href
+ ? ` <a href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open on the platform" title="Open on the platform" onclick="event.stopPropagation()" style="color:var(--text-muted);text-decoration:none;font-size:11px;margin-left:5px;vertical-align:1px;" onmouseenter="this.style.color='var(--accent-primary)'" onmouseleave="this.style.color='var(--text-muted)'">${window.uiIcon('external', 11)}</a>`
+ : '';
+ const nameCell = `<span style="${nameStyle}" title="Open program details" onmouseenter="this.style.textDecoration='underline'" onmouseleave="this.style.textDecoration='none'">${esc(p.name)}</span>${extLink} <span style="color:var(--text-faint);font-size:11px;" title="Open program details">›</span>`;
+ const decisionChip = decision
+ ? `<span title="${esc(decision.reason || '')}" style="font-size:9px;font-weight:700;letter-spacing:0.05em;padding:1px 6px;border-radius:4px;background:${decision.decision === 'killed' ? 'rgba(231,76,60,0.15);color:#e74c3c' : decision.decision === 'chosen' ? 'rgba(46,204,113,0.15);color:#2ecc71' : 'rgba(241,196,15,0.15);color:#f1c40f'};">${decision.decision === 'killed' ? 'FAILED' : String(decision.decision || '').toUpperCase()}</span>`
+ : '';
+ const killBtn = isAdmin() && p.platform && p.handle
+ ? `<button type="button" class="btn btn-sm" title="Kill this program — records a FAILED verdict with reason in Product validation" onclick="window.ProgramsPage.killProgram('${esc(p.platform)}','${esc(p.handle)}','${esc(String(p.name || '').replace(/'/g, ''))}')" style="font-size:10px;padding:2px 8px;">Kill</button>`
+ : '';
+ const credS = credSummaryFor(p);
+ const credCell = credS
+ ? `<div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
+ <div style="display:flex;gap:4px;flex-wrap:wrap;">${credS.claimed ? `<span title="claimed credential sets" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;background:rgba(46,204,113,.14);color:#2ecc71;">${window.uiIcon('check', 10)} ${credS.claimed}</span>` : ''}${credS.available ? `<span title="requested / available" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;background:rgba(34,211,238,.12);color:#22d3ee;">${credS.available} pending</span>` : ''}</div>
+ <div style="font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px;" title="accounts with access: ${esc(credS.accounts.join(', '))}">${esc(credS.accounts.join(', ') || '—')}</div>
+ </div>`
+ : (isAdmin() ? '<span style="color:var(--text-faint);">-</span>' : '');
  const latestAge = relativeAge(p.latest_target_updated_at);
  const latestBrief = truncateText(p.latest_target_brief || '');
  const latestTitle = [p.latest_target, latestAge, p.latest_target_brief].filter(Boolean).join(' | ');
@@ -444,7 +720,7 @@
  : '<span style="color:var(--text-faint);">-</span>';
 
  return `
- <tr class="program-row" style="border-bottom:1px solid var(--bg-raise);transition:background 0.15s;">
+ <tr class="program-row" data-prog-key="${esc(programKey(p))}" title="Click for program details" style="border-bottom:1px solid var(--bg-raise);transition:background 0.15s;cursor:pointer;" onmouseenter="this.style.background='var(--bg-raise)'" onmouseleave="this.style.background=''">
  <td style="padding:10px 12px;">
  <div style="display:flex;align-items:center;gap:8px;">
  <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:0.05em;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${colors.accent}"></span>${badge}</span>
@@ -455,6 +731,7 @@
  ${nameCell}
  <div style="font-size:10px;color:var(--text-faint);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
  <span>${esc(p.handle)}</span>
+ ${decisionChip}
  ${p.external_platform ? `<span style="padding:1px 6px;border-radius:4px;background:rgba(244,114,182,0.12);color:#f9a8d4;border:1px solid rgba(244,114,182,0.25);font-size:9px;font-weight:600;">${esc(p.external_platform)}</span>` : ''}
  </div>
  </td>
@@ -468,6 +745,9 @@
  <td style="padding:10px 12px;max-width:320px;">
  ${latestCell}
  </td>
+ <td style="padding:10px 12px;">
+ ${credCell}
+ </td>
  <td style="padding:10px 12px;text-align:center;">
  ${p.offers_bounties ? `<span style="font-size:12px;color:var(--accent-emerald);">${esc(String(p.currency || '').toUpperCase())}</span>` : '<span style="color:var(--border-strong);">-</span>'}
  </td>
@@ -476,6 +756,9 @@
  </td>
  <td style="padding:10px 12px;text-align:center;">
  ${p.safe_harbor ? '<span style="font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(52,152,219,0.15);color:#3498db;">SH</span>' : '<span style="color:var(--border-strong);">-</span>'}
+ </td>
+ <td style="padding:10px 12px;text-align:center;">
+ ${killBtn}
  </td>
  </tr>`;
  }).join('');
@@ -490,9 +773,11 @@
  ${sortHeader('State', 'state')}
  ${sortHeader('Targets', 'targets', 'center')}
  ${sortHeader('Latest In-Scope', 'latest')}
+ <th style="padding:8px 12px;text-align:left;color:var(--text-muted);font-size:10px;font-weight:600;text-transform:uppercase;">Credentials</th>
  ${sortHeader('Bounty', 'bounty', 'center')}
  ${sortHeader('Payments', 'payments', 'center')}
  ${sortHeader('Safe Harbor', 'safe_harbor', 'center')}
+ <th style="padding:8px 12px;text-align:center;color:var(--text-muted);font-size:10px;font-weight:600;text-transform:uppercase;">Decision</th>
  </tr>
  </thead>
  <tbody>
@@ -514,17 +799,338 @@
  }
  }
 
+ // Theme tokens, not flat hex: the old palette was picked for the dark sheet
+ // and the green/yellow landed at 1.4-1.9:1 on the light theme's white cards.
  function stateTextColor(state) {
  switch (state) {
- case 'public_mode': return '#2ecc71';
- case 'soft_launched': return '#9b59b6';
- case 'open': return '#2ecc71';
- case 'launched': return '#2ecc71';
- case 'closed': return '#e74c3c';
- case 'paused': return '#f1c40f';
+ case 'public_mode': return 'var(--scope-in)';
+ case 'soft_launched': return 'var(--accent-purple)';
+ case 'open': return 'var(--scope-in)';
+ case 'launched': return 'var(--scope-in)';
+ case 'closed': return 'var(--scope-out)';
+ case 'paused': return 'var(--scope-paused)';
  default: return 'var(--text-muted)';
  }
  }
 
- window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, setSort, refreshNow, forceRefresh, testWatch };
+ // ── Program detail drawer ───────────────────────────────────────────────
+ // Clicking a program row opens a drawer (same tri-drawer look as the finding
+ // detail) with its in-scope assets, its findings, and — for admins — its
+ // test-credential status. Fed by GET /api/scope/program-detail.
+ const PD_SEV = { critical: '#e74c3c', high: '#e67e22', medium: '#f1c40f', low: '#3498db', info: '#888' };
+
+ // Open one program's drawer by (platform, handle) — used by the credential
+ // notifications, which deep-link to the program rather than the retired
+ // Credentials tab. Waits for the list if it hasn't loaded yet.
+ async function openByHandle(platform, handle) {
+ const want = `${String(platform || '').toLowerCase()}:${String(handle || '').toLowerCase()}`;
+ for (let i = 0; i < 40; i++) {
+ const hit = (programsData || []).find((p) => programKey(p) === want);
+ if (hit) { openProgramDetail(hit); return true; }
+ await new Promise((r) => setTimeout(r, 250));
+ }
+ if (window.showToast) window.showToast('info', 'Program not found', `${handle} isn't in the loaded program list.`);
+ return false;
+ }
+
+ async function openProgramDetail(p) {
+ let d;
+ try {
+ const qs = new URLSearchParams({ platform: p.platform || '', handle: p.handle || '', name: p.name || '' });
+ d = await window.apiFetch('/api/scope/program-detail?' + qs.toString());
+ } catch (e) {
+ if (window.showToast) window.showToast('error', 'Program detail', e.message || String(e));
+ return;
+ }
+ document.getElementById('program-detail-modal')?.remove();
+ const admin = isAdmin();
+ // Hall-of-Fame editor state (admin only): this program's labels, note, evidence.
+ const intelState = {
+ labels: Array.isArray(d.intel?.labels) ? d.intel.labels.slice() : [],
+ note: (d.intel && d.intel.note) || '',
+ evidence: Array.isArray(d.intel?.evidence) ? d.intel.evidence.map((e) => ({ ...e })) : [],
+ };
+ const opener = document.activeElement;
+ const href = safeHref(p.url);
+ const colors = PLATFORM_COLORS[p.platform] || PLATFORM_COLORS.h1;
+ const badge = esc(PLATFORM_LABELS[p.platform] || String(p.platform || '').toUpperCase());
+ const decision = decisionForProgram(p);
+ const meta = (k, val) => `<div><dt>${k}</dt><dd>${val}</dd></div>`;
+ const decisionCell = decision
+ ? `<span style="font-weight:700;color:${decision.decision === 'killed' ? '#e74c3c' : decision.decision === 'chosen' ? '#2ecc71' : '#f1c40f'}">${esc(decision.decision === 'killed' ? 'FAILED' : String(decision.decision || '').toUpperCase())}</span>${decision.reason ? ' · ' + esc(decision.reason) : ''}`
+ : '—';
+
+ const assets = Array.isArray(d.assets) ? d.assets : [];
+ const assetsHTML = assets.length
+ ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${assets.map((a) => `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(a)}">${esc(a)}</div>`).join('')}</div>`
+ : '<p class="tri-why fx-muted">No stored scope assets yet — run a scope sync to populate them.</p>';
+
+ const disc = d.discovered || {};
+ const discTotal = Number(disc.total) || 0;
+ const discRoots = Array.isArray(disc.roots) ? disc.roots : [];
+ const discSample = Array.isArray(disc.sample) ? disc.sample : [];
+ const discoveredHTML = discTotal
+ ? `<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;">${discTotal.toLocaleString()} subdomain${discTotal === 1 ? '' : 's'} in your corpus across ${discRoots.length} root${discRoots.length === 1 ? '' : 's'}:</div>
+ <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;">${discRoots.map((r) => `<span style="font-size:11px;padding:2px 7px;border-radius:4px;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);" title="${esc(r.domain)}">${esc(r.domain)} · ${(Number(r.count) || 0).toLocaleString()}</span>`).join('')}</div>
+ ${discSample.length ? `<div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${discSample.map((s) => `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(s)}">${esc(s)}</div>`).join('')}</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;">Sample of ${discSample.length}${discTotal > discSample.length ? ' of ' + discTotal.toLocaleString() : ''} — open the Subdomains tab for the full list.</div>` : ''}`
+ : '<p class="tri-why fx-muted">No discovered subdomains in your corpus for this scope yet.</p>';
+
+ const fd = d.findings || {};
+ const recent = Array.isArray(fd.recent) ? fd.recent : [];
+ const fcount = Number(fd.count) || 0;
+ const findingsHTML = fcount
+ ? `<div style="display:flex;flex-direction:column;gap:2px;">${recent.map((f) => {
+ const sev = String(f.severity || '').toLowerCase();
+ return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;border-bottom:1px solid var(--bg-raise);">
+ <span style="flex:0 0 auto;font-size:9px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:${PD_SEV[sev] || '#888'};">${esc(f.severity || '?')}</span>
+ <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);" title="${esc(f.title || '')}">${esc(f.title || '')}</span>
+ <span style="flex:0 0 auto;color:var(--text-muted);font-size:11px;">${esc(f.status || '')}</span>
+ </div>`;
+ }).join('')}
+ <button type="button" class="btn btn-secondary" data-act="findings" style="margin-top:10px;align-self:flex-start;">View all ${fcount} in Findings →</button></div>`
+ : '<p class="tri-why fx-muted">No findings recorded for this program yet.</p>';
+
+ let credsHTML = '';
+ if (admin) {
+ const cs = credByProgram[programKey(p)];
+ const crows = cs && Array.isArray(cs.rows) ? cs.rows : [];
+ const chip = (s) => {
+ const m = { claimed: ['#2ecc71', 'rgba(46,204,113,.14)', 'CLAIMED'], available: ['#22d3ee', 'rgba(34,211,238,.12)', 'AVAILABLE'], pool_empty: ['#fbbf24', 'rgba(251,191,36,.14)', 'POOL EMPTY'], blocked: ['var(--text-muted)', 'var(--bg-raise)', 'BLOCKED'], error: ['#f87171', 'rgba(248,113,113,.14)', 'ERROR'] }[s] || ['#a3a3a3', 'rgba(255,255,255,.06)', String(s || '').toUpperCase()];
+ return `<span style="font-size:9px;font-weight:700;padding:1px 6px;border-radius:4px;color:${m[0]};background:${m[1]};">${m[2]}</span>`;
+ };
+ const list = crows.map((r) => {
+ const reason = (r.last_error && r.status !== 'claimed') ? `<div style="font-size:10px;color:var(--text-muted);padding:0 0 5px 92px;line-height:1.4;">${esc(r.last_error)}</div>` : '';
+ return `<div style="border-bottom:1px solid var(--bg-raise);">
+ <div style="display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12px;">
+ <span style="flex:0 0 84px;color:var(--text-primary);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.account_label || '')}">${esc(r.account_label || '—')}</span>
+ <span style="flex:1;min-width:0;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.pool_name || '')}">${esc(r.pool_name || '')}</span>
+ ${chip(r.status)}
+ ${r.has_secret ? `<button type="button" class="btn btn-ghost btn-sm" data-act="reveal" data-cred-id="${r.id}" style="font-size:10px;padding:2px 8px;">Reveal</button>` : ''}
+ <button type="button" class="btn btn-ghost btn-sm" data-act="claim" data-cred-id="${r.id}" title="Re-sync / claim this program's credentials for this account" style="font-size:10px;padding:2px 8px;">${r.status === 'claimed' ? 'Re-sync' : 'Claim'}</button>
+ </div>${reason}</div>`;
+ }).join('');
+ const acOn = !!(d.credentials && d.credentials.auto_claim);
+ const acToggle = `<label title="When on, the daily sweep claims a credential set for each of your accounts on this program and retries empty pools." style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--text-secondary);cursor:pointer;margin-left:auto;white-space:nowrap;"><input type="checkbox" data-cred-watch ${acOn ? 'checked' : ''} style="cursor:pointer;"> Auto-claim daily</label>`;
+ const credHead = `<div style="display:flex;align-items:center;gap:8px;"><h3 style="margin:0;">Test credentials${crows.length ? ` (${crows.length})` : ''}</h3>${acToggle}</div>`;
+ // Hand-entered credentials. Most platforms hand these out through an API the
+ // sweep claims from; bugbounty.sa has none, and plenty of programs mail a set
+ // or post it in a comment. Both end up in the same stored row, so Reveal and
+ // the MCP tools treat them identically.
+ const mcInp = 'background:var(--bg-raise);border:1px solid var(--border);border-radius:6px;padding:5px 8px;color:var(--text-primary);font-size:11px;box-sizing:border-box;';
+ const manualForm = `<details style="margin-top:8px;">
+ <summary style="cursor:pointer;font-size:11px;color:var(--text-muted);">Add a credential by hand</summary>
+ <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+ <div style="font-size:10px;color:var(--text-muted);line-height:1.45;">For a set the program gave you directly — ${esc(PLATFORM_NAMES[p.platform] || p.platform || 'this platform')} ${p.platform === 'sa' ? 'has no credential API' : 'may still grant some by mail or in a comment'}. Stored like a claimed one; Reveal is audited.</div>
+ <input data-mc="pool" placeholder="Which set is this? e.g. admin user — optional" style="${mcInp}">
+ <input data-mc="login" placeholder="login / email" style="${mcInp}" autocomplete="off">
+ <input data-mc="secret" type="password" placeholder="password / token" style="${mcInp}" autocomplete="new-password">
+ <input data-mc="note" placeholder="note — how it was granted, optional" style="${mcInp}">
+ <button type="button" class="btn btn-primary btn-sm" data-act="cred-manual" style="align-self:flex-start;font-size:11px;">Store credential</button>
+ </div>
+ </details>`;
+ credsHTML = crows.length
+ ? `<section class="tri-sec">${credHead}${list}<div id="pd-cred-reveal" style="margin-top:8px;"></div>${manualForm}</section>`
+ : `<section class="tri-sec">${credHead}<p class="tri-why fx-muted">No credentials discovered for this program yet${acOn ? ' — opted into auto-claim; the daily sweep will claim when a set is available' : ''}.${p.platform === 'sa' ? ' bugbounty.sa publishes no credential API — add the set the program gave you below.' : ' Run a credential scan from the Programs header, or set a session in Settings.'}</p><div id="pd-cred-reveal" style="margin-top:8px;"></div>${manualForm}</section>`;
+ }
+
+ const overlay = document.createElement('div');
+ overlay.id = 'program-detail-modal';
+ overlay.className = 'tri-overlay';
+ overlay.innerHTML = `
+ <div class="tri-drawer" role="dialog" aria-modal="true" aria-label="Program detail">
+ <div class="tri-dhead"><div class="tri-dtop">
+ <h2 class="tri-dtitle">${esc(p.name || p.handle || 'Program')}</h2>
+ <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${colors.accent}"></span>${badge}</span>
+ ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">Open ${window.uiIcon('external')}</a>` : ''}
+ <button type="button" class="tri-x" data-act="close" aria-label="Close">×</button>
+ </div></div>
+ <div class="tri-dbody">
+ <dl class="tri-meta">
+ ${meta('Platform', esc(PLATFORM_NAMES[p.platform] || PLATFORM_LABELS[p.platform] || p.platform || '—') + (p.external_platform ? ' · ' + esc(p.external_platform) : ''))}
+ ${meta('Handle', esc(p.handle || '—'))}
+ ${meta('State', esc(STATE_LABELS[p.state] || p.state || '—'))}
+ ${meta('Bounty', p.offers_bounties ? ('yes' + (p.currency ? ' · ' + esc(String(p.currency).toUpperCase()) : '')) : 'no')}
+ ${meta('Safe harbor', p.safe_harbor ? 'yes' : 'no')}
+ ${meta('Scope targets', String(Number(d.scope_targets) || assets.length))}
+ ${meta('Latest scope change', esc(relativeAge(p.latest_target_updated_at) || '—'))}
+ ${meta('Decision', decisionCell)}
+ </dl>
+ <section class="tri-sec"><h3>Scope / assets (${assets.length})</h3>${assetsHTML}</section>
+ <section class="tri-sec" id="pd-policy"><h3>Policy</h3><p class="tri-why fx-muted">Loading policy…</p></section>
+ <section class="tri-sec"><h3>Discovered subdomains${discTotal ? ' (' + discTotal.toLocaleString() + ')' : ''}</h3>${discoveredHTML}</section>
+ <section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>
+ ${credsHTML}
+ ${admin ? '<section class="tri-sec" id="pd-intel"></section>' : ''}
+ </div>
+ </div>`;
+ document.body.appendChild(overlay);
+
+ // Policy loads lazily so the drawer opens instantly (the fetch hits the platform).
+ (async () => {
+ const sec = overlay.querySelector('#pd-policy');
+ if (!sec) return;
+ try {
+ const qp = new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' });
+ const pol = await window.apiFetch('/api/scope/program-policy?' + qp.toString());
+ const link = pol && pol.url ? `<a href="${safeHref(pol.url)}" target="_blank" rel="noopener" style="color:var(--accent-primary);text-decoration:none;font-size:11px;">View full policy ${window.uiIcon('external')}</a>` : '';
+ if (pol && pol.text) {
+ sec.innerHTML = `<h3>Policy</h3><div style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:10px;font-size:12px;line-height:1.5;color:var(--text-secondary);white-space:pre-wrap;word-break:break-word;">${esc(pol.text)}</div>${link ? `<div style="margin-top:6px;">${link}</div>` : ''}`;
+ } else {
+ sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">Policy text isn't available here${link ? ' — ' : '.'}${link}</p>`;
+ }
+ } catch (e) {
+ sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">Couldn't load policy.</p>`;
+ }
+ })();
+
+ const close = () => { document.removeEventListener('keydown', onKey, true); overlay.remove(); if (opener && opener.focus && document.contains(opener)) opener.focus(); };
+ function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+ document.addEventListener('keydown', onKey, true);
+ overlay.addEventListener('click', (e) => {
+ if (e.target === overlay) { close(); return; }
+ const btn = e.target.closest ? e.target.closest('[data-act]') : null;
+ if (!btn) return;
+ const act = btn.getAttribute('data-act');
+ if (act === 'close') { close(); return; }
+ if (act === 'findings') { close(); if (window.FindingsPage && window.FindingsPage.focusProgram) window.FindingsPage.focusProgram(p.platform, (d.findings && d.findings.program_value) || p.name); else if (window.navigateTo) window.navigateTo('findings'); return; }
+ if (act === 'reveal') {
+ const id = btn.getAttribute('data-cred-id'); const box = overlay.querySelector('#pd-cred-reveal');
+ btn.disabled = true; btn.textContent = '…';
+ window.apiFetch('/api/credentials/reveal?id=' + encodeURIComponent(id)).then((rc) => {
+ if (box) box.innerHTML = `<div style="font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;background:var(--bg-raise);border:1px solid var(--border);border-radius:8px;padding:8px;word-break:break-all;display:flex;flex-direction:column;gap:3px;"><div><span style="color:var(--text-muted);">login:</span> ${esc(rc.login || '—')}</div><div><span style="color:var(--text-muted);">secret:</span> ${esc(rc.secret || '—')}</div></div>`;
+ btn.disabled = false; btn.textContent = 'Reveal';
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Reveal failed', (err && err.message) || String(err)); btn.disabled = false; btn.textContent = 'Reveal'; });
+ return;
+ }
+ if (act === 'cred-manual') {
+ const val = (k) => { const f = overlay.querySelector(`[data-mc="${k}"]`); return f ? f.value : ''; };
+ if (!val('login').trim() && !val('secret')) { if (window.showToast) window.showToast('info', 'Nothing to store', 'Enter a login and/or a secret.'); return; }
+ btn.disabled = true; btn.textContent = 'Storing…';
+ window.apiPost('/api/credentials/manual', {
+ platform: p.platform, program_slug: p.handle, program_title: p.name,
+ pool_name: val('pool').trim(), login: val('login').trim(), secret: val('secret'), note: val('note').trim(),
+ }).then(() => {
+ if (window.showToast) window.showToast('success', 'Credential stored', `${p.handle} — reveal it from this list.`);
+ loadCredentials(); close(); openProgramDetail(p);
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Store failed', (err && err.message) || String(err)); btn.disabled = false; btn.textContent = 'Store credential'; });
+ return;
+ }
+ if (act === 'claim') {
+ const id = btn.getAttribute('data-cred-id');
+ btn.disabled = true; btn.textContent = '…';
+ window.apiPost('/api/credentials/claim', { id: Number(id) }).then((res) => {
+ const o = res && res.outcome;
+ if (window.showToast) window.showToast((o && o.level) || 'success', 'Credentials', (o && o.message) || 'Synced for this program.');
+ loadCredentials(); close(); openProgramDetail(p);
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Claim failed', (err && err.message) || String(err)); btn.disabled = false; btn.textContent = 'Claim'; });
+ return;
+ }
+ });
+
+ // Auto-claim opt-in toggle (admins only): opt this program into the daily
+ // credential sweep. Keyed on (platform, handle) — the same key the sweep and
+ // program-detail use. A 'change' listener (not the click handler above) so the
+ // checkbox's new state is read reliably.
+ overlay.addEventListener('change', (e) => {
+ const cb = e.target && e.target.closest ? e.target.closest('[data-cred-watch]') : null;
+ if (!cb) return;
+ const on = cb.checked;
+ cb.disabled = true;
+ window.apiPost('/api/credentials/watch', { platform: p.platform, program_slug: p.handle, auto_claim: on })
+ .then(() => { if (window.showToast) window.showToast('success', on ? 'Auto-claim on' : 'Auto-claim off', on ? `${p.handle} — the daily sweep will claim for every account.` : `${p.handle} — removed from the sweep.`); cb.disabled = false; })
+ .catch((err) => { if (window.showToast) window.showToast('error', 'Update failed', (err && err.message) || String(err)); cb.checked = !on; cb.disabled = false; });
+ });
+
+ // Hall-of-Fame labels & notes editor (admins only). The section element
+ // persists across re-renders; only its innerHTML is swapped, so the
+ // delegated click handler below survives.
+ const intelSec = overlay.querySelector('#pd-intel');
+ if (intelSec) {
+ const intelSyncFromDOM = () => { const n = intelSec.querySelector('#pd-intel-note'); if (n) intelState.note = n.value; };
+ const curatedSlugs = intelLabelDefs.map((x) => x.slug);
+ const intelEditorHTML = () => {
+ const curated = intelLabelDefs.map((def) => {
+ const active = intelState.labels.includes(def.slug);
+ const drives = def.drives_pipeline;
+ const bg = active ? (drives ? 'rgba(46,204,113,0.2)' : 'var(--accent-primary)') : 'var(--bg-raise)';
+ const fg = active ? (drives ? '#2ecc71' : '#fff') : 'var(--text-secondary)';
+ const bd = active && drives ? '#2ecc71' : 'var(--border)';
+ return `<button type="button" data-intel="toggle" data-label="${esc(def.slug)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(def.meaning)}" style="cursor:pointer;font-size:11px;font-weight:600;padding:3px 9px;border-radius:5px;background:${bg};color:${fg};border:1px solid ${bd};">${drives ? window.uiIcon('zap', 11) + ' ' : ''}${esc(def.display)}${active ? ' ' + window.uiIcon('check', 11) : ''}</button>`;
+ }).join(' ');
+ const custom = intelState.labels.filter((l) => !curatedSlugs.includes(l)).map((l) =>
+ `<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:3px 7px;border-radius:5px;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);">${esc(l)} <button type="button" data-intel="rmlabel" data-label="${esc(l)}" title="remove" style="background:none;border:none;color:var(--text-faint);cursor:pointer;padding:0;font-size:13px;line-height:1;">×</button></span>`).join(' ');
+ const evRows = intelState.evidence.map((e, i) => {
+ const meta = [e.outcome, e.severity, e.bounty].filter(Boolean).map(esc).join(' · ');
+ const link = e.url ? `<a href="${safeHref(e.url)}" target="_blank" rel="noopener" style="color:var(--accent-primary);text-decoration:none;">${esc(e.url)}</a>` : '';
+ return `<div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;">
+ <span style="flex:1;min-width:0;font-size:11px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${link}${link && meta ? ' — ' : ''}${meta}</span>
+ <button type="button" data-intel="rmev" data-i="${i}" style="flex:0 0 auto;background:none;border:1px solid var(--border);border-radius:4px;color:var(--text-faint);cursor:pointer;font-size:10px;padding:1px 6px;">remove</button>
+ </div>`;
+ }).join('');
+ const inStyle = 'background:var(--bg-raise);border:1px solid var(--border);border-radius:6px;padding:5px 9px;color:var(--text-primary);font-size:11px;';
+ return `<h3>Hall of Fame — labels &amp; notes</h3>
+ <p class="tri-why"><strong>${window.uiIcon('zap', 12)} accepts-version-only</strong> drives the pipeline: version-only High/Critical CVE templates run a targeted pass against this program's scope hosts. The rest are intelligence for you.</p>
+ <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">${curated}</div>
+ ${custom ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">${custom}</div>` : ''}
+ <div style="display:flex;gap:6px;margin-bottom:10px;">
+ <input type="text" id="pd-intel-newlabel" placeholder="custom-label" style="flex:1;${inStyle}" />
+ <button type="button" data-intel="addlabel" class="btn btn-ghost">Add label</button>
+ </div>
+ <textarea id="pd-intel-note" rows="3" placeholder="Why — e.g. 'Paid High for PHP 8.4.26 version + reachability on a same-day CVE.'" style="width:100%;box-sizing:border-box;${inStyle}resize:vertical;margin-bottom:10px;">${esc(intelState.note)}</textarea>
+ <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Evidence — back a label with a real outcome:</div>
+ ${evRows}
+ <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-bottom:10px;">
+ <input type="text" id="pd-ev-url" placeholder="report URL" style="flex:2;min-width:130px;${inStyle}" />
+ <input type="text" id="pd-ev-sev" placeholder="severity" style="flex:1;min-width:70px;${inStyle}" />
+ <input type="text" id="pd-ev-out" placeholder="outcome" style="flex:1;min-width:80px;${inStyle}" />
+ <button type="button" data-intel="addev" class="btn btn-ghost">Add</button>
+ </div>
+ <button type="button" data-intel="save" class="btn btn-primary">Save labels &amp; notes</button>`;
+ };
+ const rerenderIntel = () => { intelSec.innerHTML = intelEditorHTML(); };
+ rerenderIntel();
+ intelSec.addEventListener('click', (e) => {
+ const btn = e.target.closest ? e.target.closest('[data-intel]') : null;
+ if (!btn) return;
+ const iact = btn.getAttribute('data-intel');
+ intelSyncFromDOM();
+ if (iact === 'toggle') { const l = btn.getAttribute('data-label'); const i = intelState.labels.indexOf(l); if (i >= 0) intelState.labels.splice(i, 1); else intelState.labels.push(l); rerenderIntel(); return; }
+ if (iact === 'rmlabel') { const l = btn.getAttribute('data-label'); intelState.labels = intelState.labels.filter((x) => x !== l); rerenderIntel(); return; }
+ if (iact === 'addlabel') { const inp = intelSec.querySelector('#pd-intel-newlabel'); const v = (inp && inp.value || '').trim().toLowerCase(); if (v && !intelState.labels.includes(v)) intelState.labels.push(v); rerenderIntel(); return; }
+ if (iact === 'rmev') { const i = parseInt(btn.getAttribute('data-i'), 10); if (!isNaN(i)) intelState.evidence.splice(i, 1); rerenderIntel(); return; }
+ if (iact === 'addev') {
+ const url = (intelSec.querySelector('#pd-ev-url')?.value || '').trim();
+ const sev = (intelSec.querySelector('#pd-ev-sev')?.value || '').trim();
+ const out = (intelSec.querySelector('#pd-ev-out')?.value || '').trim();
+ if (url || sev || out) intelState.evidence.push({ url, severity: sev, outcome: out });
+ rerenderIntel(); return;
+ }
+ if (iact === 'save') {
+ window.apiPost('/api/programs/intel', {
+ platform: p.platform, program: p.handle, program_name: p.name || p.handle,
+ labels: intelState.labels, note: intelState.note, evidence: intelState.evidence,
+ }).then(() => {
+ if (window.showToast) window.showToast('success', 'Saved', `${p.name || p.handle} — labels & notes updated.`);
+ loadIntel();
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Save failed', err?.message || String(err)); });
+ return;
+ }
+ });
+ }
+ const x = overlay.querySelector('[data-act="close"]'); if (x) x.focus();
+ }
+
+ // Row click opens the detail drawer — but not when the click lands on the name
+ // link or an action button (Kill), which keep their own behavior.
+ document.addEventListener('click', (ev) => {
+ const t = ev.target;
+ if (!t || typeof t.closest !== 'function') return;
+ const row = t.closest('.program-row');
+ if (!row || t.closest('a, button')) return;
+ const key = row.getAttribute('data-prog-key');
+ const p = key && programsData.find((x) => programKey(x) === key);
+ if (p) openProgramDetail(p);
+ });
+
+ window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
 })();

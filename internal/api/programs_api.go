@@ -217,9 +217,11 @@ func apiListPrograms(c *gin.Context) {
 		"has_h1_token":   accounts.Count("h1") > 0,
 		"has_bc_token":   accounts.Count("bc") > 0,
 		"has_it_token":   accounts.Count("it") > 0,
+		"has_sa_source":  hasSASource(),
 		"h1_accounts":    accounts.Count("h1"),
 		"bc_accounts":    accounts.Count("bc"),
 		"it_accounts":    accounts.Count("it"),
+		"sa_accounts":    accounts.Count("sa"),
 		"scope_included": includeScope,
 		"warm":           false,
 	})
@@ -244,7 +246,7 @@ var (
 // The returned slice is shared — callers must copy before mutating/sorting.
 func fetchProgramsLiveShared(platform string, bbpOnly, includeScope bool) []ProgramSummary {
 	switch platform {
-	case "all", "h1", "hackerone", "bc", "bugcrowd", "it", "intigriti", "ywh", "yeswehack":
+	case "all", "h1", "hackerone", "bc", "bugcrowd", "it", "intigriti", "ywh", "yeswehack", "sa", "bugbounty.sa":
 	default:
 		return nil // unknown filter matches nothing; never key the memo on arbitrary input
 	}
@@ -343,6 +345,22 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 		}()
 	}
 
+	if platform == "all" || platform == "sa" || platform == "bugbounty.sa" {
+		wg.Add(1)
+		go func() {
+			defer utils.RecoverPanic("programs-live:sa")
+			defer wg.Done()
+			progs, err := fetchSAPrograms(bbpOnly)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error fetching bugbounty.sa programs: %v\n", err)
+				return
+			}
+			mu.Lock()
+			allPrograms = append(allPrograms, progs...)
+			mu.Unlock()
+		}()
+	}
+
 	wg.Wait()
 	return allPrograms
 }
@@ -377,6 +395,10 @@ func serveProgramsPayload(c *gin.Context, payload programsCachePayload, platform
 			if p.Platform == "ha" {
 				programs = append(programs, p)
 			}
+		case "sa", "bugbounty.sa":
+			if p.Platform == "sa" {
+				programs = append(programs, p)
+			}
 		}
 	}
 
@@ -393,6 +415,7 @@ func serveProgramsPayload(c *gin.Context, payload programsCachePayload, platform
 		"has_it_token":   payload.HasITToken,
 		"has_ywh_token":  payload.HasYWHToken,
 		"has_ha_token":   payload.HasHAToken,
+		"has_sa_source":  payload.HasSASource,
 		"scope_included": true,
 		"warm":           true,
 		"stale":          stale,

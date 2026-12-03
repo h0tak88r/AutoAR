@@ -2,7 +2,6 @@ package db
 
 import (
 	"fmt"
-	"github.com/h0tak88r/AutoAR/internal/logger"
 )
 
 // GetSetting retrieves a setting value by key.
@@ -28,21 +27,6 @@ func GetAllSettings() (map[string]string, error) {
 		return nil, err
 	}
 	return dbInstance.GetAllSettings()
-}
-
-// BulkSetSettings stores multiple key/value pairs atomically.
-func BulkSetSettings(settings map[string]string) error {
-	if err := Init(); err != nil {
-		return err
-	}
-	var lastErr error
-	for k, v := range settings {
-		if err := dbInstance.SetSetting(k, v); err != nil {
-			logger.GetLogger().Warnf("[WARN] Failed to save setting %s: %v", k, err)
-			lastErr = err
-		}
-	}
-	return lastErr
 }
 
 // GetSettingOr returns the setting value or the provided default if not found.

@@ -21,18 +21,15 @@ var revealDenyKeys = map[string]bool{
 	"H1_USERNAME": true,
 }
 
-// revealableEnvKeySet is the allowlist the reveal endpoint serves: every
-// persisted env key except the deny set. Anything outside it 404s, so the
-// endpoint can never be used to probe arbitrary env vars.
-var revealableEnvKeySet = func() map[string]bool {
-	m := make(map[string]bool, len(persistedEnvKeys))
-	for _, k := range persistedEnvKeys {
-		if !revealDenyKeys[k] {
-			m[k] = true
-		}
-	}
-	return m
-}()
+// revealableEnvKey is the allowlist the reveal endpoints serve: every persisted
+// env key except the deny set. Anything outside it 404s, so the endpoint can
+// never be used to probe arbitrary env vars. Evaluated at call time, not frozen
+// in a var initializer — settings_persist's init() folds the subfinder provider
+// keys into persistedEnvSet after package vars initialize, and those keys
+// (SecurityTrails, Chaos, GitHub, …) must be revealable too.
+func revealableEnvKey(key string) bool {
+	return persistedEnvSet[key] && !revealDenyKeys[key]
+}
 
 // GET /api/config/reveal?key=NAME — returns the current value of one
 // allowlisted secret so the Settings page can offer copy-to-clipboard.
@@ -44,7 +41,7 @@ func apiRevealEnvSecret(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing key"})
 		return
 	}
-	if !revealableEnvKeySet[key] {
+	if !revealableEnvKey(key) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "unknown or non-revealable key"})
 		return
 	}

@@ -10,8 +10,11 @@
 (() => {
  'use strict';
 
- const esc = v => (typeof window.esc === 'function' ? window.esc(v) : String(v ?? ''));
- const escAttr = v => (typeof window.escAttr === 'function' ? window.escAttr(v) : String(v ?? ''));
+ // Fallbacks escape — never the identity: findings rows render scan-derived
+ // text (hostnames, titles, matched values) straight into innerHTML.
+ const escFallback = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+ const esc = v => (typeof window.esc === 'function' ? window.esc(v) : escFallback(v));
+ const escAttr = v => (typeof window.escAttr === 'function' ? window.escAttr(v) : escFallback(v));
  const reg = () => window.ModuleRegistry; // lazy ref — registry loads before this file
 
  /* ── HTTP status colour (reused from result-tables) ──────────────────────── */
@@ -138,18 +141,19 @@
  <span style="${MONO}font-size:11.5px;font-weight:600;color:var(--text-primary)" title="${esc(t)}">${esc(t)}</span></td>`;
  },
 
- /* coloured pill badge */
+ /* coloured pill badge. The tint and border come from color-mix rather than
+    hex concatenation (${color}1a), so a caller can pass a theme token. */
  'badge-pill'(v, col) {
- const { label, color } = typeof v === 'object' ? v : { label: String(v ?? ''), color: '#a78bfa' };
+ const { label, color } = typeof v === 'object' ? v : { label: String(v ?? ''), color: 'var(--accent-purple)' };
  return `<td style="${BASE}${W(col)}${ALIGN(col)}">
- <span style="background:${color}1a;border:1px solid ${color}55;color:${color};
+ <span style="background:color-mix(in srgb, ${color} 12%, transparent);border:1px solid color-mix(in srgb, ${color} 34%, transparent);color:${color};
  font-size:10px;font-weight:700;padding:2px 8px;border-radius:12px;
  white-space:nowrap">${esc(label)}</span></td>`;
  },
 
  /* small label badge (e.g. "JS") with custom bg/color */
  'label-badge'(v, col) {
- const { label, bg, color } = typeof v === 'object' ? v : { label: String(v??''), bg:'rgba(255,255,255,.06)', color:'#a3a3a3' };
+ const { label, bg, color } = typeof v === 'object' ? v : { label: String(v??''), bg:'var(--bg-raise)', color:'var(--text-muted)' };
  return `<td style="${BASE}${W(col)}${ALIGN(col)}">
  <span style="background:${bg};color:${color};font-size:9px;font-weight:800;
  padding:2px 7px;border-radius:4px">${esc(label)}</span></td>`;
@@ -218,7 +222,7 @@
  }).join('');
 
  return `<tr id="${escAttr(rowId)}" style="display:none">
- <td colspan="${colCount}" style="padding:0;border-top:1px solid rgba(255,255,255,.07)">
+ <td colspan="${colCount}" style="padding:0;border-top:1px solid var(--border)">
  <div style="padding:14px 20px;background:var(--bg-sunken);
  display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
  gap:12px 20px">${cells}</div>
@@ -251,7 +255,7 @@
  const rowId = hasDetail ? `dr-${idx}-${Math.random().toString(36).slice(2, 7)}` : '';
 
  /* zebra stripe */
- const zebra = idx % 2 ? 'background:rgba(255,255,255,.012)' : '';
+ const zebra = idx % 2 ? 'background:var(--bg-zebra)' : '';
 
  /* click handler — only toggle detail if it exists */
  const clickHandler = hasDetail

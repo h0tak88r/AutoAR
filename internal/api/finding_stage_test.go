@@ -1,0 +1,71 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+func TestFindingSetStage(t *testing.T) {
+	withTestSQLite(t)
+	f := &db.Finding{Title: "stage me", FKey: "k-stage", Status: "discovered", Severity: "high"}
+	if err := db.CreateFinding(f); err != nil {
+		t.Fatal(err)
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/findings/:id/stage", apiFindingSetStage)
+	set := func(stage string) int {
+		body, _ := json.Marshal(map[string]string{"stage": stage})
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/findings/%d/stage", f.ID), bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	if c := set("not_reportable"); c != 200 {
+		t.Fatalf("not_reportable: %d", c)
+	}
+	g, _ := db.GetFinding(f.ID)
+	if g.Status != "rejected" || g.AI == nil || g.AI.HumanVerdict != "false_positive" {
+		t.Fatalf("not_reportable → status=%s ai=%+v", g.Status, g.AI)
+	}
+
+	set("reportable")
+	if g, _ = db.GetFinding(f.ID); g.Status != "validated" {
+		t.Errorf("reportable → status=%s, want validated", g.Status)
+	}
+
+	set("not_reviewed")
+	if g, _ = db.GetFinding(f.ID); g.Status != "discovered" || (g.AI != nil && g.AI.HumanVerdict != "") {
+		t.Errorf("not_reviewed → status=%s ai=%+v", g.Status, g.AI)
+	}
+
+	// A reminder is an independent axis: setting a label must not clear it.
+	soon := time.Now().UTC().Add(48 * time.Hour).Unix()
+	if err := db.SetFindingReminder(f.ID, soon); err != nil {
+		t.Fatal(err)
+	}
+	set("reported")
+	if g, _ = db.GetFinding(f.ID); g.Status != "submitted" {
+		t.Errorf("reported → status=%s, want submitted", g.Status)
+	}
+	if g.RemindAt != soon {
+		t.Errorf("setting a label must leave the reminder alone: got %d, want %d", g.RemindAt, soon)
+	}
+
+	// The retired nine-stage vocabulary is no longer settable → 400.
+	for _, dead := range []string{"due", "later", "needs_impact", "needs_review", "true_positive", "false_positive"} {
+		if c := set(dead); c != http.StatusBadRequest {
+			t.Errorf("retired stage %q = %d, want 400", dead, c)
+		}
+	}
+}

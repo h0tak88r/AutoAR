@@ -9,10 +9,8 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// The legacy /scan/:scan_id routes carry the id in scan_id, not id: the
-// ownership gate must still apply to them (and to mutations).
 func TestOwnScanOnlyCoversLegacyParam(t *testing.T) {
-	setupUsersTestDB(t)
+	setupCredsTestDB(t)
 	if err := db.CreateScan(&db.ScanRecord{ScanID: "legacy-own", Target: "example.com", ScanType: "domain", CreatedBy: "alice"}); err != nil {
 		t.Fatal(err)
 	}

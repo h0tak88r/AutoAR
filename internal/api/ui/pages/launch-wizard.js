@@ -18,8 +18,6 @@
  blurb: 'Enumerate roots, hosts, optional nuclei. Collect-only mode just fills the asset DB.' },
  { id: 'ports', cat: 'Asset discovery', title: 'Port Surface', accent: '#22d3ee', badge: 'corpus',
  blurb: 'naabu top-100 ports over every live host (or one root) — unlocks appliance/gateway CVEs.' },
- { id: 'php2shell', cat: 'Vulnerabilities', title: 'php2shell (CVE-2026-109618/19)', accent: '#ef4444', badge: 'corpus',
- blurb: 'PHP version + presence + session-injection primitive scan for CVE-2026-109618/109619. PHP-only mode probes just the fingerprinted PHP hosts (fast — wins the dup race); clear it for the whole corpus. Creates findings rows for vulnerable hosts.' },
  // ── Subdomain intel ──
  { id: 'subdomains', cat: 'Subdomain intel', title: 'Subdomain Enumeration', accent: '#a78bfa', badge: 'per-domain',
  blurb: 'Passive sources only (no workflow) — fast asset list for a domain.' },
@@ -54,17 +52,13 @@
  { id: 'nuclei-domain', cat: 'Vulnerabilities', title: 'Nuclei (domain)', accent: '#9333ea', badge: 'per-domain',
  blurb: 'Full nuclei suite over one domain — mode picks the template set.' },
  { id: 'zerodays', cat: 'Vulnerabilities', title: 'Zerodays', accent: '#ef4444', badge: 'per-domain',
- blurb: 'React2Shell / MongoDB exposed / WP zeroday checks for a domain.' },
+ blurb: 'React2Shell / MongoDB / WP zeroday checks for a domain, plus opt-in CVE verifiers (smarty, zammad, php2shell) — blank domain runs the verifiers corpus-wide.' },
  { id: 'misconfig', cat: 'Vulnerabilities', title: 'Cloud Misconfig', accent: '#f59e0b', badge: 'per-domain',
  blurb: 'Cloud misconfiguration scan across a domain assets.' },
  { id: 'asr', cat: 'Vulnerabilities', title: 'ASR', accent: '#fb7185', badge: 'per-domain',
  blurb: 'Attack Surface Reduction sweep (mode 0/1/2) for a domain.' },
  { id: 'mcp-discovery', cat: 'Vulnerabilities', title: 'MCP Discovery', accent: '#4ade80', badge: 'per-domain',
  blurb: 'Find exposed MCP (Model Context Protocol) endpoints on a domain.' },
- { id: 'smarty', cat: 'Vulnerabilities', title: 'Smarty Verifier', accent: '#f59e0b', badge: 'verifier',
- blurb: 'CVE-2026-82531 cache-poisoning verifier (computed-output, benign). Blank hosts = full corpus.' },
- { id: 'zammad', cat: 'Vulnerabilities', title: 'Zammad Verifier', accent: '#ef4444', badge: 'verifier',
- blurb: 'CVE-2026-102489 WebSocket session-disclosure probe. Blank hosts = full corpus.' },
  // ── Cloud & code ──
  { id: 'firebase', cat: 'Cloud & code', title: 'Firebase', accent: '#fbbf24', badge: 'per-domain',
  blurb: 'Firebase misconfiguration exposure (open DB/rules) for a domain.' },
@@ -123,7 +117,11 @@
  'mcp-discovery': domainForm,
  misconfig: domainForm,
  firebase: domainForm,
- zerodays: domainForm,
+ zerodays: () => input('wiz-domain', 'Domain (blank = corpus, only with a verifier below)') +
+ `<div style="font-size:10.5px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text-muted);margin:4px 0 8px">Extra CVE verifiers (corpus-capable)</div>` +
+ check('wiz-z-smarty', 'Smarty cache-poisoning (CVE-2026-82531)') +
+ check('wiz-z-zammad', 'Zammad WS session disclosure (CVE-2026-102489)') +
+ check('wiz-z-php2shell', 'php2shell session-fixation (CVE-2026-109618/19)'),
  asr: () => domainForm() + select('wiz-mode', [['2', 'mode 2 (default)'], ['0', 'mode 0'], ['1', 'mode 1']], 'width:180px'),
  'nuclei-domain': () => domainForm() + select('wiz-mode', NUCLEI_MODES, 'width:260px'),
  s3: () => input('wiz-bucket', 'Bucket name (without s3://)') + input('wiz-region', 'Region (default us-east-1)'),
@@ -145,13 +143,7 @@
  check('wiz-newonly', 'New roots only (skip roots that already have subdomains)', true) +
  check('wiz-collectonly', 'Collect only (no nuclei — just fill assets)') +
  area('wiz-template', 'Optional nuclei template (blank = default)'),
- smarty: () =>
- area('wiz-hosts', 'Hosts, one per line (blank = ALL live hosts)') +
- input('wiz-params', 'Custom param names (comma-separated, optional)'),
- zammad: () => area('wiz-hosts', 'Hosts, one per line (blank = ALL live hosts)'),
  ports: () => input('wiz-root', 'Root domain (optional — blank = ALL live hosts)'),
- php2shell: () => input('wiz-root', 'Root domain (optional — blank = ALL live hosts)') +
- check('wiz-php-only', 'PHP-fingerprinted hosts only (fast — recommended for the dup race)', true),
  };
 
  let current = null;
@@ -217,7 +209,7 @@
  urls: ['urls', 'domain'], js: ['js', 'domain'], 'js-endpoints': ['js-endpoints', 'domain'],
  reflection: ['reflection', 'domain'], gf: ['gf', 'domain'], tech: ['tech', 'domain'],
  backup: ['backup', 'domain'], 'mcp-discovery': ['mcp-discovery', 'domain'],
- misconfig: ['misconfig', 'domain'], firebase: ['firebase', 'domain'], zerodays: ['zerodays', 'domain'],
+ misconfig: ['misconfig', 'domain'], firebase: ['firebase', 'domain'],
  };
  switch (current.id) {
  case 'discover':
@@ -241,22 +233,26 @@
  template: val('wiz-template') || undefined,
  };
  break;
- case 'smarty':
- endpoint = '/api/smarty/run';
- payload = { hosts: list('wiz-hosts'), params: val('wiz-params') ? val('wiz-params').split(',').map((s) => s.trim()).filter(Boolean) : undefined, name };
- break;
  case 'ports':
  endpoint = '/api/ports/run';
  payload = { root: val('wiz-root') || undefined, name };
  break;
- case 'php2shell':
- endpoint = '/api/scan/php2shell/run';
- payload = { root: val('wiz-root') || undefined, name, php_only: chk('wiz-php-only') };
+ case 'zerodays': {
+ const ver = [];
+ if (chk('wiz-z-smarty')) ver.push('CVE-2026-82531');
+ if (chk('wiz-z-zammad')) ver.push('CVE-2026-102489');
+ if (chk('wiz-z-php2shell')) ver.push('CVE-2026-109618', 'CVE-2026-109619');
+ endpoint = '/scan/zerodays';
+ if (!domain) {
+ if (!ver.length) throw new Error('Domain is required (or pick a corpus verifier below)');
+ payload = { cves: ver }; // verifier-only corpus run
+ } else if (ver.length) {
+ payload = { domain, cves: ['CVE-2025-55182', 'CVE-2025-14847', 'CVE-2026-63030', ...ver] };
+ } else {
+ payload = { domain }; // core defaults, unchanged
+ }
  break;
- case 'zammad':
- endpoint = '/api/zammad/run';
- payload = { hosts: list('wiz-hosts'), name };
- break;
+ }
  case 'nuclei-domain':
  if (!domain) throw new Error('Domain is required');
  endpoint = '/scan/nuclei';

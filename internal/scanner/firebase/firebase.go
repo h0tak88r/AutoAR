@@ -409,7 +409,7 @@ func scanHost(client *http.Client, host string, aggressive bool) []Finding {
 	// and bucket names come from the target's own config — escape them.
 	for _, f := range findings {
 		if (f.Severity == "critical" || f.Severity == "high") && utils.MonitorWebhookConfigured() {
-			go utils.SendMonitorWebhook(fmt.Sprintf("🔥 **Firebase exposure** [%s]\n**%s**\n%s\n%s",
+			go utils.SendMonitorWebhook(fmt.Sprintf("**Firebase exposure** [%s]\n**%s**\n%s\n%s",
 				strings.ToUpper(f.Severity), utils.DiscordEscapeTrunc(f.Title, 300), utils.DiscordEscape(host), utils.DiscordEscapeTrunc(f.URL, 300)))
 		}
 	}

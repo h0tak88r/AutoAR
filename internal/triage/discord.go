@@ -17,8 +17,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
-var sevEmoji = map[string]string{"critical": "🟣", "high": "🔴", "medium": "🟠", "low": "🟡"}
-
 // DiscordMessage renders the alert text for a reportable verdict. Every value
 // that came from the target, the template or the model is escaped, so a
 // hostile page can't inject mentions or masked links into the channel.
@@ -29,24 +27,24 @@ func DiscordMessage(rec *db.TriageRecord, cfg Config) string {
 	}
 	esc := utils.DiscordEscapeTrunc
 	var b strings.Builder
-	fmt.Fprintf(&b, "🎯 **AI-validated finding** — %s %s · %s %d%%\n",
-		sevEmoji[sev], strings.ToUpper(sev), strings.ReplaceAll(rec.Verdict, "_", " "), rec.Confidence)
+	fmt.Fprintf(&b, "**AI-validated finding** — %s · %s %d%%\n",
+		strings.ToUpper(sev), strings.ReplaceAll(rec.Verdict, "_", " "), rec.Confidence)
 	fmt.Fprintf(&b, "**%s**\n", esc(rec.Title, 150))
 	fmt.Fprintf(&b, "Host: %s\n", esc(rec.Host, 200))
 	fmt.Fprintf(&b, "Matched: %s\n", esc(rec.MatchedAt, 300))
 	fmt.Fprintf(&b, "Template: %s\n", esc(rec.TemplateID, 120))
 	switch rec.Scope {
 	case "in":
-		fmt.Fprintf(&b, "Scope: 🟢 in scope — %s\n", esc(rec.ScopeProgram, 120))
+		fmt.Fprintf(&b, "Scope: IN SCOPE — %s\n", esc(rec.ScopeProgram, 120))
 	default:
-		b.WriteString("Scope: ⚪ unverified — check the program before filing\n")
+		b.WriteString("Scope: UNVERIFIED — check the program before filing\n")
 	}
 	fmt.Fprintf(&b, "Why: %s\n", esc(rec.Reason, 600))
 	if cfg.DashboardURL != "" {
 		fmt.Fprintf(&b, "Dashboard: %s/findings?id=%s · scan %s/scans/%s\n",
 			cfg.DashboardURL, url.QueryEscape(rec.ID), cfg.DashboardURL, url.PathEscape(rec.ScanID))
 	}
-	b.WriteString("📝 Draft report attached — review and confirm scope before submitting.")
+	b.WriteString("Draft report attached — review and confirm scope before submitting.")
 	out := b.String()
 	if r := []rune(out); len(r) > 1900 {
 		out = string(r[:1900]) + "…"

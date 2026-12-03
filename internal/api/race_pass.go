@@ -19,6 +19,13 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
+// raceUnsafeFilenameRe matches characters not allowed in a draft filename.
+var raceUnsafeFilenameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
+
+// cveRe pulls a CVE id out of a template id or path. Compiled once rather
+// than per template.
+var cveRe = regexp.MustCompile(`CVE-\d{4}-\d{4,}`)
+
 // ─── Race pass ────────────────────────────────────────────────────────────────
 // When the template watch picks up a HIGH/CRITICAL CVE template, run it
 // IMMEDIATELY against only the hosts fingerprinted as that technology —
@@ -129,7 +136,6 @@ func racePassCVE(t pdcpTemplate) string {
 	if len(t.Class.CVEs) > 0 && strings.HasPrefix(t.Class.CVEs[0], "CVE-") {
 		return t.Class.CVEs[0]
 	}
-	cveRe := regexp.MustCompile(`CVE-\d{4}-\d{4,}`)
 	if m := cveRe.FindString(t.ID); m != "" {
 		return m
 	}
@@ -427,7 +433,7 @@ func runRacePass(t pdcpTemplate) {
 	logger.GetLogger().Infof("[RACE-PASS] %s: running %s against %d fingerprinted host(s) (scan %s)",
 		cve, t.ID, len(hosts), scanID)
 	utils.SendMonitorWebhook(fmt.Sprintf(
-		"⚡ **Race pass** — `%s` (%s) against **%d** fingerprinted host(s) (scan `%s`) — full auto-run continues independently.",
+		"[RUN] **Race pass** — `%s` (%s) against **%d** fingerprinted host(s) (scan `%s`) — full auto-run continues independently.",
 		cve, nucleiSafeToken(t.ID), len(hosts), scanID))
 	res := runTargetedPassFn(targetedPassSpec{
 		ScanID: scanID, CVE: cve, Raw: t.Raw, FileName: strings.ToLower(cve) + ".yaml",
@@ -440,7 +446,7 @@ func runRacePass(t pdcpTemplate) {
 	// budget all used to look exactly like a clean miss.
 	if !fnRan {
 		utils.SendMonitorWebhook(fmt.Sprintf(
-			"⚠️ **Race pass did not run** — `%s`: the scan record could not be created (scan `%s`). The full auto-run still covers it.", cve, scanID))
+			"[WARNING] **Race pass did not run** — `%s`: the scan record could not be created (scan `%s`). The full auto-run still covers it.", cve, scanID))
 		return
 	}
 	if runErr != nil {
@@ -449,7 +455,7 @@ func runRacePass(t pdcpTemplate) {
 			status = "PARTIAL"
 		}
 		utils.SendMonitorWebhook(fmt.Sprintf(
-			"⚠️ **Race pass %s** — `%s`: %s — %d match(es) before it stopped, %d fingerprinted host(s) (scan `%s`). The full auto-run still covers it.",
+			"[WARNING] **Race pass %s** — `%s`: %s — %d match(es) before it stopped, %d fingerprinted host(s) (scan `%s`). The full auto-run still covers it.",
 			status, cve, utils.DiscordEscapeTrunc(runErr.Error(), 300), len(matches), len(hosts), scanID))
 		if len(matches) > 0 {
 			raceNotifyMatches(cve, t.ID, scanID, matches)
@@ -458,7 +464,7 @@ func runRacePass(t pdcpTemplate) {
 	}
 	if len(matches) == 0 {
 		utils.SendMonitorWebhook(fmt.Sprintf(
-			"🏁 **Race pass done** — `%s`: 0 matches on %d fingerprinted host(s) (scan `%s`).", cve, len(hosts), scanID))
+			"[DONE] **Race pass done** — `%s`: 0 matches on %d fingerprinted host(s) (scan `%s`).", cve, len(hosts), scanID))
 		return
 	}
 	raceNotifyMatches(cve, t.ID, scanID, matches)
@@ -476,8 +482,8 @@ func raceNotifyMatches(cve, templateID, scanID string, matches []raceMatch) {
 	os.MkdirAll(draftDir, 0o755)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "🚨 **RACE PASS MATCHES — `%s`** (%s, scan `%s`)\n", cve, nucleiSafeToken(templateID), scanID)
-	fmt.Fprintf(&b, "⏸ **NOTHING will be submitted — drafts staged, awaiting owner approval**\n")
+	fmt.Fprintf(&b, "[MATCH] **RACE PASS MATCHES — `%s`** (%s, scan `%s`)\n", cve, nucleiSafeToken(templateID), scanID)
+	fmt.Fprintf(&b, "[PAUSED] **NOTHING will be submitted — drafts staged, awaiting owner approval**\n")
 	for _, m := range matches {
 		host := raceHostOf(m.Matched)
 		programs := raceProgramsForHost(host)
@@ -496,7 +502,7 @@ func raceNotifyMatches(cve, templateID, scanID string, matches []raceMatch) {
 			progLine = fmt.Sprintf(" — %s `%s`", discordSpanText(p.Source, 20), discordSpanText(p.Handle, 80))
 		}
 		draftPath := raceStageDraft(cve, templateID, host, m, programs, draftDir)
-		fmt.Fprintf(&b, "• %s — %s%s\n  📄 draft: `%s`\n", discordCode(m.Matched, 300), verdict, progLine, draftPath)
+		fmt.Fprintf(&b, "• %s — %s%s\n  [DRAFT] draft: `%s`\n", discordCode(m.Matched, 300), verdict, progLine, draftPath)
 	}
 	utils.SendMonitorWebhook(b.String())
 	logger.GetLogger().Infof("[RACE-PASS] %s: %d match(es) drafted to %s", cve, len(matches), draftDir)
@@ -506,7 +512,7 @@ func raceNotifyMatches(cve, templateID, scanID string, matches []raceMatch) {
 // its path. The draft is deliberately complete: owner approval is the only
 // remaining step before filing.
 func raceStageDraft(cve, templateID, host string, m raceMatch, programs []db.CatalogDomainMatch, draftDir string) string {
-	safe := regexp.MustCompile(`[^a-zA-Z0-9._-]`).ReplaceAllString(host, "_")
+	safe := raceUnsafeFilenameRe.ReplaceAllString(host, "_")
 	path := filepath.Join(draftDir, safe+".md")
 	var b strings.Builder
 	b.WriteString("# DRAFT — NOT SUBMITTED — awaiting owner approval\n\n")
@@ -607,21 +613,22 @@ func raceHostOf(matched string) string {
 }
 
 // raceScopeTag renders the catalog verdict for a hit's host as one webhook
-// line: 🟢 in-scope program, ⏸ in scope but the program is paused/closed,
-// 🔴 catalog-listed but out of scope, ⚪ no covering program at all. Shared by
+// line: [IN SCOPE], [PAUSED] (in scope but not accepting submissions),
+// [OUT OF SCOPE] catalog-listed but out of scope, [NO PROGRAM MATCH] no
+// covering program at all. Shared by
 // the per-hit webhook in runGlobalNucleiScan so reportable hits are
 // distinguishable from unreportable ones without opening the dashboard.
 // programs comes from raceProgramsForHost (covering matches only, best first).
 func raceScopeTag(programs []db.CatalogDomainMatch) string {
 	if len(programs) == 0 {
-		return "⚪ no program match"
+		return "[NO PROGRAM MATCH]"
 	}
 	p := programs[0]
 	if p.InScope {
 		if st := catalogProgramInactive(programPauseStates(), p); st != "" {
-			return fmt.Sprintf("⏸ program %s — %s `%s` (in scope, not accepting submissions)", st, p.Source, discordSpanText(p.Handle, 80))
+			return fmt.Sprintf("[PAUSED] program %s — %s `%s` (in scope, not accepting submissions)", st, p.Source, discordSpanText(p.Handle, 80))
 		}
-		return fmt.Sprintf("🟢 IN SCOPE — %s `%s`", p.Source, discordSpanText(p.Handle, 80))
+		return fmt.Sprintf("[IN SCOPE] %s `%s`", p.Source, discordSpanText(p.Handle, 80))
 	}
-	return fmt.Sprintf("🔴 catalog OOS — %s `%s`", p.Source, discordSpanText(p.Handle, 80))
+	return fmt.Sprintf("[OUT OF SCOPE] %s `%s`", p.Source, discordSpanText(p.Handle, 80))
 }

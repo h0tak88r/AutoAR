@@ -29,7 +29,7 @@ import (
 // programs[*].LatestTargetUpdatedAt — the most recent in-scope target update
 // time — and:
 //
-//   * On the first refresh of this process: sends a "📌 Most recent scope update"
+//   * On the first refresh of this process: sends a "[READY] Most recent scope update"
 //     intro to the Discord webhook so the operator immediately sees the watch is
 //     alive (and what the current freshest update is).
 //   * Whenever a program's LatestTargetUpdatedAt is newer than the value last
@@ -90,13 +90,15 @@ func canonicalWatchPlatform(s string) string {
 		return "ywh"
 	case "ha", "hackadvisor", "external":
 		return "ha"
+	case "sa", "bugbounty.sa":
+		return "sa"
 	}
 	return s
 }
 
 // programWatchPlatformAllowed filters by PROGRAM_MONITOR_PLATFORMS (csv of
-// h1,bc,it,ywh,ha — full names accepted). Empty allows all. Whole tokens, not
-// substrings.
+// h1,bc,it,ywh,ha,sa — full names accepted). Empty allows all. Whole tokens,
+// not substrings.
 func programWatchPlatformAllowed(platform string) bool {
 	allow := strings.TrimSpace(os.Getenv("PROGRAM_MONITOR_PLATFORMS"))
 	if allow == "" {
@@ -219,7 +221,7 @@ func programWatchFastCheck(programs []ProgramSummary) {
 // ProgramWatchOnRefresh is called by the warmer after every cache rebuild. It
 // runs the scope watch only: the warmer's submission states are ~20 minutes
 // old by the time it finishes, and diffing them against the fast loop's
-// fresher states made ⏸/▶️ alerts flap. Safe to call with an empty slice.
+// fresher states made PAUSED/RESUMED alerts flap. Safe to call with an empty slice.
 func ProgramWatchOnRefresh(programs []ProgramSummary) {
 	programWatchMu.Lock()
 	defer programWatchMu.Unlock()
@@ -363,7 +365,7 @@ func programWatchScope(programs []ProgramSummary, now time.Time) {
 		}
 		// Scope autopilot: keep this program's asset snapshot current so the
 		// next real update diffs against it.
-		scopeAutopilotObserveSeam(p, false, true)
+		scopeAutopilotObserve(p, false, true)
 	}
 
 	// Boot intro: one message per process so the operator sees the watch is alive
@@ -373,7 +375,7 @@ func programWatchScope(programs []ProgramSummary, now time.Time) {
 		sendProgramIntroDiscord(*freshest)
 	}
 
-	// 🆕 before ✏️, freshest first within each, so the capped alerts are the
+	// [NEW] before [EDIT], freshest first within each, so the capped alerts are the
 	// most important ones; the rest stay pending for the next cycle.
 	sort.SliceStable(updates, func(i, j int) bool {
 		if ni, nj := updates[i].verdict == watchNewScope, updates[j].verdict == watchNewScope; ni != nj {
@@ -398,13 +400,13 @@ func programWatchScope(programs []ProgramSummary, now time.Time) {
 		case watchSkip:
 			suppressed++
 			advance(u)
-			scopeAutopilotObserveSeam(u.p, false, u.seen)
+			scopeAutopilotObserve(u.p, false, u.seen)
 			continue
 		case watchAssetTouched:
 			if !programWatchAssetTouchEnabled() {
 				suppressed++
 				advance(u)
-				scopeAutopilotObserveSeam(u.p, false, u.seen)
+				scopeAutopilotObserve(u.p, false, u.seen)
 				continue
 			}
 		}
@@ -421,7 +423,7 @@ func programWatchScope(programs []ProgramSummary, now time.Time) {
 		advance(u)
 		// New scope: the assets added since the last snapshot go to the
 		// autopilot (it diffs, plans and launches on its own loop).
-		scopeAutopilotObserveSeam(u.p, u.verdict == watchNewScope, u.seen)
+		scopeAutopilotObserve(u.p, u.verdict == watchNewScope, u.seen)
 	}
 	if suppressed > 0 || deferred > 0 || capped > 0 {
 		logger.GetLogger().Infof("[PROGRAM-WATCH] %d scope update(s): %d alerted, %d suppressed (no real change / closed / empty), %d deferred to the asset-carrying refresh, %d capped to a later cycle",
@@ -489,7 +491,7 @@ func ProgramWatchCheckProgram(p ProgramSummary) {
 			sendAssetTouchDiscord(p)
 		}
 	}
-	scopeAutopilotObserveSeam(p, v == watchNewScope, seen)
+	scopeAutopilotObserve(p, v == watchNewScope, seen)
 	st.Programs[key] = watchSeenEntry{U: p.LatestTargetUpdatedAt, S: now.Unix()}
 	saveWatchLastSeen(st, now)
 	if fp != "" && fp != prevFP {
@@ -510,7 +512,7 @@ const programWatchFPKey = "PROGRAM_WATCH_FP"
 // paused / closed), bc (accessStatus), and ywh (status "V" → open, else
 // closed); the fast loop diffs each program's state against the persisted
 // previous and announces the transition on the new-scopes channel. First
-// sighting of a program on an already-baselined platform/account is a 🆕 new
+// sighting of a program on an already-baselined platform/account is a [NEW]
 // program; a platform or account seen for the first time baselines silently.
 
 const (
@@ -708,8 +710,8 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 				if p.OffersBounties {
 					kind = "Bounty"
 				}
-				msg := fmt.Sprintf("🆕 **New program** — %s (`%s` · %s) — %s, submissions %s",
-					discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform), kind, cur)
+				msg := fmt.Sprintf("%s **New program** — %s (`%s` · %s) — %s, submissions %s",
+					watchMarkerNew, discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform), kind, cur)
 				msg += visibleAccountsLine(p)
 				if u := discordSafeURL(p.URL); u != "" {
 					msg += "\n" + u
@@ -727,9 +729,9 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 			}
 			var msg string
 			if kind == "paused" {
-				msg = fmt.Sprintf("⏸ **Program paused** — %s (`%s` · %s)", discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform))
+				msg = fmt.Sprintf("[PAUSED] **Program paused** — %s (`%s` · %s)", discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform))
 			} else {
-				msg = fmt.Sprintf("▶️ **Program returned** — %s (`%s` · %s) — accepting submissions again", discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform))
+				msg = fmt.Sprintf("[RESUMED] **Program returned** — %s (`%s` · %s) — accepting submissions again", discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform))
 			}
 			msg += visibleAccountsLine(p)
 			if u := discordSafeURL(p.URL); u != "" {
@@ -778,7 +780,7 @@ var (
 
 // programPauseStates returns the last known submission state per program
 // ("platform|handle", lowercase → open/paused/closed) from the pause map,
-// memoized for a minute. Used by the race/scope tags to say "⏸ program
+// memoized for a minute. Used by the race/scope tags to say "[PAUSED] program
 // paused" instead of "IN SCOPE" for programs not accepting submissions.
 func programPauseStates() map[string]string {
 	programPauseStatesMu.Lock()
@@ -874,7 +876,7 @@ func legacyWatchFingerprint(p ProgramSummary) string {
 // an ASSET-level timestamp (h1/bc/it scope enrichment, HackAdvisor's
 // scope_updated_at). YesWeHack's is program-level: it moves on any program
 // edit, so "same asset set, timestamp moved" is no evidence an asset was
-// touched there — no ✏️ notice.
+// touched there — no [EDIT] notice.
 func programWatchAssetLevel(platform string) bool { return platform != "ywh" }
 
 // programWatchDefersWithoutAssets: platforms whose list timestamp also feeds
@@ -936,9 +938,16 @@ type watchVerdict int
 
 const (
 	watchSkip         watchVerdict = iota // closed/paused or zero-substance: never announce
-	watchNewScope                         // fingerprint changed or first sight: 🆕 Scope updated
-	watchAssetTouched                     // same asset set, timestamp moved: ✏️ asset updated
+	watchNewScope                         // fingerprint changed or first sight: [NEW] Scope updated
+	watchAssetTouched                     // same asset set, timestamp moved: [EDIT] asset updated
 	watchDefer                            // this snapshot can't tell (no asset list): leave pending
+)
+
+// Feed markers. The watch announces scope changes with concise plain-text
+// labels; no pictographs are emitted into the feed.
+const (
+	watchMarkerNew  = "[NEW]"
+	watchMarkerEdit = "[EDIT]"
 )
 
 // classifyWatch is the pure decision core of the announce paths. prevFP/seen
@@ -999,8 +1008,8 @@ func sameWatchScope(prevFP string, cur watchFP, p ProgramSummary) (same, decided
 	return true, true
 }
 
-// programWatchAssetTouchEnabled gates the ✏️ asset-updated notices. Set
-// PROGRAM_WATCH_ASSET_TOUCH=off to silence them — the 🆕 new-scope alerts are
+// programWatchAssetTouchEnabled gates the [EDIT] asset-updated notices. Set
+// PROGRAM_WATCH_ASSET_TOUCH=off to silence them — the [NEW] new-scope alerts are
 // unaffected either way.
 func programWatchAssetTouchEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("PROGRAM_WATCH_ASSET_TOUCH")), "off")
@@ -1042,7 +1051,7 @@ func discordSafeURL(u string) string {
 }
 
 func sendProgramIntroDiscord(p ProgramSummary) {
-	msg := fmt.Sprintf("📌 **Scope watch ready** — most recent update: **%s** (`%s` · %s)\n• Latest asset: `%s`\n• Updated: %s",
+	msg := fmt.Sprintf("[READY] **Scope watch ready** — most recent update: **%s** (`%s` · %s)\n• Latest asset: `%s`\n• Updated: %s",
 		discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform),
 		discordSpanText(nonEmpty(p.LatestTarget, "—"), 200), humanizeTime(p.LatestTargetUpdatedAt))
 	msg += visibleAccountsLine(p)
@@ -1057,7 +1066,8 @@ func sendProgramIntroDiscord(p ProgramSummary) {
 }
 
 func sendProgramUpdateDiscord(p ProgramSummary) {
-	msg := fmt.Sprintf("🆕 **Scope updated** — %s (`%s` · %s)\n• Latest asset: `%s`\n• Updated: %s",
+	msg := fmt.Sprintf("%s **Scope updated** — %s (`%s` · %s)\n• Latest asset: `%s`\n• Updated: %s",
+		watchMarkerNew,
 		discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform),
 		discordSpanText(nonEmpty(p.LatestTarget, "—"), 200), humanizeTime(p.LatestTargetUpdatedAt))
 	if p.LatestTargetBrief != "" && len(p.LatestTargetBrief) <= 140 {
@@ -1077,9 +1087,10 @@ func sendProgramUpdateDiscord(p ProgramSummary) {
 // sendAssetTouchDiscord announces an edit to EXISTING scope — asset set
 // unchanged, LatestTargetUpdatedAt moved (the "program edited an
 // already-in-scope asset" class the fingerprint gate used to suppress
-// silently). The ✏️ label distinguishes it from 🆕 Scope updated at a glance.
+// silently). The [EDIT] label distinguishes it from [NEW] Scope updated at a glance.
 func sendAssetTouchDiscord(p ProgramSummary) {
-	msg := fmt.Sprintf("✏️ **Asset updated (existing scope)** — %s (`%s` · %s)\n• Latest asset: `%s`\n• Updated: %s",
+	msg := fmt.Sprintf("%s **Asset updated (existing scope)** — %s (`%s` · %s)\n• Latest asset: `%s`\n• Updated: %s",
+		watchMarkerEdit,
 		discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform),
 		discordSpanText(nonEmpty(p.LatestTarget, "—"), 200), humanizeTime(p.LatestTargetUpdatedAt))
 	if p.LatestTargetBrief != "" && len(p.LatestTargetBrief) <= 140 {
@@ -1202,7 +1213,7 @@ func apiProgramWatchTest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "MONITOR_WEBHOOK_URL is not set"})
 		return
 	}
-	msg := fmt.Sprintf("✅ **AutoAR scope-watch test** — webhook is reachable. Sent at %s.",
+	msg := fmt.Sprintf("[OK] **AutoAR scope-watch test** — webhook is reachable. Sent at %s.",
 		time.Now().UTC().Format(time.RFC3339))
 	if err := programWatchSend(msg); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": err.Error()})

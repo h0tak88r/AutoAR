@@ -204,7 +204,7 @@ func TestHeuristicRankLimitsTo8(t *testing.T) {
 	var candidates []Candidate
 	for i := 0; i < 20; i++ {
 		candidates = append(candidates, Candidate{
-			URL:  "https://example.com/page" + string(rune('0'+i%10)),
+			URL:   "https://example.com/page" + string(rune('0'+i%10)),
 			Title: "Page",
 		})
 	}

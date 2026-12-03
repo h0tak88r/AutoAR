@@ -129,6 +129,28 @@ func checkAccountCredential(a db.BBPAccount, force bool) (status, detail string)
 		}
 		return st, d
 
+	case "bizone":
+		// The sessionid cookie is checked against the internal tasks API (the
+		// same endpoint the scope fetch uses); 401/403 = a stale cookie.
+		if a.Token == "" {
+			return "invalid", "missing BI.ZONE session cookie (sessionid)"
+		}
+		req, _ := http.NewRequest("GET", "https://bugbounty.bi.zone/api/bug-bounty/tasks/?limit=1", nil)
+		req.Header.Set("Cookie", "sessionid="+a.Token)
+		req.Header.Set("X-Auth-Version", "v2")
+		req.Header.Set("Accept", "application/json")
+		return interpretAPI(client.Do(req))
+
+	case "sa":
+		// bugbounty.sa has no API to check a login against, and nothing here
+		// will submit the operator's password to a sign-in form to find out.
+		// The account is stored so the portal login and the program test
+		// credentials live together; it is not used to fetch anything.
+		if a.Email == "" || a.Password == "" {
+			return "invalid", "missing bugbounty.sa email or password"
+		}
+		return "unsupported", "bugbounty.sa publishes no API — this login is stored, not verified; programs come from the Notion database"
+
 	default:
 		return "unsupported", "no validity check for this platform"
 	}

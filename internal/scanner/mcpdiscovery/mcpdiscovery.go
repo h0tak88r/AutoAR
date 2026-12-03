@@ -50,10 +50,10 @@ var initRequest = map[string]interface{}{
 
 // Options configures the MCP discovery scan.
 type Options struct {
-	Target       string
+	Target        string
 	LiveHostsFile string
-	Threads      int
-	Timeout      time.Duration
+	Threads       int
+	Timeout       time.Duration
 }
 
 // Finding represents a single MCP-related discovery.
@@ -68,9 +68,9 @@ type Finding struct {
 	ServerVersion string `json:"server_version,omitempty"`
 
 	// Enumeration results
-	Tools        []string `json:"tools,omitempty"`
-	Resources    []string `json:"resources,omitempty"`
-	Prompts      []string `json:"prompts,omitempty"`
+	Tools     []string `json:"tools,omitempty"`
+	Resources []string `json:"resources,omitempty"`
+	Prompts   []string `json:"prompts,omitempty"`
 
 	// Security flags
 	NoAuth       bool `json:"no_auth"`

@@ -16,11 +16,17 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/brain"
 )
 
+var (
+	// Compiled once rather than per suggestion page.
+	anyTagRe     = regexp.MustCompile(`<[^>]+>`)
+	whitespaceRe = regexp.MustCompile(`\s+`)
+)
+
 // Candidate is a URL that responded with HTML (probed before AI ranking).
 type Candidate struct {
-	URL    string `json:"url"`
-	Title  string `json:"title"`
-	Status int    `json:"status"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Status  int    `json:"status"`
 	Snippet string `json:"snippet,omitempty"`
 }
 
@@ -199,12 +205,12 @@ func extractTitle(html string) string {
 func stripTags(s string) string {
 	s = scriptRe.ReplaceAllString(s, " ")
 	s = styleRe.ReplaceAllString(s, " ")
-	return strings.TrimSpace(regexp.MustCompile(`<[^>]+>`).ReplaceAllString(s, " "))
+	return strings.TrimSpace(anyTagRe.ReplaceAllString(s, " "))
 }
 
 func snippetFromHTML(html string) string {
 	s := stripTags(html)
-	s = regexp.MustCompile(`\s+`).ReplaceAllString(s, " ")
+	s = whitespaceRe.ReplaceAllString(s, " ")
 	if len(s) > maxBodySnip {
 		s = s[:maxBodySnip] + "…"
 	}

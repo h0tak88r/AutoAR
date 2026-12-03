@@ -147,7 +147,7 @@
  } else {
  const barColor = errorCount > 0 ? '#f59e0b' : 'var(--accent-cyan)';
  progressBlock = `
- <div style="margin-top:10px;background:rgba(255,255,255,.06);border-radius:6px;height:6px;overflow:hidden">
+ <div style="margin-top:10px;background:var(--bg-raise);border-radius:6px;height:6px;overflow:hidden">
  <div style="height:100%;width:${pct}%;background:linear-gradient(90deg,${barColor},${barColor}cc);border-radius:6px;transition:width .4s ease"></div>
  </div>
  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:5px">
@@ -173,6 +173,7 @@
  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
  <span class="scan-title">${window.esc(window.scanTitle(s))}</span>
  ${customTitle ? `<span class="scan-type-chip" title="${window.esc(scanType)}">${window.esc(scanTypeLabel(scanType))}</span>` : ''}
+ <button type="button" class="scan-copy-id" data-scan-action="copy" data-scan-id="${window.esc(scanID)}" title="Copy scan id: ${window.esc(scanID)}">⧉ id</button>
  ${badge}
  </div>
  <div style="font-size:11px;color:var(--text-muted);margin-top:2px"><span class="scan-target scan-target-mono">${window.esc(target)}</span> · Started ${elapsed} ago${(s.created_by || s.CreatedBy) ? ` · by ${window.esc(s.created_by || s.CreatedBy)}` : ''}</div>
@@ -253,7 +254,7 @@
  const rowDesc = window.scanDescription(s);
  return `<tr class="clickable-row" data-scan-action="open" data-scan-id="${window.esc(scanID)}">
  <td data-scan-stop="1">${rowSelect}</td>
- <td class="scan-row-name"${rowDesc ? ` title="${window.esc(rowDesc)}"` : ''}><div class="scan-row-title">${window.esc(window.scanTitle(s))}</div><div class="scan-row-target">${window.esc(target)}</div>${rowDesc ? `<div class="scan-row-desc">${window.esc(rowDesc)}</div>` : ''}</td>
+ <td class="scan-row-name"${rowDesc ? ` title="${window.esc(rowDesc)}"` : ''}><div class="scan-row-title">${window.esc(window.scanTitle(s))} <button type="button" class="scan-copy-id" data-scan-action="copy" data-scan-id="${window.esc(scanID)}" title="Copy scan id: ${window.esc(scanID)}" onclick="event.stopPropagation()">⧉</button></div><div class="scan-row-target">${window.esc(target)}</div>${rowDesc ? `<div class="scan-row-desc">${window.esc(rowDesc)}</div>` : ''}</td>
  <td><span class="scan-type" title="${window.esc(scanType)}">${window.esc(scanTypeLabel(scanType))}</span></td>
  <td>${byCell}</td>
  <td>${badge}</td>
@@ -303,85 +304,8 @@
  if (scanErr) {
  html += `<div class="card" style="margin-bottom:16px;border:1px solid var(--accent-red);background:rgba(239,68,68,0.08)"><div class="card-body" style="padding:14px 16px;font-size:13px;color:var(--accent-red)">Could not load scans: ${window.esc(scanErr)}</div></div>`;
  }
- html += `<div class="scan-launcher">
- <div class="scan-launcher-head">
- <div class="scan-launcher-title"><span class="scan-launcher-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span> Quick Scan Launcher</div>
- <div class="scan-launcher-sub">Pick a scan type, point it at a target, tune the flags, then launch.</div>
- </div>
- <div class="launcher-grid">
- <div class="launcher-field launcher-field-type">
- <label for="launch-type">Scan type</label>
- <select id="launch-type">
- <optgroup label="Workflows">
- <option value="recon" ${lUI.scanType === 'recon' ? 'selected' : ''}>recon (Asset Discovery)</option>
- <option value="domain_scan" ${lUI.scanType === 'domain_scan' ? 'selected' : ''}>domain_scan (Full Workflow)</option>
- <option value="subdomain_scan" ${lUI.scanType === 'subdomain_scan' ? 'selected' : ''}>subdomain_scan (Single Subdomain)</option>
- <option value="asr" ${lUI.scanType === 'asr' ? 'selected' : ''}>asr (Attack Surface Reduction)</option>
- </optgroup>
- <optgroup label="Modules">
- <option value="urls" ${lUI.scanType === 'urls' ? 'selected' : ''}>urls</option>
- <option value="tech" ${lUI.scanType === 'tech' ? 'selected' : ''}>tech</option>
- <option value="nuclei" ${lUI.scanType === 'nuclei' ? 'selected' : ''}>nuclei</option>
- <option value="ports" ${lUI.scanType === 'ports' ? 'selected' : ''}>ports</option>
- </optgroup>
- <optgroup label="DNS">
- <option value="dns" ${lUI.scanType === 'dns' ? 'selected' : ''}>dns (takeover)</option>
- <option value="dns_dangling" ${lUI.scanType === 'dns_dangling' ? 'selected' : ''}>dns (dangling-ip)</option>
- <option value="dns_cf1016" ${lUI.scanType === 'dns_cf1016' ? 'selected' : ''}>dns-cf1016</option>
- <option value="firebase" ${lUI.scanType === 'firebase' ? 'selected' : ''}>firebase</option>
- </optgroup>
- <optgroup label="Cloud &amp; source">
- <option value="s3" ${lUI.scanType === 's3' ? 'selected' : ''}>s3 (bucket)</option>
- <option value="github" ${lUI.scanType === 'github' ? 'selected' : ''}>github</option>
- <option value="github_org" ${lUI.scanType === 'github_org' ? 'selected' : ''}>github_org</option>
- </optgroup>
- <optgroup label="Advanced">
- <option value="js" ${lUI.scanType === 'js' ? 'selected' : ''}>client-side (JS secrets + sinks)</option>
- <option value="reflection" ${lUI.scanType === 'reflection' ? 'selected' : ''}>reflection</option>
- <option value="gf" ${lUI.scanType === 'gf' ? 'selected' : ''}>gf</option>
- <option value="backup" ${lUI.scanType === 'backup' ? 'selected' : ''}>backup</option>
- <option value="misconfig" ${lUI.scanType === 'misconfig' ? 'selected' : ''}>misconfig</option>
- <option value="zerodays" ${lUI.scanType === 'zerodays' ? 'selected' : ''}>zerodays</option>
- <option value="ffuf" ${lUI.scanType === 'ffuf' ? 'selected' : ''}>ffuf</option>
- </optgroup>
- </select>
- </div>
- <div class="launcher-field launcher-field-mode">
- <label for="launch-target-mode">Input</label>
- <select id="launch-target-mode"></select>
- </div>
- <div class="launcher-field launcher-field-target" id="launch-target-field">
- <label for="launch-target">Target</label>
- <input type="text" id="launch-target" value="${window.esc(lUI.target || '')}" placeholder="e.g. example.com" autocomplete="off" spellcheck="false" />
- <textarea id="launch-target-list" class="launch-target-list" placeholder="one target per line" style="display:none">${window.esc(lUI.targetList || '')}</textarea>
- </div>
- <div class="launcher-field launcher-field-action">
- <button class="btn-primary" id="launch-btn"><span class="launch-btn-icon"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none" style="vertical-align:-1px"><polygon points="5 3 19 12 5 21 5 3"/></svg></span><span>Launch</span></button>
- </div>
- </div>
- <div class="launcher-meta-row">
- <div class="launcher-field launcher-field-title">
- <label for="launch-title">Title (optional)</label>
- <input type="text" id="launch-title" maxlength="120" placeholder="e.g. Q4 recon on new roots" autocomplete="off" />
- </div>
- <div class="launcher-field launcher-field-desc">
- <label for="launch-desc">Description (optional)</label>
- <input type="text" id="launch-desc" maxlength="2000" placeholder="Why this scan, what to look for" autocomplete="off" />
- </div>
- </div>
- <div id="launch-help" class="launch-help"></div>
- <div class="launcher-flags">
- <details class="launcher-accordion" open>
- <summary>Essential flags</summary>
- <div id="launch-flags-essential" class="launch-flags-grid"></div>
- </details>
- <details class="launcher-accordion">
- <summary>Advanced flags</summary>
- <div id="launch-flags-advanced" class="launch-flags-grid"></div>
- </details>
- </div>
- <div id="launch-status" class="launch-status" style="display:none"></div>
- </div>`;
+ // The launch CTA card used to sit here, a second primary button opening the
+ // same wizard as the one in the page header two rows above it.
  html += `<div class="scans-toolbar">
  <div class="scans-toolbar-search">
  <span class="scans-toolbar-search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg></span>
@@ -421,10 +345,10 @@
  if (filteredActive.length) {
  html += `<div class="card" style="margin-bottom:20px"><div class="card-header"><div class="card-title"> Active Scans <span class="badge badge-running">${filteredActive.length}</span></div></div><div class="card-body">${filteredActive.map((s) => scanItemHtml(s)).join('')}</div></div>`;
  }
- html += `<div class="card"><div class="card-header" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px"><div class="card-title"> Recent Scans ${filteredRecent.length !== recent_scans.length ? `<span style="font-size:12px;color:var(--text-muted);font-weight:400;margin-left:8px">(${filteredRecent.length} filtered)</span>` : ''}</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button type="button" class="btn btn-ghost" style="font-size:12px;padding:6px 12px" onclick="deleteSelectedScans()">Delete selected</button><button type="button" class="btn btn-ghost" style="font-size:12px;padding:6px 12px;color:#f59e0b;border-color:rgba(245,158,11,.35)" onclick="deleteScansNoFindings()">Delete no findings</button><button type="button" class="btn btn-ghost" style="font-size:12px;padding:6px 12px;color:var(--accent-red);border-color:rgba(248,113,113,.35)" onclick="clearAllScans()">Clear all</button></div></div><div class="card-body">`;
+ html += `<div class="card"><div class="card-header" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px"><div class="card-title"> Recent Scans ${filteredRecent.length !== recent_scans.length ? `<span style="font-size:12px;color:var(--text-muted);font-weight:400;margin-left:8px">(${filteredRecent.length} filtered)</span>` : ''}</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button type="button" class="btn btn-ghost btn-sm" onclick="deleteSelectedScans()">Delete selected</button><button type="button" class="btn btn-ghost btn-sm is-warn" onclick="deleteScansNoFindings()">Delete no findings</button><button type="button" class="btn btn-ghost btn-sm is-danger" onclick="clearAllScans()">Clear all</button></div></div><div class="card-body">`;
  if (!filteredRecent.length && !filteredActive.length) {
  if (sUI.search || sUI.typeFilter !== 'all' || sUI.statusFilter !== 'all') html += window.emptyState('', 'No matches found', 'Adjust your filters or search term to see more scans.');
- else html += scanErr ? window.emptyState('[!]', 'Scans unavailable', 'Fix the error above or check that the API is reachable.') : window.emptyState('', 'No scans yet', 'Start a scan from the launcher above or via the CLI.');
+ else html += scanErr ? window.emptyState('[!]', 'Scans unavailable', 'Fix the error above or check that the API is reachable.') : window.emptyState('', 'No scans yet', 'Start one with New scan at the top of the page, or from the CLI.', { label: 'New scan', onclick: 'openLaunchWizard()' });
  } else if (!filteredRecent.length && recent_scans.length > 0) {
  html += '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:13px">No completed scans match the current filter</div>';
  } else if (filteredRecent.length > 0) {
@@ -457,7 +381,7 @@
  container.oninput = (e) => { if (e.target && e.target.matches('[data-flag-key]')) window.updateLaunchPreview(); };
  container.onchange = (e) => { if (e.target && e.target.matches('[data-flag-key]')) window.updateLaunchPreview(); };
  if (launchTargetMode && lUI.targetMode) launchTargetMode.dataset.preferred = lUI.targetMode;
- window.syncLaunchPlaceholder(true);
+ if (launchType) window.syncLaunchPlaceholder(true);
  // After a "Clone" prefilled the launcher, focus + scroll it into view here
  // (reliable regardless of the async loadScans re-render that rebuilt the DOM).
  if (window.state.scanLaunchUI && window.state.scanLaunchUI._pendingCloneFocus) {
@@ -481,6 +405,7 @@
  // HTML escaping does not help (the browser decodes &#39; before the JS runs).
  const SCAN_ACTIONS = {
  open: (d) => window.goToScanResultsPage(d.scanId),
+ copy: async (d) => { try { await window.copyToClipboard(d.scanId); window.showToast('success', 'Copied', d.scanId); } catch (e) { window.showToast('error', 'Copy failed', e.message || String(e)); } },
  pause: (d) => window.pauseScan(d.scanId),
  'resume-paused': (d) => window.resumePausedScan(d.scanId),
  cancel: (d) => window.cancelScan(d.scanId),

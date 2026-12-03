@@ -258,9 +258,10 @@ type dnsTakeoverFinding struct {
 // parseDNSTakeoverLine parses bracket-format lines from the DNS module into a structured finding.
 //
 // Supported formats:
-//   [CANDIDATE] [IP:104.26.7.206] [STATUS:inactive] [SUBDOMAINS:3] [EXAMPLES:...]
-//   [VULNERABLE] [SUBDOMAIN:sub.example.com] [CNAME:x.cloudapp.net] [SERVICE:Azure] [STATUS:NXDOMAIN]
-//   [VULNERABLE] [SUBDOMAIN:sub.example.com] [NS:ns1.example.com] [PROVIDER:DigitalOcean]
+//
+//	[CANDIDATE] [IP:104.26.7.206] [STATUS:inactive] [SUBDOMAINS:3] [EXAMPLES:...]
+//	[VULNERABLE] [SUBDOMAIN:sub.example.com] [CNAME:x.cloudapp.net] [SERVICE:Azure] [STATUS:NXDOMAIN]
+//	[VULNERABLE] [SUBDOMAIN:sub.example.com] [NS:ns1.example.com] [PROVIDER:DigitalOcean]
 func parseDNSTakeoverLine(line string) *dnsTakeoverFinding {
 	line = strings.TrimSpace(line)
 	if line == "" {

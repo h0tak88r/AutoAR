@@ -37,6 +37,11 @@ func TestMCPClientSideScanType(t *testing.T) {
 	if !strings.Contains(mcpScanTypeHelp(), "clientside (root domain (every subdomain) or one host (that app only)") {
 		t.Fatalf("help: %s", mcpScanTypeHelp())
 	}
+	for _, opts := range []map[string]string{autopilotOptions("wildcard", "acme.com"), autopilotOptions("host", "app.acme.com")} {
+		if _, ok := opts["clientside"]; !ok {
+			t.Fatalf("scope autopilot cannot pick the client-side scan: %v", opts)
+		}
+	}
 }
 
 func writeClientSideScan(t *testing.T, scanID string) {

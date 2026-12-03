@@ -43,12 +43,13 @@
  if (errEl) errEl.textContent = '';
  const username = (document.getElementById('auth-username') || {}).value || '';
  const password = (document.getElementById('auth-password') || {}).value || '';
+ const remember = !!(document.getElementById('auth-remember') || {}).checked;
  if (submit) submit.disabled = true;
  try {
  const res = await fetch(`${window.API}/api/auth/login`, {
  method: 'POST',
  headers: { 'Content-Type': 'application/json' },
- body: JSON.stringify({ username, password }),
+ body: JSON.stringify({ username, password, remember }),
  });
  const data = await res.json();
  if (!res.ok) {

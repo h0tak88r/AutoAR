@@ -16,8 +16,8 @@ import (
 // For now this is a lightweight, passive-only implementation inspired by
 // urlfinder but implemented natively inside AutoAR (no external binary).
 type Options struct {
-	AllSources         bool
-	SkipSubdomainEnum  bool
+	AllSources        bool
+	SkipSubdomainEnum bool
 }
 
 // FindURLsForDomain passively discovers URLs for a given domain using a small

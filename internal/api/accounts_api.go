@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
@@ -77,7 +78,7 @@ func apiUpsertBBPAccount(c *gin.Context) {
 	}
 	p := accounts.Canonical(b.Platform)
 	switch p {
-	case "h1", "bc", "it", "ywh":
+	case "h1", "bc", "it", "ywh", "bizone", "sa":
 		// ok
 	case "immunefi":
 		c.JSON(http.StatusBadRequest, gin.H{"error": "immunefi needs no account"})
@@ -209,4 +210,42 @@ func bbpAccountName(id int64) string {
 		}
 	}
 	return "#" + strconv.FormatInt(id, 10)
+}
+
+// GET /api/accounts/:id/totp — the current 2FA code for an account that stores a
+// TOTP seed. HackerOne sessions cannot be minted from stored credentials (its
+// login sits behind a Cloudflare challenge), so capturing a session stays manual;
+// this at least removes the phone from that loop. The seed itself is never
+// returned — only the 6-digit code and how long it stays valid.
+func apiAccountTOTP(c *gin.Context) {
+	id, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	rows, err := db.ListBBPAccounts("")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	for _, r := range rows {
+		if r.ID != id {
+			continue
+		}
+		if strings.TrimSpace(r.TOTPSecret) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "no 2FA secret stored for this account"})
+			return
+		}
+		code, cerr := generateTOTP(r.TOTPSecret)
+		if cerr != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "could not generate a code from the stored 2FA secret: " + cerr.Error()})
+			return
+		}
+		// Codes roll on a 30s window; tell the UI how long this one lasts.
+		expiresIn := 30 - (time.Now().UTC().Unix() % 30)
+		audit(c, "accounts.totp", r.Platform+"/"+r.Label, "2fa code generated")
+		c.JSON(http.StatusOK, gin.H{"code": code, "expires_in": expiresIn, "platform": r.Platform, "label": r.Label})
+		return
+	}
+	c.JSON(http.StatusNotFound, gin.H{"error": "account not found"})
 }

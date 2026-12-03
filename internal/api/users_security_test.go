@@ -147,8 +147,14 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodGet, "/api/system/metrics"},
 		{http.MethodGet, "/api/system/limits"},
 		{http.MethodGet, "/api/scope/debug"},
+		{http.MethodGet, "/api/programs/assets"},
 		{http.MethodGet, "/metrics"},
 		{http.MethodPost, "/api/settings"},
+		{http.MethodPost, "/api/money/sync-binance"},
+		{http.MethodPost, "/api/money/sync-bybit"},
+		{http.MethodPost, "/api/money/sync-h1"},
+		{http.MethodPost, "/api/money/sync-thndr"},
+		{http.MethodPost, "/api/money/import-csv"},
 	} {
 		if w := req(t, r, rt.method, rt.path, viewerTok, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s = %d, want 403", rt.method, rt.path, w.Code)

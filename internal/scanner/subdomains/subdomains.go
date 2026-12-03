@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -408,7 +408,13 @@ func getSubdomainsFromSubfinder(domain string, threads int) ([]string, error) {
 
 	// Run enumeration and capture output
 	var buf bytes.Buffer
-	err = subfinderRunner.EnumerateSingleDomain(domain, []io.Writer{&buf})
+	// subfinder v2.17 also returns the per-subdomain source map; the writer
+	// output is still the contract here, so the map is discarded.
+	_, err = subfinderRunner.EnumerateSingleDomain(domain, []io.Writer{&buf})
+	// Record per-source statistics before the error check: a run that failed
+	// part-way still tells us which sources answered and which errored, and
+	// that is exactly the case worth seeing in the dashboard.
+	recordSourceStats(domain, subfinderRunner.GetStatistics())
 	if err != nil {
 		return nil, fmt.Errorf("failed to enumerate subdomains: %v", err)
 	}
@@ -459,6 +465,72 @@ func getProviderConfig() string {
 	return generatedConfigPath
 }
 
+// defaultIntelXHost is the IntelX API instance used when INTELX_HOST is unset.
+// Accounts created through the free signup on intelx.io are served here; paid
+// accounts are assigned a different instance (2.intelx.io) and must set
+// INTELX_HOST, because a key is only valid on its own instance.
+const defaultIntelXHost = "free.intelx.io"
+
+// writeSubfinderPair emits one of subfinder's two-part provider credentials and
+// reports whether it wrote anything.
+//
+// The shape is load-bearing and not obvious. Subfinder hands every ELEMENT of
+// the YAML list to subscraping.CreateApiKeys, whose createMultiPartKey splits
+// that single element on ":" and keeps it only when the split yields exactly two
+// parts. So the two halves must arrive joined inside ONE string:
+//
+//	censys: ["id:secret"]     -> 1 usable credential
+//	censys: ["id", "secret"]  -> 0 usable credentials, silently
+//
+// The two-element form this used to write parsed to nothing, with no error
+// returned and nothing logged, which is how censys, fofa and passivetotal came
+// to be configured on a live deployment yet never actually queried.
+func writeSubfinderPair(builder *strings.Builder, provider, first, second string) bool {
+	if first == "" || second == "" {
+		return false
+	}
+	// A colon inside either half re-splits into three parts and would be dropped
+	// just as silently. Subfinder offers no escaping for this, so warn loudly
+	// instead of writing a credential that cannot work.
+	if strings.Contains(first, ":") || strings.Contains(second, ":") {
+		logger.GetLogger().Infof("[WARN] subfinder %s credential contains a ':' and cannot be encoded; skipping this provider", provider)
+		return false
+	}
+	// %q on the joined string keeps quotes and backslashes in either half escaped.
+	builder.WriteString(fmt.Sprintf("%s: [%q]\n", provider, first+":"+second))
+	return true
+}
+
+// ProviderMap maps an AutoAR environment-variable name to the subfinder source
+// it configures. It is exported because the settings API reports provider health
+// against it: a second copy of this mapping would drift from this one, and a
+// provider silently naming a source that does not exist is precisely the failure
+// this codebase keeps hitting. TestGenerateSubfinderConfig_ProvidersExistInSubfinder
+// checks every name here against subfinder's own registry.
+//
+// Providers whose credential is a pair (fofa, intelx) appear here for the health
+// report; generateSubfinderConfigFromEnv writes them through writeSubfinderPair
+// and skips them in its generic loop.
+func ProviderMap() map[string]string {
+	return map[string]string{
+		"GITHUB_TOKEN":           "github",
+		"SECURITYTRAILS_API_KEY": "securitytrails",
+		"VIRUSTOTAL_API_KEY":     "virustotal",
+		"BEVIGIL_API_KEY":        "bevigil",
+		"URLSCAN_API_KEY":        "urlscan",
+		"CERTSPOTTER_API_KEY":    "certspotter",
+		"CHAOS_API_KEY":          "chaos",
+		"FOFA_EMAIL":             "fofa",
+		"FOFA_KEY":               "fofa",
+		"FULLHUNT_API_KEY":       "fullhunt",
+		"INTELX_API_KEY":         "intelx",
+		"QUAKE_API_KEY":          "quake",
+		"THREATBOOK_API_KEY":     "threatbook",
+		"WHOISXMLAPI_API_KEY":    "whoisxmlapi",
+		"ZOOMEYEAPI_API_KEY":     "zoomeyeapi",
+	}
+}
+
 // generateSubfinderConfigFromEnv generates a subfinder-compatible YAML config file from environment variables
 func generateSubfinderConfigFromEnv() (string, error) {
 	// Create temp directory for config
@@ -470,33 +542,7 @@ func generateSubfinderConfigFromEnv() (string, error) {
 
 	configPath := filepath.Join(configDir, "config.yaml")
 
-	// Map of environment variable names to subfinder provider names
-	providerMap := map[string]string{
-		"GITHUB_TOKEN":           "github",
-		"SECURITYTRAILS_API_KEY": "securitytrails",
-		"VIRUSTOTAL_API_KEY":     "virustotal",
-		"WORDPRESS_API_KEY":      "wordpress",
-		"BEVIGIL_API_KEY":        "bevigil",
-		"BINARYEDGE_API_KEY":     "binaryedge",
-		"URLSCAN_API_KEY":        "urlscan",
-		"CENSYS_API_ID":          "censys",
-		"CENSYS_API_SECRET":      "censys",
-		"CERTSPOTTER_API_KEY":    "certspotter",
-		"CHAOS_API_KEY":          "chaos",
-		"FOFA_EMAIL":             "fofa",
-		"FOFA_KEY":               "fofa",
-		"FULLHUNT_API_KEY":       "fullhunt",
-		"INTELX_API_KEY":         "intelx",
-		"PASSIVETOTAL_USERNAME":  "passivetotal",
-		"PASSIVETOTAL_API_KEY":   "passivetotal",
-		"QUAKE_USERNAME":         "quake",
-		"QUAKE_PASSWORD":         "quake",
-		"THREATBOOK_API_KEY":     "threatbook",
-		"WHOISXMLAPI_API_KEY":    "whoisxmlapi",
-		"ZOOMEYE_USERNAME":       "zoomeye",
-		"ZOOMEYE_PASSWORD":       "zoomeye",
-		"ZOOMEYEAPI_API_KEY":     "zoomeyeapi",
-	}
+	providerMap := ProviderMap()
 
 	var builder strings.Builder
 	builder.WriteString("# Subfinder Configuration\n")
@@ -505,44 +551,28 @@ func generateSubfinderConfigFromEnv() (string, error) {
 	// Track which providers we've written
 	writtenProviders := make(map[string]bool)
 
-	// Handle special cases first (multi-value providers)
-	// Censys needs both ID and SECRET
-	if censysID := apikeys.Get("CENSYS_API_ID"); censysID != "" {
-		if censysSecret := apikeys.Get("CENSYS_API_SECRET"); censysSecret != "" {
-			builder.WriteString(fmt.Sprintf("censys: [%q, %q]\n", censysID, censysSecret))
-			writtenProviders["censys"] = true
-		}
+	// Handle special cases first (two-part credentials)
+	if writeSubfinderPair(&builder, "fofa", apikeys.Get("FOFA_EMAIL"), apikeys.Get("FOFA_KEY")) {
+		writtenProviders["fofa"] = true
 	}
 
-	// FOFA needs both EMAIL and KEY
-	if fofaEmail := apikeys.Get("FOFA_EMAIL"); fofaEmail != "" {
-		if fofaKey := apikeys.Get("FOFA_KEY"); fofaKey != "" {
-			builder.WriteString(fmt.Sprintf("fofa: [%q, %q]\n", fofaEmail, fofaKey))
-			writtenProviders["fofa"] = true
-		}
-	}
-
-	// Passivetotal needs both USERNAME and API_KEY
-	if ptUsername := apikeys.Get("PASSIVETOTAL_USERNAME"); ptUsername != "" {
-		if ptAPIKey := apikeys.Get("PASSIVETOTAL_API_KEY"); ptAPIKey != "" {
-			builder.WriteString(fmt.Sprintf("passivetotal: [%q, %q]\n", ptUsername, ptAPIKey))
-			writtenProviders["passivetotal"] = true
-		}
-	}
-
-	// Quake needs both USERNAME and PASSWORD
-	if quakeUsername := apikeys.Get("QUAKE_USERNAME"); quakeUsername != "" {
-		if quakePassword := apikeys.Get("QUAKE_PASSWORD"); quakePassword != "" {
-			builder.WriteString(fmt.Sprintf("quake: [%q, %q]\n", quakeUsername, quakePassword))
-			writtenProviders["quake"] = true
-		}
-	}
-
-	// Zoomeye needs both USERNAME and PASSWORD
-	if zoomeyeUsername := apikeys.Get("ZOOMEYE_USERNAME"); zoomeyeUsername != "" {
-		if zoomeyePassword := apikeys.Get("ZOOMEYE_PASSWORD"); zoomeyePassword != "" {
-			builder.WriteString(fmt.Sprintf("zoomeye: [%q, %q]\n", zoomeyeUsername, zoomeyePassword))
-			writtenProviders["zoomeye"] = true
+	// IntelX is a two-part credential whose FIRST half is the API host, not a
+	// second secret: free accounts are served by free.intelx.io and paid ones by
+	// 2.intelx.io. A bare key carries no colon and would be discarded, so the
+	// host is supplied here. A value already in "host:key" form is passed
+	// through untouched, and INTELX_HOST overrides the default.
+	if intelxKey := apikeys.Get("INTELX_API_KEY"); intelxKey != "" {
+		if strings.Contains(intelxKey, ":") {
+			builder.WriteString(fmt.Sprintf("intelx: [%q]\n", intelxKey))
+			writtenProviders["intelx"] = true
+		} else {
+			host := apikeys.Get("INTELX_HOST")
+			if host == "" {
+				host = defaultIntelXHost
+			}
+			if writeSubfinderPair(&builder, "intelx", host, intelxKey) {
+				writtenProviders["intelx"] = true
+			}
 		}
 	}
 
@@ -569,8 +599,8 @@ func generateSubfinderConfigFromEnv() (string, error) {
 			continue
 		}
 
-		// Skip censys, fofa, passivetotal, quake, zoomeye, shodan (already handled)
-		if providerName == "censys" || providerName == "fofa" || providerName == "passivetotal" || providerName == "quake" || providerName == "zoomeye" || providerName == "shodan" {
+		// Skip the providers the blocks above already wrote.
+		if providerName == "fofa" || providerName == "intelx" || providerName == "shodan" {
 			continue
 		}
 

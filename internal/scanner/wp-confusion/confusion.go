@@ -3,8 +3,8 @@ package wpconfusion
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +13,12 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/utils"
+)
+
+var (
+	// Compiled once rather than per probed host.
+	wpThemeRe  = regexp.MustCompile(`wp-content/themes/([^/]+)/`)
+	wpPluginRe = regexp.MustCompile(`wp-content/plugins/([^/]+)/`)
 )
 
 var (
@@ -48,12 +54,12 @@ var (
 
 // ScanOptions contains options for WordPress confusion scanning
 type ScanOptions struct {
-	URL      string
-	List     string
-	Output   string
-	Theme    bool
-	Plugins  bool
-	Silent   bool
+	URL     string
+	List    string
+	Output  string
+	Theme   bool
+	Plugins bool
+	Silent  bool
 }
 
 // ScanWPConfusion scans WordPress sites for plugin/theme confusion vulnerabilities
@@ -190,7 +196,7 @@ func ScanWPConfusion(opts ScanOptions) error {
 			if err := saveResults(opts.Output, allVulnerable); err != nil {
 				return fmt.Errorf("error saving results: %w", err)
 			}
-			
+
 			if scanID != "" {
 				type wpFinding struct {
 					TemplateID string `json:"template-id"`
@@ -268,8 +274,7 @@ func detectTheme(url string) string {
 		return ""
 	}
 
-	re := regexp.MustCompile(`wp-content/themes/([^/]+)/`)
-	matches := re.FindStringSubmatch(string(body))
+	matches := wpThemeRe.FindStringSubmatch(string(body))
 	if len(matches) > 1 {
 		return matches[1]
 	}
@@ -293,8 +298,7 @@ func detectPlugins(url string) []string {
 		return nil
 	}
 
-	re := regexp.MustCompile(`wp-content/plugins/([^/]+)/`)
-	matches := re.FindAllStringSubmatch(string(body), -1)
+	matches := wpPluginRe.FindAllStringSubmatch(string(body), -1)
 
 	pluginMap := make(map[string]bool)
 	for _, match := range matches {

@@ -21,6 +21,12 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+var (
+	// Compiled once rather than per request built / per filename sanitized.
+	pathPlaceholderRe = regexp.MustCompile(`\{([^}]+)\}`)
+	sanitizeUnsafeRe  = regexp.MustCompile(`[^a-z0-9.-]+`)
+)
+
 // apitester turns exposed API-documentation hits (swagger.json / openapi.json /
 // api-docs — anything a nuclei template flagged) into an unauthenticated access
 // audit: every documented endpoint is probed without credentials, 401/403s get a
@@ -505,7 +511,7 @@ func (pm pathMethod) BuildURL(base string) string {
 		p = strings.ReplaceAll(p, "{"+name+"}", url.PathEscape(val))
 	}
 	// leftover {placeholders} (param not documented) get a name-based guess
-	p = regexp.MustCompile(`\{([^}]+)\}`).ReplaceAllStringFunc(p, func(m string) string {
+	p = pathPlaceholderRe.ReplaceAllStringFunc(p, func(m string) string {
 		return url.PathEscape(guessParamValue(strings.Trim(m, "{}")))
 	})
 	u := base + p
@@ -926,7 +932,7 @@ func statusOf(r *http.Response) int {
 
 func sanitize(s string) string {
 	s = strings.ToLower(s)
-	s = regexp.MustCompile(`[^a-z0-9.-]+`).ReplaceAllString(s, "-")
+	s = sanitizeUnsafeRe.ReplaceAllString(s, "-")
 	return strings.Trim(s, "-")
 }
 
@@ -946,7 +952,7 @@ func sameHost(rawURL, docHost string) bool {
 
 func notifyDiscord(host string, job docJob, total, tested, accessible, bypassed, interesting int, results []endpointResult, fname string) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "🔌 **Unauth API access audit: `%s`**\n", host)
+	fmt.Fprintf(&b, "**Unauth API access audit: `%s`**\n", host)
 	fmt.Fprintf(&b, "Doc: <%s> (via `%s`, %d endpoints in doc, %d tested)\n", job.DocURL, job.TemplateID, total, tested)
 	fmt.Fprintf(&b, "**2xx without auth: %d** • bypass-success: %d • interesting paths: %d\n", accessible, bypassed, interesting)
 
@@ -972,10 +978,10 @@ func notifyDiscord(host string, job docJob, total, tested, accessible, bypassed,
 	for _, s := range samples {
 		tag := ""
 		if s.Bypassed {
-			tag = " 🔓bypass:" + s.BypassVia
+			tag = " (bypass:" + s.BypassVia + ")"
 		}
 		if s.Interesting {
-			tag += " ⭐"
+			tag += " (interesting)"
 		}
 		fmt.Fprintf(&b, "• `%s %s` → %d (%dB)%s `%s`\n", s.Method, s.Path, s.Status, s.Len, tag, s.Sample)
 	}

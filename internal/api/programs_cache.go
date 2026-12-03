@@ -52,7 +52,11 @@ type programsCachePayload struct {
 	HasITToken  bool             `json:"has_it_token"`
 	HasYWHToken bool             `json:"has_ywh_token"`
 	HasHAToken  bool             `json:"has_ha_token"`
-	GeneratedAt time.Time        `json:"generated_at"`
+	// HasSASource is whether bugbounty.sa has a Notion source configured. It
+	// is not a token: the platform has no API, so "configured" means the
+	// Notion token AND database id are both set.
+	HasSASource bool      `json:"has_sa_source"`
+	GeneratedAt time.Time `json:"generated_at"`
 }
 
 var (
@@ -178,6 +182,23 @@ func buildProgramsPayload() programsCachePayload {
 		mu.Unlock()
 	}()
 
+	// bugbounty.sa — the operator's Notion program database. One request, and
+	// it already carries full scope, so there is no per-program enrichment.
+	// No-op unless the Notion token + database id are set.
+	wg.Add(1)
+	go func() {
+		defer utils.RecoverPanic("programs-warmer:sa")
+		defer wg.Done()
+		progs, err := fetchSAPrograms(true)
+		if err != nil {
+			log.Printf("[PROGRAMS] bugbounty.sa fetch failed: %v", err)
+			return
+		}
+		mu.Lock()
+		all = append(all, progs...)
+		mu.Unlock()
+	}()
+
 	wg.Wait()
 
 	// Overlay last-known-good scope from the program_scope DB table. This is the
@@ -194,6 +215,7 @@ func buildProgramsPayload() programsCachePayload {
 		HasITToken:  hasIntigritiToken(),
 		HasYWHToken: accounts.Count("ywh") > 0,
 		HasHAToken:  hasHackAdvisorToken(),
+		HasSASource: hasSASource(),
 		GeneratedAt: time.Now().UTC(),
 	}
 }

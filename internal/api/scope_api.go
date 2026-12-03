@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
+	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	scopemod "github.com/h0tak88r/AutoAR/internal/scanner/scope"
 	"github.com/sw33tLie/bbscope/pkg/scope"
@@ -68,6 +69,17 @@ var platforms = []platformMeta{
 		AuthFields:  []string{"token"},
 		EnvKeys:     []string{"BIZONE_SESSION"},
 		Description: "Fetch in-scope root domains from BI.ZONE bug-bounty tasks. Token = the browser sessionid cookie.",
+	},
+	{
+		ID:   "sa",
+		Name: "bugbounty.sa",
+		Logo: "",
+		// Not a credential: the platform has no API, so its programs come
+		// from the operator's Notion database. The "token" field here is the
+		// Notion integration token; the database id is a Settings key.
+		AuthFields:  []string{"token"},
+		EnvKeys:     []string{"NOTION_TOKEN"},
+		Description: "Fetch in-scope roots from the operator's Notion bugbounty.sa program database. bugbounty.sa publishes no API — set NOTION_TOKEN and BBSA_NOTION_DATABASE_ID in Settings.",
 	},
 	{
 		ID:          "immunefi",
@@ -127,7 +139,33 @@ func apiFetchScope(c *gin.Context) {
 		return
 	}
 	if req.Platform == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "platform is required (h1, bc, ywh, it, immunefi)"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "platform is required (h1, bc, ywh, it, sa, immunefi)"})
+		return
+	}
+
+	// bugbounty.sa has no API at all: its programs live in the operator's
+	// Notion database (internal/bbsa). Like BI.ZONE below it feeds the shared
+	// extract/dedupe tail, so the Platforms page card behaves identically.
+	if p := strings.ToLower(strings.TrimSpace(req.Platform)); p == "sa" || p == "bugbounty.sa" {
+		select {
+		case scopeFetchSlots <- struct{}{}:
+			defer func() { <-scopeFetchSlots }()
+		default:
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "a scope fetch is already running — try again when it finishes"})
+			return
+		}
+		if !bbsa.Configured() {
+			c.JSON(http.StatusBadRequest, gin.H{"error": bbsa.ErrNotConfigured.Error()})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), saFetchTimeout)
+		defer cancel()
+		progs, _, err := bbsa.FetchPrograms(ctx)
+		if err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "failed to fetch scope: " + err.Error()})
+			return
+		}
+		nativeScopeRespond(c, bbsa.Platform, req, bbsa.ScopeData(progs), 1)
 		return
 	}
 
@@ -168,7 +206,7 @@ func apiFetchScope(c *gin.Context) {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "failed to fetch scope: " + fetchErr.Error()})
 			return
 		}
-		bizoneRespond(c, "bizone", req, programs, accountsUsed)
+		nativeScopeRespond(c, "bizone", req, programs, accountsUsed)
 		return
 	}
 
@@ -297,9 +335,10 @@ func apiFetchScope(c *gin.Context) {
 	})
 }
 
-// bizoneRespond mirrors the shared extract/dedupe/response tail of
-// apiFetchScope for the native BI.ZONE path.
-func bizoneRespond(c *gin.Context, platformID string, req scopeFetchRequest, programs []scope.ProgramData, accountsUsed int) {
+// nativeScopeRespond mirrors the shared extract/dedupe/response tail of
+// apiFetchScope for the platforms fetched natively rather than through
+// bbscope — BI.ZONE and bugbounty.sa.
+func nativeScopeRespond(c *gin.Context, platformID string, req scopeFetchRequest, programs []scope.ProgramData, accountsUsed int) {
 	extractRoots := req.ExtractRoots == nil || *req.ExtractRoots
 	var rootDomains []string
 	if extractRoots {

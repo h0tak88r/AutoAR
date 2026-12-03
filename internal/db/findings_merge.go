@@ -67,6 +67,25 @@ func ValidReportRef(ref string) error {
 	return nil
 }
 
+// ValidPocRef accepts an http(s) URL (the dashboard renders it as a link) or an
+// empty string to clear it. Other schemes are rejected so nothing unsafe is
+// stored or linked.
+func ValidPocRef(ref string) error {
+	low := strings.ToLower(strings.TrimSpace(ref))
+	if low == "" {
+		return nil
+	}
+	bad := fmt.Errorf("PoC link must be an http(s) URL")
+	i := strings.Index(low, "://")
+	if i < 0 {
+		return bad
+	}
+	if scheme := low[:i]; scheme != "http" && scheme != "https" {
+		return bad
+	}
+	return nil
+}
+
 // FindingProgramGap is a finding without a program (backfill input).
 type FindingProgramGap struct {
 	ID   int64
@@ -90,6 +109,35 @@ func FindingsMissingProgram(afterID int64, limit int) ([]FindingProgramGap, erro
 			out = append(out, g)
 			return nil
 		}, afterID, limit)
+	return out, err
+}
+
+// FindingsMissingProgramUnder lists the findings with no program on one
+// target — the host itself and every subdomain under it, scoped exactly as
+// FindingFilter.Target is, so "acme.com" also covers api.acme.com. Adding a
+// program to the catalog can then fill in just the findings it concerns,
+// instead of walking every finding in the table.
+func FindingsMissingProgramUnder(target string, limit int) ([]FindingProgramGap, error) {
+	t := NormalizeTarget(target)
+	if t == "" || limit <= 0 {
+		return nil, nil
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []FindingProgramGap
+	err = c.query(`SELECT id, host FROM findings
+		WHERE program = '' AND host <> ''
+		  AND (LOWER(host) = ? OR LOWER(host) LIKE ? ESCAPE '!')
+		ORDER BY id LIMIT ?`, func(r rowScanner) error {
+		var g FindingProgramGap
+		if err := r.Scan(&g.ID, &g.Host); err != nil {
+			return err
+		}
+		out = append(out, g)
+		return nil
+	}, t, "%."+likeEscape(t), limit)
 	return out, err
 }
 
@@ -208,17 +256,96 @@ func DeleteFindings(ids []int64) (int, error) {
 	return n, nil
 }
 
+// DeleteFindingsByFilter removes every finding the filter matches — the same
+// FindingFilter the list uses, so "what you see is what you delete". It reuses
+// findingWhere, meaning a filter the list can't express can't be deleted by
+// accident either. An empty filter is refused: deleting the whole table has to
+// be asked for explicitly (pass a filter that matches everything, e.g.
+// Stage/Status/Q, or use DeleteFindings with ids).
+func DeleteFindingsByFilter(f FindingFilter) (int, error) {
+	if f.isEmpty() {
+		return 0, fmt.Errorf("refusing to delete every finding: narrow the filter (stage, status, severity, module, program, target, scan_id or q)")
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return 0, err
+	}
+	plan, err := resolveSearchPlan(c, isPostgres(), f.Q)
+	if err != nil {
+		return 0, err
+	}
+	where, args, err := findingWhere(f, plan)
+	if err != nil {
+		return 0, err
+	}
+	// Collect the ids first (the join in findingWhere means a bare DELETE can't
+	// carry it), then delete by id so the count is exact.
+	var ids []int64
+	if err := c.query(`SELECT f.id`+findingFrom+`WHERE `+where, func(r rowScanner) error {
+		var id int64
+		if err := r.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		return nil
+	}, args...); err != nil {
+		return 0, err
+	}
+	return DeleteFindings(ids)
+}
+
+// isEmpty reports whether the filter would select the entire table. Paging and
+// the closed-findings toggle don't narrow anything, so they don't count.
+func (f FindingFilter) isEmpty() bool {
+	return f.Status == "" && f.Platform == "" && f.AI == "" && f.Stage == "" && f.Severity == "" &&
+		f.Module == "" && f.ScanID == "" && f.Target == "" && f.Q == "" && f.FKey == "" &&
+		f.Program == "" && f.Report == "" && f.MinAgeH == 0 && f.RemindDueBefore == 0 && !f.RemindSet
+}
+
+// DeleteStaleFalsePositives removes findings the operator explicitly marked a
+// false positive (ai_triage.human_verdict='false_positive') whose mark is at or
+// before `before`, and that have no filed report link. The human verdict stays
+// cached in ai_triage (it is keyed by fkey, not deleted here), so a later scan
+// that re-sees the hit is re-labelled a false positive and cleaned up again
+// rather than resurfacing as a new finding. Returns the deleted finding ids.
+func DeleteStaleFalsePositives(before int64) ([]int64, error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	err = c.query(`DELETE FROM findings WHERE report_ref = '' AND fkey <> '' AND EXISTS (
+		SELECT 1 FROM ai_triage t WHERE t.id = findings.fkey
+		  AND t.human_verdict = 'false_positive' AND t.updated_at > 0 AND t.updated_at <= ?
+	) RETURNING id`, func(r rowScanner) error {
+		var id int64
+		if err := r.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		return nil
+	}, before)
+	return ids, err
+}
+
 // FindingFacets counts findings per AI label and per status (optionally for
 // one scan) for the filter chips.
 type FindingFacets struct {
 	Total     int            `json:"total"`
 	AI        map[string]int `json:"ai"`
+	Stages    map[string]int `json:"stages"` // the four Findings labels; they partition Total
 	Status    map[string]int `json:"status"`
 	Platforms map[string]int `json:"platforms"`
-	Programs  []ProgramFacet `json:"programs"`   // most findings first, at most 300
-	NoProgram int            `json:"no_program"` // findings without a program
-	Reported  int            `json:"reported"`   // findings with a report link
-	Closed    int            `json:"closed"`     // rejected / dup / wontfix (hidden when HideClosed)
+	Programs  []ProgramFacet `json:"programs"` // most findings first, at most 300
+	// Targets is the hunted domains with findings — each host folded to its
+	// root domain. Not filled here: the public-suffix helper lives in
+	// internal/utils, which imports this package, so the API layer attaches it
+	// (see attachTargetFacets).
+	Targets   []TargetFacet `json:"targets"`
+	NoProgram int           `json:"no_program"` // findings without a program
+	Reported  int           `json:"reported"`   // findings with a report link
+	RemindDue int           `json:"remind_due"` // findings whose reminder has come due
+	Closed    int           `json:"closed"`     // rejected / dup / wontfix (hidden when HideClosed)
 }
 
 // ProgramFacet is one program and how many findings it has.
@@ -226,6 +353,13 @@ type ProgramFacet struct {
 	Platform string `json:"platform"`
 	Program  string `json:"program"`
 	Count    int    `json:"count"`
+}
+
+// TargetFacet is one target (the root domain of a finding's host) and how many
+// findings it has.
+type TargetFacet struct {
+	Target string `json:"target"`
+	Count  int    `json:"count"`
 }
 
 // NoProgram is the FindingFilter.Program value for "no program".
@@ -280,6 +414,25 @@ func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error)
 	out.Total = int(total)
 	out.AI = map[string]int{"reportable": int(rep), "true_positive": int(tp), "likely": int(likely),
 		"needs_manual_review": int(review), "false_positive": int(fp), "unreviewed": int(unrev), "error": int(errs)}
+	// The four Findings labels: one SUM per stage, over the same scope, so the
+	// four counts partition Total (see findingStageExpr).
+	sExpr := "(" + findingStageExpr() + ")"
+	out.Stages = map[string]int{}
+	cols := make([]string, len(FindingStages))
+	dst := make([]any, len(FindingStages))
+	vals := make([]int64, len(FindingStages))
+	for i, k := range FindingStages {
+		cols[i] = sum(sExpr + ` = '` + k + `'`)
+		dst[i] = &vals[i]
+	}
+	if err := c.query(`SELECT `+strings.Join(cols, `, `)+findingFrom+`WHERE `+where, func(r rowScanner) error {
+		return r.Scan(dst...)
+	}, args...); err != nil {
+		return out, err
+	}
+	for i, k := range FindingStages {
+		out.Stages[k] = int(vals[i])
+	}
 	err = c.query(`SELECT f.status, COUNT(*) FROM findings f WHERE `+where+` GROUP BY f.status`,
 		func(r rowScanner) error {
 			var st string
@@ -320,6 +473,17 @@ func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error)
 		out.Reported = int(n)
 		return err
 	}, args...)
+	if err != nil {
+		return out, err
+	}
+	// Reminders that have come due. Not a label — it cuts across all four — so
+	// the page shows it as its own reminder chip next to them.
+	err = c.query(`SELECT COUNT(*) FROM findings f WHERE `+where+` AND f.remind_at > 0 AND f.remind_at <= ?`, func(r rowScanner) error {
+		var n int64
+		err := r.Scan(&n)
+		out.RemindDue = int(n)
+		return err
+	}, append(append([]any{}, args...), time.Now().UTC().Unix())...)
 	return out, err
 }
 
@@ -353,6 +517,35 @@ func HostOf(s string) string {
 	return strings.ToLower(s)
 }
 
+// FindingHostCounts counts findings per host over the same scope as
+// GetFindingFacetsOpts. The API layer folds these into root domains for the
+// Targets facet.
+func FindingHostCounts(scanID string, hideClosed bool) (map[string]int, error) {
+	out := map[string]int{}
+	c, _, err := findingDB()
+	if err != nil {
+		return out, err
+	}
+	where, args := "1=1", []any{}
+	if scanID != "" {
+		where, args = "f.scan_id = ?", []any{scanID}
+	}
+	if hideClosed {
+		where += ` AND f.status NOT IN (` + closedStatusList + `)`
+	}
+	err = c.query(`SELECT LOWER(f.host), COUNT(*) FROM findings f WHERE `+where+` AND f.host <> '' GROUP BY LOWER(f.host)`,
+		func(r rowScanner) error {
+			var h string
+			var n int64
+			if err := r.Scan(&h, &n); err != nil {
+				return err
+			}
+			out[h] = int(n)
+			return nil
+		}, args...)
+	return out, err
+}
+
 // ProgramOf maps a scope label ("hackerone acme", "bc foo (paused)") to the
 // findings platform code and program handle.
 func ProgramOf(label string) (platform, program string) {
@@ -375,6 +568,8 @@ func ProgramOf(label string) (platform, program string) {
 		return "it", rest
 	case "bizone", "bi.zone":
 		return "bizone", rest
+	case "sa", "bugbounty.sa":
+		return "sa", rest
 	}
 	return "other", label
 }
@@ -486,6 +681,7 @@ type FindingEdit struct {
 	CVSS      *float64 `json:"cvss"`
 	Status    *string  `json:"status"`
 	ReportRef *string  `json:"report_ref"`
+	PocRef    *string  `json:"poc_ref"`
 	Notes     *string  `json:"notes"`
 	MatchedAt *string  `json:"matched_at"`
 	ReportMD  *string  `json:"report_md"`
@@ -496,7 +692,7 @@ var validFindingSeverities = map[string]bool{"": true, "critical": true, "high":
 // Empty reports whether the edit changes nothing.
 func (e FindingEdit) Empty() bool {
 	return e.Title == nil && e.CVE == nil && e.Host == nil && e.Program == nil && e.Platform == nil &&
-		e.Severity == nil && e.CVSS == nil && e.Status == nil && e.ReportRef == nil && e.Notes == nil &&
+		e.Severity == nil && e.CVSS == nil && e.Status == nil && e.ReportRef == nil && e.PocRef == nil && e.Notes == nil &&
 		e.MatchedAt == nil && e.ReportMD == nil
 }
 
@@ -555,6 +751,12 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 		}
 	}
 	text("report_ref", e.ReportRef, 500)
+	if e.PocRef != nil {
+		if err := ValidPocRef(*e.PocRef); err != nil {
+			return err
+		}
+	}
+	text("poc_ref", e.PocRef, 500)
 	text("notes", e.Notes, 10000)
 	text("matched_at", e.MatchedAt, 2000)
 	if e.ReportMD != nil {

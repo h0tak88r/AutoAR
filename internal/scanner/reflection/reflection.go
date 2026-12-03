@@ -3,6 +3,7 @@ package reflection
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"os"
@@ -154,7 +155,7 @@ func ScanReflectionWithOptions(opts Options) (*Result, error) {
 		})
 	}
 	if err != nil {
-		if err == context.DeadlineExceeded {
+		if errors.Is(err, context.DeadlineExceeded) {
 			logger.GetLogger().Infof("[WARN] kxss scan timed out after %v", opts.Timeout)
 		} else {
 			logger.GetLogger().Infof("[WARN] kxss scan failed: %v", err)
@@ -496,19 +497,4 @@ func readLines(path string) ([]string, error) {
 		return nil, err
 	}
 	return lines, nil
-}
-
-func countLines(path string) (int, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	count := 0
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			count++
-		}
-	}
-	return count, nil
 }

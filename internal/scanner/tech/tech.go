@@ -102,15 +102,15 @@ func DetectTech(domain string, threads int) (*Result, error) {
 
 	// Configure httpx options for tech detection
 	options := runner.Options{
-		InputTargetHost: targets,
-		Threads:        threads,
-		TechDetect:     true,
-		ExtractTitle:   true,
-		StatusCode:     true,
-		OutputServerHeader: true,
-		NoColor:        true,
-		Silent:         true,
-		FollowRedirects: true,
+		InputTargetHost:     targets,
+		Threads:             threads,
+		TechDetect:          true,
+		ExtractTitle:        true,
+		StatusCode:          true,
+		OutputServerHeader:  true,
+		NoColor:             true,
+		Silent:              true,
+		FollowRedirects:     true,
 		FollowHostRedirects: true,
 	}
 
@@ -135,8 +135,8 @@ func DetectTech(domain string, threads int) (*Result, error) {
 
 	// techResult is a structured finding for the dashboard (recon / assets table).
 	type techResult struct {
-		URL          string   `json:"matched-at"`   // TARGET column
-		TemplateID   string   `json:"template-id"`  // VULN TYPE column (tech summary)
+		URL          string   `json:"matched-at"`  // TARGET column
+		TemplateID   string   `json:"template-id"` // VULN TYPE column (tech summary)
 		Severity     string   `json:"severity"`
 		StatusCode   int      `json:"status_code"`
 		Title        string   `json:"title,omitempty"`
@@ -187,14 +187,14 @@ func DetectTech(domain string, threads int) (*Result, error) {
 				WebServer:    result.WebServer,
 				Technologies: result.Technologies,
 			})
-			
+
 			// Also sync to core database Subdomains table (tech, title, status, isLive)
 			subhost := result.URL
 			if parsed, err := url.Parse(result.URL); err == nil && parsed.Hostname() != "" {
 				subhost = parsed.Hostname()
 			}
 			go db.UpdateSubdomainFull(domain, subhost, strings.Join(result.Technologies, ","), result.Title, result.StatusCode, true)
-			
+
 			mu.Unlock()
 		}
 	}
@@ -227,19 +227,4 @@ func DetectTech(domain string, threads int) (*Result, error) {
 		Hosts:      count,
 		OutputFile: outFile,
 	}, nil
-}
-
-func countLines(path string) (int, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	count := 0
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			count++
-		}
-	}
-	return count, nil
 }

@@ -194,6 +194,22 @@
     loadSessionList();
   }
 
+  async function clearAllChats() {
+    const n = sessions.filter((x) => x.messages).length;
+    if (!n) { window.showToast('info', 'Nothing to delete', 'There are no saved chats yet.'); return; }
+    if (!await window.uiConfirm(`Delete all ${n} chat${n === 1 ? '' : 's'}?\n\nEvery conversation's history and the agent's scratch workspaces are removed. This cannot be undone.`)) return;
+    try {
+      await window.apiDelete('/api/ai/agent/sessions');
+    } catch (e) {
+      window.showToast('error', 'Delete failed', e.message || String(e));
+      return;
+    }
+    sessions = [];
+    startFresh();
+    loadSessionList();
+    window.showToast('success', 'Chats cleared', `Deleted ${n} chat${n === 1 ? '' : 's'}.`);
+  }
+
   // New chat keeps the previous one in History (it used to wipe it).
   function newChat() {
     if (turns > 0) startFresh();
@@ -244,6 +260,7 @@
     root.dataset.wired = '1';
     $('agent-send-btn')?.addEventListener('click', () => send());
     $('agent-new-session-btn')?.addEventListener('click', newChat);
+    $('agent-clear-all-btn')?.addEventListener('click', clearAllChats);
     const input = $('agent-input');
     input?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }

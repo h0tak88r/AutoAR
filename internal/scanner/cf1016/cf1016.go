@@ -2,9 +2,9 @@
 // edge network but return an HTTP error code 1016 (Origin DNS Error).
 //
 // A Cloudflare 1016 response means:
-//  - The DNS record is still alive and routing through Cloudflare's proxy.
-//  - The backend origin server has been deleted, deactivated, or misconfigured.
-//  - An attacker who can claim the original origin resource could hijack the subdomain.
+//   - The DNS record is still alive and routing through Cloudflare's proxy.
+//   - The backend origin server has been deleted, deactivated, or misconfigured.
+//   - An attacker who can claim the original origin resource could hijack the subdomain.
 //
 // This is a reportable bug class under "DNS Misconfiguration / Dangling Record".
 package cf1016
@@ -12,10 +12,9 @@ package cf1016
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -76,8 +75,8 @@ func init() {
 type Finding struct {
 	Subdomain  string
 	IPs        []string
-	StatusCode int   // HTTP status code returned
-	IsError    bool  // true when the body contains "error code: 1016"
+	StatusCode int  // HTTP status code returned
+	IsError    bool // true when the body contains "error code: 1016"
 }
 
 // Options controls the scan.
@@ -178,7 +177,7 @@ func Run(opts Options) (*Result, error) {
 				httpsURL := "https://" + f.Subdomain
 				if uErr := db.InsertSubdomain(
 					rootDomain, f.Subdomain,
-					true,          // is_live = true (got HTTP 530 from Cloudflare)
+					true, // is_live = true (got HTTP 530 from Cloudflare)
 					httpsURL, httpsURL,
 					f.StatusCode, f.StatusCode,
 				); uErr != nil {
@@ -431,45 +430,4 @@ func checkSubdomain(subdomain string, timeout time.Duration) (Finding, bool) {
 		StatusCode: resp.StatusCode,
 		IsError:    true,
 	}, true
-}
-
-// writeJSONOutput writes a structured JSON file suitable for the dashboard
-// parsedFindings pipeline. One JSON object per vulnerable subdomain.
-func writeJSONOutput(path string, findings []Finding) error {
-	type jsonFinding struct {
-		Target      string   `json:"target"`
-		Subdomain   string   `json:"subdomain"`
-		IPs         []string `json:"cloudflare_ips"`
-		StatusCode  int      `json:"http_status"`
-		Type        string   `json:"type"`
-		Severity    string   `json:"severity"`
-		Description string   `json:"description"`
-	}
-
-	out := make([]jsonFinding, 0, len(findings))
-	for _, f := range findings {
-		desc := fmt.Sprintf(
-			"Subdomain %s resolves to Cloudflare IPs (%s) but returns HTTP %d (CF Error 1016 - Origin DNS Error). "+
-				"The backend origin has been removed/misconfigured while the DNS record still routes traffic through Cloudflare. "+
-				"An attacker who claims the abandoned origin could hijack this subdomain.",
-			f.Subdomain,
-			strings.Join(f.IPs, ", "),
-			f.StatusCode,
-		)
-		out = append(out, jsonFinding{
-			Target:      f.Subdomain,
-			Subdomain:   f.Subdomain,
-			IPs:         f.IPs,
-			StatusCode:  f.StatusCode,
-			Type:        "DNS Misconfiguration / Dangling Record (CF-1016)",
-			Severity:    "high",
-			Description: desc,
-		})
-	}
-
-	data, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		return err
-	}
-	return utils.WriteFile(path, data)
 }

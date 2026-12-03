@@ -51,7 +51,7 @@ func launchPortSurface(rawRoot, name, actor string) (string, string, error) {
 	recordScanInitiator(scanID, actor)
 	recordScanName(scanID, name)
 	command := fmt.Sprintf("inprocess:ports target=%s", target)
-	utils.SendPurposeWebhookErr("scans", "📡 **Port-surface scan** — `"+nonEmptyStr(name, target)+"` launched (top-100 ports).")
+	utils.SendPurposeWebhookErr("scans", "[PORTS] **Port-surface scan** — `"+nonEmptyStr(name, target)+"` launched (top-100 ports).")
 
 	go RunScanInProcessWithCommand(scanID, "ports", target, command, func() error {
 		stdLog(scanID, "[INFO] Streaming live hosts for %s…", target)
@@ -118,7 +118,7 @@ func launchPortSurface(rawRoot, name, actor string) (string, string, error) {
 		}
 		stdLog(scanID, "[OK] port surface complete: %d open port(s) recorded", openTotal)
 		utils.SendMonitorWebhook(fmt.Sprintf(
-			"📡 **Port-surface scan complete** — `%s`\nHosts: %d · open ports recorded: %d",
+			"[PORTS] **Port-surface scan complete** — `%s`\nHosts: %d · open ports recorded: %d",
 			target, len(hosts), openTotal))
 		return nil
 	})

@@ -232,5 +232,5 @@ This tool is intended for authorized security testing and educational purposes o
 </p>
 
 <p align="center">
-  <a href="https://github.com/thecybersandeep/adbauditor/stargazers">⭐ Star this repo</a> if you find it useful!
+  <a href="https://github.com/thecybersandeep/adbauditor/stargazers">Star this repo</a> if you find it useful!
 </p>

@@ -9,49 +9,39 @@ import (
 	"strings"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 )
 
-// BackupDatabase creates a backup of the database and optionally uploads to R2
-func BackupDatabase(uploadToR2 bool) (string, string, error) {
+// BackupDatabase writes a LOCAL backup file of the database and returns its
+// path. It deliberately never uploads anywhere: durable off-box copies go
+// through internal/dbbackup, which targets a private R2 bucket. (This function
+// used to upload to the public artifact bucket, which left database dumps
+// downloadable by anyone with the URL.)
+func BackupDatabase() (string, error) {
 	dbType := getEnv("DB_TYPE", "postgresql")
-	
-	var backupPath string
-	var err error
 
+	var (
+		backupPath string
+		err        error
+	)
 	switch strings.ToLower(dbType) {
 	case "sqlite", "sqlite3":
 		backupPath, err = backupSQLite()
 	case "postgresql", "postgres":
 		backupPath, err = backupPostgreSQL()
 	default:
-		return "", "", fmt.Errorf("unsupported database type: %s", dbType)
+		return "", fmt.Errorf("unsupported database type: %s", dbType)
 	}
-
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create database backup: %w", err)
+		return "", fmt.Errorf("failed to create database backup: %w", err)
 	}
-
-	var r2URL string
-	if uploadToR2 && r2storage.IsEnabled() {
-		logger.GetLogger().Info("[DB] Uploading database backup to R2...")
-		r2URL, err = r2storage.UploadDatabaseBackup(backupPath, dbType)
-		if err != nil {
-			logger.GetLogger().Warnf("[DB]   Failed to upload backup to R2: %v", err)
-			// Don't fail the backup if R2 upload fails
-		} else {
-			logger.GetLogger().Infof("[DB] [ + ]Database backup uploaded to R2: %s", r2URL)
-		}
-	}
-
-	return backupPath, r2URL, nil
+	return backupPath, nil
 }
 
 // backupSQLite creates a backup of SQLite database
 func backupSQLite() (string, error) {
 	dbPath := getEnv("DB_HOST", "./bughunt.db")
-	
+
 	// Expand user home directory if path starts with ~
 	if strings.HasPrefix(dbPath, "~/") {
 		home, err := os.UserHomeDir()
@@ -98,55 +88,37 @@ func backupSQLite() (string, error) {
 	return backupPath, nil
 }
 
-// backupPostgreSQL creates a backup of PostgreSQL database using pg_dump
+// backupPostgreSQL dumps the database with pg_dump (custom format, compressed).
+// The connection comes from PostgresConnInfo, so a DB_HOST that is a full
+// postgres:// URI (the production form) works — the previous implementation
+// passed that URI to `pg_dump -h`, which cannot work.
 func backupPostgreSQL() (string, error) {
-	// Get database connection details
-	dbHost := getEnv("DB_HOST", "localhost")
-	dbPort := getEnv("DB_PORT", "5432")
-	dbUser := getEnv("DB_USER", "postgres")
-	dbPassword := getEnv("DB_PASSWORD", "")
-	dbName := getEnv("DB_NAME", "bughunt")
+	ci, err := PostgresConnInfo()
+	if err != nil {
+		return "", err
+	}
 
-	// Check if pg_dump is available
 	pgDumpPath, err := exec.LookPath("pg_dump")
 	if err != nil {
 		return "", fmt.Errorf("pg_dump not found. Please install PostgreSQL client tools")
 	}
 
-	// Create backup directory
 	backupDir := "./backups"
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create backup directory: %w", err)
 	}
 
-	// Create backup filename with timestamp
 	timestamp := time.Now().Format("20060102-150405")
-	backupPath := filepath.Join(backupDir, fmt.Sprintf("bughunt-%s.sql", timestamp))
+	backupPath := filepath.Join(backupDir, fmt.Sprintf("bughunt-%s.dump", timestamp))
 
-	// Build pg_dump command
-	// Set PGPASSWORD environment variable for password authentication
-	cmd := exec.Command(pgDumpPath,
-		"-h", dbHost,
-		"-p", dbPort,
-		"-U", dbUser,
-		"-d", dbName,
-		"-F", "c", // Custom format (compressed)
-		"-f", backupPath,
-	)
-
-	// Set PGPASSWORD if provided
-	if dbPassword != "" {
-		cmd.Env = append(os.Environ(), fmt.Sprintf("PGPASSWORD=%s", dbPassword))
-	}
-
-	// Run pg_dump
+	cmd := exec.Command(pgDumpPath, PGDumpArgs(ci, backupPath)...)
+	cmd.Env = PGEnv(ci)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("pg_dump failed: %w (output: %s)", err, string(output))
+		return "", fmt.Errorf("pg_dump failed: %w (output: %s)", err, TailString(string(output), 800))
 	}
 
-	// Check if backup file was created
-	if _, err := os.Stat(backupPath); os.IsNotExist(err) {
+	if fi, err := os.Stat(backupPath); err != nil || fi.Size() == 0 {
 		return "", fmt.Errorf("backup file was not created")
 	}
 
@@ -154,3 +126,57 @@ func backupPostgreSQL() (string, error) {
 	return backupPath, nil
 }
 
+// PGDumpArgs builds the pg_dump argument list. The password is NOT included:
+// it travels in the environment (PGEnv) so it never shows up in a process list.
+// --no-owner/--no-privileges make the dump restorable into a database owned by
+// a different role, which is the whole point of moving to a new server.
+func PGDumpArgs(ci PGConnInfo, outPath string) []string {
+	return []string{
+		"--format=custom",
+		"--no-owner",
+		"--no-privileges",
+		"--file=" + outPath,
+		"-h", ci.Host,
+		"-p", ci.Port,
+		"-U", ci.User,
+		"-d", ci.Database,
+	}
+}
+
+// PGRestoreArgs builds the pg_restore argument list. --single-transaction makes
+// the restore all-or-nothing: if anything fails the target is left untouched
+// rather than half-replaced.
+func PGRestoreArgs(ci PGConnInfo, dumpPath string) []string {
+	return []string{
+		"--clean",
+		"--if-exists",
+		"--no-owner",
+		"--no-privileges",
+		"--single-transaction",
+		"-h", ci.Host,
+		"-p", ci.Port,
+		"-U", ci.User,
+		"-d", ci.Database,
+		dumpPath,
+	}
+}
+
+// PGEnv returns the process environment plus the libpq variables for ci.
+func PGEnv(ci PGConnInfo) []string {
+	env := os.Environ()
+	env = append(env, "PGPASSWORD="+ci.Password)
+	if ci.SSLMode != "" {
+		env = append(env, "PGSSLMODE="+ci.SSLMode)
+	}
+	return env
+}
+
+// TailString returns at most the last n bytes of s (for error messages that
+// should carry the end of a tool's output, where the actual error is).
+func TailString(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	return "…" + s[len(s)-n:]
+}

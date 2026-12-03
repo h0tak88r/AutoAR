@@ -54,7 +54,7 @@ func launchAssetDiscovery(rawRoot, name, actor string) (string, string, error) {
 	recordScanInitiator(scanID, actor)
 	recordScanName(scanID, name)
 	command := fmt.Sprintf("inprocess:discover root=%s threads=%d", root, threads)
-	utils.SendPurposeWebhookErr("scans", "🔍 **Asset discovery** — `"+root+"` ("+nonEmptyStr(name, scanID)+") launched.")
+	utils.SendPurposeWebhookErr("scans", "[DISCOVERY] **Asset discovery** — `"+root+"` ("+nonEmptyStr(name, scanID)+") launched.")
 
 	go RunScanInProcessWithCommand(scanID, "subdomains", root, command, func() error {
 		before, _ := db.CountSubdomains(root)
@@ -82,7 +82,7 @@ func launchAssetDiscovery(rawRoot, name, actor string) (string, string, error) {
 		}
 		stdLog(scanID, "[OK] discovery complete: %d subdomain(s), %d live, %d NEW asset(s)", len(subs), liveN, newN)
 		utils.SendMonitorWebhook(fmt.Sprintf(
-			"🔍 **Asset discovery complete** — `%s`\nSubdomains: %d · Live: %d · **New: %d**",
+			"[DISCOVERY] **Asset discovery complete** — `%s`\nSubdomains: %d · Live: %d · **New: %d**",
 			root, len(subs), liveN, newN))
 		return nil
 	})

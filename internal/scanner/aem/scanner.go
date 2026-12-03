@@ -25,25 +25,6 @@ func RegisterScannerCheck(name string, check ScannerCheck) {
 	scannerChecks[name] = check
 }
 
-// GetScannerCheck returns a registered check by name
-func GetScannerCheck(name string) (ScannerCheck, bool) {
-	scannerMutex.Lock()
-	defer scannerMutex.Unlock()
-	check, exists := scannerChecks[name]
-	return check, exists
-}
-
-// ListScannerChecks returns all registered check names
-func ListScannerChecks() []string {
-	scannerMutex.Lock()
-	defer scannerMutex.Unlock()
-	names := make([]string, 0, len(scannerChecks))
-	for name := range scannerChecks {
-		names = append(names, name)
-	}
-	return names
-}
-
 // ScanAEMInstance scans an AEM instance for vulnerabilities
 func ScanAEMInstance(baseURL string, ssrfHost string, client *HTTPClient, checkNames []string) []Finding {
 	var findings []Finding
@@ -152,7 +133,6 @@ func checkGetServlet(baseURL string, ssrfHost string, client *HTTPClient) []Find
 				if err != nil {
 					continue
 				}
-				defer resp.Body.Close()
 
 				if resp.StatusCode == 200 {
 					body, _ := io.ReadAll(resp.Body)
@@ -210,7 +190,6 @@ func checkQueryBuilderServlet(baseURL string, ssrfHost string, client *HTTPClien
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -271,7 +250,6 @@ func checkGQLServlet(baseURL string, ssrfHost string, client *HTTPClient) []Find
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -319,7 +297,6 @@ func checkPostServlet(baseURL string, ssrfHost string, client *HTTPClient) []Fin
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -365,7 +342,6 @@ func checkCreateNewNodes(baseURL string, ssrfHost string, client *HTTPClient) []
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 || resp.StatusCode == 201 {
 				body, _ := io.ReadAll(resp.Body)
@@ -406,7 +382,6 @@ func checkCreateNewNodes(baseURL string, ssrfHost string, client *HTTPClient) []
 				if err != nil {
 					continue
 				}
-				defer resp.Body.Close()
 
 				if resp.StatusCode == 200 || resp.StatusCode == 201 {
 					body, _ := io.ReadAll(resp.Body)
@@ -450,7 +425,6 @@ func checkLoginStatusServlet(baseURL string, ssrfHost string, client *HTTPClient
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -473,7 +447,6 @@ func checkLoginStatusServlet(baseURL string, ssrfHost string, client *HTTPClient
 						if err != nil {
 							continue
 						}
-						defer resp2.Body.Close()
 
 						if resp2.StatusCode == 200 {
 							body2, _ := io.ReadAll(resp2.Body)
@@ -520,7 +493,6 @@ func checkUserInfoServlet(baseURL string, ssrfHost string, client *HTTPClient) [
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -543,7 +515,6 @@ func checkUserInfoServlet(baseURL string, ssrfHost string, client *HTTPClient) [
 						if err != nil {
 							continue
 						}
-						defer resp2.Body.Close()
 
 						if resp2.StatusCode == 200 {
 							body2, _ := io.ReadAll(resp2.Body)
@@ -592,7 +563,6 @@ func checkFelixConsole(baseURL string, ssrfHost string, client *HTTPClient) []Fi
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -632,7 +602,6 @@ func checkWCMDebugFilter(baseURL string, ssrfHost string, client *HTTPClient) []
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -675,7 +644,6 @@ func checkWCMSuggestionsServlet(baseURL string, ssrfHost string, client *HTTPCli
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -724,7 +692,6 @@ func checkCRXDECRX(baseURL string, ssrfHost string, client *HTTPClient) []Findin
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -779,7 +746,6 @@ func checkGroovyConsole(baseURL string, ssrfHost string, client *HTTPClient) []F
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -826,7 +792,6 @@ func checkGroovyConsole(baseURL string, ssrfHost string, client *HTTPClient) []F
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -878,7 +843,6 @@ func checkACSTools(baseURL string, ssrfHost string, client *HTTPClient) []Findin
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -900,7 +864,6 @@ func checkACSTools(baseURL string, ssrfHost string, client *HTTPClient) []Findin
 	predicatesURL := NormalizeURL(baseURL, "/bin/acs-tools/qe/predicates.json")
 	resp, err := client.Get(predicatesURL, nil)
 	if err == nil {
-		defer resp.Body.Close()
 		if resp.StatusCode == 200 {
 			body, _ := io.ReadAll(resp.Body)
 			if strings.Contains(string(body), "relativedaterange") {
@@ -935,7 +898,6 @@ func checkWebDAV(baseURL string, ssrfHost string, client *HTTPClient) []Finding 
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 401 {
 				wwwAuth := strings.ToLower(resp.Header.Get("WWW-Authenticate"))
@@ -975,7 +937,6 @@ func checkSetPreferences(baseURL string, ssrfHost string, client *HTTPClient) []
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 400 {
 				body, _ := io.ReadAll(resp.Body)
@@ -1017,7 +978,6 @@ func checkMergeMetadata(baseURL string, ssrfHost string, client *HTTPClient) []F
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -1073,7 +1033,6 @@ func checkGuideInternalSubmitServlet(baseURL string, ssrfHost string, client *HT
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -1107,7 +1066,6 @@ func checkSalesforceSecretServlet(baseURL string, ssrfHost string, client *HTTPC
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == 200 {
 		return []Finding{{
 			Name:        "SalesforceSecretServlet SSRF",
@@ -1132,7 +1090,6 @@ func checkReportingServicesServlet(baseURL string, ssrfHost string, client *HTTP
 		if err != nil {
 			continue
 		}
-		defer resp.Body.Close()
 		if resp.StatusCode == 200 {
 			resp.Body.Close()
 			return []Finding{{
@@ -1156,7 +1113,6 @@ func checkSiteCatalystServlet(baseURL string, ssrfHost string, client *HTTPClien
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == 200 {
 		return []Finding{{
 			Name:        "SiteCatalystServlet SSRF",
@@ -1177,7 +1133,6 @@ func checkAutoProvisioningServlet(baseURL string, ssrfHost string, client *HTTPC
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == 200 {
 		return []Finding{{
 			Name:        "AutoProvisioningServlet SSRF",
@@ -1201,7 +1156,6 @@ func checkOpenSocialProxy(baseURL string, ssrfHost string, client *HTTPClient) [
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == 200 {
 		return []Finding{{
 			Name:        "OpenSocialProxy SSRF",
@@ -1222,7 +1176,6 @@ func checkOpenSocialMakeRequest(baseURL string, ssrfHost string, client *HTTPCli
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == 200 {
 		return []Finding{{
 			Name:        "OpenSocialMakeRequest SSRF",
@@ -1250,7 +1203,6 @@ func checkSWFXSS(baseURL string, ssrfHost string, client *HTTPClient) []Finding 
 		if err != nil {
 			continue
 		}
-		defer resp.Body.Close()
 
 		if resp.StatusCode == 200 {
 			ct := ContentType(resp.Header.Get("Content-Type"))
@@ -1291,7 +1243,6 @@ func checkExternalJobServlet(baseURL string, ssrfHost string, client *HTTPClient
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode == 200 {
 		return []Finding{{

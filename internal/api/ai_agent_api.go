@@ -3,12 +3,14 @@ package api
 import (
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/aiagent"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // AI agent endpoints: the chat harness over the platform + container shell.
@@ -59,6 +61,13 @@ func apiAgentReset(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "cleared"})
 }
 
+// apiAgentResetAll (DELETE /api/ai/agent/sessions) wipes every conversation
+// (history + each session's scratch workspace).
+func apiAgentResetAll(c *gin.Context) {
+	aiagent.CleanupAll()
+	c.JSON(http.StatusOK, gin.H{"status": "cleared"})
+}
+
 // apiAgentSessions (GET /api/ai/agent/sessions) lists past conversations.
 func apiAgentSessions(c *gin.Context) {
 	list, err := db.ListAgentSessions()
@@ -90,8 +99,12 @@ func apiAgentSkills(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"skills": aiagentListSkills()})
 }
 
+// aiagentListSkills lists the bundled skill guides. The directory is resolved
+// from the AutoAR root (the Dockerfile copies skills/ to /app/skills, which is
+// what GetRootDir returns in the container) rather than hardcoding /app/skills,
+// which made this always return [] outside Docker.
 func aiagentListSkills() []string {
-	entries, err := os.ReadDir("/app/skills")
+	entries, err := os.ReadDir(filepath.Join(utils.GetRootDir(), "skills"))
 	if err != nil {
 		return []string{}
 	}

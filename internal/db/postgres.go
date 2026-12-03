@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/logger"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/h0tak88r/AutoAR/internal/logger"
 )
 
 // PostgresDB implements the DB interface for PostgreSQL
@@ -23,28 +23,10 @@ type PostgresDB struct {
 
 // Init initializes the PostgreSQL database connection pool
 func (p *PostgresDB) Init() error {
-	// Parse PostgreSQL connection string if provided.
-	// Prefer DB_HOST; fall back to DATABASE_URL (common in hosting / copied .env files).
-	dbHostEnv := strings.TrimSpace(os.Getenv("DB_HOST"))
-	if dbHostEnv == "" {
-		dbHostEnv = strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	}
-	var connStr string
-
-	if strings.HasPrefix(dbHostEnv, "postgresql://") || strings.HasPrefix(dbHostEnv, "postgres://") {
-		// Use connection string directly
-		connStr = dbHostEnv
-	} else {
-		// Build connection string from individual environment variables
-		dbHost := getEnv("DB_HOST", "localhost")
-		dbPort := getEnv("DB_PORT", "5432")
-		dbUser := getEnv("DB_USER", "autoar")
-		dbPass := os.Getenv("DB_PASSWORD")
-		dbName := getEnv("DB_NAME", "autoar")
-
-		connStr = fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
-			dbHost, dbPort, dbUser, dbPass, dbName)
-	}
+	// The effective connection string (DB_HOST URI, or assembled from DB_*;
+	// DATABASE_URL as fallback) comes from one shared helper so backup tooling
+	// always targets the same database as the app. See pgconninfo.go.
+	connStr := postgresDSNFromEnv()
 
 	config, err := pgxpool.ParseConfig(connStr)
 	if err != nil {
@@ -627,7 +609,7 @@ func (p *PostgresDB) InitSchema() error {
 
 	// Migrate bbp_accounts: totp_secret for YWH auto-reauth (email+password+2FA).
 	_, _ = p.pool.Exec(p.ctx, `UPDATE users SET role = 'member' WHERE role = 'viewer'`)
-_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_accounts ADD COLUMN IF NOT EXISTS totp_secret TEXT NOT NULL DEFAULT ''`)
+	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_accounts ADD COLUMN IF NOT EXISTS totp_secret TEXT NOT NULL DEFAULT ''`)
 	// Migrate users: per-user session revocation cutoff (unix seconds).
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_valid_after BIGINT NOT NULL DEFAULT 0`)
 
@@ -762,7 +744,7 @@ func (p *PostgresDB) InsertSubdomain(domain, subdomain string, isLive bool, http
 		SELECT id FROM subdomains WHERE domain_id = $1 AND subdomain = $2 LIMIT 1;
 	`, domainID, subdomain).Scan(&existingID)
 
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		// Insert new subdomain
 		_, err = p.pool.Exec(p.ctx, `
 			INSERT INTO subdomains (domain_id, subdomain, is_live, http_url, https_url, http_status, https_status)
@@ -819,7 +801,7 @@ func (p *PostgresDB) InsertJSFile(domain, jsURL, contentHash string) error {
 		SELECT id FROM subdomains WHERE domain_id = $1 AND subdomain = $2 LIMIT 1;
 	`, domainID, subdomain).Scan(&subdomainID)
 
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		// Create subdomain first
 		err = p.pool.QueryRow(p.ctx, `
 			INSERT INTO subdomains (domain_id, subdomain, is_live, http_url, https_url, http_status, https_status)
@@ -1146,7 +1128,7 @@ func (p *PostgresDB) GetReportTemplate(name string) (*ReportTemplate, error) {
 		LIMIT 1;
 	`, name).Scan(&t.Name, &t.Content, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("report template not found: %s", name)
 		}
 		return nil, fmt.Errorf("failed to get report template: %v", err)
@@ -1601,7 +1583,7 @@ func (p *PostgresDB) GetMonitorTargetByID(id int) (*MonitorTarget, error) {
 	`, id).Scan(&t.ID, &t.URL, &t.Strategy, &t.Pattern, &t.IsRunning,
 		&t.LastHash, &t.LastRunAt, &t.ChangeCount, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("monitor target not found with id: %d", id)
 		}
 		return nil, fmt.Errorf("failed to get monitor target by id: %v", err)
@@ -1694,7 +1676,7 @@ func (p *PostgresDB) GetSubdomainMonitorTargetByID(id int) (*SubdomainMonitorTar
 		WHERE id = $1;
 	`, id).Scan(&t.ID, &t.Domain, &t.Interval, &t.Threads, &t.CheckNew, &t.MonitorJS, &t.IsRunning, &t.LastRunAt, &t.CreatedAt, &t.UpdatedAt)
 
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("subdomain monitor target not found with id: %d", id)
 	}
 	if err != nil {
@@ -1905,7 +1887,7 @@ func (p *PostgresDB) CreateScan(scan *ScanRecord) error {
 		scan.CurrentPhase, scan.TotalPhases, scan.PhaseName, scan.PhaseStartTime,
 		completedPhasesJSON, failedPhasesJSON, scan.FilesUploaded, scan.ErrorCount,
 		scan.StartedAt, scan.LastUpdate, scan.Command, scan.ResultURL, scan.CreatedBy, scan.Name)
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to create scan: %v", err)
 	}
@@ -1928,7 +1910,7 @@ func (p *PostgresDB) ReactivateScan(scanID string) error {
 func (p *PostgresDB) UpdateScanProgress(scanID string, progress *ScanProgress) error {
 	completedPhasesJSON := marshalPhaseJSON(progress.CompletedPhases)
 	failedPhasesJSON := marshalPhaseJSON(progress.FailedPhases)
-	
+
 	_, err := p.pool.Exec(p.ctx, `
 		UPDATE scans SET
 			current_phase = $1,
@@ -1945,7 +1927,7 @@ func (p *PostgresDB) UpdateScanProgress(scanID string, progress *ScanProgress) e
 	`, progress.CurrentPhase, progress.TotalPhases, progress.PhaseName, progress.PhaseStartTime,
 		completedPhasesJSON, failedPhasesJSON, progress.FilesUploaded, progress.ErrorCount,
 		time.Now(), scanID)
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update scan progress: %v", err)
 	}
@@ -2006,7 +1988,7 @@ func (p *PostgresDB) UpdateScanResult(scanID, status, resultURL string) error {
 			updated_at = NOW()
 		WHERE scan_id = $5;
 	`, status, resultURL, now, now, scanID)
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update scan result: %v", err)
 	}
@@ -2017,7 +1999,7 @@ func (p *PostgresDB) UpdateScanResult(scanID, status, resultURL string) error {
 func (p *PostgresDB) UpdateScanStatus(scanID string, status string) error {
 	now := time.Now()
 	var err error
-	
+
 	if status == "completed" || status == "failed" || status == "cancelled" || status == "timed_out" {
 		_, err = p.pool.Exec(p.ctx, `
 			UPDATE scans SET
@@ -2036,7 +2018,7 @@ func (p *PostgresDB) UpdateScanStatus(scanID string, status string) error {
 			WHERE scan_id = $3;
 		`, status, now, scanID)
 	}
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update scan status: %v", err)
 	}
@@ -2063,21 +2045,21 @@ func (p *PostgresDB) GetScan(scanID string) (*ScanRecord, error) {
 		&scan.CurrentPhase, &scan.TotalPhases, &scan.PhaseName, &phaseStartTime,
 		&completedPhasesJSON, &failedPhasesJSON,
 		&scan.FilesUploaded, &scan.ErrorCount, &scan.StartedAt, &completedAt, &scan.LastUpdate, &scan.Command, &scan.ResultURL, &scan.CreatedBy, &scan.Name, &scan.Description)
-	
-	if err == pgx.ErrNoRows {
+
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("scan not found: %s", scanID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get scan: %v", err)
 	}
-	
+
 	scan.PhaseStartTime = phaseStartTime
 	scan.CompletedAt = completedAt
-	
+
 	// Unmarshal JSON arrays
 	unmarshalPhaseJSON(string(completedPhasesJSON), &scan.CompletedPhases)
 	unmarshalPhaseJSON(string(failedPhasesJSON), &scan.FailedPhases)
-	
+
 	return &scan, nil
 }
 
@@ -2122,14 +2104,14 @@ func (p *PostgresDB) ListActiveScans() ([]*ScanRecord, error) {
 
 		scan.PhaseStartTime = phaseStartTime
 		scan.CompletedAt = completedAt
-		
+
 		// Unmarshal JSON arrays
 		unmarshalPhaseJSON(string(completedPhasesJSON), &scan.CompletedPhases)
 		unmarshalPhaseJSON(string(failedPhasesJSON), &scan.FailedPhases)
-		
+
 		scans = append(scans, &scan)
 	}
-	
+
 	if rows.Err() != nil {
 		return nil, fmt.Errorf("failed to iterate scans: %v", rows.Err())
 	}
@@ -2170,34 +2152,34 @@ func (p *PostgresDB) ListRecentScans(limit int) ([]*ScanRecord, error) {
 		return nil, fmt.Errorf("failed to list recent scans: %v", err)
 	}
 	defer rows.Close()
-	
+
 	var scans []*ScanRecord
 	for rows.Next() {
 		var scan ScanRecord
 		var completedPhasesJSON, failedPhasesJSON []byte
 		var phaseStartTime, completedAt *time.Time
-		
+
 		err := rows.Scan(
 			&scan.ID, &scan.ScanID, &scan.ScanType, &scan.Target, &scan.Status,
 			&scan.ChannelID, &scan.ThreadID, &scan.MessageID,
 			&scan.CurrentPhase, &scan.TotalPhases, &scan.PhaseName, &phaseStartTime,
 			&completedPhasesJSON, &failedPhasesJSON,
 			&scan.FilesUploaded, &scan.ErrorCount, &scan.StartedAt, &completedAt, &scan.LastUpdate, &scan.Command, &scan.ResultURL, &scan.CreatedBy, &scan.Name, &scan.Description)
-		
+
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %v", err)
 		}
-		
+
 		scan.PhaseStartTime = phaseStartTime
 		scan.CompletedAt = completedAt
-		
+
 		// Unmarshal JSON arrays
 		unmarshalPhaseJSON(string(completedPhasesJSON), &scan.CompletedPhases)
 		unmarshalPhaseJSON(string(failedPhasesJSON), &scan.FailedPhases)
-		
+
 		scans = append(scans, &scan)
 	}
-	
+
 	if rows.Err() != nil {
 		return nil, fmt.Errorf("failed to iterate scans: %v", rows.Err())
 	}
@@ -2392,7 +2374,7 @@ func (p *PostgresDB) UpdateSubdomainTech(domain, subdomain, techs string) error 
 	if err != nil {
 		return err
 	}
-	
+
 	_, err = p.pool.Exec(p.ctx, `
 		UPDATE subdomains 
 		SET techs = $1, updated_at = NOW() 
@@ -2407,7 +2389,7 @@ func (p *PostgresDB) UpdateSubdomainFull(domain, subdomain string, techs, title 
 	if err != nil {
 		return err
 	}
-	
+
 	_, err = p.pool.Exec(p.ctx, `
 		UPDATE subdomains 
 		SET techs = $1, 
@@ -2426,7 +2408,7 @@ func (p *PostgresDB) UpdateSubdomainCNAME(domain, subdomain, cnames string) erro
 	if err != nil {
 		return err
 	}
-	
+
 	_, err = p.pool.Exec(p.ctx, `
 		UPDATE subdomains 
 		SET cnames = $1, updated_at = NOW() 
@@ -2882,7 +2864,6 @@ func (p *PostgresDB) Close() {
 		p.pool.Close()
 	}
 }
-
 
 // ── JS file monitor ──────────────────────────────────────────────────────────
 

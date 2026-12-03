@@ -20,11 +20,13 @@ on:
 jobs:
   build:
     if: github.event_name == 'push'
-    # The self-hosted runner on the AutoAR VPS (systemd service
-    # actions.runner.h0tak88r-AutoAR-private.autoar-vps, user ghrunner): builds
-    # there cost no Actions minutes. To use GitHub's runners again, set this
-    # back to ubuntu-latest.
-    runs-on: [self-hosted, autoar-vps]
+    # GitHub-hosted runner. The self-hosted runner that used to build here
+    # (autoar-vps, on the old OVH box) went offline when OVH shut that server
+    # down on 2026-11-16. Jobs aimed at an offline runner queue for 24 hours and
+    # are then cancelled, which is why v5.19.0 was never built. Builds on GitHub's
+    # runners cost Actions minutes; to get free builds back, register a runner on
+    # the new server and set this to [self-hosted, autoar-vps] again.
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -81,11 +83,13 @@ jobs:
           # Copy binary
           cp autoar release/
           
-          # Copy essential directories (submodules are optional)
-          [ -d nuclei_templates ] && cp -r nuclei_templates/ release/ || echo "nuclei_templates not found, skipping"
-          [ -d Wordlists ] && cp -r Wordlists/ release/ || echo "Wordlists not found, skipping"
-          [ -d regexes ] && cp -r regexes/ release/ || echo "regexes not found, skipping"
-          [ -d templates ] && cp -r templates/ release/ || echo "templates not found, skipping"
+          # Copy the in-repo data directories. nuclei_templates/ and Wordlists/
+          # are git submodules and this job checks out with submodules: false,
+          # so the two cp lines that used to be here only ever logged
+          # "not found, skipping". They are cloned at Docker build time
+          # instead (see the Dockerfile), so the tarball never carried them.
+          cp -r regexes/ release/
+          cp -r templates/ release/
           
           # Copy configuration files
           [ -f env.example ] && cp env.example release/ || true
@@ -116,11 +120,13 @@ jobs:
 
   docker:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    # The self-hosted runner on the AutoAR VPS (systemd service
-    # actions.runner.h0tak88r-AutoAR-private.autoar-vps, user ghrunner): builds
-    # there cost no Actions minutes. To use GitHub's runners again, set this
-    # back to ubuntu-latest.
-    runs-on: [self-hosted, autoar-vps]
+    # GitHub-hosted runner. The self-hosted runner that used to build here
+    # (autoar-vps, on the old OVH box) went offline when OVH shut that server
+    # down on 2026-11-16. Jobs aimed at an offline runner queue for 24 hours and
+    # are then cancelled, which is why v5.19.0 was never built. Builds on GitHub's
+    # runners cost Actions minutes; to get free builds back, register a runner on
+    # the new server and set this to [self-hosted, autoar-vps] again.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
@@ -176,11 +182,8 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          # MUST stay `autoar-private`. ghcr.io/<owner>/autoar is the PUBLIC repo's
-          # package, so this (private) repo's GITHUB_TOKEN gets `permission_denied:
-          # write_package` against it — that was the tag-push failure on v4.4.0/v4.5.0.
-          # Never revert this to `autoar` (would also risk leaking to a public package).
-          images: ghcr.io/${{ github.repository_owner }}/autoar-private
+          # Public container package owned by this public repository.
+          images: ghcr.io/${{ github.repository_owner }}/autoar
           tags: |
             type=raw,value=${{ steps.tag.outputs.tag }}
             type=semver,pattern={{version}},value=${{ steps.tag.outputs.tag }}

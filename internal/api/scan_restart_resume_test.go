@@ -148,10 +148,14 @@ func TestInterruptedScanResumeRules(t *testing.T) {
 		{rec("nuclei", "global-subdomains", "running", "inprocess:nuclei target=global-subdomains template="+tpl), ""},
 		{rec("nuclei", "global-subdomains", "running", "inprocess:nuclei target=global-subdomains template=http/cves/2026/CVE-2026-1.yaml"), ""},
 		{rec("nuclei", watcherSweepTarget, "running", "inprocess:nuclei target=global-subdomains template="+watchDir), ""},
+		{rec("nuclei", "poc-scan-bridge", "running", "inprocess:nuclei target=global-subdomains template="+watchDir), ""}, // bridge sweep: resumable by command, not target label
+		{rec("nuclei", "fingerprint-targeted", "running", "inprocess:nuclei target=fingerprint-targeted template="+tpl+" targeted=true hosts=5"), "host set isn't stored"},
 		{rec("domain_run", "dflow.net", "paused", "inprocess:domain_run target=dflow.net"), "it was paused"},
 		{rec("nuclei", "race-pass", "running", "inprocess:nuclei target=race-pass template="+tpl), "race pass"},
 		{rec("nuclei", "global-subdomains", "running", "inprocess:nuclei target=global-subdomains template="+filepath.Join(dir, "gone.yaml")), "template is gone"},
-		{rec("nuclei", "global-subdomains", "running", "inprocess:nuclei target=global-subdomains"), "isn't recorded"},
+		{rec("nuclei", "global-subdomains", "running", "inprocess:nuclei target=global-subdomains"), "no resume support"},
+		{rec("php2shell", "global-subdomains", "running", "inprocess:php2shell target=global-subdomains php_only=true workers=60"), ""}, // checkpointed global sweep
+		{rec("php2shell", "acme.com", "running", "inprocess:php2shell target=acme.com php_only=false workers=60"), "isn't checkpointed"},
 		{rec("js", "app.acme.com", "running", "inprocess:js target=app.acme.com"), "no resume support for js"},
 	} {
 		fn, why := interruptedScanResume(c.r)

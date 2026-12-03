@@ -170,7 +170,13 @@ func nucleiWatchAutoRunBlock(t pdcpTemplate) string {
 	if strings.TrimSpace(t.Raw) == "" {
 		return "" // nothing to stage; the staging step skips it
 	}
-	return nucleiTemplateUnsafeReason(t.Raw)
+	if why := nucleiTemplateUnsafeReason(t.Raw); why != "" {
+		return why
+	}
+	// Version/banner-only templates (compare_versions, Server/X-Powered-By/
+	// generator reads) are not swept: a version match is a false positive and
+	// OOS on every platform. Still announced above — only the auto-sweep skips.
+	return templateVersionOnlyReason(t.Raw)
 }
 
 // nucleiAutoRunBlockedKeys are top-level template sections never auto-run:
@@ -302,6 +308,12 @@ func nucleiTemplateWatchInterval() time.Duration {
 // StartNucleiTemplateWatch launches the watcher goroutine once per process.
 // Requires the DB (watermark) — call only when DB_HOST is configured.
 func StartNucleiTemplateWatch() {
+	// Tenant instances skip it: it auto-runs new templates as corpus-wide sweeps,
+	// which are the operator-only feature a tenant edition drops.
+	if isTenant() {
+		logger.GetLogger().Infof("[NUCLEI-WATCH] disabled (tenant instance)")
+		return
+	}
 	nucleiWatchMu.Lock()
 	if nucleiWatchStarted {
 		nucleiWatchMu.Unlock()
@@ -363,7 +375,7 @@ func nucleiTemplateWatchCycle() {
 		logger.GetLogger().Infof("[NUCLEI-WATCH] baseline set to %s", templates[0].CreatedAt)
 		if utils.MonitorWebhookConfigured() {
 			utils.SendMonitorWebhook(fmt.Sprintf(
-				"📡 **Nuclei template watch active** — baseline `%s`. New templates will be announced here%s.",
+				"[WATCH] **Nuclei template watch active** — baseline `%s`. New templates will be announced here%s.",
 				templates[0].CreatedAt, ternaryStr(autorun, " and merged ones auto-run against all live hosts", "")))
 		}
 		return
@@ -388,6 +400,7 @@ func nucleiTemplateWatchCycle() {
 	// known mass-FP revision. Owner directive 2026-10-14: PR/draft stage no
 	// longer disqualifies — every safe template runs.
 	var runnable []pdcpTemplate
+	var versionOnlyBlocked []pdcpTemplate
 	if autorun {
 		for _, t := range fresh {
 			if !nucleiWatchRunnable(t) {
@@ -395,6 +408,12 @@ func nucleiTemplateWatchCycle() {
 			}
 			if why := nucleiWatchAutoRunBlock(t); why != "" {
 				logger.GetLogger().Infof("[NUCLEI-WATCH] %s not auto-run: %s", t.ID, why)
+				// A version/banner-only High/Critical template is fleet-suppressed,
+				// but programs labeled accepts-version-only pay for it — collect it
+				// for a targeted pass against just their hosts (below).
+				if versionOnlyBlockedForLabeled(t) {
+					versionOnlyBlocked = append(versionOnlyBlocked, t)
+				}
 				continue
 			}
 			runnable = append(runnable, t)
@@ -413,6 +432,14 @@ func nucleiTemplateWatchCycle() {
 	// NOTHING is ever submitted to a platform automatically.
 	if autorun && racePassEnabled() {
 		racePassEnqueue(runnable)
+	}
+
+	// accepts-version-only pass: version/banner-only High/Critical templates are
+	// fleet-suppressed, but programs labeled accepts-version-only pay for exactly
+	// that evidence — run those templates against just their scope hosts. Like
+	// the race pass: scoped, sandboxed, alert-only, outside the global-sweep gate.
+	if autorun && len(versionOnlyBlocked) > 0 {
+		versionOnlyLabeledPass(versionOnlyBlocked)
 	}
 
 	// Auto-run gate: one fleet-wide sweep at a time. If one is already in
@@ -500,7 +527,7 @@ func nucleiWatchCatchupOnce() {
 	_ = db.SetSetting(nucleiWatchCatchupKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	logger.GetLogger().Infof("[NUCLEI-WATCH] catch-up: sweeping %d template(s) auto-run missed", len(missed))
 	utils.SendMonitorWebhook(fmt.Sprintf(
-		"♻️ **Template catch-up** — auto-run was broken before v4.6.2; sweeping **%d** previously announced template(s) that never ran…", len(missed)))
+		"[CATCH-UP] **Template catch-up** — auto-run was broken before v4.6.2; sweeping **%d** previously announced template(s) that never ran…", len(missed)))
 	nucleiWatchLaunchSweep(missed)
 }
 
@@ -552,7 +579,7 @@ func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 		nucleiWatchSweepBusy.Store(false)
 		cleanup()
 		logger.GetLogger().Infof("[NUCLEI-WATCH] staging templates failed: %v", err)
-		utils.SendMonitorWebhook("⚠️ **Nuclei template watch** — failed to stage the new templates, skipping auto-run.")
+		utils.SendMonitorWebhook("[WARNING] **Nuclei template watch** — failed to stage the new templates, skipping auto-run.")
 		return
 	}
 	// Revision keys of what was staged: mass-FP verdicts stick to these exact
@@ -571,7 +598,7 @@ func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 		}
 	}
 	utils.SendMonitorWebhook(fmt.Sprintf(
-		"⚡ **Auto-running %d new merged template(s)** against all live hosts (scan `%s`)…", len(downloaded), scanID))
+		"[RUN] **Auto-running %d new merged template(s)** against all live hosts (scan `%s`)…", len(downloaded), scanID))
 	utils.SafeGo("nuclei-watch:sweep", func() {
 		defer nucleiWatchSweepBusy.Store(false)
 		var fnRan atomic.Bool
@@ -890,7 +917,7 @@ func nucleiWatchStalenessAlert(newestUpstream string) {
 	}
 	_ = db.SetSetting(nucleiWatchStaleAlertKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	_ = utils.SendPurposeWebhookErr("monitoring", fmt.Sprintf(
-		"⚠️ **Nuclei template watch: no new templates for %s** (newest upstream created %s). Either the PDCP index is lagging or template publishing stalled — if a fresh CVE PoC is expected, verify manually.",
+		"[WARNING] **Nuclei template watch: no new templates for %s** (newest upstream created %s). Either the PDCP index is lagging or template publishing stalled — if a fresh CVE PoC is expected, verify manually.",
 		quiet.Round(time.Minute), newestUpstream))
 }
 
@@ -962,7 +989,7 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 		return
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "🆕 **%d new Nuclei template(s) published**\n", len(fresh))
+	fmt.Fprintf(&b, "[NEW] **%d new Nuclei template(s) published**\n", len(fresh))
 	listed := fresh
 	if len(listed) > nucleiWatchListLimit {
 		listed = listed[:nucleiWatchListLimit]
@@ -992,11 +1019,11 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 		stage := ""
 		if !t.merged() {
 			link = fmt.Sprintf("https://github.com/search?q=repo%%3Aprojectdiscovery%%2Fnuclei-templates+%s&type=code", url.PathEscape(id))
-			stage = " · 📝 PR/draft"
+			stage = " · [PR] draft"
 		}
 		if autorun && strings.TrimSpace(t.Raw) != "" {
 			if why := nucleiWatchAutoRunBlock(t); why != "" {
-				stage = " · 🚫 not auto-run: " + why
+				stage = " · [SKIP] not auto-run: " + why
 			}
 		}
 		fmt.Fprintf(&b, "• **%s** [`%s`](%s) — `%s`%s", label, id, link, sev, stage)
@@ -1308,7 +1335,7 @@ func suspectFPQuantify(scanID string, totalHosts int, revs map[string]string) {
 	}
 	addSuspectFPIDs(keys)
 	var b strings.Builder
-	fmt.Fprintf(&b, "🧪 **Suspected mass-FP template(s)** — ≥%d distinct hosts (of %d scanned) in scan `%s`:\n", threshold, totalHosts, scanID)
+	fmt.Fprintf(&b, "[SUSPECT] **Suspected mass-FP template(s)** — ≥%d distinct hosts (of %d scanned) in scan `%s`:\n", threshold, totalHosts, scanID)
 	for _, f := range flagged {
 		fmt.Fprintf(&b, "• `%s` matched **%d** distinct host(s) — this revision is SKIPPED on future auto-runs until validated\n", nucleiSafeToken(f.key), f.hosts)
 	}

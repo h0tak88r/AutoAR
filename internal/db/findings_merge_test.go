@@ -25,6 +25,10 @@ func TestFindingsMergePostgres(t *testing.T) {
 	t.Setenv("DB_HOST", url)
 	findingsMergeContract(t)
 	if c, _, err := findingDB(); err == nil {
+		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
+		// and the DROP's error is discarded — a silent failure here leaves this
+		// test's rows behind for the next Postgres test to trip over.
+		waitFindingSearchIndexBuild()
 		_ = c.exec(`DROP TABLE IF EXISTS findings`)
 		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
 	}
@@ -141,6 +145,10 @@ func TestFindingsLegacyTablePostgres(t *testing.T) {
 	t.Setenv("DB_HOST", url)
 	findingsLegacyContract(t)
 	if c, _, err := findingDB(); err == nil {
+		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
+		// and the DROP's error is discarded — a silent failure here leaves this
+		// test's rows behind for the next Postgres test to trip over.
+		waitFindingSearchIndexBuild()
 		_ = c.exec(`DROP TABLE IF EXISTS findings`)
 	}
 }
@@ -161,6 +169,9 @@ func findingsLegacyContract(t *testing.T) {
 	case *SQLiteDB:
 		raw = sqliteTriage{s: d}
 	}
+	// Same reason as the cleanups below: an in-flight CREATE INDEX CONCURRENTLY
+	// holds a lock that makes this DROP fail silently, leaving the old table.
+	waitFindingSearchIndexBuild()
 	_ = raw.exec(`DROP TABLE IF EXISTS findings`)
 	if err := raw.exec(`CREATE TABLE findings (` + idCol + `, title TEXT NOT NULL, cve TEXT NOT NULL DEFAULT '',
 		host TEXT NOT NULL DEFAULT '', program TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
@@ -210,6 +221,10 @@ func TestFindingVerdictFollowsWorkflowPostgres(t *testing.T) {
 	t.Setenv("DB_HOST", url)
 	findingWorkflowContract(t)
 	if c, _, err := findingDB(); err == nil {
+		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
+		// and the DROP's error is discarded — a silent failure here leaves this
+		// test's rows behind for the next Postgres test to trip over.
+		waitFindingSearchIndexBuild()
 		_ = c.exec(`DROP TABLE IF EXISTS findings`)
 		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
 	}
@@ -297,6 +312,10 @@ func TestUpdateFindingFieldsPostgres(t *testing.T) {
 	t.Setenv("DB_HOST", url)
 	findingEditContract(t)
 	if c, _, err := findingDB(); err == nil {
+		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
+		// and the DROP's error is discarded — a silent failure here leaves this
+		// test's rows behind for the next Postgres test to trip over.
+		waitFindingSearchIndexBuild()
 		_ = c.exec(`DROP TABLE IF EXISTS findings`)
 		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
 	}
@@ -360,6 +379,10 @@ func TestFindingProgramMatchPostgres(t *testing.T) {
 	t.Setenv("DB_HOST", url)
 	findingProgramContract(t)
 	if c, _, err := findingDB(); err == nil {
+		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
+		// and the DROP's error is discarded — a silent failure here leaves this
+		// test's rows behind for the next Postgres test to trip over.
+		waitFindingSearchIndexBuild()
 		_ = c.exec(`DROP TABLE IF EXISTS findings`)
 		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
 	}
@@ -472,6 +495,10 @@ func TestFindingProgramFiltersPostgres(t *testing.T) {
 	t.Setenv("DB_HOST", url)
 	findingProgramFilterContract(t)
 	if c, _, err := findingDB(); err == nil {
+		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
+		// and the DROP's error is discarded — a silent failure here leaves this
+		// test's rows behind for the next Postgres test to trip over.
+		waitFindingSearchIndexBuild()
 		_ = c.exec(`DROP TABLE IF EXISTS findings`)
 		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
 	}
@@ -562,6 +589,10 @@ func TestFindingHideClosedPostgres(t *testing.T) {
 	t.Setenv("DB_HOST", url)
 	findingHideClosedContract(t)
 	if c, _, err := findingDB(); err == nil {
+		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
+		// and the DROP's error is discarded — a silent failure here leaves this
+		// test's rows behind for the next Postgres test to trip over.
+		waitFindingSearchIndexBuild()
 		_ = c.exec(`DROP TABLE IF EXISTS findings`)
 		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
 	}

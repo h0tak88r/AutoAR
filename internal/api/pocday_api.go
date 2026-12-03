@@ -1,0 +1,185 @@
+package api
+
+// PoC-day dashboard/API endpoints: pipeline state for the CVE Radar page, one
+// run's detail (with the template that ran), and a manual "race it now".
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
+)
+
+var (
+	fpCoverageMu    sync.Mutex
+	fpCoverageCache db.FingerprintCoverageStats
+	fpCoverageAt    time.Time
+)
+
+// fingerprintCoverageCached counts at most once a minute (a full table count).
+func fingerprintCoverageCached() db.FingerprintCoverageStats {
+	fpCoverageMu.Lock()
+	defer fpCoverageMu.Unlock()
+	if time.Since(fpCoverageAt) < time.Minute {
+		return fpCoverageCache
+	}
+	if s, err := db.FingerprintCoverage(); err == nil {
+		fpCoverageCache, fpCoverageAt = s, time.Now()
+	}
+	return fpCoverageCache
+}
+
+// pocdayMetrics summarises the last 7 days of runs.
+type pocdayMetricsOut struct {
+	Runs7d            int   `json:"runs_7d"`
+	Done7d            int   `json:"done_7d"`
+	Hits7d            int   `json:"hits_7d"`
+	AITemplates7d     int   `json:"ai_templates_7d"`
+	MedianPoCToResult int64 `json:"median_poc_to_result_s"` // 0 = no data
+	MedianPoCToStart  int64 `json:"median_poc_to_start_s"`
+}
+
+func pocdayMetrics(runs []*db.PocdayRun, now time.Time) pocdayMetricsOut {
+	var m pocdayMetricsOut
+	var toResult, toStart []int64
+	for _, r := range runs {
+		if now.Sub(time.Unix(r.QueuedAt, 0)) > 7*24*time.Hour {
+			continue
+		}
+		m.Runs7d++
+		if r.TemplateSource == "ai" {
+			m.AITemplates7d++
+		}
+		if r.Status == pocdayDone {
+			m.Done7d++
+			m.Hits7d += r.Hits
+			if r.PoCAt > 0 && r.FinishedAt >= r.PoCAt {
+				toResult = append(toResult, r.FinishedAt-r.PoCAt)
+			}
+		}
+		if r.PoCAt > 0 && r.StartedAt >= r.PoCAt {
+			toStart = append(toStart, r.StartedAt-r.PoCAt)
+		}
+	}
+	median := func(v []int64) int64 {
+		if len(v) == 0 {
+			return 0
+		}
+		sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
+		return v[len(v)/2]
+	}
+	m.MedianPoCToResult, m.MedianPoCToStart = median(toResult), median(toStart)
+	return m
+}
+
+// pocdayStatusPayload is shared by the API and the MCP pocday_status tool.
+func pocdayStatusPayload(limit int) gin.H {
+	runs, _ := db.ListPocdayRuns(limit)
+	if runs == nil {
+		runs = []*db.PocdayRun{}
+	}
+	cur, queued := pocdayQueueSnapshot()
+	if queued == nil {
+		queued = []string{}
+	}
+	var fh pocFirehoseStats
+	if v, _ := db.GetSetting(pocFirehoseStatsKey); v != "" {
+		_ = json.Unmarshal([]byte(v), &fh)
+	}
+	aiUsed, aiMax := pocdayAIBudgetUsage(time.Now().UTC())
+	return gin.H{
+		"enabled":                pocdayEnabled(),
+		"ai_enabled":             pocdayAIEnabled(),
+		"host_cap":               pocdayHostCap(),
+		"radar_interval_minutes": int(cveRadarInterval() / time.Minute),
+		"current":                cur,
+		"queued":                 queued,
+		"runs":                   runs,
+		"metrics":                pocdayMetrics(runs, time.Now().UTC()),
+		"fingerprints": gin.H{
+			"enabled":  fingerprintBackfillEnabled(),
+			"coverage": fingerprintCoverageCached(),
+			"backfill": fingerprintBackfillSnapshot(),
+		},
+		"firehose":  fh,
+		"ai_budget": gin.H{"calls_today": aiUsed, "max_per_day": aiMax},
+		"auto_race": pocdayAutoRaceStatus(),
+	}
+}
+
+// GET /api/pocday — pipeline state.
+func apiPocdayStatus(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+	c.JSON(http.StatusOK, pocdayStatusPayload(limit))
+}
+
+// pocdayTemplateText returns a run's template YAML when the path is one the
+// pipeline wrote (under the results dir's template tree).
+func pocdayTemplateText(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	root, err := filepath.Abs(filepath.Join(utils.GetResultsDir(), "global-subdomains", "templates"))
+	if err != nil {
+		return ""
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil || !strings.HasPrefix(abs, root+string(os.PathSeparator)) {
+		return ""
+	}
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		return ""
+	}
+	return clipText(string(b), 64*1024)
+}
+
+// GET /api/pocday/:cve — one run with its template.
+func apiPocdayRun(c *gin.Context) {
+	cve := strings.ToUpper(strings.TrimSpace(c.Param("cve")))
+	if !cveIDRE.MatchString(cve) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid CVE id"})
+		return
+	}
+	run, err := db.GetPocdayRun(cve)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if run == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no PoC-day run for " + cve})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"run": run, "template": pocdayTemplateText(run.TemplatePath)})
+}
+
+// POST /api/pocday/:cve/run — race a tracked CVE now (admin).
+func apiPocdayRunNow(c *gin.Context) {
+	cve := strings.ToUpper(strings.TrimSpace(c.Param("cve")))
+	if !cveIDRE.MatchString(cve) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid CVE id"})
+		return
+	}
+	if !pocdayEnabled() {
+		c.JSON(http.StatusConflict, gin.H{"error": "PoC-day is switched off (POCDAY=off)"})
+		return
+	}
+	if rec, err := db.GetCVE(cve); err != nil || rec == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": cve + " is not tracked by the radar"})
+		return
+	}
+	queued := pocdayEnqueue(cve, "manual run by "+firstNonEmptyStr(currentUsername(c), "dashboard"), true)
+	audit(c, "pocday.run", cve, "")
+	c.JSON(http.StatusAccepted, gin.H{"queued": queued, "cve": cve,
+		"note": map[bool]string{true: "queued at the front", false: "already queued or running"}[queued]})
+}

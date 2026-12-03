@@ -46,14 +46,14 @@ var defaultMimeTypes = []string{
 type Method string
 
 const (
-	MethodRegular      Method = "regular"
-	MethodWithoutDots  Method = "withoutdots"
+	MethodRegular       Method = "regular"
+	MethodWithoutDots   Method = "withoutdots"
 	MethodWithoutVowels Method = "withoutvowels"
-	MethodReverse      Method = "reverse"
-	MethodMixed        Method = "mixed"
-	MethodWithoutDV    Method = "withoutdv"
-	MethodShuffle      Method = "shuffle"
-	MethodAll          Method = "all"
+	MethodReverse       Method = "reverse"
+	MethodMixed         Method = "mixed"
+	MethodWithoutDV     Method = "withoutdv"
+	MethodShuffle       Method = "shuffle"
+	MethodAll           Method = "all"
 )
 
 // Options controls how the embedded fuzzuli engine runs.

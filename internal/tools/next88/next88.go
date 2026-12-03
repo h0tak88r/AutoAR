@@ -86,11 +86,6 @@ func initColors(noColor bool) {
 	}
 }
 
-func printBanner() {
-	cyan.Println("brought to you by assetnote")
-	fmt.Println()
-}
-
 func generateJunkData(sizeBytes int) (string, string) {
 	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	paramName := make([]byte, 12)
@@ -108,12 +103,12 @@ func generateJunkData(sizeBytes int) (string, string) {
 
 func buildSafePayload() (string, string) {
 	body := fmt.Sprintf(
-		"------WebKitFormBoundaryx8jO2oVc6SWP3Sad\r\n"+
-			"Content-Disposition: form-data; name=\"1\"\r\n\r\n"+
-			"{}\r\n"+
-			"------WebKitFormBoundaryx8jO2oVc6SWP3Sad\r\n"+
-			"Content-Disposition: form-data; name=\"0\"\r\n\r\n"+
-			"[\"$1:aa:aa\"]\r\n"+
+		"------WebKitFormBoundaryx8jO2oVc6SWP3Sad\r\n" +
+			"Content-Disposition: form-data; name=\"1\"\r\n\r\n" +
+			"{}\r\n" +
+			"------WebKitFormBoundaryx8jO2oVc6SWP3Sad\r\n" +
+			"Content-Disposition: form-data; name=\"0\"\r\n\r\n" +
+			"[\"$1:aa:aa\"]\r\n" +
 			"------WebKitFormBoundaryx8jO2oVc6SWP3Sad--",
 	)
 	contentType := fmt.Sprintf("multipart/form-data; boundary=%s", boundary)
@@ -411,11 +406,11 @@ func checkActionIDExposure(host string, opts ScanOptions) ScanResult {
 		body := fmt.Sprintf("fearsoff=%s[\"$F1\"]&1=%s", padding, payloadJSON)
 
 		postHeaders := map[string]string{
-			"User-Agent":              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36 Assetnote/1.0.0",
-			"Next-Action":             actionID,
-			"X-Nextjs-Request-Id":     "b5dce965",
-			"Content-Type":            "application/x-www-form-urlencoded",
-			"Accept":                  "text/x-component",
+			"User-Agent":               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36 Assetnote/1.0.0",
+			"Next-Action":              actionID,
+			"X-Nextjs-Request-Id":      "b5dce965",
+			"Content-Type":             "application/x-www-form-urlencoded",
+			"Accept":                   "text/x-component",
 			"X-Nextjs-Html-Request-Id": "SSTMXm7OJ_g0Ncx6jpQt9",
 		}
 
@@ -509,10 +504,10 @@ func checkVulnerability(host string, opts ScanOptions) ScanResult {
 	}
 
 	headers := map[string]string{
-		"User-Agent":              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36 Assetnote/1.0.0",
-		"Next-Action":             "x",
-		"X-Nextjs-Request-Id":     "b5dce965",
-		"Content-Type":            contentType,
+		"User-Agent":               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36 Assetnote/1.0.0",
+		"Next-Action":              "x",
+		"X-Nextjs-Request-Id":      "b5dce965",
+		"Content-Type":             contentType,
 		"X-Nextjs-Html-Request-Id": "SSTMXm7OJ_g0Ncx6jpQt9",
 	}
 
@@ -606,9 +601,9 @@ func checkVulnerabilitySmart(host string, opts ScanOptions) ScanResult {
 	}
 
 	headers := map[string]string{
-		"User-Agent":              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36 Assetnote/1.0.0",
-		"Next-Action":             "x",
-		"X-Nextjs-Request-Id":     "b5dce965",
+		"User-Agent":               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36 Assetnote/1.0.0",
+		"Next-Action":              "x",
+		"X-Nextjs-Request-Id":      "b5dce965",
 		"X-Nextjs-Html-Request-Id": "SSTMXm7OJ_g0Ncx6jpQt9",
 	}
 
@@ -748,24 +743,6 @@ func tryVulnerabilityTest(host string, testPaths []string, headers map[string]st
 	return result
 }
 
-func loadHosts(filename string) ([]string, error) {
-	file, err := os.Open(filename)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	var hosts []string
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" && !strings.HasPrefix(line, "#") {
-			hosts = append(hosts, line)
-		}
-	}
-	return hosts, scanner.Err()
-}
-
 func loadPaths(filename string) ([]string, error) {
 	file, err := os.Open(filename)
 	if err != nil {
@@ -785,56 +762,6 @@ func loadPaths(filename string) ([]string, error) {
 		}
 	}
 	return paths, scanner.Err()
-}
-
-func printResult(result ScanResult, verbose bool) {
-	host := result.Host
-	if result.Vulnerable != nil {
-		if *result.Vulnerable {
-			redBold.Print("[VULNERABLE] ")
-			cyan.Println(host)
-			if result.StatusCode != nil {
-				fmt.Printf("  Status: %d\n", *result.StatusCode)
-			}
-			if len(result.ActionIDsFound) > 0 {
-				ids := strings.Join(result.ActionIDsFound[:min(3, len(result.ActionIDsFound))], ", ")
-				yellow.Printf("  -> Found %d ACTION_ID(s): %s\n", len(result.ActionIDsFound), ids)
-				if len(result.ActionIDsFound) > 3 {
-					yellow.Printf("  -> ... and %d more\n", len(result.ActionIDsFound)-3)
-				}
-			}
-			if result.ExposedCode {
-				redBold.Println("  -> Source code exposed in response!")
-			}
-		} else {
-			green.Print("[NOT VULNERABLE] ")
-			if result.StatusCode != nil {
-				fmt.Printf("%s - Status: %d\n", host, *result.StatusCode)
-			} else {
-				fmt.Print(host)
-				if result.Error != "" {
-					fmt.Printf(" - %s", result.Error)
-				}
-				fmt.Println()
-			}
-		}
-	} else {
-		yellow.Print("[ERROR] ")
-		fmt.Print(host)
-		if result.Error != "" {
-			fmt.Printf(" - %s", result.Error)
-		} else {
-			fmt.Print(" - Unknown error")
-		}
-		fmt.Println()
-	}
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func buildDOSPayload() string {
@@ -991,11 +918,6 @@ func checkDOS(host string, opts ScanOptions) ScanResult {
 	result.StatusCode = &statusCode
 
 	return result
-}
-
-func urlparse(urlStr string) *url.URL {
-	parsed, _ := url.Parse(urlStr)
-	return parsed
 }
 
 // Run executes a scan for the provided hosts using the supplied options.

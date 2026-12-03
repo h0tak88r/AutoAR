@@ -23,7 +23,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
+	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/config"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/scanner/apidocs"
@@ -107,7 +109,6 @@ func apiConfigHandler(c *gin.Context) {
 	}
 	out["auth_enabled"] = authOn
 	out["auth_provider"] = "local"
-	out["edition"] = Edition() // "private" | "public" — UI hides edge-only controls in public
 	c.JSON(http.StatusOK, out)
 }
 
@@ -160,15 +161,27 @@ func buildConfigPayload() gin.H {
 		// whether one is configured (the raw value carries a Discord/Slack token).
 		"monitor_webhook_set": strings.TrimSpace(os.Getenv("MONITOR_WEBHOOK_URL")) != "",
 		// Purpose-routed webhooks (Settings ▸ Notifications) — set-state only.
-		"webhook_scans_set":      strings.TrimSpace(os.Getenv("WEBHOOK_SCANS")) != "",
-		"webhook_new_scopes_set": strings.TrimSpace(os.Getenv("WEBHOOK_NEW_SCOPES")) != "",
-		"webhook_monitoring_set": strings.TrimSpace(os.Getenv("WEBHOOK_MONITORING")) != "",
-		"webhook_findings_set":   strings.TrimSpace(os.Getenv("WEBHOOK_FINDINGS")) != "",
+		"webhook_scans_set":       strings.TrimSpace(os.Getenv("WEBHOOK_SCANS")) != "",
+		"webhook_new_scopes_set":  strings.TrimSpace(os.Getenv("WEBHOOK_NEW_SCOPES")) != "",
+		"webhook_monitoring_set":  strings.TrimSpace(os.Getenv("WEBHOOK_MONITORING")) != "",
+		"webhook_findings_set":    strings.TrimSpace(os.Getenv("WEBHOOK_FINDINGS")) != "",
+		"webhook_credentials_set": strings.TrimSpace(os.Getenv("WEBHOOK_CREDENTIALS")) != "",
+		// Per-channel mute state — a muted purpose sends nothing (no fallback).
+		"webhook_scans_muted":       utils.PurposeMuted("scans"),
+		"webhook_new_scopes_muted":  utils.PurposeMuted("new_scopes"),
+		"webhook_monitoring_muted":  utils.PurposeMuted("monitoring"),
+		"webhook_findings_muted":    utils.PurposeMuted("findings"),
+		"webhook_credentials_muted": utils.PurposeMuted("credentials"),
+		// Global mute-all — silences every channel at once (overrides per-channel).
+		"webhook_mute_all": utils.AllWebhooksMuted(),
 		// ProjectDiscovery Cloud key (nuclei template watch).
 		"pdcp_key_set": strings.TrimSpace(os.Getenv("PDCP_API_KEY")) != "",
 		// Global wall-clock ceilings, effective value in hours (Settings ▸ Timeouts).
 		"scan_timeout_hours":     ceilingHours("AUTOAR_SCAN_TIMEOUT"),
 		"pipeline_timeout_hours": ceilingHours("AUTOAR_PIPELINE_TIMEOUT"),
+		// Hosted per-person tenant instance: the UI hides operator-only,
+		// corpus-wide features (the global Nuclei sweep) the server also refuses.
+		"tenant": config.IsTenant(),
 		// Whether the AI provider picked in Settings ▸ AI Providers has a key.
 		// Provider details (which one, models) are admin-only: GET /api/ai/providers.
 		"ai_available":         brain.Available(),
@@ -193,9 +206,19 @@ func buildConfigPayload() gin.H {
 		"ywh_token_set":     strings.TrimSpace(os.Getenv("YWH_TOKEN")) != "" || accounts.Count("ywh") > 0,
 		"ha_token_set":      strings.TrimSpace(os.Getenv("HACKADVISOR_TOKEN")) != "",
 		"ha_include_native": strings.EqualFold(strings.TrimSpace(os.Getenv("HACKADVISOR_INCLUDE_NATIVE")), "true"),
-		"chaos_key_set":     strings.TrimSpace(os.Getenv("CHAOS_API_KEY")) != "",
-		"shodan_keys_set":   shodanKeyCount > 0,
-		"shodan_keys_count": shodanKeyCount,
+		// bugbounty.sa: the platform has no API, so "configured" is the Notion
+		// integration token plus the program database id. Read through apikeys
+		// (DB first), so a value saved from the UI counts without a restart.
+		"sa_notion_token_set": bbsa.Token() != "",
+		"sa_notion_db_set":    bbsa.DatabaseID() != "",
+		"sa_accounts":         accounts.Count("sa"),
+		"chaos_key_set":       strings.TrimSpace(os.Getenv("CHAOS_API_KEY")) != "",
+		"binance_key_set":     strings.TrimSpace(os.Getenv("BINANCE_API_KEY")) != "",
+		"binance_secret_set":  strings.TrimSpace(os.Getenv("BINANCE_API_SECRET")) != "",
+		"bybit_key_set":       strings.TrimSpace(os.Getenv("BYBIT_API_KEY")) != "",
+		"bybit_secret_set":    strings.TrimSpace(os.Getenv("BYBIT_API_SECRET")) != "",
+		"shodan_keys_set":     shodanKeyCount > 0,
+		"shodan_keys_count":   shodanKeyCount,
 		// Models — fall back to defaults when env is unset so the UI always shows something.
 		"opencode_model":   utils.GetEnv("OPENCODE_MODEL", "deepseek-v4-flash-free"),
 		"openrouter_model": utils.GetEnv("OPENROUTER_MODEL", "z-ai/glm-4.5-air:free"),
@@ -234,7 +257,15 @@ type UpdateSettingsBody struct {
 	YWHToken        string  `json:"ywh_token"`
 	HackAdvisorKey  string  `json:"ha_token"`
 	HAIncludeNative *bool   `json:"ha_include_native,omitempty"`
-	ChaosKey        string  `json:"chaos_key"`
+	// bugbounty.sa program source. The token follows the masked-edit rule
+	// ("" = keep); the database id is a *string so it can be cleared.
+	NotionToken   string  `json:"notion_token"`
+	BBSADatabase  *string `json:"bbsa_notion_database_id,omitempty"`
+	ChaosKey      string  `json:"chaos_key"`
+	BinanceKey    string  `json:"binance_key"`
+	BinanceSecret string  `json:"binance_secret"`
+	BybitKey      string  `json:"bybit_key"`
+	BybitSecret   string  `json:"bybit_secret"`
 	// ShodanKeys is a *string so the dashboard can replace OR clear the whole list
 	// (empty string clears). Accepts comma/newline-separated keys.
 	ShodanKeys *string `json:"shodan_keys,omitempty"`
@@ -245,6 +276,12 @@ type UpdateSettingsBody struct {
 	// replacing it (the "+" action). Value may itself be a comma/space list.
 	// Merged and deduplicated against what is already stored.
 	SubfinderKeysAppend map[string]string `json:"subfinder_keys_append,omitempty"`
+	// SubfinderKeysClear REMOVES a provider's stored value outright (the clear
+	// action). It exists because a blank value in SubfinderKeys means "keep the
+	// current one", so without this there is no way to unset a provider from the
+	// dashboard — which is what a rotation needs when the old key must not
+	// survive alongside the new one.
+	SubfinderKeysClear []string `json:"subfinder_keys_clear,omitempty"`
 	// AI model overrides — empty string keeps the current value, "default" clears the override.
 	OpenRouterModel *string `json:"openrouter_model,omitempty"`
 	OpenCodeModel   *string `json:"opencode_model,omitempty"`
@@ -281,10 +318,20 @@ type UpdateSettingsBody struct {
 	PipelineTimeoutHours *int `json:"pipeline_timeout_hours,omitempty"`
 	// Purpose-routed Discord webhooks ("" = keep current). Each falls back to
 	// MONITOR_WEBHOOK_URL server-side when unset.
-	WebhookScans      string `json:"webhook_scans"`
-	WebhookNewScopes  string `json:"webhook_new_scopes"`
-	WebhookMonitoring string `json:"webhook_monitoring"`
-	WebhookFindings   string `json:"webhook_findings"`
+	WebhookScans       string `json:"webhook_scans"`
+	WebhookNewScopes   string `json:"webhook_new_scopes"`
+	WebhookMonitoring  string `json:"webhook_monitoring"`
+	WebhookFindings    string `json:"webhook_findings"`
+	WebhookCredentials string `json:"webhook_credentials"`
+	// Per-channel mute toggles (nil = unchanged). true silences that purpose
+	// entirely — no send, and no fallback to the monitor webhook.
+	WebhookScansMuted       *bool `json:"webhook_scans_muted,omitempty"`
+	WebhookNewScopesMuted   *bool `json:"webhook_new_scopes_muted,omitempty"`
+	WebhookMonitoringMuted  *bool `json:"webhook_monitoring_muted,omitempty"`
+	WebhookFindingsMuted    *bool `json:"webhook_findings_muted,omitempty"`
+	WebhookCredentialsMuted *bool `json:"webhook_credentials_muted,omitempty"`
+	// Global mute-all (nil = unchanged). true silences every channel at once.
+	WebhookMuteAll *bool `json:"webhook_mute_all,omitempty"`
 	// ProjectDiscovery Cloud key for the nuclei template watch.
 	PDCPKey string `json:"pdcp_key"`
 }
@@ -330,6 +377,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		{"webhook_new_scopes", body.WebhookNewScopes},
 		{"webhook_monitoring", body.WebhookMonitoring},
 		{"webhook_findings", body.WebhookFindings},
+		{"webhook_credentials", body.WebhookCredentials},
 	} {
 		if v := strings.TrimSpace(wh.value); v != "" {
 			if err := validateWebhookURL(v); err != nil {
@@ -377,8 +425,37 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	if body.WebhookMonitoring != "" {
 		saveEnvSetting("WEBHOOK_MONITORING", strings.TrimSpace(body.WebhookMonitoring))
 	}
+	if body.WebhookCredentials != "" {
+		saveEnvSetting("WEBHOOK_CREDENTIALS", strings.TrimSpace(body.WebhookCredentials))
+	}
 	if body.WebhookFindings != "" {
 		saveEnvSetting("WEBHOOK_FINDINGS", strings.TrimSpace(body.WebhookFindings))
+	}
+	// Per-channel mute toggles. "1" silences the purpose; "" (cleared) re-enables
+	// it. A pointer field means an explicit false is distinct from "unchanged".
+	muteVal := func(b bool) string {
+		if b {
+			return "1"
+		}
+		return ""
+	}
+	if body.WebhookScansMuted != nil {
+		saveEnvSetting("WEBHOOK_SCANS_MUTED", muteVal(*body.WebhookScansMuted))
+	}
+	if body.WebhookNewScopesMuted != nil {
+		saveEnvSetting("WEBHOOK_NEW_SCOPES_MUTED", muteVal(*body.WebhookNewScopesMuted))
+	}
+	if body.WebhookMonitoringMuted != nil {
+		saveEnvSetting("WEBHOOK_MONITORING_MUTED", muteVal(*body.WebhookMonitoringMuted))
+	}
+	if body.WebhookCredentialsMuted != nil {
+		saveEnvSetting("WEBHOOK_CREDENTIALS_MUTED", muteVal(*body.WebhookCredentialsMuted))
+	}
+	if body.WebhookFindingsMuted != nil {
+		saveEnvSetting("WEBHOOK_FINDINGS_MUTED", muteVal(*body.WebhookFindingsMuted))
+	}
+	if body.WebhookMuteAll != nil {
+		saveEnvSetting("WEBHOOK_MUTE_ALL", muteVal(*body.WebhookMuteAll))
 	}
 	if body.PDCPKey != "" {
 		saveSingleCred("PDCP_API_KEY", body.PDCPKey)
@@ -448,8 +525,30 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		saveSingleCred("HACKADVISOR_TOKEN", body.HackAdvisorKey)
 		platformCredsChanged = true
 	}
+	if body.NotionToken != "" {
+		saveSingleCred(bbsa.TokenEnvKey, body.NotionToken)
+		platformCredsChanged = true
+	}
+	// The database id is not a secret, so it is a pointer field: an explicit
+	// empty value turns the bugbounty.sa source off.
+	if body.BBSADatabase != nil {
+		saveEnvSetting(bbsa.DatabaseEnvKey, strings.TrimSpace(*body.BBSADatabase))
+		platformCredsChanged = true
+	}
 	if body.ChaosKey != "" {
 		saveSingleCred("CHAOS_API_KEY", body.ChaosKey)
+	}
+	if body.BinanceKey != "" {
+		saveSingleCred("BINANCE_API_KEY", body.BinanceKey)
+	}
+	if body.BinanceSecret != "" {
+		saveSingleCred("BINANCE_API_SECRET", body.BinanceSecret)
+	}
+	if body.BybitKey != "" {
+		saveSingleCred("BYBIT_API_KEY", body.BybitKey)
+	}
+	if body.BybitSecret != "" {
+		saveSingleCred("BYBIT_API_SECRET", body.BybitSecret)
 	}
 	// Shodan key list — pointer field, so an explicit empty value clears all keys.
 	// Normalized to a comma-separated list; persisted to DB via saveEnvSetting.
@@ -460,6 +559,13 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	// Subfinder provider keys — only allowlisted names. Replace (whole value) and
 	// append (add to the existing list) are both supported; blank keeps current.
 	// The paste-accident guard (credWarnings/rejectGlued above) applies per key.
+	// Clear runs first so a clear+replace in one request ends on the new value.
+	for _, k := range body.SubfinderKeysClear {
+		if !subfinderProviderKeySet[k] {
+			continue
+		}
+		saveEnvSetting(k, "")
+	}
 	for k, v := range body.SubfinderKeys {
 		if !subfinderProviderKeySet[k] || strings.TrimSpace(v) == "" {
 			continue
@@ -1053,16 +1159,21 @@ func apiRunGlobalNuclei(c *gin.Context) {
 // (path/ID or raw YAML) against every live host. When targeted, it runs only
 // against hosts whose fingerprint matches the template's technology tags.
 // Returns the scan id.
+// isTenant reports whether this is a hosted per-person tenant instance; the
+// operator-only, corpus-wide features are gated on it. One wrapper keeps the
+// config import in a single api file.
+func isTenant() bool { return config.IsTenant() }
+
 func launchGlobalNuclei(template, name, actor string, targeted bool) (string, string, error) {
+	// Tenant instances don't get the corpus-wide sweep (manual "Run Nuclei
+	// Template"); it's an operator feature and the heaviest single run. Per-target
+	// scans (domain/subdomain/url) still work for the tenant's own hunting.
+	if isTenant() {
+		return "", "", fmt.Errorf("the global Nuclei sweep is disabled on this instance")
+	}
 	template = strings.TrimSpace(template)
 	if template == "" {
 		return "", "", fmt.Errorf("template is required")
-	}
-	// Full-corpus sweep (run a template against EVERY live host in the DB) is a
-	// private-edition capability. In the public edition only fingerprint-targeted
-	// runs are allowed; this gate covers every caller (dashboard + MCP).
-	if !targeted && Edition() != "private" {
-		return "", "", fmt.Errorf("running a template against every live host in the database is a private-edition feature; scan fingerprint-matched hosts with targeted=true")
 	}
 	// Unique scan ID: second-resolution timestamps collide when two runs start in
 	// the same second (duplicate CreateScan insert → the second run silently aborts
@@ -1144,13 +1255,6 @@ func runGlobalNucleiScan(scanID, template string) error {
 // template watcher sandboxes the engine and runs the mass-FP tally at the end).
 func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error {
 	targeted := len(opts.Hosts) > 0
-	// Full-corpus sweep is a private-edition capability — enforced at the engine
-	// level so NO path (manual run, watcher auto-run, rescan, or boot-resume) can
-	// start one in the public edition. Targeted (fingerprint-matched) runs are
-	// unaffected.
-	if !targeted && Edition() != "private" {
-		return fmt.Errorf("full-corpus nuclei sweep (every live host in the DB) is a private-edition feature")
-	}
 	// One fleet-wide sweep at a time, whoever launched it (manual run, watcher
 	// auto-run, rescan of either): overlapping full sweeps are what OOM-killed
 	// the box. A second sweep queues here (cancellable) instead of stacking.
@@ -1316,12 +1420,12 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		alertMu.Unlock()
 		for _, id := range newly {
 			stdLog(scanID, "[WARN] %s matched >%d distinct hosts after batch %d/%d — muting its hit alerts (mass-FP suspect)", id, muteThreshold, batch, len(batchFiles))
-			utils.SendMonitorWebhook(fmt.Sprintf("🔇 **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
+			utils.SendMonitorWebhook(fmt.Sprintf("[MUTED] **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
 				discordCode(id, 120), muteThreshold, batch, len(batchFiles), scanID))
 		}
 	}
 	// Scope-aware alerting: per-scan memoized catalog verdict for the hit's
-	// host (🟢 IN SCOPE / 🔴 catalog OOS / ⚪ no program) so reportable hits
+	// host ([IN SCOPE] / [OUT OF SCOPE] / [NO PROGRAM MATCH]) so reportable hits
 	// are distinguishable from unreportable ones at alert time. The SDK calls
 	// result callbacks concurrently → mutex-guarded map.
 	scopeMu := sync.Mutex{}
@@ -1422,6 +1526,22 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		toRun = nil // resumed with every batch already done
 	}
 	scanned := ck.Scanned
+	// Incremental Findings import: a full corpus-wide sweep runs for hours, and
+	// until it COMPLETED its hits lived only in the per-hit Discord alerts — the
+	// Findings tab stayed empty until the final auto-triage import. With this on
+	// (setting sweep_incremental_import, default 1) the sweep re-imports its own
+	// output as batches finish, so hits land in Findings within minutes. It
+	// reuses the normal import path (same fkey dedup via the unique index), so
+	// the completion import adds only what's new and never doubles a row. The
+	// artifact is indexed once; every import re-reads the live JSONL to its
+	// current EOF, so re-indexing the growing file each batch is unnecessary.
+	// AI review is left to the completion import to keep mid-sweep cost down
+	// (the pending-job OR-merge in enqueueTriage upgrades AI:false→true when the
+	// completion job arrives, so the review is never skipped).
+	incrementalImport := !targeted && db.GetSettingInt("sweep_incremental_import", 1) != 0
+	indexedForImport := false
+	var lastIncImport time.Time
+	const incImportEvery = 2 * time.Minute
 	for i, batchFile := range toRun {
 		ctx := scanContext(scanID)
 		if err := ctx.Err(); err != nil {
@@ -1434,7 +1554,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 			// surface them so the operator knows the run ended early WITH findings.
 			if matches.Load() > 0 {
 				stdLog(scanID, "[WARN] Global Nuclei scan ended early (%v) — %d match(es) so far were preserved", err, matches.Load())
-				utils.SendWebhookLogAsync(fmt.Sprintf(" ⚠️ **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
+				utils.SendWebhookLogAsync(fmt.Sprintf(" [WARNING] **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
 			}
 			return fmt.Errorf("nuclei SDK scan failed on batch %d/%d: %w", i+1, len(batchFiles), err)
 		}
@@ -1443,6 +1563,21 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 			saveSweepCheckpoint(scanID, sweepCheckpoint{LastID: batchEnds[i], Total: corpus, Batches: ck.Batches + i + 1, Scanned: scanned, OutBytes: fileSize(outPath)})
 		}
 		muteSuspects(i + 1)
+
+		// Land hits in Findings as the sweep runs (throttled so a burst of tiny
+		// batches can't hammer the single triage worker).
+		if incrementalImport && matches.Load() > 0 && time.Since(lastIncImport) >= incImportEvery {
+			if !indexedForImport {
+				if _, err := utils.IndexExistingResultFile(scanID, outPath); err == nil {
+					indexedForImport = true
+				}
+			}
+			if indexedForImport {
+				enqueueTriage(triageJob{ScanID: scanID, Reason: "sweep-incremental", AI: false}, false)
+				lastIncImport = time.Now()
+				stdLog(scanID, "[INFO] Incremental Findings import queued after batch %d/%d (%d hit(s) so far)", i+1, len(batchFiles), matches.Load())
+			}
+		}
 	}
 
 	stdLog(scanID, "[OK] Global Nuclei scan completed. Matches: %d", matches.Load())

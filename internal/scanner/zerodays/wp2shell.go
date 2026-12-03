@@ -175,9 +175,9 @@ func wp2shellNotify(f WP2ShellFinding) {
 	}
 	var msg string
 	if f.Level == "sqli-confirmed" {
-		msg = fmt.Sprintf("💥 **wp2shell SQLi CONFIRMED** (CVE-2026-60137) — time-based\n%s", f.URL)
+		msg = fmt.Sprintf("**wp2shell SQLi CONFIRMED** (CVE-2026-60137) — time-based\n%s", f.URL)
 	} else {
-		msg = fmt.Sprintf("🎯 **wp2shell route-confusion** (CVE-2026-63030) — precondition present\n%s", f.URL)
+		msg = fmt.Sprintf("**wp2shell route-confusion** (CVE-2026-63030) — precondition present\n%s", f.URL)
 	}
 	go utils.SendMonitorWebhook(msg)
 }

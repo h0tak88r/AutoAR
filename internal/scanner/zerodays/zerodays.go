@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"io"
@@ -1032,58 +1031,6 @@ func contains(slice []string, value string) bool {
 		}
 	}
 	return false
-}
-
-// SaveResults saves scan results to file
-// Always creates files even if empty, so webhook can find them
-func SaveResults(result *Result, outputDir string) error {
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return fmt.Errorf("failed to create output directory: %w", err)
-	}
-
-	// Always save React2Shell results file (even if empty)
-	react2ShellFile := filepath.Join(outputDir, "react2shell-cve-2025-55182.txt")
-	f, err := os.Create(react2ShellFile)
-	if err != nil {
-		return fmt.Errorf("failed to create React2Shell results file: %w", err)
-	}
-	if len(result.React2ShellVulns) > 0 {
-		for _, vuln := range result.React2ShellVulns {
-			fmt.Fprintf(f, "%s [%s] - %s\n", vuln.URL, vuln.Type, vuln.Severity)
-		}
-	}
-	f.Close()
-
-	// Always save MongoDB results file (even if empty)
-	mongoFile := filepath.Join(outputDir, "mongodb-cve-2025-14847.txt")
-	f2, err := os.Create(mongoFile)
-	if err != nil {
-		return fmt.Errorf("failed to create MongoDB results file: %w", err)
-	}
-	if len(result.MongoDBVulns) > 0 {
-		for _, vuln := range result.MongoDBVulns {
-			if vuln.Vulnerable {
-				// Raw leaked memory is third-party data and is never written to
-				// disk — only the size and the short hexdump proof.
-				fmt.Fprintf(f2, "%s:%d - VULNERABLE (leaked %d bytes)\n%s\n", vuln.Host, vuln.Port, vuln.LeakedBytes, vuln.LeakProof)
-			} else if vuln.Error != "" {
-				fmt.Fprintf(f2, "%s:%d - %s\n", vuln.Host, vuln.Port, vuln.Error)
-			}
-		}
-	}
-	f2.Close()
-
-	// Always save JSON summary
-	jsonFile := filepath.Join(outputDir, "zerodays-results.json")
-	jsonData, err := json.MarshalIndent(result, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal results: %w", err)
-	}
-	if err := utils.WriteFile(jsonFile, jsonData); err != nil {
-		return fmt.Errorf("failed to write JSON file: %w", err)
-	}
-
-	return nil
 }
 
 // checkSingleSubdomainLive checks if a single subdomain URL is live using httpx

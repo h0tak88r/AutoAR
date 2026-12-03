@@ -90,13 +90,13 @@ func TestSuspectFPThresholdDefault(t *testing.T) {
 }
 
 func TestRaceScopeTag(t *testing.T) {
-	if got := raceScopeTag(nil); got != "⚪ no program match" {
+	if got := raceScopeTag(nil); got != "[NO PROGRAM MATCH]" {
 		t.Errorf("no-program tag = %q", got)
 	}
-	if got := raceScopeTag([]db.CatalogDomainMatch{testCatalogMatch("h1", "acme", true)}); got != "🟢 IN SCOPE — h1 `acme`" {
+	if got := raceScopeTag([]db.CatalogDomainMatch{testCatalogMatch("h1", "acme", true)}); got != "[IN SCOPE] h1 `acme`" {
 		t.Errorf("in-scope tag = %q", got)
 	}
-	if got := raceScopeTag([]db.CatalogDomainMatch{testCatalogMatch("ywh", "other", false)}); got != "🔴 catalog OOS — ywh `other`" {
+	if got := raceScopeTag([]db.CatalogDomainMatch{testCatalogMatch("ywh", "other", false)}); got != "[OUT OF SCOPE] ywh `other`" {
 		t.Errorf("oos tag = %q", got)
 	}
 }

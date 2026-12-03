@@ -117,17 +117,6 @@ func InsertSubdomain(domain, subdomain string, isLive bool, httpURL, httpsURL st
 	return dbInstance.InsertSubdomain(domain, subdomain, isLive, httpURL, httpsURL, httpStatus, httpsStatus)
 }
 
-// InsertJSFile inserts or updates a JS file for a subdomain
-// It extracts the subdomain from the JS URL automatically
-func InsertJSFile(domain, jsURL, contentHash string) error {
-	if dbInstance == nil {
-		if err := Init(); err != nil {
-			return err
-		}
-	}
-	return dbInstance.InsertJSFile(domain, jsURL, contentHash)
-}
-
 // ListJSEndpoints returns all known JS-derived endpoints for a domain (for diffing).
 func ListJSEndpoints(domain string) ([]string, error) {
 	if dbInstance == nil {
@@ -166,16 +155,6 @@ func RecordProgramScopeAssets(programKey string, assets []string) ([]string, boo
 		}
 	}
 	return dbInstance.RecordProgramScopeAssets(programKey, assets)
-}
-
-// DeleteProgramScopeAssetsByKey clears stored assets for a program key.
-func DeleteProgramScopeAssetsByKey(programKey string) (int64, error) {
-	if dbInstance == nil {
-		if err := Init(); err != nil {
-			return 0, err
-		}
-	}
-	return dbInstance.DeleteProgramScopeAssetsByKey(programKey)
 }
 
 // TruncateProgramScopeAssets wipes every program_assets row.
@@ -218,7 +197,10 @@ func LoadProgramScopes() (map[string]PersistedProgramScope, error) {
 	return dbInstance.LoadProgramScopes()
 }
 
-// InsertKeyhackTemplate inserts or updates a KeyHack template
+// InsertKeyhackTemplate inserts or updates one keyhack validation template,
+// keyed on keyname. Restored for the catalog seeder (internal/api/keyhack_seed.go):
+// the backends have implemented this since the feature landed, but nothing
+// called it, so the table was always empty.
 func InsertKeyhackTemplate(keyname, commandTemplate, method, url, header, body, notes, description string) error {
 	if dbInstance == nil {
 		if err := Init(); err != nil {
@@ -862,16 +844,6 @@ func DeleteScan(scanID string) error {
 	return dbInstance.DeleteScan(scanID)
 }
 
-// CountScansWithTargetExcluding counts scans sharing a target except the given scan_id.
-func CountScansWithTargetExcluding(excludeScanID, target string) (int, error) {
-	if dbInstance == nil {
-		if err := Init(); err != nil {
-			return 0, err
-		}
-	}
-	return dbInstance.CountScansWithTargetExcluding(excludeScanID, target)
-}
-
 // r2KeyQueryChunk bounds how many keys one ListR2KeysReferencedByOtherScans
 // query carries.
 const r2KeyQueryChunk = 500
@@ -968,13 +940,6 @@ func DeleteJSMonitorTarget(id int) error {
 		return err
 	}
 	return dbInstance.DeleteJSMonitorTarget(id)
-}
-
-func SetJSMonitorRunning(id int, running bool) error {
-	if err := Init(); err != nil {
-		return err
-	}
-	return dbInstance.SetJSMonitorRunning(id, running)
 }
 
 func TouchJSMonitorRun(id int) error {

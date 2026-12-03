@@ -2,9 +2,7 @@ package utils
 
 import (
 	"bytes"
-	"context"
-	"fmt"
-	
+
 	"mime"
 	"net/http"
 	"os"
@@ -47,18 +45,6 @@ func WriteResultText(path string, lines []string) (*db.ScanArtifact, error) {
 		}
 	}
 	return writeAndIndexResult(path, []byte(data), lineCount, "text/plain; charset=utf-8")
-}
-
-// AppendResultLine appends a single text line and indexes the resulting artifact.
-func AppendResultLine(path, line string) (*db.ScanArtifact, error) {
-	existing, _ := os.ReadFile(path) // best effort
-	appendData := []byte(line)
-	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
-		appendData = append([]byte("\n"), appendData...)
-	}
-	appendData = append(appendData, '\n')
-	merged := append(existing, appendData...)
-	return WriteResultBytes(path, merged)
 }
 
 // WriteResultBytes writes bytes and returns indexed artifact metadata.
@@ -154,22 +140,6 @@ func writeAndIndexResult(path string, data []byte, lineCount int, contentType st
 	return artifact, nil
 }
 
-// uploadResultAsync uploads a result file to R2 in the background.
-// The R2 key strips the leading "/" and uses the full local path as key.
-func uploadResultAsync(path string) {
-	// Derive R2 key from the path:
-	// Strip absolute prefix up to "new-results" so the key is e.g.
-	//   new-results/example.com/subs/subdomains.txt
-	r2Key := path
-	if idx := strings.Index(path, "new-results/"); idx >= 0 {
-		r2Key = path[idx:]
-	} else {
-		r2Key = strings.TrimPrefix(r2Key, "/")
-	}
-	r2storage.UploadResultFileAndLog(path, r2Key)
-	GetLogger().Infof("[R2] Auto-uploaded result file: %s", path)
-}
-
 func toR2Key(path string) string {
 	r2Key := path
 	if idx := strings.Index(path, "new-results/"); idx >= 0 {
@@ -219,53 +189,4 @@ func countNonEmptyLines(data []byte) int {
 		}
 	}
 	return n
-}
-
-
-
-// ReadLines reads lines from a file
-func ReadLines(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(string(data), "\n")
-	// Remove empty last line if present
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines, nil
-}
-
-// WaitForFile waits for a file to exist and have non-zero size
-// pollingInterval defaults to 500ms if 0
-// timeout defaults to 30 seconds if 0
-func WaitForFile(ctx context.Context, path string, timeout time.Duration) error {
-	if timeout == 0 {
-		timeout = 30 * time.Second
-	}
-	
-	pollInterval := 500 * time.Millisecond
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-	
-	// Create context with timeout if not already set
-	var cancel context.CancelFunc
-	if _, ok := ctx.Deadline(); !ok {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	
-	for {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("timeout waiting for file %s: %w", path, ctx.Err())
-		case <-ticker.C:
-			info, err := os.Stat(path)
-			if err == nil && info.Size() > 0 {
-				// File exists and has content
-				return nil
-			}
-		}
-	}
 }

@@ -13,10 +13,6 @@ var Log *logrus.Logger
 
 type LogConfig = logger.LogConfig
 
-func DefaultLogConfig() LogConfig {
-	return logger.DefaultLogConfig()
-}
-
 func LogConfigFromEnv(defaultFile string) LogConfig {
 	return logger.LogConfigFromEnv(defaultFile)
 }
@@ -31,8 +27,4 @@ func GetLogger() *logrus.Logger {
 	l := logger.GetLogger()
 	Log = l
 	return l
-}
-
-func CloseLogger() {
-	// lumberjack doesn't need explicit close
 }

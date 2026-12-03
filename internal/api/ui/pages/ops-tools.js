@@ -153,9 +153,23 @@
  }
 
  function promptRunGlobalNuclei() {
+ if (window.state?.config?.tenant) {
+ window.showToast('info', 'Unavailable', 'The global Nuclei sweep is disabled on this instance.');
+ return;
+ }
  document.getElementById('nuclei-template-input').value = '';
  document.getElementById('nuclei-modal').style.display = 'flex';
  }
+
+ // Hide operator-only controls on tenant instances (called from loadConfig once
+ // the tenant flag is known). The button is static in the DOM, so hiding it once
+ // persists across SPA view switches.
+ function applyTenantUI() {
+ const tenant = !!window.state?.config?.tenant;
+ const btn = document.getElementById('run-nuclei-btn');
+ if (btn) btn.style.display = tenant ? 'none' : '';
+ }
+ window.applyTenantUI = applyTenantUI;
 
  function closeNucleiModal() {
  document.getElementById('nuclei-modal').style.display = 'none';

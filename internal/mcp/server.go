@@ -3,6 +3,7 @@ package mcp
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -45,8 +46,8 @@ func newJSONRPCError(id interface{}, code int, msg string) jsonRPCResponse {
 
 // MCP Tool definition
 type Tool struct {
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
 	InputSchema inputSchema `json:"inputSchema"`
 }
 
@@ -63,8 +64,8 @@ type property struct {
 
 // Server is the MCP server.
 type Server struct {
-	tools   map[string]*registeredTool
-	mu      sync.RWMutex
+	tools       map[string]*registeredTool
+	mu          sync.RWMutex
 	initialized bool
 }
 
@@ -95,7 +96,7 @@ func (s *Server) Run() error {
 	for {
 		req, err := readRequest(reader)
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			fmt.Fprintf(os.Stderr, "[autoar-mcp] read error: %v\n", err)

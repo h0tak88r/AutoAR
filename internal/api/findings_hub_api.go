@@ -81,7 +81,7 @@ func apiFindingAIReview(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"finding": out})
 }
 
-var findingVerdicts = map[string]bool{"": true, "true_positive": true, "likely": true, "needs_manual_review": true, "false_positive": true}
+var findingVerdicts = map[string]bool{"": true, "true_positive": true, "likely": true, "needs_manual_review": true, "needs_more_impact": true, "false_positive": true}
 
 // POST /api/findings/:id/verdict {verdict} — the operator's label; "" clears it.
 func apiFindingVerdict(c *gin.Context) {
@@ -176,13 +176,56 @@ func apiFindingsImportScan(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"queued": true, "scan_id": id, "ai": withAI})
 }
 
-// POST /api/findings/bulk-delete {ids:[...]}
+// POST /api/findings/bulk-delete {ids:[...]} or {filter:{...}} — delete an
+// explicit set of ids, or everything the current list filter matches (the
+// dashboard's "Delete all N matching"). The filter is the same one GET
+// /api/findings takes, so the count in the confirmation is the count deleted.
 func apiFindingsBulkDelete(c *gin.Context) {
 	var body struct {
-		IDs []int64 `json:"ids"`
+		IDs    []int64 `json:"ids"`
+		Filter *struct {
+			Status   string `json:"status"`
+			Platform string `json:"platform"`
+			AI       string `json:"ai"`
+			Stage    string `json:"stage"`
+			Severity string `json:"severity"`
+			Module   string `json:"module"`
+			Program  string `json:"program"`
+			Report   string `json:"report"`
+			ScanID   string `json:"scan_id"`
+			Target   string `json:"target"`
+			Q        string `json:"q"`
+			Remind   string `json:"remind"`
+			Closed   string `json:"closed"`
+		} `json:"filter"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || len(body.IDs) == 0 || len(body.IDs) > 1000 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ids required (max 1000)"})
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	if body.Filter != nil && len(body.IDs) == 0 {
+		fl := db.FindingFilter{
+			Status: strings.TrimSpace(body.Filter.Status), Platform: strings.TrimSpace(body.Filter.Platform),
+			AI: strings.TrimSpace(body.Filter.AI), Stage: strings.TrimSpace(body.Filter.Stage),
+			Severity: strings.TrimSpace(body.Filter.Severity), Module: strings.TrimSpace(body.Filter.Module),
+			Program: strings.TrimSpace(body.Filter.Program), Report: strings.TrimSpace(body.Filter.Report),
+			ScanID: strings.TrimSpace(body.Filter.ScanID), Target: strings.TrimSpace(body.Filter.Target),
+			Q: strings.TrimSpace(body.Filter.Q), HideClosed: body.Filter.Closed == "0",
+		}
+		if body.Filter.Remind == "due" {
+			fl.RemindDueBefore = time.Now().UTC().Unix()
+		}
+		n, err := db.DeleteFindingsByFilter(fl)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		audit(c, "findings.delete", "", fmt.Sprintf("%d deleted by filter", n))
+		c.JSON(http.StatusOK, gin.H{"deleted": n, "by": "filter"})
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > 1000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ids required (max 1000), or a filter"})
 		return
 	}
 	n, err := db.DeleteFindings(body.IDs)
@@ -191,5 +234,5 @@ func apiFindingsBulkDelete(c *gin.Context) {
 		return
 	}
 	audit(c, "findings.delete", "", fmt.Sprintf("%d deleted", n))
-	c.JSON(http.StatusOK, gin.H{"deleted": n})
+	c.JSON(http.StatusOK, gin.H{"deleted": n, "by": "ids"})
 }

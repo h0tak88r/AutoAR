@@ -143,7 +143,7 @@ func UpdateEnv(key, value string) error {
 		}
 		lines = append(lines, fmt.Sprintf("%s=\"%s\"", key, value))
 	}
-	
+
 	newContent := strings.Join(lines, "\n")
 	if !strings.HasSuffix(newContent, "\n") {
 		newContent += "\n"

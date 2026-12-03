@@ -32,10 +32,10 @@ import (
 )
 
 const (
-	tickInterval    = 60 * time.Second // scheduler tick; per-domain cadence is interval_seconds
-	maxBodyBytes    = 4 << 20          // 4MB cap per JS file
-	maxFilesPerCycle = 800             // inventory safety cap per domain
-	fetchTimeout    = 20 * time.Second
+	tickInterval     = 60 * time.Second // scheduler tick; per-domain cadence is interval_seconds
+	maxBodyBytes     = 4 << 20          // 4MB cap per JS file
+	maxFilesPerCycle = 800              // inventory safety cap per domain
+	fetchTimeout     = 20 * time.Second
 )
 
 var (
@@ -303,7 +303,7 @@ func extractSecrets(body []byte) []string {
 // the local DB for diffing and never reach Discord.
 
 func alertNewFile(domain, jsURL string, size int64, eps, secs int, secSamples []string) {
-	msg := fmt.Sprintf(" 🆕 **JS Monitor — new JS file**\n**Domain:** %s\n**File:** %s\n**Size:** %d bytes\n**Extracted:** %d endpoints, %d secret candidate(s)",
+	msg := fmt.Sprintf("**JS Monitor — new JS file**\n**Domain:** %s\n**File:** %s\n**Size:** %d bytes\n**Extracted:** %d endpoints, %d secret candidate(s)",
 		utils.DiscordEscape(domain), utils.DiscordEscapeTrunc(jsURL, 300), size, eps, secs)
 	if len(secSamples) > 0 {
 		msg += "\n**Secrets (masked):**\n" + strings.Join(prefixEach("- ", maskSecretCandidates(secSamples[:min(5, len(secSamples))]), ""), "\n")
@@ -316,10 +316,10 @@ func alertChangedFile(domain, jsURL string, size int64, freshEps, freshSecs []st
 		// Content churn with nothing new worth reporting — stay quiet.
 		return
 	}
-	msg := fmt.Sprintf(" 🔄 **JS Monitor — file changed**\n**Domain:** %s\n**File:** %s\n**New size:** %d bytes",
+	msg := fmt.Sprintf("**JS Monitor — file changed**\n**Domain:** %s\n**File:** %s\n**New size:** %d bytes",
 		utils.DiscordEscape(domain), utils.DiscordEscapeTrunc(jsURL, 300), size)
 	if len(freshSecs) > 0 {
-		msg += fmt.Sprintf("\n**🚨 NEW secrets (%d, masked):**\n", len(freshSecs)) + strings.Join(prefixEach("- ", maskSecretCandidates(freshSecs[:min(5, len(freshSecs))]), ""), "\n")
+		msg += fmt.Sprintf("\n**NEW secrets (%d, masked):**\n", len(freshSecs)) + strings.Join(prefixEach("- ", maskSecretCandidates(freshSecs[:min(5, len(freshSecs))]), ""), "\n")
 	}
 	if len(freshEps) > 0 {
 		msg += fmt.Sprintf("\n**New endpoints (%d):**\n", len(freshEps)) + strings.Join(prefixEach("- ", escapeAll(freshEps[:min(10, len(freshEps))], 200), ""), "\n")
@@ -402,18 +402,4 @@ func readLinesSafe(path string) []string {
 		}
 	}
 	return out
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

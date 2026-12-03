@@ -115,6 +115,35 @@ func doLogin(t *testing.T, username, password string) *httptest.ResponseRecorder
 	return w
 }
 
+func TestLoginRememberDevice(t *testing.T) {
+	setupUsersTestDB(t)
+	mustCreateUser(t, "alice", "correct-horse", "admin")
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/auth/login", apiLocalAuthLogin)
+	login := func(remember bool) int {
+		body, _ := json.Marshal(map[string]any{"username": "alice", "password": "correct-horse", "remember": remember})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("login(remember=%v): status %d", remember, w.Code)
+		}
+		var resp struct {
+			ExpiresIn int `json:"expires_in"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return resp.ExpiresIn
+	}
+	if got := login(false); got != 86400 {
+		t.Errorf("no-remember expires_in = %d, want 86400 (1 day)", got)
+	}
+	if got := login(true); got != 30*86400 {
+		t.Errorf("remember expires_in = %d, want %d (30 days)", got, 30*86400)
+	}
+}
+
 func TestLoginDBUsersRolesAndDisabled(t *testing.T) {
 	setupUsersTestDB(t)
 	mustCreateUser(t, "alice", "correct-horse", "admin")
@@ -200,6 +229,18 @@ func buildAuthEngine() *gin.Engine {
 		}
 		apiGroup.GET("/ping", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 		apiGroup.POST("/ping", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
+		ok := func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) }
+		apiGroup.POST("/subdomains/nuclei/run", ok)
+		apiGroup.POST("/php2shell/run", ok)
+		apiGroup.POST("/ports/run", ok)
+		apiGroup.GET("/ports", ok) // bug-bounty surface: blocked for members
+		apiGroup.POST("/scans/:id/cancel", ok)
+		apiGroup.POST("/scans/bulk-delete", ok) // scan launch/control is allowed; bulk delete is not
+		apiGroup.POST("/findings", ok)          // bug-bounty surface: blocked
+		scan := r.Group("/scan")
+		scan.Use(auth)
+		scan.POST("/domain_run", ok)
+		scan.POST("/nuclei", ok)
 	}
 	return r
 }
@@ -254,6 +295,32 @@ func TestViewerReadOnlyAndAdminGate(t *testing.T) {
 	// Missing token → 401.
 	if w := req(t, r, http.MethodGet, "/api/ping", "", nil); w.Code != http.StatusUnauthorized {
 		t.Errorf("no token GET /api/ping = %d, want 401", w.Code)
+	}
+}
+
+func TestMemberCanLaunchScans(t *testing.T) {
+	setupUsersTestDB(t)
+	mustCreateUser(t, "adm", "adm-pass-12", "admin")
+	mustCreateUser(t, "mbr", "mbr-pass-12", "member")
+	memberTok, _ := issueLocalJWTWithRole("mbr", "member")
+	r := buildAuthEngine()
+
+	// Members may launch and control scans.
+	for _, path := range []string{"/scan/domain_run", "/scan/nuclei", "/api/subdomains/nuclei/run",
+		"/api/ports/run", "/api/scans/42/cancel"} {
+		if w := req(t, r, http.MethodPost, path, memberTok, map[string]string{}); w.Code != 200 {
+			t.Errorf("member POST %s = %d, want 200", path, w.Code)
+		}
+	}
+	// But not destructive scan management or the bug-bounty surface.
+	for _, path := range []string{"/api/scans/bulk-delete", "/api/findings"} {
+		if w := req(t, r, http.MethodPost, path, memberTok, map[string]string{}); w.Code != http.StatusForbidden {
+			t.Errorf("member POST %s = %d, want 403", path, w.Code)
+		}
+	}
+	// Port scans run, but the port bug-bounty listing stays blocked.
+	if w := req(t, r, http.MethodGet, "/api/ports", memberTok, nil); w.Code != http.StatusForbidden {
+		t.Errorf("member GET /api/ports = %d, want 403", w.Code)
 	}
 }
 

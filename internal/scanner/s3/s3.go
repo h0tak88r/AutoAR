@@ -3,9 +3,9 @@ package s3
 import (
 	"context"
 	"fmt"
+	"github.com/h0tak88r/AutoAR/internal/logger"
 	"html"
 	"io"
-	"github.com/h0tak88r/AutoAR/internal/logger"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,19 +18,19 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/sa7mon/s3scanner/bucket"
 	"github.com/sa7mon/s3scanner/provider"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // Options for s3 commands
 type Options struct {
-	Bucket   string
-	Root     string
-	Region   string
-	Action   string // "scan", "enum"
-	Verbose  bool
-	Threads  int    // Number of concurrent threads for enumeration (default: 50)
+	Bucket    string
+	Root      string
+	Region    string
+	Action    string // "scan", "enum"
+	Verbose   bool
+	Threads   int    // Number of concurrent threads for enumeration (default: 50)
 	Subdomain string // Subdomain for directory structure (optional)
 }
 
@@ -264,12 +264,12 @@ func handleDomainEnumAndScan(opts Options, resultsDir string) error {
 			discoveries := make([]map[string]string, 0, len(foundBuckets))
 			for _, fb := range foundBuckets {
 				discoveries = append(discoveries, map[string]string{
-					"target": fb.name,
-					"bucket": fb.name,
-					"status": "discovered",
+					"target":   fb.name,
+					"bucket":   fb.name,
+					"status":   "discovered",
 					"severity": "info",
-					"module": "s3-scan",
-					"finding": fmt.Sprintf("S3 bucket discovered via domain enumeration (%s)", domain),
+					"module":   "s3-scan",
+					"finding":  fmt.Sprintf("S3 bucket discovered via domain enumeration (%s)", domain),
 				})
 			}
 			_ = utils.WriteJSONToScanDir(scanID, "s3-buckets.json", discoveries)
@@ -318,11 +318,11 @@ func handleEnum(opts Options, resultsDir string) error {
 
 	// Use S3Scanner package for enumeration
 	logger.GetLogger().Infof("[INFO] S3 enumeration: Using S3Scanner package for enumeration")
-	
+
 	// Generate bucket name patterns
 	bucketPatterns := generateBucketNames(opts.Root)
 	logger.GetLogger().Infof("[INFO] S3 enumeration: Generated %d bucket name patterns to test", len(bucketPatterns))
-	
+
 	// Create output files
 	outFile, err := os.Create(outputFile)
 	if err != nil {
@@ -415,7 +415,7 @@ func handleEnum(opts Options, resultsDir string) error {
 	fmt.Printf("[INFO] Buckets found: %d out of %d tested\n", foundCount, len(bucketPatterns))
 	fmt.Printf("[INFO] Results saved to: %s\n", outputFile)
 	fmt.Printf("[INFO] Log saved to: %s\n", logFile)
-	
+
 	logger.GetLogger().Infof("[OK] S3 enumeration completed for %s (results: %s, log: %s)", opts.Root, outputFile, logFile)
 
 	// Publish structured enum results for dashboard parsing.
@@ -504,7 +504,7 @@ func handleScan(opts Options, resultsDir string) error {
 	hasCredentials := os.Getenv("AWS_ACCESS_KEY_ID") != "" && os.Getenv("AWS_SECRET_ACCESS_KEY") != ""
 	logger.GetLogger().Infof("[INFO] S3 scan: AWS credentials available: %v", hasCredentials)
 	fmt.Fprintf(logFileHandle, "[INFO] S3 scan: AWS credentials available: %v\n", hasCredentials)
-	
+
 	scanSuccess := false
 	objectCount := 0
 	var scanMethod string
@@ -512,7 +512,7 @@ func handleScan(opts Options, resultsDir string) error {
 	permRead := false
 	permWrite := false
 	permDelete := false
-	
+
 	if hasCredentials {
 		// Try authenticated scan
 		logger.GetLogger().Infof("[INFO] S3 scan: Attempting authenticated scan using AWS SDK")
@@ -536,7 +536,7 @@ func handleScan(opts Options, resultsDir string) error {
 				}
 				pageCount++
 				logger.GetLogger().Infof("[INFO] S3 scan: Processing page %d (found %d objects so far)", pageCount, objectCount)
-				
+
 				for _, obj := range page.Contents {
 					t := aws.ToTime(obj.LastModified)
 					line := fmt.Sprintf("%s %12d %s\n", t.Format("2006-01-02 15:04:05"), obj.Size, aws.ToString(obj.Key))
@@ -550,7 +550,7 @@ func handleScan(opts Options, resultsDir string) error {
 				}
 				scanSuccess = true
 			}
-			
+
 			if scanSuccess {
 				scanMethod = "authenticated"
 				logger.GetLogger().Infof("[OK] S3 scan: Authenticated scan completed successfully - found %d object(s)", objectCount)
@@ -572,7 +572,7 @@ func handleScan(opts Options, resultsDir string) error {
 			fmt.Fprintf(logFileHandle, "[INFO] Authenticated scan failed, trying unauthenticated HTTP testing\n")
 		}
 		fmt.Printf("[INFO] Testing bucket %s without authentication (public access check)...\n", opts.Bucket)
-		
+
 		regions := []string{"us-east-1", "us-west-2", "eu-west-1", "ap-southeast-1", "ap-south-1", "eu-central-1"}
 		if opts.Region != "" {
 			regions = []string{opts.Region}
@@ -601,7 +601,7 @@ func handleScan(opts Options, resultsDir string) error {
 				break
 			}
 		}
-		
+
 		if foundURL == "" {
 			logger.GetLogger().Infof("[WARN] S3 scan: Bucket %s is not publicly accessible or does not exist (tested %d URL(s))", opts.Bucket, totalURLsTested)
 			fmt.Fprintf(logFileHandle, "[INFO] Bucket %s is not publicly accessible or does not exist (tested %d URL(s))\n", opts.Bucket, totalURLsTested)
@@ -621,8 +621,6 @@ func handleScan(opts Options, resultsDir string) error {
 	fileInfo, err := os.Stat(outputFile)
 	_ = err
 	_ = fileInfo
-
-
 
 	fmt.Printf("[OK] S3 scan completed for bucket: %s\n", opts.Bucket)
 	fmt.Printf("[INFO] Scan method: %s\n", scanMethod)
@@ -825,9 +823,9 @@ func bucketListURLs(bucketName, region string) []string {
 	if region != "" && region != "us-east-1" {
 		urls = append(urls,
 			fmt.Sprintf("https://%s.s3.%s.amazonaws.com%s", bucketName, region, q), // modern dot (virtual-hosted)
-			fmt.Sprintf("https://s3.%s.amazonaws.com/%s%s", region, bucketName, q),  // modern dot (path-style)
-			fmt.Sprintf("https://%s.s3-%s.amazonaws.com%s", bucketName, region, q),  // legacy dash (virtual-hosted)
-			fmt.Sprintf("https://s3-%s.amazonaws.com/%s%s", region, bucketName, q),  // legacy dash (path-style)
+			fmt.Sprintf("https://s3.%s.amazonaws.com/%s%s", region, bucketName, q), // modern dot (path-style)
+			fmt.Sprintf("https://%s.s3-%s.amazonaws.com%s", bucketName, region, q), // legacy dash (virtual-hosted)
+			fmt.Sprintf("https://s3-%s.amazonaws.com/%s%s", region, bucketName, q), // legacy dash (path-style)
 		)
 	}
 	return urls
@@ -980,16 +978,16 @@ func newS3Client(ctx context.Context, region string) (*s3.Client, error) {
 	// Check if credentials are provided via environment variables
 	accessKey := os.Getenv("AWS_ACCESS_KEY_ID")
 	secretKey := os.Getenv("AWS_SECRET_ACCESS_KEY")
-	
+
 	// Disable IMDS to avoid 404 errors when not running on EC2
 	// This prevents the SDK from trying to use EC2 instance metadata
 	if os.Getenv("AWS_EC2_METADATA_DISABLED") == "" {
 		os.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	}
-	
+
 	var cfg aws.Config
 	var err error
-	
+
 	if accessKey != "" && secretKey != "" {
 		// Use explicit credentials from environment variables
 		cfg, err = config.LoadDefaultConfig(ctx,
@@ -1012,17 +1010,17 @@ func newS3Client(ctx context.Context, region string) (*s3.Client, error) {
 		if err != nil {
 			// Check if error is related to IMDS/EC2
 			errStr := err.Error()
-			if strings.Contains(errStr, "IMDS") || 
-			   strings.Contains(errStr, "EC2") || 
-			   strings.Contains(errStr, "getToken") ||
-			   strings.Contains(errStr, "GetMetadata") ||
-			   strings.Contains(errStr, "no EC2 IMDS role found") {
+			if strings.Contains(errStr, "IMDS") ||
+				strings.Contains(errStr, "EC2") ||
+				strings.Contains(errStr, "getToken") ||
+				strings.Contains(errStr, "GetMetadata") ||
+				strings.Contains(errStr, "no EC2 IMDS role found") {
 				return nil, fmt.Errorf("AWS credentials not found. Please set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables in Dokploy. IMDS is disabled in Docker environments")
 			}
 			return nil, fmt.Errorf("failed to load AWS config: %w", err)
 		}
 	}
-	
+
 	// Set region
 	if region != "" {
 		cfg.Region = region
@@ -1034,44 +1032,8 @@ func newS3Client(ctx context.Context, region string) (*s3.Client, error) {
 			cfg.Region = "us-east-1" // Default fallback
 		}
 	}
-	
-	return s3.NewFromConfig(cfg), nil
-}
 
-// testBucketPublicAccess tests if an S3 bucket is publicly accessible via HTTP
-func testBucketPublicAccess(url, bucketName string) bool {
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-	}
-	
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return false
-	}
-	
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	
-	// Check for successful responses (200, 403 means bucket exists but not public, 404 means doesn't exist)
-	// 200 or certain error responses indicate the bucket exists
-	if resp.StatusCode == http.StatusOK {
-		return true
-	}
-	
-	// Sometimes 403 with specific error codes means bucket exists
-	if resp.StatusCode == http.StatusForbidden {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		bodyStr := string(body)
-		// If we get an AWS error XML, the bucket exists (just not public)
-		if strings.Contains(bodyStr, "AccessDenied") || strings.Contains(bodyStr, "InvalidAccessKeyId") {
-			return false // Bucket exists but not public
-		}
-	}
-	
-	return false
+	return s3.NewFromConfig(cfg), nil
 }
 
 // scanBucketPublicAccess attempts to list objects in a publicly accessible S3 bucket via HTTP
@@ -1079,45 +1041,45 @@ func scanBucketPublicAccess(url, bucketName string, outFile *os.File, logFile *o
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}
-	
+
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		logger.GetLogger().Infof("[DEBUG] S3 scan: Failed to create request for %s: %v", url, err)
 		return nil
 	}
-	
+
 	resp, err := client.Do(req)
 	if err != nil {
 		logger.GetLogger().Infof("[DEBUG] S3 scan: Request failed for %s: %v", url, err)
 		return nil
 	}
 	defer resp.Body.Close()
-	
+
 	logger.GetLogger().Infof("[DEBUG] S3 scan: Response status for %s: %d", url, resp.StatusCode)
-	
+
 	if resp.StatusCode != http.StatusOK {
 		return nil
 	}
-	
+
 	// Parse XML response (S3 ListObjectsV2 XML format)
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		logger.GetLogger().Infof("[WARN] S3 scan: Failed to read response body for %s: %v", url, err)
 		return nil
 	}
-	
+
 	// Parse XML response (S3 ListBucketResult XML format)
 	// Look for <Contents> blocks with <Key>, <LastModified>, and <Size>
 	var objects []string
 	bodyStr := string(body)
-	
+
 	// Split by <Contents> to process each object
 	contents := strings.Split(bodyStr, "<Contents>")
 	logger.GetLogger().Infof("[DEBUG] S3 scan: Found %d object entry(ies) in XML response", len(contents)-1)
-	
+
 	for i := 1; i < len(contents); i++ {
 		content := contents[i]
-		
+
 		// Extract Key
 		keyStart := strings.Index(content, "<Key>")
 		keyEnd := strings.Index(content, "</Key>")
@@ -1125,7 +1087,7 @@ func scanBucketPublicAccess(url, bucketName string, outFile *os.File, logFile *o
 			continue
 		}
 		key := strings.TrimSpace(content[keyStart+5 : keyEnd])
-		
+
 		// Extract LastModified
 		modStart := strings.Index(content, "<LastModified>")
 		modEnd := strings.Index(content, "</LastModified>")
@@ -1133,7 +1095,7 @@ func scanBucketPublicAccess(url, bucketName string, outFile *os.File, logFile *o
 		if modStart != -1 && modEnd != -1 && modEnd > modStart {
 			lastModified = strings.TrimSpace(content[modStart+14 : modEnd])
 		}
-		
+
 		// Extract Size
 		sizeStart := strings.Index(content, "<Size>")
 		sizeEnd := strings.Index(content, "</Size>")
@@ -1141,21 +1103,21 @@ func scanBucketPublicAccess(url, bucketName string, outFile *os.File, logFile *o
 		if sizeStart != -1 && sizeEnd != -1 && sizeEnd > sizeStart {
 			size = strings.TrimSpace(content[sizeStart+6 : sizeEnd])
 		}
-		
+
 		objects = append(objects, key)
-		
+
 		// Format: timestamp size key (matching authenticated format)
 		line := fmt.Sprintf("%s %12s %s\n", lastModified, size, key)
 		if _, err := outFile.WriteString(line); err == nil {
 			fmt.Fprintf(logFile, "[OK] Found object: %s (size: %s, modified: %s)\n", key, size, lastModified)
 		}
 	}
-	
+
 	if len(objects) > 0 {
 		logger.GetLogger().Infof("[OK] S3 scan: Found %d publicly accessible object(s) in bucket %s via %s", len(objects), bucketName, url)
 		fmt.Fprintf(logFile, "[OK] Found %d publicly accessible objects in bucket %s via %s\n", len(objects), bucketName, url)
 	}
-	
+
 	return objects
 }
 
@@ -1167,7 +1129,7 @@ func generateBucketNames(root string) []string {
 	root = strings.TrimSuffix(root, ".net")
 	root = strings.TrimSuffix(root, ".org")
 	root = strings.TrimSuffix(root, ".io")
-	
+
 	// Common patterns
 	patterns := []string{
 		root,

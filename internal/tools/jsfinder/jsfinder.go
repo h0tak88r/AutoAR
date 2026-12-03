@@ -1,7 +1,6 @@
 package jsfinder
 
 import (
-	"bufio"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -12,6 +11,11 @@ import (
 	"sync"
 	"time"
 )
+
+// jsAttrRe finds .js references in HTML attributes and JS call sites. It was
+// compiled inside the per-page goroutine, so this ~50-alternative pattern was
+// re-parsed once per fetched page.
+var jsAttrRe = regexp.MustCompile(`(?i)(?:src|srcdoc|formaction|dynsrc|standby|ng-include|ui-sref|href|data-main|data|onclick|onload|style|srcdoc|formaction|iframe|object|background|input|button|action|dynsrc|srcset|manifest|code|archive|classid|cite|codebase|longdesc|lowsrc|usemap|standby|ng-click|ng-src|ng-inlude|ui-sref|require|createElement|appendChild|innerHTML|getScript|XMLHttpRequest|fetch|import|onerror|WebSocket|ServiceWorker|SharedWorker|importScripts|eval)\s*=\s*["']([^"']*\.js(\?[^"']*)?)["']`)
 
 // ExtractOptions controls how the JS finder runs.
 type ExtractOptions struct {
@@ -86,9 +90,7 @@ func Extract(urls []string, opt ExtractOptions) ([]string, error) {
 			}
 			bodyString := string(bodyBytes)
 
-			re := regexp.MustCompile(`(?i)(?:src|srcdoc|formaction|dynsrc|standby|ng-include|ui-sref|href|data-main|data|onclick|onload|style|srcdoc|formaction|iframe|object|background|input|button|action|dynsrc|srcset|manifest|code|archive|classid|cite|codebase|longdesc|lowsrc|usemap|standby|ng-click|ng-src|ng-inlude|ui-sref|require|createElement|appendChild|innerHTML|getScript|XMLHttpRequest|fetch|import|onerror|WebSocket|ServiceWorker|SharedWorker|importScripts|eval)\s*=\s*["']([^"']*\.js(\?[^"']*)?)["']`)
-
-			matches := re.FindAllStringSubmatch(bodyString, -1)
+			matches := jsAttrRe.FindAllStringSubmatch(bodyString, -1)
 			if len(matches) == 0 {
 				return
 			}
@@ -125,30 +127,6 @@ func Extract(urls []string, opt ExtractOptions) ([]string, error) {
 	}
 
 	return out, nil
-}
-
-// ExtractFromFile is a small helper that reads page URLs from a file
-// and returns discovered JS URLs.
-func ExtractFromFile(path string, opt ExtractOptions) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	var urls []string
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" {
-			urls = append(urls, line)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
-	return Extract(urls, opt)
 }
 
 // normalizeJSURL mirrors the URL normalisation logic from the original

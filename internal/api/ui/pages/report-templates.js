@@ -12,30 +12,15 @@
  templates = templates.filter((name) => name.toLowerCase().includes(q));
  }
 
- const headerBlock = `
- <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
- <div style="display:flex;gap:8px;flex-wrap:wrap;">
- <button class="btn btn-ghost" onclick="exportReportTemplates()"> Export JSON</button>
- <button class="btn btn-ghost" onclick="triggerImportReportTemplates()"> Import JSON</button>
- </div>
- <button class="btn btn-primary" onclick="openReportTemplateModal()"> Add Template</button>
- </div>
- `;
+ // Export / Import / Add moved into the page header in index.html, so they
+ // line up with every other view's actions.
 
  if (!templates || templates.length === 0) {
- container.innerHTML = `
- ${headerBlock}
- <div class="empty-state">
- <div class="empty-icon"></div>
- <div class="empty-title">No templates found</div>
- <p class="empty-sub">Create your first markdown report template.</p>
- </div>
- `;
+ container.innerHTML = window.emptyState('', 'No templates found', 'Create your first markdown report template.', { label: 'Add template', onclick: 'openReportTemplateModal()' });
  return;
  }
 
  container.innerHTML = `
- ${headerBlock}
  <div class="domain-grid">
  ${templates.map((name) => `
  <div class="domain-card" data-template-action="edit" data-template-name="${window.esc(name)}">

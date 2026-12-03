@@ -1,13 +1,11 @@
 package kxss
 
 import (
-	"bufio"
 	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -86,30 +84,6 @@ func ScanURLs(urls []string) ([]Result, error) {
 	}
 
 	return results, nil
-}
-
-// ScanFile is a helper that reads URLs from a file (one per line) and
-// returns reflection results.
-func ScanFile(path string) ([]Result, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	var urls []string
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" {
-			urls = append(urls, line)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
-	return ScanURLs(urls)
 }
 
 // --- Internal helpers adapted from original kxss main.go ---

@@ -1,5 +1,6 @@
+# syntax=docker/dockerfile:1
 # --- Builder stage: install Go-based security tools and build AutoAR bot ---
-FROM golang:1.25-bookworm AS builder
+FROM golang:1.26-bookworm AS builder
 
 WORKDIR /app
 
@@ -17,7 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # commit can't silently land in the image. Bump deliberately.
 ARG TRUFFLEHOG_VERSION=v3.98.1
 ARG PUREDNS_VERSION=v2.1.1
-RUN git clone --depth 1 --branch ${TRUFFLEHOG_VERSION} https://github.com/trufflesecurity/trufflehog.git /tmp/trufflehog && \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    git clone --depth 1 --branch ${TRUFFLEHOG_VERSION} https://github.com/trufflesecurity/trufflehog.git /tmp/trufflehog && \
     cd /tmp/trufflehog && \
     go build -o /go/bin/trufflehog . && \
     cd /app && \
@@ -30,35 +33,35 @@ WORKDIR /app
 # Copy go.mod and go.sum first
 COPY go.mod go.sum ./
 
-# Download dependencies (module graph only)
-RUN go mod download
+# Download dependencies (module graph only) — cached between builds
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 # Copy application source
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
-# Fetch katana and all its sub-packages into go.sum.
-# replace directives in go.mod prevent katana from upgrading the
-# gitea/gitlab SDKs that nuclei v3.7.1 depends on.
-RUN go get github.com/projectdiscovery/katana@v1.6.1 && \
-    go get github.com/projectdiscovery/katana/pkg/utils@v1.6.1 && \
-    go get github.com/projectdiscovery/katana/pkg/output@v1.6.1 && \
-    go get github.com/projectdiscovery/katana/pkg/types@v1.6.1 && \
-    go get github.com/projectdiscovery/katana/pkg/engine/standard@v1.6.1
-
-# Build main autoar binary from cmd/autoar (CGO enabled for naabu/libpcap)
-RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-s -w" -o /app/autoar ./cmd/autoar
+# Build main autoar binary from cmd/autoar (CGO enabled for naabu/libpcap).
+# BuildKit cache mounts keep the Go build cache and module cache between
+# builds, so a source-only change rebuilds in ~30s instead of ~5 min.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 GOOS=linux go build -mod=readonly -ldflags="-s -w" -o /app/autoar ./cmd/autoar
 
 # Build entrypoint binary (replaces docker-entrypoint.sh)
 WORKDIR /app/internal/scanner/entrypoint
-RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-s -w" -o /app/autoar-entrypoint .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=1 GOOS=linux go build -mod=readonly -ldflags="-s -w" -o /app/autoar-entrypoint .
 WORKDIR /app
 
 # --- Runtime stage: minimal Debian image ---
 FROM debian:bookworm-slim
 
+# NOTE: AUTOAR_CONFIG_FILE is gone — autoar.yaml was never parsed (internal/config's
+# GetConfigValue was a TODO stub that returned the default), so the variable and
+# the autoar.sample.yaml this stage used to COPY were both inert.
 ENV AUTOAR_SCRIPT_PATH=/usr/local/bin/autoar \
-    AUTOAR_CONFIG_FILE=/app/autoar.yaml \
     AUTOAR_RESULTS_DIR=/app/new-results
 
 WORKDIR /app
@@ -66,9 +69,21 @@ WORKDIR /app
 # System deps for runtime and common tools
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl ca-certificates tini jq dnsutils libpcap0.8 \
-    postgresql-client docker.io \
+    docker.io \
     python3 sqlmap nmap \
     unzip zip \
+    && rm -rf /var/lib/apt/lists/*
+
+# PostgreSQL 18 client tools (pg_dump / pg_restore) from the PGDG repository.
+# Debian bookworm ships client 15, and pg_dump refuses to dump a server NEWER
+# than itself, so the stock package cannot back up the Postgres 18 database
+# production runs on (see internal/dbbackup). A newer client dumps older
+# servers fine, so 18 also covers the postgres:16 "localdb" compose profile.
+# internal/dbbackup/dockerfile_test.go fails CI if this drifts below the server.
+RUN install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy minimal application configuration and assets (source not required at runtime)
@@ -76,7 +91,6 @@ COPY regexes/ ./regexes/
 COPY skills/ ./skills/
 COPY templates/ ./templates/
 COPY web/static/data/ ./web/static/data/
-COPY autoar.sample.yaml ./
 COPY env.example ./
 
 # Clone submodules directly

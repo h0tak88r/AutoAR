@@ -175,16 +175,14 @@ func validateFindingWithAgent(id int64) {
 	if res.Verdict == "true_positive" || res.Verdict == "likely" {
 		// The report goes to the findings channel with the draft attached;
 		// the short monitor line is the fallback when that post fails.
-		if reportValidatedFindingFn != nil {
-			if err := reportValidatedFindingFn(f, v, host); err == nil {
-				return
-			} else {
-				logger.GetLogger().Infof("[VALIDATE] finding %d: findings-channel report failed: %v", id, err)
-			}
+		err := reportValidatedFinding(f, v, host)
+		if err == nil {
+			return
 		}
-		icon := "🧪"
+		logger.GetLogger().Infof("[VALIDATE] finding %d: findings-channel report failed: %v", id, err)
+		icon := "[CHECK]"
 		if res.Verdict == "true_positive" && res.Reportable {
-			icon = "✅"
+			icon = "[CONFIRMED]"
 		}
 		fvNotify(fmt.Sprintf("%s **Agent validated finding #%d** — %s on `%s`: **%s** (%d%%)%s\n%s",
 			icon, id, utils.DiscordEscapeTrunc(f.Title, 120), discordSpanText(host, 120), strings.ReplaceAll(res.Verdict, "_", " "),
@@ -222,13 +220,6 @@ func apiFindingsAgentValidate(c *gin.Context) {
 	}
 	audit(c, "findings.agent_validate", "", fmt.Sprintf("%d queued", queued))
 	c.JSON(http.StatusAccepted, gin.H{"queued": queued, "missing": missing})
-}
-
-// validationQueueSnapshot reports the current and queued finding ids.
-func validationQueueSnapshot() (current int64, queued []int64) {
-	fvQueueMu.Lock()
-	defer fvQueueMu.Unlock()
-	return fvCurrent, append([]int64(nil), fvQueue...)
 }
 
 // StartFindingValidations re-queues, shortly after boot, the validations a

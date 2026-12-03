@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type Finding struct {
 	Source    string  `json:"source,omitempty"` // scan id / template / manual
 	Status    string  `json:"status"`
 	ReportRef string  `json:"report_ref,omitempty"` // platform report id/URL
+	PocRef    string  `json:"poc_ref,omitempty"`    // operator-saved PoC/repro URL
 	Notes     string  `json:"notes,omitempty"`
 	ReportMD  string  `json:"report_md,omitempty"`
 	FirstSeen int64   `json:"first_seen"`
@@ -44,7 +46,7 @@ type Finding struct {
 	LastSeen   int64  `json:"last_seen,omitempty"`
 	// RemindAt is a unix time to resurface this finding (0 = none) — e.g. a CVE
 	// a program only accepts 30-90 days after publication.
-	RemindAt   int64  `json:"remind_at,omitempty"`
+	RemindAt int64 `json:"remind_at,omitempty"`
 
 	// ProgramMatch says how Program was found for a scan hit: in / out /
 	// paused (the catalog lists the host or a covering wildcard), related
@@ -63,6 +65,10 @@ type Finding struct {
 	// Validation is the AI agent's tool-backed check (finding_validations),
 	// attached by the API layer; nil = never sent to the agent.
 	Validation *FindingValidation `json:"validation,omitempty"`
+
+	// CommentCount is the number of thread comments, attached by the API layer
+	// for the list badge; 0 when none or not attached.
+	CommentCount int `json:"comment_count,omitempty"`
 }
 
 // FindingAI is the AI review of a finding (ai_triage row joined on FKey).
@@ -96,13 +102,27 @@ type FindingFilter struct {
 	Offset   int
 
 	AI       string // reportable | true_positive | likely | needs_manual_review | false_positive | unreviewed | error
+	Stage    string // one of FindingStages (the unified Findings label)
 	Severity string // effective severity (the model's when it has one)
 	Module   string
 	Program  string // program handle; NoProgram = findings without one
 	Report   string // "1" = has a report link, "0" = none
 	ScanID   string
-	Q        string // substring of title / host / template / CVE
-	FKey     string // exact scan key (Discord deep links carry it)
+
+	// Target scopes the list to one hunted domain: the host itself plus every
+	// subdomain under it, across every scan that ever hit it ("example.com"
+	// also matches "api.example.com"). A URL, a "*.example.com" wildcard or a
+	// host:port are accepted and reduced to the hostname.
+	Target string
+
+	// Q is free text matched against every text field of the finding and its
+	// AI review (see findingSearchHaystack) — title, host, program, notes,
+	// scan id, the model's reason, the drafted report, and the rest. Raw
+	// scanner evidence is excluded; it is mostly random tokens that short
+	// queries match by accident. Whitespace separates terms and all of them
+	// must appear, each one in any field.
+	Q    string
+	FKey string // exact scan key (Discord deep links carry it)
 
 	// HideClosed leaves out rejected / duplicate / won't-fix findings unless
 	// Status asks for one of them (the dashboard's default view).
@@ -114,7 +134,7 @@ type FindingFilter struct {
 	RemindSet       bool
 }
 
-const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at`
+const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at`
 
 // The AI review joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
@@ -141,7 +161,7 @@ const findingEffectiveVerdict = `CASE
 // findingReportableCond is "confirmed and not yet filed": validated, drafted
 // or approved by the operator, or an untouched finding the AI judged
 // reportable — never one labelled a false positive.
-const findingReportableCond = `(` + findingEffectiveVerdict + `) <> 'false_positive' AND (f.status IN ('validated', 'drafted', 'approved')
+const findingReportableCond = `(` + findingEffectiveVerdict + `) NOT IN ('false_positive', 'needs_more_impact') AND (f.status IN ('validated', 'drafted', 'approved')
 	OR (f.status = 'discovered' AND COALESCE(t.reportable, 0) = 1))`
 
 // findingUnreviewedCond is an untouched finding no one has judged yet.
@@ -158,6 +178,41 @@ const closedStatusList = `'rejected','dup','wontfix'`
 // findingAIErrorCond is an untouched finding whose AI review failed.
 const findingAIErrorCond = `f.status = 'discovered' AND t.status = 'error' AND COALESCE(t.human_verdict, '') = ''`
 
+// FindingStages are the four labels the Findings page puts on every finding —
+// one each, in display order. The top filter bar, the counts and the row pill
+// all use the same vocabulary (see findingStageExpr). Four and only four: a
+// finding is either unjudged, worth filing, filed, or not worth filing.
+// Everything finer (how sure the AI was, whether a draft exists, a revisit
+// date) lives on its own axis — the AI/agent badges, the status field and the
+// reminder — never as a fifth label.
+var FindingStages = []string{"not_reviewed", "reportable", "reported", "not_reportable"}
+
+func validStage(s string) bool { return slices.Contains(FindingStages, s) }
+
+// findingStageExpr assigns each finding exactly one of the four labels, in
+// priority order (first match wins), so the counts partition the list:
+//
+//   - reported        — it went to the program: submitted or resolved, and the
+//     closed-out outcomes (duplicate, won't fix) too, because
+//     you only get those answers by filing it.
+//   - not_reportable  — a false positive (your call, or rejected), or real but
+//     too weak to file (needs_more_impact).
+//   - reportable      — confirmed and not filed yet: the operator moved it to
+//     validated/drafted/approved, the AI judged it reportable,
+//     or the effective verdict is true_positive / likely.
+//   - not_reviewed    — nobody has judged it yet.
+//
+// A pending reminder is deliberately NOT a stage: a deferred finding keeps
+// the label it earned, and "revisit this" is its own filter.
+func findingStageExpr() string {
+	v := "(" + findingEffectiveVerdict + ")"
+	return `CASE
+		WHEN f.status IN ('submitted', 'resolved', 'dup', 'wontfix') THEN 'reported'
+		WHEN ` + v + ` IN ('false_positive', 'needs_more_impact') THEN 'not_reportable'
+		WHEN (` + findingReportableCond + `) OR ` + v + ` IN ('true_positive', 'likely') THEN 'reportable'
+		ELSE 'not_reviewed' END`
+}
+
 var findingSchema = []string{
 	`CREATE TABLE IF NOT EXISTS findings (
 		id BIGSERIAL PRIMARY KEY,
@@ -171,6 +226,7 @@ var findingSchema = []string{
 		source TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'discovered',
 		report_ref TEXT NOT NULL DEFAULT '',
+		poc_ref TEXT NOT NULL DEFAULT '',
 		notes TEXT NOT NULL DEFAULT '',
 		report_md TEXT NOT NULL DEFAULT '',
 		first_seen BIGINT NOT NULL DEFAULT 0,
@@ -207,6 +263,7 @@ var findingSchemaSQLite = []string{
 		source TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'discovered',
 		report_ref TEXT NOT NULL DEFAULT '',
+		poc_ref TEXT NOT NULL DEFAULT '',
 		notes TEXT NOT NULL DEFAULT '',
 		report_md TEXT NOT NULL DEFAULT '',
 		first_seen BIGINT NOT NULL DEFAULT 0,
@@ -228,7 +285,7 @@ func findingsMigrate(c triageConn) {
 	// CREATE TABLE IF NOT EXISTS does not extend an existing findings table;
 	// "already exists" errors on re-runs are expected and ignored.
 	_ = c.exec(`ALTER TABLE findings ADD COLUMN report_md TEXT NOT NULL DEFAULT ''`)
-	for _, col := range []string{"fkey", "scan_id", "module", "template_id", "matched_at", "evidence", "program_match"} {
+	for _, col := range []string{"fkey", "scan_id", "module", "template_id", "matched_at", "evidence", "program_match", "poc_ref"} {
 		_ = c.exec(`ALTER TABLE findings ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`)
 	}
 	_ = c.exec(`ALTER TABLE findings ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0`)
@@ -266,6 +323,12 @@ func findingDB() (triageConn, []string, error) {
 		// The AI-review table is joined on every read.
 		if _, err := triageDB(); err != nil {
 			return nil, nil, fmt.Errorf("findings: ai_triage: %w", err)
+		}
+		if isPG {
+			// Off the request path: the first build on a large table takes
+			// tens of seconds.
+			startFindingSearchIndexBuild(c)
+			startFindingRecencyIndexBuild(c)
 		}
 		findingReadyOn, findingReadyOnce = dbInstance, true
 	}
@@ -364,7 +427,11 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
-	wsql, args, err := findingWhere(f)
+	plan, err := resolveSearchPlan(c, isPostgres(), f.Q)
+	if err != nil {
+		return nil, 0, err
+	}
+	wsql, args, err := findingWhere(f, plan)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -375,8 +442,10 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 		return nil, 0, err
 	}
 	var out []*Finding
+	// The ORDER BY is rendered from the same expression as the index DDL, so the
+	// two cannot drift apart and silently lose the index. See findings_recency.go.
 	err = c.query(`SELECT `+findingCols+`, `+findingAICols+findingFrom+`WHERE `+wsql+
-		` ORDER BY CASE WHEN f.last_seen > f.updated_at THEN f.last_seen ELSE f.updated_at END DESC, f.id DESC LIMIT ? OFFSET ?`,
+		FindingRecencyOrderBy()+` LIMIT ? OFFSET ?`,
 		func(r rowScanner) error {
 			rec, err := scanFinding(r, false)
 			if err != nil {
@@ -391,11 +460,55 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	return out, total, nil
 }
 
+// NormalizeTarget reduces a target as the operator types it — a URL, a
+// "*.example.com" wildcard, a host:port — to the bare lowercase hostname the
+// findings table stores.
+func NormalizeTarget(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "*.")
+	return HostOf(strings.Trim(s, "."))
+}
+
+// searchMaxTerms bounds how many words one query may AND together, so a
+// pasted paragraph cannot turn into an arbitrarily long WHERE clause.
+const searchMaxTerms = 8
+
+// searchTerms splits the free-text query into the words that must ALL appear
+// somewhere in the finding. Matching each word separately is what lets
+// "dji sso" find a finding whose title carries one word and whose notes carry
+// the other; a single substring match would need them adjacent and in order.
+func searchTerms(q string) []string {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(q)))
+	if len(fields) > searchMaxTerms {
+		fields = fields[:searchMaxTerms]
+	}
+	return fields
+}
+
+// likeEscape quotes the LIKE wildcards with '!' (the ESCAPE character the
+// target clause declares). Both % and _ are legal in a DNS label, so without
+// this a target carrying one would match hosts it does not cover.
+func likeEscape(s string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
+}
+
 // findingWhere builds the WHERE clause (aliases: f = findings, t = ai_triage).
-func findingWhere(f FindingFilter) (string, []any, error) {
+// The free-text terms come in pre-rendered, because on Postgres each one's
+// shape depends on a lookup against ai_triage that resolveSearchPlan has
+// already done (see findings_search.go).
+func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 	where := []string{"1=1"}
 	var args []any
 	add := func(clause string, a ...any) { where = append(where, clause); args = append(args, a...) }
+	searchClauses, flatArgs := plan.termClauses()
+	// termClauses returns one flat argument list; redistribute it per clause so
+	// the arguments stay in step with the clauses add() appends.
+	searchArgs := make([][]any, len(searchClauses))
+	for i, n := 0, 0; i < len(searchClauses); i++ {
+		count := strings.Count(searchClauses[i], "?")
+		searchArgs[i] = flatArgs[n : n+count]
+		n += count
+	}
 	if f.Status != "" {
 		add("f.status = ?", f.Status)
 	} else if f.HideClosed {
@@ -409,6 +522,9 @@ func findingWhere(f FindingFilter) (string, []any, error) {
 	}
 	if f.ScanID != "" {
 		add("f.scan_id = ?", f.ScanID)
+	}
+	if t := NormalizeTarget(f.Target); t != "" {
+		add("(LOWER(f.host) = ? OR LOWER(f.host) LIKE ? ESCAPE '!')", t, "%."+likeEscape(t))
 	}
 	switch f.Module {
 	case "":
@@ -441,10 +557,8 @@ func findingWhere(f FindingFilter) (string, []any, error) {
 	if f.Severity != "" {
 		add(`LOWER(COALESCE(NULLIF(NULLIF(t.ai_severity, ''), 'unknown'), f.severity)) = ?`, strings.ToLower(f.Severity))
 	}
-	if q := strings.ToLower(strings.TrimSpace(f.Q)); q != "" {
-		like := "%" + q + "%"
-		add("(LOWER(f.title) LIKE ? OR LOWER(f.host) LIKE ? OR LOWER(f.template_id) LIKE ? OR LOWER(f.cve) LIKE ? OR LOWER(f.matched_at) LIKE ?)",
-			like, like, like, like, like)
+	for i, clause := range searchClauses {
+		add(clause, searchArgs[i]...)
 	}
 	switch f.AI {
 	case "":
@@ -459,6 +573,12 @@ func findingWhere(f FindingFilter) (string, []any, error) {
 	default:
 		return "", nil, fmt.Errorf("unknown AI filter %q", f.AI)
 	}
+	if f.Stage != "" {
+		if !validStage(f.Stage) {
+			return "", nil, fmt.Errorf("unknown stage filter %q", f.Stage)
+		}
+		add("("+findingStageExpr()+") = ?", f.Stage)
+	}
 	return strings.Join(where, " AND "), args, nil
 }
 
@@ -468,7 +588,7 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 	var aiID string
 	var reportable, hasReport int64
 	dest := []any{&f.ID, &f.Title, &f.CVE, &f.Host, &f.Program, &f.Platform,
-		&f.Severity, &f.CVSS, &f.Source, &f.Status, &f.ReportRef, &f.Notes, &f.ReportMD,
+		&f.Severity, &f.CVSS, &f.Source, &f.Status, &f.ReportRef, &f.PocRef, &f.Notes, &f.ReportMD,
 		&f.FirstSeen, &f.UpdatedAt, &f.FKey, &f.ScanID, &f.Module, &f.TemplateID, &f.MatchedAt, &f.LastSeen,
 		&f.ProgramMatch, &f.RemindAt, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
 		&ai.Scope, &ai.ScopeProgram, &ai.HumanVerdict, &ai.NotifiedAt, &ai.NotifyNote, &ai.Provider, &ai.Model,

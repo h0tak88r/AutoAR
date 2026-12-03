@@ -2,7 +2,9 @@
 // dependency confusion scanner.
 //
 // The original tool is available at:
-//   https://github.com/h0tak88r/confused2
+//
+//	https://github.com/h0tak88r/confused2
+//
 // and is licensed under the MIT license.
 //
 // This package exposes a small, AutoAR-friendly API for invoking

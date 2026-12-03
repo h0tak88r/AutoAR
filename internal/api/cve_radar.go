@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -406,7 +405,7 @@ func cveRadarCycle() {
 		logger.GetLogger().Infof("[CVE-RADAR] baseline silent (%d CVEs marked seen)", len(seen))
 		if utils.MonitorWebhookConfigured() {
 			utils.SendMonitorWebhook(fmt.Sprintf(
-				"🛰️ **CVE Radar active** — baseline silent (%d recent CVEs marked seen). "+
+				"[CVE RADAR] **CVE Radar active** — baseline silent (%d recent CVEs marked seen). "+
 					"Fresh publications land here for manual checks: CVSS ≥%.1f any product, ≥%.1f on watched products.",
 				len(seen), cveRadarCriticalMin(), cveRadarHighMin()))
 		}
@@ -542,7 +541,7 @@ func cveRadarCycle() {
 	// PoC-day: every confirmed CVE goes straight to template resolution and a
 	// targeted pass — independent of whether the Discord alert delivers.
 	for _, c := range confirmed {
-		pocdayEnqueueSeam(c.ID, "radar: "+firstNonEmptyStr(c.Proof, "PoC confirmed"), false)
+		pocdayEnqueue(c.ID, "radar: "+firstNonEmptyStr(c.Proof, "PoC confirmed"), false)
 	}
 
 	if len(confirmed) > 0 {
@@ -738,7 +737,7 @@ func cveRadarPoCFromRepos(items []cveRadarGHRepo, now time.Time) ([]string, []st
 		if d := strings.TrimSpace(p.repo.Description); d != "" {
 			s += " — " + utils.DiscordEscapeTrunc(strings.ReplaceAll(d, "\n", " "), 80)
 		}
-		s += fmt.Sprintf(" (★%d, %s)", p.repo.Stars, label)
+		s += fmt.Sprintf(" (%d stars, %s)", p.repo.Stars, label)
 		display = append(display, s)
 		links = append(links, link)
 	}
@@ -1100,7 +1099,7 @@ func cveRadarNotify(confirmed []cveRadarItem, pendingCount int) error {
 // reshaped into masked links. Proof strings are pre-rendered Discord-safe.
 func cveRadarAlertText(confirmed []cveRadarItem, pendingCount int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "🛰️ **%d fresh CVE(s) with public PoC** — actionable now:\n", len(confirmed))
+	fmt.Fprintf(&b, "[CVE RADAR] **%d fresh CVE(s) with public PoC** — actionable now:\n", len(confirmed))
 	listed := confirmed
 	if len(listed) > cveRadarListLimit {
 		listed = listed[:cveRadarListLimit]
@@ -1108,7 +1107,7 @@ func cveRadarAlertText(confirmed []cveRadarItem, pendingCount int) string {
 	for _, it := range listed {
 		fmt.Fprintf(&b, "• **%s** — CVSS **%.1f** — %s", nucleiSafeToken(it.ID), it.CVSS, cveRadarSafeLink(it.Link))
 		if it.Proof != "" {
-			fmt.Fprintf(&b, " · ⚠️ PoC: %s", it.Proof)
+			fmt.Fprintf(&b, " · [WARNING] PoC: %s", it.Proof)
 		}
 		if ex := utils.DiscordEscapeTrunc(strings.ReplaceAll(it.Desc, "\n", " "), 160); ex != "" {
 			fmt.Fprintf(&b, "\n  %s", ex)
@@ -1251,33 +1250,6 @@ func cveRadarHTTPDo(target string, headers map[string]string) ([]byte, int, http
 	return body, resp.StatusCode, resp.Header, nil
 }
 
-// cveRadarHTTPPostJSON POSTs a JSON body and returns the response on 200. Used
-// by feeds whose search endpoint is POST-only (e.g. Sploitus), which the
-// GET-only cveRadarHTTPDo cannot reach.
-func cveRadarHTTPPostJSON(target string, jsonBody []byte) ([]byte, error) {
-	req, err := http.NewRequest("POST", target, bytes.NewReader(jsonBody))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "AutoAR-CVE-Radar/1.0")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%.60s -> %d", target, resp.StatusCode)
-	}
-	return body, nil
-}
-
 // cveRadarTokenFails counts consecutive GITHUB_TOKEN rejections across cycles.
 var cveRadarTokenFails int32
 
@@ -1382,7 +1354,7 @@ func cveRadarTokenFailAlert() {
 		return
 	}
 	_ = db.SetSetting(cveRadarGHAuthAlertKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
-	msg := fmt.Sprintf("⚠️ **CVE radar: GITHUB_TOKEN rejected %d times in a row (401).** PoC searches are running UNAUTHENTICATED as a fallback (lower rate limits). Rotate GITHUB_TOKEN in Settings — this exact failure class lost the CVE-2026-21589 race (7 public PoC repos existed, every token-authed search failed silently).", fails)
+	msg := fmt.Sprintf("[WARNING] **CVE radar: GITHUB_TOKEN rejected %d times in a row (401).** PoC searches are running UNAUTHENTICATED as a fallback (lower rate limits). Rotate GITHUB_TOKEN in Settings — this exact failure class lost the CVE-2026-21589 race (7 public PoC repos existed, every token-authed search failed silently).", fails)
 	if err := utils.SendPurposeWebhookErr("monitoring", msg); err != nil {
 		logger.GetLogger().Errorf("[CVE-RADAR] token-fail alert send failed: %v", err)
 	}

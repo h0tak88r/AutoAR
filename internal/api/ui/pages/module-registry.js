@@ -52,7 +52,7 @@
  medium: { bg: 'rgba(251,191,36,.15)', color: '#fbbf24', label: 'MED' },
  low: { bg: 'rgba(74,222,128,.15)', color: '#4ade80', label: 'LOW' },
  info: { bg: 'rgba(6,182,212,.12)', color: '#22d3ee', label: 'INFO' },
- unknown: { bg: 'rgba(255,255,255,.06)', color: '#a3a3a3', label: '—' },
+ unknown: { bg: 'var(--bg-raise)', color: 'var(--text-muted)', label: '—' },
  };
 
  function sevMeta(raw) {

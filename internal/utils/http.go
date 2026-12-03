@@ -54,20 +54,3 @@ var GlobalHTTPClient = &http.Client{
 	Timeout:   30 * time.Second,
 	Transport: defaultTransport(),
 }
-
-// GetHTTPClient returns the process-wide shared HTTP client.
-// The returned client must not be mutated by callers.
-func GetHTTPClient() *http.Client {
-	return GlobalHTTPClient
-}
-
-// CreateCustomHTTPClient creates an independent HTTP client with the given
-// timeout and a fresh, tuned transport.  Use this when you need a different
-// timeout for a specific subsystem (e.g., a long-running nuclei scan) while
-// still benefiting from connection pooling and the optimised dialer settings.
-func CreateCustomHTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: defaultTransport(),
-	}
-}

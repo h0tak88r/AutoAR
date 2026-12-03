@@ -1,0 +1,333 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+// Bulk add: put a batch of hand-written findings into the pipeline in one go,
+// each with its program, its links and its full report.
+//
+// Adding them one at a time through the single-finding dialog loses the report
+// (that form has no report field at all) and the links, so a hunt that produced
+// six write-ups meant six dialogs plus six trips through the report editor. A
+// batch arrives here either as JSON rows or as the markdown document the
+// write-ups already live in, and lands complete: program, report link, PoC link
+// and report body all stored on the created finding.
+
+// maxBulkFindings caps one call. A paste far beyond this is a mistake (a whole
+// notes file, a scan export), not a batch of write-ups.
+const maxBulkFindings = 200
+
+type bulkFindingIn struct {
+	Title     string  `json:"title"`
+	Host      string  `json:"host"`
+	Program   string  `json:"program"`
+	Platform  string  `json:"platform"`
+	Severity  string  `json:"severity"`
+	CVSS      float64 `json:"cvss"`
+	CVE       string  `json:"cve"`
+	Status    string  `json:"status"`
+	MatchedAt string  `json:"matched_at"`
+	Notes     string  `json:"notes"`
+	ReportRef string  `json:"report_ref"`
+	PocRef    string  `json:"poc_ref"`
+	ReportMD  string  `json:"report_md"`
+	Source    string  `json:"source"`
+}
+
+type bulkAddRequest struct {
+	// Findings are explicit rows; Text is a markdown document to parse. Both
+	// may be sent — the parsed rows are appended to the explicit ones.
+	Findings []bulkFindingIn `json:"findings"`
+	Text     string          `json:"text"`
+	// Defaults fill any field a row left empty (one program for the batch).
+	Defaults bulkFindingIn `json:"defaults"`
+	// DryRun parses and checks without writing, so the dashboard can show
+	// exactly what it is about to create.
+	DryRun bool `json:"dry_run"`
+	// AllowDuplicates writes rows whose title+host already exists.
+	AllowDuplicates bool `json:"allow_duplicates"`
+}
+
+type bulkAddRow struct {
+	Index       int    `json:"index"`
+	Title       string `json:"title"`
+	Host        string `json:"host,omitempty"`
+	Program     string `json:"program,omitempty"`
+	Platform    string `json:"platform,omitempty"`
+	Severity    string `json:"severity,omitempty"`
+	Status      string `json:"status,omitempty"`
+	ReportRef   string `json:"report_ref,omitempty"`
+	PocRef      string `json:"poc_ref,omitempty"`
+	ReportChars int    `json:"report_chars,omitempty"`
+	// Action: ready (dry run) | created | duplicate | error.
+	Action      string `json:"action"`
+	ID          int64  `json:"id,omitempty"`
+	DuplicateOf int64  `json:"duplicate_of,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+type bulkAddResult struct {
+	DryRun     bool         `json:"dry_run"`
+	Total      int          `json:"total"`
+	Created    int          `json:"created"`
+	Duplicates int          `json:"duplicates"`
+	Errors     int          `json:"errors"`
+	Rows       []bulkAddRow `json:"rows"`
+}
+
+// POST /api/findings/bulk-add
+func apiFindingsBulkAdd(c *gin.Context) {
+	_ = db.Init()
+	var req bulkAddRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
+		return
+	}
+	rows := append([]bulkFindingIn(nil), req.Findings...)
+	if strings.TrimSpace(req.Text) != "" {
+		parsed, err := parseFindingBatch(req.Text)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		rows = append(rows, parsed...)
+	}
+	if len(rows) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nothing to add — send findings[] or text with at least one '# Title' heading"})
+		return
+	}
+	if len(rows) > maxBulkFindings {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%d findings in one batch; the limit is %d", len(rows), maxBulkFindings)})
+		return
+	}
+	res := runBulkAdd(rows, req.Defaults, req.DryRun, req.AllowDuplicates)
+	if !req.DryRun && res.Created > 0 {
+		audit(c, "findings.bulk-add", "", fmt.Sprintf("%d created, %d duplicate, %d failed", res.Created, res.Duplicates, res.Errors))
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes bool) bulkAddResult {
+	out := bulkAddResult{DryRun: dryRun, Total: len(rows), Rows: make([]bulkAddRow, 0, len(rows))}
+	for i, raw := range rows {
+		in := applyBulkDefaults(raw, defaults)
+		row := bulkAddRow{
+			Index: i, Title: in.Title, Host: in.Host, Program: in.Program, Platform: in.Platform,
+			Severity: in.Severity, Status: in.Status, ReportRef: in.ReportRef, PocRef: in.PocRef,
+			ReportChars: len(in.ReportMD),
+		}
+		f, err := bulkFindingToDB(in)
+		if err != nil {
+			row.Action, row.Error = "error", err.Error()
+			out.Errors++
+			out.Rows = append(out.Rows, row)
+			continue
+		}
+		// A row that names no program gets the one its host resolves to, the
+		// same way a scan hit does — "bulk add findings WITH their programs"
+		// is the point, and the operator should not have to repeat the program
+		// on every write-up when the host already says which it is.
+		if f.Program == "" && f.Host != "" {
+			if hp := resolveHostProgramCached(f.Host); hp.Program != "" {
+				f.Program, f.ProgramMatch = hp.Program, hp.Match
+				if f.Platform == "" || f.Platform == "other" {
+					f.Platform = hp.Platform
+				}
+			}
+		}
+		// Report what will actually be STORED, not what was pasted: the host is
+		// reduced from a URL, "ywh acme" is split into platform + handle, and a
+		// program resolved from the host appears here. A preview that echoes the
+		// input back cannot be checked against anything.
+		row.Title, row.Host, row.Program, row.Platform = f.Title, f.Host, f.Program, f.Platform
+		row.Severity, row.Status, row.ReportRef = f.Severity, f.Status, f.ReportRef
+		if row.Status == "" {
+			row.Status = "discovered" // what CreateFinding will default it to
+		}
+		if !allowDupes {
+			if id, err := db.FindingIDByTitleHost(f.Title, f.Host); err == nil && id > 0 {
+				row.Action, row.DuplicateOf = "duplicate", id
+				out.Duplicates++
+				out.Rows = append(out.Rows, row)
+				continue
+			}
+		}
+		if dryRun {
+			row.Action = "ready"
+			out.Rows = append(out.Rows, row)
+			continue
+		}
+		if err := db.CreateFinding(f); err != nil {
+			row.Action, row.Error = "error", err.Error()
+			out.Errors++
+			out.Rows = append(out.Rows, row)
+			continue
+		}
+		// CreateFinding's INSERT covers neither poc_ref nor report_md, so the
+		// report and the PoC link go in as a follow-up edit. A failure here
+		// leaves a real finding with a missing report rather than nothing, so
+		// it is reported on the row instead of discarding the row.
+		if err := bulkAttachReport(f.ID, in); err != nil {
+			row.Error = "created, but the report/PoC did not save: " + err.Error()
+		}
+		row.Action, row.ID = "created", f.ID
+		out.Created++
+		out.Rows = append(out.Rows, row)
+	}
+	return out
+}
+
+func bulkAttachReport(id int64, in bulkFindingIn) error {
+	var e db.FindingEdit
+	if md := strings.TrimSpace(in.ReportMD); md != "" {
+		e.ReportMD = &md
+	}
+	if poc := strings.TrimSpace(in.PocRef); poc != "" {
+		e.PocRef = &poc
+	}
+	if e.Empty() {
+		return nil
+	}
+	return db.UpdateFindingFields(id, e)
+}
+
+func applyBulkDefaults(in, d bulkFindingIn) bulkFindingIn {
+	fill := func(v, def string) string {
+		if strings.TrimSpace(v) == "" {
+			return def
+		}
+		return v
+	}
+	in.Host = fill(in.Host, d.Host)
+	in.Program = fill(in.Program, d.Program)
+	in.Platform = fill(in.Platform, d.Platform)
+	in.Severity = fill(in.Severity, d.Severity)
+	in.Status = fill(in.Status, d.Status)
+	in.CVE = fill(in.CVE, d.CVE)
+	in.MatchedAt = fill(in.MatchedAt, d.MatchedAt)
+	in.Notes = fill(in.Notes, d.Notes)
+	in.ReportRef = fill(in.ReportRef, d.ReportRef)
+	in.PocRef = fill(in.PocRef, d.PocRef)
+	in.Source = fill(in.Source, d.Source)
+	if in.CVSS == 0 {
+		in.CVSS = d.CVSS
+	}
+	return in
+}
+
+var bulkSeverities = map[string]bool{"": true, "critical": true, "high": true, "medium": true, "low": true, "info": true}
+
+// bulkFindingToDB validates one row and turns it into a Finding. Validation is
+// the same the single-finding paths apply — a batch must not be a way to store
+// a javascript: "report link" or a 42 CVSS.
+func bulkFindingToDB(in bulkFindingIn) (*db.Finding, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return nil, fmt.Errorf("title is required")
+	}
+	platform, program := strings.ToLower(strings.TrimSpace(in.Platform)), strings.TrimSpace(in.Program)
+	// "ywh acme" in the program field is the label the dashboard and the AI
+	// review use; split it rather than storing it as a handle.
+	if strings.Contains(program, " ") {
+		if pl, pr := db.ProgramOf(program); pr != "" && pl != "other" {
+			program = pr
+			if platform == "" {
+				platform = pl
+			}
+		}
+	}
+	if platform == "" {
+		platform = "other"
+	}
+	sev := strings.ToLower(strings.TrimSpace(in.Severity))
+	if !bulkSeverities[sev] {
+		return nil, fmt.Errorf("severity %q is not one of critical/high/medium/low/info", in.Severity)
+	}
+	if in.CVSS < 0 || in.CVSS > 10 {
+		return nil, fmt.Errorf("cvss must be between 0 and 10")
+	}
+	status := strings.TrimSpace(in.Status)
+	if status != "" && !db.ValidFindingStatuses[status] {
+		return nil, fmt.Errorf("status %q is not a pipeline stage", status)
+	}
+	if ref := strings.TrimSpace(in.ReportRef); ref != "" {
+		if err := db.ValidReportRef(ref); err != nil {
+			return nil, err
+		}
+	}
+	if err := db.ValidPocRef(strings.TrimSpace(in.PocRef)); err != nil {
+		return nil, err
+	}
+	source := strings.TrimSpace(in.Source)
+	if source == "" {
+		source = "manual"
+	}
+	return &db.Finding{
+		Title: title, Host: cleanBulkHost(in.Host), Program: program, Platform: platform,
+		Severity: sev, CVSS: in.CVSS, CVE: strings.ToUpper(strings.TrimSpace(in.CVE)),
+		Status: status, MatchedAt: strings.TrimSpace(in.MatchedAt), Notes: strings.TrimSpace(in.Notes),
+		ReportRef: strings.TrimSpace(in.ReportRef), Source: source,
+	}, nil
+}
+
+// cleanBulkHost reduces "https://app.example.com/path?x=1" to "app.example.com"
+// the way the Add-finding dialog does, so a host pasted as a URL still filters
+// and still resolves to a program.
+func cleanBulkHost(h string) string {
+	h = strings.TrimSpace(h)
+	if i := strings.Index(h, "://"); i >= 0 {
+		h = h[i+3:]
+	}
+	if i := strings.IndexAny(h, "/?#"); i >= 0 {
+		h = h[:i]
+	}
+	return strings.TrimSpace(strings.Trim(h, "`<>\"'"))
+}
+
+// mcpBulkFindingRows reads the MCP tool's findings[] argument. JSON numbers
+// arrive as float64 and anything may be missing, so each field is taken
+// defensively rather than round-tripped through encoding/json.
+func mcpBulkFindingRows(raw any) ([]bulkFindingIn, error) {
+	list, ok := raw.([]any)
+	if raw != nil && !ok {
+		return nil, fmt.Errorf("findings must be an array of objects")
+	}
+	out := make([]bulkFindingIn, 0, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("findings[%d] is not an object", i)
+		}
+		out = append(out, mcpBulkFindingRow(m))
+	}
+	return out, nil
+}
+
+func mcpBulkFindingRow(m map[string]any) bulkFindingIn {
+	str := func(k string) string {
+		v, _ := m[k].(string)
+		return v
+	}
+	var cvss float64
+	switch v := m["cvss"].(type) {
+	case float64:
+		cvss = v
+	case string:
+		if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+			cvss = n
+		}
+	}
+	return bulkFindingIn{
+		Title: str("title"), Host: str("host"), Program: str("program"), Platform: str("platform"),
+		Severity: str("severity"), CVSS: cvss, CVE: str("cve"), Status: str("status"),
+		MatchedAt: str("matched_at"), Notes: str("notes"), ReportRef: str("report_ref"),
+		PocRef: str("poc_ref"), ReportMD: str("report_md"), Source: str("source"),
+	}
+}

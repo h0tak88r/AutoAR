@@ -31,6 +31,31 @@
  return `${Math.floor(secs / 3600)}h`;
  }
 
+ // Inline line icons shared by pages. Decorative only: the text beside each
+ // one carries the meaning, so the SVG is hidden from assistive tech. Same
+ // 24x24 / currentColor / 2px stroke style as the toasts and empty states.
+ const ICON_PATHS = {
+ user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+ key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.3-8.3"/><path d="m16 5 3 3"/>',
+ trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/>',
+ alarm: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/>',
+ external: '<path d="M7 17 17 7"/><path d="M7 7h10v10"/>',
+ zap: '<path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z"/>',
+ money: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/>',
+ gem: '<path d="M6 3h12l4 6-10 12L2 9Z"/><path d="M2 9h20"/><path d="m12 3 4 6-4 12-4-12Z"/>',
+ mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/>',
+ check: '<path d="m20 6-11 11-5-5"/>',
+ close: '<path d="M18 6 6 18M6 6l12 12"/>',
+ warning: '<path d="M12 3 2 21h20L12 3z"/><path d="M12 10v4M12 17.5v.01"/>',
+ comment: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+ };
+ function uiIcon(name, size) {
+ const d = ICON_PATHS[name];
+ if (!d) return '';
+ const s = Number(size) > 0 ? Number(size) : 14;
+ return `<svg class="ui-icon ui-icon-${name}" data-icon="${name}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${d}</svg>`;
+ }
+
  function statusBadge(status) {
  const map = {
  running: 'badge-running',
@@ -77,6 +102,22 @@
  return map[t] || t;
  }
 
+ // Line icons for empty states, in the same stroke style as the toasts. The
+ // callers' icons were ASCII left over from an emoji strip — '...', '!',
+ // '[!]' and a literal '0' on Programs — drawn at 40px, so a page with no
+ // data led with a giant zero. Those placeholders now resolve to a glyph.
+ const EMPTY_SVG = (d) => `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+ const EMPTY_ICONS = {
+ none: EMPTY_SVG('<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/>'),
+ warn: EMPTY_SVG('<path d="M12 3 2 21h20L12 3z"/><path d="M12 10v4M12 17.5v.01"/>'),
+ };
+ const PLACEHOLDER_ICON = /^[.…!0[\]\-\s]*$/;
+ function emptyGlyph(icon) {
+ const s = String(icon == null ? '' : icon);
+ if (!PLACEHOLDER_ICON.test(s)) return s; // a real glyph or markup the caller chose
+ return s.includes('!') ? EMPTY_ICONS.warn : EMPTY_ICONS.none;
+ }
+
  // action (optional): { label, onclick } where onclick is an inline-handler string,
  // e.g. emptyState('', 'No domains yet', 'Add one to get started', { label: 'Run a scan', onclick: "window.navigateTo('scans')" }).
  function emptyState(icon, title, desc, action) {
@@ -84,7 +125,7 @@
  ? `<button class="btn btn-primary" style="margin-top:14px"${action.onclick ? ` onclick="${action.onclick}"` : ''}>${window.esc(action.label)}</button>`
  : '';
  return `<div class="empty-state">
- <div class="empty-icon">${icon}</div>
+ <div class="empty-icon">${emptyGlyph(icon)}</div>
  <div class="empty-title">${window.esc(title)}</div>
  <div class="empty-desc">${window.esc(desc)}</div>
  ${cta}
@@ -241,15 +282,18 @@
  if (el) el.textContent = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
  }
 
+ window.uiIcon = uiIcon;
  window.UIHelpers = {
  fmtDate,
  timeAgo,
  fmtInterval,
+ uiIcon,
  statusBadge,
  httpColor,
  fileIcon,
  humanChangeType,
  emptyState,
+ emptyGlyph,
  showToast,
  updateClock,
  };

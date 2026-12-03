@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,13 +21,13 @@ import (
 // finding with its AI review joined. Filters: status, platform, program
 // (handle, or "__none__"), report (1 = has a link, 0 = none), closed (0 =
 // leave out rejected / dup / wontfix unless status asks), ai, severity,
-// module, scan_id, q, min_age_hours; facets=1 adds per-label/status/program
-// counts.
+// module, scan_id, target (one hunted domain and everything under it), q,
+// min_age_hours; facets=1 adds per-label/status/program/target counts.
 func apiListFindings(c *gin.Context) {
 	_ = db.Init()
 	q := func(k string) string { return strings.TrimSpace(c.Query(k)) }
-	f := db.FindingFilter{Status: q("status"), Platform: q("platform"), AI: q("ai"), Severity: q("severity"),
-		Module: q("module"), ScanID: q("scan_id"), Q: q("q"), FKey: q("fkey"), Program: q("program"), Report: q("report"),
+	f := db.FindingFilter{Status: q("status"), Platform: q("platform"), AI: q("ai"), Stage: q("stage"), Severity: q("severity"),
+		Module: q("module"), ScanID: q("scan_id"), Target: q("target"), Q: q("q"), FKey: q("fkey"), Program: q("program"), Report: q("report"),
 		HideClosed: q("closed") == "0"}
 	if q("remind") == "due" {
 		f.RemindDueBefore = time.Now().UTC().Unix()
@@ -43,7 +44,7 @@ func apiListFindings(c *gin.Context) {
 	rows, total, err := db.ListFindings(f)
 	if err != nil {
 		code := http.StatusInternalServerError
-		if strings.HasPrefix(err.Error(), "unknown AI filter") {
+		if strings.HasPrefix(err.Error(), "unknown AI filter") || strings.HasPrefix(err.Error(), "unknown stage filter") {
 			code = http.StatusBadRequest
 		}
 		c.JSON(code, gin.H{"error": err.Error()})
@@ -54,13 +55,52 @@ func apiListFindings(c *gin.Context) {
 	}
 	attachValidations(rows...)
 	attachProgramURLs(rows...)
+	attachCommentCounts(rows...)
 	resp := gin.H{"findings": rows, "total": total}
 	if c.Query("facets") == "1" {
-		if facets, err := db.GetFindingFacetsOpts(f.ScanID, f.HideClosed && f.Status == ""); err == nil {
+		hideClosed := f.HideClosed && f.Status == ""
+		// Cached against the findings change counter — the page asks for this
+		// on every 15s refresh and it is the most expensive thing the endpoint
+		// does. See findings_facets_cache.go.
+		if facets, ok := cachedFindingFacets(f.ScanID, hideClosed); ok {
 			resp["facets"] = facets
 		}
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// attachTargetFacets fills facets.Targets — the hunted domains that have
+// findings, each host folded to its root domain (eTLD+1) so one entry covers a
+// target and all of its subdomains. A host that is not a domain (an IP, or a
+// name with no public suffix) counts under itself. Most findings first, at
+// most 300, matching the programs facet.
+func attachTargetFacets(fc *db.FindingFacets, scanID string, hideClosed bool) {
+	hosts, err := db.FindingHostCounts(scanID, hideClosed)
+	if err != nil || len(hosts) == 0 {
+		return
+	}
+	byRoot := make(map[string]int, len(hosts))
+	for h, n := range hosts {
+		root, _, ok := utils.ParseSubdomainAndRoot(h)
+		if !ok || root == "" {
+			root = h
+		}
+		byRoot[root] += n
+	}
+	out := make([]db.TargetFacet, 0, len(byRoot))
+	for t, n := range byRoot {
+		out = append(out, db.TargetFacet{Target: t, Count: n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Target < out[j].Target
+	})
+	if len(out) > 300 {
+		out = out[:300]
+	}
+	fc.Targets = out
 }
 
 func apiCreateFinding(c *gin.Context) {
@@ -147,7 +187,7 @@ func buildBountyDigest() string {
 			lines = append(lines, fmt.Sprintf("• **%s** — %s `%s`%s · waiting **%s**",
 				f.Title, f.Platform, f.Severity, ref, age))
 		}
-		secs = append(secs, digestSection{Title: "⏳ " + map[string]string{"validated": "Validated, needs your submit/drop call", "drafted": "Drafted reports ready"}[st], Lines: lines})
+		secs = append(secs, digestSection{Title: "[PENDING] " + map[string]string{"validated": "Validated, needs your submit/drop call", "drafted": "Drafted reports ready"}[st], Lines: lines})
 	}
 
 	// 2. In flight.
@@ -157,7 +197,7 @@ func buildBountyDigest() string {
 			lines = append(lines, fmt.Sprintf("• **%s** → %s `%s` · submitted %s ago",
 				f.Title, f.Platform, f.ReportRef, time.Since(time.Unix(f.UpdatedAt, 0)).Round(time.Hour)))
 		}
-		secs = append(secs, digestSection{Title: "📤 Submitted, awaiting triage", Lines: lines})
+		secs = append(secs, digestSection{Title: "[SUBMITTED] Submitted, awaiting triage", Lines: lines})
 	}
 
 	// 3. Fresh findings not yet triaged.
@@ -166,12 +206,12 @@ func buildBountyDigest() string {
 		for _, f := range rows {
 			lines = append(lines, fmt.Sprintf("• **%s** — %s `%s` · %s", f.Title, f.Platform, f.Severity, time.Since(time.Unix(f.UpdatedAt, 0)).Round(time.Hour)))
 		}
-		secs = append(secs, digestSection{Title: "🆕 Discovered, not yet validated", Lines: lines})
+		secs = append(secs, digestSection{Title: "[NEW] Discovered, not yet validated", Lines: lines})
 	}
 
 	// 4. New assets this week.
 	if assets, err := db.ListRecentlyDiscoveredSubdomains(3, 24*7); err == nil && len(assets) > 0 {
-		secs = append(secs, digestSection{Title: "🛰️ Asset growth",
+		secs = append(secs, digestSection{Title: "[ASSETS] Asset growth",
 			Lines: []string{fmt.Sprintf("• **%d** new asset(s) discovered in the last 7 days (showing newest):", len(assets))}})
 		for _, a := range assets {
 			secs[len(secs)-1].Lines = append(secs[len(secs)-1].Lines, "  · `"+a.Subdomain+"`")
@@ -179,7 +219,7 @@ func buildBountyDigest() string {
 	}
 
 	var b strings.Builder
-	b.WriteString("📅 **Weekly bounty digest**\n")
+	b.WriteString("[DIGEST] **Weekly bounty digest**\n")
 	if len(secs) == 0 {
 		b.WriteString("Nothing waiting: no open findings, nothing submitted, no new assets. Quiet week.\n")
 	}

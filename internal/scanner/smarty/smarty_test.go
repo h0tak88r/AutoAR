@@ -9,12 +9,12 @@ import (
 
 func TestFingerprint(t *testing.T) {
 	cases := map[string]string{
-		`<meta name="generator" content="PrestaShop">`:      "PrestaShop",
-		`<html>powered by SuiteCRM</html>`:                   "SuiteCRM",
-		`<meta name="generator" content="X-Cart">`:           "X-Cart",
-		`Fatal error: SmartyCompilerException in ...`:        "Smarty-artifact",
-		`<html>plain wordpress site</html>`:                  "",
-		`<title>Index of /</title>`:                          "",
+		`<meta name="generator" content="PrestaShop">`: "PrestaShop",
+		`<html>powered by SuiteCRM</html>`:             "SuiteCRM",
+		`<meta name="generator" content="X-Cart">`:     "X-Cart",
+		`Fatal error: SmartyCompilerException in ...`:  "Smarty-artifact",
+		`<html>plain wordpress site</html>`:            "",
+		`<title>Index of /</title>`:                    "",
 	}
 	for body, want := range cases {
 		if got := Fingerprint(body); got != want {

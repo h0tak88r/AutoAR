@@ -35,9 +35,6 @@ func Get(name string) string {
 	return ""
 }
 
-// Has reports whether at least one key is configured for name.
-func Has(name string) bool { return len(All(name)) > 0 }
-
 // Append merges newKeys into name's existing list (dedup, order preserved) and
 // returns the combined list. It does not persist — the caller decides where to
 // store the joined value (env + DB via the settings layer).

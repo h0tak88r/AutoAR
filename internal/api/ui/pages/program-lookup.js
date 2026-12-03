@@ -1,10 +1,12 @@
 (() => {
+ // Platform badges draw their colour as TEXT, so these are theme tokens, not
+ // the platforms' brand hexes — #2ecc71 and #95a5a6 were under 2:1 on white.
  const SOURCE_META = {
- h1: { name: 'HackerOne', color: '#2ecc71' },
- bc: { name: 'Bugcrowd', color: '#e67e22' },
- it: { name: 'Intigriti', color: '#9b59b6' },
- ywh: { name: 'YesWeHack', color: '#3498db' },
- as93: { name: 'External', color: '#95a5a6' },
+ h1: { name: 'HackerOne', color: 'var(--scope-in)' },
+ bc: { name: 'Bugcrowd', color: 'var(--accent-amber)' },
+ it: { name: 'Intigriti', color: 'var(--accent-purple)' },
+ ywh: { name: 'YesWeHack', color: 'var(--accent-primary)' },
+ as93: { name: 'External', color: 'var(--text-muted)' },
  };
 
  const esc = (s) =>
@@ -63,7 +65,7 @@
  if (!list.length) return '';
  const shown = list.slice(0, 3).map(esc).join(', ');
  const more = list.length > 3 ? ' +' + (list.length - 3) : '';
- return `<span title="Accounts that can see this program: ${esc(list.join(', '))}" style="${BADGE};background:rgba(99,102,241,.12);color:var(--accent-cyan,#67e8f9);border:1px solid #6366f155">👤 ${shown}${more}</span>`;
+ return `<span title="Accounts that can see this program: ${esc(list.join(', '))}" style="${BADGE};background:rgba(99,102,241,.12);color:var(--accent-cyan,#67e8f9);border:1px solid #6366f155">${window.uiIcon('user')} ${shown}${more}</span>`;
  }
 
  // scopeBadge renders the per-program verdict for a domain match: the host is
@@ -87,7 +89,7 @@
  const results = data.results || [];
  if (!results.length) {
  box.innerHTML =
- `<div class="empty-state"><div class="empty-icon">∅</div><div class="empty-title">No paying programs found for “${esc(data.query)}”</div>` +
+ `<div class="empty-state"><div class="empty-icon">∅</div><div class="empty-title">No programs found for “${esc(data.query)}”</div>` +
  `<div style="font-size:12px;color:var(--text-muted);margin-top:6px">Try a different keyword, or Sync the catalog if you haven't yet.</div></div>`;
  return;
  }
@@ -104,8 +106,8 @@
  ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm" style="flex-shrink:0">Open</a>`
  : `<span class="btn btn-sm" style="flex-shrink:0;opacity:.4;cursor:default" title="No http(s) link for this program">Open</span>`;
  return `
- <div style="display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;background:rgba(255,255,255,.02)">
- <span style="flex-shrink:0;font-size:10px;font-weight:800;color:${meta.color};border:1px solid ${meta.color}66;border-radius:6px;padding:3px 8px">${esc(meta.name)}</span>
+ <div style="display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;background:var(--bg-raise)">
+ <span style="flex-shrink:0;font-size:10px;font-weight:800;color:${meta.color};border:1px solid color-mix(in srgb, ${meta.color} 40%, transparent);border-radius:6px;padding:3px 8px">${esc(meta.name)}</span>
  <div style="flex:1;min-width:0">
  <div style="font-weight:600;color:var(--text-primary);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.company)}</div>
  <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sub}</div>
@@ -117,7 +119,7 @@
  })
  .join('');
  box.innerHTML =
- `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">${results.length} paying program(s) for “${esc(data.query)}”${data.is_domain ? ' · domain search' : ''}${data.root ? ' · no catalog entry, matched by root domain ' + esc(data.root) : ''}</div>` +
+ `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">${results.length} program(s) for “${esc(data.query)}”${data.is_domain ? ' · domain search' : ''}${data.root ? ' · no catalog entry, matched by root domain ' + esc(data.root) : ''}</div>` +
  rows;
  }
 
@@ -141,12 +143,9 @@
  resetSyncButton();
  }
 
- async function programLookupSync() {
+ // Poll the status until the running sync finishes, then report the outcome.
+ function beginSyncPoll() {
  const btn = document.getElementById('plookup-sync-btn');
- if (btn) { btn.disabled = true; btn.textContent = '⟳ Syncing…'; }
- try {
- await window.apiPost('/api/assets/program-sync', {});
- window.showToast('info', 'Sync started', 'Rebuilding the program catalog in the background…');
  stopSyncPoll();
  if (btn) { btn.disabled = true; btn.textContent = '⟳ Syncing…'; }
  const startedAt = Date.now();
@@ -167,7 +166,23 @@
  `${s.programs || 0} programs · ${s.domains || 0} hosts${errs ? ` · ${errs} source warning(s)` : ''}`);
  }
  }, POLL_MS);
+ }
+
+ async function programLookupSync() {
+ const btn = document.getElementById('plookup-sync-btn');
+ if (btn) { btn.disabled = true; btn.textContent = '⟳ Syncing…'; }
+ try {
+ await window.apiPost('/api/assets/program-sync', {});
+ window.showToast('info', 'Sync started', 'Rebuilding the program catalog in the background…');
+ beginSyncPoll();
  } catch (e) {
+ // 409 = a sync is already running (the scheduler, or another tab). That's
+ // not a failure — attach to it and poll for completion.
+ if (e && (e.status === 409 || /\b409\b/.test(String(e.message || '')))) {
+ window.showToast('info', 'Sync already running', 'A catalog sync is already in progress — waiting for it to finish.');
+ beginSyncPoll();
+ return;
+ }
  resetSyncButton();
  window.showToast('error', 'Sync failed', e.message);
  }

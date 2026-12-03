@@ -455,28 +455,14 @@
  // user can tweak type/mode/flags before relaunching (unlike Rescan, which
  // re-runs the exact same command). Original flags aren't persisted, so only
  // type + target are restored.
+ // cloneScanToLauncher now opens the New Scan wizard (the old inline launcher
+ // was removed). The wizard doesn't prefill, so the target is surfaced in a
+ // toast for the user to paste.
  function cloneScanToLauncher(scanType, target) {
- const key = launcherKeyForScanType(scanType);
- const spec = key ? LAUNCH_SCAN_TYPES[key] : null;
  const tgt = String(target || '').trim();
- window.state = window.state || {};
- window.state.scanLaunchUI = window.state.scanLaunchUI || {};
- const lui = window.state.scanLaunchUI;
- if (spec) {
- lui.scanType = key;
- lui.targetMode = (spec.modes && spec.modes[0]) || 'domain';
- }
- lui.target = tgt;
- lui.targetList = '';
- // renderScans focuses + scrolls the launcher after it (re)renders, which is
- // robust to the async loadScans fetch (a fixed setTimeout would race it).
- lui._pendingCloneFocus = true;
  if (typeof window.navigateTo === 'function') window.navigateTo('scans');
- if (spec) {
- window.showToast && window.showToast('info', 'Cloned to launcher', `${key} ${tgt} — adjust flags/mode, then Launch.`);
- } else {
- window.showToast && window.showToast('info', 'Pick a scan type', `Target filled in — choose a scan type, then Launch (original type "${scanType}" isn't a standalone launcher option).`);
- }
+ if (typeof window.openLaunchWizard === 'function') window.openLaunchWizard();
+ window.showToast && window.showToast('info', 'New scan', tgt ? `Pick a type for: ${tgt}` : 'Pick a scan type and target.');
  }
 
  window.cloneScanToLauncher = cloneScanToLauncher;

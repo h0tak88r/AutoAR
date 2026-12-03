@@ -89,7 +89,20 @@ func StartAPI() error {
 	if err := db.EnsureSchema(); err != nil {
 		log.Printf("[WARN] Database schema before user seed: %v", err)
 	}
+	// Opt-in disaster recovery: on a FRESH instance (no scans, no findings) with
+	// AUTOAR_AUTO_RESTORE=true and a private backup bucket configured, restore the
+	// newest backup before anything seeds or serves. After a restore the process
+	// exits so the supervisor restarts it on the restored database. Without the
+	// opt-in nothing happens here; the dashboard offers the restore instead.
+	if dbConfigured {
+		api.AutoRestoreOnBoot()
+	}
 	api.SeedInitialAdmin()
+
+	// Load the bundled keyhack validation catalog. Upserted on keyname every
+	// boot, so a release ships catalog edits while operator-added templates
+	// under other names are untouched.
+	api.SeedKeyhackTemplates()
 
 	// Fail closed: refuse to expose an unauthenticated dashboard on a public
 	// (non-loopback) interface. Checked only now, after the DB was read, so users
@@ -131,6 +144,19 @@ func StartAPI() error {
 	// Pre-warm and keep the Programs catalogue cache fresh in the background so the
 	// Programs page loads instantly instead of fetching ~1000 upstream calls per visit.
 	if os.Getenv("DB_HOST") != "" {
+		// Scheduled database backups to the private R2 bucket (no-op until
+		// R2_BACKUP_BUCKET_NAME is set; see internal/dbbackup).
+		api.StartBackupScheduler()
+
+		// Daily money sync: refreshes the Binance / HackerOne / Bybit balances on
+		// the Money page once they are more than 24h stale. Sources without
+		// credentials are skipped; needs the settings DB for the stored accounts.
+		api.StartMoneySyncScheduler()
+
+		// Self health monitor: DB reachability, disk and memory, alerting
+		// Discord at most once an hour when a threshold is crossed.
+		api.StartHealthMonitor()
+
 		api.StartProgramsWarmer()
 
 		// Periodic catalog sync: bbp_catalog_programs previously only refreshed
@@ -162,6 +188,12 @@ func StartAPI() error {
 		// instead of waiting for the ~20-minute full cache refresh (2h cycle).
 		api.StartProgramWatchFastLoop()
 
+		// Nuclei-templates watch: polls projectdiscovery/nuclei-templates for newly
+		// added templates, announces them on the Discord monitor webhook, and
+		// auto-runs them against all live hosts (disable: NUCLEI_TEMPLATE_WATCH=off).
+		// Needs the DB for its commit-SHA watermark.
+		api.StartNucleiTemplateWatch()
+
 		// CVE radar: polls NVD + GitHub advisories for freshly PUBLISHED CVEs
 		// (PoC or not) and alerts on the Discord monitor webhook for manual
 		// applicability checks — CVSS >= 9.0 any product, >= 7.0 on watched
@@ -170,6 +202,13 @@ func StartAPI() error {
 
 		api.CVERadarBackfill() // import legacy radar state into the cves table once
 		api.StartCVERadar()
+
+		// PoC→Scan bridge: radar PoC-confirmed CVEs automatically drive a
+		// corpus sweep once a nuclei template exists on PDCP — including
+		// unmerged-PR templates the watcher would never auto-run, since the
+		// radar confirmation independently corroborates the bug (disable:
+		// POC_SCAN_BRIDGE=off).
+		api.StartPocScanBridge()
 
 		// Fingerprint backfill: one probe per live host (tech, title, server)
 		// so PoC-day can target every host running an affected product
@@ -183,6 +222,16 @@ func StartAPI() error {
 		// its root domain), after boot and daily.
 		api.StartFindingProgramBackfill()
 
+		// Daily sweep that (re)claims test credentials for opted-in programs,
+		// per account. No-ops cheaply until a program is opted in.
+		api.StartCredentialDaemon()
+
+		// Keeps pasted HackerOne web sessions warm (sliding expiry) and raises a
+		// notification the moment one actually dies. H1 sessions can't be minted
+		// from stored credentials — hackerone.com's login is behind a Cloudflare
+		// challenge — so the next best thing is making the pasted one last.
+		api.StartH1SessionKeepalive()
+
 		// Bugcrowd accounts with email + password + 2FA secret sign in again
 		// when their session expires (after boot, then every 6h).
 		api.StartBugcrowdSessionKeeper()
@@ -190,9 +239,13 @@ func StartAPI() error {
 		// "Remind me later" on findings: post due reminders to Discord daily.
 		api.StartFindingReminders()
 
-		// Edge-only daemons (private edition): nuclei-templates full-corpus
-		// watch, PoC→Scan bridge, and scope autopilot. No-op in public.
-		api.StartEdgeDaemons()
+		// Findings the operator marked false positive are auto-removed after
+		// fp_auto_remove_days (default 1; set the setting to 0 to disable).
+		api.StartFalsePositiveCleanup()
+
+		// Scope autopilot: new in-scope assets (H1/BC/YWH) get AI-planned
+		// scans and an AI review of their results on Discord.
+		api.StartScopeAutopilot()
 	}
 
 	// Ensure database is closed on exit
@@ -348,9 +401,4 @@ func resumeMonitorsOnStartup() {
 			}
 		}
 	}
-}
-
-// StartBoth starts the API server (legacy name kept for compatibility).
-func StartBoth() error {
-	return StartAPI()
 }

@@ -247,13 +247,6 @@ func toolsRejected(p Provider, model string) bool {
 	return ok
 }
 
-// ChatWithAI is the legacy entry point (history, then the new user message,
-// with a system prompt). Prefer Chat/Complete, which take a context.
-func ChatWithAI(history []Message, userMessage string, systemPrompt string) (string, error) {
-	msgs := append(append([]Message(nil), history...), Message{Role: "user", Content: userMessage})
-	return Chat(context.Background(), systemPrompt, msgs, Options{})
-}
-
 // Chat sends a conversation to this specific provider.
 func (p Provider) Chat(ctx context.Context, system string, messages []Message, opt Options) (string, error) {
 	opt.Tools = nil // text callers never get tool calls

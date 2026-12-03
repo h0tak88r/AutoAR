@@ -62,25 +62,6 @@ func StartURLMonitorDaemon() {
 	}()
 }
 
-// StopURLMonitorDaemon signals the daemon to stop and waits for it.
-func StopURLMonitorDaemon() {
-	urlDaemonMu.Lock()
-	if !urlDaemonRunning {
-		urlDaemonMu.Unlock()
-		return
-	}
-	close(stopURLDaemon)
-	urlDaemonMu.Unlock()
-	urlDaemonWg.Wait()
-}
-
-// IsURLDaemonRunning returns true if the monitor daemon goroutine is active.
-func IsURLDaemonRunning() bool {
-	urlDaemonMu.Lock()
-	defer urlDaemonMu.Unlock()
-	return urlDaemonRunning
-}
-
 // checkAllURLTargets iterates over all is_running=true targets and checks them.
 func checkAllURLTargets() {
 	targets, err := db.ListMonitorTargets()

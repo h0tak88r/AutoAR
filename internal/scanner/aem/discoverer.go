@@ -2,8 +2,8 @@ package aem
 
 import (
 	"encoding/json"
-	"io"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"io"
 	"strings"
 	"sync"
 )
@@ -73,7 +73,6 @@ func byLoginPage(baseURL string, client *HTTPClient) bool {
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode == 200 {
 		body, _ := io.ReadAll(resp.Body)
@@ -91,7 +90,6 @@ func byCSRFToken(baseURL string, client *HTTPClient) bool {
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode == 200 {
 		ct := ContentType(resp.Header.Get("Content-Type"))
@@ -112,7 +110,6 @@ func byGeometrixxPage(baseURL string, client *HTTPClient) bool {
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode == 200 {
 		body, _ := io.ReadAll(resp.Body)
@@ -195,7 +192,6 @@ func byBinReceive(baseURL string, client *HTTPClient) bool {
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 401 {
 				wwwAuth := strings.ToLower(resp.Header.Get("WWW-Authenticate"))
@@ -226,7 +222,6 @@ func byLoginStatusServlet(baseURL string, client *HTTPClient) bool {
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -255,7 +250,6 @@ func byBgTestServlet(baseURL string, client *HTTPClient) bool {
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -285,7 +279,6 @@ func byCRX(baseURL string, client *HTTPClient) bool {
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -315,7 +308,6 @@ func byGQLServlet(baseURL string, client *HTTPClient) bool {
 		if err != nil {
 			continue
 		}
-		defer resp.Body.Close()
 
 		if resp.StatusCode == 200 {
 			body, _ := io.ReadAll(resp.Body)
@@ -347,7 +339,6 @@ func byCSSJS(baseURL string, client *HTTPClient) bool {
 		if err != nil {
 			continue
 		}
-		defer resp.Body.Close()
 
 		if resp.StatusCode == 200 {
 			body, _ := io.ReadAll(resp.Body)
@@ -376,7 +367,6 @@ func bySirenAPI(baseURL string, client *HTTPClient) bool {
 		if err != nil {
 			continue
 		}
-		defer resp.Body.Close()
 
 		if resp.StatusCode == 200 {
 			body, _ := io.ReadAll(resp.Body)
@@ -407,7 +397,6 @@ func byPostServlet(baseURL string, client *HTTPClient) bool {
 			if err != nil {
 				continue
 			}
-			defer resp.Body.Close()
 
 			if resp.StatusCode == 200 {
 				body, _ := io.ReadAll(resp.Body)
@@ -469,4 +458,3 @@ func DiscoverAEMFromURLs(urls []string, client *HTTPClient, workers int) []strin
 
 	return found
 }
-

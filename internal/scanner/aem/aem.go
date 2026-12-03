@@ -34,13 +34,13 @@ type Result struct {
 	DiscoveredFile  string // File with discovered AEM instances
 	ScannedFile     string // File with scan results
 	DiscoveredCount int
-	Vulnerabilities  int
+	Vulnerabilities int
 	Duration        time.Duration
 }
 
 // SSRF servlet name constants used by the scanner and reporting
 const (
-	SSRFSalesforceSecret = "salesforcesecret_servlet"
+	SSRFSalesforceSecret  = "salesforcesecret_servlet"
 	SSRFReportingServices = "reportingservices_servlet"
 	SSRFSiteCatalyst      = "sitecatalyst_servlet"
 	SSRFAutoProvisioning  = "autoprovisioning_servlet"
@@ -48,19 +48,6 @@ const (
 	SSRFOpenSocialMakeReq = "opensocial_makeRequest"
 	SSRFExternalJob       = "externaljob_servlet"
 )
-
-// GetAllSSRFChecks returns all registered SSRF check names
-func GetAllSSRFChecks() []string {
-	return []string{
-		SSRFSalesforceSecret,
-		SSRFReportingServices,
-		SSRFSiteCatalyst,
-		SSRFAutoProvisioning,
-		SSRFOpenSocialProxy,
-		SSRFOpenSocialMakeReq,
-		SSRFExternalJob,
-	}
-}
 
 // Finding represents a discovered vulnerability
 type Finding struct {
@@ -142,7 +129,7 @@ func DiscoverAEM(opts Options) ([]string, error) {
 			discoveredFH.Close()
 		}
 	}
-	
+
 	// Don't send individual discovery messages - will be sent in consolidated file from Run()
 
 	return discovered, nil
@@ -201,7 +188,7 @@ func ScanAEM(url string, opts Options) ([]Finding, error) {
 			os.WriteFile(resultsFile, data, 0644)
 		}
 	}
-	
+
 	// Don't send individual scan messages - will be sent in consolidated file from Run()
 
 	return findings, nil
@@ -250,7 +237,7 @@ func Run(opts Options) (*Result, error) {
 		ResultsFile:    resultsFile,
 		LogFile:        logFile,
 		DiscoveredFile: discoveredFile,
-		ScannedFile:     scannedFile,
+		ScannedFile:    scannedFile,
 	}
 
 	// Step 1: Discover AEM instances
@@ -265,7 +252,7 @@ func Run(opts Options) (*Result, error) {
 	// If no AEM instances discovered, save JSON and return (no file created — SendPhaseFiles sends message)
 	if len(discovered) == 0 {
 		logger.GetLogger().Infof("[AEM] No AEM instances discovered")
-		
+
 		// Save empty results to JSON only
 		allResults := map[string]interface{}{
 			"discovered_count": 0,
@@ -277,7 +264,7 @@ func Run(opts Options) (*Result, error) {
 		if data, err := json.MarshalIndent(allResults, "", "  "); err == nil {
 			os.WriteFile(resultsFile, data, 0644)
 		}
-		
+
 		res.Duration = time.Since(startTime)
 		if scanID := utils.GetCurrentScanID(); scanID != "" {
 			_ = utils.WriteNoFindingsJSON(scanID, opts.Domain, "aem", "aem-vulnerabilities.json")
@@ -306,8 +293,8 @@ func Run(opts Options) (*Result, error) {
 	allResults := map[string]interface{}{
 		"discovered_count": res.DiscoveredCount,
 		"vulnerabilities":  res.Vulnerabilities,
-		"discovered":        discovered,
-		"findings":          allFindings,
+		"discovered":       discovered,
+		"findings":         allFindings,
 		"scan_time":        time.Now().Format(time.RFC3339),
 	}
 
@@ -321,17 +308,17 @@ func Run(opts Options) (*Result, error) {
 	consolidatedF, err := os.Create(consolidatedFile)
 	if err == nil {
 		defer consolidatedF.Close()
-		
+
 		domain := opts.Domain
 		if domain == "" && opts.LiveHostsFile != "" {
 			domain = "targets"
 		}
-		
+
 		fmt.Fprintf(consolidatedF, "AEM Scan Results for %s\n", domain)
 		fmt.Fprintf(consolidatedF, "========================================\n\n")
 		fmt.Fprintf(consolidatedF, "Discovered AEM Instances: %d\n", res.DiscoveredCount)
 		fmt.Fprintf(consolidatedF, "Vulnerabilities Found: %d\n\n", res.Vulnerabilities)
-		
+
 		if len(discovered) > 0 {
 			fmt.Fprintf(consolidatedF, "Discovered Instances:\n")
 			for _, url := range discovered {
@@ -339,7 +326,7 @@ func Run(opts Options) (*Result, error) {
 			}
 			fmt.Fprintf(consolidatedF, "\n")
 		}
-		
+
 		if len(allFindings) > 0 {
 			fmt.Fprintf(consolidatedF, "Vulnerabilities:\n")
 			for _, finding := range allFindings {
@@ -416,36 +403,3 @@ func sanitizeDomainForPath(domain string) string {
 	domain = strings.ReplaceAll(domain, "=", "-")
 	return domain
 }
-
-func extractFindingName(line string) string {
-	// Try to extract finding name from log line
-	// Format varies, but typically contains keywords
-	keywords := []string{
-		"Exposed DefaultGetServlet",
-		"Exposed QueryBulderJsonServlet",
-		"Exposed GQLServlet",
-		"Ability to create new JCR nodes",
-		"Exposed POSTServlet",
-		"Exposed LoginStatusServlet",
-		"Users with default password",
-		"Exposed Felix Console",
-		"Enabled WCMDebugFilter",
-		"Exposed WCMSuggestionsServlet",
-		"Exposed CRXDE",
-		"SSRF",
-		"Exposed Webdav",
-		"Exposed Groovy Console",
-		"Exposed ACS AEM Tools",
-		"VULNERABLE",
-		"EXPOSED",
-	}
-
-	for _, keyword := range keywords {
-		if strings.Contains(line, keyword) {
-			return keyword
-		}
-	}
-
-	return "Unknown vulnerability"
-}
-

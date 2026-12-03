@@ -302,3 +302,125 @@ func firstNullPath(v any, path string) string {
 	}
 	return ""
 }
+
+// The two batch/visibility tools must be reachable over MCP, not only from the
+// dashboard: a hunt that produced several write-ups is exactly the case where
+// the agent, not the operator, is holding them.
+func TestMCPBulkAddAndProgramAccountsAreCallable(t *testing.T) {
+	setupCredsTestDB(t)
+	invalidateProgramAccountsCache()
+	invalidateHostProgramCache()
+
+	res := mcpCallTool("bulk_add_findings", map[string]any{
+		"dry_run": true,
+		"findings": []any{
+			map[string]any{"title": "IDOR in /api/v2/invoices", "host": "app.example.com", "severity": "high", "cvss": 6.5, "report_md": "# r"},
+		},
+		"text": "# Open redirect in /go\nHost: go.example.com\nSeverity: low\n",
+	})
+	if res["isError"] == true {
+		t.Fatalf("bulk_add_findings errored: %v", res)
+	}
+	content, _ := res["content"].([]map[string]any)
+	text, _ := content[0]["text"].(string)
+	var out bulkAddResult
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("result is not the bulk payload (%v): %s", err, text)
+	}
+	if out.Total != 2 || out.Created != 0 || len(out.Rows) != 2 {
+		t.Fatalf("total=%d created=%d rows=%d — a dry run reports both and writes neither", out.Total, out.Created, len(out.Rows))
+	}
+
+	seedProgramsCache(t, ProgramSummary{Platform: "ywh", Handle: "acme", Sources: []string{"0x88"}})
+	invalidateProgramAccountsCache()
+	card := mcpCallTool("program_accounts", map[string]any{"platform": "ywh", "handle": "acme"})
+	if card["isError"] == true {
+		t.Fatalf("program_accounts errored: %v", card)
+	}
+	cc, _ := card["content"].([]map[string]any)
+	ct, _ := cc[0]["text"].(string)
+	var got programAccountsOut
+	if err := json.Unmarshal([]byte(ct), &got); err != nil {
+		t.Fatalf("card is not JSON (%v): %s", err, ct)
+	}
+	if len(got.Holders) != 1 || got.Holders[0].Label != "0x88" {
+		t.Errorf("holders = %+v", got.Holders)
+	}
+}
+
+// The umbrella tools shrink the ADVERTISED surface without dropping any
+// capability: every retired tool must still run, via its umbrella's action.
+func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
+	advertised := map[string]bool{}
+	for i := range mcpTools {
+		advertised[mcpTools[i].Name] = true
+	}
+	// Every alias target is a real handler reachable through mcpCallTool, and
+	// is NOT itself advertised any more (so the surface actually shrank).
+	seenTargets := map[string]bool{}
+	for umbrella, actions := range mcpAliases {
+		if !advertised[umbrella] {
+			t.Errorf("umbrella %q is dispatched but not advertised", umbrella)
+		}
+		for act, target := range actions {
+			if advertised[target] {
+				t.Errorf("%q (%s=%s) is still advertised separately — surface did not shrink", target, umbrella, act)
+			}
+			seenTargets[target] = true
+		}
+		// An unknown action is a clean tool error, not a panic.
+		res := mcpCallTool(umbrella, map[string]any{"action": "definitely-not-an-action"})
+		if res["isError"] != true {
+			t.Errorf("%s with a bogus action should be an error result", umbrella)
+		}
+	}
+	// A representative read-only dispatch actually reaches its handler.
+	setupCredsTestDB(t)
+	if res := mcpCallTool("settings", map[string]any{"action": "list"}); res["isError"] == true {
+		t.Errorf("settings action=list errored: %v", res)
+	}
+	if res := mcpCallTool("accounts", map[string]any{"action": "list"}); res["isError"] == true {
+		t.Errorf("accounts action=list errored: %v", res)
+	}
+	// The advertised count is the shrink we intend (21 originals + 10 findings/
+	// platform umbrellas + 1 security_lab umbrella = 32). If this changes on
+	// purpose, update the number.
+	if len(mcpTools) != 33 {
+		t.Errorf("advertised tools = %d, want 33", len(mcpTools))
+	}
+}
+
+// set_finding_label replaces four separate mutation tools; prove the label path
+// and the raw-status escape hatch both work, on a batch.
+func TestMCPSetFindingLabel(t *testing.T) {
+	setupCredsTestDB(t)
+	mk := func(title string) int64 {
+		f := &db.Finding{Title: title, Status: "discovered", Severity: "high", FKey: "k-" + title}
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		return f.ID
+	}
+	a, b := mk("a"), mk("b")
+	res := mcpCallTool("set_finding_label", map[string]any{"ids": []any{float64(a), float64(b)}, "label": "not_reportable"})
+	if res["isError"] == true {
+		t.Fatalf("set label errored: %v", res)
+	}
+	for _, id := range []int64{a, b} {
+		g, _ := db.GetFinding(id)
+		if g.Status != "rejected" {
+			t.Errorf("finding %d status=%s, want rejected", id, g.Status)
+		}
+	}
+	// Raw-status escape hatch: reach a state the four labels don't expose.
+	if res := mcpCallTool("set_finding_label", map[string]any{"id": float64(a), "status": "drafted"}); res["isError"] == true {
+		t.Fatalf("raw status errored: %v", res)
+	}
+	if g, _ := db.GetFinding(a); g.Status != "drafted" {
+		t.Errorf("finding %d status=%s, want drafted", a, g.Status)
+	}
+	// No target at all is a clean error.
+	if res := mcpCallTool("set_finding_label", map[string]any{"label": "reportable"}); res["isError"] != true {
+		t.Error("set_finding_label with no id/ids should error")
+	}
+}

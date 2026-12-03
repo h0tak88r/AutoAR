@@ -2,17 +2,42 @@ name: CI
 
 on:
   push:
+    # Private development also runs on private/testing. The public generator
+    # removes those two branches so public CI covers its own branches and PRs.
     branches: [ master, main ]
   pull_request:
     branches: [ master, main ]
 
 jobs:
   test:
-    # The self-hosted runner on the AutoAR VPS (systemd service
-    # actions.runner.h0tak88r-AutoAR-private.autoar-vps, user ghrunner): builds
-    # there cost no Actions minutes. To use GitHub's runners again, set this
-    # back to ubuntu-latest.
-    runs-on: [self-hosted, autoar-vps]
+    # Private uses the autoar-vps runner. The public generator rewrites this
+    # to ubuntu-latest so public pull requests never execute on the VPS.
+    runs-on: ubuntu-latest
+    services:
+      # internal/db runs its contract tests twice — once on SQLite, once on
+      # Postgres, which is what prod runs. With no server here the Postgres
+      # half called t.Skip(), so 15 tests never ran and a SQL portability bug
+      # (an ESCAPE clause, an ON CONFLICT the two engines spell differently)
+      # would ship on SQLite-only green.
+      #
+      # The tests DELETE and DROP their own tables, so this has to be a
+      # throwaway server — never the VPS's own autoar-pg container.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: autoar_test
+        # No fixed host port: the VPS already has Postgres bound on 5432, and a
+        # 5432:5432 mapping would fail to bind. An empty mapping takes a free
+        # port, read back below as job.services.postgres.ports['5432'].
+        ports:
+          - 5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,11 +63,38 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      - name: Gofmt
+        run: |
+          unformatted=$(gofmt -l ./cmd ./cloud ./internal ./scripts)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"; echo "$unformatted"
+            exit 1
+          fi
+
       - name: Vet
         run: CGO_ENABLED=1 go vet ./...
 
+      # scripts/parse_takeover_tables.go carries //go:build ignore so it stays
+      # out of `go build ./...` and `go install ./...`. That also takes it out
+      # of the vet above, so check it explicitly — otherwise it is only ever
+      # gofmt-checked and could stop compiling unnoticed.
+      - name: Vet build-tagged scripts
+        run: CGO_ENABLED=1 go vet scripts/parse_takeover_tables.go
+
       - name: Test
-        run: CGO_ENABLED=1 go test ./...
+        env:
+          # Unsets to "" on a runner without the service, which makes the
+          # Postgres tests skip again rather than fail — the old behaviour.
+          AUTOAR_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/autoar_test?sslmode=disable
+        # Packages share a temporary database and rename scope tables in tests.
+        # Serial package execution prevents cross-package cleanup interference.
+        run: go test -p=1 ./...
+
+      # The dashboard's JS has its own suite (tests/ui/*.test.js, run by
+      # `npm run test:ui`). It was passing but nothing ran it in CI, so a
+      # regression in the UI modules could land unnoticed.
+      - name: Test dashboard UI
+        run: node --test tests/ui/*.test.js
 
       - name: Build
         run: |
@@ -51,7 +103,7 @@ jobs:
           echo "Build successful!"
 
   security:
-    runs-on: [self-hosted, autoar-vps]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -74,7 +126,7 @@ jobs:
     # Blocking secret scan of the pushed/PR commits. A hardcoded Discord webhook
     # token reached master once because the only gitleaks step was release-only
     # and continue-on-error.
-    runs-on: [self-hosted, autoar-vps]
+    runs-on: ubuntu-latest
     # gitleaks-action lists the PR's commits through the API on pull_request
     # events; the default token here can't (403 "Resource not accessible by
     # integration"), so grant exactly that.

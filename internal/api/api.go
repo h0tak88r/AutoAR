@@ -454,6 +454,10 @@ func SetupAPI() *gin.Engine {
 		utils.GetLogger().Infof("[WARN] DB init at startup: %v", err)
 	} else if err := db.EnsureSchema(); err != nil {
 		utils.GetLogger().Infof("[WARN] DB schema at startup: %v", err)
+	} else if n, err := db.BackfillProgramScopeAssets(); err != nil {
+		utils.GetLogger().Infof("[WARN] Program asset inventory backfill: %v", err)
+	} else if n > 0 {
+		utils.GetLogger().Infof("[INFO] Program asset inventory backfill merged %d source asset(s)", n)
 	}
 
 	gin.SetMode(gin.ReleaseMode)
@@ -521,7 +525,7 @@ func SetupAPI() *gin.Engine {
 	// section is bookmarkable/shareable with working back/forward (the client
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports"} {
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 
@@ -531,13 +535,11 @@ func SetupAPI() *gin.Engine {
 	// Public: SPA reads these before login (no JWT). While auth is enforced,
 	// /api/config returns only version + auth flags without a valid token.
 	r.GET("/api/config", apiConfigHandler)
-	// Recon dork corpus — public reference data (no user data). Shared source of
-	// truth for the Security Lab page and the MCP recon_dorks tool.
-	r.GET("/api/dorks", apiDorksHandler)
-	// Security Lab reference datasets (SSRF/XSS payloads, takeover fingerprints) —
-	// public reference data, shared with the MCP seclab tools.
-	r.GET("/api/seclab/:name", apiSeclabHandler)
 	r.POST("/api/settings", auth, requireAdmin(), apiUpdateSettingsHandler)
+	// Read-only health view for Settings ▸ Subfinder API keys. Admin-gated like
+	// the save endpoint: it reports which providers are configured, which is a
+	// hint about the deployment even though it returns no key material.
+	r.GET("/api/settings/provider-health", auth, requireAdmin(), apiProviderHealth)
 	r.POST("/api/auth/login", apiLocalAuthLogin)
 	r.POST("/api/auth/logout", auth, apiLocalAuthLogout)
 	// Self-service (any authenticated user, viewers included).
@@ -563,6 +565,14 @@ func SetupAPI() *gin.Engine {
 		// Admin activity log (who did what).
 		apiGroup.GET("/audit", requireAdmin(), apiListAudit)
 
+		// Database backups to a private R2 bucket + optional restore (admin only).
+		apiGroup.GET("/backup/status", requireAdmin(), apiBackupStatus)
+		apiGroup.GET("/backup/list", requireAdmin(), apiBackupList)
+		apiGroup.POST("/backup/run", requireAdmin(), apiBackupRun)
+		apiGroup.POST("/backup/restore", requireAdmin(), apiBackupRestore)
+		apiGroup.POST("/backup/dismiss", requireAdmin(), apiBackupDismiss)
+		apiGroup.POST("/backup/config", requireAdmin(), apiBackupConfig)
+
 		apiGroup.GET("/dashboard/stats", apiDashboardStats)
 		apiGroup.GET("/domains", apiListDomains)
 		apiGroup.POST("/domains", apiAddDomain)           // single add
@@ -587,14 +597,60 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/findings/:id/submit", requireAdmin(), apiFindingSubmitPreview)
 		apiGroup.POST("/findings/:id/submit", requireAdmin(), apiFindingSubmit)
 		apiGroup.POST("/findings/:id/remind", requireAdmin(), apiFindingRemind)
+		apiGroup.POST("/findings/:id/stage", requireAdmin(), apiFindingSetStage)
+		apiGroup.POST("/findings/sync-reports", requireAdmin(), apiSyncPlatformReports)
+		apiGroup.GET("/findings/:id/comments", apiListFindingComments)
+		apiGroup.POST("/findings/:id/comments", requireAdmin(), apiAddFindingComment)
+		apiGroup.DELETE("/findings/:id/comments/:cid", requireAdmin(), apiDeleteFindingComment)
+		apiGroup.GET("/notifications", requireAdmin(), apiListNotifications)
+		apiGroup.POST("/notifications/read", requireAdmin(), apiReadNotifications)
+		apiGroup.POST("/notifications/test", requireAdmin(), apiNotificationsTest)
+		// Credentials manager — admin-only (test-credential secrets). All-static
+		// segments (id travels in body/query) so there's no httprouter wildcard
+		// conflict with /credentials/scan and /credentials/watch.
+		apiGroup.GET("/credentials", requireAdmin(), apiListCredentials)
+		apiGroup.POST("/credentials/scan", requireAdmin(), apiCredentialsScan)
+		apiGroup.POST("/credentials/watch", requireAdmin(), apiSetCredentialWatch)
+		apiGroup.POST("/credentials/claim", requireAdmin(), apiClaimCredentialNow)
+		apiGroup.GET("/credentials/reveal", requireAdmin(), apiRevealCredential)
+		apiGroup.POST("/credentials/delete", requireAdmin(), apiDeleteCredential)
+		// Hand-entered credentials, for platforms with no claim API
+		// (bugbounty.sa) and programs that grant them out of band.
+		apiGroup.POST("/credentials/manual", requireAdmin(), apiUpsertManualCredential)
+		// HackerOne per-account web sessions (needed for H1 GraphQL claiming).
+		apiGroup.GET("/credentials/h1-sessions", requireAdmin(), apiListH1Sessions)
+		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)
+		apiGroup.POST("/credentials/h1-session/delete", requireAdmin(), apiDeleteH1Session)
 		apiGroup.POST("/findings/import-scan", requireAdmin(), apiFindingsImportScan)
 		apiGroup.POST("/findings/agent-validate", requireAdmin(), apiFindingsAgentValidate)
 		apiGroup.POST("/findings/bulk-delete", requireAdmin(), apiFindingsBulkDelete)
-		apiGroup.POST("/findings/sync-reports", requireAdmin(), apiSyncPlatformReports)
+		apiGroup.POST("/findings/bulk-add", requireAdmin(), apiFindingsBulkAdd)
+		// ── Money Management ──────────────────────────────────────────
+		apiGroup.GET("/money", requireAdmin(), apiMoneyGet)
+		apiGroup.POST("/money/sync-binance", requireAdmin(), apiMoneySyncBinance)
+		apiGroup.POST("/money/sync-bybit", requireAdmin(), apiMoneySyncBybit)
+		apiGroup.POST("/money/sync-ywh", requireAdmin(), apiMoneySyncYWH)
+		apiGroup.POST("/money/sync-thndr", requireAdmin(), apiMoneySyncThndr)
+		apiGroup.POST("/money/sync-h1", requireAdmin(), apiMoneySyncH1)
+		apiGroup.POST("/money/transaction", requireAdmin(), apiMoneyAddTransaction)
+		apiGroup.POST("/money/import-statement", requireAdmin(), apiMoneyImportStatement)
+		apiGroup.POST("/money/import-csv", requireAdmin(), apiMoneyImportCSV)
+		apiGroup.POST("/money/recategorize", requireAdmin(), apiMoneyRecategorize)
+		apiGroup.POST("/money/account", requireAdmin(), apiMoneyUpsertAccount)
+		apiGroup.POST("/money/holding", requireAdmin(), apiMoneyUpsertHolding)
+		apiGroup.POST("/money/snapshot", requireAdmin(), apiMoneyAddSnapshot)
+		apiGroup.POST("/money/seed", requireAdmin(), apiMoneySeed)
+		apiGroup.GET("/money/export", requireAdmin(), apiMoneyExport)
+		apiGroup.POST("/money/recurring", requireAdmin(), apiMoneyUpsertRecurring)
+		apiGroup.DELETE("/money/recurring", requireAdmin(), apiMoneyDeleteRecurring)
+		apiGroup.POST("/money/budget", requireAdmin(), apiMoneySetBudget)
+		apiGroup.POST("/money/fx-refresh", requireAdmin(), apiMoneyRefreshFX)
+		// Self health snapshot for Settings ▸ System (DB, disk, memory, uptime).
+		apiGroup.GET("/health/detailed", requireAdmin(), apiHealthDetailed)
+
 		apiGroup.GET("/digest/preview", apiDigestPreview)
 		apiGroup.POST("/digest/send", requireAdmin(), apiDigestSend)
 		apiGroup.POST("/ports/run", apiRunPortSurface)
-		apiGroup.POST("/php2shell/run", apiRunPhp2Shell)
 		apiGroup.GET("/ports", apiListHostPorts)
 		apiGroup.POST("/mcp/rotate-token", requireAdmin(), apiMCPRotateToken)
 		apiGroup.GET("/mcp/status", requireAdmin(), apiMCPStatus)
@@ -602,15 +658,18 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/pipeline/root-scan", apiRunRootPipeline)
 		apiGroup.POST("/ai/agent/chat", apiAgentChat)
 		apiGroup.GET("/ai/agent/sessions", apiAgentSessions)
+		apiGroup.DELETE("/ai/agent/sessions", apiAgentResetAll)
 		apiGroup.GET("/ai/agent/session/:id", apiAgentSessionHistory)
 		apiGroup.DELETE("/ai/agent/session/:id", apiAgentReset)
 		apiGroup.GET("/ai/agent/skills", apiAgentSkills)
 		apiGroup.GET("/cves", apiListCVEs)
 		apiGroup.GET("/cves/:id", apiGetCVE)
 		apiGroup.PATCH("/cves/:id/label", apiSetCVELabel)
-		// Edge-only routes (PoC-day pipeline, scope autopilot): present in the
-		// private edition, absent in public.
-		registerEdgeRoutes(apiGroup)
+		// PoC-day pipeline (radar PoC → template → targeted pass)
+		apiGroup.GET("/pocday", apiPocdayStatus)
+		apiGroup.GET("/pocday/:cve", apiPocdayRun)
+		apiGroup.POST("/pocday/:cve/run", requireAdmin(), apiPocdayRunNow)
+		apiGroup.PUT("/pocday/settings", requireAdmin(), apiPocdaySettings)
 		apiGroup.GET("/scans", apiListScans)
 		apiGroup.GET("/scans/:id/results/summary", ownScanOnly(apiScanResultsSummary))
 		apiGroup.GET("/scans/:id/results/files", ownScanOnly(apiScanResultFiles))
@@ -634,8 +693,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/scans/:id/resume", ownScanOnly(apiResumeScan))                   // SIGCONT a paused live process
 		apiGroup.POST("/scans/:id/resume-run", ownScanOnly(apiResumeScanFromCheckpoint)) // resume a failed/timed-out workflow from its last completed phase
 		apiGroup.POST("/scans/:id/rescan", ownScanOnly(apiRescan))
-		apiGroup.POST("/smarty/run", apiSmartyRun)
-		apiGroup.POST("/zammad/run", apiZammadRun)
 		apiGroup.POST("/scans/recount-findings", func(c *gin.Context) {
 			go utils.BackfillFindingsCounts()
 			c.JSON(http.StatusOK, gin.H{"status": "backfill started"})
@@ -682,6 +739,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/accounts/:id/toggle", apiToggleBBPAccount)
 		apiGroup.GET("/accounts/:id/check", requireAdmin(), apiCheckBBPAccount)
 		apiGroup.GET("/accounts/:id/reveal", requireAdmin(), apiRevealBBPAccount)
+		apiGroup.GET("/accounts/:id/totp", requireAdmin(), apiAccountTOTP)
 		apiGroup.GET("/config/reveal", requireAdmin(), apiRevealEnvSecret)
 		apiGroup.DELETE("/accounts/:id", apiDeleteBBPAccount)
 		// Program Lookup (keyword/domain → bug-bounty program) catalog
@@ -689,8 +747,30 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/assets/program-sync", apiProgramSync)
 		apiGroup.GET("/assets/catalog-status", apiCatalogStatus)
 		apiGroup.GET("/scope/programs", apiListPrograms)
+		// Normalized raw asset inventory. Admin-only: it contains private
+		// program visibility and out-of-scope entries as well as account labels.
+		apiGroup.GET("/programs/assets", requireAdmin(), apiListProgramAssets)
+		// bugbounty.sa — no platform API, so its programs are (re-)imported
+		// from the operator's Notion database on demand.
+		apiGroup.GET("/programs/sa", apiListBBSAPrograms)
+		apiGroup.POST("/programs/sa/refresh", requireAdmin(), apiRefreshBBSAPrograms)
+		apiGroup.GET("/programs/decisions", apiListProgramDecisions)
+		apiGroup.POST("/programs/decisions", apiCreateProgramDecision)
+		apiGroup.GET("/programs/decisions/export", apiExportProgramDecisions)
+		apiGroup.GET("/programs/intel", apiListProgramIntel)
+		apiGroup.POST("/programs/intel", apiSaveProgramIntel)
+		// Who can submit here — the accounts card on a finding. Admin-only: it names
+		// the operator's own accounts (and their emails), which the masked
+		// /accounts list is already gated on.
+		apiGroup.GET("/programs/accounts", requireAdmin(), apiProgramAccounts)
+		apiGroup.POST("/programs/accounts/check", requireAdmin(), apiProgramAccountsCheck)
 		apiGroup.POST("/scope/program-summaries", apiProgramScopeSummaries)
 		apiGroup.GET("/scope/watch-status", apiProgramWatchStatus)
+		apiGroup.GET("/scope/program-detail", apiProgramDetail)
+		apiGroup.GET("/scope/program-policy", apiProgramPolicy)
+		apiGroup.GET("/scope-autopilot", apiScopeAutopilotStatus)
+		apiGroup.POST("/scope-autopilot/config", requireAdmin(), apiScopeAutopilotConfig)
+		apiGroup.POST("/scope-autopilot/plan", requireAdmin(), apiScopeAutopilotPlan)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", requireAdmin(), apiProgramScopeDebug)
 		// AI finding validation & reporting
@@ -875,16 +955,36 @@ func rootHandler(c *gin.Context) {
 	})
 }
 
-// getMetricsSnapshot returns basic metrics for the API
+// apiProcessStart is when this process came up; it backs the "uptime" field of
+// /health and /metrics, which previously reported null because the snapshot
+// never carried the key the handler read.
+var apiProcessStart = time.Now()
+
+// getMetricsSnapshot returns basic metrics for the API.
+//
+// active_scans counts the scans this API process is tracking. The
+// scanner-side counters (utils.Metrics) are folded in alongside it: they were
+// being incremented by the domain and subdomain scanners and never read by
+// anything, so a CLI run's work was invisible here.
 func getMetricsSnapshot() map[string]interface{} {
 	ScansMutex.RLock()
 	activeCount := len(ActiveScans)
 	ScansMutex.RUnlock()
 
-	return map[string]interface{}{
-		"active_scans": activeCount,
-		"message":      "API running smoothly",
+	snap := utils.GetMetrics().GetSnapshot()
+	out := map[string]interface{}{
+		"active_scans":    activeCount,
+		"uptime":          int64(time.Since(apiProcessStart).Seconds()),
+		"version":         version.Version,
+		"message":         "API running smoothly",
+		"scans_started":   snap.TotalScans,
+		"scans_completed": snap.CompletedScans,
+		"scans_running":   snap.ActiveScans,
 	}
+	if !snap.LastScanTime.IsZero() {
+		out["last_scan_at"] = snap.LastScanTime.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 func healthHandler(c *gin.Context) {
@@ -921,307 +1021,6 @@ func cleanupHandler(c *gin.Context) {
 	})
 }
 
-func docsHandler(c *gin.Context) {
-	html := `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AutoAR API Documentation</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-            background: #0d1117;
-            color: #c9d1d9;
-            line-height: 1.6;
-            padding: 20px;
-        }
-        .container {
-            max-width: 1200px;
-            margin: 0 auto;
-        }
-        header {
-            border-bottom: 1px solid #30363d;
-            padding-bottom: 20px;
-            margin-bottom: 30px;
-        }
-        h1 {
-            color: #58a6ff;
-            font-size: 2.5em;
-            margin-bottom: 10px;
-        }
-        .version {
-            color: #8b949e;
-            font-size: 1.1em;
-        }
-        .endpoint {
-            background: #161b22;
-            border: 1px solid #30363d;
-            border-radius: 6px;
-            padding: 20px;
-            margin-bottom: 20px;
-        }
-        .method {
-            display: inline-block;
-            padding: 4px 12px;
-            border-radius: 3px;
-            font-weight: bold;
-            font-size: 0.85em;
-            margin-right: 10px;
-        }
-        .method.post { background: #238636; color: white; }
-        .method.get { background: #1f6feb; color: white; }
-        .endpoint-path {
-            font-family: 'Courier New', monospace;
-            font-size: 1.1em;
-            color: #58a6ff;
-            margin-bottom: 10px;
-        }
-        .description {
-            color: #8b949e;
-            margin-bottom: 15px;
-        }
-        .example {
-            background: #0d1117;
-            border: 1px solid #30363d;
-            border-radius: 4px;
-            padding: 15px;
-            margin-top: 10px;
-            overflow-x: auto;
-        }
-        .example code {
-            color: #c9d1d9;
-            font-family: 'Courier New', monospace;
-        }
-        .section {
-            margin-top: 40px;
-        }
-        .section-title {
-            color: #58a6ff;
-            font-size: 1.8em;
-            margin-bottom: 20px;
-            border-bottom: 1px solid #30363d;
-            padding-bottom: 10px;
-        }
-        a {
-            color: #58a6ff;
-            text-decoration: none;
-        }
-        a:hover {
-            text-decoration: underline;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <header>
-            <h1>AutoAR API Documentation</h1>
-            <div class="version">Version ` + version.Version + `</div>
-        </header>
-
-        <div class="section">
-            <h2 class="section-title">Base Information</h2>
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method get">GET</span> /</div>
-                <div class="description">API root endpoint - returns API information</div>
-            </div>
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method get">GET</span> /health</div>
-                <div class="description">Health check endpoint</div>
-            </div>
-        </div>
-
-        <div class="section">
-            <h2 class="section-title">Scan Endpoints</h2>
-            
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/subdomains</div>
-                <div class="description">Enumerate subdomains for a domain</div>
-                <div class="example">
-                    <code>curl -X POST http://localhost:8000/scan/subdomains \<br>
-&nbsp;&nbsp;-H "Content-Type: application/json" \<br>
-&nbsp;&nbsp;-d '{"domain": "example.com"}'</code>
-                </div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/livehosts</div>
-                <div class="description">Filter live hosts from subdomains</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/cnames</div>
-                <div class="description">Collect CNAME records for domain subdomains</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/urls</div>
-                <div class="description">Collect URLs and JS URLs</div>
-                <div class="example">
-                    <code>curl -X POST http://localhost:8000/scan/urls \<br>
-&nbsp;&nbsp;-H "Content-Type: application/json" \<br>
-&nbsp;&nbsp;-d '{"domain": "example.com", "skip_subdomain_enum": false}'</code>
-                </div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/clientside</div>
-                <div class="description">Client-side scan: JS secrets + client-side sink candidates (alias: /scan/js)</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/reflection</div>
-                <div class="description">Reflection scan (kxss)</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/nuclei</div>
-                <div class="description">Run Nuclei templates</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/tech</div>
-                <div class="description">Technology detection</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/ports</div>
-                <div class="description">Port scanning with Naabu</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/gf</div>
-                <div class="description">GF patterns scan</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/dns</div>
-                <div class="description">DNS scan (takeover or dangling-ip detection)</div>
-                <div class="example">
-                    <code>curl -X POST http://localhost:8000/scan/dns \<br>
-&nbsp;&nbsp;-H "Content-Type: application/json" \<br>
-&nbsp;&nbsp;-d '{"domain": "example.com", "dns_type": "takeover"}'</code>
-                </div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/s3</div>
-                <div class="description">S3 bucket scanning</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/github</div>
-                <div class="description">GitHub repository scanning</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/github_org</div>
-                <div class="description">GitHub organization scanning</div>
-            </div>
-
-            
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/ffuf</div>
-                <div class="description">FFuf web fuzzing</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/backup</div>
-                <div class="description">Backup file discovery</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/misconfig</div>
-                <div class="description">Cloud misconfiguration scanning</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /scan/zerodays</div>
-                <div class="description">Zerodays scan (CVE-2025-55182 React2Shell, CVE-2025-14847 MongoDB)</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method get">GET</span> /scan/:scan_id/status</div>
-                <div class="description">Get scan status by scan ID</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method get">GET</span> /scan/:scan_id/results</div>
-                <div class="description">Get scan results by scan ID</div>
-            </div>
-
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method get">GET</span> /scan/:scan_id/download</div>
-                <div class="description">Download scan results as archive</div>
-            </div>
-        </div>
-
-        <div class="section">
-            <h2 class="section-title">KeyHack Endpoints</h2>
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /keyhack/search</div>
-                <div class="description">Search for API keys</div>
-            </div>
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /keyhack/validate</div>
-                <div class="description">Validate API keys</div>
-            </div>
-        </div>
-
-        <div class="section">
-            <h2 class="section-title">Utility Endpoints</h2>
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method get">GET</span> /scans</div>
-                <div class="description">List all scans (active and completed)</div>
-            </div>
-            <div class="endpoint">
-                <div class="endpoint-path"><span class="method post">POST</span> /cleanup</div>
-                <div class="description">Clean up the entire results directory</div>
-                <div class="example">
-                    <code>curl -X POST http://localhost:8000/cleanup</code>
-                </div>
-            </div>
-        </div>
-
-        <div class="section">
-            <h2 class="section-title">Request Format</h2>
-            <div class="endpoint">
-                <div class="description">
-                    All POST endpoints accept JSON in the following format:
-                </div>
-                <div class="example">
-                    <code>{<br>
-&nbsp;&nbsp;"domain": "example.com",<br>
-&nbsp;&nbsp;"threads": 100,<br>
-&nbsp;&nbsp;"skip_subdomain_enum": false<br>
-}</code>
-                </div>
-            </div>
-        </div>
-
-        <div class="section">
-            <h2 class="section-title">Response Format</h2>
-            <div class="endpoint">
-                <div class="description">
-                    Successful scan initiation returns:
-                </div>
-                <div class="example">
-                    <code>{<br>
-&nbsp;&nbsp;"scan_id": "abc123...",<br>
-&nbsp;&nbsp;"status": "started",<br>
-&nbsp;&nbsp;"message": "Scan started for example.com",<br>
-&nbsp;&nbsp;"command": "autoar scan ..."<br>
-}</code>
-                </div>
-            </div>
-        </div>
-    </div>
-</body>
-</html>`
-	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(html))
-}
 func getScanStatus(c *gin.Context) {
 	scanID := c.Param("scan_id")
 
@@ -1362,8 +1161,13 @@ func generateScanID(c *gin.Context) string {
 }
 
 // storedCommand renders a scan's command line for persistence/display. Secrets
-// passed as argv are redacted so they can't be read back via /api/scans/:id —
-// keyhack validate takes the provider's API key as its last argument.
+// passed as argv are redacted so they can't be read back via /api/scans/:id.
+//
+// The one case this guarded — keyhack_validate, which took the provider's API
+// key as its last argument — no longer creates a scan at all: validation
+// renders a stored template in-process and never shells out. The redaction
+// stays because it is the safety net for any future scan type that takes a
+// secret in argv; scanType is kept for that reason.
 func storedCommand(scanType string, command []string) string {
 	redacted := append([]string(nil), command...)
 	if scanType == "keyhack_validate" && len(redacted) > 1 {

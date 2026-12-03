@@ -7,23 +7,17 @@
  <meta name="description" content="AutoAR — Automated Attack Surface Recon dashboard. Monitor domains, scans, R2 files and change events in real time." />
 
  <script>
- // Anti-flash: apply the stored theme before first paint (dark = default).
+ // Anti-flash: apply the stored theme before first paint. Light is the
+ // default; graphite (the :root palette, so no attribute) and midnight are
+ // the two dark themes. Midnight was missing here and flashed light.
  try {
- var t = localStorage.getItem("autoar_theme");
- if (t === "light") document.documentElement.setAttribute("data-theme", "light");
- } catch (e) { /* private mode */ }
+ var t = localStorage.getItem("autoar_theme") || "light";
+ if (t === "light" || t === "midnight") document.documentElement.setAttribute("data-theme", t);
+ } catch (e) { document.documentElement.setAttribute("data-theme", "light"); }
  </script>
  <link rel="stylesheet" href="/ui/styles.css" />
  <link rel="stylesheet" href="/ui/theme.css" />
  <link rel="icon" type="image/svg+xml" href="/ui/logo88.svg" />
- <style>
- /* Edition gating: the public edition hides edge-only controls (full-corpus
-    nuclei sweep, PoC-day race, scope autopilot). JS sets body[data-edition]. */
- body[data-edition="public"] [data-edition-private]{display:none!important;}
- body[data-edition="public"] .pd-col{display:none!important;}
- [data-edition-public]{display:none;}
- body[data-edition="public"] [data-edition-public]{display:block!important;}
- </style>
 </head>
 <body>
 
@@ -38,6 +32,7 @@
  <input class="search-input auth-input" id="auth-username" type="text" autocomplete="username" required placeholder="admin" />
  <label class="auth-label" for="auth-password">Password</label>
  <input class="search-input auth-input" id="auth-password" type="password" autocomplete="current-password" required placeholder="••••••••" />
+ <label class="auth-remember" for="auth-remember"><input type="checkbox" id="auth-remember" checked /> Remember this device for 30 days</label>
  <p id="auth-error" class="auth-error" role="alert"></p>
  <button type="submit" class="btn btn-primary auth-submit" id="auth-submit">Sign in</button>
  </form>
@@ -94,8 +89,6 @@
  <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
  <div class="nav-subitems" id="bb-subnav" role="menu">
- <div class="nav-subitem" id="nav-targets" data-label="Platforms" role="menuitem">Platforms</div>
- <div class="nav-subitem" id="nav-programs" data-label="Programs" role="menuitem">Programs</div>
  <div class="nav-subitem" id="nav-program-lookup" data-label="Program Lookup" role="menuitem">Program Lookup</div>
  <div class="nav-subitem" id="nav-cve-radar" data-label="CVE Radar" role="menuitem">CVE Radar</div>
  <div class="nav-subitem" id="nav-ports" data-label="Port Surface" role="menuitem">Port Surface</div>
@@ -103,12 +96,14 @@
  </div>
 
  <div class="nav-group">
- <div class="nav-item nav-group-head" id="nav-group-assets" data-label="Assets" aria-expanded="false">
+ <div class="nav-item nav-group-head" id="nav-group-assets" data-label="Asset Management" aria-expanded="false">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
- <span>Assets</span>
+ <span>Asset Management</span>
  <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
  <div class="nav-subitems" id="assets-subnav" role="menu">
+ <div class="nav-subitem" id="nav-targets" data-label="Platforms" role="menuitem">Platforms</div>
+ <div class="nav-subitem" id="nav-programs" data-label="Programs" role="menuitem">Programs</div>
  <div class="nav-subitem" id="nav-domains" data-label="Domains" role="menuitem">Domains</div>
  <div class="nav-subitem" id="nav-subdomains" data-label="Subdomains" role="menuitem">Subdomains<span class="nav-badge" id="subdomains-badge" style="display:none"></span></div>
  </div>
@@ -155,6 +150,7 @@
  <div class="nav-subitem" id="nav-r2" data-label="R2 Browser" role="menuitem">R2 Browser</div>
  <div class="nav-subitem" id="nav-report-templates" data-label="Report Templates" role="menuitem">Report Templates</div>
  <div class="nav-subitem" id="nav-settings" data-label="Settings" role="menuitem">Settings</div>
+ <div class="nav-subitem" id="nav-money" data-label="Money Management" role="menuitem">Money</div>
  </div>
  </div>
  </div>
@@ -186,6 +182,16 @@
  <header class="topbar">
  <div class="topbar-title" id="topbar-title">Overview</div>
  <div class="topbar-actions">
+ <div class="notif-wrap" id="notif-wrap" style="display:none">
+ <button class="btn btn-ghost notif-bell" id="notif-bell" title="Notifications" aria-label="Notifications">
+ <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+ <span class="notif-badge" id="notif-badge" hidden>0</span>
+ </button>
+ <div class="notif-panel" id="notif-panel" hidden>
+ <div class="notif-head"><b>Notifications</b><button type="button" class="tri-link" id="notif-readall">Mark all read</button></div>
+ <div class="notif-list" id="notif-list"><div class="notif-empty">No notifications</div></div>
+ </div>
+ </div>
  <button id="theme-toggle-btn" class="btn btn-ghost" title="Toggle light/dark mode"
  style="font-size:14px;padding:4px 10px;margin-right:8px" onclick="window.toggleTheme()">Theme</button>
  <span class="topbar-time" id="topbar-time"></span>
@@ -278,7 +284,7 @@
  </div>
  <div class="card-body change-feed" id="recent-changes-feed">
  <div class="empty-state">
- <div class="empty-icon">...</div>
+ <div class="empty-icon"></div>
  <div class="empty-title">Loading…</div>
  </div>
  </div>
@@ -292,32 +298,33 @@
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-scans">
 
- <div class="view-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
- <div>
+ <div class="view-header">
+ <div class="view-head-main">
  <h1 class="view-title">Scans</h1>
  <div class="view-subtitle">Active and recent scan history</div>
  </div>
- <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
- <button id="scans-new-btn" class="btn btn-primary" style="font-size:13px;padding:9px 20px;gap:8px;display:flex;align-items:center;font-weight:700;background:linear-gradient(135deg,var(--accent-primary-dim),var(--accent-secondary-dim));color:var(--text-primary);border-color:rgba(255,255,255,0.18)" onclick="openLaunchWizard()">
- ＋ New Scan
- </button>
+ <div class="view-head-actions">
+ <button id="scans-new-btn" class="btn btn-primary" onclick="openLaunchWizard()">New scan</button>
  </div>
  </div>
 
  <div id="scans-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
 
- <div id="discovered-assets-panel" style="margin-top:26px">
- <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
- <h3 style="font-size:14px;margin:0"> Recently discovered assets <span style="font-weight:400;color:var(--text-faint);font-size:12px">(last 7 days)</span></h3>
- <button class="btn btn-ghost" style="font-size:11px;padding:4px 10px" onclick="window.loadDiscoveredAssets()">Refresh</button>
+ <!-- Was a bare h3 over a table; it is a card like every other panel now. -->
+ <div class="card" id="discovered-assets-panel" style="margin-top:26px">
+ <div class="card-header">
+ <div class="card-title">Recently discovered assets <span style="font-weight:400;color:var(--text-faint);font-size:12px">(last 7 days)</span></div>
+ <button class="btn btn-ghost btn-sm" onclick="window.loadDiscoveredAssets()">Refresh</button>
  </div>
+ <div class="card-body">
  <div class="table-wrap">
  <table class="table">
  <thead><tr><th>Asset</th><th>Root</th><th>Live</th><th>URL</th><th>Discovered</th></tr></thead>
- <tbody id="discovered-assets-rows"><tr><td colspan="5" style="color:#7f8c8d">Loading…</td></tr></tbody>
+ <tbody id="discovered-assets-rows"><tr><td colspan="5" style="color:var(--text-muted)">Loading…</td></tr></tbody>
  </table>
+ </div>
  </div>
  </div>
 
@@ -328,24 +335,27 @@
  <!-- VIEW: Scan results (deep link /scans/:id) -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-scan-detail">
- <div class="view-header" style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;justify-content:space-between">
- <div>
+ <div class="view-header">
+ <div class="view-head-main">
  <button type="button" class="btn btn-ghost" id="scan-detail-back" style="margin-bottom:8px"> Back</button>
  <h1 class="view-title" id="scan-detail-title">Scan results</h1>
  <div class="view-subtitle" id="scan-detail-sub"></div>
  <div class="scan-detail-desc" id="scan-detail-desc" hidden></div>
  </div>
- <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
- <button type="button" class="btn btn-ghost" id="scan-detail-edit-btn" style="display:none;font-size:12px" title="Edit title and description">Edit</button>
- <button type="button" class="btn btn-ghost" id="scan-detail-export-csv-btn" style="font-size:12px;min-width:108px;border-color:var(--accent-cyan);color:var(--accent-cyan)"> Export CSV</button>
+ <div class="view-head-actions">
+ <!-- Five of these were tinted a different colour inline, so the row read as
+      five unrelated priorities. Colour is reserved for the destructive one;
+      Send to Findings is the action worth leading with. -->
+ <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-edit-btn" style="display:none" title="Edit title and description">Edit</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-export-csv-btn">Export CSV</button>
  <button type="button" class="scan-control-btn-r2" id="scan-detail-r2-btn" style="display:none;min-width:108px">Browse R2</button>
- <button type="button" class="btn btn-ghost" id="scan-detail-triage-btn" style="display:none;font-size:12px;min-width:108px;border-color:rgba(129,140,248,.4);color:var(--accent-purple)" title="Record this scan's vulnerability hits in Findings and have the AI review them">Send to Findings</button>
- <button type="button" class="btn btn-ghost" id="scan-detail-rescan-btn" style="display:none;font-size:12px;min-width:108px;border-color:rgba(52,211,153,.4);color:var(--accent-emerald)" onclick="document.getElementById('scan-detail-rescan-btn')._rescan && document.getElementById('scan-detail-rescan-btn')._rescan()"> Rescan</button>
- <button type="button" class="btn btn-ghost" id="scan-detail-delete-btn" style="font-size:12px;min-width:108px;border-color:rgba(248,113,113,.4);color:var(--accent-red)"> Delete</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-rescan-btn" style="display:none" onclick="document.getElementById('scan-detail-rescan-btn')._rescan && document.getElementById('scan-detail-rescan-btn')._rescan()">Rescan</button>
+ <button type="button" class="btn btn-ghost btn-sm is-danger" id="scan-detail-delete-btn">Delete</button>
+ <button type="button" class="btn btn-primary btn-sm" id="scan-detail-triage-btn" style="display:none" title="Record this scan's vulnerability hits in Findings and have the AI review them">Send to Findings</button>
  </div>
  </div><!-- /view-header -->
  <div id="scan-detail-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div><!-- /view-scan-detail -->
 
@@ -362,10 +372,12 @@
 
  <div class="filter-bar" id="filter-bar-domains">
  <input class="search-input" id="domain-search" placeholder="Search domains…" autocomplete="off" />
+ <!-- A count on the right: the bar held one small box and read as an empty band. -->
+ <span id="domains-count" style="margin-left:auto;font-size:12px;color:var(--text-muted)"></span>
  </div>
 
  <div id="domains-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
 
  </div><!-- /view-domains -->
@@ -375,33 +387,26 @@
  <!-- VIEW: Subdomains -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-subdomains">
- <div class="view-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
- <div>
+ <div class="view-header">
+ <div class="view-head-main">
  <h1 class="view-title">Subdomains</h1>
  <div class="view-subtitle">All discovered subdomains across every domain</div>
  </div>
- <div style="display:flex;gap:12px;align-items:center">
- <button id="run-nuclei-btn" class="btn btn-primary" style="font-size:12px;padding:7px 16px;gap:6px;display:flex;align-items:center;background:var(--accent-purple-dim);color:var(--accent-purple);border-color:rgba(168,85,247,0.3)" onclick="promptRunGlobalNuclei()">
- Run Nuclei Template
- </button>
- <button id="root-pipeline-btn" class="btn btn-primary" style="font-size:12px;padding:7px 16px;gap:6px;display:flex;align-items:center;background:var(--accent-emerald-dim);color:var(--accent-emerald);border-color:rgba(16,185,129,0.3)" onclick="promptRootPipeline()">
- Root Pipeline
- </button>
+ <!-- One primary (the pipeline is the headline job); the rest are ghosts.
+      They used to be four primaries, each tinted a different colour inline,
+      which read as four equally important and unrelated actions. -->
+ <div class="view-head-actions">
  <div id="cnames-progress" style="display:none;align-items:center;font-size:12px;color:var(--text-muted);font-family:'JetBrains Mono',monospace">
  ... <span id="cnames-progress-text">0/0</span>
  </div>
- <button id="retry-cnames-btn" class="btn btn-primary" style="font-size:12px;padding:7px 16px;gap:6px;display:flex;align-items:center" onclick="promptRetryCnames()">
- Resolve Missing CNAMEs
- </button>
- <button id="copy-all-subs-btn" class="btn btn-ghost" style="font-size:12px;padding:7px 16px;gap:6px;display:flex;align-items:center">
- Copy All Subdomains
- </button>
- <button id="import-subs-btn" class="btn btn-primary" style="font-size:12px;padding:7px 16px;gap:6px;display:flex;align-items:center" onclick="promptImportSubdomains()">
- Import Subdomains
- </button>
+ <button id="copy-all-subs-btn" class="btn btn-ghost btn-sm">Copy all</button>
+ <button id="retry-cnames-btn" class="btn btn-ghost btn-sm" onclick="promptRetryCnames()">Resolve missing CNAMEs</button>
+ <button id="run-nuclei-btn" class="btn btn-ghost btn-sm" onclick="promptRunGlobalNuclei()">Run nuclei template</button>
+ <button id="import-subs-btn" class="btn btn-ghost btn-sm" onclick="promptImportSubdomains()">Import subdomains</button>
+ <button id="root-pipeline-btn" class="btn btn-primary btn-sm" onclick="promptRootPipeline()">Root pipeline</button>
  </div>
  </div>
- <div class="filter-bar" id="filter-bar-subdomains" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+ <div class="filter-bar" id="filter-bar-subdomains">
  <input class="search-input" id="subdomains-search" placeholder="Search by subdomain or root…" autocomplete="off" style="flex:2;min-width:200px" />
  <select class="search-input" id="subdomains-status-filter" style="flex:1;min-width:140px;cursor:pointer">
  <option value="0" selected>Any Status</option>
@@ -422,7 +427,7 @@
  </label>
  </div>
  <div id="subdomains-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div><!-- /view-subdomains -->
 
@@ -513,8 +518,16 @@
  <div class="view-subtitle">Bug bounty program monitor across platforms</div>
  </div>
 
- <div class="filter-bar" style="gap:8px;flex-wrap:wrap;">
- <select id="programs-platform-filter" onchange="window.ProgramsPage.loadPrograms()" style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:7px 12px;color:var(--text-primary);font-size:12px;outline:none;">
+ <div style="display:flex;gap:6px;margin-bottom:12px;" role="group" aria-label="Programs view">
+ <button id="programs-tab-programs" class="btn btn-primary btn-sm" type="button" aria-pressed="true" onclick="window.ProgramAssetsPage.showPrograms()">Programs</button>
+ <button id="programs-tab-assets" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" onclick="window.ProgramAssetsPage.showAssets()">Asset Inventory</button>
+ </div>
+
+ <div id="programs-main-panel">
+ <div class="filter-bar">
+ <!-- The inline white-alpha fill and border left this select all but
+      invisible on the light theme; it takes the shared control chrome. -->
+ <select id="programs-platform-filter" class="search-input" onchange="window.ProgramsPage.loadPrograms()" style="flex:none">
  <option value="all">All Platforms</option>
  <option value="h1">HackerOne</option>
  <option value="bc">Bugcrowd</option>
@@ -522,13 +535,57 @@
  <option value="ha">HackAdvisor (external)</option>
  </select>
  <input class="search-input" id="programs-search" placeholder="Search programs…" autocomplete="off" oninput="window.ProgramsPage.onSearch()" />
+ <select class="filter-select" id="programs-creds-filter" style="display:none;" onchange="window.ProgramsPage.setCredsFilter(this.value)" title="Filter by test-credential state">
+            <option value="">All programs</option>
+            <option value="any">Has credentials</option>
+            <option value="claimed">Claimed — usable now</option>
+            <option value="pending">Requested / pending</option>
+          </select>
+ <!-- .btn-secondary does not exist in the sheet, so this rendered as a bare
+      .btn with no chrome at all. -->
+ <button type="button" id="programs-scan-creds" class="btn btn-ghost btn-sm" style="display:none" onclick="window.ProgramsPage.scanCreds(this)" title="Discover + refresh test credentials across your accounts">Sync credentials</button>
  </div>
 
  <div id="programs-watch-status" style="margin-bottom:12px;"></div>
- <div id="programs-autopilot" data-edition-private style="margin-bottom:12px;"></div>
+ <div id="programs-halloffame" style="margin-bottom:12px;"></div>
+ <div id="programs-autopilot" style="margin-bottom:12px;"></div>
  <div id="programs-stats-bar" style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;margin-bottom:12px;font-size:12px;color:var(--text-muted);"></div>
  <div id="programs-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading programs…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading programs…</div></div>
+ </div>
+ </div><!-- /programs-main-panel -->
+
+ <div id="programs-assets-panel" style="display:none;">
+ <div class="filter-bar" style="margin-bottom:12px;">
+ <input class="search-input" id="program-assets-search" style="flex:1;min-width:220px;" placeholder="Search asset, program or account…" autocomplete="off" aria-label="Search asset inventory" oninput="window.ProgramAssetsPage.onSearch()" />
+ <select id="program-assets-platform-filter" class="filter-select" aria-label="Filter assets by platform" onchange="window.ProgramAssetsPage.setFilter()">
+ <option value="all">All platforms</option><option value="h1">HackerOne</option><option value="ywh">YesWeHack</option><option value="bc">Bugcrowd</option><option value="it">Intigriti</option>
+ </select>
+ <select id="program-assets-scope-filter" class="filter-select" aria-label="Filter assets by scope" onchange="window.ProgramAssetsPage.setFilter()">
+ <option value="all">All scope</option><option value="in">In scope</option><option value="out">Out of scope</option>
+ </select>
+ <select id="program-assets-type-filter" class="filter-select" aria-label="Filter assets by type" onchange="window.ProgramAssetsPage.setFilter()">
+ <option value="all">All asset types</option><option value="web">Web</option><option value="ios">iOS</option><option value="android">Android</option><option value="desktop">Desktop</option><option value="api">API</option><option value="source_code">Source Code</option><option value="smart_contract">Smart Contract</option><option value="hardware">Hardware</option><option value="ai_model">AI Model</option><option value="ip_range">IP / CIDR</option><option value="other">Other</option>
+ </select>
+ <select id="program-assets-account-filter" class="filter-select" aria-label="Filter assets by account" onchange="window.ProgramAssetsPage.setFilter()"><option value="all">All accounts</option></select>
+ <select id="program-assets-present-filter" class="filter-select" aria-label="Filter current or removed assets" onchange="window.ProgramAssetsPage.setFilter()">
+ <option value="current">Current assets</option><option value="all">Current + removed</option><option value="removed">Removed only</option>
+ </select>
+ <button type="button" class="btn btn-ghost btn-sm" onclick="window.ProgramAssetsPage.setFilter()">Reload</button>
+ <button type="button" class="btn btn-ghost btn-sm" onclick="window.ProgramAssetsPage.resetFilters()">Reset</button>
+ </div>
+ <div id="program-assets-summary" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:12px;font-size:12px;color:var(--text-muted);">Cross-account typed assets, including mobile, desktop and OOS scope</div>
+ <div id="program-assets-container" style="min-height:180px;" aria-live="polite">
+ <div class="empty-state"><div class="empty-title">Loading assets…</div></div>
+ </div>
+ <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;">
+ <span id="program-assets-page-status" style="font-size:11px;color:var(--text-muted);">0–0 of 0</span>
+ <div style="display:flex;gap:6px;">
+ <button id="program-assets-prev" type="button" class="btn btn-ghost btn-sm" disabled onclick="window.ProgramAssetsPage.prevPage()">Previous</button>
+ <button id="program-assets-next" type="button" class="btn btn-ghost btn-sm" disabled onclick="window.ProgramAssetsPage.nextPage()">Next</button>
+ </div>
+ </div>
+ <div style="margin-top:8px;font-size:11px;color:var(--text-faint);">Inventory reloads are read-only. Use Program Lookup to sync the latest platform scope.</div>
  </div>
  </div><!-- /view-programs -->
 
@@ -539,10 +596,10 @@
  <div class="view" id="view-program-lookup">
  <div class="view-header">
  <h1 class="view-title">Program Lookup</h1>
- <div class="view-subtitle">Find the bug-bounty program for a keyword or domain — your accounts + public aggregator (paying programs only)</div>
+ <div class="view-subtitle">Find the program for a keyword or domain — your accounts (bounty + vulnerability-disclosure) + public aggregator</div>
  </div>
 
- <div class="filter-bar" style="gap:8px;flex-wrap:wrap;align-items:center;">
+ <div class="filter-bar">
  <input class="search-input" id="plookup-search" placeholder="Company keyword or domain (e.g. acme, api.acme.com)…" autocomplete="off"
  onkeydown="if(event.key==='Enter'){window.programLookupSearch();}" style="flex:1;min-width:260px;" />
  <button class="btn btn-primary" onclick="window.programLookupSearch()">Search</button>
@@ -551,7 +608,7 @@
 
  <div id="plookup-status" style="margin-bottom:12px;font-size:12px;color:var(--text-muted);"></div>
  <div id="plookup-results">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Search a keyword or domain to find its bug-bounty program</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Search a keyword or domain to find its bug-bounty program</div></div>
  </div>
  </div><!-- /view-program-lookup -->
 
@@ -560,15 +617,14 @@
  <div class="view" id="view-cve-radar">
  <div class="view-header">
  <h1 class="view-title">CVE Radar</h1>
- <div class="view-subtitle" data-edition-private>Every CVE the radar tracks, and the PoC-day race: public PoC → template (official, PR or AI-written) → targeted pass on the hosts running the product</div>
- <div class="view-subtitle" data-edition-public>Every CVE the radar tracks — published CVEs with severity, attack vector, PoC availability and whether a detection template exists, with Discord alerts for your watched products.</div>
+ <div class="view-subtitle">Every CVE the radar tracks, and the PoC-day race: public PoC → template (official, PR or AI-written) → targeted pass on the hosts running the product</div>
  </div>
 
- <div class="tri-kpis" id="cveradar-pipeline" data-edition-private aria-live="polite"></div>
- <div class="tri-status cvr-auto" id="cveradar-auto" data-edition-private></div>
- <div class="cvr-note" id="cveradar-pipeline-note" data-edition-private></div>
+ <div class="tri-kpis" id="cveradar-pipeline" aria-live="polite"></div>
+ <div class="tri-status cvr-auto" id="cveradar-auto"></div>
+ <div class="cvr-note" id="cveradar-pipeline-note"></div>
 
- <div class="filter-bar" style="gap:8px;flex-wrap:wrap;align-items:center;">
+ <div class="filter-bar">
  <input class="search-input" id="cveradar-q" placeholder="CVE id or description…" autocomplete="off" style="flex:1;min-width:220px;" />
  <select id="cveradar-poc" style="min-width:110px">
  <option value="">PoC: any</option>
@@ -601,11 +657,11 @@
  <table class="table">
  <thead>
  <tr>
- <th>CVE</th><th>Severity</th><th>Vector</th><th>PoC</th><th>Template</th><th class="pd-col">PoC-day</th><th>Ran before</th><th>Seen</th><th>Description</th>
+ <th>CVE</th><th>Severity</th><th>Vector</th><th>PoC</th><th>Template</th><th>PoC-day</th><th>Ran before</th><th>Seen</th><th>Description</th>
  </tr>
  </thead>
  <tbody id="cveradar-rows">
- <tr><td colspan="9" style="color:#7f8c8d">Loading…</td></tr>
+ <tr><td colspan="9" style="color:var(--text-muted)">Loading…</td></tr>
  </tbody>
  </table>
  </div>
@@ -619,34 +675,29 @@
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-findings">
  <div id="fx-root">
- <div class="tri-head">
- <div class="tri-headinfo">
+ <!-- The one page that had a header of its own (.tri-head). It now uses the
+      shared .view-header, so it lines up with every other view, and the four
+      equal-weight buttons became one primary plus three ghosts. -->
+ <div class="view-header">
+ <div class="view-head-main">
  <h1 class="view-title">Findings</h1>
+ <div class="view-subtitle">Every finding the scans and the AI review turned up, from first sighting to submitted report</div>
  <div class="tri-statusline"><span class="tri-status" id="fx-status"></span><span class="tri-lastrun" id="fx-lastrun"></span></div>
  </div>
- <div class="tri-headactions">
- <button type="button" class="btn" id="fx-import-btn">Import scan</button>
- <button type="button" class="btn" id="fx-sync-reports-btn" title="Pull submitted reports from HackerOne, YesWeHack and other configured platform accounts">Sync reports</button>
- <button type="button" class="btn btn-primary" id="findings-add-btn">Add finding</button>
- <button type="button" class="btn btn-ghost" id="fx-refresh-btn">Refresh</button>
+ <div class="view-head-actions">
+ <button type="button" class="btn btn-ghost btn-sm" id="fx-refresh-btn">Refresh</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="fx-import-btn">Import scan</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="fx-sync-reports-btn" title="Pull submitted reports from HackerOne, YesWeHack and other configured platform accounts">Sync reports</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="findings-bulk-btn" title="Paste a batch of write-ups — program, links and report body included">Bulk add</button>
+ <button type="button" class="btn btn-primary btn-sm" id="findings-add-btn">Add finding</button>
  </div>
  </div>
- <div class="tri-kpis" id="fx-kpis" aria-live="polite"></div>
- <div class="tri-toolbar fx-toolbar">
- <div class="tri-seg" role="group" aria-label="Filter by verdict" title="One verdict per finding: your label, else the workflow status (Validated … Resolved count as true positives, Rejected as false positive), else the AI review. Ready to file is the queue of confirmed findings not filed yet.">
- <button type="button" class="active" data-fx-ai="">All <span class="n">–</span></button>
- <button type="button" data-fx-ai="reportable">Ready to file <span class="n">–</span></button>
- <button type="button" data-fx-ai="needs_manual_review">Needs review <span class="n">–</span></button>
- <button type="button" data-fx-ai="unreviewed">Not reviewed <span class="n">–</span></button>
- <button type="button" data-fx-ai="false_positive">False positive <span class="n">–</span></button>
- </div>
+ <div class="fx-stagebar" id="fx-kpis" role="group" aria-label="Filter by stage" aria-live="polite" title="Every finding has one stage — the same label shows in its row. Click a stage to filter."></div>
+ <div class="filter-bar fx-toolbar">
  <div class="fx-filters">
- <input class="search-input" id="fx-search" placeholder="Search title, host, CVE…" aria-label="Search findings" autocomplete="off" />
- <select id="fx-status-filter" aria-label="Status">
- <option value="">Any status</option><option value="discovered">New</option><option value="validated">Validated</option>
- <option value="drafted">Drafted</option><option value="approved">Approved</option><option value="submitted">Submitted</option>
- <option value="resolved">Resolved</option><option value="dup">Duplicate</option><option value="rejected">Rejected</option><option value="wontfix">Won't fix</option>
- </select>
+ <input class="search-input" id="fx-search" placeholder="Search anything…" aria-label="Search findings" title="Matches any field: title, host, program, notes, scan id, the AI&#39;s reason, the drafted report. Several words must all appear, each one anywhere." autocomplete="off" />
+ <input id="fx-target-filter" class="fx-program-search" type="search" list="fx-target-list" placeholder="Target…" aria-label="Filter by target domain" title="One target and every subdomain under it" autocomplete="off" spellcheck="false">
+ <datalist id="fx-target-list"></datalist>
  <select id="fx-severity-filter" aria-label="Severity">
  <option value="">Any severity</option><option value="critical">Critical</option><option value="high">High</option>
  <option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option>
@@ -656,15 +707,14 @@
  <option value="misconfig">Misconfig</option><option value="dns-takeover">DNS takeover</option><option value="exposure">Secrets / exposure</option>
  <option value="dalfox">Dalfox XSS</option><option value="sqlmap">SQLMap</option><option value="depconf">Dependency confusion</option>
  <option value="buckets">Buckets</option><option value="firebase">Firebase</option><option value="mcp-server">MCP servers</option>
- <option value="backup">Backups</option><option value="aem">AEM</option>
- <option value="platform-report">Platform reports</option>
+ <option value="backup">Backups</option><option value="aem">AEM</option><option value="php2shell">php2shell (CVE-2026-109618/19)</option>
+<option value="platform-report">Platform reports</option>
  </select>
  <input id="fx-program-filter" class="fx-program-search" type="search" list="fx-program-list" placeholder="Program…" aria-label="Search programs" title="Search programs" autocomplete="off" spellcheck="false">
  <datalist id="fx-program-list"></datalist>
  <select id="fx-platform-filter" aria-label="Platform"><option value="">All platforms</option></select>
  <select id="fx-report-filter" aria-label="Report link"><option value="">Report link: any</option><option value="1">Has report link</option><option value="0">No report link</option></select>
  <button type="button" class="tri-chip fx-closed-toggle" id="fx-closed-toggle" data-on="0" aria-pressed="false" hidden>Show closed</button>
- <button type="button" class="tri-chip fx-remind-toggle" id="fx-remind-toggle" data-on="0" aria-pressed="false" title="Show only findings whose reminder is due">⏰ Due</button>
  <span class="fx-scanchip" id="fx-scan-chip" hidden>Scan <b></b> <button type="button" class="tri-link" data-fx-scanclear aria-label="Show all scans">×</button></span>
  </div>
  </div>
@@ -679,26 +729,38 @@
  <!-- VIEW: Port surface -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-ports">
- <div class="view-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
- <div>
+ <div class="view-header">
+ <div class="view-head-main">
  <h1 class="view-title">Port Surface</h1>
  <div class="view-subtitle">Open ports across the corpus — unlocks network/appliance CVEs (NetScaler, WinBox, consoles)</div>
  </div>
- <div style="display:flex;gap:10px;align-items:center">
- <input id="ports-host-filter" class="search-input" placeholder="filter host…" style="width:180px;font-size:12px" />
- <input id="ports-port-filter" class="search-input" placeholder="port" style="width:80px;font-size:12px" />
- <button class="btn btn-ghost" style="font-size:12px" onclick="window.loadPortsSurface()">Filter</button>
- <button class="btn btn-primary" style="font-size:12px" onclick="window.startPortSurfaceScan()"> Scan corpus</button>
+ <div class="view-head-actions">
+ <button class="btn btn-primary btn-sm" onclick="window.startPortSurfaceScan()">Scan corpus</button>
  </div>
  </div>
- <div style="margin-bottom:10px;font-size:12px;color:var(--text-muted)"><b id="ports-count">0</b> open port(s) recorded</div>
+ <!-- The filters used to sit in the header as two unlabelled boxes beside the
+      scan button, so a destructive-looking corpus scan shared a cluster with
+      a text filter. They are a labelled bar of their own now. -->
+ <div class="filter-bar">
+ <div class="filter-field" style="flex:1;min-width:200px">
+ <label for="ports-host-filter">Host</label>
+ <input id="ports-host-filter" class="search-input" placeholder="Any host…" autocomplete="off" />
+ </div>
+ <div class="filter-field">
+ <label for="ports-port-filter">Port</label>
+ <input id="ports-port-filter" class="search-input" placeholder="Any" style="width:90px;flex:none" autocomplete="off" />
+ </div>
+ <button class="btn btn-ghost btn-sm" onclick="window.loadPortsSurface()">Apply</button>
+ <span style="margin-left:auto;font-size:12px;color:var(--text-muted)"><b id="ports-count">0</b> open port(s) recorded</span>
+ </div>
  <div class="table-wrap">
  <table class="table">
  <thead><tr><th>Host</th><th>Port</th><th>Protocol</th><th>First seen</th><th>Last seen</th></tr></thead>
- <tbody id="ports-rows"><tr><td colspan="5" style="color:#7f8c8d">No port data yet — run a port-surface scan (top-100 ports over all live hosts).</td></tr></tbody>
+ <tbody id="ports-rows"><tr><td colspan="5" style="color:var(--text-muted)">No port data yet — run a port-surface scan (top-100 ports over all live hosts).</td></tr></tbody>
  </table>
  </div>
  </div><!-- /view-ports -->
+
 
 
 
@@ -716,7 +778,10 @@
  <div class="agent-shell">
  <aside class="agent-side" aria-label="Chats">
  <button type="button" id="agent-new-session-btn" class="btn btn-primary agent-new">New chat</button>
- <div class="agent-side-label">History</div>
+ <div class="agent-side-label-row">
+ <span class="agent-side-label">History</span>
+ <button type="button" id="agent-clear-all-btn" class="agent-clear-all" title="Delete all chats">Clear all</button>
+ </div>
  <div id="agent-session-list" class="agent-session-list"></div>
  </aside>
  <section class="agent-chat" aria-label="Conversation">
@@ -739,7 +804,7 @@
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-keyhacks">
  <div class="view-header">
- <h1 class="view-title"> Keyhacks</h1>
+ <h1 class="view-title">Keyhacks</h1>
  <div class="view-subtitle">API key validation templates and usage guides</div>
  </div>
 
@@ -748,7 +813,7 @@
  </div>
 
  <div id="keyhacks-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div><!-- /view-keyhacks -->
 
@@ -823,7 +888,7 @@
  </div></div></div>
  </div>
  <div id="monitor-url-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div>
  </div></div>
@@ -874,7 +939,7 @@
  </div></div></div>
  </div>
  <div id="monitor-sub-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div>
  </div></div>
@@ -915,7 +980,7 @@
  </div></div></div>
  </div>
  <div id="monitor-hunter-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div>
  </div></div>
@@ -933,7 +998,7 @@
  </div>
  <div class="acc-panel open" id="acc-panel-changes"><div class="acc-inner">
  <div class="card-body change-feed" id="monitor-changes-feed">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div></div>
  </div>
@@ -972,7 +1037,7 @@
  <button type="button" id="r2-delete-selected" class="btn btn-ghost" style="display:none"> Delete selected</button>
  </div>
  <div id="r2-files-list">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div>
  </div>
@@ -992,7 +1057,7 @@
  </div>
 
  <div id="settings-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
 
  </div><!-- /view-settings -->
@@ -1050,18 +1115,35 @@
  <!-- VIEW: Report Templates -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-report-templates">
+ <!-- The three buttons used to be rendered by the page script in a row of
+      their own between the filter bar and the list, at a different height
+      from every other page's actions. -->
  <div class="view-header">
- <h1 class="view-title"> Report Templates</h1>
+ <div class="view-head-main">
+ <h1 class="view-title">Report Templates</h1>
  <div class="view-subtitle">Manage and generate report templates</div>
  </div>
+ <div class="view-head-actions">
+ <button class="btn btn-ghost btn-sm" onclick="exportReportTemplates()">Export JSON</button>
+ <button class="btn btn-ghost btn-sm" onclick="triggerImportReportTemplates()">Import JSON</button>
+ <button class="btn btn-primary btn-sm" onclick="openReportTemplateModal()">Add template</button>
+ </div>
+ </div>
  <div class="filter-bar">
- <input class="search-input" id="report-templates-search" placeholder="Search templates..." autocomplete="off" />
+ <input class="search-input" id="report-templates-search" placeholder="Search templates…" autocomplete="off" />
  </div>
  <input id="report-templates-import-file" type="file" accept="application/json,.json" style="display:none" onchange="handleImportReportTemplatesFile(event)" />
  <div id="report-templates-container">
- <div class="empty-state"><div class="empty-icon">...</div><div class="empty-title">Loading…</div></div>
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div><!-- /view-report-templates -->
+
+ <!-- ══════════════════════════════════════════════════════════════════ -->
+ <!-- VIEW: Money Management -->
+ <!-- ══════════════════════════════════════════════════════════════════ -->
+ <div class="view" id="view-money">
+ <div class="empty-state"><div class="empty-icon"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></div><div class="empty-title">Loading…</div></div>
+ </div><!-- /view-money -->
 
  </div><!-- /content -->
  </div><!-- /main -->
@@ -1073,7 +1155,7 @@
  transition: background 0.15s ease;
 }
 .clickable-row:hover {
- background-color: rgba(255, 255, 255, 0.05);
+ background-color: var(--bg-card-hover);
 }
 </style>
 
@@ -1081,7 +1163,7 @@
 <div id="modal-report-template" class="auth-gate" style="display:none" aria-modal="true" role="dialog">
  <div class="auth-card" style="width: 95%; max-width: 1200px; padding: 24px; height: 90vh; display: flex; flex-direction: column; overflow: hidden;">
  <div class="view-header" style="margin-bottom: 20px; flex-shrink: 0;">
- <h2 class="view-title" id="report-template-modal-title"> Edit Template</h2>
+ <h2 class="view-title" id="report-template-modal-title">Edit template</h2>
  <div class="view-subtitle">Markdown format supported with real-time preview</div>
  </div>
 
@@ -1117,8 +1199,7 @@
 <div id="nuclei-modal" class="auth-gate" style="display:none; z-index: 1000;" aria-modal="true" role="dialog">
  <div class="auth-card" style="max-width: 600px; width: 90%; max-height: 85vh; display: flex; flex-direction: column;">
  <h2 class="auth-title" style="margin-bottom: 8px;">Run Global Nuclei Scan</h2>
- <p class="auth-sub" data-edition-private style="margin-bottom: 20px;">Runs against <strong>all live hosts in the database</strong> (their stored <code>https://</code> URLs) — no httpx re-probing. Enter a Nuclei template path/ID, OR paste raw YAML template code.</p>
- <p class="auth-sub" data-edition-public style="margin-bottom: 20px;">Runs against the <strong>hosts whose fingerprint matches the template&rsquo;s tech tags</strong> (their stored <code>https://</code> URLs) — no httpx re-probing. Enter a Nuclei template path/ID, OR paste raw YAML template code.</p>
+ <p class="auth-sub" style="margin-bottom: 20px;">Runs against <strong>all live hosts in the database</strong> (their stored <code>https://</code> URLs) — no httpx re-probing. Enter a Nuclei template path/ID, OR paste raw YAML template code.</p>
 
  <div style="display: flex; flex-direction: column; flex: 1; min-height: 0;">
  <textarea id="nuclei-template-input" class="search-input auth-input"
@@ -1127,8 +1208,7 @@
  </div>
 
  <input id="nuclei-scan-name" class="search-input auth-input" placeholder="Scan name (optional, e.g. log4j sweep)" style="margin-top:10px" />
- <label data-edition-private style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:10px;cursor:pointer"><input type="checkbox" id="nuclei-targeted" checked /> Fingerprint-targeted — only hosts matching the template&rsquo;s tech tags (fast; uncheck to sweep every host)</label>
- <p data-edition-public style="font-size:12.5px;margin-top:10px;color:var(--text-secondary)">Scans only the hosts whose fingerprint matches the template&rsquo;s tech tags.</p>
+ <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:10px;cursor:pointer"><input type="checkbox" id="nuclei-targeted" checked /> Fingerprint-targeted — only hosts matching the template&rsquo;s tech tags (fast; uncheck to sweep every host)</label>
  <div style="display: flex; gap: 12px; justify-content: flex-end; margin-top: 20px; flex-shrink: 0;">
  <button type="button" class="btn btn-ghost" onclick="closeNucleiModal()">Cancel</button>
  <button type="button" class="btn btn-primary" onclick="submitNucleiModal()" style="background:var(--accent-purple-dim);color:var(--accent-purple);border-color:rgba(168,85,247,0.3)"> Run Scan</button>
@@ -1225,66 +1305,70 @@
 <div class="toast-container" id="toast-container"></div>
 
 <!-- Markdown parser + HTML sanitizer for previews (vendored, pinned; see /ui/vendor/LICENSE-*) -->
-<script src="/ui/vendor/marked-15.0.12.min.js"></script>
-<script src="/ui/vendor/purify-3.4.16.min.js"></script>
+<script defer src="/ui/vendor/marked-15.0.12.min.js"></script>
+<script defer src="/ui/vendor/purify-3.4.16.min.js"></script>
 
 <!-- Page modules -->
-<script src="/ui/pages/app-config-state.js"></script>
-<script src="/ui/pages/targets.js"></script>
-<script src="/ui/pages/programs.js"></script>
-<script src="/ui/pages/scope-autopilot.js"></script>
-<script src="/ui/pages/program-lookup.js"></script>
-<script src="/ui/pages/cve-radar.js"></script>
-<script src="/ui/pages/launch-wizard.js"></script>
-<script src="/ui/pages/findings.js"></script>
-<script src="/ui/pages/ai-agent.js"></script>
-<script src="/ui/pages/ports.js"></script>
-<script src="/ui/pages/theme.js"></script>
-<script src="/ui/pages/keyhacks.js"></script>
-<script src="/ui/pages/report-templates.js"></script>
-<script src="/ui/pages/monitor.js"></script>
-<script src="/ui/pages/r2.js"></script>
-<script src="/ui/pages/settings.js"></script>
-<script src="/ui/pages/scan-detail-manifest.js"></script>
-<script src="/ui/pages/scan-detail-assets.js"></script>
-<script src="/ui/pages/scan-detail.js"></script>
-<script src="/ui/pages/domains.js"></script>
-<script src="/ui/pages/ops-tools.js"></script>
-<script src="/ui/pages/launcher.js"></script>
-<script src="/ui/pages/ui-helpers.js"></script>
-<script src="/ui/pages/overview.js"></script>
-<script src="/ui/pages/ai-usage.js"></script>
-<script src="/ui/pages/scan-meta.js"></script>
-<script src="/ui/pages/scans-page.js"></script>
-<script src="/ui/pages/scan-common.js"></script>
-<script src="/ui/pages/scan-actions.js"></script>
-<script src="/ui/pages/result-tables.js"></script>
-<script src="/ui/pages/dashboard-data.js"></script>
-<script src="/ui/pages/auth-session.js"></script>
-<script src="/ui/pages/api-client.js"></script>
-<script src="/ui/pages/r2-prefixes.js"></script>
-<script src="/ui/pages/shell-wiring.js"></script>
-<script src="/ui/pages/polling.js"></script>
-<script src="/ui/pages/dashboard-bootstrap.js"></script>
-<script src="/ui/pages/domain-r2-actions.js"></script>
-<script src="/ui/pages/scan-detail-pagination.js"></script>
-<script src="/ui/pages/scan-results-utils.js"></script>
-<script src="/ui/pages/format-utils.js"></script>
-<script src="/ui/pages/navigation-ui.js"></script>
-<script src="/ui/pages/scan-results-core.js"></script>
-<script src="/ui/pages/scan-detail-asm.js"></script>
-<script src="/ui/pages/router-core.js"></script>
-<script src="/ui/pages/router-navigation.js"></script>
-<script src="/ui/pages/category-display.js"></script>
-<script src="/ui/pages/domain-actions.js"></script>
-<script src="/ui/pages/module-registry.js"></script>
-<script src="/ui/pages/findings-rows.js"></script>
-<script src="/ui/pages/clipboard-utils.js"></script>
-<script src="/ui/pages/html-escape.js"></script>
-<script src="/ui/pages/app-core-actions.js"></script>
+<script defer src="/ui/pages/app-config-state.js"></script>
+<script defer src="/ui/pages/targets.js"></script>
+<script defer src="/ui/pages/programs.js"></script>
+<script defer src="/ui/pages/program-assets.js"></script>
+<script defer src="/ui/pages/scope-autopilot.js"></script>
+<script defer src="/ui/pages/program-lookup.js"></script>
+<script defer src="/ui/pages/cve-radar.js"></script>
+<script defer src="/ui/pages/launch-wizard.js"></script>
+<script defer src="/ui/pages/findings.js"></script>
+<script defer src="/ui/pages/ai-agent.js"></script>
+<script defer src="/ui/pages/ports.js"></script>
+<script defer src="/ui/pages/theme.js"></script>
+<script defer src="/ui/pages/keyhacks.js"></script>
+<script defer src="/ui/pages/report-templates.js"></script>
+<script defer src="/ui/pages/monitor.js"></script>
+<script defer src="/ui/pages/r2.js"></script>
+<script defer src="/ui/pages/settings.js"></script>
+<script defer src="/ui/pages/money.js"></script>
+<script defer src="/ui/pages/backup-ui.js"></script>
+<script defer src="/ui/pages/scan-detail-manifest.js"></script>
+<script defer src="/ui/pages/scan-detail-assets.js"></script>
+<script defer src="/ui/pages/scan-detail.js"></script>
+<script defer src="/ui/pages/domains.js"></script>
+<script defer src="/ui/pages/ops-tools.js"></script>
+<script defer src="/ui/pages/launcher.js"></script>
+<script defer src="/ui/pages/ui-helpers.js"></script>
+<script defer src="/ui/pages/overview.js"></script>
+<script defer src="/ui/pages/ai-usage.js"></script>
+<script defer src="/ui/pages/scan-meta.js"></script>
+<script defer src="/ui/pages/scans-page.js"></script>
+<script defer src="/ui/pages/scan-common.js"></script>
+<script defer src="/ui/pages/scan-actions.js"></script>
+<script defer src="/ui/pages/result-tables.js"></script>
+<script defer src="/ui/pages/dashboard-data.js"></script>
+<script defer src="/ui/pages/auth-session.js"></script>
+<script defer src="/ui/pages/api-client.js"></script>
+<script defer src="/ui/pages/r2-prefixes.js"></script>
+<script defer src="/ui/pages/shell-wiring.js"></script>
+<script defer src="/ui/pages/polling.js"></script>
+<script defer src="/ui/pages/dashboard-bootstrap.js"></script>
+<script defer src="/ui/pages/domain-r2-actions.js"></script>
+<script defer src="/ui/pages/scan-detail-pagination.js"></script>
+<script defer src="/ui/pages/scan-results-utils.js"></script>
+<script defer src="/ui/pages/format-utils.js"></script>
+<script defer src="/ui/pages/navigation-ui.js"></script>
+<script defer src="/ui/pages/scan-results-core.js"></script>
+<script defer src="/ui/pages/scan-detail-asm.js"></script>
+<script defer src="/ui/pages/router-core.js"></script>
+<script defer src="/ui/pages/router-navigation.js"></script>
+<script defer src="/ui/pages/category-display.js"></script>
+<script defer src="/ui/pages/domain-actions.js"></script>
+<script defer src="/ui/pages/module-registry.js"></script>
+<script defer src="/ui/pages/findings-rows.js"></script>
+<script defer src="/ui/pages/clipboard-utils.js"></script>
+<script defer src="/ui/pages/html-escape.js"></script>
+<script defer src="/ui/pages/app-core-actions.js"></script>
+<script defer src="/ui/pages/notifications.js"></script>
 
 <!-- Local auth: no external SDK needed -->
-<script src="/ui/app.js"></script>
-<script src="/ui/pages/app-exports.js"></script>
+<script defer src="/ui/app.js"></script>
+<script defer src="/ui/pages/app-exports.js"></script>
 </body>
 </html>

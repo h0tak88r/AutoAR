@@ -59,7 +59,7 @@ type DB interface {
 	// statusFilter is 0 for any, a single digit 2-5 to match an HTTP status class (2xx-5xx), or a full code for an exact match.
 	// liveOnly restricts results to subdomains with is_live set.
 	ListAllSubdomainsPaginated(search, techFilter, cnameFilter string, statusFilter int, liveOnly bool, limit, offset int) ([]GlobalSubdomain, int, error)
-	
+
 	// UpdateSubdomainTech updates the technology stack string for a resolved subdomain
 	UpdateSubdomainTech(domain, subdomain, techs string) error
 	// UpdateSubdomainFull updates multiple recon fields for a subdomain at once
@@ -271,7 +271,8 @@ type DB interface {
 
 // BBPAccount is one bug-bounty platform account (a platform can have several).
 // Token/Username/Email/Password are used per platform's auth model:
-//   h1  -> Username + Token          bc/it/ywh -> Token (ywh may use Email+Password)
+//
+//	h1  -> Username + Token          bc/it/ywh -> Token (ywh may use Email+Password)
 type BBPAccount struct {
 	ID         int64     `json:"id"`
 	Platform   string    `json:"platform"`
@@ -367,8 +368,8 @@ type ScanRecord struct {
 	LastUpdate      time.Time  `json:"last_update"`
 	Command         string     `json:"command,omitempty"`
 	ResultURL       string     `json:"result_url,omitempty"`
-	CreatedBy       string     `json:"created_by,omitempty"` // dashboard username that started the scan ("" = system/automated)
-	Name            string     `json:"name,omitempty"`      // operator-supplied display name ("" = none)
+	CreatedBy       string     `json:"created_by,omitempty"`  // dashboard username that started the scan ("" = system/automated)
+	Name            string     `json:"name,omitempty"`        // operator-supplied display name ("" = none)
 	Description     string     `json:"description,omitempty"` // operator notes on what the scan is for
 }
 
@@ -383,7 +384,7 @@ type ScanArtifact struct {
 	SizeBytes   int64     `json:"size_bytes"`
 	LineCount   int       `json:"line_count"`
 	ContentType string    `json:"content_type,omitempty"`
-	Module      string    `json:"module,omitempty"` // The module that produced this artifact (e.g., "nuclei", "subfinder", "httpx")
+	Module      string    `json:"module,omitempty"`   // The module that produced this artifact (e.g., "nuclei", "subfinder", "httpx")
 	Category    string    `json:"category,omitempty"` // Artifact category (e.g., "vulnerability", "recon", "config")
 	CreatedAt   time.Time `json:"created_at"`
 }
@@ -422,26 +423,26 @@ type ReportTemplate struct {
 
 // MonitorTarget represents a URL/page monitoring target
 type MonitorTarget struct {
-	ID            int
-	URL           string
-	Strategy      string
-	Pattern       string
-	IsRunning     bool
-	LastHash      string    // hash of last fetched content (for change detection)
-	LastRunAt     *time.Time // when this target was last actually checked
-	ChangeCount   int       // total number of changes detected
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID          int
+	URL         string
+	Strategy    string
+	Pattern     string
+	IsRunning   bool
+	LastHash    string     // hash of last fetched content (for change detection)
+	LastRunAt   *time.Time // when this target was last actually checked
+	ChangeCount int        // total number of changes detected
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // SubdomainMonitorTarget represents a subdomain monitoring target
 type SubdomainMonitorTarget struct {
 	ID        int
 	Domain    string
-	Interval  int        // Check interval in seconds
-	Threads   int        // Threads for httpx
-	CheckNew  bool       // Check for new subdomains (drives passive re-enumeration each cycle)
-	MonitorJS bool       // Diff JS endpoints each cycle (heavier: crawls live hosts' bundles)
+	Interval  int  // Check interval in seconds
+	Threads   int  // Threads for httpx
+	CheckNew  bool // Check for new subdomains (drives passive re-enumeration each cycle)
+	MonitorJS bool // Diff JS endpoints each cycle (heavier: crawls live hosts' bundles)
 	IsRunning bool
 	LastRunAt *time.Time // when this target was last actually checked (NOT the same as UpdatedAt)
 	CreatedAt time.Time
@@ -500,14 +501,14 @@ type PersistedProgramScope struct {
 
 // MonitorChange records a detected change for history/querying
 type MonitorChange struct {
-	ID          int
-	TargetType  string    // "subdomain" | "url"
-	TargetID    int       // FK to subdomain_monitor_targets or updates_targets
-	Domain      string    // domain or URL being monitored
-	ChangeType  string    // "new_subdomain", "became_live", "became_dead", "status_changed", "content_changed", "new_js_endpoint"
-	Detail      string    // JSON blob with old/new values
-	DetectedAt  time.Time
-	Notified    bool      // whether a webhook alert was sent
+	ID         int
+	TargetType string // "subdomain" | "url"
+	TargetID   int    // FK to subdomain_monitor_targets or updates_targets
+	Domain     string // domain or URL being monitored
+	ChangeType string // "new_subdomain", "became_live", "became_dead", "status_changed", "content_changed", "new_js_endpoint"
+	Detail     string // JSON blob with old/new values
+	DetectedAt time.Time
+	Notified   bool // whether a webhook alert was sent
 }
 
 // SubdomainStatus represents a subdomain with its status information
@@ -559,8 +560,6 @@ type DomainWithCounts struct {
 	SubdomainCount int    `json:"subdomain_count"`
 	LiveCount      int    `json:"live_count"`
 }
-
-
 
 // JSMonitorTarget is one root domain enrolled in the JS-file monitor.
 type JSMonitorTarget struct {

@@ -58,7 +58,9 @@ func (r *Runner) Enumerate(ctx context.Context, domain string) ([]string, error)
 	go func() {
 		defer wg.Done()
 		output := &bytes.Buffer{}
-		err := r.subfinder.EnumerateSingleDomain(domain, []io.Writer{output})
+		// subfinder v2.17 also returns the per-subdomain source map; this path
+		// reads the writer output, so the map is discarded.
+		_, err := r.subfinder.EnumerateSingleDomain(domain, []io.Writer{output})
 		if err == nil {
 			scanner := bytes.NewBuffer(output.Bytes())
 			for {
@@ -90,8 +92,9 @@ func (r *Runner) Enumerate(ctx context.Context, domain string) ([]string, error)
 		}(s)
 	}
 
-	// 3. SecurityTrails — only when a key is configured via the environment.
-	// Never bake a key into the source tree; see env.example / docker-compose.yml.
+	// 3. SecurityTrails — only when a key is configured via env. No baked-in
+	// fallback: a committed key leaks publicly and is shared across every
+	// instance (operator + tenants). Unset = this source is simply skipped.
 	apiKey := os.Getenv("SECURITYTRAILS_API_KEY")
 	if apiKey != "" {
 		wg.Add(1)
@@ -122,5 +125,3 @@ func (r *Runner) Enumerate(ctx context.Context, domain string) ([]string, error)
 
 	return finalResults, nil
 }
-
-

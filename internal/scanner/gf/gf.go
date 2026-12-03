@@ -119,20 +119,20 @@ func ScanGFWithOptions(opts Options) (*Result, error) {
 	if scanID := utils.GetCurrentScanID(); scanID != "" {
 		// Map pattern names to rough severity levels
 		patternSeverity := map[string]string{
-			"sqli":       "high",
-			"rce":        "high",
-			"lfi":        "high",
-			"ssrf":       "high",
-			"ssti":       "high",
-			"redirect":   "medium",
-			"xss":        "medium",
-			"idor":       "medium",
-			"iparams":    "medium",
-			"debug_logic": "medium",
-			"iext":       "low",
+			"sqli":          "high",
+			"rce":           "high",
+			"lfi":           "high",
+			"ssrf":          "high",
+			"ssti":          "high",
+			"redirect":      "medium",
+			"xss":           "medium",
+			"idor":          "medium",
+			"iparams":       "medium",
+			"debug_logic":   "medium",
+			"iext":          "low",
 			"img-traversal": "low",
-			"isubs":      "low",
-			"jsvar":      "low",
+			"isubs":         "low",
+			"jsvar":         "low",
 		}
 		type gfFinding struct {
 			TemplateID string `json:"template-id"` // VULN TYPE column
@@ -140,7 +140,7 @@ func ScanGFWithOptions(opts Options) (*Result, error) {
 			Severity   string `json:"severity"`    // SEV column
 			Module     string `json:"module"`
 			Finding    string `json:"finding"`
-			Pattern    string `json:"pattern"`     // raw pattern name
+			Pattern    string `json:"pattern"` // raw pattern name
 		}
 		var findings []gfFinding
 		seen := make(map[string]struct{})
@@ -189,27 +189,6 @@ func ScanGFWithOptions(opts Options) (*Result, error) {
 	}
 
 	return &Result{Domain: opts.Domain, TotalMatches: totalMatches, ResultFiles: resultFiles}, nil
-}
-
-func validateURLsFile(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(string(data), "\n")
-	validCount := 0
-	for i, line := range lines {
-		if i >= 10 {
-			break
-		}
-		if strings.HasPrefix(strings.TrimSpace(line), "http") {
-			validCount++
-		}
-	}
-	if validCount < 5 {
-		return fmt.Errorf("too few valid URLs in first 10 lines")
-	}
-	return nil
 }
 
 func runGFPattern(urlsFile, pattern, outFile string) error {

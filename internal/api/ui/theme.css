@@ -46,6 +46,7 @@ html[data-theme="light"] {
  --accent-primary-dim: rgba(37, 99, 235, 0.10);
  --bg-raise: rgba(15, 23, 42, 0.05);
  --bg-sunken: rgba(15, 23, 42, 0.035);
+ --bg-zebra: rgba(15, 23, 42, 0.025);
  --border-strong: rgba(15, 23, 42, 0.2);
 
  --shadow-card: 0 4px 18px rgba(15, 23, 42, 0.10);

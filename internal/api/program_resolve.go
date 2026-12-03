@@ -154,13 +154,19 @@ func guessProgramByRoot(host string) hostProgram {
 // catalogPlatform maps a catalog row to Findings' platform + handle. The
 // aggregator source (as93) carries the real platform only in its URL.
 func catalogPlatform(source, handle, url string) (string, string) {
+	// A hand-added program carries its platform in the source ("manual:bc"),
+	// because Bugcrowd and Intigriti handles are not URL slugs and there would
+	// be no honest URL to sniff one from.
+	if p, ok := db.ManualCatalogPlatform(source); ok && p != "" {
+		return p, handle
+	}
 	platform, program := db.ProgramOf(source + " " + handle)
 	if platform != "other" {
 		return platform, program
 	}
 	u := strings.ToLower(url)
 	for host, p := range map[string]string{"hackerone.com": "h1", "bugcrowd.com": "bc", "yeswehack.com": "ywh",
-		"intigriti.com": "it", "bi.zone": "bizone", "immunefi.com": "immunefi"} {
+		"intigriti.com": "it", "bi.zone": "bizone", "immunefi.com": "immunefi", "bugbounty.sa": "sa"} {
 		if strings.Contains(u, host) {
 			return p, handle
 		}
@@ -209,6 +215,7 @@ func attachProgramURLs(rows ...*db.Finding) {
 	}
 	catalog, _ := db.CatalogProgramsByHandle(handles)
 	accts := programAccountsMap()
+	progCacheAccts := programsCacheAccountsMap()
 	type res struct {
 		url      string
 		accounts []string
@@ -223,6 +230,12 @@ func attachProgramURLs(rows ...*db.Finding) {
 		labels := accts[srcKey]
 		if len(labels) == 0 {
 			labels = accts[k.platform+"|"+k.program]
+		}
+		// Last, the Programs page cache. Without this the accounts line stayed "?"
+		// on every finding until a full catalog sync had completed, even though
+		// the Programs page already knew which account fetched the program.
+		if len(labels) == 0 {
+			labels = progCacheAccts[strings.ToLower(k.platform+"|"+k.program)]
 		}
 		resFor[k] = res{url: u, accounts: labels}
 	}
@@ -312,6 +325,19 @@ func programAccountsMap() map[string][]string {
 	return m
 }
 
+// invalidateProgramAccountsCache drops the 5-minute memo of
+// bbp_program_accounts. A live visibility check writes that blob and the
+// operator expects the accounts line to change on the next list load, not in five
+// minutes.
+func invalidateProgramAccountsCache() {
+	progAcctMu.Lock()
+	progAcctCache, progAcctAt = nil, time.Time{}
+	progAcctMu.Unlock()
+	progCacheAcctMu.Lock()
+	progCacheAcct, progCacheAcctAt = nil, time.Time{}
+	progCacheAcctMu.Unlock()
+}
+
 func isHTTPURL(s string) bool {
 	u, err := urlpkg.Parse(strings.TrimSpace(s))
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
@@ -346,6 +372,16 @@ func resolveHostProgramCached(host string) hostProgram {
 	hostProgramCache[key] = hostProgramEntry{p: p, at: time.Now()}
 	hostProgramMu.Unlock()
 	return p
+}
+
+// invalidateHostProgramCache drops the resolver's memo. A catalog change —
+// adding a program by hand, for one — is otherwise invisible for up to
+// hostProgramTTL, so the host you just put in scope would still resolve to
+// nothing.
+func invalidateHostProgramCache() {
+	hostProgramMu.Lock()
+	hostProgramCache = map[string]hostProgramEntry{}
+	hostProgramMu.Unlock()
 }
 
 // StartFindingProgramBackfill fills the program of findings that have none,

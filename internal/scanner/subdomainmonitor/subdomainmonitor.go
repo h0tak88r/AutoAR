@@ -192,14 +192,14 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 	var errors []string
 
 	httpxOptions := runner.Options{
-		InputTargetHost: targets,
-		Threads:        opts.Threads,
-		Silent:         true,
-		NoColor:        true,
-		FollowRedirects: true,
+		InputTargetHost:     targets,
+		Threads:             opts.Threads,
+		Silent:              true,
+		NoColor:             true,
+		FollowRedirects:     true,
 		FollowHostRedirects: true,
-		HTTPProxy:      "",
-		SocksProxy:     "",
+		HTTPProxy:           "",
+		SocksProxy:          "",
 		OnResult: func(result runner.Result) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -282,14 +282,14 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 			if existing.IsLive {
 				change := SubdomainChange{
 					Subdomain:      existing.Subdomain,
-					ChangeType:      ChangeTypeBecameDead,
-					OldHTTPStatus:   existing.HTTPStatus,
-					NewHTTPStatus:   0,
-					OldHTTPSStatus:  existing.HTTPSStatus,
-					NewHTTPSStatus:  0,
-					HTTPURL:         existing.HTTPURL,
-					HTTPSURL:        existing.HTTPSURL,
-					Message:         fmt.Sprintf("Subdomain became unreachable (was %d/%d)", existing.HTTPStatus, existing.HTTPSStatus),
+					ChangeType:     ChangeTypeBecameDead,
+					OldHTTPStatus:  existing.HTTPStatus,
+					NewHTTPStatus:  0,
+					OldHTTPSStatus: existing.HTTPSStatus,
+					NewHTTPSStatus: 0,
+					HTTPURL:        existing.HTTPURL,
+					HTTPSURL:       existing.HTTPSURL,
+					Message:        fmt.Sprintf("Subdomain became unreachable (was %d/%d)", existing.HTTPStatus, existing.HTTPSStatus),
 				}
 				result.BecameDead = append(result.BecameDead, change)
 			}
@@ -334,14 +334,14 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 		if becameLive && !reportedNew {
 			change := SubdomainChange{
 				Subdomain:      current.Subdomain,
-				ChangeType:      ChangeTypeBecameLive,
-				OldHTTPStatus:   existing.HTTPStatus,
-				NewHTTPStatus:   current.HTTPStatus,
-				OldHTTPSStatus:  existing.HTTPSStatus,
-				NewHTTPSStatus:  current.HTTPSStatus,
-				HTTPURL:         current.HTTPURL,
-				HTTPSURL:        current.HTTPSURL,
-				Message:         fmt.Sprintf("Subdomain became live! Status: %d/%d (was %d/%d)", current.HTTPStatus, current.HTTPSStatus, existing.HTTPStatus, existing.HTTPSStatus),
+				ChangeType:     ChangeTypeBecameLive,
+				OldHTTPStatus:  existing.HTTPStatus,
+				NewHTTPStatus:  current.HTTPStatus,
+				OldHTTPSStatus: existing.HTTPSStatus,
+				NewHTTPSStatus: current.HTTPSStatus,
+				HTTPURL:        current.HTTPURL,
+				HTTPSURL:       current.HTTPSURL,
+				Message:        fmt.Sprintf("Subdomain became live! Status: %d/%d (was %d/%d)", current.HTTPStatus, current.HTTPSStatus, existing.HTTPStatus, existing.HTTPSStatus),
 			}
 			result.BecameLive = append(result.BecameLive, change)
 		}
@@ -350,14 +350,14 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 		if becameDead {
 			change := SubdomainChange{
 				Subdomain:      current.Subdomain,
-				ChangeType:      ChangeTypeBecameDead,
-				OldHTTPStatus:   existing.HTTPStatus,
-				NewHTTPStatus:   current.HTTPStatus,
-				OldHTTPSStatus:  existing.HTTPSStatus,
-				NewHTTPSStatus:  current.HTTPSStatus,
-				HTTPURL:         current.HTTPURL,
-				HTTPSURL:        current.HTTPSURL,
-				Message:         fmt.Sprintf("Subdomain became dead! Status: %d/%d (was %d/%d)", current.HTTPStatus, current.HTTPSStatus, existing.HTTPStatus, existing.HTTPSStatus),
+				ChangeType:     ChangeTypeBecameDead,
+				OldHTTPStatus:  existing.HTTPStatus,
+				NewHTTPStatus:  current.HTTPStatus,
+				OldHTTPSStatus: existing.HTTPSStatus,
+				NewHTTPSStatus: current.HTTPSStatus,
+				HTTPURL:        current.HTTPURL,
+				HTTPSURL:       current.HTTPSURL,
+				Message:        fmt.Sprintf("Subdomain became dead! Status: %d/%d (was %d/%d)", current.HTTPStatus, current.HTTPSStatus, existing.HTTPStatus, existing.HTTPSStatus),
 			}
 			result.BecameDead = append(result.BecameDead, change)
 		}
@@ -366,14 +366,14 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 		if (httpChanged || httpsChanged) && !becameLive && !becameDead {
 			change := SubdomainChange{
 				Subdomain:      current.Subdomain,
-				ChangeType:      ChangeTypeStatusChanged,
-				OldHTTPStatus:   existing.HTTPStatus,
-				NewHTTPStatus:   current.HTTPStatus,
-				OldHTTPSStatus:  existing.HTTPSStatus,
-				NewHTTPSStatus:  current.HTTPSStatus,
-				HTTPURL:         current.HTTPURL,
-				HTTPSURL:        current.HTTPSURL,
-				Message:         fmt.Sprintf("Status changed: %d/%d -> %d/%d", existing.HTTPStatus, existing.HTTPSStatus, current.HTTPStatus, current.HTTPSStatus),
+				ChangeType:     ChangeTypeStatusChanged,
+				OldHTTPStatus:  existing.HTTPStatus,
+				NewHTTPStatus:  current.HTTPStatus,
+				OldHTTPSStatus: existing.HTTPSStatus,
+				NewHTTPSStatus: current.HTTPSStatus,
+				HTTPURL:        current.HTTPURL,
+				HTTPSURL:       current.HTTPSURL,
+				Message:        fmt.Sprintf("Status changed: %d/%d -> %d/%d", existing.HTTPStatus, existing.HTTPSStatus, current.HTTPStatus, current.HTTPSStatus),
 			}
 			result.StatusChanges = append(result.StatusChanges, change)
 		}
@@ -486,42 +486,3 @@ type SubdomainStatus struct {
 	HTTPSStatus int
 	IsLive      bool
 }
-
-// PrintResults prints monitoring results to stdout
-func PrintResults(result *MonitorResult) {
-	fmt.Printf("\n=== Subdomain Monitoring Results for %s ===\n", result.Domain)
-	fmt.Printf("Total Checked: %d\n", result.TotalChecked)
-
-	if len(result.NewSubdomains) > 0 {
-		fmt.Printf("\n New Subdomains (%d):\n", len(result.NewSubdomains))
-		for _, change := range result.NewSubdomains {
-			fmt.Printf("  - %s: %s\n", change.Subdomain, change.Message)
-		}
-	}
-
-	if len(result.BecameLive) > 0 {
-		fmt.Printf("\n[ + ]Became Live (%d):\n", len(result.BecameLive))
-		for _, change := range result.BecameLive {
-			fmt.Printf("  - %s: %s\n", change.Subdomain, change.Message)
-		}
-	}
-
-	if len(result.StatusChanges) > 0 {
-		fmt.Printf("\n Status Changes (%d):\n", len(result.StatusChanges))
-		for _, change := range result.StatusChanges {
-			fmt.Printf("  - %s: %s\n", change.Subdomain, change.Message)
-		}
-	}
-
-	if len(result.BecameDead) > 0 {
-		fmt.Printf("\n Became Dead (%d):\n", len(result.BecameDead))
-		for _, change := range result.BecameDead {
-			fmt.Printf("  - %s: %s\n", change.Subdomain, change.Message)
-		}
-	}
-
-	if len(result.NewSubdomains) == 0 && len(result.StatusChanges) == 0 && len(result.BecameLive) == 0 && len(result.BecameDead) == 0 {
-		fmt.Printf("\n[ + ]No changes detected\n")
-	}
-}
-

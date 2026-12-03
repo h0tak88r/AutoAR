@@ -290,13 +290,21 @@ func SeedInitialAdmin() {
 
 // issueLocalJWT creates a signed HS256 JWT (24h expiry) for username carrying
 // the given role and mode ("m") claims. An empty role omits the claim.
-func issueLocalJWT(username, role, mode string) (string, error) {
+// Token lifetimes: a normal login lasts a day; "remember this device" lasts a
+// month so a trusted device stays signed in. Either can still be killed early
+// by logout / password change (tokens_valid_after).
+const (
+	defaultTokenTTL  = 24 * time.Hour
+	rememberTokenTTL = 30 * 24 * time.Hour
+)
+
+func issueLocalJWTTTL(username, role, mode string, ttl time.Duration) (string, error) {
 	now := time.Now()
 	claims := jwt.MapClaims{
 		"sub": username,
 		"iss": localAuthIssuer,
 		"iat": now.Unix(),
-		"exp": now.Add(24 * time.Hour).Unix(),
+		"exp": now.Add(ttl).Unix(),
 		"m":   mode,
 	}
 	if role != "" {
@@ -304,6 +312,10 @@ func issueLocalJWT(username, role, mode string) (string, error) {
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return tok.SignedString(localAuthJWTSecret())
+}
+
+func issueLocalJWT(username, role, mode string) (string, error) {
+	return issueLocalJWTTTL(username, role, mode, defaultTokenTTL)
 }
 
 // issueLocalJWTWithRole issues a DB-users-mode token (the common case).
@@ -534,6 +546,7 @@ func apiLocalAuthLogin(c *gin.Context) {
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		Remember bool   `json:"remember"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
@@ -541,14 +554,21 @@ func apiLocalAuthLogin(c *gin.Context) {
 	}
 	body.Username = strings.TrimSpace(body.Username)
 
+	// "Remember this device" → a month-long token instead of a day.
+	ttl := defaultTokenTTL
+	if body.Remember {
+		ttl = rememberTokenTTL
+	}
+	expiresIn := int(ttl.Seconds())
+
 	// (1) Nothing configured → no-op auth (issue a token for anyone).
 	if !authConfigured() {
-		tok, err := issueLocalJWT(body.Username, roleAdmin, tokenModeOpen)
+		tok, err := issueLocalJWTTTL(body.Username, roleAdmin, tokenModeOpen, ttl)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not issue token"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"token": tok, "expires_in": 86400, "role": roleAdmin})
+		c.JSON(http.StatusOK, gin.H{"token": tok, "expires_in": expiresIn, "role": roleAdmin})
 		return
 	}
 
@@ -581,12 +601,12 @@ func apiLocalAuthLogin(c *gin.Context) {
 		loginReset(lockKey)
 		_ = db.TouchUserLogin(u.ID)
 		auditLogin(c, u.Username, "auth.login")
-		tok, err := issueLocalJWT(u.Username, u.Role, tokenModeDB)
+		tok, err := issueLocalJWTTTL(u.Username, u.Role, tokenModeDB, ttl)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not issue token"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"token": tok, "expires_in": 86400, "role": u.Role})
+		c.JSON(http.StatusOK, gin.H{"token": tok, "expires_in": expiresIn, "role": u.Role})
 		return
 	}
 
@@ -610,12 +630,12 @@ func apiLocalAuthLogin(c *gin.Context) {
 	}
 	loginReset(lockKey)
 	auditLogin(c, body.Username, "auth.login")
-	tok, err := issueLocalJWT(body.Username, roleAdmin, tokenModeEnv)
+	tok, err := issueLocalJWTTTL(body.Username, roleAdmin, tokenModeEnv, ttl)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not issue token"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"token": tok, "expires_in": 86400, "role": roleAdmin})
+	c.JSON(http.StatusOK, gin.H{"token": tok, "expires_in": expiresIn, "role": roleAdmin})
 }
 
 // redactTokenInPath replaces the value of a `token=` query parameter with

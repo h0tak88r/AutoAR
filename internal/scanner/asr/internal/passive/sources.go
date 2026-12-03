@@ -15,7 +15,7 @@ import (
 func ExtractSubdomains(text, domain string) []string {
 	re := regexp.MustCompile(fmt.Sprintf(`[a-zA-Z0-9._-]+\.%s`, regexp.QuoteMeta(domain)))
 	matches := re.FindAllString(text, -1)
-	
+
 	unique := make(map[string]bool)
 	var results []string
 	for _, m := range matches {

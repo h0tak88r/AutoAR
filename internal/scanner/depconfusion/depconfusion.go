@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	confused2 "github.com/h0tak88r/AutoAR/internal/tools/confused2"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
+	confused2 "github.com/h0tak88r/AutoAR/internal/tools/confused2"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/projectdiscovery/httpx/runner"
 )
@@ -19,19 +19,19 @@ import (
 const depconfusionArtifactName = "depconfusion-vulnerabilities.json"
 
 type Options struct {
-	Mode          string   // "web", "github"
-	Target        string   // URL, domain, repo, or org
-	Full          bool     // Enable full scan (subdomain enum + live hosts)
-	GitHubRepo    string   // For github repo mode
-	GitHubOrg     string   // For github org mode
-	Targets       []string // Multiple URLs for web mode
-	TargetFile    string   // File with targets
-	Workers       int      // Number of workers
-	Verbose       bool     // Verbose output
-	OutputDir     string   // Output directory
-	GitHubToken   string   // GitHub token
-	Subdomain     string   // Subdomain for directory structure (optional)
-	Domain        string   // Domain for directory structure (optional)
+	Mode        string   // "web", "github"
+	Target      string   // URL, domain, repo, or org
+	Full        bool     // Enable full scan (subdomain enum + live hosts)
+	GitHubRepo  string   // For github repo mode
+	GitHubOrg   string   // For github org mode
+	Targets     []string // Multiple URLs for web mode
+	TargetFile  string   // File with targets
+	Workers     int      // Number of workers
+	Verbose     bool     // Verbose output
+	OutputDir   string   // Output directory
+	GitHubToken string   // GitHub token
+	Subdomain   string   // Subdomain for directory structure (optional)
+	Domain      string   // Domain for directory structure (optional)
 }
 
 // Run executes the dependency confusion scan based on options
@@ -241,11 +241,11 @@ func runWebFull(opts Options, resultsDir string) error {
 
 	// Configure httpx options with callback
 	httpxOptions := runner.Options{
-		InputTargetHost: targets,
-		Threads:        100,
-		Silent:         true,
-		NoColor:        true,
-		FollowRedirects: true,
+		InputTargetHost:     targets,
+		Threads:             100,
+		Silent:              true,
+		NoColor:             true,
+		FollowRedirects:     true,
 		FollowHostRedirects: true,
 		OnResult: func(result runner.Result) {
 			if result.URL != "" {
@@ -484,7 +484,7 @@ func normalizeTargetURL(target string) string {
 	if target == "" {
 		return target
 	}
-	
+
 	// If target already has protocol, check for colon separator issue
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
 		// Check if there's a colon after the domain (malformed format)
@@ -507,7 +507,7 @@ func normalizeTargetURL(target string) string {
 		}
 		return target
 	}
-	
+
 	// No protocol - check for colon separator
 	if idx := strings.Index(target, ":"); idx > 0 {
 		// Check if it's a port number or a filename
@@ -524,12 +524,12 @@ func normalizeTargetURL(target string) string {
 			return "https://" + target
 		}
 	}
-	
+
 	// If no protocol and no colon, add https://
 	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
 		return "https://" + target
 	}
-	
+
 	return target
 }
 
@@ -544,4 +544,3 @@ func publishDepconfusionJSON(scanID, target, srcPath string) error {
 	}
 	return utils.WriteTextToScanDir(scanID, depconfusionArtifactName, data)
 }
-

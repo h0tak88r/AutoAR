@@ -9,13 +9,13 @@ package aiagent
 
 import (
 	"context"
-	"log"
-	"regexp"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -32,6 +32,10 @@ const (
 	outputCap     = 16 << 10
 	skillsDir     = "/app/skills"
 )
+
+// capFinalNudge is sent on the last turn when the step cap is reached, so the
+// agent commits to an answer from what it gathered instead of being cut off.
+const capFinalNudge = "You've reached the step limit — no more tools are available. Based on everything you've gathered so far, give your FINAL answer now, in the exact format required above."
 
 // ToolFunc executes one platform (MCP) tool by name — wired by the api
 // package to the MCP tool surface, so the agent gets every platform
@@ -99,6 +103,19 @@ func Cleanup(id string) {
 	}
 	if err := db.DeleteAgentSession(id); err != nil {
 		log.Printf("[aiagent] delete history for %s failed: %v", id, err)
+	}
+}
+
+// CleanupAll removes every live session's workspace and wipes all durable rows.
+func CleanupAll() {
+	for _, s := range sessions {
+		if s.Workspace != "" {
+			os.RemoveAll(s.Workspace)
+		}
+	}
+	sessions = map[string]*Session{}
+	if err := db.DeleteAllAgentSessions(); err != nil {
+		log.Printf("[aiagent] delete all history failed: %v", err)
 	}
 }
 
@@ -185,7 +202,9 @@ func objSchema(props map[string]any, required ...string) map[string]any {
 	return o
 }
 
-func strSchema(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+func strSchema(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
 
 // callFromNamed maps a called function name onto the agent protocol: one of
 // the agent's tools, a "final" answer, or any other name = a platform tool
@@ -293,6 +312,20 @@ func run(sessionID, system, userMsg string, maxIter int, feature string) (string
 		s.push("assistant", raw)
 		s.push("user", "TOOL RESULT:\n"+clip(out, outputCap))
 	}
+	// Out of steps: one last tool-less call so the gathered work becomes an
+	// answer (for validation, its verdict object) instead of being discarded.
+	s.push("user", capFinalNudge)
+	if reply, err := chatReply(ctx, system, []brain.Message{{Role: "user", Content: msgs(s.Messages)}},
+		brain.Options{JSON: true, MaxTokens: 8192, Timeout: 4 * time.Minute, Feature: feature}); err == nil {
+		final := reply.Text
+		if call, _, ok := actionFromReply(reply); ok && call.Final != "" {
+			final = call.Final
+		}
+		if final = strings.TrimSpace(cleanLeakedSyntax(final)); final != "" {
+			s.push("assistant", final)
+			return final, log, nil
+		}
+	}
 	final := "iteration cap reached — here is my state so far."
 	s.push("assistant", final)
 	return final, log, nil
@@ -319,7 +352,7 @@ func execute(s *Session, tool string, args map[string]any) string {
 		if msg == "" {
 			return "error: message required"
 		}
-		utils.SendMonitorWebhook("🤖 **AI agent** — " + msg)
+		utils.SendMonitorWebhook("**AI agent** — " + msg)
 		return "sent to discord"
 	case "list_skills":
 		return listSkills()

@@ -25,9 +25,9 @@ func TestExtractFinding_Trufflehog(t *testing.T) {
 
 func TestExtractFinding_CF1016(t *testing.T) {
 	v := map[string]interface{}{
-		"target":        "sub.example.com",
+		"target":         "sub.example.com",
 		"cloudflare_ips": []interface{}{"1.1.1.1", "2.2.2.2"},
-		"severity":      "high",
+		"severity":       "high",
 	}
 	sev, target, finding := extractFinding(v, "")
 	if sev != "high" {

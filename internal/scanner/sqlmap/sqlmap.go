@@ -15,6 +15,10 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
+// urlRegex matches a line that already carries an http(s) scheme. Compiled
+// once rather than per call.
+var urlRegex = regexp.MustCompile(`^https?://`)
+
 // Result holds sqlmap scan results
 type Result struct {
 	Domain     string
@@ -117,7 +121,6 @@ func cleanURLs(inFile, outFile string) error {
 	}
 	defer out.Close()
 
-	urlRegex := regexp.MustCompile(`^https?://`)
 	scanner := bufio.NewScanner(in)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

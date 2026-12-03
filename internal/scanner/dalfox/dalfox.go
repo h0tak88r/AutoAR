@@ -185,18 +185,3 @@ func RunDalfox(domain string, threads int) (*Result, error) {
 		OutputFile: outFile,
 	}, nil
 }
-
-func countLines(path string) (int, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	count := 0
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			count++
-		}
-	}
-	return count, nil
-}

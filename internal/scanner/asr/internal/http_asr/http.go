@@ -87,4 +87,3 @@ func (c *Client) CheckLive(ctx context.Context, domains []string, threads int) (
 
 	return live, nil
 }
-

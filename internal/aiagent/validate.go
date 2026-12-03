@@ -12,7 +12,10 @@ import (
 	"strings"
 )
 
-const validateMaxIterations = 16
+// Reproducing a finding (scope check, replay, benign variations, matcher
+// verification, reading a skill guide) takes more steps than a chat turn; keep
+// it under the per-session command budget (see agent.go commandBudget).
+const validateMaxIterations = 30
 
 const validatePrompt = `You are the AutoAR validation agent. You get ONE finding a scanner or an AI review produced, and you decide — with evidence you gather yourself — whether it is real and reportable.
 

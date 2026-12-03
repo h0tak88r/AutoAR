@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// A scan parameter must never be able to point FFuf at an arbitrary local file:
-// the wordlist is confined to <root>/Wordlists, with traversal, absolute paths
-// and escaping symlinks rejected.
 func TestResolveWordlistPathConfinesToWordlists(t *testing.T) {
 	rootDir := t.TempDir()
 	wordlists := filepath.Join(rootDir, "Wordlists")

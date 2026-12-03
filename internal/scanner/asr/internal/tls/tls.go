@@ -41,7 +41,7 @@ func (c *Client) Probe(ctx context.Context, domain string) ([]string, error) {
 	}
 
 	subdomains := make(map[string]bool)
-	
+
 	// Extract from Subject Common Name
 	if resp.SubjectCN != "" && strings.HasSuffix(resp.SubjectCN, "."+domain) {
 		subdomains[resp.SubjectCN] = true

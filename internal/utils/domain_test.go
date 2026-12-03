@@ -4,11 +4,11 @@ import "testing"
 
 func TestParseSubdomainAndRoot(t *testing.T) {
 	tests := []struct {
-		name      string
-		input     string
-		wantRoot  string
-		wantSub   string
-		wantOK    bool
+		name     string
+		input    string
+		wantRoot string
+		wantSub  string
+		wantOK   bool
 	}{
 		{"empty string", "", "", "", false},
 		{"bare domain", "example.com", "example.com", "example.com", true},

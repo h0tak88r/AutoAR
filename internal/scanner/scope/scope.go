@@ -4,16 +4,16 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/sw33tLie/bbscope/pkg/platforms/bugcrowd"
 	"github.com/sw33tLie/bbscope/pkg/platforms/hackerone"
 	"github.com/sw33tLie/bbscope/pkg/platforms/immunefi"
-	"github.com/sw33tLie/bbscope/pkg/platforms/intigriti"
 	"github.com/sw33tLie/bbscope/pkg/platforms/yeswehack"
 	"github.com/sw33tLie/bbscope/pkg/scope"
+
+	intigritimod "github.com/h0tak88r/AutoAR/internal/intigriti"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
@@ -87,11 +87,9 @@ func FetchScope(opts Options) ([]scope.ProgramData, error) {
 		if opts.Token == "" {
 			return nil, fmt.Errorf("token is required for Intigriti")
 		}
-		if opts.Categories == "" {
-			opts.Categories = "all"
-		}
-		programs := intigriti.GetAllProgramsScope(opts.Token, opts.BBPOnly, opts.PvtOnly, opts.Categories, "t", " ", opts.IncludeOOS, false)
-		return programs, nil
+		// AutoAR's own Intigriti client — bbscope's filtered by a stale status
+		// and crashed on errors (see internal/intigriti).
+		return intigritimod.Programs(opts.Token)
 
 	case PlatformYesWeHack:
 		if opts.Token == "" && (opts.Email == "" || opts.Password == "") {
@@ -517,30 +515,4 @@ func ExtractRawTargets(programs []scope.ProgramData) []string {
 	}
 
 	return result
-}
-
-// WriteRootDomains writes root domains to file or stdout
-func WriteRootDomains(domains []string, outputFile string) error {
-	if outputFile == "" {
-		// Write to stdout
-		for _, domain := range domains {
-			fmt.Println(domain)
-		}
-		return nil
-	}
-
-	// Write to file
-	file, err := os.Create(outputFile)
-	if err != nil {
-		return fmt.Errorf("failed to create output file: %w", err)
-	}
-	defer file.Close()
-
-	for _, domain := range domains {
-		if _, err := fmt.Fprintln(file, domain); err != nil {
-			return fmt.Errorf("failed to write to file: %w", err)
-		}
-	}
-
-	return nil
 }

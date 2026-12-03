@@ -41,6 +41,9 @@
      ~20 hardcoded rgba(0,0,0,.2) fills that turned into grey slabs in light. */
   --bg-sunken: rgba(0, 0, 0, 0.2);
   --bg-raise: rgba(255, 255, 255, 0.04);
+  /* The alternating row tint. Table code was writing rgba(255,255,255,.012)
+     inline, which is nothing at all on a light background. */
+  --bg-zebra: rgba(255, 255, 255, 0.015);
   --border-strong: rgba(255, 255, 255, 0.24);
   --text-faint: #858585;
 
@@ -481,6 +484,42 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   font-family: 'JetBrains Mono', monospace;
 }
 
+/* Notification bell + dropdown */
+.notif-wrap { position: relative; }
+.notif-bell { position: relative; font-size: 14px; padding: 5px 9px; color: var(--text-secondary); }
+.notif-bell:hover { color: var(--text-primary); }
+.notif-badge {
+  position: absolute; top: -2px; right: -2px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 99px; background: var(--accent-red, #e5484d); color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
+}
+.notif-panel {
+  position: absolute; top: calc(100% + 8px); right: 0; width: 340px; max-height: 420px; overflow-y: auto;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.28); z-index: 1000;
+}
+.notif-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px; border-bottom: 1px solid var(--border);
+  font-size: 13px; color: var(--text-primary); position: sticky; top: 0; background: var(--bg-card);
+}
+.notif-list { padding: 4px; }
+.notif-empty { padding: 24px 14px; text-align: center; color: var(--text-muted); font-size: 13px; }
+.notif-item {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  padding: 10px 12px; border: none; background: transparent; border-radius: 8px;
+  color: var(--text-primary); font: inherit;
+}
+.notif-item:hover { background: var(--bg-card-hover); }
+.notif-item.unread { background: color-mix(in srgb, var(--accent-cyan, #3291ff) 9%, transparent); }
+.notif-item.unread .notif-item-title::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent-cyan, #3291ff); margin-right: 7px; vertical-align: middle;
+}
+.notif-item-title { font-size: 13px; font-weight: 600; }
+.notif-item-body { font-size: 12px; color: var(--text-secondary); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notif-item-time { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+
 .refresh-btn {
   display: flex;
   align-items: center;
@@ -524,8 +563,38 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* Every view opens with the same shape: title, one line of subtitle, and an
+   optional cluster of actions on the right. Five views hand-rolled that row
+   with inline flex styles and Findings had a header of its own, so alignment,
+   wrapping and gaps differed page to page. The grid below serves both shapes:
+   a header whose children are the title and subtitle directly, and one that
+   wraps them in .view-head-main beside a .view-head-actions cluster. */
 .view-header {
   margin-bottom: 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 16px;
+}
+
+.view-header > .view-title,
+.view-header > .view-subtitle,
+.view-head-main { grid-column: 1; min-width: 0; }
+
+.view-head-actions {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Under ~760px the actions drop below the title rather than squeezing it. */
+@media (max-width: 760px) {
+  .view-header { grid-template-columns: minmax(0, 1fr); }
+  .view-head-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; margin-top: 12px; }
 }
 
 .view-title {
@@ -820,6 +889,26 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   color: var(--accent-amber);
   border: 1px solid rgba(245, 158, 11, 0.25);
 }
+
+/* Muted purpose webhook (Settings ▸ Notifications): neutral grey — silenced. */
+.badge-muted {
+  background: var(--bg-raise);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+/* The Mute toggle beside a purpose webhook's URL field. */
+.mute-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.mute-toggle input { cursor: pointer; }
 
 .badge-live {
   background: var(--accent-emerald-dim);
@@ -1763,11 +1852,39 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 /* ── Search / Filter bar ──────────────────────────────────────────────────────── */
 
+/* A filter bar is a surface, not a naked row of controls. On Domains, Ports
+   and Keyhacks the inputs floated on the page background with nothing tying
+   them together, so the page read as unfinished next to Settings' framed
+   rows. Wrapping is the default too — nearly every caller was repeating
+   flex-wrap and a gap inline. */
 .filter-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 16px;
+  padding: 10px 12px;
+  background: var(--bg-raise);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+/* The bar is a raised tint, so controls inside it take the card surface to
+   stay distinct from it in both themes (--bg-input matches the bar in dark). */
+.filter-bar .search-input,
+.filter-bar select,
+.filter-bar input[type="text"],
+.filter-bar input[type="search"] { background: var(--bg-card); }
+
+/* A label in front of a control, so a filter row says what it filters. */
+.filter-field { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.filter-field > label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .search-input {
@@ -1856,7 +1973,10 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   gap: 12px;
 }
 
-.empty-icon { font-size: 40px; opacity: 0.3; }
+/* The glyph is an inline SVG now; a loading placeholder leaves it empty and
+   the box collapses rather than reserving 40px of nothing. */
+.empty-icon { color: var(--text-muted); opacity: 0.55; line-height: 0; }
+.empty-icon:empty { display: none; }
 .empty-title { font-size: 15px; font-weight: 600; color: var(--text-secondary); }
 .empty-desc { font-size: 13px; color: var(--text-muted); text-align: center; max-width: 280px; }
 
@@ -2413,6 +2533,22 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 .auth-input {
   margin-bottom: 4px;
+}
+
+.auth-remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.auth-remember input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent-cyan);
+  cursor: pointer;
 }
 
 .auth-error {
@@ -4050,20 +4186,9 @@ select.input {
   color: var(--text-muted);
 }
 
-/* ── Settings category tabs ─────────────────────────────────────── */
-.settings-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  padding: 4px 0 14px;
-  margin-bottom: 4px;
-  background: var(--bg-base, var(--bg-surface));
-  border-bottom: 1px solid var(--border);
-}
-
+/* ── Settings category buttons ───────────────────────────────────────────────
+   Button reset only. Layout, hover and active state come from the side-nav
+   rules at the end of this file; the pill-row styling they replaced is gone. */
 .settings-tab {
   appearance: none;
   border: 1px solid var(--border);
@@ -4078,25 +4203,7 @@ select.input {
   transition: var(--transition-interactive);
 }
 
-.settings-tab:hover {
-  color: var(--text-primary);
-  border-color: var(--accent-cyan-dim, var(--accent-cyan));
-}
-
-.settings-tab.active {
-  color: #05121a;
-  background: var(--accent-cyan);
-  border-color: var(--accent-cyan);
-  box-shadow: 0 4px 14px var(--accent-cyan-dim, rgba(34, 211, 238, 0.25));
-}
-
 @media (max-width: 720px) {
-  .settings-tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .settings-tabs::-webkit-scrollbar { display: none; }
   .settings-control { width: 100%; }
   .settings-item { flex-direction: column; gap: 12px; }
 }
@@ -4292,6 +4399,8 @@ select.input {
 .tri-chip[data-state="busy"] { --c: var(--accent-cyan); }
 .tri-chip[data-state="busy"] .dot { animation: tri-pulse 1.4s ease-in-out infinite; }
 @keyframes tri-pulse { 50% { opacity: 0.3; } }
+.tri-ref { color: var(--accent-cyan); text-decoration: none; font-weight: 600; white-space: nowrap; }
+.tri-ref:hover { text-decoration: underline; text-underline-offset: 2px; }
 .tri-link { all: unset; cursor: pointer; color: var(--accent-cyan); text-decoration: underline; text-underline-offset: 2px; }
 .tri-link:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 2px; border-radius: 3px; }
 .tri-lastrun { margin: 0 0 16px; font-size: 12px; color: var(--text-muted); min-height: 16px; }
@@ -4325,6 +4434,12 @@ select.input {
   background: color-mix(in srgb, var(--c) 13%, transparent);
   border: 1px solid color-mix(in srgb, var(--c) 32%, transparent);
 }
+/* The row stage pill is a button that opens the stage select on click. */
+.tri-pill-btn { font-family: inherit; cursor: pointer; }
+.tri-pill-btn:hover { background: color-mix(in srgb, var(--c) 22%, transparent); }
+.tri-pill-btn:focus-visible { outline: 2px solid var(--c); outline-offset: 1px; }
+/* Comment-thread count badge on a finding row. */
+.fx-cmt { display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
 .tri-pill[data-v="true_positive"]        { --c: var(--verdict-tp); }
 .tri-pill[data-v="likely"]               { --c: var(--verdict-likely); }
 .tri-pill[data-v="needs_manual_review"]  { --c: var(--verdict-review); }
@@ -4335,21 +4450,53 @@ select.input {
 .tri-pill[data-sev="medium"]   { --c: var(--sev-medium); }
 .tri-pill[data-sev="low"]      { --c: var(--sev-low); }
 .tri-pill[data-sev="info"]     { --c: var(--sev-info); }
-/* A verdict that comes from the workflow status, not from a labelling step:
-   dashed outline + tooltip, so it never reads as a model call. */
-.tri-pill[data-src="status"] { border-style: dashed; }
-.tri-conf { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 10.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.tri-conf i { display: block; width: 44px; height: 4px; border-radius: 99px; background: var(--border); overflow: hidden; }
+.tri-conf { display: flex; align-items: center; gap: 7px; margin-top: 7px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.tri-conf i { display: block; width: 56px; height: 4px; border-radius: 99px; background: var(--border); overflow: hidden; }
 .tri-conf i b { display: block; height: 100%; width: var(--w, 0%); border-radius: inherit; background: var(--c, var(--text-muted)); }
-.tri-vcell { --c: var(--text-muted); display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-/* Machine detail under the verdict: AI confidence + the agent's check, one line,
-   as text. A verdict is a pill; a re-check is an annotation. */
-.tri-vmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 14px; }
-.tri-vmeta-sep { color: var(--text-muted); opacity: 0.65; font-size: 10.5px; }
+.tri-vcell { --c: var(--text-muted); }
 .tri-vcell[data-v="true_positive"]       { --c: var(--verdict-tp); }
 .tri-vcell[data-v="likely"]              { --c: var(--verdict-likely); }
 .tri-vcell[data-v="needs_manual_review"] { --c: var(--verdict-review); }
 .tri-vcell[data-v="false_positive"]      { --c: var(--verdict-fp); }
+
+/* The four Findings labels: one colour each, shared by the top filter bar
+   (.fx-stage-chip) and the row pill (.tri-pill[data-stage]). Four labels, four
+   colours — grey "nobody looked", blue "worth filing", violet "filed", muted
+   "not worth filing". The Due chip is red because it is a prompt to act, and
+   it is deliberately NOT one of the labels. */
+[data-stage="not_reviewed"]   { --sc: #94a3b8; }
+[data-stage="reportable"]     { --sc: #3b82f6; }
+[data-stage="reported"]       { --sc: #8b5cf6; }
+[data-stage="not_reportable"] { --sc: #a3a3a3; }
+.tri-pill[data-stage]  { --c: var(--sc, var(--text-muted)); }
+.tri-vcell[data-stage] { --c: var(--sc, var(--text-muted)); }
+
+.fx-stagebar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.fx-stage-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border-radius: 99px; cursor: pointer;
+  font-size: 12.5px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+  color: var(--text-secondary); background: var(--bg-surface); border: 1px solid var(--border);
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
+}
+.fx-stage-chip:hover { color: var(--text-primary); background: var(--bg-raise); border-color: var(--border-bright); }
+.fx-stage-chip .n { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.fx-stage-chip:not([data-stage=""])::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--sc); flex: none; }
+.fx-stage-chip.active {
+  color: var(--sc);
+  background: color-mix(in srgb, var(--sc) 14%, transparent);
+  border-color: color-mix(in srgb, var(--sc) 42%, transparent);
+}
+.fx-stage-chip.active .n { color: var(--sc); }
+.fx-stage-chip[data-stage=""].active { color: var(--text-primary); background: var(--bg-card-hover); border-color: var(--border-bright); }
+/* Due: a cross-cutting prompt, not a label — no dot, red accent. */
+.fx-due-chip { --sc: #ef4444; margin-left: 6px; }
+.fx-due-chip::before { content: none; }
+.fx-stage-chip:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 1px; }
+
+/* Inline line icons shared by the pages (ui-helpers.js uiIcon). Decorative:
+   the adjacent text carries the meaning. */
+.ui-icon { display: inline-block; flex: none; vertical-align: -0.15em; }
 
 /* Findings table */
 .tri-table-wrap { overflow-x: auto; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
@@ -4383,10 +4530,72 @@ select.input {
 .tri-scope > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn-submit { background: var(--scope-in, #22c55e); color: #04140a; border-color: transparent; font-weight: 600; }
 .btn-submit:hover { filter: brightness(1.08); }
-.fx-remind { display:inline-block; font-size:10.5px; font-weight:600; padding:1px 7px; border-radius:4px; white-space:nowrap; vertical-align:middle; background:rgba(99,102,241,.14); color:#a5b4fc; }
+.fx-remind { display:inline-block; font:inherit; font-size:10.5px; font-weight:600; padding:1px 7px; border-radius:4px; white-space:nowrap; vertical-align:middle; background:rgba(99,102,241,.14); color:#a5b4fc; border:0; }
 .fx-remind.due { background:rgba(245,158,11,.18); color:var(--accent-amber); }
+button.fx-remind { cursor:pointer; }
+/* "Label" caption before the drawer's label <select>, so the dropdown reads as
+   the finding's one label (it replaced the old verdict pill + Mark TP/FP buttons). */
+.fx-dlabel { font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-muted); vertical-align:middle; margin-right:2px; }
+/* The "add a reminder" tag: quieter than a set one until you hover it, so it
+   reads as an affordance, not a live reminder. */
+.fx-remind-add { background:transparent; color:var(--text-muted); border:1px dashed var(--border-bright); }
+.fx-remind-add:hover, .fx-remind-add:focus-visible { color:#a5b4fc; border-color:#a5b4fc; background:rgba(99,102,241,.12); outline:none; }
+.fx-remind-sel { font-size:11px; padding:1px 4px; border-radius:4px; vertical-align:middle; background:var(--bg-input); color:var(--text-primary); border:1px solid var(--border-bright); }
 .fx-remind-toggle[data-on="1"] { background:var(--accent-amber); color:#1a1205; border-color:transparent; }
+.scan-launch-cta { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:16px; padding:14px 16px; border:1px solid var(--border); border-radius:12px; background:rgba(6,182,212,.04); }
+.scan-launch-cta-btn { font-weight:700; font-size:13px; padding:9px 18px; }
+.scan-launch-hint { font-size:12.5px; color:var(--text-secondary); }
+.scan-copy-id { font-size:10.5px; padding:1px 6px; border-radius:5px; border:1px solid var(--border); background:transparent; color:var(--text-muted); cursor:pointer; vertical-align:middle; }
+.scan-copy-id:hover { color:var(--text-primary); border-color:var(--accent-cyan); }
+.fx-did { font-size:11px; color:var(--text-muted); font-family:'JetBrains Mono',monospace; }
+.tri-copy { font-size:11px; padding:0 5px; border:none; background:transparent; color:var(--text-muted); cursor:pointer; vertical-align:middle; }
+.tri-copy:hover { color:var(--accent-cyan); }
 .fx-acct { display: block; margin-top: 3px; font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+/* As a button it is still the same quiet line, not a control: no chrome until hover. */
+button.fx-acct { padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+button.fx-acct:hover, button.fx-acct:focus-visible { color: var(--text-primary); text-decoration: underline; }
+.fx-acct-hint { opacity: 0.5; }
+button.fx-acct.fx-acct-hint:hover, button.fx-acct.fx-acct-hint:focus-visible { opacity: 1; }
+
+/* ── Who-can-submit card (findings.js openAccountsCard) ──────────────────── */
+/* Above the findings drawer (.tri-overlay, 10000) and the dialogs (.ff-overlay,
+   10050) — the chip is inside both, so a lower card would open behind them. */
+.fx-acctcard { position: fixed; z-index: 10100; background: var(--bg-elevated, var(--bg-secondary)); border: 1px solid var(--border-color); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.38); padding: 12px 14px; font-size: 12px; max-height: 70vh; overflow: auto; }
+.fx-acctcard-load { color: var(--text-muted); }
+.fx-acctcard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.fx-acctcard-prog { color: var(--text-muted); font-size: 11px; margin-bottom: 8px; word-break: break-all; }
+.fx-acctlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.fx-acctlist li { border-left: 2px solid var(--accent-primary, var(--border-color)); padding-left: 8px; }
+.fx-acctname { font-weight: 600; }
+.fx-acctsub, .fx-acctsrc { color: var(--text-muted); font-size: 10.5px; }
+.fx-acctsrc { margin-top: 8px; }
+.fx-acctprobe { color: var(--verdict-warn, var(--text-muted)); font-size: 10.5px; }
+.fx-acctcred { font-weight: 400; font-size: 10.5px; color: var(--text-muted); }
+.fx-acctnone { color: var(--text-muted); line-height: 1.5; }
+.fx-acctothers { margin-top: 10px; }
+.fx-acctothers summary { cursor: pointer; color: var(--text-muted); font-size: 11px; }
+.fx-acctothers .fx-acctlist { margin-top: 7px; }
+.fx-acctothers .fx-acctlist li { border-left-color: var(--border-color); }
+.fx-acctcard-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color); }
+.fx-acctcard-foot .fx-acctsrc { margin: 0; flex: 1; }
+
+/* ── Bulk add (findings.js bulkAddFindings) ──────────────────────────────── */
+.fx-bulk { max-width: 860px; width: 94vw; }
+.fx-bulkhelp { margin: 0 0 8px; font-size: 12px; color: var(--text-muted); line-height: 1.55; }
+.fx-bulkhelp code { font-size: 11px; }
+#fb-text { width: 100%; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; line-height: 1.5; resize: vertical; }
+.fx-bulkdefaults { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-top: 10px; }
+.fx-bulkpreview { margin-top: 12px; border-top: 1px solid var(--border-color); padding-top: 10px; }
+.fx-bulksum { font-size: 12px; margin-bottom: 8px; }
+.fx-bulktable { width: 100%; border-collapse: collapse; font-size: 12px; }
+.fx-bulktable td { padding: 5px 6px; vertical-align: top; border-bottom: 1px solid var(--border-color); }
+.fx-bulktable td:first-child { width: 64px; }
+.fx-bulktag { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; text-transform: uppercase; letter-spacing: .03em; background: var(--bg-tertiary, var(--bg-secondary)); color: var(--text-muted); }
+.fx-bulktag[data-t="ok"] { background: color-mix(in srgb, var(--verdict-ok, #2ea043) 22%, transparent); color: var(--verdict-ok, #2ea043); }
+.fx-bulktag[data-t="dup"] { background: color-mix(in srgb, var(--verdict-warn, #d29922) 22%, transparent); color: var(--verdict-warn, #d29922); }
+.fx-bulktag[data-t="err"] { background: color-mix(in srgb, var(--verdict-error, #f85149) 22%, transparent); color: var(--verdict-error, #f85149); }
+.fx-bulkmeta { color: var(--text-muted); font-size: 10.5px; margin-top: 2px; }
+.fx-bulkerr { color: var(--verdict-error, #f85149); font-size: 10.5px; margin-top: 2px; }
 .tri-scope > a.fx-proglink { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
 .tri-scope > a.fx-proglink:hover, .tri-scope > a.fx-proglink:focus-visible { color: var(--text-primary); text-decoration-style: solid; }
 .tri-table td.tri-c-scope { min-width: 150px; }
@@ -4401,6 +4610,10 @@ select.input {
 .tri-sent[data-sent="0"] { color: var(--accent-amber); }
 .tri-actions { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; }
 .tri-actions .btn { padding: 5px 11px; font-size: 12px; }
+/* Per-row / drawer delete: subdued until hover so it can't be fat-fingered. */
+.btn.fx-del { color: var(--text-muted); }
+.btn.fx-del:hover, .btn.fx-del:focus-visible { color: var(--accent-red); background: var(--accent-red-dim); }
+.tri-actions .btn.fx-del { padding: 5px 8px; }
 .tri-empty-hint { max-width: 420px; margin: 8px auto 0; font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
 
 /* Detail drawer */
@@ -4432,15 +4645,19 @@ select.input {
 .tri-meta dt { margin: 0 0 3px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
 .tri-meta dd { margin: 0; font-size: 12.5px; color: var(--text-primary); word-break: break-all; }
 .tri-sec h3 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-muted); }
-.tri-sec h3 .tri-sec-meta { margin-left: 8px; font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-secondary); }
-.tri-sec > * + * { margin-top: 10px; }
-.tri-agent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.tri-agent-meta { font-size: 11.5px; color: var(--text-muted); }
-.tri-agent-meta code { font-size: 11px; }
-.tri-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-muted); }
-.tri-note.ok { color: var(--accent-emerald); }
-.tri-note.ok::before { content: "✓ "; }
 .tri-why { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--text-primary); white-space: pre-wrap; word-break: break-word; }
+/* Finding comment thread (drawer) */
+.fx-comments { display: flex; flex-direction: column; gap: 10px; }
+.fx-comment { background: var(--bg-input); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; }
+.fx-comment-meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+.fx-comment-meta b { color: var(--text-secondary); font-weight: 600; }
+.fx-comment-meta span { color: var(--text-faint); }
+.fx-comment-del { margin-left: auto; appearance: none; background: transparent; border: 0; color: var(--text-faint); font-size: 15px; line-height: 1; cursor: pointer; padding: 0 2px; border-radius: 4px; }
+.fx-comment-del:hover, .fx-comment-del:focus-visible { color: var(--accent-red); background: var(--accent-red-dim); }
+.fx-comment-body { font-size: 13.5px; line-height: 1.55; color: var(--text-primary); white-space: pre-wrap; word-break: break-word; }
+.fx-comment-add { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
+.fx-comment-add textarea { flex: 1; resize: vertical; min-height: 38px; padding: 8px 10px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); font: inherit; font-size: 13px; }
+.fx-comment-add textarea:focus { outline: none; border-color: var(--accent-primary); }
 .tri-code { position: relative; background: var(--bg-input); border: 1px solid var(--border); border-radius: 10px; }
 .tri-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--text-muted); }
 .tri-code pre { margin: 0; padding: 14px; max-height: 340px; overflow: auto; font: 12.5px/1.6 'JetBrains Mono', ui-monospace, monospace; color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; }
@@ -4507,21 +4724,17 @@ button { -webkit-tap-highlight-color: transparent; }
   .btn:not(:disabled):active, .btn-primary:not(:disabled):active { scale: none; }
 }
 
-/* ── AI Triage layout (v4.15 rebuild: one head, one status line, split main) */
-.tri-head {
-  display: flex; align-items: flex-end; justify-content: space-between;
-  gap: 16px; flex-wrap: wrap; margin-bottom: 18px;
-}
-.tri-headinfo { min-width: 0; }
-.tri-head .view-title { margin: 0 0 4px; }
+/* ── AI Triage layout (v4.15 rebuild: one head, one status line, split main)
+   .tri-head / .tri-headinfo / .tri-headactions are gone — Findings uses the
+   shared .view-header now. The status line stays; it hangs under the
+   subtitle. */
 .tri-statusline {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   font-size: 12px; color: var(--text-muted); min-height: 20px;
+  margin-top: 8px;
 }
 .tri-status .tri-chip { margin-right: 4px; }
 .tri-lastrun { font-size: 11.5px; color: var(--text-faint); }
-.tri-headactions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tri-headactions .search-input { width: 170px; padding: 7px 10px; font-size: 12px; }
 
 .tri-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 14px; }
 
@@ -4548,6 +4761,17 @@ button { -webkit-tap-highlight-color: transparent; }
   font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-muted); margin: 16px 6px 6px;
 }
+.agent-side-label-row {
+  display: flex; align-items: center; justify-content: space-between; margin: 16px 6px 6px;
+}
+.agent-side-label-row .agent-side-label { margin: 0; }
+.agent-clear-all {
+  font-size: 11px; font-weight: 600; color: var(--text-muted);
+  background: transparent; padding: 2px 7px; border-radius: 6px; line-height: 1.4;
+}
+.agent-clear-all:hover { color: var(--accent-red); background: var(--accent-red-dim); }
+.agent-clear-all:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.agent-clear-all:disabled { opacity: 0.4; cursor: default; }
 .agent-session-list {
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 2px;
@@ -4769,7 +4993,9 @@ button { -webkit-tap-highlight-color: transparent; }
 button.stat-card.fx-kpi { font: inherit; color: inherit; text-align: left; width: 100%; cursor: pointer; }
 button.stat-card.fx-kpi:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 .fx-toolbar { flex-wrap: wrap; gap: 10px 14px; }
-.fx-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+/* margin-left: auto pushed the filters to the right of buttons that used to
+   share this row; they sit in the page header now, so the group starts left. */
+.fx-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
 .fx-filters .search-input { width: 220px; max-width: 100%; padding: 7px 10px; font-size: 12.5px; }
 .fx-filters select { font-size: 12.5px; padding-top: 6px; padding-bottom: 6px; }
 .fx-filters .fx-program-search { width: 180px; max-width: 100%; padding: 6px 10px; font-size: 12.5px; color: var(--text-primary); background: var(--bg-sunken); border: 1px solid var(--border); border-radius: 8px; }
@@ -4807,9 +5033,6 @@ a.fx-reflink:hover { text-decoration: underline; }
 @media (max-width: 640px) { .fx-pagecount { width: 100%; } .fx-pager { justify-content: flex-start; } }
 .fx-noreport { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px dashed var(--border-bright); border-radius: 10px; font-size: 13px; color: var(--text-muted); }
 .fx-muted { color: var(--text-muted); }
-/* Text for assistive tech only (a state that is otherwise drawn, e.g. the
-   dashed outline on a status-derived verdict). */
-.fx-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .fx-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
 .ff-foot .grow, .tri-dfoot .grow { flex: 1; }
 .fx-report { width: min(920px, 100%); }
@@ -4822,7 +5045,6 @@ a.fx-reflink:hover { text-decoration: underline; }
 }
 .fx-report-body textarea:focus { outline: none; border-color: var(--accent-primary); box-shadow: 0 0 0 3px var(--accent-primary-dim); }
 #report-editor-modal[hidden] { display: none; }
-#fx-root .tri-headactions { margin-left: auto; }
 #fx-root .tri-actions { justify-content: flex-end; flex-wrap: nowrap; }
 
 /* ── CVE Radar: PoC-day pipeline (pages/cve-radar.js) ────────────────────── */
@@ -4880,11 +5102,8 @@ button.tri-chip.fx-toggle { cursor: pointer; font: inherit; }
 button.tri-chip.fx-toggle:hover { border-color: var(--border-bright); }
 button.tri-chip.fx-toggle:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 2px; }
 button.tri-chip.fx-toggle:disabled { opacity: 0.6; cursor: progress; }
-.fx-agent { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 500; white-space: nowrap;
-  --c: var(--text-muted); color: var(--c); }
-/* The agent's check disagrees with the verdict pill: bolder + ⚠ (text). */
-.fx-agent[data-agree="0"] { font-weight: 600; }
-.tri-agent-head .fx-agent { font-size: 11.5px; }
+.fx-agent { display: inline-block; margin-top: 4px; font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 4px; white-space: nowrap;
+  --c: var(--text-muted); color: var(--c); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 9%, transparent); }
 .fx-agent[data-av="true_positive"]       { --c: var(--verdict-tp); }
 .fx-agent[data-av="likely"]              { --c: var(--verdict-likely); }
 .fx-agent[data-av="needs_manual_review"] { --c: var(--verdict-review); }
@@ -4895,14 +5114,28 @@ button.tri-chip.fx-toggle:disabled { opacity: 0.6; cursor: progress; }
 
 /* Programs: scope autopilot panel (pages/scope-autopilot.js) */
 .ap-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+summary.ap-head { cursor: pointer; list-style: none; }
+summary.ap-head::-webkit-details-marker { display: none; }
+.ap-chevron { color: var(--text-muted); font-size: 10px; transition: transform .15s ease; }
+details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .ap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 12px; color: var(--text-secondary); }
 .ap-title { font-weight: 600; color: var(--text-primary); }
 .ap-sub { color: var(--text-muted); }
 .ap-empty { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
-.ap-table { margin-top: 8px; }
+.ap-table { margin-top: 8px; table-layout: fixed; }
+.ap-table th, .ap-table td { padding: 8px 10px; }
 .ap-table td { vertical-align: top; font-size: 12.5px; }
+.ap-table col.apc-when { width: 44px; }
+.ap-table col.apc-asset { width: 24%; }
+.ap-table col.apc-find { width: 66px; }
+.ap-table col.apc-ins { width: 74px; }
+/* The asset is a URL/host with no spaces: truncate on one line (full value in
+   the cell's title tooltip) instead of letting it shatter character-by-character. */
+.ap-asset { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
 .ap-scans { display: flex; flex-wrap: wrap; gap: 4px; }
-.ap-scan { font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 4px; white-space: nowrap;
+.ap-scan { font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 4px;
+  max-width: 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   --c: var(--text-muted); color: var(--c); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 9%, transparent); }
 .ap-scan[data-ap="reviewed"] { --c: var(--verdict-tp); }
 .ap-scan[data-ap="launched"], .ap-scan[data-ap="finished"] { --c: var(--accent-cyan); }
@@ -4928,3 +5161,415 @@ button.tri-chip.fx-toggle:disabled { opacity: 0.6; cursor: progress; }
 .ui-prompt-help { font-size: 12px !important; color: var(--text-muted) !important; }
 .btn.btn-danger { background: var(--accent-red); border-color: var(--accent-red); color: #fff; }
 .btn.btn-danger:hover { filter: brightness(1.08); }
+
+/* Ghost buttons for destructive or irreversible actions: coloured text on the
+   ghost chrome, not a solid fill that would shout louder than the page's one
+   primary. Half a dozen call sites were inlining these colours, and one of
+   them baked #f59e0b, which failed contrast once the light theme existed. */
+.btn-ghost.is-danger { color: var(--accent-red); border-color: var(--accent-red-dim); }
+.btn-ghost.is-danger:hover { color: var(--accent-red); border-color: var(--accent-red); background: var(--accent-red-dim); }
+.btn-ghost.is-warn { color: var(--accent-amber); border-color: var(--accent-amber-dim); }
+.btn-ghost.is-warn:hover { color: var(--accent-amber); border-color: var(--accent-amber); background: var(--accent-amber-dim); }
+
+/* ── Credentials manager ─────────────────────────────────────────────────── */
+.btn-xs { padding: 3px 8px !important; font-size: 11px !important; line-height: 1.4; }
+.empty-sub { margin: 8px auto 0; font-size: 13px; color: var(--text-muted); max-width: 620px; line-height: 1.5; }
+.cred-toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+.cred-hint { font-size: 12px; color: var(--text-muted); max-width: 640px; line-height: 1.5; }
+.cred-chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; }
+.cred-program { border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; margin-bottom: 14px; overflow: hidden; background: rgba(255,255,255,0.015); }
+.cred-program-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: rgba(255,255,255,0.03); flex-wrap: wrap; }
+.cred-prog-title { font-weight: 650; font-size: 14px; color: var(--text-primary); }
+.cred-prog-sub { font-size: 11.5px; color: var(--text-muted); margin-left: 8px; font-family: var(--mono, monospace); }
+.cred-auto { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-muted); cursor: pointer; user-select: none; }
+.cred-auto input { accent-color: var(--accent-green, #2ecc71); width: 15px; height: 15px; cursor: pointer; }
+.cred-table { width: 100%; border-collapse: collapse; }
+.cred-table th { text-align: left; font-size: 10.5px; letter-spacing: .05em; color: var(--text-muted); text-transform: uppercase; padding: 8px 14px; border-top: 1px solid rgba(255,255,255,0.06); }
+.cred-table td { padding: 9px 14px; font-size: 13px; border-top: 1px solid rgba(255,255,255,0.05); vertical-align: middle; }
+.cred-acct { font-weight: 600; color: var(--text-primary); }
+.cred-mono { font-family: var(--mono, monospace); font-size: 12px; color: var(--text-muted); }
+.cred-updated { font-size: 11.5px; color: var(--text-muted); }
+.cred-actions { text-align: right; white-space: nowrap; }
+.cred-actions .btn { margin-left: 4px; }
+.cred-del { color: var(--accent-red, #e74c3c) !important; }
+.cred-err { color: var(--accent-red, #e74c3c); cursor: help; }
+.cred-reveal { padding: 4px 0; display: flex; flex-direction: column; gap: 6px; }
+.cred-reveal code { background: rgba(255,255,255,0.06); padding: 2px 7px; border-radius: 5px; font-size: 12.5px; user-select: all; }
+.cred-reveal-k { display: inline-block; width: 52px; font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+.cred-raw { margin-top: 4px; }
+.cred-raw summary { font-size: 11.5px; color: var(--text-muted); cursor: pointer; }
+.cred-raw pre { max-height: 240px; overflow: auto; background: rgba(0,0,0,0.25); padding: 10px; border-radius: 8px; font-size: 11.5px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
+.cred-h1panel { border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; margin-bottom: 16px; padding: 12px 14px; background: rgba(255,255,255,0.02); }
+.cred-h1title { font-weight: 650; font-size: 13px; color: var(--text-primary); margin-bottom: 10px; }
+.cred-h1title .cred-hint { display: block; font-weight: 400; margin-top: 4px; }
+.cred-h1row { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 8px 0; border-top: 1px solid rgba(255,255,255,0.05); }
+.cred-h1row:first-of-type { border-top: none; }
+.cred-h1meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cred-h1actions { white-space: nowrap; }
+.cred-h1actions .btn { margin-left: 4px; }
+.cred-h1form { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.cred-h1form textarea.search-input { width: 100%; resize: vertical; font-family: var(--mono, monospace); font-size: 11.5px; }
+.cred-h1form input.search-input { width: 100%; }
+.cred-h1form .btn { align-self: flex-start; }
+
+/* ══ Settings page: side-nav shell ═══════════════════════════════════════════
+   The eight sections used to be a wrapping row of pill tabs above a single
+   900px column: at this count the row broke onto two lines and the active pill
+   moved as you switched, so nothing stayed where you last clicked it. The nav
+   is now a fixed list beside the content. Section markup is untouched — the
+   buttons keep .settings-tab and data-tab, so settingsTab() still drives them. */
+.settings-shell {
+  max-width: 1180px;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+
+.settings-side {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-panes {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+.settings-search {
+  width: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--text-primary);
+  transition: var(--transition-interactive);
+}
+.settings-search::placeholder { color: var(--text-muted); }
+.settings-search:focus {
+  outline: none;
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 2px var(--accent-cyan-dim);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Overrides the pill-tab rules above, which are still matched by .settings-tab. */
+.settings-nav .settings-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: var(--transition-interactive);
+}
+.settings-nav .settings-tab:hover {
+  background: var(--bg-raise);
+  border-color: var(--border);
+}
+.settings-nav .settings-tab.active {
+  background: var(--bg-raise);
+  border-color: var(--accent-cyan);
+}
+.settings-tab-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+.settings-tab-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.settings-nav .settings-tab.active .settings-tab-label { color: var(--text-primary); }
+
+/* While searching, every section is a candidate, so no nav item is "current". */
+.settings-searching .settings-nav .settings-tab.active {
+  border-color: var(--border);
+}
+
+.settings-search-empty {
+  padding: 28px 24px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* The fixed 450px control column overflows once the nav takes its 250px. */
+.settings-shell .settings-control {
+  width: auto;
+  max-width: 460px;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+}
+.settings-shell .settings-control > input,
+.settings-shell .settings-control > select { min-width: 0; flex: 1 1 180px; }
+.settings-shell .settings-item { gap: 24px; flex-wrap: wrap; }
+
+@media (max-width: 900px) {
+  .settings-shell { grid-template-columns: minmax(0, 1fr); }
+  .settings-side { position: static; }
+  .settings-nav { flex-direction: row; flex-wrap: wrap; }
+  .settings-nav .settings-tab { width: auto; }
+  .settings-tab-sub { display: none; }
+  .settings-shell .settings-item { flex-direction: column; gap: 10px; }
+  .settings-shell .settings-control { width: 100%; max-width: none; justify-content: flex-start; }
+}
+
+/* ── Collapsible sections, search toolbar, advanced gate ───────────────────
+   The page shows eight tabs of many fields; collapsed-by-default with a
+   one-line summary keeps the whole surface scannable, and the summary line
+   ("12 configured · 3 not set") tells you which card is worth opening. */
+
+.settings-search-row {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 6px;
+  background: var(--bg, var(--bg-surface));
+}
+
+.settings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings-tool {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: var(--transition-interactive);
+}
+.settings-tool:hover { color: var(--text-primary); border-color: var(--text-muted); }
+.settings-tool.active {
+  background: var(--accent-cyan-dim, rgba(59, 130, 246, 0.14));
+  border-color: var(--accent-cyan);
+  color: var(--text-primary);
+}
+
+.settings-section-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* `overflow: hidden` on the card would create a scroll container and kill the
+   sticky header; `clip` keeps the rounded-corner clipping without doing that. */
+.settings-section { overflow: clip; }
+
+.settings-caret {
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  opacity: 0.6;
+  transition: transform 0.15s ease;
+}
+.settings-section:not(.is-collapsed) .settings-caret { transform: rotate(90deg); }
+
+.settings-section-title { min-width: 0; }
+
+/* A second header inside one card (Users ▸ Change My Password) is a plain
+   sub-heading, not a disclosure toggle. */
+.settings-section-header.settings-section-header-sub {
+  position: static;
+  cursor: default;
+  font-size: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-section-summary {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-section-adv {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 1px 7px;
+  border-radius: 4px;
+  color: var(--warning, #eab308);
+  background: rgba(234, 179, 8, 0.14);
+}
+
+.settings-section.is-collapsed .settings-section-body,
+.settings-section.is-collapsed .settings-section-description { display: none; }
+
+/* Advanced sections stay out of the way until the toolbar toggle is on. */
+.settings-section.is-advanced-hidden { display: none !important; }
+
+/* Inside a large section, headers keep related fields in labelled chunks. */
+.settings-subgroup {
+  padding: 14px 24px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border);
+}
+.settings-subgroup:first-child { border-top: none; }
+
+@media (max-width: 900px) {
+  .settings-section-summary { display: none; }
+}
+
+/* ── A switch, for the settings that are on/off rather than a value ───────── */
+.switch {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 22px;
+  cursor: pointer;
+}
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.switch-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  transition: var(--transition-interactive);
+}
+.switch-slider::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: inherit;
+}
+.switch input:checked + .switch-slider {
+  background: var(--accent-cyan-dim);
+  border-color: var(--accent-cyan);
+}
+.switch input:checked + .switch-slider::after {
+  transform: translateX(15px);
+  background: var(--accent-cyan);
+}
+.switch input:disabled + .switch-slider { opacity: 0.45; cursor: not-allowed; }
+.switch input:focus-visible + .switch-slider { box-shadow: 0 0 0 2px var(--accent-cyan-dim); }
+
+/* The per-channel Mute boxes read as a switch too, so a disabled one is clearly
+   a state and not a broken control. */
+.mute-toggle input[type="checkbox"] { accent-color: var(--accent-amber); width: 15px; height: 15px; }
+.mute-toggle input[type="checkbox"]:disabled { cursor: not-allowed; }
+
+/* ── Callouts and notes ───────────────────────────────────────────────────── */
+.settings-callout {
+  margin: 16px 24px 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-raise);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.settings-callout-warn {
+  border-color: var(--accent-amber);
+  background: var(--accent-amber-dim, var(--bg-raise));
+}
+.settings-callout strong { color: var(--text-primary); }
+
+.settings-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  align-self: center;
+}
+.settings-item.is-unavailable .settings-title { color: var(--text-muted); }
+
+/* ── Unsaved-changes bar ──────────────────────────────────────────────────── */
+.settings-item.is-dirty {
+  box-shadow: inset 2px 0 0 var(--accent-amber);
+  background: color-mix(in srgb, var(--accent-amber) 4%, transparent);
+}
+
+.settings-dirty-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--accent-amber);
+  background: var(--bg-surface);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.settings-dirty-bar[hidden] { display: none; }
+.settings-dirty-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.settings-dirty-note { font-size: 11.5px; color: var(--text-muted); }

@@ -121,10 +121,18 @@ func rebind(q string) string {
 
 func (c pgTriage) exec(q string, args ...any) error {
 	_, err := c.p.pool.Exec(c.p.ctx, rebind(q), args...)
+	if err == nil {
+		// The chokepoint every findings write passes through; see
+		// findings_generation.go for why invalidation is taken here.
+		noteFindingWrite(q)
+	}
 	return err
 }
 
 func (c pgTriage) query(q string, scan func(rowScanner) error, args ...any) error {
+	// Writes reach query too — an INSERT ... RETURNING id is a result query.
+	// noteFindingWrite ignores reads by looking at the leading verb.
+	defer noteFindingWrite(q)
 	rows, err := c.p.pool.Query(c.p.ctx, rebind(q), args...)
 	if err != nil {
 		return err
@@ -142,10 +150,14 @@ type sqliteTriage struct{ s *SQLiteDB }
 
 func (c sqliteTriage) exec(q string, args ...any) error {
 	_, err := c.s.db.Exec(q, args...)
+	if err == nil {
+		noteFindingWrite(q)
+	}
 	return err
 }
 
 func (c sqliteTriage) query(q string, scan func(rowScanner) error, args ...any) error {
+	defer noteFindingWrite(q)
 	rows, err := c.s.db.Query(q, args...)
 	if err != nil {
 		return err

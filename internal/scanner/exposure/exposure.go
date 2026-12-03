@@ -7,8 +7,8 @@ package exposure
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -83,11 +83,11 @@ func (f Finding) String() string {
 
 // Options for the exposure scanner.
 type Options struct {
-	Domain         string
-	LiveHostsFile  string        // path to a file with one URL/host per line
-	Threads        int           // concurrency (default 50)
-	Timeout        time.Duration // per-request timeout (default 8s)
-	OutputDir      string        // override output directory
+	Domain        string
+	LiveHostsFile string        // path to a file with one URL/host per line
+	Threads       int           // concurrency (default 50)
+	Timeout       time.Duration // per-request timeout (default 8s)
+	OutputDir     string        // override output directory
 }
 
 // Result holds all findings and the path to the written report.

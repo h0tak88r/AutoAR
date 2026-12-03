@@ -173,8 +173,9 @@
     .dork-sev-btn:hover { color: var(--text); border-color: rgba(123,139,255,.4); }
     .dork-sev-btn.active { color: var(--text); border-color: var(--accent); background: rgba(123,139,255,.14); }
     .dork-quick { display:flex; flex-wrap:wrap; gap:8px; }
-    .dork-quick a { color: var(--accent); text-decoration:none; font-size:12px; background: rgba(123,139,255,.08); border:1px solid var(--border); border-radius:8px; padding:5px 10px; white-space:nowrap; }
+    .dork-quick a { display:inline-flex; align-items:center; gap:6px; color: var(--accent); text-decoration:none; font-size:12px; background: rgba(123,139,255,.08); border:1px solid var(--border); border-radius:8px; padding:5px 10px; white-space:nowrap; }
     .dork-quick a:hover { background: rgba(123,139,255,.18); }
+    .sl-icon { width:14px; height:14px; flex:0 0 auto; display:inline-block; vertical-align:-2px; }
     .dork-sec-head { display:flex; align-items:center; gap:8px; margin:16px 0 8px; }
     .dork-sec-head:first-child { margin-top:4px; }
     .dork-sec-head h3 { margin:0; font-size:14px; font-weight:800; }
@@ -195,48 +196,113 @@
     .bg-wayback{background:#2c3e50;color:#fff} .bg-crtsh{background:#16a085;color:#fff} .bg-censys{background:#8e44ad;color:#fff}
     .bg-urlscan{background:#2980b9;color:#fff} .bg-fofa{background:#d35400;color:#fff} .bg-grep{background:#27ae60;color:#fff} .bg-intx{background:#34495e;color:#fff}
 
-    /* Light theme — mirrors the parent dashboard's light mode (applied when the
-       parent is in light mode; see the theme-sync script below). */
-    :root[data-theme="light"] {
+    /* ── Light theme ────────────────────────────────────────────────────────
+       This page is an iframe inside the dashboard and was dark-only, so
+       choosing Light in the header left a black slab inside a white app. The
+       inline script below mirrors the shell's html[data-theme] (same origin,
+       same "autoar_theme" key). Dark is untouched: everything here is scoped
+       to html[data-theme="light"]. The token block repoints the palette; the
+       rules after it are the ones that bake a dark surface or a pale-on-dark
+       text colour instead of reading a variable. */
+    html[data-theme="light"] {
+      color-scheme: light;
       --bg: #eef2f7;
       --card: #ffffff;
-      --muted: #5a6478;
-      --text: #151a2e;
-      --accent: #4f46e5;
-      --border: rgba(17,24,39,.12);
+      --muted: #64748b;
+      --text: #0f172a;
+      --accent: #2563eb;
+      --border: rgba(15,23,42,.12);
+      --ok: #047857;
+      --warn: #b45309;
+      --bad: #dc2626;
     }
-    :root[data-theme="light"] input,
-    :root[data-theme="light"] textarea,
-    :root[data-theme="light"] select { background: #ffffff; }
-    :root[data-theme="light"] .tab,
-    :root[data-theme="light"] .btn.ghost,
-    :root[data-theme="light"] .xss-toggle,
-    :root[data-theme="light"] .xss-copy-btn,
-    :root[data-theme="light"] .tref-tab,
-    :root[data-theme="light"] .dork-sev-btn { background: #eef1f8; }
-    :root[data-theme="light"] .tref-table th { background: #eef1f8; }
-    :root[data-theme="light"] .list,
-    :root[data-theme="light"] .tref-stat,
-    :root[data-theme="light"] .dork-card { background: #f5f7fb; }
-    :root[data-theme="light"] .xss-results-box,
-    :root[data-theme="light"] .tref-table-wrap { background: #f8fafc; box-shadow: none; }
-    :root[data-theme="light"] .attack-token-code,
-    :root[data-theme="light"] .fingerprint { background: #f5f7fb; color: #3730a3; }
-    :root[data-theme="light"] .xss-code { color: #3730a3; }
-    :root[data-theme="light"] .dork-copy { background: rgba(17,24,39,.06); }
-    :root[data-theme="light"] .dork-card .dq { color: #475069; }
+    html[data-theme="light"] .tab,
+    html[data-theme="light"] .xss-toggle,
+    html[data-theme="light"] .tref-tab,
+    html[data-theme="light"] .dork-sev-btn,
+    html[data-theme="light"] .xss-copy-btn,
+    html[data-theme="light"] .btn.ghost,
+    html[data-theme="light"] .dork-copy { background: #f1f5f9; border-color: var(--border); color: var(--muted); }
+    html[data-theme="light"] .tab:hover,
+    html[data-theme="light"] .tref-tab:hover,
+    html[data-theme="light"] .dork-sev-btn:hover,
+    html[data-theme="light"] .xss-copy-btn:hover,
+    html[data-theme="light"] .dork-copy:hover { background: rgba(37,99,235,.08); color: var(--text); border-color: rgba(37,99,235,.35); }
+    html[data-theme="light"] .tab.active,
+    html[data-theme="light"] .tref-tab.active,
+    html[data-theme="light"] .xss-toggle.on,
+    html[data-theme="light"] .dork-sev-btn.active,
+    html[data-theme="light"] .jwt-attack-btn.generated {
+      background: rgba(37,99,235,.10); color: var(--accent); border-color: var(--accent); box-shadow: none;
+    }
+    html[data-theme="light"] input,
+    html[data-theme="light"] textarea,
+    html[data-theme="light"] select { background: #ffffff; color: var(--text); }
+    html[data-theme="light"] ::placeholder { color: var(--muted); opacity: .85; }
+    /* Sunken panels: a translucent near-black over a white card reads as a
+       grey slab, so these get a tinted light surface instead. */
+    html[data-theme="light"] .list,
+    html[data-theme="light"] .xss-results-box,
+    html[data-theme="light"] .tref-table-wrap,
+    html[data-theme="light"] .tref-stat,
+    html[data-theme="light"] .dork-card { background: #f8fafc; box-shadow: none; }
+    html[data-theme="light"] .tref-table th { background: #eef2f7; }
+    /* Code: pale indigo on near-black is ~1.4:1 against a light surface. */
+    html[data-theme="light"] .attack-token-code,
+    html[data-theme="light"] .fingerprint { background: #f1f5f9; color: #1e293b; }
+    html[data-theme="light"] .xss-code { color: #1e293b; }
+    html[data-theme="light"] .xss-count-badge { background: rgba(15,23,42,.06); }
+    html[data-theme="light"] .xss-group-name { text-shadow: none; }
+    /* White hairlines and hover washes vanish on a light surface. */
+    html[data-theme="light"] .attack-token-row,
+    html[data-theme="light"] .item,
+    html[data-theme="light"] .xss-row,
+    html[data-theme="light"] .tref-table td { border-bottom-color: rgba(15,23,42,.08); }
+    html[data-theme="light"] .xss-row:hover,
+    html[data-theme="light"] .tref-table tr:hover td { background: rgba(15,23,42,.03); }
+    /* Severity ramps: the dark palette's pastels sit at 1.5-2:1 on white.
+       These are the dashboard's own light-theme severity colours. */
+    html[data-theme="light"] .critical,
+    html[data-theme="light"] .summary-pill.critical,
+    html[data-theme="light"] .sev-critical { color: #7e22ce; }
+    html[data-theme="light"] .high,
+    html[data-theme="light"] .summary-pill.high,
+    html[data-theme="light"] .sev-high,
+    html[data-theme="light"] .status-vulnerable { color: #dc2626; }
+    html[data-theme="light"] .medium,
+    html[data-theme="light"] .summary-pill.medium,
+    html[data-theme="light"] .sev-medium { color: #c2410c; }
+    html[data-theme="light"] .low,
+    html[data-theme="light"] .summary-pill.low,
+    html[data-theme="light"] .sev-low { color: #1d4ed8; }
+    html[data-theme="light"] .sev-info { color: #047857; }
+    html[data-theme="light"] .dot-critical { background: #7e22ce; }
+    html[data-theme="light"] .dot-high { background: #dc2626; }
+    html[data-theme="light"] .dot-medium { background: #c2410c; }
+    html[data-theme="light"] .dot-low { background: #1d4ed8; }
+    html[data-theme="light"] .dot-info { background: #047857; }
   </style>
   <script>
-    /* Sync this iframe's theme with the parent dashboard. Same-origin, so we can
-       read the parent's data-theme on load; the parent also postMessages on toggle. */
-    (function () {
-      function apply(t) {
+    // Theme: the dashboard shell stores the choice in localStorage under
+    // "autoar_theme". This iframe is same-origin, so it reads the key itself
+    // here in <head> — applying it after load would flash the dark palette.
+    (() => {
+      const apply = (t) => {
         if (t === 'light' || t === 'midnight') document.documentElement.setAttribute('data-theme', t);
-        else document.documentElement.removeAttribute('data-theme'); // graphite / default dark
-      }
-      try { apply(window.parent.document.documentElement.getAttribute('data-theme') || 'graphite'); } catch (e) { /* cross-origin / standalone */ }
-      window.addEventListener('message', function (e) {
-        if (e && e.data && e.data.type === 'autoar-theme') apply(e.data.theme);
+        else document.documentElement.removeAttribute('data-theme'); // graphite default
+      };
+      let saved = 'light';
+      try { saved = localStorage.getItem('autoar_theme') || 'light'; } catch (e) { /* ignore */ }
+      apply(saved);
+      // The shell writes the key from a different document of the same origin,
+      // so the storage event fires here on every toggle.
+      window.addEventListener('storage', (e) => {
+        if (e.key === 'autoar_theme') apply(e.newValue || 'graphite');
+      });
+      // Belt and braces for the case where localStorage is unavailable.
+      window.addEventListener('message', (e) => {
+        const d = e && e.data;
+        if (d && d.type === 'autoar-theme' && typeof d.theme === 'string') apply(d.theme);
       });
     })();
   </script>
@@ -1041,6 +1107,64 @@
         .replace(/'/g, '&#39;');
     }
 
+    // Line-icon sprite for the Security Lab. dorks.js stores icon *names*
+    // (it is also parsed server-side as plain data), so this map is the only
+    // place SVG markup lives. 24x24, currentColor, 2px round strokes.
+    const SL_ICON_PATHS = {
+      gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+      cloud: '<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>',
+      lock: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+      key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
+      code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+      database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+      layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+      clipboard: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>',
+      chart: '<line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/>',
+      message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+      zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+      map: '<polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/>',
+      archive: '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>',
+      shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+      tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+      branch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+      monitor: '<rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+      package: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+      'file-text': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/>',
+      link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+      upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+      share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+      activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+      alert: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+      search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+      'corner-up-right': '<polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/>',
+      terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+      clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+      server: '<rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
+      hash: '<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>',
+      edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
+      truck: '<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>',
+      'log-in': '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/>',
+      paperclip: '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+      info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+      folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+      cpu: '<rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
+      users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+      refresh: '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
+      globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+      book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+      wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/>',
+      unlock: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+      github: '<path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/>',
+      eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+      bug: '<path d="M8 2l1.88 1.88"/><path d="M14.12 3.88L16 2"/><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6z"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M17.47 9c1.93-.2 3.53-1.9 3.53-4"/><path d="M18 13h4"/><path d="M21 21c0-2.1-1.7-3.9-3.8-4"/>',
+      mail: '<path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22 6 12 13 2 6"/>',
+      trend: '<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>',
+    };
+    function slIcon(name) {
+      const body = SL_ICON_PATHS[name] || SL_ICON_PATHS.search;
+      return `<svg class="sl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+    }
+
     // Loaded regex definitions. Each entry: { name, pattern, flags }
     window.__securitylabRegexDefs = [];
 
@@ -1509,47 +1633,61 @@
     $('ssrfGenerate').addEventListener('click', renderSSRF);
     $('ssrfFilter').addEventListener('input', renderSSRF);
     if (window.SSRF_PAYLOADS) renderSSRF();
-    else window.addEventListener('ssrf-loaded', renderSSRF, { once: true });
 
     // ─────────────────────────────────────────────
-    //  Recon Dorks (backend-resolved search-engine dork generator)
+    //  Recon Dorks (client-side search-engine dork generator)
     // ─────────────────────────────────────────────
     (function () {
+      if (!window.DORKS_DB) return;
+      const DORKS = window.DORKS_DB;
       const SEV_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
       const SEV_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info / Recon' };
       const BADGE_CLASS = { google: 'bg-google', github: 'bg-github', shodan: 'bg-shodan', wayback: 'bg-wayback', crtsh: 'bg-crtsh', censys: 'bg-censys', urlscan: 'bg-urlscan', fofa: 'bg-fofa', grep: 'bg-grep', intx: 'bg-intx' };
 
-      // Dorks are resolved by the backend (/api/dorks?format=full&target=…) so the
-      // page shows exactly what the MCP recon_dorks tool returns — one source of
-      // truth, and the server builds every platform URL (Google wrap, FOFA base64…).
       let target = 'example.com';
       let filterText = '';
       const activeSevs = new Set(SEV_ORDER);
       let visibleQueries = [];
-      let dorks = [];      // resolved dorks for the current target
-      let loadToken = 0;   // discards out-of-order responses
 
       function sanitize(raw) {
         if (!raw) return 'example.com';
         return raw.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/[^a-zA-Z0-9.\-_]/g, '') || 'example.com';
+      }
+      // A dork with b64query carries its real query decoded (FOFA wants it
+      // base64'd in the URL); dorkQuery is what you'd read or copy, buildUrl is
+      // where it gets encoded. Baking the base64 into `query` used to trap {T}
+      // inside it, so the target was never substituted.
+      function dorkQuery(d, t) {
+        return (d.b64query || d.query).replace(/\{T\}/g, t);
+      }
+      // google queries become a Google search URL; every other platform's query is already a full URL.
+      function buildUrl(d, t) {
+        if (d.b64query) {
+          return d.query + encodeURIComponent(btoa(d.b64query.replace(/\{T\}/g, t)));
+        }
+        const q = d.query.replace(/\{T\}/g, t);
+        if ((d.platforms || []).includes('google') && !/^https?:/i.test(q)) {
+          return 'https://www.google.com/search?q=' + encodeURIComponent(q);
+        }
+        return q;
       }
       function copyAllLabel() { return visibleQueries.length ? `Copy All (${visibleQueries.length})` : 'Copy All'; }
 
       function renderQuick(t) {
         const e = encodeURIComponent(t);
         $('dorkQuick').innerHTML = [
-          ['🔍 Google site:', `https://www.google.com/search?q=site%3A${e}`],
-          ['🐙 GitHub Code', `https://github.com/search?q=%22${e}%22&type=code`],
-          ['🛰️ Shodan', `https://www.shodan.io/search?query=hostname%3A%22${e}%22`],
-          ['📜 crt.sh', `https://crt.sh/?q=%25.${e}`],
-          ['🔭 URLScan', `https://urlscan.io/search/#domain%3A${e}`],
-          ['🏛️ Wayback', `https://web.archive.org/cdx/search/cdx?url=*.${e}/*&output=text&fl=original&collapse=urlkey`],
-          ['🔬 Censys', `https://search.censys.io/search?resource=hosts&q=dns.names%3A${e}`],
-          ['🛡️ Sec Headers', `https://securityheaders.com/?q=${e}&followRedirects=on`],
-          ['🕶️ IntelX', `https://intelx.io/?s=${e}`],
-          ['🐞 OpenBugBounty', `https://www.openbugbounty.org/search/?search=${e}`],
-          ['📄 PublicWWW', `https://publicwww.com/websites/%22${e}%22/`],
-        ].map(([label, url]) => `<a href="${escapeHTML(url)}" target="_blank" rel="noopener">${label}</a>`).join('');
+          ['search', 'Google site:', `https://www.google.com/search?q=site%3A${e}`],
+          ['github', 'GitHub Code', `https://github.com/search?q=%22${e}%22&type=code`],
+          ['wifi', 'Shodan', `https://www.shodan.io/search?query=hostname%3A%22${e}%22`],
+          ['file-text', 'crt.sh', `https://crt.sh/?q=%25.${e}`],
+          ['search', 'URLScan', `https://urlscan.io/search/#domain%3A${e}`],
+          ['archive', 'Wayback', `https://web.archive.org/cdx/search/cdx?url=*.${e}/*&output=text&fl=original&collapse=urlkey`],
+          ['search', 'Censys', `https://search.censys.io/search?resource=hosts&q=dns.names%3A${e}`],
+          ['shield', 'Sec Headers', `https://securityheaders.com/?q=${e}&followRedirects=on`],
+          ['eye', 'IntelX', `https://intelx.io/?s=${e}`],
+          ['bug', 'OpenBugBounty', `https://www.openbugbounty.org/search/?search=${e}`],
+          ['file-text', 'PublicWWW', `https://publicwww.com/websites/%22${e}%22/`],
+        ].map(([icon, label, url]) => `<a href="${escapeHTML(url)}" target="_blank" rel="noopener">${slIcon(icon)}${escapeHTML(label)}</a>`).join('');
       }
 
       function render() {
@@ -1560,17 +1698,19 @@
         visibleQueries = [];
         for (const sev of SEV_ORDER) {
           if (!activeSevs.has(sev)) continue;
-          const list = dorks.filter(d => d.severity === sev && (!ft || d.title.toLowerCase().includes(ft) || (d.query || '').toLowerCase().includes(ft) || (d.description || '').toLowerCase().includes(ft)));
+          const list = (DORKS[sev] || []).filter(d => !ft || d.title.toLowerCase().includes(ft) || d.query.toLowerCase().includes(ft) || (d.b64query || '').toLowerCase().includes(ft));
           if (!list.length) continue;
           total += list.length;
           html += `<div class="dork-sec-head"><span class="dork-dot dot-${sev}"></span><h3 class="sev-${sev}">${SEV_LABEL[sev]}</h3><span class="dork-sec-count">${list.length} dork${list.length !== 1 ? 's' : ''}</span></div><div class="dork-grid">`;
           for (const d of list) {
+            const q = dorkQuery(d, target);
+            const url = buildUrl(d, target);
             const idx = visibleQueries.length;
-            visibleQueries.push(d.query);
+            visibleQueries.push(q);
             const badges = (d.platforms || []).map(p => `<span class="dork-badge ${BADGE_CLASS[p] || 'bg-google'}">${escapeHTML(p)}</span>`).join(' ');
-            html += `<a href="${escapeHTML(d.url)}" target="_blank" rel="noopener" class="dork-card" title="${escapeHTML(d.description || '')}">
-              <div class="dt"><span>${escapeHTML(d.icon || '🔎')}</span>${escapeHTML(d.title)}</div>
-              <div class="dq">${escapeHTML(d.query)}</div>
+            html += `<a href="${escapeHTML(url)}" target="_blank" rel="noopener" class="dork-card">
+              <div class="dt">${slIcon(d.icon)}${escapeHTML(d.title)}</div>
+              <div class="dq">${escapeHTML(q)}</div>
               <div class="df"><span>${badges}</span><button class="dork-copy" data-i="${idx}">copy</button></div>
             </a>`;
           }
@@ -1581,27 +1721,11 @@
         $('dorkCopyAll').textContent = copyAllLabel();
       }
 
-      function load() {
-        const my = ++loadToken;
-        $('dorkStats').textContent = `Loading dorks for ${target}…`;
-        const p = window.loadReconDorks ? window.loadReconDorks(target) : Promise.reject(new Error('dork loader missing'));
-        p.then(function (data) {
-          if (my !== loadToken) return;            // a newer target superseded this request
-          dorks = (data && data.dorks) || [];
-          render();
-        }).catch(function (err) {
-          if (my !== loadToken) return;
-          console.error('[dorks] load failed:', err);
-          $('dorkResults').innerHTML = '<div class="item muted" style="padding:20px">Failed to load dorks from the backend (/api/dorks).</div>';
-          $('dorkStats').textContent = '0 dorks';
-        });
-      }
-
       function applyTarget() {
         target = sanitize($('dorkTarget').value);
         $('dorkTarget').value = target;
+        render();
         renderQuick(target);
-        load();
       }
 
       $('dorkApply').addEventListener('click', applyTarget);
@@ -1630,7 +1754,7 @@
         e.preventDefault();
         e.stopPropagation();
         const q = visibleQueries[+btn.dataset.i];
-        if (q != null) ssrfCopyText(q).then(() => ssrfFlashBtn(btn, '✓', 'copy')).catch(() => ssrfFlashBtn(btn, '✗', 'copy'));
+        if (q != null) ssrfCopyText(q).then(() => ssrfFlashBtn(btn, 'Copied', 'copy')).catch(() => ssrfFlashBtn(btn, 'Copy failed', 'copy'));
       });
 
       $('dorkCopyAll').addEventListener('click', function () {
@@ -1645,8 +1769,8 @@
         });
       });
 
+      render();
       renderQuick(target);
-      load();
     })();
 
     // ─────────────────────────────────────────────
@@ -1850,9 +1974,8 @@
         }
       });
     });
-    // Pre-init on load (or when the backend dataset arrives)
+    // Pre-init on load
     if (window.XSS_PAYLOADS) initXSS();
-    else window.addEventListener('xss-loaded', initXSS, { once: true });
   </script>
   <script src="takeover-reference.js"></script>
 </body>

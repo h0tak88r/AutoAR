@@ -2,9 +2,11 @@ package bbcatalog
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/accounts"
+	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	scopemod "github.com/h0tak88r/AutoAR/internal/scanner/scope"
@@ -175,7 +178,24 @@ func Sync() (SyncResult, error) {
 		replaceSource("as93", list, &res)
 	}
 
-	// 2. authenticated platforms — programs + in/out entries from every account.
+	// 2. bugbounty.sa — the operator's Notion program database. No API exists
+	// to sync from, so the database IS the source; a no-op until the Notion
+	// token and database id are set in Settings.
+	if bbsa.Configured() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		progs, skipped, err := bbsa.FetchPrograms(ctx)
+		cancel()
+		switch {
+		case err != nil:
+			res.Errors = append(res.Errors, bbsa.CatalogSource+": "+err.Error())
+		case len(progs) == 0:
+			res.Errors = append(res.Errors, bbsa.CatalogSource+fmt.Sprintf(": the Notion database returned 0 %s programs (%d row(s) are on another platform or unnamed)", bbsa.PlatformName, skipped))
+		default:
+			replaceSource(bbsa.CatalogSource, bbsa.CatalogPrograms(progs), &res)
+		}
+	}
+
+	// 3. authenticated platforms — programs + in/out entries from every account.
 	plats := []struct {
 		code string
 		plat scopemod.Platform
@@ -185,7 +205,6 @@ func Sync() (SyncResult, error) {
 		{"it", scopemod.PlatformIntigriti},
 		{"ywh", scopemod.PlatformYesWeHack},
 	}
-	visByPlatform := map[string]map[string][]string{} // source -> handle -> account labels that can see it
 	for _, pl := range plats {
 		accts := accounts.For(pl.code)
 		if len(accts) == 0 {
@@ -195,49 +214,80 @@ func Sync() (SyncResult, error) {
 		// replaced, so a fully-expired platform keeps its last-known-good rows.
 		var buffered []bbscope.ProgramData
 		vis := map[string]map[string]bool{} // handle -> set of labels
+		complete := true                    // no enabled account failed or returned empty
 		for _, a := range accts {
 			if pl.code == "bc" {
 				// bbscope's Bugcrowd sign-in is outdated: hand it a session
 				// AutoAR keeps alive (signing in again when it expires).
 				token, _, detail := accounts.BugcrowdSession(a, false)
 				if token == "" {
+					complete = false
 					res.Errors = append(res.Errors, "bc/"+a.Label+": "+detail)
 					continue
 				}
 				a.Token, a.Email, a.Password = token, "", ""
 			}
+			// bbscope (used for h1/ywh) log.Fatal()s on an auth error, which
+			// os.Exits the whole sync child. A cheap preflight lets a single
+			// expired token be skipped instead of killing every other account
+			// and the visibility write.
+			if ok, detail := preflightAuth(pl.code, a.Username, a.Token); !ok {
+				complete = false
+				res.Errors = append(res.Errors, pl.code+"/"+a.Label+": skipped — "+detail+" (refresh this account to include its programs)")
+				continue
+			}
+			// BBPOnly:false includes vulnerability-disclosure (non-paying)
+			// programs in the catalog, not just paid bounties.
 			progs, err := scopemod.FetchScope(scopemod.Options{
 				Platform: pl.plat, Username: a.Username, Token: a.Token, Email: a.Email, Password: a.Password,
-				Categories: "all", Concurrency: 5, BBPOnly: true, IncludeOOS: true,
+				Categories: "all", Concurrency: 5, BBPOnly: false, IncludeOOS: true,
 			})
 			if err != nil {
+				complete = false
 				res.Errors = append(res.Errors, pl.code+"/"+a.Label+": "+err.Error())
 				continue
 			}
 			if len(progs) == 0 {
 				// bbscope's YWH/IT clients return nil,nil on a 401.
+				complete = false
 				res.Errors = append(res.Errors, pl.code+"/"+a.Label+": 0 programs returned (expired token?)")
 				continue
 			}
 			buffered = append(buffered, progs...)
 			// Each account's fetch uses its own creds, so the programs it got
 			// back are exactly the ones that account can see (private included).
+			// Record it under its label, falling back to username then email so an
+			// account added without a label still populates the accounts line.
+			who := visibilityName(a)
 			for _, pd := range progs {
-				if h := handleFromURL(pd.Url); h != "" && a.Label != "" {
+				if h := handleFromURL(pd.Url); h != "" && who != "" {
 					if vis[h] == nil {
 						vis[h] = map[string]bool{}
 					}
-					vis[h][a.Label] = true
+					vis[h][who] = true
 				}
+			}
+			// Save visibility after each account. bbscope log.Fatal()s (os.Exit)
+			// on an expired token, killing this sync child; with the persist
+			// deferred to the end of the loop a single bad account meant the
+			// blob was NEVER written. Writing per account keeps every account
+			// that fetched before a later fatal.
+			if len(vis) > 0 {
+				persistProgramAccounts(map[string]map[string][]string{pl.code: sortedVisibility(vis)}, &res)
 			}
 		}
 		if len(buffered) == 0 {
 			continue
 		}
-		replaceSource(pl.code, platformCatalogPrograms(buffered), &res)
-		visByPlatform[pl.code] = sortedVisibility(vis)
+		if replaceSource(pl.code, platformCatalogPrograms(buffered), &res) && complete {
+			// The raw inventory is replaced only when the exact same platform
+			// result passed the catalog shrink guard AND every enabled account
+			// succeeded. A partial multi-account fetch may still refresh the web
+			// catalog, but it must never mark unseen inventory assets removed.
+			assets := platformProgramScopeAssets(pl.code, buffered, vis)
+			replaceProgramScopeSource(pl.code, assets, &res)
+		}
 	}
-	persistProgramAccounts(visByPlatform, &res)
 	return res, nil
 }
 
@@ -266,6 +316,90 @@ func platformCatalogPrograms(buffered []bbscope.ProgramData) []db.CatalogSourceP
 		})
 	}
 	return list
+}
+
+// platformProgramScopeAssets consumes the raw bbscope scope elements BEFORE
+// CatalogEntries discards non-web assets. Programs/assets seen through several
+// accounts collapse to one logical row, account labels are unioned, and an
+// explicit out-of-scope entry wins over an in-scope duplicate.
+func platformProgramScopeAssets(platform string, buffered []bbscope.ProgramData, vis map[string]map[string]bool) []db.ProgramScopeAsset {
+	labelsByHandle := sortedVisibility(vis)
+	byKey := map[string]db.ProgramScopeAsset{}
+	for _, pd := range buffered {
+		handle := handleFromURL(pd.Url)
+		if handle == "" {
+			continue
+		}
+		program := db.ProgramScopeAsset{
+			Platform: platform, Handle: handle, ProgramName: titleize(handle),
+			ProgramURL: scopemod.PublicProgramURL(pd.Url), Accounts: labelsByHandle[handle], Present: true,
+		}
+		add := func(elements []bbscope.ScopeElement, inScope bool) {
+			for _, element := range elements {
+				asset := strings.TrimSpace(element.Target)
+				if asset == "" {
+					continue
+				}
+				observed := program
+				observed.Asset, observed.AssetType = asset, strings.TrimSpace(element.Category)
+				observed.TypeClass = db.NormalizeProgramAssetType(observed.AssetType)
+				key := strings.ToLower(handle) + "\x00" + db.ProgramScopeAssetKey(observed)
+				cur, ok := byKey[key]
+				if !ok {
+					cur = observed
+					cur.InScope = inScope
+					byKey[key] = cur
+					continue
+				}
+				cur.InScope = cur.InScope && inScope
+				cur.Accounts = mergeScopeAssetAccounts(cur.Accounts, program.Accounts)
+				if cur.ProgramURL == "" {
+					cur.ProgramURL = program.ProgramURL
+				}
+				if cur.AssetType == "" || (!inScope && element.Category != "") {
+					cur.AssetType = strings.TrimSpace(element.Category)
+					cur.TypeClass = db.NormalizeProgramAssetType(cur.AssetType)
+				}
+				byKey[key] = cur
+			}
+		}
+		add(pd.InScope, true)
+		add(pd.OutOfScope, false)
+	}
+	keys := make([]string, 0, len(byKey))
+	for key := range byKey {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]db.ProgramScopeAsset, 0, len(keys))
+	for _, key := range keys {
+		asset := byKey[key]
+		asset.Accounts = mergeScopeAssetAccounts(asset.Accounts)
+		out = append(out, asset)
+	}
+	return out
+}
+
+func mergeScopeAssetAccounts(groups ...[]string) []string {
+	byKey := map[string]string{}
+	for _, group := range groups {
+		for _, label := range group {
+			label = strings.TrimSpace(label)
+			if label == "" {
+				continue
+			}
+			key := strings.ToLower(label)
+			if _, ok := byKey[key]; !ok {
+				byKey[key] = label
+			}
+		}
+	}
+	out := make([]string, 0, len(byKey))
+	for _, label := range byKey {
+		out = append(out, label)
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i]) < strings.ToLower(out[j]) })
+	return out
 }
 
 // mergeCatalogDomains unions two entry lists; out-of-scope wins on conflict.
@@ -298,26 +432,48 @@ func replaceAllowed(prev, next int) bool {
 	return prev == 0 || next*2 >= prev
 }
 
-func replaceSource(code string, list []db.CatalogSourceProgram, res *SyncResult) {
+func replaceSource(code string, list []db.CatalogSourceProgram, res *SyncResult) bool {
 	prev, err := db.CatalogSourceCount(code)
 	if err != nil {
 		res.Errors = append(res.Errors, code+": count: "+err.Error())
-		return
+		return false
 	}
 	if !replaceAllowed(prev, len(list)) {
 		msg := fmt.Sprintf("%s: kept %d existing program(s) — new fetch had %d (empty or <50%% of previous; CATALOG_SYNC_FORCE=true overrides)", code, prev, len(list))
 		res.Errors = append(res.Errors, msg)
 		logger.GetLogger().Infof("[CATALOG-SYNC] %s", msg)
-		return
+		return false
 	}
 	if err := db.ReplaceCatalogSource(code, list); err != nil {
 		res.Errors = append(res.Errors, code+": replace: "+err.Error())
-		return
+		return false
 	}
 	res.Sources[code] = len(list)
 	res.Programs += len(list)
 	for _, p := range list {
 		res.Domains += len(p.Domains)
+	}
+	return true
+}
+
+// replaceProgramScopeSource applies the same fail-closed shrink guard to raw
+// assets as to programs. A provider can return programs while scope pagination
+// failed or was rate-limited; that partial success must not mark most assets
+// removed. CATALOG_SYNC_FORCE=true overrides the ratio, never an empty result.
+func replaceProgramScopeSource(code string, assets []db.ProgramScopeAsset, res *SyncResult) {
+	prev, err := db.CountProgramScopeInventory(code)
+	if err != nil {
+		res.Errors = append(res.Errors, code+": asset inventory count: "+err.Error())
+		return
+	}
+	if !replaceAllowed(prev, len(assets)) {
+		msg := fmt.Sprintf("%s: kept %d existing asset(s) — new fetch had %d (empty or <50%% of previous; CATALOG_SYNC_FORCE=true overrides)", code, prev, len(assets))
+		res.Errors = append(res.Errors, msg)
+		logger.GetLogger().Infof("[CATALOG-SYNC] %s", msg)
+		return
+	}
+	if err := db.ReplaceProgramScopeInventory(code, assets); err != nil {
+		res.Errors = append(res.Errors, code+": asset inventory: "+err.Error())
 	}
 }
 
@@ -367,6 +523,20 @@ func titleize(s string) string {
 // show, on a finding, which account to submit from.
 const ProgramAccountsKey = "bbp_program_accounts"
 
+// visibilityName is how an account appears in a program's "accounts that can
+// see this" line: its label, else its username, else its email. The fallbacks
+// mean an account added without a label still records visibility (an empty label
+// used to drop it silently).
+func visibilityName(a accounts.Account) string {
+	if s := strings.TrimSpace(a.Label); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(a.Username); s != "" {
+		return s
+	}
+	return strings.TrimSpace(a.Email)
+}
+
 // sortedVisibility flattens handle -> label-set into handle -> sorted labels.
 func sortedVisibility(vis map[string]map[string]bool) map[string][]string {
 	out := make(map[string][]string, len(vis))
@@ -379,6 +549,41 @@ func sortedVisibility(vis map[string]map[string]bool) map[string][]string {
 		out[h] = labels
 	}
 	return out
+}
+
+// preflightAuth cheaply verifies a platform token before it reaches bbscope,
+// which os.Exits on an auth error. Only h1/ywh go through bbscope (bc uses a
+// renewed session, it is native), so everything else is allowed through. A
+// transient preflight failure is NOT treated as a bad token — only an explicit
+// 401/403 (or a missing token) skips the account.
+func preflightAuth(platform, username, token string) (bool, string) {
+	var req *http.Request
+	switch platform {
+	case "h1":
+		if token == "" {
+			return false, "no token"
+		}
+		req, _ = http.NewRequest("GET", "https://api.hackerone.com/v1/hackers/programs?page%5Bsize%5D=1", nil)
+		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(username+":"+token)))
+	case "ywh":
+		if token == "" {
+			return false, "no token"
+		}
+		req, _ = http.NewRequest("GET", "https://api.yeswehack.com/user", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+	default:
+		return true, "" // no bbscope on this platform
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return true, "" // preflight couldn't run — let the fetch try, don't over-skip
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return false, fmt.Sprintf("token rejected (%d)", resp.StatusCode)
+	}
+	return true, ""
 }
 
 // persistProgramAccounts merges this sync's per-source visibility into the

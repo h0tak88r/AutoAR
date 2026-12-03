@@ -47,7 +47,6 @@ import (
 	techmod "github.com/h0tak88r/AutoAR/internal/scanner/tech"
 	urlsmod "github.com/h0tak88r/AutoAR/internal/scanner/urls"
 	zerodaysmod "github.com/h0tak88r/AutoAR/internal/scanner/zerodays"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -145,6 +144,18 @@ func commandFlag(command, key string) bool {
 		}
 	}
 	return false
+}
+
+// commandIntFlag reads an int "key=N" from a stored command (0 if absent).
+func commandIntFlag(command, key string) int {
+	for _, f := range strings.Fields(command) {
+		if v, ok := strings.CutPrefix(f, key+"="); ok {
+			if n, err := strconv.Atoi(v); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // extractRootDomain strips subdomains to return the root domain.
@@ -813,31 +824,89 @@ func scanMisconfig(c *gin.Context) {
 
 // ── Zerodays ──────────────────────────────────────────────────────────────────
 
+// CVE verifiers folded into the zerodays scan (run under the same scan_id when
+// selected via req.CVEs). See runSmartyScan / runZammadScan / runPhp2ShellSweep.
+const (
+	cveSmarty     = "CVE-2026-82531"  // smarty cache-poisoning verifier
+	cveZammad     = "CVE-2026-102489" // zammad WS session disclosure
+	cvePhp2Shell1 = "CVE-2026-109618" // php2shell (OOM-corruption arm)
+	cvePhp2Shell2 = "CVE-2026-109619" // php2shell (stale-global-state arm)
+)
+
+// cvesHasAny reports whether cves contains any of want (case-insensitive).
+func cvesHasAny(cves []string, want ...string) bool {
+	for _, c := range cves {
+		for _, w := range want {
+			if strings.EqualFold(c, w) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func scanZerodays(c *gin.Context) {
 	var req ScanRequest
 	if !bindOrBad(c, &req) {
 		return
 	}
-	if (req.Domain == nil || *req.Domain == "") && (req.DomainsFile == nil || *req.DomainsFile == "") {
+	cves := []string{}
+	if req.CVEs != nil {
+		cves = *req.CVEs
+	}
+	wantSmarty := cvesHasAny(cves, cveSmarty)
+	wantZammad := cvesHasAny(cves, cveZammad)
+	wantPhp2 := cvesHasAny(cves, cvePhp2Shell1, cvePhp2Shell2)
+	anyVerifier := wantSmarty || wantZammad || wantPhp2
+	// The core checks (React2Shell / MongoDB / wp2shell) run on the defaults or
+	// when a core CVE is picked; they need a target. A verifier-only selection
+	// may run corpus-wide with no target.
+	hasCore := len(cves) == 0 || cvesHasAny(cves, "CVE-2025-55182", "CVE-2025-14847", zerodaysmod.WP2ShellCVE)
+
+	noDomain := req.Domain == nil || *req.Domain == ""
+	noFile := req.DomainsFile == nil || *req.DomainsFile == ""
+	if noDomain && noFile && !(anyVerifier && !hasCore) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Either domain or domains_file is required"})
 		return
 	}
-	if req.Domain != nil && *req.Domain != "" && req.DomainsFile != nil && *req.DomainsFile != "" {
+	if !noDomain && !noFile {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot use both domain and domains_file"})
 		return
 	}
+
 	opts := zerodaysmod.Options{}
-	var target string
-	if req.Domain != nil && *req.Domain != "" {
+	var target, php2Target string
+	var scopedHosts []string
+	switch {
+	case !noDomain:
 		target = *req.Domain
 		opts.Domain = target
+		php2Target = target
 		if badTarget(c, target) {
 			return
 		}
-	} else {
+		// Scope the folded verifiers to this domain's live hosts.
+		if anyVerifier {
+			if subs, err := db.ListSubdomainsWithStatus(target); err == nil {
+				for _, s := range subs {
+					if s.IsLive {
+						if u := s.BestURL(); u != "" {
+							scopedHosts = append(scopedHosts, u)
+						}
+					}
+				}
+			}
+		}
+	case !noFile:
 		target = *req.DomainsFile
 		opts.DomainsFile = target
+		php2Target = "global-subdomains" // verifiers sweep the corpus for a domains-file run
+	default:
+		// verifier-only corpus run (no target)
+		target = "global-subdomains"
+		php2Target = "global-subdomains"
 	}
+
 	if req.Threads != nil && *req.Threads > 0 {
 		opts.Threads = *req.Threads
 	}
@@ -862,10 +931,44 @@ func scanZerodays(c *gin.Context) {
 	if req.Silent != nil {
 		opts.Silent = *req.Silent
 	}
+
 	scanID := generateScanID(c)
 	go RunScanInProcess(scanID, "zerodays", target, func() error {
-		_, err := zerodaysmod.Run(opts)
-		return err
+		total := 0
+		if hasCore {
+			if res, err := zerodaysmod.Run(opts); err != nil {
+				log.Printf("[ZERODAYS] %s: core checks failed: %v", scanID, err)
+			} else if res != nil {
+				total += res.TotalVulnerable
+			}
+		}
+		// Folded verifiers run as checks under this same scan_id. aggregated=true
+		// so each skips its own scan-stat update; a failure logs and continues.
+		if wantSmarty {
+			if n, err := runSmartyScan(scanID, smartyRunReq{Hosts: scopedHosts}, true); err != nil {
+				log.Printf("[ZERODAYS] %s: smarty verifier failed: %v", scanID, err)
+			} else {
+				total += n
+			}
+		}
+		if wantZammad {
+			if n, err := runZammadScan(scanID, zammadRunReq{Hosts: scopedHosts}, true); err != nil {
+				log.Printf("[ZERODAYS] %s: zammad verifier failed: %v", scanID, err)
+			} else {
+				total += n
+			}
+		}
+		if wantPhp2 {
+			if n, err := runPhp2ShellSweep(scanID, php2Target, false, 0, true); err != nil {
+				log.Printf("[ZERODAYS] %s: php2shell verifier failed: %v", scanID, err)
+			} else {
+				total += n
+			}
+		}
+		if anyVerifier {
+			_ = db.UpdateScanStats(scanID, total, 0)
+		}
+		return nil
 	})
 	okStarted(c, scanID, fmt.Sprintf("Zerodays scan started for %s", target))
 }
@@ -1045,7 +1148,11 @@ func scanGitHubOrg(c *gin.Context) {
 }
 
 // ── Keyhack ───────────────────────────────────────────────────────────────────
-// Keyhack uses an external binary; delegated to executeScan.
+// Both handlers used to spawn `autoar keyhack search|validate` through
+// executeScan. That command does not exist — `autoar keyhack` exits "unknown
+// command" — so every call created a scan row that failed. There is nothing to
+// shell out TO: searching is a DB query and validating is rendering a stored
+// template, so both run in-process and answer directly.
 
 func keyhackSearch(c *gin.Context) {
 	var req ScanRequest
@@ -1055,13 +1162,17 @@ func keyhackSearch(c *gin.Context) {
 	if !requireField(c, req.Query, "Search query") {
 		return
 	}
-	query := *req.Query
-	scanID := generateScanID(c)
-	cmd := []string{utils.GetAutoarScriptPath(), "keyhack", "search", query}
-	go executeScan(scanID, cmd, "keyhack_search")
-	okStarted(c, scanID, fmt.Sprintf("Searching for templates matching: %s", query))
+	templates, err := db.SearchKeyhackTemplates(strings.TrimSpace(*req.Query))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"query": *req.Query, "count": len(templates), "templates": templates})
 }
 
+// keyhackValidate renders the request that proves a leaked key is live. It
+// never sends that request: the key belongs to someone else, and whether to
+// call out is the hunter's decision, made against the program's policy.
 func keyhackValidate(c *gin.Context) {
 	var req ScanRequest
 	if !bindOrBad(c, &req) {
@@ -1073,10 +1184,33 @@ func keyhackValidate(c *gin.Context) {
 	if !requireField(c, req.APIKey, "API key") {
 		return
 	}
-	scanID := generateScanID(c)
-	cmd := []string{utils.GetAutoarScriptPath(), "keyhack", "validate", *req.Provider, *req.APIKey}
-	go executeScan(scanID, cmd, "keyhack_validate")
-	okStarted(c, scanID, fmt.Sprintf("Generating validation command for %s", *req.Provider))
+	provider := strings.TrimSpace(*req.Provider)
+	templates, err := db.SearchKeyhackTemplates(provider)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if len(templates) == 0 {
+		c.JSON(http.StatusNotFound, gin.H{
+			"error":    fmt.Sprintf("no keyhack template matches %q", provider),
+			"provider": provider,
+			"hint":     "GET /api/keyhacks lists every stored template",
+		})
+		return
+	}
+	tpl := templates[0]
+	c.JSON(http.StatusOK, gin.H{
+		"provider":    tpl.Keyname,
+		"method":      tpl.Method,
+		"url":         tpl.URL,
+		"header":      tpl.Header,
+		"body":        tpl.Body,
+		"command":     renderKeyhackCommand(tpl, *req.APIKey),
+		"description": tpl.Description,
+		"notes":       tpl.Notes,
+		"executed":    false,
+		"matches":     len(templates),
+	})
 }
 
 // apiResumeScanFromCheckpoint resumes a failed/timed_out/cancelled workflow scan

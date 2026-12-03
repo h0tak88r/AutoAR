@@ -3,6 +3,8 @@
 // a programmatic API used by AutoAR's scanners.
 //
 // The original tool is available at:
-//   https://github.com/h0tak88r/next88 (or raw main.go URL)
+//
+//	https://github.com/h0tak88r/next88 (or raw main.go URL)
+//
 // and is licensed under terms specified in that repository.
 package next88

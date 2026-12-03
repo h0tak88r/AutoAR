@@ -1,6 +1,7 @@
 package aem
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
@@ -13,16 +14,16 @@ import (
 
 // HTTPClient wraps HTTP client functionality for AEM scanning
 type HTTPClient struct {
-	client      *http.Client
-	proxyURL    *url.URL
+	client       *http.Client
+	proxyURL     *url.URL
 	extraHeaders map[string]string
-	debug       bool
+	debug        bool
 }
 
 // NewHTTPClient creates a new HTTP client for AEM scanning
 func NewHTTPClient(proxy string, debug bool) (*HTTPClient, error) {
 	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives: false,
 	}
 
@@ -45,19 +46,23 @@ func NewHTTPClient(proxy string, debug bool) (*HTTPClient, error) {
 	}
 
 	return &HTTPClient{
-		client:      client,
-		proxyURL:    proxyURL,
+		client:       client,
+		proxyURL:     proxyURL,
 		extraHeaders: make(map[string]string),
-		debug:       debug,
+		debug:        debug,
 	}, nil
 }
 
-// SetExtraHeaders sets additional headers to include in requests
-func (c *HTTPClient) SetExtraHeaders(headers map[string]string) {
-	c.extraHeaders = headers
-}
-
-// Request performs an HTTP request
+// Request performs an HTTP request.
+//
+// The returned response's Body is already drained and replaced with an
+// in-memory reader, so the caller does NOT need to close it — and must not rely
+// on streaming it. That is deliberate: the AEM probes run in nested
+// path x suffix x extension loops, so a caller's `defer resp.Body.Close()`
+// would not fire until the whole loop returned, and on the common miss path
+// (a non-matching status, where the probe never reads the body) nothing would
+// drain it either. Hundreds of bodies — and their TCP connections — stayed open
+// at once and the transport could never reuse a connection.
 func (c *HTTPClient) Request(method, targetURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
 	req, err := http.NewRequest(method, targetURL, body)
 	if err != nil {
@@ -92,6 +97,19 @@ func (c *HTTPClient) Request(method, targetURL string, body io.Reader, headers m
 		fmt.Printf("<< Received HTTP-%d\n", resp.StatusCode)
 	}
 
+	// Drain and close the live body here, handing the caller an equivalent
+	// in-memory one. Every AEM probe reads the whole body with io.ReadAll
+	// anyway, and the probes run in nested path x suffix x extension loops
+	// where the callers' `defer resp.Body.Close()` only fires when the whole
+	// loop returns — so hundreds of bodies (and their TCP connections) stayed
+	// open at once and the transport could never reuse a connection. Closing
+	// per request keeps exactly one connection in flight per client.
+	raw, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	return resp, nil
 }
 
@@ -112,12 +130,12 @@ func (c *HTTPClient) PostForm(targetURL string, data map[string]string, headers 
 		values.Set(k, v)
 	}
 	body := strings.NewReader(values.Encode())
-	
+
 	if headers == nil {
 		headers = make(map[string]string)
 	}
 	headers["Content-Type"] = "application/x-www-form-urlencoded"
-	
+
 	return c.Post(targetURL, body, headers)
 }
 
@@ -153,5 +171,3 @@ func RandomString(length int) string {
 	}
 	return string(b)
 }
-
-

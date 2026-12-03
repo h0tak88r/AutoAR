@@ -20,7 +20,8 @@ func main() {
 	fmt.Println("[entrypoint] Loading configuration...")
 	os.Setenv("AUTOAR_ROOT", "/app")
 	os.Setenv("AUTOAR_RESULTS_DIR", "/app/new-results")
-	os.Setenv("AUTOAR_CONFIG_FILE", "/app/autoar.yaml")
+	// AUTOAR_CONFIG_FILE used to be set here too; autoar.yaml was never parsed,
+	// so nothing read it.
 	os.Setenv("AUTOAR_ENV", "docker")
 	fmt.Println("[entrypoint] Configuration loaded successfully")
 

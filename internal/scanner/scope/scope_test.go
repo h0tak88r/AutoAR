@@ -365,8 +365,8 @@ func TestExtractRawTargetsTrimsWhitespace(t *testing.T) {
 func TestExtractRawTargetsOnlyOutOfScope(t *testing.T) {
 	programs := []bbscope.ProgramData{
 		{
-			Url:        "https://example.com",
-			InScope:    []bbscope.ScopeElement{},
+			Url:     "https://example.com",
+			InScope: []bbscope.ScopeElement{},
 			OutOfScope: []bbscope.ScopeElement{
 				{Target: "out.example.com", Description: "", Category: ""},
 			},

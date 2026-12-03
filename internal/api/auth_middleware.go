@@ -82,7 +82,7 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		if role != roleAdmin && role != roleMember {
 			role = roleMember // unknown/mis-cased legacy values degrade to member
 		}
-		if role != roleAdmin && isMutatingMethod(c.Request.Method) && !viewerSelfServicePath(c.FullPath()) {
+		if role != roleAdmin && isMutatingMethod(c.Request.Method) && !viewerSelfServicePath(c.FullPath()) && !memberScanAllowed(c.FullPath()) && !memberProgramsSummaryAllowed(c.FullPath()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "read-only: the member role cannot modify data"})
 			return
 		}
@@ -115,9 +115,21 @@ func memberBlockedPath(fullPath string) bool {
 	if fullPath == "" {
 		return false
 	}
+	// Scan launching/control members are allowed to do is never blocked, even
+	// when it lives under an otherwise bug-bounty prefix (e.g. /api/ports/run).
+	if memberScanAllowed(fullPath) {
+		return false
+	}
+	// The Programs tab (program catalog, scope-update watch status, product-
+	// validation decision log) is readable by members — carve it out of the
+	// otherwise-blocked /api/scope and /api/programs prefixes below.
+	if memberProgramsReadPath(fullPath) {
+		return false
+	}
 	switch {
 	case strings.HasPrefix(fullPath, "/api/scope"),
 		strings.HasPrefix(fullPath, "/api/programs"),
+		strings.HasPrefix(fullPath, "/api/credentials"),
 		strings.HasPrefix(fullPath, "/api/cves"),
 		strings.HasPrefix(fullPath, "/api/findings"),
 		strings.HasPrefix(fullPath, "/api/ports"),
@@ -139,6 +151,61 @@ func viewerSelfServicePath(fullPath string) bool {
 		return true
 	}
 	return false
+}
+
+// memberScanAllowed lists the scan launch/control endpoints the member role may
+// POST — members run scans and manage their own, but still can't see the
+// bug-bounty surface (findings/programs/scope) or delete scans in bulk. The
+// `/scan/*` group is the core per-target scans; the rest are the corpus-wide
+// launchers and single-scan control.
+func memberScanAllowed(fullPath string) bool {
+	if strings.HasPrefix(fullPath, "/scan/") {
+		return true
+	}
+	switch fullPath {
+	case "/api/subdomains/nuclei/run",
+		"/api/subdomains/discover",
+		"/api/ports/run",
+		"/api/pipeline/root-scan",
+		"/api/scans/:id/cancel",
+		"/api/scans/:id/pause",
+		"/api/scans/:id/resume",
+		"/api/scans/:id/resume-run",
+		"/api/scans/:id/rescan":
+		return true
+	}
+	return false
+}
+
+// memberProgramsReadPath lists the Programs-tab endpoints a member may reach:
+// the program catalog, a single program's detail drawer, the scope-update watch
+// status, the Hall-of-Fame intel, and the product-validation decision log (list
+// + export). These let a member read program updates without gaining the rest of
+// the bug-bounty surface (findings, scope editing, CVEs, ports). Writes under
+// /api/programs and /api/scope (recording a decision, saving intel, the watch
+// test) are not method-exempted, so the read-only mutation check still refuses
+// them; program-detail itself admin-gates the credential block in its handler.
+func memberProgramsReadPath(fullPath string) bool {
+	switch fullPath {
+	case "/api/scope/programs",
+		"/api/scope/program-detail",
+		"/api/scope/program-policy",
+		"/api/scope/watch-status",
+		"/api/scope/program-summaries",
+		"/api/programs/decisions",
+		"/api/programs/decisions/export",
+		"/api/programs/intel":
+		return true
+	}
+	return false
+}
+
+// memberProgramsSummaryAllowed is the one Programs-tab POST a read-only member
+// may send: /api/scope/program-summaries fetches and caches upstream program
+// scope to render the page (with the owner's private stats redacted in the
+// handler) and changes no stored user data.
+func memberProgramsSummaryAllowed(fullPath string) bool {
+	return fullPath == "/api/scope/program-summaries"
 }
 
 // requireAdmin gates a route to admin users: only the exact "admin" role passes

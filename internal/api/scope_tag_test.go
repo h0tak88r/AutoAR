@@ -9,7 +9,7 @@ import (
 )
 
 // B5: the race/nuclei scope tag matches exact hosts and wildcards (never a
-// registrable root), lets out-of-scope entries win, and says "⏸ program
+// registrable root), lets out-of-scope entries win, and says "[PAUSED] program
 // paused" for programs not accepting submissions.
 func TestRaceScopeTagHostLevelAndPaused(t *testing.T) {
 	setupWatchTestDB(t)
@@ -25,10 +25,10 @@ func TestRaceScopeTagHostLevelAndPaused(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"app.acme.com":    "🟢 IN SCOPE — h1 `acme`",
-		"status.acme.com": "🔴 catalog OOS — h1 `acme`",
-		"x.acme.com":      "⚪ no program match",
-		"api.wild.io":     "🟢 IN SCOPE — h1 `wild`",
+		"app.acme.com":    "[IN SCOPE] h1 `acme`",
+		"status.acme.com": "[OUT OF SCOPE] h1 `acme`",
+		"x.acme.com":      "[NO PROGRAM MATCH]",
+		"api.wild.io":     "[IN SCOPE] h1 `wild`",
 	}
 	for host, want := range cases {
 		if got := raceScopeTag(raceProgramsForHost(host)); got != want {
@@ -38,7 +38,7 @@ func TestRaceScopeTagHostLevelAndPaused(t *testing.T) {
 	// Pause the program via the watch's pause map.
 	programWatchPauseDiff([]ProgramSummary{{Platform: "h1", Handle: "acme", SubmissionState: "open"}}, time.Now())
 	programWatchPauseDiff([]ProgramSummary{{Platform: "h1", Handle: "acme", SubmissionState: "paused"}}, time.Now())
-	if got := raceScopeTag(raceProgramsForHost("app.acme.com")); !strings.HasPrefix(got, "⏸ program paused — h1 `acme`") {
+	if got := raceScopeTag(raceProgramsForHost("app.acme.com")); !strings.HasPrefix(got, "[PAUSED] program paused — h1 `acme`") {
 		t.Errorf("paused program tag = %q", got)
 	}
 }

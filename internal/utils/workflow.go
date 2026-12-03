@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,27 +17,6 @@ var (
 	// Global semaphore to limit concurrent heavy phases (e.g., 4 at a time)
 	phaseSemaphore = make(chan struct{}, 4)
 )
-
-func SetMaxConcurrentPhases(n int) {
-	if n > 0 {
-		phaseSemaphore = make(chan struct{}, n)
-	}
-}
-
-// RunWithTimeout executes a function with a given timeout
-func RunWithTimeout(fn func() error, timeout time.Duration) error {
-	done := make(chan error, 1)
-	go func() {
-		done <- fn()
-	}()
-
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(timeout):
-		return ErrTimeout
-	}
-}
 
 // RunWorkflowPhase is a shared helper to run a single workflow step with reporting
 func RunWorkflowPhase(phaseKey string, step, total int, description, target string, timeoutSeconds int, fn func() error) error {
@@ -113,7 +93,7 @@ func RunWorkflowPhase(phaseKey string, step, total int, description, target stri
 	}
 
 	if err != nil {
-		if err == ErrTimeout {
+		if errors.Is(err, ErrTimeout) {
 			GetLogger().Warnf("[WARN] %s timed out", description)
 		} else {
 			// Use the error STRING as the field value — WithError(err) serializes a

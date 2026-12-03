@@ -193,16 +193,6 @@ func RunScanInProcessWithCommand(scanID, scanType, target, command string, fn fu
 	runScanInProcessImpl(scanID, scanType, target, command, false, false, fn)
 }
 
-// ResumeScanInProcess resumes an existing (failed/timed_out/cancelled) scan under
-// its SAME scan id, so the workflow's per-phase IsPhaseCompleted checks skip the
-// phases already recorded in completed_phases and execution continues where it
-// stopped. Only meaningful for phase-checkpointed workflows (domain_run/subdomain_run).
-// It blocks for the whole run; HTTP handlers use startResumeScan instead, which
-// claims the scan synchronously so a second click is refused up front.
-func ResumeScanInProcess(scanID, scanType, target string, fn func() error) {
-	runScanInProcessImpl(scanID, scanType, target, fmt.Sprintf("inprocess:%s target=%s (resumed)", scanType, target), true, false, fn)
-}
-
 // errScanRunInFlight is returned by startResumeScan when the scan ID already has
 // a run queued, running, or still winding down after a timeout/cancel.
 var errScanRunInFlight = errors.New("scan already has a run in progress")

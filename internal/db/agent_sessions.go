@@ -148,3 +148,12 @@ func DeleteAgentSession(sessionID string) error {
 	}
 	return c.exec(`DELETE FROM ai_agent_messages WHERE session_id = ?`, sessionID)
 }
+
+// DeleteAllAgentSessions wipes every conversation's rows ("delete all chats").
+func DeleteAllAgentSessions() error {
+	c, err := agentDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`DELETE FROM ai_agent_messages`)
+}

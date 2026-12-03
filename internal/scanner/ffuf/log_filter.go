@@ -1,12 +1,13 @@
 package ffuf
 
 import (
+	"github.com/h0tak88r/AutoAR/internal/logger"
 	"io"
 	"log"
-	"github.com/h0tak88r/AutoAR/internal/logger"
 	"strings"
 	"sync"
 )
+
 // LogFilter suppresses noisy log output
 type LogFilter struct {
 	w io.Writer

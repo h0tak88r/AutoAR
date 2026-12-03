@@ -24,18 +24,18 @@ func RunMode1(ctx context.Context, opts Options) error {
 		return err
 	}
 	opts.Progress(fmt.Sprintf("Found %d passive subdomains", len(subs)))
-	
+
 	resultsRoot := utils.GetResultsDir()
 	domainDir := filepath.Join(resultsRoot, utils.SanitizeTargetSegment(opts.Domain))
 	os.MkdirAll(domainDir, 0755)
-	
+
 	return utils.WriteLines(filepath.Join(domainDir, "all_subs_passive.txt"), subs)
 }
 
 // RunMode2: DNS Bruteforce + TLS Probing + Permutations
 func RunMode2(ctx context.Context, opts Options) error {
 	opts.Progress("Running Mode 2: DNS Bruteforce + TLS Probing + Permutations")
-	
+
 	resultsRoot := utils.GetResultsDir()
 	domainDir := filepath.Join(resultsRoot, utils.SanitizeTargetSegment(opts.Domain))
 	os.MkdirAll(domainDir, 0755)
@@ -74,7 +74,7 @@ func RunMode2(ctx context.Context, opts Options) error {
 // RunMode3: Passive + TLS + DNS Bruteforce + HTTP Check + Scraping
 func RunMode3(ctx context.Context, opts Options) error {
 	opts.Progress("Running Mode 3: Passive + TLS + DNS Bruteforce + HTTP Check + Scraping")
-	
+
 	resultsRoot := utils.GetResultsDir()
 	domainDir := filepath.Join(resultsRoot, utils.SanitizeTargetSegment(opts.Domain))
 	os.MkdirAll(domainDir, 0755)
@@ -135,7 +135,7 @@ func RunMode3(ctx context.Context, opts Options) error {
 // RunMode4: Passive + TLS + HTTP Check + Scraping (No DNS Bruteforce)
 func RunMode4(ctx context.Context, opts Options) error {
 	opts.Progress("Running Mode 4: Passive + TLS + HTTP Check + Scraping (No DNS Bruteforce)")
-	
+
 	resultsRoot := utils.GetResultsDir()
 	domainDir := filepath.Join(resultsRoot, utils.SanitizeTargetSegment(opts.Domain))
 	os.MkdirAll(domainDir, 0755)
@@ -157,7 +157,7 @@ func RunMode4(ctx context.Context, opts Options) error {
 	allSubdomains = append(allSubdomains, tlsSubs...)
 
 	allSubdomains = deduplicate(allSubdomains)
-	
+
 	// 3. HTTP Check
 	opts.Progress("Checking for live HTTP hosts")
 	httpClient, _ := http_asr.NewClient(opts.Threads)
@@ -183,7 +183,7 @@ func RunMode4(ctx context.Context, opts Options) error {
 // RunMode5: Full Recon
 func RunMode5(ctx context.Context, opts Options) error {
 	opts.Progress("Running Mode 5: Full Recon")
-	
+
 	resultsRoot := utils.GetResultsDir()
 	domainDir := filepath.Join(resultsRoot, utils.SanitizeTargetSegment(opts.Domain))
 	os.MkdirAll(domainDir, 0755)

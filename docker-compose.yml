@@ -1,20 +1,18 @@
 # AutoAR — Docker Compose
 # Copy env.example to .env and set secrets before first run:  cp env.example .env
 #
-# Optional local Postgres (profiles: api + localdb):
-#   docker compose --profile api --profile localdb up -d postgres autoar-api
+# Optional local Postgres (profile: localdb — autoar-api has no profile, so it
+# always starts):
+#   docker compose --profile localdb up -d postgres autoar-api
 #   Set in .env: DB_TYPE=postgresql  DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
 
 services:
 
-
-    # Example 2: API Server only
+    # API server (the only always-on service)
     autoar-api:
         build:
             context: .
             dockerfile: Dockerfile
-            args:
-                RUN_SETUP_AT_BUILD: "true"
         image: autoar:latest
         container_name: autoar-api
         # Runs as root (overriding the image's non-root USER) because dnsreaper is
@@ -45,40 +43,30 @@ services:
 
             # Core Configuration
             - AUTOAR_SCRIPT_PATH=/usr/local/bin/autoar
-            - AUTOAR_CONFIG_FILE=/app/autoar.yaml
+            # NOTE: AUTOAR_CONFIG_FILE removed — autoar.yaml was never parsed by
+            # anything, so the variable had no reader.
             - AUTOAR_RESULTS_DIR=/app/new-results
 
             # Tool Setup
             - RUN_SETUP=${RUN_SETUP:-false}
-            - REGENERATE_CONFIG=${REGENERATE_CONFIG:-true}
-            - TRUFFLEHOG_NO_UPDATE=true
-            - TRUFFLEHOG_AUTOUPDATE=false
 
             # API Keys
             - GITHUB_TOKEN=${GITHUB_TOKEN:-}
             - SECURITYTRAILS_API_KEY=${SECURITYTRAILS_API_KEY:-}
             - SHODAN_API_KEY=${SHODAN_API_KEY:-}
             - VIRUSTOTAL_API_KEY=${VIRUSTOTAL_API_KEY:-}
-            - WORDPRESS_API_KEY=${WORDPRESS_API_KEY:-}
             - BEVIGIL_API_KEY=${BEVIGIL_API_KEY:-}
-            - BINARYEDGE_API_KEY=${BINARYEDGE_API_KEY:-}
             - URLSCAN_API_KEY=${URLSCAN_API_KEY:-}
-            - CENSYS_API_ID=${CENSYS_API_ID:-}
-            - CENSYS_API_SECRET=${CENSYS_API_SECRET:-}
             - CERTSPOTTER_API_KEY=${CERTSPOTTER_API_KEY:-}
             - CHAOS_API_KEY=${CHAOS_API_KEY:-}
             - FOFA_EMAIL=${FOFA_EMAIL:-}
             - FOFA_KEY=${FOFA_KEY:-}
             - FULLHUNT_API_KEY=${FULLHUNT_API_KEY:-}
             - INTELX_API_KEY=${INTELX_API_KEY:-}
-            - PASSIVETOTAL_USERNAME=${PASSIVETOTAL_USERNAME:-}
-            - PASSIVETOTAL_API_KEY=${PASSIVETOTAL_API_KEY:-}
-            - QUAKE_USERNAME=${QUAKE_USERNAME:-}
-            - QUAKE_PASSWORD=${QUAKE_PASSWORD:-}
+            - INTELX_HOST=${INTELX_HOST:-}
+            - QUAKE_API_KEY=${QUAKE_API_KEY:-}
             - THREATBOOK_API_KEY=${THREATBOOK_API_KEY:-}
             - WHOISXMLAPI_API_KEY=${WHOISXMLAPI_API_KEY:-}
-            - ZOOMEYE_USERNAME=${ZOOMEYE_USERNAME:-}
-            - ZOOMEYE_PASSWORD=${ZOOMEYE_PASSWORD:-}
             - ZOOMEYEAPI_API_KEY=${ZOOMEYEAPI_API_KEY:-}
             # Bug bounty platform credentials (Programs + Targets pages, `autoar scope`)
             - H1_API_KEY=${H1_API_KEY:-}
@@ -102,12 +90,13 @@ services:
             - DB_NAME=${DB_NAME:-bughunt}
 
             # Tool-specific Configuration
-            - NUCLEI_TEMPLATES_PATH=/app/nuclei_templates
-            - NUCLEI_RATE_LIMIT=${NUCLEI_RATE_LIMIT:-150}
-            - NUCLEI_CONCURRENCY=${NUCLEI_CONCURRENCY:-25}
-            - FFUF_WORDLIST_PATH=/app/Wordlists/quick_fuzz.txt
-            - FFUF_THREADS=${FFUF_THREADS:-50}
-            - SUBFINDER_THREADS=${SUBFINDER_THREADS:-10}
+            # NOTE: nuclei templates and the ffuf wordlist are resolved from the
+            # AutoAR root (/app/nuclei_templates, /app/Wordlists/quick_fuzz.txt)
+            # in code, and nuclei/ffuf/subfinder concurrency comes from each
+            # scan's own options — so NUCLEI_TEMPLATES_PATH, NUCLEI_RATE_LIMIT,
+            # NUCLEI_CONCURRENCY, FFUF_WORDLIST_PATH, FFUF_THREADS and
+            # SUBFINDER_THREADS were read by nothing. Removed rather than left
+            # here looking like working knobs.
 
             # AWS Configuration
             - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -115,14 +104,11 @@ services:
             - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
             - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
 
-            # General Settings
-            - VERBOSE=${VERBOSE:-true}
-
-            # Dashboard (Supabase JWT) + R2 — pass through from .env (see docs/DASHBOARD_AUTH.md)
-            - SUPABASE_URL=${SUPABASE_URL:-}
-            - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET:-}
-            - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY:-}
-            - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
+            # R2 result storage — pass through from .env.
+            # (The SUPABASE_* passthroughs were dropped: dashboard auth is native
+            # Go JWT + DB-backed users now — see docs/DASHBOARD_AUTH.md — and no
+            # code read them. Using Supabase as the Postgres host still works, via
+            # DB_HOST above.)
             - USE_R2_STORAGE=${USE_R2_STORAGE:-}
             - R2_BUCKET_NAME=${R2_BUCKET_NAME:-}
             - R2_ACCOUNT_ID=${R2_ACCOUNT_ID:-}

@@ -1,0 +1,241 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
+)
+
+type programRootCount struct {
+	Domain string `json:"domain"`
+	Count  int    `json:"count"`
+}
+
+type programDiscovered struct {
+	Total  int                `json:"total"`
+	Roots  []programRootCount `json:"roots"`
+	Sample []string           `json:"sample"`
+}
+
+// programScopeRoots derives the corpus domain keys to probe from a program's
+// in-scope assets: each asset's host (wildcard/scheme/path stripped) and its
+// eTLD+1 root. Deduped; an asset that was never scanned simply yields 0 subs.
+// programScopeAssets lists a program's in-scope entries.
+//
+// The program_assets table is the first source, but it is only ever written by
+// the scope-change watch, so a program it has not seen yet reads back empty.
+// The catalog is the second: it holds the in-scope entries of every synced
+// source, so a program that is in the catalog always has its scope here. That
+// matters most for a platform whose programs come from a one-shot import
+// (bugbounty.sa) — without the fallback, program_info reported no scope at all
+// for a program the catalog had just learned 34 hosts for.
+//
+// Out-of-scope catalog entries are left out: these are the assets to hunt.
+func programScopeAssets(platform, handle string) []string {
+	assets, _ := db.ListProgramScopeAssets(platform + ":" + handle)
+	if len(assets) > 0 {
+		return assets
+	}
+	rows, err := db.CatalogProgramsNamed(handle)
+	if err != nil {
+		return []string{}
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, r := range rows {
+		// Only the row that belongs to this platform: the same handle can
+		// exist under several sources, and another platform's scope is not
+		// this program's.
+		if p, _ := catalogPlatform(r.Source, r.Handle, r.URL); !strings.EqualFold(p, platform) {
+			continue
+		}
+		doms, err := db.CatalogDomainsOf(r.ID)
+		if err != nil {
+			continue
+		}
+		for _, d := range doms {
+			if !d.InScope || d.Domain == "" || seen[d.Domain] {
+				continue
+			}
+			seen[d.Domain] = true
+			out = append(out, d.Domain)
+		}
+	}
+	return out
+}
+
+func programScopeRoots(assets []string) []string {
+	seen := map[string]bool{}
+	var roots []string
+	for _, a := range assets {
+		a = strings.ToLower(strings.TrimSpace(a))
+		a = strings.TrimPrefix(a, "*.")
+		a = strings.TrimPrefix(strings.TrimPrefix(a, "https://"), "http://")
+		if i := strings.IndexAny(a, "/?#@:"); i >= 0 {
+			a = a[:i]
+		}
+		a = strings.TrimSuffix(a, ".")
+		if a == "" || strings.ContainsAny(a, "* ") || !strings.Contains(a, ".") {
+			continue
+		}
+		cands := []string{a}
+		if root, _, ok := utils.ParseSubdomainAndRoot(a); ok && root != a {
+			cands = append(cands, root)
+		}
+		for _, cand := range cands {
+			if cand != "" && !seen[cand] {
+				seen[cand] = true
+				roots = append(roots, cand)
+			}
+		}
+		if len(roots) >= 60 {
+			break
+		}
+	}
+	return roots
+}
+
+// Program detail for the Programs-tab drawer. Member-safe: the program's stored
+// in-scope assets, a count + sample of its findings, and (admins only) its
+// test-credential STATUS — never a credential login/secret/raw payload.
+
+type programDetailFinding struct {
+	ID       int64  `json:"id"`
+	Title    string `json:"title"`
+	Severity string `json:"severity"`
+	Status   string `json:"status"`
+}
+
+type programDetailCreds struct {
+	Watched   bool   `json:"watched"`
+	AutoClaim bool   `json:"auto_claim"`
+	Status    string `json:"status,omitempty"`
+	ClaimedAt int64  `json:"claimed_at,omitempty"`
+}
+
+// GET /api/scope/program-detail?platform=&handle=&name=
+func apiProgramDetail(c *gin.Context) {
+	platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
+	handle := strings.TrimSpace(c.Query("handle"))
+	name := strings.TrimSpace(c.Query("name"))
+	if platform == "" || !validProgramHandle(handle) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "platform and a valid handle are required"})
+		return
+	}
+
+	// In-scope assets (domains/wildcards) for this program.
+	assets := programScopeAssets(platform, handle)
+
+	// Findings for this program. f.program may hold the catalog name or the
+	// handle depending on how it was resolved, so try the name then the handle
+	// and report whichever matches (the drawer jumps to Findings with that value).
+	recent := []programDetailFinding{}
+	findingsCount := 0
+	matchedProg := name
+	tryVals := []string{}
+	if name != "" {
+		tryVals = append(tryVals, name)
+	}
+	if handle != "" && !strings.EqualFold(handle, name) {
+		tryVals = append(tryVals, handle)
+	}
+	for _, pv := range tryVals {
+		list, total, err := db.ListFindings(db.FindingFilter{Program: pv, Limit: 8})
+		if err != nil || total == 0 {
+			continue
+		}
+		findingsCount = total
+		matchedProg = pv
+		for _, f := range list {
+			recent = append(recent, programDetailFinding{ID: f.ID, Title: f.Title, Severity: f.Severity, Status: f.Status})
+		}
+		break
+	}
+	if matchedProg == "" {
+		matchedProg = handle
+	}
+
+	// Discovered subdomains: corpus subdomains under this program's scope roots.
+	// CountSubdomains/ListSubdomains are per-root indexed lookups, so this is a
+	// handful of cheap queries, not a scan of the whole corpus.
+	disc := programDiscovered{Roots: []programRootCount{}, Sample: []string{}}
+	seenSub := map[string]bool{}
+	for _, root := range programScopeRoots(assets) {
+		n, err := db.CountSubdomains(root)
+		if err != nil || n == 0 {
+			continue
+		}
+		disc.Total += n
+		disc.Roots = append(disc.Roots, programRootCount{Domain: root, Count: n})
+		// Inline sample only from modestly-sized roots (avoid loading a 100k-sub
+		// root just to show a few); counts above still reflect everything.
+		if len(disc.Sample) < 24 && n <= 5000 {
+			if subs, err := db.ListSubdomains(root); err == nil {
+				for _, s := range subs {
+					if len(disc.Sample) >= 24 {
+						break
+					}
+					if s != "" && !seenSub[s] {
+						seenSub[s] = true
+						disc.Sample = append(disc.Sample, s)
+					}
+				}
+			}
+		}
+	}
+
+	out := gin.H{
+		"platform":      platform,
+		"handle":        handle,
+		"name":          name,
+		"assets":        assets,
+		"scope_targets": len(assets),
+		"discovered":    disc,
+		"findings": gin.H{
+			"count":         findingsCount,
+			"recent":        recent,
+			"program_value": matchedProg,
+		},
+	}
+
+	// Hall-of-Fame intelligence (labels + notes + evidence). Not a secret, but
+	// the whole Programs surface is operator-only, so it rides along here; nil
+	// marshals to null when the program has no row yet.
+	intel, _ := db.GetProgramIntel(platform, handle)
+	out["intel"] = intel
+
+	// Credential STATUS only, admins only — members don't get the credentials
+	// surface, and no secret ever leaves this endpoint.
+	if c.GetString("auth_role") == roleAdmin {
+		var cd *programDetailCreds
+		if watches, err := db.ListCredentialWatches(); err == nil {
+			for _, w := range watches {
+				if strings.EqualFold(w.Platform, platform) && strings.EqualFold(w.ProgramSlug, handle) {
+					cd = &programDetailCreds{Watched: true, AutoClaim: w.AutoClaim}
+					break
+				}
+			}
+		}
+		if creds, err := db.ListProgramCredentials(platform); err == nil {
+			for _, pc := range creds {
+				if !strings.EqualFold(pc.ProgramSlug, handle) {
+					continue
+				}
+				if cd == nil {
+					cd = &programDetailCreds{}
+				}
+				cd.Status = pc.Status
+				if pc.ClaimedAt > cd.ClaimedAt {
+					cd.ClaimedAt = pc.ClaimedAt
+				}
+			}
+		}
+		out["credentials"] = cd // nil marshals to null
+	}
+
+	c.JSON(http.StatusOK, out)
+}

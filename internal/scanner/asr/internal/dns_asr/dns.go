@@ -62,21 +62,6 @@ func (c *Client) Resolve(ctx context.Context, domains []string, threads int) ([]
 	return c.resolveWithDnsx(ctx, domains, threads)
 }
 
-// Bruteforce performs DNS bruteforcing using puredns (fast) or dnsx (fallback)
-func (c *Client) Bruteforce(ctx context.Context, domain string, wordlist []string, threads int) ([]string, error) {
-	if len(wordlist) == 0 {
-		return nil, nil
-	}
-
-	// Try puredns first (much faster for large wordlists)
-	if _, err := exec.LookPath("puredns"); err == nil {
-		return c.bruteforceWithPuredns(ctx, domain, wordlist, threads)
-	}
-
-	// Fallback to concurrent dnsx
-	return c.bruteforceWithDnsx(ctx, domain, wordlist, threads)
-}
-
 // BruteforceWithWordlistFile performs DNS bruteforcing using a wordlist file path directly
 // This avoids loading the entire wordlist into memory
 func (c *Client) BruteforceWithWordlistFile(ctx context.Context, domain, wordlistPath string, threads int) ([]string, error) {
@@ -125,21 +110,6 @@ func (c *Client) resolveWithPuredns(ctx context.Context, domains []string, threa
 	}
 
 	return readLines(outputFile)
-}
-
-func (c *Client) bruteforceWithPuredns(ctx context.Context, domain string, wordlist []string, threads int) ([]string, error) {
-	tmpDir, err := os.MkdirTemp("", "asr-bruteforce-")
-	if err != nil {
-		return nil, fmt.Errorf("failed to create temp dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-	wordlistFile := filepath.Join(tmpDir, "wordlist.txt")
-
-	if err := writeLines(wordlistFile, wordlist); err != nil {
-		return nil, fmt.Errorf("failed to write wordlist file: %w", err)
-	}
-
-	return c.bruteforceFileWithPuredns(ctx, domain, wordlistFile, threads)
 }
 
 func (c *Client) bruteforceFileWithPuredns(ctx context.Context, domain, wordlistPath string, threads int) ([]string, error) {

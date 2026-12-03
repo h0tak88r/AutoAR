@@ -182,20 +182,37 @@ func setDashboardSecurityHeaders(c *gin.Context, filePath string) {
 }
 
 func serveEmbeddedFile(c *gin.Context, fsys fs.FS, filePath string) {
-	data, err := fs.ReadFile(fsys, filePath)
+	a, err := uiAssetFor(fsys, filePath)
 	if err != nil {
 		c.String(http.StatusNotFound, "Not found")
 		return
 	}
+
 	setDashboardSecurityHeaders(c, filePath)
-	// UI assets change with every deploy; without an explicit Cache-Control
-	// browsers heuristically cache them and a post-deploy refresh can mix a
-	// stale stylesheet with fresh markup (half-themed pages). Revalidate
-	// always — the files are small and embedded, so this is cheap.
-	c.Header("Cache-Control", "no-cache")
-	contentType := mime.TypeByExtension(filepath.Ext(filePath))
-	if contentType == "" {
-		contentType = "application/octet-stream"
+
+	h := c.Writer.Header()
+	h.Set("Cache-Control", uiCacheControl(c, filePath))
+	if a.compressible {
+		// The cached body differs by encoding, so caches must key on it.
+		h.Set("Vary", "Accept-Encoding")
 	}
-	c.Data(http.StatusOK, contentType, data)
+
+	body, etag := a.raw, a.etag
+	useGzip := a.gz != nil && clientAcceptsGzip(c.GetHeader("Accept-Encoding"))
+	if useGzip {
+		body, etag = a.gz, a.gzETag
+	}
+	h.Set("ETag", etag)
+
+	// A reload of an unstamped asset lands here: 304 and a few bytes instead
+	// of the whole file again.
+	if etagMatches(c.GetHeader("If-None-Match"), etag) {
+		c.Status(http.StatusNotModified)
+		return
+	}
+
+	if useGzip {
+		h.Set("Content-Encoding", "gzip")
+	}
+	c.Data(http.StatusOK, a.contentType, body)
 }

@@ -47,12 +47,6 @@ type RunOptions struct {
 	SkipFFuf bool
 }
 
-// RunSubdomain runs the full subdomain scan workflow with ALL features on a single subdomain
-// First checks if the subdomain is live, then runs all follow-up phases
-func RunSubdomain(subdomain string) (*Result, error) {
-	return RunSubdomainWithOptions(subdomain, RunOptions{})
-}
-
 // RunSubdomainWithOptions runs the full subdomain workflow with optional toggles.
 func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error) {
 	if subdomain == "" {

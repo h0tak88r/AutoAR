@@ -39,7 +39,7 @@ func TestClassifyWatch(t *testing.T) {
 
 // The Finnair case: an already-in-scope asset is edited — LatestTarget and
 // ScopeTargets are identical, only the timestamp moved. Old gate: suppressed.
-// New classification: watchAssetTouched (✏️ notice), never 🆕.
+// New classification: watchAssetTouched ([EDIT] notice), never [NEW].
 func TestClassifyWatchFinnairAssetEdit(t *testing.T) {
 	before := ProgramSummary{Platform: "h1", Handle: "finnair_bbp", SubmissionState: "open",
 		LatestTarget: "www.finnair.com", ScopeTargets: 14, LatestTargetUpdatedAt: "2026-09-10T10:27:47Z"}
@@ -51,7 +51,7 @@ func TestClassifyWatchFinnairAssetEdit(t *testing.T) {
 		t.Fatalf("edited existing asset = %v, want watchAssetTouched", v)
 	}
 	// Sanity: the same program with no stored fingerprint is still a plain
-	// first-sighting new-scope (the 🆕 path's precondition).
+	// first-sighting new-scope (the [NEW] path's precondition).
 	if v2, _ := classifyWatch(after, "", false); v2 != watchNewScope {
 		t.Fatalf("first sighting = %v, want watchNewScope", v2)
 	}
@@ -86,5 +86,19 @@ func TestWatchFingerprintAssetSet(t *testing.T) {
 	// Legacy (pre-v2) fingerprints still compare once.
 	if v, _ := classifyWatch(a, legacyWatchFingerprint(a), true); v != watchAssetTouched {
 		t.Fatalf("legacy fingerprint = %v, want watchAssetTouched", v)
+	}
+}
+
+// Feed markers are plain ASCII labels; no pictographs are emitted.
+func TestWatchMarkerOutput(t *testing.T) {
+	for name, marker := range map[string]string{"new scope": watchMarkerNew, "asset edit": watchMarkerEdit} {
+		for _, r := range marker {
+			if r > 0x7E {
+				t.Errorf("%s marker %q contains non-ASCII rune %U", name, marker, r)
+			}
+		}
+	}
+	if watchMarkerNew != "[NEW]" || watchMarkerEdit != "[EDIT]" {
+		t.Errorf("markers = %q/%q, want [NEW]/[EDIT]", watchMarkerNew, watchMarkerEdit)
 	}
 }

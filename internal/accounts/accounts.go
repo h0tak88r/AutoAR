@@ -37,6 +37,8 @@ func Canonical(platform string) string {
 		return "it"
 	case "ywh", "yeswehack":
 		return "ywh"
+	case "sa", "bugbounty.sa", "bbsa":
+		return "sa"
 	case "immunefi":
 		return "immunefi"
 	default:
@@ -53,6 +55,12 @@ func hasCreds(a Account) bool {
 		return true // no auth
 	case "ywh", "bc": // a JWT / session, or email+password to sign in (see BugcrowdSession)
 		return a.Token != "" || (a.Email != "" && a.Password != "")
+	case "sa":
+		// bugbounty.sa publishes no API: the account is the operator's portal
+		// login, kept so program test credentials and the portal sign-in live
+		// in one place. Programs come from Notion (internal/bbsa), not from
+		// this credential, so email+password alone makes the account usable.
+		return a.Email != "" && a.Password != ""
 	default: // it
 		return a.Token != ""
 	}
@@ -78,6 +86,10 @@ func envAccount(platform string) Account {
 		a.Email = strings.TrimSpace(os.Getenv("YWH_EMAIL"))
 		a.Password = strings.TrimSpace(os.Getenv("YWH_PASSWORD"))
 		a.TOTPSecret = strings.TrimSpace(os.Getenv("YWH_TOTP_SECRET"))
+	case "sa":
+		a.Email = strings.TrimSpace(os.Getenv("BBSA_EMAIL"))
+		a.Password = strings.TrimSpace(os.Getenv("BBSA_PASSWORD"))
+		a.TOTPSecret = strings.TrimSpace(os.Getenv("BBSA_TOTP_SECRET"))
 	}
 	return a
 }
@@ -145,7 +157,7 @@ func MigrateEnvAccounts() {
 		backfillEnvTOTP()
 		return
 	}
-	for _, p := range []string{"h1", "bc", "it", "ywh"} {
+	for _, p := range []string{"h1", "bc", "it", "ywh", "sa"} {
 		env := envAccount(p)
 		if !hasCreds(env) {
 			continue
@@ -216,15 +228,6 @@ func backfillEnvTOTP() {
 		log.Printf("[accounts] copied YWH_TOTP_SECRET into the migrated YWH account %q", r.Label)
 	}
 	_ = db.SetSetting(envTOTPBackfillMarker, "done")
-}
-
-// Labels returns the account labels for a platform (for source tagging).
-func Labels(platform string) []string {
-	var ls []string
-	for _, a := range For(platform) {
-		ls = append(ls, a.Label)
-	}
-	return ls
 }
 
 // Count returns how many usable accounts a platform has.

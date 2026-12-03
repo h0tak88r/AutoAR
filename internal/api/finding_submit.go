@@ -274,7 +274,7 @@ func apiFindingSubmit(c *gin.Context) {
 		logger.GetLogger().Infof("[SUBMIT] finding %d filed to %s but status save failed: %v", f.ID, url, err)
 	}
 	audit(c, "finding.submit", fmt.Sprintf("#%d %s/%s as %s", f.ID, p.Platform, p.Program, acct.Label), url)
-	utils.SendMonitorWebhook(fmt.Sprintf("📤 **Report submitted** — #%d %s on `%s` filed to %s as `%s`\n%s",
+	utils.SendMonitorWebhook(fmt.Sprintf("[SUBMITTED] **Report submitted** — #%d %s on `%s` filed to %s as `%s`\n%s",
 		f.ID, utils.DiscordEscapeTrunc(f.Title, 120), utils.DiscordEscapeTrunc(p.Program, 80), strings.ToUpper(p.Platform), utils.DiscordEscapeTrunc(acct.Label, 40), url))
 	c.JSON(http.StatusOK, gin.H{"submitted": true, "url": url, "status": "submitted", "account": acct.Label})
 }

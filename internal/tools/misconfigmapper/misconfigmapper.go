@@ -19,6 +19,10 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// schemePrefixRe strips a leading http:// or https:// from a target. Compiled
+// once: it used to be rebuilt on every request the scanner built.
+var schemePrefixRe = regexp.MustCompile(`^https?://`)
+
 // --- Types mirrored from misconfig-mapper ---
 
 // Service represents a service configuration from the template file.
@@ -32,10 +36,10 @@ type Service struct {
 		Body    any                 `json:"body"`
 	} `json:"request"`
 	Response struct {
-		StatusCode            any `json:"statusCode"`
-		DetectionFingerprints []string    `json:"detectionFingerprints"`
-		Fingerprints          []string    `json:"fingerprints"`
-		ExclusionPatterns     []string    `json:"exclusionPatterns,omitempty"`
+		StatusCode            any      `json:"statusCode"`
+		DetectionFingerprints []string `json:"detectionFingerprints"`
+		Fingerprints          []string `json:"fingerprints"`
+		ExclusionPatterns     []string `json:"exclusionPatterns,omitempty"`
 	} `json:"response"`
 	Metadata struct {
 		Service           string   `json:"service"`
@@ -417,7 +421,7 @@ func (s *Scanner) craftTargetURL(baseURL, path, domain string) (string, error) {
 
 	if s.EnablePerms || !s.AsDomain {
 		// Normalize domain (remove protocol)
-		domain = regexp.MustCompile(`^https?://`).ReplaceAllString(domain, "")
+		domain = schemePrefixRe.ReplaceAllString(domain, "")
 		targetURL = strings.Replace(fmt.Sprintf("%v%v", baseURL, path), "{TARGET}", domain, -1)
 	} else {
 		if !strings.HasPrefix(domain, "http") {

@@ -10,12 +10,19 @@ useDefault = true
 [allowlist]
 paths = [
   '''(^|/)autoar\.sample\.yaml$''',
-  '''(^|/)README\.md$''',
-  '''(^|/)DEMO\.md$''',
-  # Reference corpora of secret-shaped PATTERNS (dork queries, detection rules),
-  # not real secrets — they exist to hunt for secrets, so they trip every rule.
-  '''(^|/)internal/dorks/dorks\.json$''',
+  # Detection-rule libraries contain example key syntax, not private keys.
   '''(^|/)regexes/.*\.yaml$''',
+  # Reviewed fixtures: dummy values used to test redaction/parsing and safe
+  # scanner templates containing {{KEY}} placeholders rather than credentials.
+  '''(^|/)internal/api/credentials_paste_test\.go$''',
+  '''(^|/)internal/api/keyhack_templates\.json$''',
+  '''(^|/)internal/api/ui/securitylab/dorks\.js$''',
+  '''(^|/)internal/scanner/jsmonitor/jsmonitor_test\.go$''',
+  '''(^|/)internal/scanner/firebase/firebase_test\.go$''',
+  '''(^|/)internal/scanner/apidocs/apidocs_test\.go$''',
+  '''(^|/)internal/scanner/jsscan/jsscan_test\.go$''',
+  '''(^|/)internal/utils/pattern_matcher_test\.go$''',
+  '''(^|/)internal/utils/webhook_test\.go$''',
 ]
 
 [[rules]]

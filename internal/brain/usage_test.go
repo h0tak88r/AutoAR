@@ -27,8 +27,8 @@ func TestDeepSeekPeakWindow(t *testing.T) {
 		{"2026-10-16T06:00:00Z", true},
 		{"2026-10-16T09:59:59Z", true},
 		{"2026-10-16T10:00:00Z", false},
-		{"2026-10-17T07:00:00Z", false}, // Saturday
-		{"2026-10-18T02:00:00Z", false}, // Sunday
+		{"2026-10-17T07:00:00Z", false},     // Saturday
+		{"2026-10-18T02:00:00Z", false},     // Sunday
 		{"2026-10-16T09:30:00+03:00", true}, // 06:30Z: offsets are normalised to UTC
 	}
 	for _, c := range cases {

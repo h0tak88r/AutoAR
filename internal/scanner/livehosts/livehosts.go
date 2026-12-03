@@ -116,8 +116,6 @@ func FilterLiveHosts(domain string, threads int, silent bool) (*Result, error) {
 		}
 	}
 
-
-
 	return &Result{
 		Domain:       domain,
 		Threads:      threads,
@@ -246,20 +244,20 @@ func runHTTPX(domain string, threads int, subsFile, liveFile string) (int, []Liv
 
 	// Configure httpx options with callback
 	options := runner.Options{
-		InputTargetHost: targets,
-		Threads:        threads,
-		Silent:         true,
-		NoColor:        true,
-		FollowRedirects: true,
+		InputTargetHost:     targets,
+		Threads:             threads,
+		Silent:              true,
+		NoColor:             true,
+		FollowRedirects:     true,
 		FollowHostRedirects: true,
-		HTTPProxy:      os.Getenv("HTTP_PROXY"),
-		SocksProxy:     os.Getenv("SOCKS_PROXY"),
-		StatusCode:     true, // Enable status code in results
+		HTTPProxy:           os.Getenv("HTTP_PROXY"),
+		SocksProxy:          os.Getenv("SOCKS_PROXY"),
+		StatusCode:          true, // Enable status code in results
 		OnResult: func(result runner.Result) {
 			if result.URL != "" {
 				mu.Lock()
 				liveHosts = append(liveHosts, result.URL)
-				
+
 				// Extract host from URL
 				host := result.URL
 				scheme := "https"
@@ -272,7 +270,7 @@ func runHTTPX(domain string, threads int, subsFile, liveFile string) (int, []Liv
 				if idx := strings.Index(host, "/"); idx != -1 {
 					host = host[:idx]
 				}
-				
+
 				// Store result for database (we'll group by host later)
 				liveHostResults = append(liveHostResults, LiveHostResult{
 					URL:        result.URL,
@@ -448,7 +446,7 @@ func GetLiveHostsFile(domain string) (string, error) {
 
 	// Step 2: File doesn't exist or is empty, try database
 	logger.GetLogger().Infof("[INFO] Live hosts file not found or empty, checking database for %s", domain)
-	
+
 	// Check if database is configured
 	if os.Getenv("DB_HOST") == "" && os.Getenv("SAVE_TO_DB") != "true" {
 		return "", fmt.Errorf("live hosts file not found and database not configured")

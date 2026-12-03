@@ -89,15 +89,15 @@ type WebResult struct {
 
 // GitHubOptions controls Confused2 GitHub scans (repo or org).
 type GitHubOptions struct {
-	Repo       string
-	Org        string
-	Languages  []string
-	SafeSpaces []string
-	MaxRepos   int
-	Deep       bool
-	Workers    int
+	Repo        string
+	Org         string
+	Languages   []string
+	SafeSpaces  []string
+	MaxRepos    int
+	Deep        bool
+	Workers     int
 	GitHubToken string
-	OutputDir  string
+	OutputDir   string
 }
 
 // GitHubResult summarizes a Confused2 GitHub scan.

@@ -967,8 +967,24 @@ func runNSTakeover(domainDir, findingsDir, subsFile string) error {
 	nsSrvCount, _ := countLines(nsVulnServers)
 	logger.GetLogger().Infof("[INFO] NS takeover: %d subdomain errors, %d NS server errors", nsRawCount, nsSrvCount)
 
-	// Load vulnerable providers from the grid
+	// Load vulnerable providers from the grid and compile each fingerprint once.
+	// The cross-reference below runs per candidate x per NS x per provider, so
+	// compiling inside that loop re-parsed every fingerprint thousands of times
+	// (and silently skipped unparseable ones on each pass).
 	providers := loadVulnerableProviders()
+	type providerFP struct {
+		name string
+		re   *regexp.Regexp
+	}
+	providerFPs := make([]providerFP, 0, len(providers))
+	for provider, fingerprint := range providers {
+		re, err := regexp.Compile("(?i)" + fingerprint)
+		if err != nil {
+			logger.GetLogger().Infof("[WARN] Skipping provider %q: bad fingerprint %q: %v", provider, fingerprint, err)
+			continue
+		}
+		providerFPs = append(providerFPs, providerFP{name: provider, re: re})
+	}
 	nsFiltered := filepath.Join(findingsDir, "ns-takeover-vuln.txt")
 
 	var vulnFindings []string
@@ -991,8 +1007,9 @@ func runNSTakeover(domainDir, findingsDir, subsFile string) error {
 					if err == nil && result != nil && len(result.NS) > 0 {
 						for _, ns := range result.NS {
 							matched := false
-							for provider, fingerprint := range providers {
-								if re, err := regexp.Compile("(?i)" + fingerprint); err == nil && re.MatchString(ns) {
+							for _, p := range providerFPs {
+								if p.re.MatchString(ns) {
+									provider := p.name
 									finding := fmt.Sprintf("[VULNERABLE] [SUBDOMAIN:%s] [NS:%s] [PROVIDER:%s]", target, ns, provider)
 									vulnFindingsMutex.Lock()
 									vulnFindings = append(vulnFindings, finding)
@@ -1333,69 +1350,6 @@ func checkCloudflareTunnels(domainDir, findingsDir, subsFile string) error {
 	return nil
 }
 
-func countStatus(statusMap map[string]string, status string) int {
-	count := 0
-	for _, s := range statusMap {
-		if s == status {
-			count++
-		}
-	}
-	return count
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func writeSummary(domain, findingsDir, subsFile string) error {
-	summary := filepath.Join(findingsDir, "dns-takeover-summary.txt")
-	// Nuclei outputs are now .json (JSONL), others remain .txt
-	nPublic, _ := countLines(filepath.Join(findingsDir, "nuclei-takeover-public.json"))
-	nCustom, _ := countLines(filepath.Join(findingsDir, "nuclei-takeover-custom.json"))
-	dnsReaper, _ := countLines(filepath.Join(findingsDir, "dnsreaper-results.txt"))
-	nAzure, _ := countLines(filepath.Join(findingsDir, "azure-takeover.txt"))
-	nAWS, _ := countLines(filepath.Join(findingsDir, "aws-takeover.txt"))
-	nNSRaw, _ := countLines(filepath.Join(findingsDir, "ns-takeover-raw.txt"))
-	nNSSrv, _ := countLines(filepath.Join(findingsDir, "ns-servers-vuln.txt"))
-	nNSVuln, _ := countLines(filepath.Join(findingsDir, "ns-takeover-vuln.txt"))
-	nDanglingIP, _ := countLines(filepath.Join(findingsDir, "dangling-ip.txt"))
-
-	lines := []string{
-		"=== COMPREHENSIVE DNS TAKEOVER SCAN SUMMARY ===",
-		"Scan Date: " + timeNowString(),
-		"Target Domain: " + domain,
-		fmt.Sprintf("Total Subdomains Scanned: %d", mustCount(subsFile)),
-		"Tools Used: dnsx, nuclei, dnsreaper, dig, httpx",
-		"",
-		"=== FINDINGS SUMMARY ===",
-		fmt.Sprintf("CNAME Takeover (Nuclei public): %d", nPublic),
-		fmt.Sprintf("CNAME Takeover (Nuclei custom): %d", nCustom),
-		fmt.Sprintf("DNSReaper Results: %d", dnsReaper),
-		fmt.Sprintf("Azure Subdomain Takeover: %d", nAzure),
-		fmt.Sprintf("AWS Subdomain Takeover: %d", nAWS),
-		fmt.Sprintf("NS Takeover (Subdomain DNS Errors): %d", nNSRaw),
-		fmt.Sprintf("NS Takeover (NS Server DNS Errors): %d", nNSSrv),
-		fmt.Sprintf("NS Takeover (Vulnerable Providers): %d", nNSVuln),
-		fmt.Sprintf("Dangling IP Candidates: %d", nDanglingIP),
-		"",
-		"=== NOTES ===",
-		"- Review individual result files in the dns-takeover directory for details.",
-		"- Always manually validate takeover conditions before reporting.",
-		"- Dangling IP detection checks for IPs that may no longer be assigned to services.",
-	}
-	return writeLines(summary, lines)
-}
-
 // ---- small utilities ----
 
 func countLines(path string) (int, error) {
@@ -1531,71 +1485,6 @@ func lookupCNAMEStatus(name string) (string, string) {
 	}
 
 	return cname, status
-}
-
-// sendDNSFindingsToWebhook sends DNS findings to Discord webhook if configured
-func sendDNSFindingsToWebhook(domain, findingsDir string) {
-	webhookURL := os.Getenv("DISCORD_WEBHOOK")
-	if webhookURL == "" {
-		// No webhook configured, skip silently
-		return
-	}
-
-	// Check for findings in key files
-	findingsFiles := []struct {
-		file        string
-		description string
-	}{
-		{"dns-takeover-summary.txt", "DNS takeover summary"},
-	}
-
-	var foundFiles []string
-	hasAnyFindings := false
-
-	// Check all possible findings files (nuclei outputs are .json, everything else .txt)
-	allFindingsFiles := []string{
-		"dangling-ip.txt", "nuclei-takeover-public.json", "nuclei-takeover-custom.json",
-		"dnsreaper-results.txt", "azure-takeover.txt", "aws-takeover.txt",
-		"ns-takeover-vuln.txt", "ns-takeover-raw.txt", "ns-servers-vuln.txt",
-	}
-
-	for _, f := range allFindingsFiles {
-		filePath := filepath.Join(findingsDir, f)
-		if info, err := os.Stat(filePath); err == nil && info.Size() > 0 {
-			if count, err := countLines(filePath); err == nil && count > 0 {
-				hasAnyFindings = true
-				break
-			}
-		}
-	}
-
-	for _, ff := range findingsFiles {
-		filePath := filepath.Join(findingsDir, ff.file)
-		if info, err := os.Stat(filePath); err == nil && info.Size() > 0 {
-			// Check if summary has actual findings (not just headers)
-			data, err := os.ReadFile(filePath)
-			if err == nil {
-				content := string(data)
-				// Check if summary indicates findings (look for counts > 0)
-				if !strings.Contains(content, ": 0") || strings.Contains(content, ": 1") || strings.Contains(content, ": 2") {
-					// Has findings, include it
-					foundFiles = append(foundFiles, filePath)
-				}
-			}
-		}
-	}
-
-	if len(foundFiles) > 0 {
-		// Send summary file
-		for _, filePath := range foundFiles {
-			fileName := filepath.Base(filePath)
-			description := fmt.Sprintf("DNS Scan Summary: %s for %s", fileName, domain)
-			utils.SendWebhookFileAsync(filePath, description)
-		}
-	} else if !hasAnyFindings {
-		// No findings at all, send completion message
-		utils.SendWebhookLogAsync(fmt.Sprintf("DNS scan completed for %s with 0 findings", domain))
-	}
 }
 
 func timeNowString() string {

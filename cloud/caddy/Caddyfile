@@ -1,0 +1,26 @@
+# Base Caddyfile for AutoAR Cloud (Phase 1).
+#
+# Caddy terminates TLS for every tenant and reverse-proxies each
+# <subdomain>.autoar.app to that tenant's container on the shared docker
+# network. Per-tenant routes live in their own files under tenants/ and are
+# written/removed by tenantctl.sh; this file just imports them.
+#
+# Requirements:
+#   - Wildcard DNS: *.autoar.app  A  <this-host-ip>  (so any subdomain resolves
+#     here and Caddy can issue a Let's Encrypt cert per subdomain on first hit).
+#   - Run Caddy on the same docker network as the tenants (autoar-tenants) so it
+#     can reach them by container name.
+
+{
+	# Email for Let's Encrypt expiry notices. Set it before going live.
+	email admin@autoar.app
+}
+
+# A friendly landing/health response on the apex and www (optional — point your
+# marketing site here later, or redirect to it).
+autoar.app, www.autoar.app {
+	respond "AutoAR Cloud" 200
+}
+
+# Per-tenant site blocks, one file each, managed by tenantctl.sh.
+import /etc/caddy/tenants/*.caddy

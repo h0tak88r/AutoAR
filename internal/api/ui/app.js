@@ -623,13 +623,23 @@ async function triggerScan() {
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
 
+// The fallbacks below ESCAPE; they are never the identity. Every page module
+// renders scan-derived strings (hostnames, finding titles, CVE descriptions)
+// through window.esc, so a fallback that returned the input unchanged would
+// turn a failed/blocked load of pages/html-escape.js into a stored-XSS sink
+// across the whole dashboard.
+const HTML_ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function escFallback(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => HTML_ESC_MAP[c]);
+}
+
 function esc(s) {
-  return callPageMethod('HtmlEscapePage', 'esc', [s], String(s ?? ''));
+  return callPageMethod('HtmlEscapePage', 'esc', [s], escFallback(s));
 }
 
 /** Escape for HTML attribute values (e.g. data-r2-prefix). */
 function escAttr(s) {
-  return callPageMethod('HtmlEscapePage', 'escAttr', [s], String(s ?? ''));
+  return callPageMethod('HtmlEscapePage', 'escAttr', [s], escFallback(s));
 }
 
 function fmtDate(d) {
@@ -716,7 +726,7 @@ function renderPlatformCredFields(p, colors) {
   return callPageMethod('TargetsPage', 'renderPlatformCredFields', [p, colors], '');
 }
 function escapeSafe(s) {
-  return callPageMethod('TargetsPage', 'escapeSafe', [s], String(s || ''));
+  return callPageMethod('TargetsPage', 'escapeSafe', [s], escFallback(s));
 }
 function targetsUpdateCred(platformId, field, value) {
   return callPageMethod('TargetsPage', 'targetsUpdateCred', [platformId, field, value]);

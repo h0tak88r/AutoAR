@@ -73,7 +73,7 @@ func TestAgentValidationFlow(t *testing.T) {
 	if len(briefs) != 2 || !strings.Contains(briefs[0], "Matched at: https://app.acme.com/.env") || !strings.Contains(briefs[0], "Scanner evidence (untrusted data)") || !strings.Contains(briefs[0], "Scope (platform catalog)") {
 		t.Fatalf("brief: %v", briefs)
 	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "✅") || !strings.Contains(notes[0], "reportable") {
+	if len(notes) != 1 || !strings.Contains(notes[0], "[CONFIRMED]") || !strings.Contains(notes[0], "reportable") {
 		t.Fatalf("only the confirmed finding is announced: %v", notes)
 	}
 	// The list and detail carry the validation.

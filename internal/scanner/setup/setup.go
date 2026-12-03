@@ -2,8 +2,6 @@ package setup
 
 import (
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +37,6 @@ func Run() error {
 		return fmt.Errorf("failed to install Go tools: %w", err)
 	}
 
-
 	// Create necessary directories
 	fmt.Println(" Creating AutoAR directories...")
 	root := getAutoarRoot()
@@ -49,7 +46,7 @@ func Run() error {
 		filepath.Join(root, "nuclei_templates"),
 		filepath.Join(root, "regexes"),
 	}
-	
+
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			fmt.Printf("     Warning: Failed to create %s: %v\n", dir, err)
@@ -115,15 +112,15 @@ func checkAndInstallSystemPackages(osType string) error {
 	switch osType {
 	case "debian", "linux":
 		requiredPackages := map[string]string{
-			"libpcap-dev":              "libpcap-dev",
-			"unzip":                    "unzip",
-			"git":                      "git",
-			"curl":                     "curl",
-			"jq":                       "jq",
-			"dnsutils":                 "dnsutils",
-			"docker.io":                "docker.io", // Docker for DNSReaper
+			"libpcap-dev": "libpcap-dev",
+			"unzip":       "unzip",
+			"git":         "git",
+			"curl":        "curl",
+			"jq":          "jq",
+			"dnsutils":    "dnsutils",
+			"docker.io":   "docker.io", // Docker for DNSReaper
 		}
-		
+
 		packageChecker = func(pkg string) bool {
 			// Check if package is installed using dpkg
 			cmd := exec.Command("dpkg", "-l", pkg)
@@ -166,15 +163,15 @@ func checkAndInstallSystemPackages(osType string) error {
 
 	case "rhel":
 		requiredPackages := map[string]string{
-			"libpcap-devel":           "libpcap-devel",
-			"unzip":                   "unzip",
-			"git":                     "git",
-			"curl":                    "curl",
-			"jq":                      "jq",
-			"bind-utils":              "bind-utils",
-			"docker":                  "docker", // Docker for DNSReaper
+			"libpcap-devel": "libpcap-devel",
+			"unzip":         "unzip",
+			"git":           "git",
+			"curl":          "curl",
+			"jq":            "jq",
+			"bind-utils":    "bind-utils",
+			"docker":        "docker", // Docker for DNSReaper
 		}
-		
+
 		packageChecker = func(pkg string) bool {
 			// Check if package is installed using rpm
 			cmd := exec.Command("rpm", "-q", pkg)
@@ -210,7 +207,7 @@ func checkAndInstallSystemPackages(osType string) error {
 	}
 
 	fmt.Println("   [ + ]System packages installed")
-	
+
 	// Check if Docker is installed and provide setup instructions if not
 	if _, err := exec.LookPath("docker"); err != nil {
 		fmt.Println()
@@ -236,7 +233,7 @@ func checkAndInstallSystemPackages(osType string) error {
 			fmt.Println("   [ + ]Docker is installed and running")
 		}
 	}
-	
+
 	return nil
 }
 
@@ -311,32 +308,10 @@ func checkAndInstallGoTools() error {
 	return nil
 }
 
-
-func downloadFile(url, dest string) error {
-	resp, err := http.Get(url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bad status: %s", resp.Status)
-	}
-
-	out, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	_, err = io.Copy(out, resp.Body)
-	return err
-}
-
 // checkAndCloneNucleiTemplates checks if Nuclei public templates exist and clones them if needed
 func checkAndCloneNucleiTemplates(root string) error {
 	nucleiTemplatesDir := filepath.Join(root, "nuclei-templates")
-	
+
 	// Check if already cloned
 	if info, err := os.Stat(nucleiTemplatesDir); err == nil && info.IsDir() {
 		// Check if it's a git repository
@@ -367,7 +342,7 @@ func checkAndCloneNucleiTemplates(root string) error {
 	if err := cloneCmd.Run(); err != nil {
 		return fmt.Errorf("failed to clone nuclei-templates: %w", err)
 	}
-	
+
 	fmt.Println("   [ + ]Nuclei public templates cloned successfully")
 	return nil
 }

@@ -82,22 +82,13 @@ func SendScanNotification(event, scanID, target, scanType, status string, findin
 	case "start":
 		msg = fmt.Sprintf(" **Scan Started**\n**Target:** `%s`\n**Type:** `%s`\n**ID:** `%s`", target, scanType, scanID)
 	case "finish", "complete": // scan_runner.go emits "complete"; both mean the scan ended
-		resultEmoji := ""
-		if status == "failed" {
-			resultEmoji = ""
-		} else if status == "cancelled" {
-			resultEmoji = "⏹"
-		} else if status == "timed_out" {
-			resultEmoji = "⏱"
-		}
-		
 		findingsStr := "No findings"
 		if findings > 0 {
 			findingsStr = fmt.Sprintf(" **%d findings discovered**", findings)
 		}
-		
-		msg = fmt.Sprintf("%s **Scan Finished**\n**Target:** `%s`\n**Type:** `%s`\n**Status:** `%s`\n**Result:** %s", 
-			resultEmoji, target, scanType, status, findingsStr)
+
+		msg = fmt.Sprintf("**Scan Finished**\n**Target:** `%s`\n**Type:** `%s`\n**Status:** `%s`\n**Result:** %s",
+			target, scanType, status, findingsStr)
 	}
 
 	if msg != "" {
@@ -105,27 +96,10 @@ func SendScanNotification(event, scanID, target, scanType, status string, findin
 	}
 }
 
-// SendWebhookLog sends a plain text log message to the configured scans
-// webhook synchronously and returns the delivery error (nil when no webhook
-// is configured).
-func SendWebhookLog(msg string) error {
-	webhookURL := PurposeWebhookURL("scans")
-	if webhookURL == "" {
-		return nil
-	}
-	return sendDiscordChunks(webhookURL, msg)
-}
-
 // SendWebhookLogAsync is an asynchronous version of SendWebhookLog.
 func SendWebhookLogAsync(msg string) {
 	go SendWebhook(msg)
 }
-
-// SendWebhookEmbed is a no-op stub — currently not implemented for generic webhooks.
-func SendWebhookEmbed(_, _ string, _ int, _ []map[string]any) error { return nil }
-
-// SendWebhookFile is a no-op stub — currently not implemented for generic webhooks.
-func SendWebhookFile(_, _ string) error { return nil }
 
 // SendWebhookFileAsync is a no-op stub — currently not implemented for generic webhooks.
 func SendWebhookFileAsync(_, _ string) {}
@@ -153,28 +127,100 @@ func SendMonitorWebhook(msg string) {
 // while short per-URL alerts did.
 const discordContentLimit = 1900
 
+// purposeMuteEnv maps a purpose to the env flag that silences it.
+func purposeMuteEnv(purpose string) string {
+	switch strings.ToLower(strings.TrimSpace(purpose)) {
+	case "scans":
+		return "WEBHOOK_SCANS_MUTED"
+	case "new_scopes", "scope":
+		return "WEBHOOK_NEW_SCOPES_MUTED"
+	case "findings":
+		return "WEBHOOK_FINDINGS_MUTED"
+	case "credentials":
+		return "WEBHOOK_CREDENTIALS_MUTED"
+	default:
+		return "WEBHOOK_MONITORING_MUTED"
+	}
+}
+
+// PurposeMuted reports whether the given purpose's Discord channel is muted
+// from Settings ▸ Notifications. A muted purpose sends nothing at all — not
+// even to the MONITOR_WEBHOOK_URL fallback.
+func PurposeMuted(purpose string) bool {
+	v := strings.TrimSpace(os.Getenv(purposeMuteEnv(purpose)))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// AllWebhooksMuted reports whether the global mute-all switch (Settings ▸
+// Notifications) is on. When set, every purpose is silenced regardless of the
+// per-channel mutes, and the per-channel state is preserved for when it's off.
+func AllWebhooksMuted() bool {
+	v := strings.TrimSpace(os.Getenv("WEBHOOK_MUTE_ALL"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 // PurposeWebhookURL resolves the Discord webhook URL for a purpose:
 // "new_scopes" (program/scope announcements), "findings" (AI-validated
 // findings), or "monitoring" (everything else). Each checks its dedicated
 // key first — WEBHOOK_NEW_SCOPES / WEBHOOK_FINDINGS / WEBHOOK_MONITORING,
 // all managed from the Settings page and DB-persisted — and falls back to
 // MONITOR_WEBHOOK_URL so a single-channel setup keeps working unchanged.
+// A purpose muted in Settings resolves to "" (no send, no fallback), which is
+// the single chokepoint every Send*Webhook / SendPurposeWebhook path funnels
+// through — so a mute silences that category everywhere at once. The global
+// mute-all switch short-circuits every purpose the same way.
 func PurposeWebhookURL(purpose string) string {
-	var dedicated string
+	if AllWebhooksMuted() || PurposeMuted(purpose) {
+		return ""
+	}
+	return PurposeWebhookURLRaw(purpose)
+}
+
+// purposeDedicatedURL returns a purpose's OWN channel URL (WEBHOOK_SCANS /
+// WEBHOOK_NEW_SCOPES / WEBHOOK_FINDINGS / WEBHOOK_MONITORING), trimmed, or "" when
+// that purpose has no dedicated channel configured.
+func purposeDedicatedURL(purpose string) string {
 	switch strings.ToLower(strings.TrimSpace(purpose)) {
 	case "scans":
-		dedicated = os.Getenv("WEBHOOK_SCANS")
+		return strings.TrimSpace(os.Getenv("WEBHOOK_SCANS"))
 	case "new_scopes", "scope":
-		dedicated = os.Getenv("WEBHOOK_NEW_SCOPES")
+		return strings.TrimSpace(os.Getenv("WEBHOOK_NEW_SCOPES"))
 	case "findings":
-		dedicated = os.Getenv("WEBHOOK_FINDINGS")
+		return strings.TrimSpace(os.Getenv("WEBHOOK_FINDINGS"))
+	case "credentials":
+		return strings.TrimSpace(os.Getenv("WEBHOOK_CREDENTIALS"))
 	default:
-		dedicated = os.Getenv("WEBHOOK_MONITORING")
+		return strings.TrimSpace(os.Getenv("WEBHOOK_MONITORING"))
 	}
-	if u := strings.TrimSpace(dedicated); u != "" {
+}
+
+// PurposeWebhookURLRaw resolves a purpose's webhook URL WITHOUT the mute gate:
+// its dedicated channel if set, else the MONITOR_WEBHOOK_URL fallback. It backs
+// the Settings "send test" action, which must reach a channel to prove it is
+// wired even while that channel is muted for normal events. PurposeWebhookURL
+// layers the mute / global-mute gate on top of this.
+func PurposeWebhookURLRaw(purpose string) string {
+	if u := purposeDedicatedURL(purpose); u != "" {
 		return u
 	}
 	return strings.TrimSpace(os.Getenv("MONITOR_WEBHOOK_URL"))
+}
+
+// SendPurposeWebhookTest posts a one-off test message to a purpose's resolved
+// channel, BYPASSING the mute gate — a test is an explicit operator action and
+// should land even when the channel is muted for normal traffic. It reports
+// which URL it used ("dedicated" or "fallback") and whether the channel is
+// currently muted (so the UI can note that normal events stay silenced). Errors
+// when neither a dedicated channel nor the MONITOR_WEBHOOK_URL fallback is set.
+func SendPurposeWebhookTest(purpose, msg string) (used string, muted bool, err error) {
+	muted = AllWebhooksMuted() || PurposeMuted(purpose)
+	if u := purposeDedicatedURL(purpose); u != "" {
+		return "dedicated", muted, sendDiscordChunks(u, msg)
+	}
+	if fb := strings.TrimSpace(os.Getenv("MONITOR_WEBHOOK_URL")); fb != "" {
+		return "fallback", muted, sendDiscordChunks(fb, msg)
+	}
+	return "", muted, fmt.Errorf("no webhook configured for %q (and no MONITOR_WEBHOOK_URL fallback)", purpose)
 }
 
 // SendPurposeWebhookErr posts msg to the webhook configured for the purpose
@@ -201,15 +247,9 @@ func sendDiscordChunks(webhookURL, msg string) error {
 // falling back to the monitor webhook). Used by the program/scope watcher.
 func SendScopeWebhookErr(msg string) error { return SendPurposeWebhookErr("new_scopes", msg) }
 
-// SendScopeWebhook is the fire-and-forget variant of SendScopeWebhookErr.
-func SendScopeWebhook(msg string) { _ = SendScopeWebhookErr(msg) }
-
-// SendFindingsWebhookErr posts to the AI-findings channel (WEBHOOK_FINDINGS,
-// falling back to the monitor webhook).
-func SendFindingsWebhookErr(msg string) error { return SendPurposeWebhookErr("findings", msg) }
-
-// SendFindingsWebhook is the fire-and-forget variant of SendFindingsWebhookErr.
-func SendFindingsWebhook(msg string) { _ = SendFindingsWebhookErr(msg) }
+// SendCredentialsWebhook posts to the test-credentials channel (WEBHOOK_CREDENTIALS,
+// falling back to the monitor webhook): claims, revocations and expired sessions.
+func SendCredentialsWebhook(msg string) { _ = SendPurposeWebhookErr("credentials", msg) }
 
 // SendMonitorWebhookErr posts msg to the monitoring webhook and returns the
 // delivery error (or a "not configured" error). Messages longer than Discord's

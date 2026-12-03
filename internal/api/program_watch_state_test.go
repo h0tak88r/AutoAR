@@ -68,10 +68,10 @@ func TestProgramWatchPerProgramWatermark(t *testing.T) {
 		t.Fatalf("baseline must be silent, sent %v", *sent)
 	}
 
-	// Fast loop: HA moves to "now" (count changed → 🆕 for HA).
+	// Fast loop: HA moves to "now" (count changed → [NEW] for HA).
 	ha.LatestTargetUpdatedAt, ha.ScopeTargets = isoAgo(time.Minute), 4
 	programWatchScope([]ProgramSummary{ha}, time.Now())
-	if countPrefix(*sent, "🆕 **Scope updated** — Ext") != 1 {
+	if countPrefix(*sent, "[NEW] **Scope updated** — Ext") != 1 {
 		t.Fatalf("HA update not alerted: %v", *sent)
 	}
 
@@ -79,7 +79,7 @@ func TestProgramWatchPerProgramWatermark(t *testing.T) {
 	h1.LatestTargetUpdatedAt = isoAgo(30 * time.Minute)
 	h1.Assets, h1.ScopeTargets, h1.LatestTarget = []string{"a.acme.com", "new.acme.com"}, 2, "new.acme.com"
 	programWatchScope([]ProgramSummary{h1, ha}, time.Now())
-	if countPrefix(*sent, "🆕 **Scope updated** — Acme") != 1 {
+	if countPrefix(*sent, "[NEW] **Scope updated** — Acme") != 1 {
 		t.Fatalf("H1 scope addition behind a fresher HA timestamp was not alerted: %v", *sent)
 	}
 
@@ -116,12 +116,12 @@ func TestProgramWatchClassifyBeforeCap(t *testing.T) {
 		}
 	}
 	programWatchScope(progs, time.Now())
-	if got := countPrefix(*sent, "🆕"); got != programWatchMaxAlertsCyc {
-		t.Fatalf("first cycle sent %d 🆕, want %d (churn must not use the cap): %v", got, programWatchMaxAlertsCyc, *sent)
+	if got := countPrefix(*sent, "[NEW]"); got != programWatchMaxAlertsCyc {
+		t.Fatalf("first cycle sent %d [NEW], want %d (churn must not use the cap): %v", got, programWatchMaxAlertsCyc, *sent)
 	}
 	programWatchScope(progs, time.Now())
-	if got := countPrefix(*sent, "🆕"); got != 15 {
-		t.Fatalf("capped changes must be sent next cycle: total 🆕 = %d, want 15", got)
+	if got := countPrefix(*sent, "[NEW]"); got != 15 {
+		t.Fatalf("capped changes must be sent next cycle: total [NEW] = %d, want 15", got)
 	}
 	if strings.Contains(strings.Join(*sent, "\n"), "y0") {
 		t.Fatalf("YWH same-asset churn must stay silent: %v", *sent)
@@ -145,7 +145,7 @@ func TestProgramWatchYWHLoopsAgree(t *testing.T) {
 		t.Fatalf("fast loop can't judge a same-count YWH bump, sent %v", *sent)
 	}
 
-	// Warmer: same set in another order → silent (no ✏️ for program-level timestamps).
+	// Warmer: same set in another order → silent (no [EDIT] for program-level timestamps).
 	same := warm
 	same.Assets, same.LatestTarget = []string{"a.acme.com", "b.acme.com"}, "a.acme.com"
 	same.LatestTargetUpdatedAt = fast.LatestTargetUpdatedAt
@@ -154,14 +154,14 @@ func TestProgramWatchYWHLoopsAgree(t *testing.T) {
 		t.Fatalf("unchanged YWH asset set must stay silent, sent %v", *sent)
 	}
 
-	// Next edit swaps an asset (same count): warmer must say 🆕.
+	// Next edit swaps an asset (same count): warmer must say [NEW].
 	fast.LatestTargetUpdatedAt = isoAgo(30 * time.Minute)
 	programWatchScope([]ProgramSummary{fast}, time.Now())
 	swapped := same
 	swapped.Assets = []string{"a.acme.com", "c.acme.com"}
 	swapped.LatestTargetUpdatedAt = fast.LatestTargetUpdatedAt
 	programWatchScope([]ProgramSummary{swapped}, time.Now())
-	if countPrefix(*sent, "🆕 **Scope updated** — Acme") != 1 {
+	if countPrefix(*sent, "[NEW] **Scope updated** — Acme") != 1 {
 		t.Fatalf("YWH asset swap not alerted: %v", *sent)
 	}
 }
@@ -180,7 +180,7 @@ func TestProgramWatchCheckProgramIsolated(t *testing.T) {
 	ProgramWatchCheckProgram(a)
 	b.LatestTargetUpdatedAt, b.Assets, b.ScopeTargets = isoAgo(time.Hour), []string{"b.com", "x.b.com"}, 2
 	programWatchScope([]ProgramSummary{a, b}, time.Now())
-	if countPrefix(*sent, "🆕 **Scope updated** — A") != 1 || countPrefix(*sent, "🆕 **Scope updated** — B") != 1 {
+	if countPrefix(*sent, "[NEW] **Scope updated** — A") != 1 || countPrefix(*sent, "[NEW] **Scope updated** — B") != 1 {
 		t.Fatalf("want one alert each for A (force) and B (older, warmer): %v", *sent)
 	}
 }
@@ -199,7 +199,7 @@ func TestProgramWatchPauseDiffBaselines(t *testing.T) {
 		t.Fatalf("first fetch must baseline silently: %v", *sent)
 	}
 
-	// New program via the known account → 🆕; a new account's whole list and
+	// New program via the known account → [NEW]; a new account's whole list and
 	// a platform's first successful fetch → silent.
 	programWatchPauseDiff([]ProgramSummary{
 		mk("h1", "p1", "open", "a"), mk("h1", "p2", "open", "a"), mk("h1", "p3", "open", "a"),

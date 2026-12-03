@@ -22,7 +22,7 @@ import (
 	"sync"
 )
 
-var goroutineScanIDs sync.Map // goroutine-id (int64) → scanID (string)
+var goroutineScanIDs sync.Map   // goroutine-id (int64) → scanID (string)
 var goroutinePhaseKeys sync.Map // goroutine-id (int64) → phaseKey (string)
 
 // goroutineID extracts the current goroutine's numeric ID from its stack header.

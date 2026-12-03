@@ -629,50 +629,6 @@ func listLocalFiles(scanID string) ([]fileEntry, error) {
 	return finalResults, nil
 }
 
-// writeLocalFile writes content to a local file for a scan
-func writeLocalFile(scanID, fileName string, data []byte) (string, error) {
-	// #security: strip any directory components to prevent path traversal
-	// e.g. "../../etc/cron.d/evil" → "evil"
-	fileName = filepath.Base(fileName)
-
-	scanDir := getScanResultsDir(scanID)
-	if err := os.MkdirAll(scanDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create scan directory: %w", err)
-	}
-
-	filePath := filepath.Join(scanDir, fileName)
-	if err := os.WriteFile(filePath, data, 0644); err != nil {
-		return "", fmt.Errorf("failed to write file: %w", err)
-	}
-
-	// Upload to R2 asynchronously — avoids blocking the scan write path on
-	// network latency or R2 outages.
-	if r2storage.IsEnabled() {
-		go func(fp, fn string) {
-			publicURL, err := r2storage.UploadFile(fp, fn, false)
-			if err != nil {
-				utils.GetLogger().Infof("[R2] Failed to upload %s: %v", fn, err)
-			} else {
-				utils.GetLogger().Infof("[R2] Uploaded %s to %s", fn, publicURL)
-			}
-		}(filePath, fileName)
-	}
-
-	return filePath, nil
-}
-
-// writeJSONToFile writes structured JSON data to a file
-// This is called by modules to output JSON results
-func writeJSONToFile(scanID, fileName string, jsonData interface{}) error {
-	data, err := json.MarshalIndent(jsonData, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal JSON: %w", err)
-	}
-
-	_, err = writeLocalFile(scanID, fileName, data)
-	return err
-}
-
 // resultFileTooLargeError reports a result file over the read cap. It carries
 // the size and, when the file is on local disk, its path, so callers can say so
 // or stream it (parseOversizedJSONLFile) instead of reading it whole.
@@ -844,7 +800,7 @@ func countLinesStreaming(path string, maxBytes int64) (int, error) {
 	for {
 		k, rerr := r.Read(buf)
 		n += bytes.Count(buf[:k], []byte{'\n'})
-		if rerr == io.EOF {
+		if errors.Is(rerr, io.EOF) {
 			return n, nil
 		}
 		if rerr != nil {

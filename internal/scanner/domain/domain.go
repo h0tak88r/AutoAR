@@ -10,12 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/envloader"
 	aemmod "github.com/h0tak88r/AutoAR/internal/scanner/aem"
 	"github.com/h0tak88r/AutoAR/internal/scanner/backup"
 	"github.com/h0tak88r/AutoAR/internal/scanner/cnames"
 	"github.com/h0tak88r/AutoAR/internal/scanner/depconfusion"
 	"github.com/h0tak88r/AutoAR/internal/scanner/dns"
-	"github.com/h0tak88r/AutoAR/internal/envloader"
 	"github.com/h0tak88r/AutoAR/internal/scanner/ffuf"
 	"github.com/h0tak88r/AutoAR/internal/scanner/gf"
 	"github.com/h0tak88r/AutoAR/internal/scanner/jsscan"
@@ -29,8 +29,8 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 	"github.com/h0tak88r/AutoAR/internal/scanner/tech"
 	"github.com/h0tak88r/AutoAR/internal/scanner/urls"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 	wpconfusion "github.com/h0tak88r/AutoAR/internal/scanner/wp-confusion"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // Result holds domain scan results
@@ -102,7 +102,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 	wgPhase2.Add(2)
 	go func() {
 		defer wgPhase2.Done()
-		if parentScanID != "" { utils.SetGoroutineScanID(parentScanID); defer utils.ClearGoroutineScanID() }
+		if parentScanID != "" {
+			utils.SetGoroutineScanID(parentScanID)
+			defer utils.ClearGoroutineScanID()
+		}
 		_ = utils.RunWorkflowPhase("cnames", getNextStep(), totalSteps, "CNAME collection", domain, 0, func() error {
 			_, err := cnames.CollectCNAMEsWithOptions(cnames.Options{Domain: domain, Threads: 150, Timeout: 5 * time.Minute})
 			return err
@@ -110,7 +113,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 	}()
 	go func() {
 		defer wgPhase2.Done()
-		if parentScanID != "" { utils.SetGoroutineScanID(parentScanID); defer utils.ClearGoroutineScanID() }
+		if parentScanID != "" {
+			utils.SetGoroutineScanID(parentScanID)
+			defer utils.ClearGoroutineScanID()
+		}
 		_ = utils.RunWorkflowPhase("livehosts", getNextStep(), totalSteps, "Live host filtering", domain, 0, func() error {
 			_, err := livehosts.FilterLiveHosts(domain, 150, true)
 			return err
@@ -139,7 +145,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			return err
 		}, 0},
 		{"aem", "AEM webapp discovery and scan", func() error {
-			lh := ""; if _, err := os.Stat(liveHostsFile); err == nil { lh = liveHostsFile }
+			lh := ""
+			if _, err := os.Stat(liveHostsFile); err == nil {
+				lh = liveHostsFile
+			}
 			_, err := aemmod.Run(aemmod.Options{Domain: domain, LiveHostsFile: lh, Threads: 50})
 			return err
 		}, 0},
@@ -147,9 +156,11 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			return wpconfusion.ScanWPConfusion(wpconfusion.ScanOptions{URL: "https://" + domain, Plugins: true, Theme: true, Output: filepath.Join(domainDir, "wp-confusion", "wp-confusion-results.txt")})
 		}, 0},
 		{"depconfusion", "Dependency confusion scan", func() error {
-			lh := liveHostsFile; if _, err := os.Stat(lh); err != nil {
+			lh := liveHostsFile
+			if _, err := os.Stat(lh); err != nil {
 				lh = filepath.Join(os.TempDir(), domain+"_targets.txt")
-				_ = os.WriteFile(lh, []byte("https://"+domain+"\n"), 0644); defer os.Remove(lh)
+				_ = os.WriteFile(lh, []byte("https://"+domain+"\n"), 0644)
+				defer os.Remove(lh)
 			}
 			return depconfusion.Run(depconfusion.Options{Mode: "web", Domain: domain, TargetFile: lh, Workers: 10})
 		}, 0},
@@ -171,12 +182,18 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			return nil
 		}, 0},
 		{"backup", "Backup file discovery", func() error {
-			lh := ""; if _, err := os.Stat(liveHostsFile); err == nil { lh = liveHostsFile }
+			lh := ""
+			if _, err := os.Stat(liveHostsFile); err == nil {
+				lh = liveHostsFile
+			}
 			_, err := backup.Run(backup.Options{Domain: domain, LiveHostsFile: lh, Threads: 150, Method: "all"})
 			return err
 		}, backupTimeoutDomain()},
 		{"misconfig", "Cloud misconfiguration scan", func() error {
-			lh := ""; if _, err := os.Stat(liveHostsFile); err == nil { lh = liveHostsFile }
+			lh := ""
+			if _, err := os.Stat(liveHostsFile); err == nil {
+				lh = liveHostsFile
+			}
 			return misconfig.Run(misconfig.Options{Target: domain, Action: "scan", Threads: 150, LiveHostsFile: lh})
 		}, utils.GetTimeout("misconfig", 1800)},
 	}
@@ -189,7 +206,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			timeout   int
 		}) {
 			defer wgPhase3.Done()
-			if parentScanID != "" { utils.SetGoroutineScanID(parentScanID); defer utils.ClearGoroutineScanID() }
+			if parentScanID != "" {
+				utils.SetGoroutineScanID(parentScanID)
+				defer utils.ClearGoroutineScanID()
+			}
 			_ = utils.RunWorkflowPhase(phase.key, getNextStep(), totalSteps, phase.desc, domain, phase.timeout, phase.fn)
 		}(p)
 	}
@@ -198,29 +218,49 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 	// Phase 4: Final Heavy Scanning
 	var wgPhase4 sync.WaitGroup
 	wgPhase4.Add(3)
-	if !opts.SkipFFuf { wgPhase4.Add(1) }
+	if !opts.SkipFFuf {
+		wgPhase4.Add(1)
+	}
 
 	go func() {
 		defer wgPhase4.Done()
-		if parentScanID != "" { utils.SetGoroutineScanID(parentScanID); defer utils.ClearGoroutineScanID() }
+		if parentScanID != "" {
+			utils.SetGoroutineScanID(parentScanID)
+			defer utils.ClearGoroutineScanID()
+		}
 		_ = utils.RunWorkflowPhase("reflection", getNextStep(), totalSteps, "Reflection scan", domain, 0, func() error { _, err := reflection.ScanReflection(domain); return err })
 	}()
 	go func() {
 		defer wgPhase4.Done()
-		if parentScanID != "" { utils.SetGoroutineScanID(parentScanID); defer utils.ClearGoroutineScanID() }
+		if parentScanID != "" {
+			utils.SetGoroutineScanID(parentScanID)
+			defer utils.ClearGoroutineScanID()
+		}
 		_ = utils.RunWorkflowPhase("gf", getNextStep(), totalSteps, "GF pattern matching", domain, 0, func() error { _, err := gf.ScanGFWithOptions(gf.Options{Domain: domain, SkipCheck: true}); return err })
 	}()
 	go func() {
 		defer wgPhase4.Done()
-		if parentScanID != "" { utils.SetGoroutineScanID(parentScanID); defer utils.ClearGoroutineScanID() }
+		if parentScanID != "" {
+			utils.SetGoroutineScanID(parentScanID)
+			defer utils.ClearGoroutineScanID()
+		}
 		nucleiCap := nucleiTimeoutDomain()
-		_ = utils.RunWorkflowPhase("nuclei", getNextStep(), totalSteps, "Nuclei scan", domain, nucleiCap, func() error { _, err := nuclei.RunNuclei(nuclei.Options{Domain: domain, Mode: nuclei.ModeFull, Threads: 120}); return err })
+		_ = utils.RunWorkflowPhase("nuclei", getNextStep(), totalSteps, "Nuclei scan", domain, nucleiCap, func() error {
+			_, err := nuclei.RunNuclei(nuclei.Options{Domain: domain, Mode: nuclei.ModeFull, Threads: 120})
+			return err
+		})
 	}()
 	if !opts.SkipFFuf {
 		go func() {
 			defer wgPhase4.Done()
-			if parentScanID != "" { utils.SetGoroutineScanID(parentScanID); defer utils.ClearGoroutineScanID() }
-			_ = utils.RunWorkflowPhase("ffuf", getNextStep(), totalSteps, "FFuf fuzzing", domain, 0, func() error { _, err := ffuf.RunFFuf(ffuf.Options{Domain: domain, Threads: 40, Bypass403: true}); return err })
+			if parentScanID != "" {
+				utils.SetGoroutineScanID(parentScanID)
+				defer utils.ClearGoroutineScanID()
+			}
+			_ = utils.RunWorkflowPhase("ffuf", getNextStep(), totalSteps, "FFuf fuzzing", domain, 0, func() error {
+				_, err := ffuf.RunFFuf(ffuf.Options{Domain: domain, Threads: 40, Bypass403: true})
+				return err
+			})
 		}()
 	}
 	wgPhase4.Wait()

@@ -1,0 +1,262 @@
+[
+  {
+    "keyname": "GitHub Personal Access Token",
+    "method": "GET",
+    "url": "https://api.github.com/user",
+    "header": "Authorization: token {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'Authorization: token {{KEY}}' https://api.github.com/user",
+    "description": "Matches ghp_*, gho_*, ghu_*, ghs_*, ghr_* and the legacy 40-hex tokens.",
+    "notes": "200 with a JSON user object = live. 401 = dead. The X-OAuth-Scopes response header lists what the token can reach — quote it in the report; 'repo' or 'admin:org' is the difference between Medium and Critical. GET /user/repos?per_page=1 shows whether private repos are in scope."
+  },
+  {
+    "keyname": "GitLab Personal Access Token",
+    "method": "GET",
+    "url": "https://gitlab.com/api/v4/user",
+    "header": "PRIVATE-TOKEN: {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'PRIVATE-TOKEN: {{KEY}}' https://gitlab.com/api/v4/user",
+    "description": "Matches glpat-*. Self-hosted GitLab uses the same path on its own host.",
+    "notes": "200 with a user object = live. GET /api/v4/personal_access_tokens/self returns the token's scopes and expiry."
+  },
+  {
+    "keyname": "Slack Token",
+    "method": "POST",
+    "url": "https://slack.com/api/auth.test",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -X POST -H 'Authorization: Bearer {{KEY}}' https://slack.com/api/auth.test",
+    "description": "Matches xoxb-*, xoxp-*, xoxa-*, xoxr-*.",
+    "notes": "Slack always answers 200: read the JSON \"ok\" field, not the status code. ok:true returns team, user and url — that names the workspace, which is what proves impact. ok:false with invalid_auth = dead."
+  },
+  {
+    "keyname": "Slack Webhook URL",
+    "method": "POST",
+    "url": "{{KEY}}",
+    "header": "Content-type: application/json",
+    "body": "{\"text\":\"AutoAR key validation\"}",
+    "command_template": "curl -sS -i -X POST -H 'Content-type: application/json' -d '{\"text\":\"AutoAR key validation\"}' '{{KEY}}'",
+    "description": "A full https://hooks.slack.com/services/... URL rather than a token.",
+    "notes": "This POSTS A VISIBLE MESSAGE into the target's channel — it is not a silent check. Only fire it when the program's policy allows it, and say in the report which channel received it."
+  },
+  {
+    "keyname": "Stripe Secret Key",
+    "method": "GET",
+    "url": "https://api.stripe.com/v1/account",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i https://api.stripe.com/v1/account -u '{{KEY}}:'",
+    "description": "Matches sk_live_*, sk_test_*, rk_live_*, rk_test_*.",
+    "notes": "200 returns the account id, business name and country — enough to identify the victim without touching payment data. sk_test_ is a sandbox key and usually a much lower severity; check the prefix before claiming impact. Do NOT list charges or customers: that is live financial PII."
+  },
+  {
+    "keyname": "SendGrid API Key",
+    "method": "GET",
+    "url": "https://api.sendgrid.com/v3/scopes",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'Authorization: Bearer {{KEY}}' https://api.sendgrid.com/v3/scopes",
+    "description": "Matches SG.*.*",
+    "notes": "200 returns the exact permission list, which is the finding: mail.send means the key can send mail as the target's domain. Do not actually send mail."
+  },
+  {
+    "keyname": "Mailgun API Key",
+    "method": "GET",
+    "url": "https://api.mailgun.net/v3/domains",
+    "header": "",
+    "body": "",
+    "command_template": "curl -sS -i -u 'api:{{KEY}}' https://api.mailgun.net/v3/domains",
+    "description": "Mailgun private API key (key-* historically; newer keys are unprefixed).",
+    "notes": "200 lists the sending domains — that names the victim and proves the key can send as them. EU accounts use api.eu.mailgun.net."
+  },
+  {
+    "keyname": "Twilio Account SID + Auth Token",
+    "method": "GET",
+    "url": "https://api.twilio.com/2010-04-01/Accounts.json",
+    "header": "",
+    "body": "",
+    "command_template": "curl -sS -i -u '{{KEY}}' https://api.twilio.com/2010-04-01/Accounts.json",
+    "description": "Needs the pair: pass it as ACxxxxxxxx:auth_token.",
+    "notes": "A bare 32-hex auth token is useless without its AC... SID — find the SID in the same file before reporting. 200 returns the account friendly_name and status."
+  },
+  {
+    "keyname": "OpenAI API Key",
+    "method": "GET",
+    "url": "https://api.openai.com/v1/models",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'Authorization: Bearer {{KEY}}' https://api.openai.com/v1/models",
+    "description": "Matches sk-*, sk-proj-*.",
+    "notes": "200 with a model list = live and billable against the owner's account. Impact is direct financial loss; do not run completions beyond the single list call."
+  },
+  {
+    "keyname": "Anthropic API Key",
+    "method": "GET",
+    "url": "https://api.anthropic.com/v1/models",
+    "header": "x-api-key: {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'x-api-key: {{KEY}}' -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models",
+    "description": "Matches sk-ant-*.",
+    "notes": "The anthropic-version header is required; without it the request is rejected regardless of the key. 200 = live and billable against the owner."
+  },
+  {
+    "keyname": "Discord Bot Token",
+    "method": "GET",
+    "url": "https://discord.com/api/v10/users/@me",
+    "header": "Authorization: Bot {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'Authorization: Bot {{KEY}}' https://discord.com/api/v10/users/@me",
+    "description": "Bot token. The 'Bot ' prefix in the header is required.",
+    "notes": "200 returns the bot's identity. GET /users/@me/guilds then shows which servers it can act in — that is the blast radius."
+  },
+  {
+    "keyname": "Discord Webhook URL",
+    "method": "GET",
+    "url": "{{KEY}}",
+    "header": "",
+    "body": "",
+    "command_template": "curl -sS -i '{{KEY}}'",
+    "description": "A full https://discord.com/api/webhooks/... URL.",
+    "notes": "A plain GET on the webhook URL returns its channel_id and guild_id WITHOUT posting anything — use that, not a POST, so you do not spam a real channel."
+  },
+  {
+    "keyname": "Telegram Bot Token",
+    "method": "GET",
+    "url": "https://api.telegram.org/bot{{KEY}}/getMe",
+    "header": "",
+    "body": "",
+    "command_template": "curl -sS -i 'https://api.telegram.org/bot{{KEY}}/getMe'",
+    "description": "Matches <digits>:<35-char secret>. The token goes in the path, not a header.",
+    "notes": "ok:true returns the bot's username. getUpdates would return real user messages — do not call it; getMe alone proves the key."
+  },
+  {
+    "keyname": "Google API Key",
+    "method": "GET",
+    "url": "https://maps.googleapis.com/maps/api/geocode/json?address=London&key={{KEY}}",
+    "header": "",
+    "body": "",
+    "command_template": "curl -sS 'https://maps.googleapis.com/maps/api/geocode/json?address=London&key={{KEY}}'",
+    "description": "Matches AIza*. One key often enables several Google APIs.",
+    "notes": "status REQUEST_DENIED = the key is restricted or dead for this API; OK = live and billed to the owner. A key that fails Geocoding may still work on another Google API, so a single denial does not close the finding — try the API the key was found next to."
+  },
+  {
+    "keyname": "Firebase Cloud Messaging Server Key",
+    "method": "POST",
+    "url": "https://fcm.googleapis.com/fcm/send",
+    "header": "Authorization: key={{KEY}}",
+    "body": "{\"registration_ids\":[\"AutoAR-validation\"]}",
+    "command_template": "curl -sS -i -X POST -H 'Authorization: key={{KEY}}' -H 'Content-Type: application/json' -d '{\"registration_ids\":[\"AutoAR-validation\"]}' https://fcm.googleapis.com/fcm/send",
+    "description": "Legacy FCM server key (AAAA... or AIza...).",
+    "notes": "401 = dead. 200 with results[].error InvalidRegistration = the KEY IS VALID and the bogus device id was rejected — that is the proof, and it pushes to nobody. Google has retired the legacy FCM API, so a 404 may mean the endpoint is gone rather than the key being bad."
+  },
+  {
+    "keyname": "Shodan API Key",
+    "method": "GET",
+    "url": "https://api.shodan.io/api-info?key={{KEY}}",
+    "header": "",
+    "body": "",
+    "command_template": "curl -sS 'https://api.shodan.io/api-info?key={{KEY}}'",
+    "description": "32-hex Shodan key.",
+    "notes": "200 returns the plan and remaining query credits, which quantifies the loss."
+  },
+  {
+    "keyname": "Dropbox Access Token",
+    "method": "POST",
+    "url": "https://api.dropboxapi.com/2/users/get_current_account",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -X POST -H 'Authorization: Bearer {{KEY}}' https://api.dropboxapi.com/2/users/get_current_account",
+    "description": "Dropbox OAuth2 access token (sl.* for short-lived).",
+    "notes": "200 returns the account email and name. Do not list or download files — the identity call is enough."
+  },
+  {
+    "keyname": "Heroku API Key",
+    "method": "GET",
+    "url": "https://api.heroku.com/account",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'Authorization: Bearer {{KEY}}' -H 'Accept: application/vnd.heroku+json; version=3' https://api.heroku.com/account",
+    "description": "Heroku platform API token (often a UUID).",
+    "notes": "The Accept version header is required. 200 returns the owner's email; GET /apps then shows the reachable apps, which is the real impact."
+  },
+  {
+    "keyname": "npm Access Token",
+    "method": "GET",
+    "url": "https://registry.npmjs.org/-/whoami",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "curl -sS -i -H 'Authorization: Bearer {{KEY}}' https://registry.npmjs.org/-/whoami",
+    "description": "Matches npm_*.",
+    "notes": "200 returns the username. A publish-scoped token on a package the target owns is a supply-chain finding — never actually publish; show the token's access with GET /-/npm/v1/tokens instead."
+  },
+  {
+    "keyname": "AWS Access Key",
+    "method": "GET",
+    "url": "https://sts.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15",
+    "header": "",
+    "body": "",
+    "command_template": "AWS_ACCESS_KEY_ID='{{KEY}}' AWS_SECRET_ACCESS_KEY='<secret>' aws sts get-caller-identity",
+    "description": "Matches AKIA*/ASIA*. Needs the matching secret (and a session token for ASIA*).",
+    "notes": "STS requires SigV4 signing, so a plain curl will not do — use the AWS CLI. get-caller-identity is read-only and returns the account id, user id and ARN: that identifies the victim account and is the whole proof. ASIA* keys are temporary and also need AWS_SESSION_TOKEN. Do not enumerate further."
+  },
+  {
+    "keyname": "Google Cloud Service Account JSON",
+    "method": "GET",
+    "url": "https://cloudresourcemanager.googleapis.com/v1/projects",
+    "header": "Authorization: Bearer <access-token>",
+    "body": "",
+    "command_template": "gcloud auth activate-service-account --key-file=<file.json> && gcloud projects list",
+    "description": "A JSON blob with type:service_account and a private_key — not a bearer token.",
+    "notes": "Exchange the key for a token with the SDK rather than calling the API directly. Listing projects shows what the account reaches. The private_key field is the live secret: redact it in the report."
+  },
+  {
+    "keyname": "JSON Web Token (JWT)",
+    "method": "",
+    "url": "",
+    "header": "Authorization: Bearer {{KEY}}",
+    "body": "",
+    "command_template": "echo '{{KEY}}' | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq .",
+    "description": "Matches eyJ... — decode locally, there is no provider endpoint.",
+    "notes": "Decode first: check exp (an expired token is not a finding) and the iss/aud claims for which service accepts it. Then replay it against that service's own API to prove it is live. alg:none and a weak HMAC secret are separate, higher-severity findings."
+  },
+  {
+    "keyname": "MongoDB Connection URI",
+    "method": "",
+    "url": "{{KEY}}",
+    "header": "",
+    "body": "",
+    "command_template": "mongosh '{{KEY}}' --eval 'db.adminCommand({ping:1})'",
+    "description": "mongodb:// or mongodb+srv:// with embedded credentials.",
+    "notes": "A successful ping proves the credentials and network reach — stop there. Do not list databases or read documents: that is live customer data and will cost you the report."
+  },
+  {
+    "keyname": "PostgreSQL Connection URI",
+    "method": "",
+    "url": "{{KEY}}",
+    "header": "",
+    "body": "",
+    "command_template": "psql '{{KEY}}' -c 'SELECT current_user, current_database(), version();'",
+    "description": "postgres:// or postgresql:// with embedded credentials.",
+    "notes": "current_user plus the database name proves access without reading a single row of real data. Never SELECT from application tables."
+  },
+  {
+    "keyname": "MySQL Connection URI",
+    "method": "",
+    "url": "{{KEY}}",
+    "header": "",
+    "body": "",
+    "command_template": "mysql --host=<host> --user=<user> --password=<pass> -e 'SELECT current_user(), database(), version();'",
+    "description": "mysql:// with embedded credentials — split it into flags.",
+    "notes": "Identity plus version is the proof. Never read application tables."
+  },
+  {
+    "keyname": "Redis Connection URI",
+    "method": "",
+    "url": "{{KEY}}",
+    "header": "",
+    "body": "",
+    "command_template": "redis-cli -u '{{KEY}}' PING",
+    "description": "redis:// or rediss:// with an embedded password.",
+    "notes": "PONG proves it. INFO server adds the version for the report. Never run KEYS * on a production instance — it blocks the server and counts as a DoS."
+  }
+]

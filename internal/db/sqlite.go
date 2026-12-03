@@ -23,7 +23,7 @@ type SQLiteDB struct {
 // Init initializes the SQLite database connection
 func (s *SQLiteDB) Init() error {
 	dbPath := getEnv("DB_HOST", "./bughunt.db")
-	
+
 	// Expand user home directory if path starts with ~
 	if strings.HasPrefix(dbPath, "~/") {
 		home, err := os.UserHomeDir()
@@ -50,9 +50,9 @@ func (s *SQLiteDB) Init() error {
 	// Configure connection pool settings for SQLite
 	// With WAL mode enabled, we can support multiple readers and one writer
 	// modernc.org/sqlite supports concurrency well in WAL mode
-	db.SetMaxOpenConns(25)              // Allow multiple concurrent connections
-	db.SetMaxIdleConns(25)              // Keep up to 25 idle connections
-	db.SetConnMaxLifetime(time.Hour)   // Close connections after 1 hour
+	db.SetMaxOpenConns(25)                  // Allow multiple concurrent connections
+	db.SetMaxIdleConns(25)                  // Keep up to 25 idle connections
+	db.SetConnMaxLifetime(time.Hour)        // Close connections after 1 hour
 	db.SetConnMaxIdleTime(time.Minute * 30) // Close idle connections after 30 minutes
 
 	// Test connection
@@ -620,7 +620,7 @@ func (s *SQLiteDB) InsertSubdomain(domain, subdomain string, isLive bool, httpUR
 		SELECT id FROM subdomains WHERE domain_id = ? AND subdomain = ? LIMIT 1;
 	`, domainID, subdomain).Scan(&existingID)
 
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		// Insert new subdomain
 		_, err = s.db.Exec(`
 			INSERT INTO subdomains (domain_id, subdomain, is_live, http_url, https_url, http_status, https_status)
@@ -676,7 +676,7 @@ func (s *SQLiteDB) InsertJSFile(domain, jsURL, contentHash string) error {
 		SELECT id FROM subdomains WHERE domain_id = ? AND subdomain = ? LIMIT 1;
 	`, domainID, subdomain).Scan(&subdomainID)
 
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		// Create subdomain first
 		result, err := s.db.Exec(`
 			INSERT INTO subdomains (domain_id, subdomain, is_live, http_url, https_url, http_status, https_status)
@@ -1015,7 +1015,7 @@ func (s *SQLiteDB) GetReportTemplate(name string) (*ReportTemplate, error) {
 		LIMIT 1;
 	`, name).Scan(&t.Name, &t.Content, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("report template not found: %s", name)
 		}
 		return nil, fmt.Errorf("failed to get report template: %v", err)
@@ -1491,7 +1491,7 @@ func (s *SQLiteDB) GetMonitorTargetByID(id int) (*MonitorTarget, error) {
 	`, id).Scan(&t.ID, &t.URL, &t.Strategy, &t.Pattern, &isRunning,
 		&t.LastHash, &t.LastRunAt, &t.ChangeCount, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("monitor target not found with id: %d", id)
 		}
 		return nil, fmt.Errorf("failed to get monitor target by id: %v", err)
@@ -1606,7 +1606,7 @@ func (s *SQLiteDB) GetSubdomainMonitorTargetByID(id int) (*SubdomainMonitorTarge
 		WHERE id = ?;
 	`, id).Scan(&t.ID, &t.Domain, &t.Interval, &t.Threads, &checkNewInt, &monitorJSInt, &isRunningInt, &t.LastRunAt, &t.CreatedAt, &t.UpdatedAt)
 
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("subdomain monitor target not found with id: %d", id)
 	}
 	if err != nil {
@@ -1829,7 +1829,7 @@ func (s *SQLiteDB) CreateScan(scan *ScanRecord) error {
 	defaultScanTimestamps(scan)
 	completedPhasesJSON := marshalPhaseJSON(scan.CompletedPhases)
 	failedPhasesJSON := marshalPhaseJSON(scan.FailedPhases)
-	
+
 	_, err := s.db.Exec(`
 		INSERT INTO scans (
 			scan_id, scan_type, target, status, channel_id, thread_id, message_id,
@@ -1841,7 +1841,7 @@ func (s *SQLiteDB) CreateScan(scan *ScanRecord) error {
 		scan.CurrentPhase, scan.TotalPhases, scan.PhaseName, scan.PhaseStartTime,
 		completedPhasesJSON, failedPhasesJSON, scan.FilesUploaded, scan.ErrorCount,
 		scan.StartedAt, scan.LastUpdate, scan.Command, scan.ResultURL, scan.CreatedBy, scan.Name)
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to create scan: %v", err)
 	}
@@ -1872,7 +1872,7 @@ func (s *SQLiteDB) ReactivateScan(scanID string) error {
 func (s *SQLiteDB) UpdateScanProgress(scanID string, progress *ScanProgress) error {
 	completedPhasesJSON := marshalPhaseJSON(progress.CompletedPhases)
 	failedPhasesJSON := marshalPhaseJSON(progress.FailedPhases)
-	
+
 	_, err := s.db.Exec(`
 		UPDATE scans SET
 			current_phase = ?,
@@ -1889,7 +1889,7 @@ func (s *SQLiteDB) UpdateScanProgress(scanID string, progress *ScanProgress) err
 	`, progress.CurrentPhase, progress.TotalPhases, progress.PhaseName, progress.PhaseStartTime,
 		completedPhasesJSON, completedPhasesJSON, failedPhasesJSON, failedPhasesJSON, progress.FilesUploaded, progress.ErrorCount,
 		time.Now(), scanID)
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update scan progress: %v", err)
 	}
@@ -1949,7 +1949,7 @@ func (s *SQLiteDB) UpdateScanResult(scanID, status, resultURL string) error {
 			updated_at = datetime('now')
 		WHERE scan_id = ?;
 	`, status, resultURL, now, now, scanID)
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update scan result: %v", err)
 	}
@@ -1960,7 +1960,7 @@ func (s *SQLiteDB) UpdateScanResult(scanID, status, resultURL string) error {
 func (s *SQLiteDB) UpdateScanStatus(scanID string, status string) error {
 	now := time.Now()
 	var err error
-	
+
 	if status == "completed" || status == "failed" || status == "cancelled" || status == "timed_out" {
 		_, err = s.db.Exec(`
 			UPDATE scans SET
@@ -1979,7 +1979,7 @@ func (s *SQLiteDB) UpdateScanStatus(scanID string, status string) error {
 			WHERE scan_id = ?;
 		`, status, now, scanID)
 	}
-	
+
 	if err != nil {
 		return fmt.Errorf("failed to update scan status: %v", err)
 	}
@@ -1991,7 +1991,7 @@ func (s *SQLiteDB) GetScan(scanID string) (*ScanRecord, error) {
 	var scan ScanRecord
 	var completedPhasesJSON, failedPhasesJSON string
 	var phaseStartTime, completedAt sql.NullTime
-	
+
 	err := s.db.QueryRow(`
 		SELECT id, scan_id, scan_type, target, status, 
 			COALESCE(channel_id, ''), COALESCE(thread_id, ''), COALESCE(message_id, ''),
@@ -2005,21 +2005,21 @@ func (s *SQLiteDB) GetScan(scanID string) (*ScanRecord, error) {
 		&scan.CurrentPhase, &scan.TotalPhases, &scan.PhaseName, &phaseStartTime,
 		&completedPhasesJSON, &failedPhasesJSON,
 		&scan.FilesUploaded, &scan.ErrorCount, &scan.StartedAt, &completedAt, &scan.LastUpdate, &scan.Command, &scan.ResultURL, &scan.CreatedBy, &scan.Name, &scan.Description)
-	
-	if err == sql.ErrNoRows {
+
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("scan not found: %s", scanID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get scan: %v", err)
 	}
-	
+
 	if phaseStartTime.Valid {
 		scan.PhaseStartTime = &phaseStartTime.Time
 	}
 	if completedAt.Valid {
 		scan.CompletedAt = &completedAt.Time
 	}
-	
+
 	// Unmarshal JSON arrays
 	if completedPhasesJSON != "" && completedPhasesJSON != "[]" {
 		unmarshalPhaseJSON(completedPhasesJSON, &scan.CompletedPhases)
@@ -2027,7 +2027,7 @@ func (s *SQLiteDB) GetScan(scanID string) (*ScanRecord, error) {
 	if failedPhasesJSON != "" && failedPhasesJSON != "[]" {
 		unmarshalPhaseJSON(failedPhasesJSON, &scan.FailedPhases)
 	}
-	
+
 	return &scan, nil
 }
 
@@ -2076,7 +2076,7 @@ func (s *SQLiteDB) ListActiveScans() ([]*ScanRecord, error) {
 		if completedAt.Valid {
 			scan.CompletedAt = &completedAt.Time
 		}
-		
+
 		// Unmarshal JSON arrays
 		if completedPhasesJSON != "" && completedPhasesJSON != "[]" {
 			unmarshalPhaseJSON(completedPhasesJSON, &scan.CompletedPhases)
@@ -2084,10 +2084,10 @@ func (s *SQLiteDB) ListActiveScans() ([]*ScanRecord, error) {
 		if failedPhasesJSON != "" && failedPhasesJSON != "[]" {
 			unmarshalPhaseJSON(failedPhasesJSON, &scan.FailedPhases)
 		}
-		
+
 		scans = append(scans, &scan)
 	}
-	
+
 	if rows.Err() != nil {
 		return nil, fmt.Errorf("failed to iterate scans: %v", rows.Err())
 	}
@@ -2129,31 +2129,31 @@ func (s *SQLiteDB) ListRecentScans(limit int) ([]*ScanRecord, error) {
 		return nil, fmt.Errorf("failed to list recent scans: %v", err)
 	}
 	defer rows.Close()
-	
+
 	var scans []*ScanRecord
 	for rows.Next() {
 		var scan ScanRecord
 		var completedPhasesJSON, failedPhasesJSON string
 		var phaseStartTime, completedAt sql.NullTime
-		
+
 		err := rows.Scan(
 			&scan.ID, &scan.ScanID, &scan.ScanType, &scan.Target, &scan.Status,
 			&scan.ChannelID, &scan.ThreadID, &scan.MessageID,
 			&scan.CurrentPhase, &scan.TotalPhases, &scan.PhaseName, &phaseStartTime,
 			&completedPhasesJSON, &failedPhasesJSON,
 			&scan.FilesUploaded, &scan.ErrorCount, &scan.StartedAt, &completedAt, &scan.LastUpdate, &scan.Command, &scan.ResultURL, &scan.CreatedBy, &scan.Name, &scan.Description)
-		
+
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan row: %v", err)
 		}
-		
+
 		if phaseStartTime.Valid {
 			scan.PhaseStartTime = &phaseStartTime.Time
 		}
 		if completedAt.Valid {
 			scan.CompletedAt = &completedAt.Time
 		}
-		
+
 		// Unmarshal JSON arrays
 		if completedPhasesJSON != "" && completedPhasesJSON != "[]" {
 			unmarshalPhaseJSON(completedPhasesJSON, &scan.CompletedPhases)
@@ -2161,10 +2161,10 @@ func (s *SQLiteDB) ListRecentScans(limit int) ([]*ScanRecord, error) {
 		if failedPhasesJSON != "" && failedPhasesJSON != "[]" {
 			unmarshalPhaseJSON(failedPhasesJSON, &scan.FailedPhases)
 		}
-		
+
 		scans = append(scans, &scan)
 	}
-	
+
 	if rows.Err() != nil {
 		return nil, fmt.Errorf("failed to iterate scans: %v", rows.Err())
 	}
@@ -2363,7 +2363,7 @@ func (s *SQLiteDB) UpdateSubdomainTech(domain, subdomain, techs string) error {
 	if err != nil {
 		return err
 	}
-	
+
 	_, err = s.db.Exec(`
 		UPDATE subdomains 
 		SET techs = ?, updated_at = datetime('now')
@@ -2378,9 +2378,11 @@ func (s *SQLiteDB) UpdateSubdomainFull(domain, subdomain string, techs, title st
 	if err != nil {
 		return err
 	}
-	
+
 	isLiveInt := 0
-	if isLive { isLiveInt = 1 }
+	if isLive {
+		isLiveInt = 1
+	}
 
 	_, err = s.db.Exec(`
 		UPDATE subdomains 
@@ -2400,7 +2402,7 @@ func (s *SQLiteDB) UpdateSubdomainCNAME(domain, subdomain, cnames string) error 
 	if err != nil {
 		return err
 	}
-	
+
 	_, err = s.db.Exec(`
 		UPDATE subdomains 
 		SET cnames = ?, updated_at = datetime('now')
@@ -2413,7 +2415,7 @@ func (s *SQLiteDB) UpdateSubdomainCNAME(domain, subdomain, cnames string) error 
 func (s *SQLiteDB) GetSetting(key string) (string, error) {
 	var value string
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ? LIMIT 1`, key).Scan(&value)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {

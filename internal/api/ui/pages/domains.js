@@ -4,8 +4,10 @@
  const container = document.getElementById('domains-container');
  if (!container) return;
  const domains = window.state.domains?.domains || [];
+ const countEl = document.getElementById('domains-count');
 
  if (!domains.length) {
+ if (countEl) countEl.textContent = '';
  container.innerHTML = window.emptyState('', 'No domains tracked', 'Launch a scan to start tracking domains — or add one from the Targets page.', { label: 'Launch a scan', onclick: "window.navigateTo('scans')" });
  return;
  }
@@ -13,12 +15,17 @@
  const searchInput = document.getElementById('domain-search');
  const query = searchInput ? searchInput.value.toLowerCase() : '';
  const filtered = query ? domains.filter(d => d.domain.toLowerCase().includes(query)) : domains;
+ if (countEl) {
+ countEl.textContent = query && filtered.length !== domains.length
+ ? `${filtered.length} of ${domains.length} domains`
+ : `${domains.length} domain${domains.length === 1 ? '' : 's'}`;
+ }
 
  container.innerHTML = `
  <div class="domain-grid">
  ${filtered.map(d => `
  <div class="domain-card" style="position:relative" data-domain-action="open" data-domain="${window.esc(d.domain)}">
- <button type="button" class="btn btn-ghost" style="position:absolute;top:8px;right:8px;z-index:1;padding:4px 10px;font-size:11px;color:var(--accent-red);border-color:rgba(248,113,113,.35)" data-domain-action="delete" data-domain="${window.esc(d.domain)}">Delete</button>
+ <button type="button" class="btn btn-ghost btn-xs is-danger" style="position:absolute;top:8px;right:8px;z-index:1" data-domain-action="delete" data-domain="${window.esc(d.domain)}">Delete</button>
  <div class="domain-name" style="padding-right:76px">${window.esc(d.domain)}</div>
  <div class="domain-stats">
  <div class="domain-stat">
@@ -222,7 +229,7 @@
  ? `<div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:rgba(180,180,180,0.8);word-break:break-all">${window.esc(s.cnames)}</div>`
  : '<span style="color:var(--text-muted)">—</span>';
 
- return `<tr class="dashboard-table-row" style="border-bottom:1px solid rgba(255,255,255,.04)">
+ return `<tr class="dashboard-table-row" style="border-bottom:1px solid var(--border)">
  <td style="padding:11px 14px">${liveIcon}</td>
  <td style="padding:11px 14px"><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--text-secondary)">${window.esc(dom)}</span></td>
  <td style="padding:11px 14px;max-width:260px"><span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--accent-cyan);word-break:break-all">${window.esc(subN)}</span></td>

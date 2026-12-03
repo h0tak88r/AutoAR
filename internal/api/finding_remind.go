@@ -68,7 +68,7 @@ func fireDueReminders() {
 	}
 	for _, f := range rows {
 		host := firstNonEmptyStr(f.Host, raceHostOf(f.MatchedAt))
-		msg := fmt.Sprintf("⏰ **Reminder** — finding #%d is due to revisit\n**%s**%s%s",
+		msg := fmt.Sprintf("[REMINDER] **Reminder** — finding #%d is due to revisit\n**%s**%s%s",
 			f.ID, utils.DiscordEscapeTrunc(f.Title, 150),
 			map[bool]string{true: "\nHost: " + discordSpanText(host, 120), false: ""}[host != ""],
 			map[bool]string{true: "\nCVE: " + utils.DiscordEscapeTrunc(f.CVE, 40), false: ""}[f.CVE != ""])
@@ -76,6 +76,24 @@ func fireDueReminders() {
 			msg += "\nProgram: " + utils.DiscordEscapeTrunc(strings.TrimSpace(f.Platform+" "+f.Program), 80)
 		}
 		utils.SendPurposeWebhookErr("findings", msg)
+		// Also surface it in the dashboard bell (platform notification), so a
+		// due reminder is seen on next login, not only on Discord.
+		body := f.Title
+		if host != "" {
+			body += " · " + host
+		}
+		if f.CVE != "" {
+			body += " · " + f.CVE
+		}
+		if len(body) > 300 {
+			body = body[:300]
+		}
+		if err := db.CreateNotification(db.Notification{
+			Kind: "reminder", Title: fmt.Sprintf("Reminder: finding #%d is due to revisit", f.ID),
+			Body: body, Link: fmt.Sprintf("/findings?id=%d", f.ID),
+		}); err != nil {
+			logger.GetLogger().Infof("[reminders] finding %d: notification failed: %v", f.ID, err)
+		}
 		if err := db.SetFindingReminder(f.ID, 0); err != nil {
 			logger.GetLogger().Infof("[reminders] finding %d: clear failed: %v", f.ID, err)
 		}
