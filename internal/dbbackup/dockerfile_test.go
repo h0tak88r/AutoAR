@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,39 @@ func TestDockerfileInstallsAPostgresClientNewEnoughToDumpTheServer(t *testing.T)
 	if n < serverMajor {
 		t.Fatalf("Dockerfile installs postgresql-client-%d but production runs Postgres %d; pg_dump would refuse the server",
 			n, serverMajor)
+	}
+}
+
+func TestDockerfileLocalCopySourcesExist(t *testing.T) {
+	root := repoRootDir(t)
+	b, err := os.ReadFile(filepath.Join(root, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for lineNo, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "COPY" {
+			continue
+		}
+		args := fields[1:]
+		local := true
+		for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+			if strings.HasPrefix(args[0], "--from=") {
+				local = false
+			}
+			args = args[1:]
+		}
+		if !local || len(args) < 2 {
+			continue
+		}
+		for _, source := range args[:len(args)-1] {
+			if strings.ContainsAny(source, "*?[") {
+				continue
+			}
+			source = strings.TrimPrefix(source, "./")
+			if _, err := os.Stat(filepath.Join(root, source)); err != nil {
+				t.Errorf("Dockerfile:%d COPY source %q is unavailable: %v", lineNo+1, source, err)
+			}
+		}
 	}
 }

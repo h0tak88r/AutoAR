@@ -86,9 +86,9 @@ RUN install -d /usr/share/postgresql-common/pgdg \
     && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18 \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy minimal application configuration and assets (source not required at runtime)
+# Copy only public runtime assets. Optional AI-agent guides can be mounted at
+# /app/skills; the public image deliberately has no private operator playbooks.
 COPY regexes/ ./regexes/
-COPY skills/ ./skills/
 COPY templates/ ./templates/
 COPY web/static/data/ ./web/static/data/
 COPY env.example ./
@@ -109,8 +109,9 @@ COPY --from=builder /app/autoar-entrypoint /usr/local/bin/autoar-entrypoint
 RUN ln -sf /usr/local/bin/autoar /app/main.sh && \
     chmod +x /usr/local/bin/autoar 2>/dev/null || true
 
-# Ensure directories exist
-RUN mkdir -p /app/new-results /app/nuclei_templates || true
+# Ensure directories exist. /app/skills is intentionally empty unless optional
+# public or user-provided AI-agent guides are mounted there.
+RUN mkdir -p /app/new-results /app/nuclei_templates /app/skills || true
 
 # Permissions
 RUN chmod +x /usr/local/bin/autoar-entrypoint \

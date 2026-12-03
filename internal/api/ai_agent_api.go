@@ -99,10 +99,9 @@ func apiAgentSkills(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"skills": aiagentListSkills()})
 }
 
-// aiagentListSkills lists the bundled skill guides. The directory is resolved
-// from the AutoAR root (the Dockerfile copies skills/ to /app/skills, which is
-// what GetRootDir returns in the container) rather than hardcoding /app/skills,
-// which made this always return [] outside Docker.
+// aiagentListSkills lists optional skill guides from the AutoAR root. The public
+// runtime image creates an empty skills directory; deployments may mount public
+// or user-provided guides there without making them a build dependency.
 func aiagentListSkills() []string {
 	entries, err := os.ReadDir(filepath.Join(utils.GetRootDir(), "skills"))
 	if err != nil {
