@@ -65,7 +65,7 @@ func moneyRelayStore(payload moneyRelayPayload) (created bool, imported, skipped
 	if _, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey); err != nil {
 		return false, 0, 0, err
 	}
-	imported, skipped, err = moneyImportTransactionsLocked(payload.Transactions, true)
+	imported, skipped, err = moneyImportTransactionsLocked(payload.Transactions, true, true)
 	if err != nil {
 		return false, 0, 0, err
 	}

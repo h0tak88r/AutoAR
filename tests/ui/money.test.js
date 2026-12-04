@@ -437,6 +437,12 @@ test('stock dividends stay outside the three-source general cash flow', () => {
   assert.deepEqual(Array.from(filterTransactions(rows, 'income', 'all')), []);
 });
 
+test('cash-flow chart copy does not promise dividend coverage', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'internal/api/ui/pages/money.js'), 'utf8');
+  assert.doesNotMatch(source, /deposits and stock dividends|deposits plus stock dividends|Deposits and stock dividends/);
+  assert.match(source, /settled Binance, Bybit and nsave deposits/i);
+});
+
 test('summary labels say Cash Income and spending names exchange withdrawals', () => {
   const html = renderAnalyticsCards([
     tx({ date: '2026-05-01', type: 'Deposit', platform: 'binance', entry: 'Binance deposit', amount: 100 }),

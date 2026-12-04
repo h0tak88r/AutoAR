@@ -289,6 +289,47 @@ func TestMCPMoneyImportRelayReplayUpdatesPendingStatus(t *testing.T) {
 	}
 }
 
+func TestMCPMoneyImportRelayStalePendingCannotReverseSettlement(t *testing.T) {
+	t.Run("existing row", func(t *testing.T) {
+		setupMoneyTestDB(t)
+		args := moneyRelayTestArgs()
+		tx := moneyRelayTestTransactions(args)[0].(map[string]any)
+		tx["status"] = "Completed"
+		if result := mcpCallTool("money", args); result["isError"] == true {
+			t.Fatalf("initial import failed: %#v", result)
+		}
+		tx["status"] = "Pending"
+		if result := mcpCallTool("money", args); result["isError"] == true {
+			t.Fatalf("stale replay failed: %#v", result)
+		}
+		stored, err := loadMoneyJSON[MoneyTransaction](moneyTransactionsKey)
+		if err != nil || len(stored) != 1 || stored[0].Status != "Completed" {
+			t.Fatalf("stale replay reversed settlement: %+v, err=%v", stored, err)
+		}
+	})
+
+	t.Run("same batch", func(t *testing.T) {
+		setupMoneyTestDB(t)
+		args := moneyRelayTestArgs()
+		transactions := moneyRelayTestTransactions(args)
+		completed := transactions[0].(map[string]any)
+		completed["status"] = "Completed"
+		pending := make(map[string]any, len(completed))
+		for key, value := range completed {
+			pending[key] = value
+		}
+		pending["status"] = "Pending"
+		moneyRelayTestPayload(args)["transactions"] = []any{completed, pending}
+		if result := mcpCallTool("money", args); result["isError"] == true {
+			t.Fatalf("same-batch import failed: %#v", result)
+		}
+		stored, err := loadMoneyJSON[MoneyTransaction](moneyTransactionsKey)
+		if err != nil || len(stored) != 1 || stored[0].Status != "Completed" {
+			t.Fatalf("same-batch stale row reversed settlement: %+v, err=%v", stored, err)
+		}
+	})
+}
+
 func TestMCPMoneyImportRelaySameBatchDuplicateUsesLatestStatus(t *testing.T) {
 	setupMoneyTestDB(t)
 	args := moneyRelayTestArgs()
@@ -334,6 +375,7 @@ func TestMCPMoneyImportRelaySettlesAndIdentifiesLegacyRow(t *testing.T) {
 	}
 	externalID := stored[0].ExternalID
 	stored[0].ExternalID = ""
+	stored[0].Platform = "" // Manual legacy rows may have no provider identity.
 	if err := saveMoneyJSON(moneyTransactionsKey, stored); err != nil {
 		t.Fatal(err)
 	}
@@ -351,8 +393,15 @@ func TestMCPMoneyImportRelaySettlesAndIdentifiesLegacyRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored) != 1 || stored[0].Status != "Completed" || stored[0].ExternalID != externalID {
-		t.Fatalf("legacy row did not settle and adopt its provider ID: %#v", stored)
+	if len(stored) != 1 || stored[0].Status != "Completed" || stored[0].ExternalID != externalID || stored[0].Platform != "binance" {
+		t.Fatalf("legacy row did not settle and adopt its provider identity: %#v", stored)
+	}
+	if result := mcpCallTool("money", args); result["isError"] == true {
+		t.Fatalf("identified-row replay failed: %#v", result)
+	}
+	stored, err = loadMoneyJSON[MoneyTransaction](moneyTransactionsKey)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("identified-row replay duplicated history: %+v, err=%v", stored, err)
 	}
 }
 

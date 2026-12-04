@@ -3,10 +3,12 @@ import hmac
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
@@ -84,7 +86,7 @@ class NormalizationTests(unittest.TestCase):
 
     def test_bybit_status_vocabulary(self):
         cases = [(3, "Completed"), (4, "Failed"), (70011, "Failed"), (70012, "Completed"),
-                 (1, "Pending"),
+                 (10011, "Pending"), (10012, "Completed"), (1, "Pending"),
                  ("success", "Completed"), ("BlockChainConfirmed", "Completed"),
                  ("cancelByUser", "Failed"), ("reject", "Failed"), ("failure", "Failed"),
                  ("processing", "Pending")]
@@ -236,11 +238,27 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(params["endTime"][0], str(min(self.NOW, end)))
         self.assertTrue(all(req.get_header("X-mbx-apikey") == "key" for req in http.requests))
 
-    def test_binance_full_window_is_an_incomplete_history_error(self):
-        rows = [{"id": str(i)} for i in range(1000)]
+    def test_binance_full_page_advances_offset_until_a_short_page(self):
+        def row(number):
+            return {"id": "dep-%d" % number, "amount": "0.001", "coin": "USDT",
+                    "status": 1, "insertTime": "1704067200000"}
+
+        http = FakeHTTP([[row(i) for i in range(1000)], [row(1000)], []])
         client = relay.BinanceClient("key", "secret", base="https://exchange.invalid",
-                                     opener=FakeHTTP([rows]), clock_ms=lambda: self.NOW)
-        with self.assertRaisesRegex(relay.RelayError, "incomplete"):
+                                     opener=http, clock_ms=lambda: self.NOW)
+        transactions = client.history(1, self.NOW)
+        self.assertEqual(len(transactions), 1001)
+        self.assertEqual(len(http.requests), 3)
+        for request, expected_offset in zip(http.requests, (0, 1000, 0)):
+            params = parse_qs(urlparse(request.full_url).query)
+            self.assertEqual(params["offset"], [str(expected_offset)])
+
+    def test_binance_repeated_full_page_fails_instead_of_looping(self):
+        rows = [{"id": "same", "amount": "1", "coin": "USDT", "status": 1,
+                 "insertTime": "1704067200000"}] * 1000
+        client = relay.BinanceClient("key", "secret", base="https://exchange.invalid",
+                                     opener=FakeHTTP([rows, rows]), clock_ms=lambda: self.NOW)
+        with self.assertRaisesRegex(relay.RelayError, "pagination"):
             client.history(1, self.NOW)
 
     def test_bybit_history_pages_until_cursor_is_empty_beyond_250_rows(self):
@@ -412,10 +430,11 @@ class CredentialAndCLITests(unittest.TestCase):
                 "mcp_token": "mcp-secret"}), stderr="")
 
         stdout, stderr = io.StringIO(), io.StringIO()
-        code = relay.main(["--ssh", "root@dashboard.invalid", "--url", "https://dashboard.invalid",
-                           "--sources", "binance"], runner=runner,
-                          opener=FakeHTTP([[], empty_history, empty_history, mcp_response]),
-                          environ={}, stdout=stdout, stderr=stderr)
+        with patch.dict(os.environ, {"BINANCE_API_BASE": ""}):
+            code = relay.main(["--ssh", "root@dashboard.invalid", "--url", "https://dashboard.invalid",
+                               "--sources", "binance"], runner=runner,
+                              opener=FakeHTTP([[], empty_history, empty_history, mcp_response]),
+                              environ={}, stdout=stdout, stderr=stderr)
         self.assertEqual(code, 0)
         self.assertEqual(stderr.getvalue(), "")
         output = stdout.getvalue()
@@ -425,6 +444,15 @@ class CredentialAndCLITests(unittest.TestCase):
 
 
 class LogSafetyTests(unittest.TestCase):
+    def test_authenticated_requests_reject_redirects(self):
+        handler = relay._NoRedirectHandler()
+        request = relay.Request("https://dashboard.invalid/mcp",
+                                headers={"Authorization": "Bearer mcp-secret"})
+        redirected = handler.redirect_request(
+            request, io.BytesIO(b""), 302, "Found", {},
+            "http://attacker.invalid/collect")
+        self.assertIsNone(redirected)
+
     def test_http_errors_never_include_signed_urls_or_response_bodies(self):
         secret_url = "https://exchange.invalid/path?signature=url-secret"
         error = HTTPError(secret_url, 451, "Denied", {}, io.BytesIO(
@@ -466,9 +494,10 @@ class LogSafetyTests(unittest.TestCase):
         signed_url = "https://exchange.invalid/?signature=url-secret"
         error = HTTPError(signed_url, 451, "Denied", {}, io.BytesIO(b"body-secret amount=999"))
         stdout, stderr = io.StringIO(), io.StringIO()
-        code = relay.main(["--ssh", "root@dashboard.invalid", "--url", "https://dashboard.invalid",
-                           "--sources", "binance"], runner=runner, opener=FakeHTTP([error]),
-                          environ={}, stdout=stdout, stderr=stderr)
+        with patch.dict(os.environ, {"BINANCE_API_BASE": ""}):
+            code = relay.main(["--ssh", "root@dashboard.invalid", "--url", "https://dashboard.invalid",
+                               "--sources", "binance"], runner=runner, opener=FakeHTTP([error]),
+                              environ={}, stdout=stdout, stderr=stderr)
         self.assertEqual(code, 1)
         self.assertEqual(stdout.getvalue(), "")
         message = stderr.getvalue()

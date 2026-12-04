@@ -1801,8 +1801,8 @@
         </div>
         <div class="money-chart" role="img" aria-label="Monthly income versus expenses bar chart">${bars}</div>
         <div class="money-chart-note">
-          <span class="money-pos">Green</span> = wallet/bank deposits and stock dividends ·
-          <span class="money-neg">red</span> = allowed expenses. Direct bounty payouts and internal transfers are excluded. USD equivalent.
+          <span class="money-pos">Green</span> = settled Binance, Bybit and nsave deposits ·
+          <span class="money-neg">red</span> = allowed expenses. Stock dividends, direct bounty payouts and internal transfers are excluded. USD equivalent.
         </div>
       </section>
     `;
@@ -1859,14 +1859,14 @@
       </div>
     `;
     if (!segments.length) {
-      return `<section class="money-card">${head}<div class="money-empty"><strong>No income recorded.</strong><br>Binance, Bybit and nsave deposits plus stock dividends are broken out here.</div></section>`;
+      return `<section class="money-card">${head}<div class="money-empty"><strong>No income recorded.</strong><br>Settled Binance, Bybit and nsave cash deposits are broken out here.</div></section>`;
     }
     return `
       <section class="money-card">
         ${head}
         <div class="money-donut-wrap">${donutSvg(segments, 'Income by source donut chart')}</div>
         ${renderLegend(segments)}
-        <div class="money-chart-note">Deposits and stock dividends only, grouped by cash source, USD equivalent.</div>
+        <div class="money-chart-note">Settled cash deposits only, grouped by Binance, Bybit or nsave; USD equivalent.</div>
       </section>
     `;
   }

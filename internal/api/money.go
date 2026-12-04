@@ -877,7 +877,7 @@ func moneyBinanceImportHistory(apiKey, apiSecret string) (imported, skipped int)
 		log.Printf("[money] binance history: %v", err)
 		return 0, 0
 	}
-	imported, skipped, err = moneyImportTransactions(txs)
+	imported, skipped, err = moneyImportProviderTransactions(txs)
 	if err != nil {
 		log.Printf("[money] binance history: save failed: %v", err)
 		return 0, 0
@@ -1135,7 +1135,7 @@ func moneyBybitImportHistory(apiKey, apiSecret string) (imported, skipped int) {
 		log.Printf("[money] bybit history: %v", err)
 		return 0, 0
 	}
-	imported, skipped, err = moneyImportTransactions(txs)
+	imported, skipped, err = moneyImportProviderTransactions(txs)
 	if err != nil {
 		log.Printf("[money] bybit history: save failed: %v", err)
 		return 0, 0
@@ -2151,13 +2151,34 @@ func moneyExternalTxKey(tx MoneyTransaction) string {
 func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, err error) {
 	moneyTransactionsMu.Lock()
 	defer moneyTransactionsMu.Unlock()
-	return moneyImportTransactionsLocked(newTxs, false)
+	return moneyImportTransactionsLocked(newTxs, false, false)
+}
+
+// moneyImportProviderTransactions permits only forward provider status changes.
+// It deliberately retains the existing no-adoption behavior for legacy rows.
+func moneyImportProviderTransactions(newTxs []MoneyTransaction) (imported, skipped int, err error) {
+	moneyTransactionsMu.Lock()
+	defer moneyTransactionsMu.Unlock()
+	return moneyImportTransactionsLocked(newTxs, true, false)
+}
+
+// moneyProviderStatus monotonically settles pending provider rows. A delayed
+// Pending replay cannot reverse a terminal Completed/Failed/Paid observation.
+func moneyProviderStatus(current, incoming string) string {
+	if current == "Pending" && (incoming == "Completed" || incoming == "Failed") {
+		return incoming
+	}
+	if current == "" && incoming == "Completed" {
+		return incoming
+	}
+	return current
 }
 
 // moneyImportTransactionsLocked is shared with the relay's account+history
-// savepoint. The caller must hold moneyTransactionsMu. Relay imports may adopt
-// legacy rows; existing importers retain their historical no-mutation behavior.
-func moneyImportTransactionsLocked(newTxs []MoneyTransaction, adoptLegacy bool) (imported, skipped int, err error) {
+// savepoint. The caller must hold moneyTransactionsMu. File imports never mutate
+// duplicates; provider replays may settle status, and relay imports may also
+// adopt matching legacy rows.
+func moneyImportTransactionsLocked(newTxs []MoneyTransaction, updateStatus, adoptLegacy bool) (imported, skipped int, err error) {
 	if len(newTxs) == 0 {
 		return 0, 0, nil
 	}
@@ -2224,18 +2245,19 @@ func moneyImportTransactionsLocked(newTxs []MoneyTransaction, adoptLegacy bool) 
 			// one pre-existing/accepted ID-less row with the same projection;
 			// additional distinct source IDs must still import.
 			if index, exists := existingExt[extKey]; exists {
-				// Provider status is mutable even though the external ID is stable.
-				// A replay must settle a previously pending row without duplicating it.
-				if tx.Status != "" && existing[index].Status != tx.Status {
-					existing[index].Status = tx.Status
-					existingUpdated = true
+				if updateStatus {
+					next := moneyProviderStatus(existing[index].Status, tx.Status)
+					if next != existing[index].Status {
+						existing[index].Status = next
+						existingUpdated = true
+					}
 				}
 				skipped++
 				continue
 			}
 			if index, ok := batchExt[extKey]; ok {
-				if index >= 0 && added[index].Status != tx.Status {
-					added[index].Status = tx.Status
+				if updateStatus && index >= 0 {
+					added[index].Status = moneyProviderStatus(added[index].Status, tx.Status)
 				}
 				skipped++
 				continue
@@ -2246,17 +2268,33 @@ func moneyImportTransactionsLocked(newTxs []MoneyTransaction, adoptLegacy bool) 
 					if indices := legacyOnlyIndices[legacyKey]; len(indices) > 0 {
 						index := indices[0]
 						legacyOnlyIndices[legacyKey] = indices[1:]
-						existing[index].ExternalID = tx.ExternalID
-						existing[index].Status = tx.Status
-						existingExt[extKey] = index
-						existingUpdated = true
+						row := &existing[index]
+						if row.Platform == "" {
+							row.Platform = tx.Platform
+						}
+						if strings.EqualFold(row.Platform, tx.Platform) {
+							row.ExternalID = tx.ExternalID
+							row.Status = moneyProviderStatus(row.Status, tx.Status)
+							existingExt[extKey] = index
+							existingUpdated = true
+						} else {
+							batchExt[extKey] = -1
+						}
 					} else {
 						indices := legacyOnlyAdded[legacyKey]
 						index := indices[0]
 						legacyOnlyAdded[legacyKey] = indices[1:]
-						added[index].ExternalID = tx.ExternalID
-						added[index].Status = tx.Status
-						batchExt[extKey] = index
+						row := &added[index]
+						if row.Platform == "" {
+							row.Platform = tx.Platform
+						}
+						if strings.EqualFold(row.Platform, tx.Platform) {
+							row.ExternalID = tx.ExternalID
+							row.Status = moneyProviderStatus(row.Status, tx.Status)
+							batchExt[extKey] = index
+						} else {
+							batchExt[extKey] = -1
+						}
 					}
 				} else {
 					// Reserve the ID without changing the legacy row. Another copy

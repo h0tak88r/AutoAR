@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 DAY_MS = 24 * 60 * 60 * 1000
@@ -27,6 +27,20 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 class RelayError(Exception):
     """An operational error whose text is safe to display."""
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Turn every redirect into an HTTPError before headers are forwarded."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_SECURE_OPENER = build_opener(_NoRedirectHandler())
+
+
+def _open_no_redirect(request, timeout=30):
+    return _SECURE_OPENER.open(request, timeout=timeout)
 
 
 def binance_sign(query, secret):
@@ -149,7 +163,7 @@ def bybit_status(value):
                 return "Failed"
             return "Pending"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if value in (3, 70012):
+        if value in (3, 70012, 10012):
             return "Completed"
         if value in (4, 70011):
             return "Failed"
@@ -189,7 +203,7 @@ def normalize_bybit(row, kind, internal=False):
 
 def request_json(method, url, headers=None, body=None, opener=None):
     """Make one bounded JSON request without exposing URLs or upstream bodies."""
-    opener = opener or urlopen
+    opener = opener or _open_no_redirect
     data = body.encode() if isinstance(body, str) else body
     request = Request(url, data=data, headers=headers or {}, method=method)
     try:
@@ -231,7 +245,7 @@ class _Client:
         self.api_key = api_key
         self.api_secret = api_secret
         self.base = base.rstrip("/")
-        self.opener = opener or urlopen
+        self.opener = opener or _open_no_redirect
         self.clock_ms = clock_ms or (lambda: int(datetime.now(timezone.utc).timestamp() * 1000))
 
     @staticmethod
@@ -297,22 +311,30 @@ class BinanceClient(_Client):
         return self._account("binance", total, "%d assets synced" % count, now_ms)
 
     def history(self, days, now_ms=None):
-        """Fetch all <90-day windows; a full 1000-row page means truncation."""
+        """Fetch all <90-day windows, advancing offset after every full page."""
         now_ms = self.clock_ms() if now_ms is None else now_ms
         transactions = []
         for kind, path in (("deposit", "/sapi/v1/capital/deposit/hisrec"),
                            ("withdrawal", "/sapi/v1/capital/withdraw/history")):
             for start, end in _windows(days, now_ms, 90):
-                rows = self._signed("GET", path, {
-                    "limit": "1000", "startTime": str(start), "endTime": str(end)})
-                if not isinstance(rows, list):
-                    raise RelayError("binance history failed (invalid response)")
-                if len(rows) >= 1000:
-                    raise RelayError("binance history incomplete (1000-row window)")
-                for row in rows:
-                    transaction = normalize_binance(row, kind)
-                    if transaction is not None:
-                        transactions.append(transaction)
+                offset = 0
+                previous_rows = None
+                while True:
+                    rows = self._signed("GET", path, {
+                        "limit": "1000", "offset": str(offset),
+                        "startTime": str(start), "endTime": str(end)})
+                    if not isinstance(rows, list):
+                        raise RelayError("binance history failed (invalid response)")
+                    if previous_rows is not None and rows == previous_rows:
+                        raise RelayError("binance history pagination failed (repeated page)")
+                    for row in rows:
+                        transaction = normalize_binance(row, kind)
+                        if transaction is not None:
+                            transactions.append(transaction)
+                    if len(rows) < 1000:
+                        break
+                    offset += len(rows)
+                    previous_rows = rows
         return transactions
 
 
@@ -562,6 +584,7 @@ def _summary(source, result, account):
 
 def main(argv=None, runner=None, opener=None, environ=None, stdout=None, stderr=None):
     args = parse_args(argv)
+    environ = os.environ if environ is None else environ
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     source = ""
@@ -572,8 +595,9 @@ def main(argv=None, runner=None, opener=None, environ=None, stdout=None, stderr=
             if not credentials[prefix + "_API_KEY"] or not credentials[prefix + "_API_SECRET"]:
                 raise RelayError(source + " credentials are not configured")
             client_class = BinanceClient if source == "binance" else BybitClient
+            default_base = "https://api.binance.com" if source == "binance" else "https://api.bybit.com"
             client = client_class(credentials[prefix + "_API_KEY"], credentials[prefix + "_API_SECRET"],
-                                  opener=opener)
+                                  base=environ.get(prefix + "_API_BASE") or default_base, opener=opener)
             now_ms = client.clock_ms()
             account = client.account(now_ms)
             transactions = client.history(args.days, now_ms)
