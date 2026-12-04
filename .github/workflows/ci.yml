@@ -96,6 +96,9 @@ jobs:
       - name: Test dashboard UI
         run: node --test tests/ui/*.test.js
 
+      - name: Test Money relay
+        run: python3 -m unittest tests/test_money_relay.py -v
+
       - name: Build
         run: |
           CGO_ENABLED=1 go build -o autoar ./cmd/autoar

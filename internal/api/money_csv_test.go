@@ -698,6 +698,30 @@ func TestMoneyImportTransactionsDuplicateIDMatchedLegacySkips(t *testing.T) {
 	}
 }
 
+func TestMoneyImportTransactionsDuplicateIDDoesNotMutateStatus(t *testing.T) {
+	for _, incomingStatus := range []string{"Completed", "Pending", ""} {
+		t.Run("incoming "+incomingStatus, func(t *testing.T) {
+			setupMoneyTestDB(t)
+			stored := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-08", Type: "Deposit",
+				Platform: "bybit", Account: "Bybit", Amount: 10, Currency: "USDC",
+				Status: "Pending", ExternalID: "bybit:deposit:immutable"}
+			if err := saveMoneyJSON(moneyTransactionsKey, []MoneyTransaction{stored}); err != nil {
+				t.Fatal(err)
+			}
+			incoming := stored
+			incoming.Status = incomingStatus
+			imported, skipped, err := moneyImportTransactions([]MoneyTransaction{incoming})
+			if err != nil || imported != 0 || skipped != 1 {
+				t.Fatalf("duplicate import = %d/%d err=%v, want 0/1", imported, skipped, err)
+			}
+			rows, err := loadMoneyJSON[MoneyTransaction](moneyTransactionsKey)
+			if err != nil || len(rows) != 1 || rows[0].Status != "Pending" {
+				t.Fatalf("file import changed stored status: %+v, err=%v", rows, err)
+			}
+		})
+	}
+}
+
 // TestMoneyCSVHeaderRichBundle pins the exported column order. The original
 // eight columns keep their positions so old consumers keep working; the richer
 // bundle appends account and external_id so an export can be re-imported

@@ -60,7 +60,13 @@ Scope Autopilot can plan and launch capped scans when program assets change. CVE
 
 ### Money Management
 
-Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers are excluded from cash-flow totals.
+Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.
+
+For networks where Binance or Bybit rejects the AutoAR host, `scripts/money_relay.py` can run on another trusted machine. It fetches exchange balances and history locally, then uploads normalized records through the authenticated `money import_relay` MCP action. Supply the SSH target and dashboard URL at runtime; the relay does not create a local credential or financial-data file.
+
+```bash
+python3 scripts/money_relay.py --ssh <user@host> --url <https://dashboard>
+```
 
 ## MCP Integration
 

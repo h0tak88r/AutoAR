@@ -64,6 +64,7 @@ test-*
 !tests/
 !tests/ui/
 !tests/ui/*.test.js
+!tests/test_money_relay.py
 tmp_*
 
 # Secrets and API keys (but allow keyhack module and scripts)

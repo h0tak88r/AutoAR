@@ -390,10 +390,14 @@
     return ownedAccountsIn(hay).some((name) => name !== own);
   }
 
+  function isCashFlowCompleted(t) {
+    const status = String(t.status || '').trim().toLowerCase();
+    return !status || ['completed', 'complete', 'success', 'succeeded', 'settled', 'paid'].includes(status);
+  }
+
   function isGeneralIncome(t) {
-    if (num(t.amount) <= 0 || isExplicitTransfer(t) || isInternalOwnedTransfer(t)) return false;
+    if (!isCashFlowCompleted(t) || num(t.amount) <= 0 || isExplicitTransfer(t) || isInternalOwnedTransfer(t)) return false;
     const ty = String(t.typeLower || '');
-    if (ty.indexOf('dividend') !== -1) return isStockSource(t);
     const source = isNSave(t) ? 'nsave' : platformKeyOf(t);
     if (source !== 'binance' && source !== 'bybit' && source !== 'nsave') return false;
     if (ty.indexOf('deposit') !== -1) return true;
@@ -415,7 +419,7 @@
   }
 
   function isGeneralExpense(t) {
-    if (num(t.amount) >= 0 || isExplicitTransfer(t) || isInternalOwnedTransfer(t) || isNSaveCryptoMovement(t)) return false;
+    if (!isCashFlowCompleted(t) || num(t.amount) >= 0 || isExplicitTransfer(t) || isInternalOwnedTransfer(t) || isNSaveCryptoMovement(t)) return false;
     const ty = String(t.typeLower || '');
     const source = isNSave(t) ? 'nsave' : platformKeyOf(t);
     if (source === 'binance' || source === 'bybit') return ty.indexOf('withdraw') !== -1;
@@ -440,19 +444,6 @@
     if (!isNSave(t)) return false;
     const e = String(t.entry || '').toLowerCase();
     return e.indexOf('hacker') !== -1 || e.indexOf('ach deposit') !== -1;
-  }
-
-  // A stock dividend is only real when it came from a stocks/broker source.
-  // The backend treats account types containing stock/thndr/broker as equity;
-  // here the ledger rows carry those words in platform/account (Thndr is the
-  // EGX broker), so a Dividend row on Binance, nsave or a bounty platform must
-  // stay out of both income-by-source and the Stock dividends label.
-  function isStockSource(t) {
-    if (!t) return false;
-    const key = platformKeyOf(t);
-    if (['binance', 'bybit', 'nsave', 'h1', 'ywh', 'bc', 'it'].indexOf(key) !== -1) return false;
-    const hay = `${t.platform || ''} ${t.account || ''} ${t.entry || ''} ${t.notes || ''}`.toLowerCase();
-    return /\b(?:thndr|stocks?|brokers?|brokerage|equit(?:y|ies)|egx)\b/.test(hay);
   }
 
   // Bounty rows remain visible in the transaction table for attribution. The
@@ -528,7 +519,7 @@
   }
 
   // monthlyIncomeExpense is the general cash-flow series (USD): only actual
-  // deposit/dividend income and allowed withdrawals/merchant debits are included.
+  // deposits and allowed withdrawals/merchant debits are included.
   function monthlyIncomeExpense(transactions, limit) {
     const rows = (transactions || []).filter((t) => t.ts && (txKind(t) === 'income' || txKind(t) === 'expense'));
     if (!rows.length) return [];
@@ -588,10 +579,10 @@
   }
 
   const SOURCE_LABELS = {
-    binance: 'Binance', bybit: 'Bybit', nsave: 'nsave', stock: 'Stock dividends',
+    binance: 'Binance', bybit: 'Bybit', nsave: 'nsave',
   };
   const SOURCE_COLORS = {
-    Binance: '#f59e0b', Bybit: '#f97316', nsave: '#3b82f6', 'Stock dividends': '#a855f7',
+    Binance: '#f59e0b', Bybit: '#f97316', nsave: '#3b82f6',
   };
 
   // incomeBySource sums only general cash income (USD), biggest first.
@@ -599,9 +590,7 @@
     const map = new Map();
     (transactions || []).forEach((t) => {
       if (txKind(t) !== 'income') return;
-      const key = isStockSource(t)
-        ? 'stock'
-        : (isNSave(t) ? 'nsave' : platformKeyOf(t));
+      const key = isNSave(t) ? 'nsave' : platformKeyOf(t);
       const name = SOURCE_LABELS[key];
       if (!name) return;
       map.set(name, (map.get(name) || 0) + toUsd(t.amount, t.currency));
@@ -1812,8 +1801,8 @@
         </div>
         <div class="money-chart" role="img" aria-label="Monthly income versus expenses bar chart">${bars}</div>
         <div class="money-chart-note">
-          <span class="money-pos">Green</span> = wallet/bank deposits and stock dividends ·
-          <span class="money-neg">red</span> = allowed expenses. Direct bounty payouts and internal transfers are excluded. USD equivalent.
+          <span class="money-pos">Green</span> = settled Binance, Bybit and nsave deposits ·
+          <span class="money-neg">red</span> = allowed expenses. Stock dividends, direct bounty payouts and internal transfers are excluded. USD equivalent.
         </div>
       </section>
     `;
@@ -1870,14 +1859,14 @@
       </div>
     `;
     if (!segments.length) {
-      return `<section class="money-card">${head}<div class="money-empty"><strong>No income recorded.</strong><br>Binance, Bybit and nsave deposits plus stock dividends are broken out here.</div></section>`;
+      return `<section class="money-card">${head}<div class="money-empty"><strong>No income recorded.</strong><br>Settled Binance, Bybit and nsave cash deposits are broken out here.</div></section>`;
     }
     return `
       <section class="money-card">
         ${head}
         <div class="money-donut-wrap">${donutSvg(segments, 'Income by source donut chart')}</div>
         ${renderLegend(segments)}
-        <div class="money-chart-note">Deposits and stock dividends only, grouped by cash source, USD equivalent.</div>
+        <div class="money-chart-note">Settled cash deposits only, grouped by Binance, Bybit or nsave; USD equivalent.</div>
       </section>
     `;
   }

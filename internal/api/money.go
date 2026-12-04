@@ -877,7 +877,7 @@ func moneyBinanceImportHistory(apiKey, apiSecret string) (imported, skipped int)
 		log.Printf("[money] binance history: %v", err)
 		return 0, 0
 	}
-	imported, skipped, err = moneyImportTransactions(txs)
+	imported, skipped, err = moneyImportProviderTransactions(txs)
 	if err != nil {
 		log.Printf("[money] binance history: save failed: %v", err)
 		return 0, 0
@@ -1135,7 +1135,7 @@ func moneyBybitImportHistory(apiKey, apiSecret string) (imported, skipped int) {
 		log.Printf("[money] bybit history: %v", err)
 		return 0, 0
 	}
-	imported, skipped, err = moneyImportTransactions(txs)
+	imported, skipped, err = moneyImportProviderTransactions(txs)
 	if err != nil {
 		log.Printf("[money] bybit history: save failed: %v", err)
 		return 0, 0
@@ -2149,12 +2149,39 @@ func moneyExternalTxKey(tx MoneyTransaction) string {
 // PDF statements, HackerOne payments, YesWeHack reports, exchange histories and
 // CSV bundles — writes through here, so re-running an import is safe.
 func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, err error) {
+	moneyTransactionsMu.Lock()
+	defer moneyTransactionsMu.Unlock()
+	return moneyImportTransactionsLocked(newTxs, false, false)
+}
+
+// moneyImportProviderTransactions permits only forward provider status changes.
+// It deliberately retains the existing no-adoption behavior for legacy rows.
+func moneyImportProviderTransactions(newTxs []MoneyTransaction) (imported, skipped int, err error) {
+	moneyTransactionsMu.Lock()
+	defer moneyTransactionsMu.Unlock()
+	return moneyImportTransactionsLocked(newTxs, true, false)
+}
+
+// moneyProviderStatus monotonically settles pending provider rows. A delayed
+// Pending replay cannot reverse a terminal Completed/Failed/Paid observation.
+func moneyProviderStatus(current, incoming string) string {
+	if current == "Pending" && (incoming == "Completed" || incoming == "Failed") {
+		return incoming
+	}
+	if current == "" && incoming == "Completed" {
+		return incoming
+	}
+	return current
+}
+
+// moneyImportTransactionsLocked is shared with the relay's account+history
+// savepoint. The caller must hold moneyTransactionsMu. File imports never mutate
+// duplicates; provider replays may settle status, and relay imports may also
+// adopt matching legacy rows.
+func moneyImportTransactionsLocked(newTxs []MoneyTransaction, updateStatus, adoptLegacy bool) (imported, skipped int, err error) {
 	if len(newTxs) == 0 {
 		return 0, 0, nil
 	}
-
-	moneyTransactionsMu.Lock()
-	defer moneyTransactionsMu.Unlock()
 
 	existing, err := loadMoneyJSON[MoneyTransaction](moneyTransactionsKey)
 	if err != nil {
@@ -2167,25 +2194,29 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 	// a single collapsed legacy row must not hide several distinct source IDs.
 	existingAnyLegacy := make(map[string]bool, len(existing))
 	legacyOnlyCount := make(map[string]int, len(existing))
-	existingExt := make(map[string]bool, len(existing))
-	for _, tx := range existing {
+	legacyOnlyIndices := make(map[string][]int, len(existing))
+	existingExt := make(map[string]int, len(existing))
+	for i, tx := range existing {
 		if legacy := moneyLegacyTxKey(tx); legacy != "" {
 			existingAnyLegacy[legacy] = true
 			if strings.TrimSpace(tx.ExternalID) == "" {
 				legacyOnlyCount[legacy]++
+				legacyOnlyIndices[legacy] = append(legacyOnlyIndices[legacy], i)
 			}
 		}
 		if strings.TrimSpace(tx.ExternalID) != "" {
-			existingExt[moneyExternalTxKey(tx)] = true
+			existingExt[moneyExternalTxKey(tx)] = i
 		}
 	}
 
 	// Rows accepted earlier in this same batch, for within-batch de-duplication.
-	batchExt := make(map[string]bool, len(newTxs))
+	batchExt := make(map[string]int, len(newTxs))
 	batchLegacy := make(map[string]bool, len(newTxs))
 	batchExtLegacy := make(map[string]bool, len(newTxs))
+	legacyOnlyAdded := make(map[string][]int, len(newTxs))
 
 	added := make([]MoneyTransaction, 0, len(newTxs))
+	existingUpdated := false
 	for _, tx := range newTxs {
 		tx.Entry = strings.TrimSpace(tx.Entry)
 		tx.Date = strings.TrimSpace(tx.Date)
@@ -2198,7 +2229,11 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 		if tx.Status == "" {
 			tx.Status = "Completed"
 		}
-		tx.Amount = moneyRound2(tx.Amount)
+		// Crypto amounts may have significant sub-cent precision. Keep relay
+		// exchange rows exact; statement/cash imports retain their cent rounding.
+		if tx.Platform != "binance" && tx.Platform != "bybit" {
+			tx.Amount = moneyRound2(tx.Amount)
+		}
 		// Every importer funnels through here, so a fresh nsave statement row
 		// arrives already sorted into income / expense / transfer.
 		moneyCategorizeTransaction(&tx)
@@ -2209,16 +2244,69 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 			// Same ID twice is always a duplicate. Otherwise consume at most
 			// one pre-existing/accepted ID-less row with the same projection;
 			// additional distinct source IDs must still import.
-			if existingExt[extKey] || batchExt[extKey] {
+			if index, exists := existingExt[extKey]; exists {
+				if updateStatus {
+					next := moneyProviderStatus(existing[index].Status, tx.Status)
+					if next != existing[index].Status {
+						existing[index].Status = next
+						existingUpdated = true
+					}
+				}
 				skipped++
 				continue
 			}
-			batchExt[extKey] = true
+			if index, ok := batchExt[extKey]; ok {
+				if updateStatus && index >= 0 {
+					added[index].Status = moneyProviderStatus(added[index].Status, tx.Status)
+				}
+				skipped++
+				continue
+			}
 			if legacyKey != "" && legacyOnlyCount[legacyKey] > 0 {
 				legacyOnlyCount[legacyKey]--
+				if adoptLegacy {
+					if indices := legacyOnlyIndices[legacyKey]; len(indices) > 0 {
+						index := indices[0]
+						legacyOnlyIndices[legacyKey] = indices[1:]
+						row := &existing[index]
+						if row.Platform == "" {
+							row.Platform = tx.Platform
+						}
+						if strings.EqualFold(row.Platform, tx.Platform) {
+							row.ExternalID = tx.ExternalID
+							row.Amount = tx.Amount
+							row.Status = moneyProviderStatus(row.Status, tx.Status)
+							existingExt[extKey] = index
+							existingUpdated = true
+						} else {
+							batchExt[extKey] = -1
+						}
+					} else {
+						indices := legacyOnlyAdded[legacyKey]
+						index := indices[0]
+						legacyOnlyAdded[legacyKey] = indices[1:]
+						row := &added[index]
+						if row.Platform == "" {
+							row.Platform = tx.Platform
+						}
+						if strings.EqualFold(row.Platform, tx.Platform) {
+							row.ExternalID = tx.ExternalID
+							row.Amount = tx.Amount
+							row.Status = moneyProviderStatus(row.Status, tx.Status)
+							batchExt[extKey] = index
+						} else {
+							batchExt[extKey] = -1
+						}
+					}
+				} else {
+					// Reserve the ID without changing the legacy row. Another copy
+					// in this batch must still dedupe after the legacy count is used.
+					batchExt[extKey] = -1
+				}
 				skipped++
 				continue
 			}
+			batchExt[extKey] = len(added)
 			if legacyKey != "" {
 				batchExtLegacy[legacyKey] = true
 			}
@@ -2230,11 +2318,12 @@ func moneyImportTransactions(newTxs []MoneyTransaction) (imported, skipped int, 
 			}
 			batchLegacy[legacyKey] = true
 			legacyOnlyCount[legacyKey]++
+			legacyOnlyAdded[legacyKey] = append(legacyOnlyAdded[legacyKey], len(added))
 		}
 		added = append(added, tx)
 	}
 
-	if len(added) == 0 {
+	if len(added) == 0 && !existingUpdated {
 		return 0, skipped, nil
 	}
 	if err := saveMoneyJSON(moneyTransactionsKey, append(existing, added...)); err != nil {

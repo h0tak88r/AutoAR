@@ -249,10 +249,11 @@ var mcpTools = []mcpTool{
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids (action=agent, max 25)"},
 		}, "action")},
 	{Name: "money",
-		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|all) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type).",
+		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|all) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}).",
 		InputSchema: obj(map[string]any{
-			"action":    strProp("overview | sync | accounts | add_transaction | add_account"),
+			"action":    strProp("overview | sync | accounts | add_transaction | add_account | import_relay"),
 			"source":    strProp("sync source: binance | bybit | h1 | ywh | all (action=sync)"),
+			"payload":   map[string]any{"type": "object", "description": "local relay payload: source=binance|bybit, canonical USDT crypto account, and normalized transactions with stable external_id values (action=import_relay)"},
 			"entry":     strProp("transaction description (action=add_transaction)"),
 			"type":      strProp("transaction type: Bounty | Crypto | Stocks | Transfer | Expense (action=add_transaction)"),
 			"amount":    map[string]any{"type": "number", "description": "signed or unsigned amount; expense/withdrawal types are always stored negative (action=add_transaction)"},
@@ -414,6 +415,7 @@ var mcpAliases = map[string]map[string]string{
 	"money": {
 		"overview": "money_overview", "sync": "money_sync", "accounts": "money_accounts",
 		"add_transaction": "money_add_transaction", "add_account": "money_add_account",
+		"import_relay": "money_import_relay",
 	},
 }
 
@@ -1013,6 +1015,8 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 	case "sync_platform_reports":
 		results := syncPlatformReports()
 		return mcpText(mcpJSON(results))
+	case "money_import_relay":
+		return mcpMoneyImportRelay(args["payload"])
 	case "money_overview":
 		accts, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey)
 		if err != nil {
