@@ -2274,6 +2274,7 @@ func moneyImportTransactionsLocked(newTxs []MoneyTransaction, updateStatus, adop
 						}
 						if strings.EqualFold(row.Platform, tx.Platform) {
 							row.ExternalID = tx.ExternalID
+							row.Amount = tx.Amount
 							row.Status = moneyProviderStatus(row.Status, tx.Status)
 							existingExt[extKey] = index
 							existingUpdated = true
@@ -2290,6 +2291,7 @@ func moneyImportTransactionsLocked(newTxs []MoneyTransaction, updateStatus, adop
 						}
 						if strings.EqualFold(row.Platform, tx.Platform) {
 							row.ExternalID = tx.ExternalID
+							row.Amount = tx.Amount
 							row.Status = moneyProviderStatus(row.Status, tx.Status)
 							batchExt[extKey] = index
 						} else {

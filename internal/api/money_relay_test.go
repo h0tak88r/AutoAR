@@ -376,11 +376,13 @@ func TestMCPMoneyImportRelaySettlesAndIdentifiesLegacyRow(t *testing.T) {
 	externalID := stored[0].ExternalID
 	stored[0].ExternalID = ""
 	stored[0].Platform = "" // Manual legacy rows may have no provider identity.
+	stored[0].Amount = 0.12 // Earlier provider imports rounded to cents.
 	if err := saveMoneyJSON(moneyTransactionsKey, stored); err != nil {
 		t.Fatal(err)
 	}
 
 	tx["status"] = "Completed"
+	tx["amount"] = 0.12345678
 	result := mcpCallTool("money", args)
 	if result["isError"] == true {
 		t.Fatalf("legacy replay failed: %#v", result)
@@ -393,8 +395,8 @@ func TestMCPMoneyImportRelaySettlesAndIdentifiesLegacyRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored) != 1 || stored[0].Status != "Completed" || stored[0].ExternalID != externalID || stored[0].Platform != "binance" {
-		t.Fatalf("legacy row did not settle and adopt its provider identity: %#v", stored)
+	if len(stored) != 1 || stored[0].Status != "Completed" || stored[0].ExternalID != externalID || stored[0].Platform != "binance" || stored[0].Amount != 0.12345678 {
+		t.Fatalf("legacy row did not adopt exact provider state: %#v", stored)
 	}
 	if result := mcpCallTool("money", args); result["isError"] == true {
 		t.Fatalf("identified-row replay failed: %#v", result)
