@@ -635,6 +635,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/money/sync-h1", requireAdmin(), apiMoneySyncH1)
 		apiGroup.POST("/money/transaction", requireAdmin(), apiMoneyAddTransaction)
 		apiGroup.POST("/money/import-statement", requireAdmin(), apiMoneyImportStatement)
+		apiGroup.POST("/money/import-qnb", requireAdmin(), apiMoneyImportQNB)
 		apiGroup.POST("/money/import-csv", requireAdmin(), apiMoneyImportCSV)
 		apiGroup.POST("/money/recategorize", requireAdmin(), apiMoneyRecategorize)
 		apiGroup.POST("/money/account", requireAdmin(), apiMoneyUpsertAccount)

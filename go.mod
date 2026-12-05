@@ -30,6 +30,7 @@ require (
 	github.com/projectdiscovery/tlsx v1.4.0
 	github.com/rs/zerolog v1.34.0
 	github.com/sa7mon/s3scanner v0.0.0-20251106040855-9e26bc46e8ee
+	github.com/shakinm/xlsReader v0.9.12
 	github.com/shirou/gopsutil/v3 v3.24.5
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cobra v1.10.2
@@ -282,6 +283,7 @@ require (
 	github.com/mattn/go-runewidth v0.0.19 // indirect
 	github.com/mattn/go-sqlite3 v1.14.28 // indirect
 	github.com/maypok86/otter/v2 v2.2.1 // indirect
+	github.com/metakeule/fmtdate v1.1.2 // indirect
 	github.com/mfonda/simhash v0.0.0-20151007195837-79f94a1100d6 // indirect
 	github.com/mholt/acmez/v3 v3.1.3 // indirect
 	github.com/mholt/archives v0.1.5 // indirect
