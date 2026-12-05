@@ -460,6 +460,9 @@ func (s *SQLiteDB) InitSchema() error {
 	if _, merr := s.db.Exec(`ALTER TABLE bbp_accounts ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`); merr != nil && !strings.Contains(strings.ToLower(merr.Error()), "duplicate column") {
 		logger.GetLogger().Warnf("[WARN] Failed to add bbp_accounts.totp_secret column: %v", merr)
 	}
+	if _, merr := s.db.Exec(`ALTER TABLE bbp_accounts ADD COLUMN money_share INTEGER NOT NULL DEFAULT 100`); merr != nil && !strings.Contains(strings.ToLower(merr.Error()), "duplicate column") {
+		logger.GetLogger().Warnf("[WARN] Failed to add bbp_accounts.money_share column: %v", merr)
+	}
 	// users.tokens_valid_after: per-user session revocation cutoff (unix seconds).
 	_, _ = s.db.Exec(`UPDATE users SET role = 'member' WHERE role = 'viewer'`)
 	if _, merr := s.db.Exec(`ALTER TABLE users ADD COLUMN tokens_valid_after INTEGER NOT NULL DEFAULT 0`); merr != nil && !strings.Contains(strings.ToLower(merr.Error()), "duplicate column") {
@@ -2438,7 +2441,7 @@ func (s *SQLiteDB) SetSetting(key, value string) error {
 
 // ListBBPAccounts returns accounts, optionally filtered by platform ("" = all).
 func (s *SQLiteDB) ListBBPAccounts(platform string) ([]BBPAccount, error) {
-	q := `SELECT id, platform, label, username, token, email, password, totp_secret, enabled, created_at
+	q := `SELECT id, platform, label, username, token, email, password, totp_secret, enabled, money_share, created_at
 	      FROM bbp_accounts`
 	args := []any{}
 	if platform != "" {
@@ -2455,7 +2458,7 @@ func (s *SQLiteDB) ListBBPAccounts(platform string) ([]BBPAccount, error) {
 	for rows.Next() {
 		var a BBPAccount
 		var enabled int
-		if err := rows.Scan(&a.ID, &a.Platform, &a.Label, &a.Username, &a.Token, &a.Email, &a.Password, &a.TOTPSecret, &enabled, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Platform, &a.Label, &a.Username, &a.Token, &a.Email, &a.Password, &a.TOTPSecret, &enabled, &a.MoneyShare, &a.CreatedAt); err != nil {
 			continue
 		}
 		a.Enabled = enabled != 0
@@ -2494,6 +2497,22 @@ func (s *SQLiteDB) SetBBPAccountEnabled(id int64, enabled bool) error {
 	}
 	_, err := s.db.Exec(`UPDATE bbp_accounts SET enabled = ? WHERE id = ?`, en, id)
 	return err
+}
+
+// SetBBPAccountMoneyShare sets the percentage (0-100) of an account's bounties
+// counted in Money.
+func (s *SQLiteDB) SetBBPAccountMoneyShare(id int64, share int) error {
+	if share < 0 || share > 100 {
+		return fmt.Errorf("money share must be between 0 and 100")
+	}
+	res, err := s.db.Exec(`UPDATE bbp_accounts SET money_share = ? WHERE id = ?`, share, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("account not found")
+	}
+	return nil
 }
 
 // UpdateBBPAccountToken persists a refreshed token (e.g. a freshly re-authed YWH JWT).

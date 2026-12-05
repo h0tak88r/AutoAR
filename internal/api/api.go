@@ -737,6 +737,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/accounts", requireAdmin(), apiListBBPAccounts)
 		apiGroup.POST("/accounts", apiUpsertBBPAccount)
 		apiGroup.POST("/accounts/:id/toggle", apiToggleBBPAccount)
+		apiGroup.POST("/accounts/:id/money-share", requireAdmin(), apiSetBBPAccountMoneyShare)
 		apiGroup.GET("/accounts/:id/check", requireAdmin(), apiCheckBBPAccount)
 		apiGroup.GET("/accounts/:id/reveal", requireAdmin(), apiRevealBBPAccount)
 		apiGroup.GET("/accounts/:id/totp", requireAdmin(), apiAccountTOTP)

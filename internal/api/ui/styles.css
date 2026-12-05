@@ -4327,6 +4327,20 @@ select.input {
 }
 .acct-edit:hover { color: var(--text-primary); border-color: var(--accent-cyan-dim, var(--accent-cyan)); }
 
+/* Money share picker on YesWeHack account rows */
+.acct-share {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.acct-share:hover { color: var(--text-primary); border-color: var(--accent-cyan-dim, var(--accent-cyan)); }
+.acct-share:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 1px; }
+.acct-share option { background: var(--bg-raise); color: var(--text-primary); }
+
 /* inline edit form shown when a stored account row is being edited */
 .acct-edit-form {
   display: flex;

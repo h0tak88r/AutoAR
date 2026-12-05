@@ -24,6 +24,9 @@ type Account struct {
 	Password   string `json:"password"`
 	TOTPSecret string `json:"totp_secret"` // base32 2FA seed (YWH auto-reauth)
 	Source     string `json:"source"`      // "db" or "env"
+	// MoneyShare is the percentage (0-100) of this account's bounties counted
+	// in Money. The legacy env account is always the operator's own (100).
+	MoneyShare int `json:"money_share"`
 }
 
 // Canonical maps platform aliases to the short codes used across AutoAR.
@@ -69,7 +72,7 @@ func hasCreds(a Account) bool {
 // envAccount builds the implicit legacy account from env vars, or a zero value
 // (with empty creds) if none are configured for the platform.
 func envAccount(platform string) Account {
-	a := Account{Platform: platform, Label: "env", Source: "env"}
+	a := Account{Platform: platform, Label: "env", Source: "env", MoneyShare: 100}
 	switch platform {
 	case "h1":
 		a.Username = strings.TrimSpace(os.Getenv("H1_USERNAME"))
@@ -114,7 +117,7 @@ func For(platform string) []Account {
 			a := Account{
 				ID: r.ID, Platform: p, Label: r.Label, Username: r.Username,
 				Token: r.Token, Email: r.Email, Password: r.Password,
-				TOTPSecret: r.TOTPSecret, Source: "db",
+				TOTPSecret: r.TOTPSecret, Source: "db", MoneyShare: r.MoneyShare,
 			}
 			if !hasCreds(a) {
 				continue

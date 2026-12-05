@@ -610,6 +610,8 @@ func (p *PostgresDB) InitSchema() error {
 	// Migrate bbp_accounts: totp_secret for YWH auto-reauth (email+password+2FA).
 	_, _ = p.pool.Exec(p.ctx, `UPDATE users SET role = 'member' WHERE role = 'viewer'`)
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_accounts ADD COLUMN IF NOT EXISTS totp_secret TEXT NOT NULL DEFAULT ''`)
+	// Migrate bbp_accounts: share of the account's bounties counted in Money.
+	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_accounts ADD COLUMN IF NOT EXISTS money_share INTEGER NOT NULL DEFAULT 100`)
 	// Migrate users: per-user session revocation cutoff (unix seconds).
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_valid_after BIGINT NOT NULL DEFAULT 0`)
 
@@ -2448,7 +2450,7 @@ func (p *PostgresDB) SetSetting(key, value string) error {
 
 // ListBBPAccounts returns accounts, optionally filtered by platform ("" = all).
 func (p *PostgresDB) ListBBPAccounts(platform string) ([]BBPAccount, error) {
-	q := `SELECT id, platform, label, username, token, email, password, totp_secret, enabled, created_at
+	q := `SELECT id, platform, label, username, token, email, password, totp_secret, enabled, money_share, created_at
 	      FROM bbp_accounts`
 	args := []any{}
 	if platform != "" {
@@ -2464,7 +2466,7 @@ func (p *PostgresDB) ListBBPAccounts(platform string) ([]BBPAccount, error) {
 	var out []BBPAccount
 	for rows.Next() {
 		var a BBPAccount
-		if err := rows.Scan(&a.ID, &a.Platform, &a.Label, &a.Username, &a.Token, &a.Email, &a.Password, &a.TOTPSecret, &a.Enabled, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Platform, &a.Label, &a.Username, &a.Token, &a.Email, &a.Password, &a.TOTPSecret, &a.Enabled, &a.MoneyShare, &a.CreatedAt); err != nil {
 			continue
 		}
 		out = append(out, a)
@@ -2492,6 +2494,22 @@ func (p *PostgresDB) UpsertBBPAccount(a BBPAccount) (int64, error) {
 func (p *PostgresDB) SetBBPAccountEnabled(id int64, enabled bool) error {
 	_, err := p.pool.Exec(p.ctx, `UPDATE bbp_accounts SET enabled = $2 WHERE id = $1`, id, enabled)
 	return err
+}
+
+// SetBBPAccountMoneyShare sets the percentage (0-100) of an account's bounties
+// counted in Money.
+func (p *PostgresDB) SetBBPAccountMoneyShare(id int64, share int) error {
+	if share < 0 || share > 100 {
+		return fmt.Errorf("money share must be between 0 and 100")
+	}
+	tag, err := p.pool.Exec(p.ctx, `UPDATE bbp_accounts SET money_share = $2 WHERE id = $1`, id, share)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("account not found")
+	}
+	return nil
 }
 
 // UpdateBBPAccountToken persists a refreshed token (e.g. a freshly re-authed YWH JWT).

@@ -1737,10 +1737,67 @@ func moneyYWHAccount(total float64, accountCount int) MoneyAccount {
 	}
 }
 
-// moneyYWHRewardsTotal logs in to each configured YWH account and sums bounty
-// amounts from the hunter's accepted/rewarded reports. The /hunter/rewards
-// endpoint requires OAuth2 (not session JWT), so we walk the reports list
-// and sum bounty_reward_amount instead.
+// moneyYWHImportNote marks rows written by the YWH importer. ID-less rows with
+// this note predate per-account attribution; the first complete sync replaces
+// them with attributed rows.
+const moneyYWHImportNote = "YesWeHack bounty"
+
+// moneyYWHShare clamps an account's Money share to 0-100.
+func moneyYWHShare(a accounts.Account) int {
+	switch {
+	case a.MoneyShare < 0:
+		return 0
+	case a.MoneyShare > 100:
+		return 100
+	default:
+		return a.MoneyShare
+	}
+}
+
+// moneyYWHAccountKey identifies an account inside YWH ledger external IDs, so
+// rows can be re-priced or removed when that account's share changes.
+func moneyYWHAccountKey(a accounts.Account) string {
+	if a.ID > 0 {
+		return strconv.FormatInt(a.ID, 10)
+	}
+	return "env"
+}
+
+// moneyYWHBountyTx builds the ledger row for one rewarded report, counting only
+// the account's Money share of the reward.
+func moneyYWHBountyTx(accountKey string, share int, reportID, title, currency, date string, reward float64) MoneyTransaction {
+	reportID = strings.TrimSpace(reportID)
+	entry := strings.TrimSpace(title)
+	if entry == "" {
+		entry = fmt.Sprintf("YesWeHack report #%s", reportID)
+	}
+	notes := moneyYWHImportNote
+	if share < 100 {
+		notes = fmt.Sprintf("%s (%d%% share)", moneyYWHImportNote, share)
+	}
+	externalID := ""
+	if reportID != "" {
+		externalID = "ywh:" + accountKey + ":" + reportID
+	}
+	return MoneyTransaction{
+		Entry:      entry,
+		Date:       date,
+		Type:       "Bounty",
+		Platform:   "ywh",
+		Account:    moneyYWHAccountName,
+		Amount:     moneyRound2(reward * float64(share) / 100),
+		Currency:   currency,
+		Status:     "Completed",
+		Notes:      notes,
+		ExternalID: externalID,
+	}
+}
+
+// moneyYWHRewardsTotal logs in to each configured YWH account and sums the
+// operator's share of bounty amounts from accepted/rewarded reports. The
+// /hunter/rewards endpoint requires OAuth2 (not session JWT), so we walk the
+// reports list instead. Accounts with a 0% Money share belong to someone else:
+// they are never signed in to, and their rows are removed from the ledger.
 func moneyYWHRewardsTotal() (float64, int, error) {
 	ywhAccounts := accounts.For("ywh")
 	if len(ywhAccounts) == 0 {
@@ -1749,42 +1806,70 @@ func moneyYWHRewardsTotal() (float64, int, error) {
 
 	totalEUR := 0.0
 	synced := 0
+	failed := 0
+	// skipped counts counted (share > 0) accounts this run could not read:
+	// missing email, filtered out by YWH_MONEY_LABEL, or disabled. Like a
+	// failure, it keeps the sync incomplete so their legacy rows are not dropped.
+	skipped := 0
 	var lastErr error
+	var txs []MoneyTransaction
+	var excludedKeys []string
+
+	if rows, err := db.ListBBPAccounts("ywh"); err == nil {
+		for _, r := range rows {
+			if !r.Enabled && r.MoneyShare > 0 {
+				skipped++
+			}
+		}
+	}
 
 	for _, a := range ywhAccounts {
+		share := moneyYWHShare(a)
+		if share == 0 {
+			excludedKeys = append(excludedKeys, moneyYWHAccountKey(a))
+			continue
+		}
 		email := strings.TrimSpace(a.Email)
 		if email == "" {
+			skipped++
 			continue
 		}
 		// YWH_MONEY_LABEL filters to a single account by label (e.g. "0x88").
 		// Unset = sync all configured accounts.
 		if label := strings.TrimSpace(os.Getenv("YWH_MONEY_LABEL")); label != "" && a.Label != label {
+			skipped++
 			continue
 		}
 		jwt, err := ywhReauth(email, a.Password, a.TOTPSecret)
 		if err != nil {
 			log.Printf("[money] ywh login failed for %s: %v", email, err)
 			lastErr = err
+			failed++
 			continue
 		}
 
-		amount, reportCount, txs, err := moneyYWHSumReportBounties(jwt)
+		amount, reportCount, accountTxs, err := moneyYWHSumReportBounties(jwt, moneyYWHAccountKey(a), share)
 		if err != nil {
 			log.Printf("[money] ywh reports failed for %s: %v", email, err)
 			lastErr = err
+			failed++
 			continue
 		}
 
 		totalEUR += amount
 		synced++
-		log.Printf("[money] ywh %s: %.2f EUR (%d rewarded reports)", email, amount, reportCount)
+		log.Printf("[money] ywh %s: %.2f EUR at %d%% share (%d rewarded reports)", email, amount, share, reportCount)
+		txs = append(txs, accountTxs...)
+	}
 
-		// The rewarded reports are also the bounty history — store them so the
-		// ledger fills itself without anyone typing transactions by hand.
-		if imported, skipped, err := moneyImportTransactions(txs); err != nil {
-			log.Printf("[money] ywh %s: transaction import failed: %v", email, err)
-		} else if imported > 0 {
-			log.Printf("[money] ywh %s: %d transactions imported, %d skipped", email, imported, skipped)
+	// The rewarded reports are also the bounty history — reconcile them so
+	// the ledger fills itself and follows each account's current share.
+	if synced > 0 || len(excludedKeys) > 0 {
+		imported, updated, removed, err := moneyYWHReconcile(txs, excludedKeys, failed == 0 && skipped == 0)
+		if err != nil {
+			log.Printf("[money] ywh: transaction reconcile failed: %v", err)
+		} else if imported+updated+removed > 0 {
+			log.Printf("[money] ywh: %d transactions imported, %d updated, %d removed", imported, updated, removed)
 		}
 	}
 
@@ -1792,16 +1877,106 @@ func moneyYWHRewardsTotal() (float64, int, error) {
 		if lastErr != nil {
 			return 0, 0, fmt.Errorf("all YWH accounts failed: %w", lastErr)
 		}
+		if skipped > 0 {
+			return 0, 0, fmt.Errorf("no YWH account could be synced (%d skipped: disabled, no email, or YWH_MONEY_LABEL filter)", skipped)
+		}
+		if len(excludedKeys) > 0 {
+			return 0, 0, nil // every account is excluded from Money
+		}
 		return 0, 0, fmt.Errorf("no YWH accounts could be synced")
 	}
 	return totalEUR, synced, nil
 }
 
-// moneyYWHSumReportBounties pages through the hunter's reports, sums all
-// non-zero bounty_reward_amount values and returns each rewarded report as a
-// ledger transaction. Uses /v2/hunter/reports on apps.yeswehack.com
+// moneyYWHReconcile makes the ledger's YWH rows match the accounts' current
+// Money shares: rows of excluded (0%) accounts are removed, attributed rows are
+// re-priced when a share changes, and new rewards are imported. ID-less rows
+// written before per-account attribution are replaced only after a complete
+// sync; until then nothing changes, so a failed login cannot cause duplicates.
+func moneyYWHReconcile(txs []MoneyTransaction, excludedKeys []string, complete bool) (imported, updated, removed int, err error) {
+	moneyTransactionsMu.Lock()
+	defer moneyTransactionsMu.Unlock()
+
+	existing, err := loadMoneyJSON[MoneyTransaction](moneyTransactionsKey)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	existing = moneyNonNil(existing)
+
+	isLegacyYWH := func(row MoneyTransaction) bool {
+		return strings.EqualFold(row.Platform, "ywh") && strings.TrimSpace(row.ExternalID) == "" &&
+			row.Notes == moneyYWHImportNote && row.Account == moneyYWHAccountName
+	}
+	if !complete {
+		for _, row := range existing {
+			if isLegacyYWH(row) {
+				return 0, 0, 0, nil
+			}
+		}
+	}
+
+	excludedPrefixes := make([]string, 0, len(excludedKeys))
+	for _, key := range excludedKeys {
+		excludedPrefixes = append(excludedPrefixes, "ywh:"+key+":")
+	}
+	incoming := make(map[string]MoneyTransaction, len(txs))
+	for _, tx := range txs {
+		if id := strings.TrimSpace(tx.ExternalID); id != "" {
+			incoming[id] = tx
+		}
+	}
+
+	seen := make(map[string]bool, len(incoming))
+	kept := make([]MoneyTransaction, 0, len(existing))
+	changed := false
+	for _, row := range existing {
+		if strings.EqualFold(row.Platform, "ywh") {
+			id := strings.TrimSpace(row.ExternalID)
+			drop := complete && isLegacyYWH(row)
+			for _, prefix := range excludedPrefixes {
+				if id != "" && strings.HasPrefix(id, prefix) {
+					drop = true
+					break
+				}
+			}
+			if drop {
+				removed++
+				changed = true
+				continue
+			}
+			if tx, ok := incoming[id]; ok && id != "" {
+				seen[id] = true
+				if row.Amount != tx.Amount || row.Currency != tx.Currency || row.Date != tx.Date ||
+					row.Entry != tx.Entry || row.Notes != tx.Notes {
+					row.Amount, row.Currency, row.Date, row.Entry, row.Notes = tx.Amount, tx.Currency, tx.Date, tx.Entry, tx.Notes
+					updated++
+					changed = true
+				}
+			}
+		}
+		kept = append(kept, row)
+	}
+	if changed {
+		if err := saveMoneyJSON(moneyTransactionsKey, kept); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+
+	fresh := make([]MoneyTransaction, 0, len(txs))
+	for _, tx := range txs {
+		if id := strings.TrimSpace(tx.ExternalID); id == "" || !seen[id] {
+			fresh = append(fresh, tx)
+		}
+	}
+	imported, _, err = moneyImportTransactionsLocked(fresh, false, false)
+	return imported, updated, removed, err
+}
+
+// moneyYWHSumReportBounties pages through the hunter's reports, sums the
+// account's share of every non-zero reward and returns each rewarded report as
+// a ledger transaction. Uses /user/reports on api.yeswehack.com
 // (session-JWT-compatible).
-func moneyYWHSumReportBounties(jwt string) (float64, int, []MoneyTransaction, error) {
+func moneyYWHSumReportBounties(jwt, accountKey string, share int) (float64, int, []MoneyTransaction, error) {
 	totalEUR := 0.0
 	rewarded := 0
 	txs := make([]MoneyTransaction, 0, 16)
@@ -1835,11 +2010,6 @@ func moneyYWHSumReportBounties(jwt string) (float64, int, []MoneyTransaction, er
 			return totalEUR, rewarded, txs, fmt.Errorf("reports parse: %w", err)
 		}
 
-		// Log first item on first page to discover field names
-		if false && page == 1 && len(pg.Items) > 0 {
-			log.Printf("[money] ywh first report sample: %s", string(pg.Items[0][:min(len(pg.Items[0]), 1000)]))
-		}
-
 		for _, raw := range pg.Items {
 			var item struct {
 				ID          json.Number `json:"id"`
@@ -1860,7 +2030,7 @@ func moneyYWHSumReportBounties(jwt string) (float64, int, []MoneyTransaction, er
 			}
 			// YWH reward is in cents (smallest currency unit)
 			euros := moneyRound2(amt / 100)
-			totalEUR += euros
+			totalEUR += moneyRound2(euros * float64(share) / 100)
 			rewarded++
 
 			date := ""
@@ -1876,21 +2046,7 @@ func moneyYWHSumReportBounties(jwt string) (float64, int, []MoneyTransaction, er
 			if currency == "" {
 				currency = "EUR"
 			}
-			entry := strings.TrimSpace(item.Title)
-			if entry == "" {
-				entry = fmt.Sprintf("YesWeHack report #%s", strings.TrimSpace(item.ID.String()))
-			}
-			txs = append(txs, MoneyTransaction{
-				Entry:    entry,
-				Date:     date,
-				Type:     "Bounty",
-				Platform: "ywh",
-				Account:  moneyYWHAccountName,
-				Amount:   euros,
-				Currency: currency,
-				Status:   "Completed",
-				Notes:    "YesWeHack bounty",
-			})
+			txs = append(txs, moneyYWHBountyTx(accountKey, share, item.ID.String(), item.Title, currency, date, euros))
 		}
 
 		if page >= pg.Pagination.NbPages {
