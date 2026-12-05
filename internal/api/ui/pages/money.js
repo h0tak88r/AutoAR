@@ -450,7 +450,11 @@
   // aggregate charts use direct platform payouts only: an nsave ACH receipt is
   // already general cash income and must not count as a second bounty.
   function isBountyIncome(t) {
-    if (num(t.amount) <= 0 || isExplicitTransfer(t) || isInternalOwnedTransfer(t)) return false;
+    if (num(t.amount) <= 0 || isExplicitTransfer(t)) return false;
+    // A bounty-platform award is not a move between owned pockets, even when its
+    // report title or program names Binance, Bybit or nsave.
+    const venue = isNSave(t) ? 'nsave' : platformKeyOf(t);
+    if (OWNED_ACCOUNTS.indexOf(venue) !== -1 && isInternalOwnedTransfer(t)) return false;
     if (String(t.typeLower || '').indexOf('bounty') !== -1) return true;
     return isNSaveBountyDeposit(t);
   }

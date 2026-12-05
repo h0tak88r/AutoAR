@@ -1424,13 +1424,44 @@ func apiMoneySyncBybit(c *gin.Context) {
 	})
 }
 
+// h1EarningProgram is the program/team relationship attached to an earning.
+type h1EarningProgram struct {
+	Data struct {
+		Attributes struct {
+			Handle string `json:"handle"`
+			Name   string `json:"name"`
+		} `json:"attributes"`
+	} `json:"data"`
+}
+
 // h1EarningsPage is one page of /v1/hackers/payments/earnings.
 type h1EarningsPage struct {
 	Data []struct {
+		ID         json.RawMessage `json:"id"`
+		Type       string          `json:"type"`
 		Attributes struct {
 			Amount    json.Number `json:"amount"`
 			CreatedAt string      `json:"created_at"`
 		} `json:"attributes"`
+		Relationships struct {
+			Program h1EarningProgram `json:"program"`
+			// The reference schema names this relationship "team"; the
+			// endpoint example names it "program". Accept both.
+			Team   h1EarningProgram `json:"team"`
+			Bounty struct {
+				Data struct {
+					Relationships struct {
+						Report struct {
+							Data struct {
+								Attributes struct {
+									Title string `json:"title"`
+								} `json:"attributes"`
+							} `json:"data"`
+						} `json:"report"`
+					} `json:"relationships"`
+				} `json:"data"`
+			} `json:"bounty"`
+		} `json:"relationships"`
 	} `json:"data"`
 	Links struct {
 		Next string `json:"next"`
@@ -1520,7 +1551,9 @@ func moneyH1EarningsTotal(username, token string) (float64, int, error) {
 			total += amount
 			count++
 		}
-		next = strings.TrimSpace(pg.Links.Next)
+		if next, err = moneyH1NextURL(pg.Links.Next); err != nil {
+			return 0, 0, err
+		}
 	}
 	return total, count, nil
 }
@@ -1538,56 +1571,49 @@ func moneyDateOnly(v string) string {
 	return ""
 }
 
-// moneyJSONText renders a JSON field that may be a string, an object with a
-// text-ish key, or null as a plain string.
-func moneyJSONText(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
+// moneyH1NextURL keeps HackerOne Basic credentials on HackerOne's API origin.
+func moneyH1NextURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
 	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "api.hackerone.com") || u.User != nil {
+		return "", fmt.Errorf("hackerone pagination left api.hackerone.com")
+	}
+	return u.String(), nil
+}
+
+// moneyH1EarningID accepts the string IDs HackerOne documents and numeric IDs
+// that appear in some reference examples.
+func moneyH1EarningID(raw json.RawMessage) string {
 	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
+	if json.Unmarshal(raw, &s) == nil {
 		return strings.TrimSpace(s)
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err == nil {
-		for _, key := range []string{"description", "title", "name", "label"} {
-			if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
-		}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		return n.String()
 	}
 	return ""
 }
 
-// h1PaymentPage is one page of /v1/hackers/payments.
-type h1PaymentPage struct {
-	Data []struct {
-		ID         string `json:"id"`
-		Attributes struct {
-			Amount      json.Number     `json:"amount"`
-			Type        string          `json:"type"`
-			CreatedAt   string          `json:"created_at"`
-			PaidAt      string          `json:"paid_at"`
-			Description json.RawMessage `json:"description"`
-		} `json:"attributes"`
-	} `json:"data"`
-	Links struct {
-		Next string `json:"next"`
-	} `json:"links"`
-}
-
-// moneyH1PaymentHistory walks /v1/hackers/payments and returns every payment as
-// a bounty transaction: paid payments use the pay date, unpaid ones their
-// creation date and a Pending status.
-func moneyH1PaymentHistory(username, token string) ([]MoneyTransaction, error) {
+// moneyH1EarningHistory walks /v1/hackers/payments/earnings and returns every
+// award as a bounty row on its award date, matching YesWeHack's rewarded_at
+// placement. The earning ID gives replay a stable identity.
+func moneyH1EarningHistory(username, token string) ([]MoneyTransaction, error) {
+	const maxPages = 100
 	auth := base64.StdEncoding.EncodeToString([]byte(username + ":" + token))
-	next := "https://api.hackerone.com/v1/hackers/payments?page%5Bsize%5D=100"
+	next := "https://api.hackerone.com/v1/hackers/payments/earnings?page%5Bsize%5D=100"
 
-	txs := make([]MoneyTransaction, 0, 32)
+	txs := make([]MoneyTransaction, 0, 64)
 	seen := map[string]bool{}
-	for page := 0; page < 20 && next != ""; page++ {
+	for page := 0; next != ""; page++ {
+		if page >= maxPages {
+			return nil, fmt.Errorf("hackerone earnings exceeded %d pages", maxPages)
+		}
 		if seen[next] {
-			break
+			return nil, fmt.Errorf("hackerone earnings pagination repeated a page")
 		}
 		seen[next] = true
 
@@ -1600,72 +1626,96 @@ func moneyH1PaymentHistory(username, token string) ([]MoneyTransaction, error) {
 
 		resp, err := moneyHTTPClient.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("hackerone payments request: %w", err)
+			return nil, fmt.Errorf("hackerone earnings request: %w", err)
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("hackerone payments response: %w", readErr)
+			return nil, fmt.Errorf("hackerone earnings response: %w", readErr)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("hackerone payments http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			return nil, fmt.Errorf("hackerone earnings http %d", resp.StatusCode)
 		}
 
-		var pg h1PaymentPage
+		var pg h1EarningsPage
 		if err := json.Unmarshal(body, &pg); err != nil {
-			return nil, fmt.Errorf("hackerone payments parse: %w", err)
+			return nil, fmt.Errorf("hackerone earnings parse: %w", err)
 		}
-		for _, p := range pg.Data {
-			amount, err := p.Attributes.Amount.Float64()
+		for _, e := range pg.Data {
+			amount, err := e.Attributes.Amount.Float64()
 			if err != nil || amount == 0 {
 				continue
 			}
-			date := moneyDateOnly(p.Attributes.PaidAt)
-			status := "Completed"
-			if date == "" {
-				date = moneyDateOnly(p.Attributes.CreatedAt)
-				status = "Pending"
-			}
+			date := moneyDateOnly(e.Attributes.CreatedAt)
 			if date == "" {
 				continue
 			}
-			entry := moneyJSONText(p.Attributes.Description)
+			kind := "bounty"
+			switch strings.TrimSpace(e.Type) {
+			case "earning-retest-completed":
+				kind = "retest"
+			case "earning-pentest-completed":
+				kind = "pentest"
+			}
+			program := "HackerOne"
+			for _, candidate := range []string{
+				e.Relationships.Program.Data.Attributes.Name,
+				e.Relationships.Team.Data.Attributes.Name,
+				e.Relationships.Program.Data.Attributes.Handle,
+				e.Relationships.Team.Data.Attributes.Handle,
+			} {
+				if candidate = strings.TrimSpace(candidate); candidate != "" {
+					program = candidate
+					break
+				}
+			}
+			entry := strings.TrimSpace(e.Relationships.Bounty.Data.Relationships.Report.Data.Attributes.Title)
 			if entry == "" {
-				entry = fmt.Sprintf("HackerOne payment #%s", strings.TrimSpace(p.ID))
+				entry = program + " " + kind
+			}
+			notes := "HackerOne " + kind
+			if program != "HackerOne" {
+				notes += ": " + program
+			}
+			externalID := ""
+			if id := moneyH1EarningID(e.ID); id != "" {
+				externalID = "h1:earning:" + id
 			}
 			txs = append(txs, MoneyTransaction{
-				Entry:    entry,
-				Date:     date,
-				Type:     "Bounty",
-				Platform: "h1",
-				Account:  "HackerOne",
-				Amount:   moneyRound2(amount),
-				Currency: "USD",
-				Status:   status,
-				Notes:    "HackerOne payment",
+				Entry:      entry,
+				Date:       date,
+				Type:       "Bounty",
+				Platform:   "h1",
+				Account:    "HackerOne",
+				Amount:     moneyRound2(amount),
+				Currency:   "USD",
+				Status:     "Completed",
+				Notes:      notes,
+				ExternalID: externalID,
 			})
 		}
-		next = strings.TrimSpace(pg.Links.Next)
+		if next, err = moneyH1NextURL(pg.Links.Next); err != nil {
+			return nil, err
+		}
 	}
 	return txs, nil
 }
 
-// moneyH1ImportPayments stores the payment history in the ledger. Errors are
-// logged, not returned: the balance sync that called it already succeeded, and
-// a read-only token may not reach the payments endpoint at all.
+// moneyH1ImportPayments stores HackerOne earnings in the ledger. Errors are
+// logged, not returned: the balance sync that called it already succeeded.
 func moneyH1ImportPayments(username, token string) (imported, skipped int) {
-	txs, err := moneyH1PaymentHistory(username, token)
+	txs, err := moneyH1EarningHistory(username, token)
 	if err != nil {
-		log.Printf("[money] hackerone payments: %v", err)
+		log.Printf("[money] hackerone earnings history: %v", err)
 		return 0, 0
 	}
 	imported, skipped, err = moneyImportTransactions(txs)
 	if err != nil {
-		log.Printf("[money] hackerone payments: save failed: %v", err)
+		log.Printf("[money] hackerone earnings history: save failed: %v", err)
 		return 0, 0
 	}
 	if imported > 0 {
-		log.Printf("[money] hackerone payments: %d imported, %d skipped", imported, skipped)
+		log.Printf("[money] hackerone earnings history: %d imported, %d skipped", imported, skipped)
 	}
 	return imported, skipped
 }

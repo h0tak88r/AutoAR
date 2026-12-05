@@ -251,6 +251,16 @@ test('general income counts a same-value direct H1 bounty and Binance deposit on
   assert.deepEqual(Array.from(monthlyBountySeries(rows), monthRow), [`${monthShift(0)}:500:1`]);
 });
 
+test('direct bounty awards that mention owned exchanges remain bounty income', () => {
+  const rows = [
+    tx({ date: '2026-10-28', type: 'Bounty', platform: 'h1', account: 'HackerOne', entry: 'Account takeover in Bybit wallet', notes: 'HackerOne bounty: Bybit', amount: 750 }),
+    tx({ date: '2026-10-29', type: 'Bounty', platform: 'ywh', account: 'YesWeHack', entry: 'Binance Pay IDOR', amount: 100 }),
+  ];
+  assert.deepEqual(Array.from(monthlyBountySeries(rows), monthRow), ['2026-10:850:2']);
+  assert.deepEqual(Array.from(yearlyBountySeries(rows), monthRow), ['2026:850:2']);
+  assert.equal(incomeStats(rows).totalIncome, 0);
+});
+
 test('general income uses only Binance, Bybit and nsave deposits', () => {
   const rows = [
     tx({ date: '2026-01-01', type: 'Deposit', platform: 'Binance', entry: 'Binance cash in', amount: 100 }),
