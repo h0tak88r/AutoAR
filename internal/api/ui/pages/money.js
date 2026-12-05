@@ -203,6 +203,8 @@
         pnlPct: num(first(h, ['pnl_pct', 'pnl_percent', 'profit_pct', 'gain_pct', 'change_pct'])),
         weight: num(rawWeight),
         hasWeight: rawWeight !== undefined,
+        price: num(first(h, ['price'])),
+        priceAt: first(h, ['price_at']) || '',
       };
     });
 
@@ -1346,7 +1348,7 @@
           <div class="view-subtitle">Portfolio overview &amp; transaction history</div>
         </div>
         <div class="view-head-actions">
-          <button class="btn btn-ghost" id="money-sync-all" type="button" title="Force-refresh Binance, Bybit, HackerOne, YesWeHack and Thndr in turn">Sync All</button>
+          <button class="btn btn-ghost" id="money-sync-all" type="button" title="Force-refresh Binance, Bybit, HackerOne, YesWeHack, Thndr and EGX prices in turn">Sync All</button>
           <button class="btn btn-ghost" id="money-sync-binance" type="button" title="Force-refresh Binance balance">Sync Binance</button>
           <button class="btn btn-ghost" id="money-sync-bybit" type="button" title="Force-refresh Bybit balance">Sync Bybit</button>
           <button class="btn btn-ghost" id="money-sync-ywh" type="button" title="Force-refresh YesWeHack bounty earnings">Sync YWH</button>
@@ -1582,10 +1584,26 @@
     `;
   }
 
+  // Card meta for the EGX holdings: positions, total value and how fresh the
+  // prices are. The automatic EGX refresh stamps price_at on each position; a
+  // manual Thndr snapshot carries none.
+  function holdingsMeta(holdings) {
+    const list = Array.isArray(holdings) ? holdings : [];
+    if (!list.length) return 'no positions';
+    const total = list.reduce((s, h) => s + num(h.value), 0);
+    let latest = null;
+    list.forEach((h) => {
+      const d = toDate(h && h.priceAt);
+      if (d && (!latest || d > latest)) latest = d;
+    });
+    const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const freshness = latest ? `prices ${fmtDate(latest)}, ${hhmm(latest)} (15-min delayed)` : 'manual snapshot';
+    return `${list.length} positions · ${fmtMoney(total, 'EGP')} · ${freshness}`;
+  }
+
   function renderHoldings() {
     const holdings = _data.holdings.slice().sort((a, b) => b.value - a.value);
-    const totalValue = holdings.reduce((s, h) => s + h.value, 0);
-    const meta = holdings.length ? `${holdings.length} positions · ${fmtMoney(totalValue, 'EGP')}` : 'no positions';
+    const meta = holdingsMeta(holdings);
 
     const body = holdings.map((h) => {
       const cls = h.pnl > 0 ? 'money-pos' : h.pnl < 0 ? 'money-neg' : 'money-flat';
@@ -1595,7 +1613,7 @@
           <td>
             <div class="money-ticker">${esc(h.ticker)}</div>
             ${h.name ? `<div class="money-subtle">${esc(h.name)}</div>` : ''}
-            ${h.shares > 0 ? `<div class="money-subtle">${esc(NF0.format(h.shares))} shares</div>` : ''}
+            ${h.shares > 0 ? `<div class="money-subtle">${esc(NF0.format(h.shares))} shares${h.price > 0 ? ` @ ${esc(fmtMoney(h.price, ''))}` : ''}</div>` : ''}
           </td>
           <td class="money-right money-mono money-strong">${esc(fmtMoney(h.value, ''))}</td>
           <td class="money-right money-mono ${pctCls}">${esc(fmtPct(h.pnlPct))}</td>
@@ -2269,13 +2287,15 @@
   }
 
   // Every source "Sync All" walks, in order. Thndr has no API, so its endpoint
-  // answers {skipped: true} unless holdings are posted (see openThndrModal).
+  // answers {skipped: true} unless holdings are posted (see openThndrModal);
+  // "EGX prices" then reprices those holdings from delayed public quotes.
   const SYNC_ALL_STEPS = [
     { path: '/api/money/sync-binance', label: 'Binance' },
     { path: '/api/money/sync-bybit', label: 'Bybit' },
     { path: '/api/money/sync-h1', label: 'HackerOne' },
     { path: '/api/money/sync-ywh', label: 'YesWeHack' },
     { path: '/api/money/sync-thndr', label: 'Thndr' },
+    { path: '/api/money/sync-egx', label: 'EGX prices' },
   ];
 
   // Force-syncs every source one after another. A failing or unconfigured
@@ -2797,6 +2817,7 @@
   window.MoneyPage = {
     parseThndrInput,
     holdingsToText,
+    holdingsMeta,
     fxRate,
     toUsd,
     txKind,

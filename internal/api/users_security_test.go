@@ -154,6 +154,7 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodPost, "/api/money/sync-bybit"},
 		{http.MethodPost, "/api/money/sync-h1"},
 		{http.MethodPost, "/api/money/sync-thndr"},
+		{http.MethodPost, "/api/money/sync-egx"},
 		{http.MethodPost, "/api/money/import-csv"},
 		{http.MethodPost, "/api/accounts/1/money-share"},
 	} {

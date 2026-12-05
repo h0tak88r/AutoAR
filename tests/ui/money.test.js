@@ -18,7 +18,7 @@ function load() {
 }
 
 const {
-  parseThndrInput, holdingsToText, fxRate, toUsd, monthlyBountySeries, yearlyBountySeries,
+  parseThndrInput, holdingsToText, holdingsMeta, fxRate, toUsd, monthlyBountySeries, yearlyBountySeries,
   monthlyIncomeExpense, incomeBySource, expenseCategory, expenseByCategory, incomeStats,
   filterTransactions, importEndpointFor, renderSummaryCards, renderAnalyticsCards,
   platformKeyOf, platformDisplayOf, txKind,
@@ -571,4 +571,19 @@ test('Stocks summary renders its P&L markup while other subtitles stay escaped',
   assert.doesNotMatch(html, /&lt;span class=/);
   assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
   assert.ok(!html.includes('<img src=x onerror=alert(1)>'));
+});
+
+test('holdings meta shows price freshness: delayed EGX quotes vs a manual snapshot', () => {
+  assert.equal(holdingsMeta([]), 'no positions');
+  const manual = holdingsMeta([{ ticker: 'ABUK', value: 1000 }, { ticker: 'ETEL', value: 500.5 }]);
+  assert.equal(manual, '2 positions · 1,500.50 EGP · manual snapshot');
+  // The newest stamp wins; a position the refresh could not price has none.
+  const priced = holdingsMeta([
+    { ticker: 'ABUK', value: 1000, priceAt: '2026-12-04T10:00:00Z' },
+    { ticker: 'ETEL', value: 500, priceAt: '2026-12-05T12:30:00Z' },
+    { ticker: 'XYZ', value: 10, priceAt: '' },
+  ]);
+  const d = new Date('2026-12-05T12:30:00Z');
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  assert.equal(priced, `3 positions · 1,510.00 EGP · prices ${String(d.getDate()).padStart(2, '0')} Dec 2026, ${hhmm} (15-min delayed)`);
 });

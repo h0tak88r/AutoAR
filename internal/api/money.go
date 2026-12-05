@@ -97,6 +97,13 @@ type MoneyHolding struct {
 	PnlEgp float64 `json:"pnl_egp"`
 	Weight float64 `json:"weight"`
 	Notes  string  `json:"notes"`
+	// AvgCost is the average cost per share. A manual snapshot leaves it 0;
+	// the EGX price refresh derives it once from (value − P&L) / shares.
+	AvgCost float64 `json:"avg_cost,omitempty"`
+	// Price/PriceAt are set by the automatic EGX refresh (per-share quote and
+	// when it was taken); a manual snapshot carries neither.
+	Price   float64 `json:"price,omitempty"`
+	PriceAt string  `json:"price_at,omitempty"`
 }
 
 // MoneyNetWorth is one historical net worth snapshot.
@@ -467,7 +474,8 @@ const moneySyncTick = time.Hour
 // StartMoneySyncScheduler keeps the API-backed accounts (Binance, HackerOne,
 // Bybit) fresh without anyone pressing "Sync": shortly after boot and then on
 // every tick it refreshes each configured source whose last sync is older than
-// moneySyncCooldown. Thndr has no API and is only ever updated by hand.
+// moneySyncCooldown. Thndr has no API: its share counts are updated by hand,
+// and the EGX step reprices them from public quotes every few hours.
 func StartMoneySyncScheduler() {
 	// One-time ledger categorisation runs immediately at boot while the sync
 	// loop below waits for the app to settle.
@@ -495,6 +503,7 @@ func runMoneySyncAll() {
 	utils.GuardedRun("money-sync:hackerone", moneyAutoSyncH1)
 	utils.GuardedRun("money-sync:bybit", moneyAutoSyncBybit)
 	utils.GuardedRun("money-sync:yeswehack", moneyAutoSyncYWH)
+	utils.GuardedRun("money-sync:egx", moneyAutoRefreshEGX)
 	utils.GuardedRun("money-sync:budget", moneyCheckBudgetAlerts)
 }
 
@@ -2249,17 +2258,22 @@ func apiMoneySyncThndr(c *gin.Context) {
 	notes := "Updated manually (no Thndr API)"
 	var count, upserted, removed int
 	if len(body.Holdings) > 0 {
+		moneyHoldingsMu.Lock()
 		stored, err := loadMoneyJSON[MoneyHolding](moneyHoldingsKey)
 		if err != nil {
+			moneyHoldingsMu.Unlock()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		merged, up, rm, err := moneyApplyThndrHoldings(moneyNonNil(stored), body.Holdings)
 		if err != nil {
+			moneyHoldingsMu.Unlock()
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if err := saveMoneyJSON(moneyHoldingsKey, merged); err != nil {
+		err = saveMoneyJSON(moneyHoldingsKey, merged)
+		moneyHoldingsMu.Unlock()
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -3054,6 +3068,8 @@ func apiMoneyUpsertHolding(c *gin.Context) {
 		return
 	}
 
+	moneyHoldingsMu.Lock()
+	defer moneyHoldingsMu.Unlock()
 	holdings, err := loadMoneyJSON[MoneyHolding](moneyHoldingsKey)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

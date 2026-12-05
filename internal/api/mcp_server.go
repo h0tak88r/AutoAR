@@ -249,10 +249,10 @@ var mcpTools = []mcpTool{
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids (action=agent, max 25)"},
 		}, "action")},
 	{Name: "money",
-		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|all) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}).",
+		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}).",
 		InputSchema: obj(map[string]any{
 			"action":    strProp("overview | sync | accounts | add_transaction | add_account | import_relay"),
-			"source":    strProp("sync source: binance | bybit | h1 | ywh | all (action=sync)"),
+			"source":    strProp("sync source: binance | bybit | h1 | ywh | egx | all (action=sync)"),
 			"payload":   map[string]any{"type": "object", "description": "local relay payload: source=binance|bybit, canonical USDT crypto account, and normalized transactions with stable external_id values (action=import_relay)"},
 			"entry":     strProp("transaction description (action=add_transaction)"),
 			"type":      strProp("transaction type: Bounty | Crypto | Stocks | Transfer | Expense (action=add_transaction)"),
@@ -1126,6 +1126,15 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 					return map[string]any{"ok": false, "error": err.Error()}
 				}
 				return map[string]any{"ok": true, "total_eur": total, "accounts": n}
+			})
+		}
+		if source == "all" || source == "" || source == "egx" {
+			syncOne("egx", func() map[string]any {
+				res, err := moneyRefreshEGXPrices(true)
+				if err != nil {
+					return map[string]any{"ok": false, "error": err.Error()}
+				}
+				return res
 			})
 		}
 		return mcpText(mcpJSON(results))
