@@ -65,6 +65,9 @@ test-*
 !tests/ui/
 !tests/ui/*.test.js
 !tests/test_money_relay.py
+# Synthetic QNB statement fixture (fake data) for money_qnb_test.go.
+!internal/api/testdata/
+!internal/api/testdata/qnb_statement_sample.xls
 tmp_*
 
 # Secrets and API keys (but allow keyhack module and scripts)

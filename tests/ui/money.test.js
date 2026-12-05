@@ -130,6 +130,8 @@ test('pre-fill text round-trips through the parser (sorted by value)', () => {
 
 test('one Import button routes PDFs to the statement parser and CSVs to the ledger importer', () => {
   assert.equal(importEndpointFor('statement.PDF').path, '/api/money/import-statement');
+  assert.equal(importEndpointFor('QNB bebasta account statement.xls').path, '/api/money/import-qnb');
+  assert.equal(importEndpointFor('book.xlsx'), null);
   assert.equal(importEndpointFor('ledger.csv').path, '/api/money/import-csv');
   assert.equal(importEndpointFor('money.CSV').path, '/api/money/import-csv');
   assert.equal(importEndpointFor('ledger.tsv'), null);
@@ -586,4 +588,26 @@ test('holdings meta shows price freshness: delayed EGX quotes vs a manual snapsh
   const d = new Date('2026-12-05T12:30:00Z');
   const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   assert.equal(priced, `3 positions · 1,510.00 EGP · prices ${String(d.getDate()).padStart(2, '0')} Dec 2026, ${hhmm} (15-min delayed)`);
+});
+
+test('QNB statement rows: wires are income, ETRANSFER and fees are spending, nsave ACH is a transfer', () => {
+  const qnb = (o) => tx(Object.assign({ platform: 'qnb', account: 'QNB', status: 'Completed' }, o));
+  const rows = [
+    qnb({ date: '2026-10-25', type: 'Deposit', entry: 'Wire from Yes We Hack', notes: 'Incoming wire transfer', amount: 210.4 }),
+    qnb({ date: '2026-10-25', type: 'Withdrawal', entry: 'QNB incoming wire fee', notes: 'Bank charge on an incoming wire', amount: -1 }),
+    qnb({ date: '2026-11-01', type: 'Withdrawal', entry: 'ETRANSFER to EGP account', notes: 'Moved to the EGP account it is spent from', amount: -120 }),
+    qnb({ date: '2026-12-02', type: 'Deposit', entry: 'ACH transfer from nsave', notes: 'Internal transfer from nsave', amount: 25.25 }),
+  ];
+  assert.deepEqual(Array.from(rows, (r) => txKind(r)), ['income', 'expense', 'expense', 'transfer']);
+  assert.equal(platformKeyOf(rows[0]), 'qnb');
+  assert.equal(platformDisplayOf(rows[0]), 'qnb');
+  assert.equal(expenseCategory(rows[1]), 'Payment fees');
+  assert.equal(expenseCategory(rows[2]), 'EGP account');
+  assert.deepEqual(Array.from(incomeBySource(rows), (s) => `${s.name}:${s.total}`), ['QNB:210.4']);
+  assert.deepEqual(Array.from(expenseByCategory(rows), (s) => `${s.name}:${s.total}`), ['Payment fees:1', 'EGP account:120']);
+  // A payout wire is cash income, not a second bounty: bounty charts use the awards.
+  assert.deepEqual(Array.from(monthlyBountySeries(rows)), []);
+  // The nsave leg of the same move is internal too, once it names QNB.
+  const nsaveLeg = tx({ date: '2026-12-01', type: 'Withdrawal', platform: 'nsave', account: 'nsave', entry: 'Transfer to QNB', amount: -25.25 });
+  assert.equal(txKind(nsaveLeg), 'transfer');
 });

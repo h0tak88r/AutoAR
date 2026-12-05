@@ -370,7 +370,7 @@
   // says internal/self) is one leg of a move between pockets, never external
   // cash income or spending. Naming only its own platform — an ordinary
   // "Binance deposit" — is not evidence of an internal move.
-  const OWNED_ACCOUNTS = ['binance', 'bybit', 'nsave'];
+  const OWNED_ACCOUNTS = ['binance', 'bybit', 'nsave', 'qnb'];
 
   function ownedAccountsIn(text) {
     const hay = String(text || '').toLowerCase();
@@ -401,7 +401,7 @@
     if (!isCashFlowCompleted(t) || num(t.amount) <= 0 || isExplicitTransfer(t) || isInternalOwnedTransfer(t)) return false;
     const ty = String(t.typeLower || '');
     const source = isNSave(t) ? 'nsave' : platformKeyOf(t);
-    if (source !== 'binance' && source !== 'bybit' && source !== 'nsave') return false;
+    if (source !== 'binance' && source !== 'bybit' && source !== 'nsave' && source !== 'qnb') return false;
     if (ty.indexOf('deposit') !== -1) return true;
     // The backend recategorises qualifying nsave ACH deposits as Bounty. They
     // remain nsave cash arrivals even though their display type has changed.
@@ -424,7 +424,9 @@
     if (!isCashFlowCompleted(t) || num(t.amount) >= 0 || isExplicitTransfer(t) || isInternalOwnedTransfer(t) || isNSaveCryptoMovement(t)) return false;
     const ty = String(t.typeLower || '');
     const source = isNSave(t) ? 'nsave' : platformKeyOf(t);
-    if (source === 'binance' || source === 'bybit') return ty.indexOf('withdraw') !== -1;
+    // QNB debits leave for the EGP account they are spent from, or are bank
+    // fees: both count as spending.
+    if (source === 'binance' || source === 'bybit' || source === 'qnb') return ty.indexOf('withdraw') !== -1;
     if (source !== 'nsave') return false;
     return ['expense', 'withdraw', 'debit', 'bill', 'payment', 'purchase', 'fee']
       .some((kind) => ty.indexOf(kind) !== -1);
@@ -464,7 +466,7 @@
   function isDirectBountyIncome(t) {
     if (!isBountyIncome(t) || isNSaveBountyDeposit(t)) return false;
     if (String(t.typeLower || '').indexOf('bounty') === -1) return false;
-    return ['binance', 'bybit', 'nsave'].indexOf(platformKeyOf(t)) === -1;
+    return ['binance', 'bybit', 'nsave', 'qnb'].indexOf(platformKeyOf(t)) === -1;
   }
 
   // monthSequence lists every YYYY-MM between two keys, inclusive, so charts
@@ -564,11 +566,12 @@
     if (p.indexOf('binance') !== -1) return 'binance';
     if (p.indexOf('bybit') !== -1) return 'bybit';
     if (p.indexOf('nsave') !== -1 || a.indexOf('nsave') !== -1) return 'nsave';
+    if (p === 'qnb' || a === 'qnb') return 'qnb';
     return 'other';
   }
 
   const PLATFORM_DISPLAY = {
-    binance: 'Binance', bybit: 'Bybit', nsave: 'nsave',
+    binance: 'Binance', bybit: 'Bybit', nsave: 'nsave', qnb: 'QNB',
     h1: 'H1', ywh: 'YWH', bc: 'Bugcrowd', it: 'Intigriti',
   };
 
@@ -585,10 +588,10 @@
   }
 
   const SOURCE_LABELS = {
-    binance: 'Binance', bybit: 'Bybit', nsave: 'nsave',
+    binance: 'Binance', bybit: 'Bybit', nsave: 'nsave', qnb: 'QNB',
   };
   const SOURCE_COLORS = {
-    Binance: '#f59e0b', Bybit: '#f97316', nsave: '#3b82f6',
+    Binance: '#f59e0b', Bybit: '#f97316', nsave: '#3b82f6', QNB: '#8b5cf6',
   };
 
   // incomeBySource sums only general cash income (USD), biggest first.
@@ -613,6 +616,7 @@
     { name: 'AI', color: '#a855f7', match: ['claude', 'anthropic', 'openai', 'chatgpt', 'deepseek', 'gemini', 'cursor', 'perplexity'] },
     { name: 'Gaming', color: '#f97316', match: ['codashop', 'my.games', 'steam', 'playstation', 'xbox', 'nintendo'] },
     { name: 'Payment fees', color: '#eab308', match: ['paypal', 'fee', 'charge', 'commission'] },
+    { name: 'EGP account', color: '#14b8a6', match: ['egp account'] },
     { name: 'Exchange withdrawals', color: '#6b7280', match: ['binance', 'bybit', 'transfer', 'withdraw'] },
   ];
   const OTHER_SPEND = { name: 'Other', color: '#9ca3af' };
@@ -708,6 +712,7 @@
     { key: 'it', label: 'Intigriti' },
     { key: 'binance', label: 'Binance' },
     { key: 'bybit', label: 'Bybit' },
+    { key: 'qnb', label: 'QNB' },
   ];
 
   // _txFilter holds the active ledger filters; render() re-runs on change.
@@ -1354,10 +1359,10 @@
           <button class="btn btn-ghost" id="money-sync-ywh" type="button" title="Force-refresh YesWeHack bounty earnings">Sync YWH</button>
           <button class="btn btn-ghost" id="money-sync-h1" type="button" title="Force-refresh HackerOne bounty earnings">Sync H1</button>
           <button class="btn btn-ghost" id="money-sync-thndr" type="button" title="Thndr has no API — paste your holdings">Sync Thndr</button>
-          <button class="btn btn-ghost" id="money-import-statement" type="button" title="Import a PDF bank statement or a CSV ledger export — duplicate rows are skipped">Import</button>
+          <button class="btn btn-ghost" id="money-import-statement" type="button" title="Import an nsave PDF statement, a QNB .xls statement or a CSV ledger export — duplicate rows are skipped">Import</button>
           <button class="btn btn-ghost" id="money-export-csv" type="button" title="Download every transaction as a CSV file">Export CSV</button>
           <button class="btn btn-ghost" id="money-recategorize" type="button" title="Re-run the nsave categorisation rules over every transaction (bounties, income, expenses, transfers)">Recategorize</button>
-          <input id="money-import-file" type="file" accept="application/pdf,.pdf,text/csv,.csv" hidden>
+          <input id="money-import-file" type="file" accept="application/pdf,.pdf,application/vnd.ms-excel,.xls,text/csv,.csv" hidden>
           <button class="btn btn-primary" id="money-add-tx" type="button">+ Transaction</button>
         </div>
       </div>
@@ -2078,7 +2083,7 @@
           <div class="money-field">
             <label for="money-tx-platform">Platform</label>
             <select id="money-tx-platform" name="platform">
-              ${['HackerOne', 'YesWeHack', 'Bugcrowd', 'Intigriti', 'Thndr', 'Bybit', 'Binance', 'nsave', 'Other']
+              ${['HackerOne', 'YesWeHack', 'Bugcrowd', 'Intigriti', 'Thndr', 'Bybit', 'Binance', 'nsave', 'QNB', 'Other']
                 .map((v) => `<option value="${v}">${v}</option>`).join('')}
             </select>
           </div>
@@ -2205,11 +2210,13 @@
   }
 
   // Routes the one Import control by extension: a PDF keeps the nsave
-  // statement parser, a CSV goes to the ledger importer. Anything else is
-  // refused client-side so the server never sees an unsupported upload.
+  // statement parser, an Excel 97 .xls is a QNB account statement, and a CSV
+  // goes to the ledger importer. Anything else is refused client-side so the
+  // server never sees an unsupported upload.
   function importEndpointFor(filename) {
     const name = String(filename || '').toLowerCase().trim();
     if (name.endsWith('.pdf')) return { path: '/api/money/import-statement', label: 'Statement' };
+    if (name.endsWith('.xls')) return { path: '/api/money/import-qnb', label: 'QNB statement' };
     if (name.endsWith('.csv')) return { path: '/api/money/import-csv', label: 'CSV' };
     return null;
   }
@@ -2222,7 +2229,7 @@
     if (!file) return;
     const target = importEndpointFor(file.name);
     if (!target) {
-      window.showToast('error', 'Unsupported file', 'Choose a PDF statement or a CSV export.');
+      window.showToast('error', 'Unsupported file', 'Choose an nsave PDF statement, a QNB .xls statement or a CSV export.');
       if (input) input.value = '';
       return;
     }

@@ -250,7 +250,11 @@ func moneySummaryFor(accounts []MoneyAccount, snapshots []MoneyNetWorth) MoneySu
 				summary.StocksEgp += a.Balance
 			}
 		case "USD":
-			summary.BountiesUsd += a.Balance
+			// USD balances are bounty earnings, except bank and cash accounts
+			// (e.g. QNB), which still count toward the total.
+			if !strings.Contains(kind, "bank") && !strings.Contains(kind, "cash") {
+				summary.BountiesUsd += a.Balance
+			}
 			summary.TotalEgp += a.Balance * rate
 		case "USDT", "USDC", "BUSD", "FDUSD":
 			summary.CryptoUsdt += a.Balance
@@ -504,6 +508,7 @@ func runMoneySyncAll() {
 	utils.GuardedRun("money-sync:bybit", moneyAutoSyncBybit)
 	utils.GuardedRun("money-sync:yeswehack", moneyAutoSyncYWH)
 	utils.GuardedRun("money-sync:egx", moneyAutoRefreshEGX)
+	utils.GuardedRun("money-sync:qnb-reminder", moneyQNBReminderCheck)
 	utils.GuardedRun("money-sync:budget", moneyCheckBudgetAlerts)
 }
 
