@@ -198,8 +198,14 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha' || '' }}
-          cache-to: ${{ runner.environment == 'github-hosted' && 'type=gha,mode=min' || '' }}
+          # Full layer cache (mode=max) as a separate tag in the same public GHCR
+          # package. mode=min cached only final-image layers, so the builder stage
+          # (trufflehog/puredns, the nuclei/katana/naabu module tree, CGO) rebuilt
+          # cold every release (~11 min). The registry cache keeps builder layers,
+          # does not compete with CI for the 10 GB Actions cache, and public package
+          # storage/bandwidth is free. It holds only public source and tools.
+          cache-from: ${{ runner.environment == 'github-hosted' && format('type=registry,ref=ghcr.io/{0}/autoar:buildcache', github.repository_owner) || '' }}
+          cache-to: ${{ runner.environment == 'github-hosted' && format('type=registry,ref=ghcr.io/{0}/autoar:buildcache,mode=max,image-manifest=true,oci-mediatypes=true', github.repository_owner) || '' }}
           # Single platform: CGO + Dockerfile are tuned for amd64; add arm64 when cross-build is verified.
           platforms: linux/amd64
           # Publish a plain single-arch image manifest instead of a manifest list +
