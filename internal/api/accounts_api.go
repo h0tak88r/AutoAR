@@ -43,6 +43,7 @@ func apiListBBPAccounts(c *gin.Context) {
 		PasswordSet bool   `json:"password_set"`
 		TOTPSet     bool   `json:"totp_set"`
 		Enabled     bool   `json:"enabled"`
+		MoneyShare  int    `json:"money_share"`
 	}
 	out := make([]acctOut, 0, len(rows))
 	for _, r := range rows {
@@ -50,7 +51,7 @@ func apiListBBPAccounts(c *gin.Context) {
 			ID: r.ID, Platform: r.Platform, Label: r.Label, Username: r.Username,
 			TokenMask: maskSecret(r.Token), TokenSet: r.Token != "",
 			Email: r.Email, PasswordSet: r.Password != "", TOTPSet: r.TOTPSecret != "",
-			Enabled: r.Enabled,
+			Enabled: r.Enabled, MoneyShare: r.MoneyShare,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"accounts": out})
@@ -180,6 +181,40 @@ func apiToggleBBPAccount(c *gin.Context) {
 	invalidateConfigPayloadCache()
 	audit(c, "account.toggle", bbpAccountName(id), "enabled="+strconv.FormatBool(b.Enabled))
 	c.JSON(http.StatusOK, gin.H{"id": id, "enabled": b.Enabled})
+}
+
+// POST /api/accounts/:id/money-share — set the percentage (0-100) of this
+// account's bounties counted in Money: 100 = own account, 50 = shared/collab,
+// 0 = someone else's account (never synced into Money).
+func apiSetBBPAccountMoneyShare(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	var b struct {
+		MoneyShare *int `json:"money_share"`
+	}
+	if err := c.ShouldBindJSON(&b); err != nil || b.MoneyShare == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "money_share is required"})
+		return
+	}
+	share := *b.MoneyShare
+	if share < 0 || share > 100 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "money_share must be between 0 and 100"})
+		return
+	}
+	if err := db.SetBBPAccountMoneyShare(id, share); err != nil {
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	invalidateConfigPayloadCache()
+	audit(c, "account.money_share", bbpAccountName(id), "money_share="+strconv.Itoa(share))
+	c.JSON(http.StatusOK, gin.H{"id": id, "money_share": share})
 }
 
 // DELETE /api/accounts/:id — remove an account.

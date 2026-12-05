@@ -155,6 +155,7 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodPost, "/api/money/sync-h1"},
 		{http.MethodPost, "/api/money/sync-thndr"},
 		{http.MethodPost, "/api/money/import-csv"},
+		{http.MethodPost, "/api/accounts/1/money-share"},
 	} {
 		if w := req(t, r, rt.method, rt.path, viewerTok, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s = %d, want 403", rt.method, rt.path, w.Code)

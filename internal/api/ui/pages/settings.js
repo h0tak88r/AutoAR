@@ -735,7 +735,28 @@
  parts.push(a.token_set ? (a.platform === 'bc' ? 'session ' : 'token ') + escValue(a.token_mask || '••••') : (a.platform === 'bc' ? 'no session yet' : 'no token'));
  if (a.password_set && (a.platform === 'bc' || a.platform === 'ywh')) parts.push(a.totp_set ? 'auto sign-in · 2FA' : 'auto sign-in');
  else if (a.platform === 'h1' && a.totp_set) parts.push('2FA code ready');
+ const share = acctMoneyShare(a);
+ if (a.platform === 'ywh' && share !== 100) parts.push(share === 0 ? 'not counted in Money' : `Money ${share}%`);
  return parts.join(' · ');
+ }
+
+ // acctMoneyShare is the percentage of an account's bounties counted in Money
+ // (100 own, 50 shared, 0 someone else's). Older servers omit it: treat as 100.
+ function acctMoneyShare(a) {
+ const n = Number(a && a.money_share);
+ return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 100;
+ }
+
+ // Money share picker for YesWeHack rows (the only multi-account Money source).
+ function acctMoneyShareControl(a) {
+ if (a.platform !== 'ywh') return '';
+ const share = acctMoneyShare(a);
+ const presets = [100, 75, 50, 25, 0];
+ if (!presets.includes(share)) presets.push(share);
+ const opts = presets.sort((x, y) => y - x)
+ .map((v) => `<option value="${v}"${v === share ? ' selected' : ''}>${v === 0 ? 'Money 0% (not mine)' : `Money ${v}%`}</option>`)
+ .join('');
+ return `<select class="acct-share" aria-label="Share of ${escValue(a.label)} bounties counted in Money" title="Share of this account's bounties counted in Money: 100% own, 50% shared, 0% someone else's" onchange="window.SettingsPage.setAccountMoneyShare(${a.id}, this.value, this)">${opts}</select>`;
  }
 
  // HackerOne web sessions — moved here from the retired Credentials tab. H1
@@ -972,6 +993,7 @@
  ? `<button class="acct-copy" onclick="window.SettingsPage.copyAccountField(${a.id}, 'password', this)" title="Copy password to clipboard">⧉ Pass</button>`
  : '')}
  ${a.totp_set ? `<button class="acct-copy" onclick="window.SettingsPage.copyAccountTOTP(${a.id}, this)" title="Generate the current 2FA code and copy it">⧉ 2FA code</button>` : ''}
+ ${acctMoneyShareControl(a)}
  <button class="acct-toggle ${a.enabled ? 'on' : 'off'}" onclick="window.SettingsPage.toggleAccount(${a.id}, ${a.enabled ? 'false' : 'true'})">${a.enabled ? 'On' : 'Off'}</button>
  <button class="acct-del" title="Delete" onclick="window.SettingsPage.deleteAccount(${a.id})">Del</button>
  </div>`;
@@ -1120,6 +1142,23 @@
  await loadSettingsAccounts();
  } catch (e) {
  window.showToast('error', 'Toggle failed', e.message);
+ }
+ }
+
+ async function setAccountMoneyShare(id, value, el) {
+ const share = Math.min(100, Math.max(0, parseInt(value, 10)));
+ if (Number.isNaN(share)) return;
+ if (el) el.disabled = true;
+ try {
+ await window.apiPost(`/api/accounts/${id}/money-share`, { money_share: share });
+ window.showToast('success', 'Money share saved', share === 0
+ ? 'This account is no longer counted in Money. Sync YWH to update the ledger.'
+ : `${share}% of this account's bounties count in Money. Sync YWH to update the ledger.`);
+ await loadSettingsAccounts();
+ } catch (e) {
+ window.showToast('error', 'Money share failed', e.message);
+ // Re-render from the server so the picker never shows an unsaved share.
+ await loadSettingsAccounts();
  }
  }
 
@@ -2367,6 +2406,7 @@
  cancelEditAccount,
  saveEditAccount,
  toggleAccount,
+ setAccountMoneyShare,
  deleteAccount,
  checkAccount,
  checkAllAccounts,

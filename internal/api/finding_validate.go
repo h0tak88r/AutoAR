@@ -27,8 +27,9 @@ const findingValidateMaxBatch = 25
 
 // Seams for tests.
 var (
-	agentValidateFn = aiagent.Validate
-	fvNotify        = utils.SendMonitorWebhook
+	agentValidateFn    = aiagent.Validate
+	fvNotify           = utils.SendMonitorWebhook
+	fvBeforeQueuedSave = func(int64) {}
 )
 
 var (
@@ -65,12 +66,19 @@ func enqueueFindingValidation(id int64) bool {
 		fvQueueMu.Unlock()
 		return false
 	}
+	// Reserve the id (dedupe), write its "queued" row, and only then hand it to
+	// the worker. A worker that is already running could otherwise pick the id
+	// up and finish it before the queued row lands; that late write would wipe
+	// the verdict and leave the finding stuck as "queued".
 	fvInQueue[id] = true
+	fvQueueMu.Unlock()
+	fvBeforeQueuedSave(id)
+	_ = db.SaveFindingValidation(&db.FindingValidation{FindingID: id, Status: "queued", QueuedAt: time.Now().UTC().Unix()})
+	fvQueueMu.Lock()
 	fvQueue = append(fvQueue, id)
 	start := !fvWorkerOn
 	fvWorkerOn = true
 	fvQueueMu.Unlock()
-	_ = db.SaveFindingValidation(&db.FindingValidation{FindingID: id, Status: "queued", QueuedAt: time.Now().UTC().Unix()})
 	if start {
 		utils.SafeGo("finding-validate:worker", fvWorker)
 	}

@@ -233,6 +233,7 @@ type DB interface {
 	ListBBPAccounts(platform string) ([]BBPAccount, error)
 	UpsertBBPAccount(a BBPAccount) (int64, error)
 	SetBBPAccountEnabled(id int64, enabled bool) error
+	SetBBPAccountMoneyShare(id int64, share int) error
 	UpdateBBPAccountToken(id int64, token string) error
 	DeleteBBPAccount(id int64) error
 
@@ -284,6 +285,12 @@ type BBPAccount struct {
 	TOTPSecret string    `json:"totp_secret"` // base32 2FA seed, for auto-reauth (YWH)
 	Enabled    bool      `json:"enabled"`
 	CreatedAt  time.Time `json:"created_at"`
+
+	// MoneyShare is the percentage (0-100) of this account's bounties counted
+	// in Money: 100 for the operator's own accounts, 50 for a shared/collab
+	// account, 0 for an account that belongs to someone else. Upsert never
+	// touches it; only SetBBPAccountMoneyShare does.
+	MoneyShare int `json:"money_share"`
 }
 
 // User is one dashboard login account. Roles: "admin" (full access, can manage
