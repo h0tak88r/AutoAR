@@ -525,7 +525,7 @@ func SetupAPI() *gin.Engine {
 	// section is bookmarkable/shareable with working back/forward (the client
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money"} {
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 
@@ -636,6 +636,14 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/money/transaction", requireAdmin(), apiMoneyAddTransaction)
 		apiGroup.POST("/money/import-statement", requireAdmin(), apiMoneyImportStatement)
 		apiGroup.POST("/money/import-qnb", requireAdmin(), apiMoneyImportQNB)
+		// Tasks board (hunting engagements): admin-only, reads included.
+		apiGroup.GET("/tasks", requireAdmin(), apiListTasks)
+		apiGroup.POST("/tasks", requireAdmin(), apiCreateTask)
+		apiGroup.GET("/tasks/programs", requireAdmin(), apiTaskProgramSuggest)
+		apiGroup.POST("/tasks/:id", requireAdmin(), apiUpdateTask)
+		apiGroup.POST("/tasks/:id/delete", requireAdmin(), apiDeleteTask)
+		apiGroup.POST("/tasks/:id/notes", requireAdmin(), apiAddTaskNote)
+		apiGroup.POST("/tasks/:id/notes/:entry/delete", requireAdmin(), apiDeleteTaskNote)
 		apiGroup.POST("/money/import-csv", requireAdmin(), apiMoneyImportCSV)
 		apiGroup.POST("/money/recategorize", requireAdmin(), apiMoneyRecategorize)
 		apiGroup.POST("/money/account", requireAdmin(), apiMoneyUpsertAccount)

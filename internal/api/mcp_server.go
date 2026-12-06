@@ -266,6 +266,7 @@ var mcpTools = []mcpTool{
 			"balance":        map[string]any{"type": "number", "description": "account balance (action=add_account)"},
 			"acct_type":      strProp("account type: bounty | crypto | stocks | cash (action=add_account)"),
 		}, "action")},
+	mcpTasksTool,
 	{Name: "scan_control",
 		Description: "Control a running or paused scan by scan_id. action=cancel | pause | resume | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
 		InputSchema: obj(map[string]any{
@@ -418,6 +419,10 @@ var mcpAliases = map[string]map[string]string{
 		"add_transaction": "money_add_transaction", "add_account": "money_add_account",
 		"import_relay": "money_import_relay", "import_qnb_statement": "money_import_qnb_statement",
 		"statement_status": "money_statement_status",
+	},
+	"tasks": {
+		"list": "tasks_list", "get": "tasks_get", "add": "tasks_add",
+		"update": "tasks_update", "note": "tasks_note", "link": "tasks_link_findings",
 	},
 }
 
@@ -1031,6 +1036,8 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(res))
 	case "money_statement_status":
 		return mcpText(mcpJSON(map[string]any{"qnb": moneyQNBStatus(time.Now().UTC())}))
+	case "tasks_list", "tasks_get", "tasks_add", "tasks_update", "tasks_note", "tasks_link_findings":
+		return mcpTasksCall(name, args)
 	case "money_overview":
 		accts, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey)
 		if err != nil {

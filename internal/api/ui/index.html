@@ -148,6 +148,10 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M16 15h2"/></svg></span>
  <span>Money Management</span>
  </div>
+ <div class="nav-item" id="nav-tasks" data-label="Tasks">
+ <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg></span>
+ <span>Tasks</span>
+ </div>
 
  <div class="nav-group">
  <div class="nav-item nav-group-head" id="nav-group-system" data-label="System" aria-expanded="false">
@@ -1153,6 +1157,13 @@
  <div class="empty-state"><div class="empty-icon"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></div><div class="empty-title">Loading…</div></div>
  </div><!-- /view-money -->
 
+ <!-- ══════════════════════════════════════════════════════════════════ -->
+ <!-- VIEW: Tasks (hunting engagements board) -->
+ <!-- ══════════════════════════════════════════════════════════════════ -->
+ <div class="view" id="view-tasks">
+ <div class="empty-state"><div class="empty-title">Loading…</div></div>
+ </div><!-- /view-tasks -->
+
  </div><!-- /content -->
  </div><!-- /main -->
 </div><!-- /shell -->
@@ -1335,6 +1346,7 @@
 <script defer src="/ui/pages/r2.js"></script>
 <script defer src="/ui/pages/settings.js"></script>
 <script defer src="/ui/pages/money.js"></script>
+<script defer src="/ui/pages/tasks.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>
 <script defer src="/ui/pages/scan-detail-manifest.js"></script>
 <script defer src="/ui/pages/scan-detail-assets.js"></script>

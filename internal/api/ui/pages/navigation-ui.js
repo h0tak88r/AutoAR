@@ -11,6 +11,7 @@
  monitor: 'Monitor',    r2: 'R2 Storage', settings: 'Settings',
     'report-templates': 'Report Templates',
     money: 'Money Management',
+    tasks: 'Tasks',
  apkauditor: ' APK Auditor',
  ipaauditor: ' IPA Auditor',
  adbauditor: ' ADB Auditor',

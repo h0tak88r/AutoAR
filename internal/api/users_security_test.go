@@ -156,6 +156,13 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodPost, "/api/money/sync-thndr"},
 		{http.MethodPost, "/api/money/sync-egx"},
 		{http.MethodPost, "/api/money/import-qnb"},
+		{http.MethodGet, "/api/tasks"},
+		{http.MethodPost, "/api/tasks"},
+		{http.MethodGet, "/api/tasks/programs"},
+		{http.MethodPost, "/api/tasks/abc"},
+		{http.MethodPost, "/api/tasks/abc/delete"},
+		{http.MethodPost, "/api/tasks/abc/notes"},
+		{http.MethodPost, "/api/tasks/abc/notes/def/delete"},
 		{http.MethodPost, "/api/money/import-csv"},
 		{http.MethodPost, "/api/accounts/1/money-share"},
 	} {
