@@ -205,23 +205,15 @@
  <div class="settings-section" data-tab="platforms">
  <div class="settings-section-header"> Bug Bounty Platform Accounts</div>
  <div class="settings-section-description">
- The single source for HackerOne, Bugcrowd, Intigriti and YesWeHack credentials — all
- stored in the database and surviving redeploys. Add one or more accounts per platform;
- every <strong>enabled</strong> account is queried and the programs, domains and scope
- are merged (deduplicated). Each account shows a live <strong>validity</strong> tag.
- Any credential you had in the old single-key fields was imported here automatically.
- <br><em>Bugcrowd</em> sessions expire too — add <strong>email + password</strong> and the
- <strong>2FA secret</strong> and AutoAR signs in again whenever the session stops working. A
- pasted <code>_bugcrowd_session</code> cookie value (DevTools Cookies) still works on its own.
- <br><em>YesWeHack</em> JWTs expire quickly — add <strong>email + password</strong> (and the
- <strong>2FA secret</strong> if 2FA is on) and the tool re-authenticates to refresh the JWT
- automatically when it goes stale. Leave the Token field blank to use email/password.
+ Every platform login in one place, stored in the database. Add one or more accounts per
+ platform: every <strong>enabled</strong> account is queried and its programs and scope are
+ merged. Each account shows a live <strong>validity</strong> tag, and each platform says what
+ its login is used for. Secrets are never shown; leave a secret blank when editing to keep it.
  </div>
  <div class="settings-section-body">
  <div id="settings-accounts-manager" style="padding:8px 24px 16px;">
  <div style="color:var(--text-muted);font-size:13px;">Loading accounts…</div>
  </div>
- <div id="settings-h1-sessions" style="padding:0 24px 16px;"></div>
  </div>
  </div>
 
@@ -266,39 +258,6 @@
  </div>
  </div>
 
- <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header"> bugbounty.sa Programs</div>
- <div class="settings-section-description">
- <strong>bugbounty.sa</strong> (the Saudi national bug-bounty platform) publishes no API, so
- AutoAR cannot discover its programs the way it discovers HackerOne's or YesWeHack's. Instead it
- reads them from your <strong>Notion database</strong> — one row per program, with its name,
- program URL and scope lines. Importing replaces the <code>sa</code> catalog source, so a program
- you delete in Notion leaves AutoAR on the next import, and a scope line you add arrives on it.
- <br>App-store links in a Scope cell become <em>mobile assets</em>, never scope hosts
- (<code>play.google.com</code> is Google's). A wildcard inside a label
- (<code>*-sa-dev-*.example.com</code>) is kept on the program but matches no host — narrowing it
- would claim scope the program never published.
- <br>Your portal login belongs in <strong>Bug Bounty Platform Accounts</strong> above, and the
- programs' test credentials in the <strong>Credentials</strong> view.
- </div>
- <div class="settings-section-body">
- ${tokenRow('Notion integration token', 'Create an internal integration at <a href="https://www.notion.so/profile/integrations" target="_blank" rel="noopener">notion.so/profile/integrations</a>, then <strong>share the database with it</strong> (••• → Connections) — an unshared database returns 404.', 'sa-notion-token-input', 'window.SettingsPage.saveNotionToken()', 'ntn_...', cfg.sa_notion_token_set)}
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Program database</div>
- <div class="settings-hint">The database holding the programs — paste its id or just the Notion link. ${cfg.sa_notion_db_set ? '<span class="badge badge-done">configured</span>' : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <div style="display:flex;gap:8px;">
- <input type="text" id="sa-notion-db-input" value="" placeholder="${cfg.sa_notion_db_set ? '••••••• (saved — paste to replace)' : 'database id, or the full Notion link'}" class="form-control premium-input" style="flex:1;">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveBBSADatabase()">Save</button>
- </div>
- <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
- <button class="btn btn-secondary" onclick="window.SettingsPage.refreshBBSAPrograms()" ${cfg.sa_notion_token_set && cfg.sa_notion_db_set ? '' : 'disabled title="Set the token and the database id first"'}>Import programs now</button>
- <span id="sa-notion-status" style="font-size:11px;color:var(--text-muted);"></span>
- </div>
- </div>
- </div>
  </div>
  </div>
 
@@ -652,8 +611,6 @@
  // Populate the multi-account manager (async — fills the placeholder in-place).
  loadSettingsAccounts();
  if (window.BackupUI && isAdmin) window.BackupUI.renderCard('backup-card');
- wireH1SessionsOnce();
- loadH1Sessions();
  loadMCPStatus();
  // Populate the Users tab (identity + admin-only user manager), async.
  loadUsersPanel();
@@ -705,22 +662,26 @@
  // the results are merged — so one dashboard pulls from all your accounts.
  const ACCT_PLATFORMS = [
  { id: 'h1', name: 'HackerOne', fields: ['username', 'token', 'email', 'password', 'totp_secret'],
- help: 'HackerOne can’t be signed in programmatically — its login sits behind a Cloudflare challenge — so the web session (below) is still captured by hand. Storing the email, password and 2FA secret only makes that faster: hit “2FA code” here instead of reaching for your phone.' },
+ labels: { token: 'API token' },
+ help: 'The API token reads programs and reports. The web session is optional: only credential discovery and claims use it. HackerOne’s sign-in sits behind a Cloudflare challenge, so paste the session by hand; the stored 2FA secret gives you the code (2FA code button).' },
  { id: 'bc', name: 'Bugcrowd', fields: ['token', 'email', 'password', 'totp_secret'],
- labels: { token: 'Session cookie — optional with email/password' },
- help: 'With email, password and the 2FA secret (the base32 seed or otpauth:// URI from Bugcrowd’s authenticator-app setup), AutoAR signs in again whenever the session expires.' },
+ labels: { token: 'Session cookie (optional)' },
+ help: 'With email, password and the 2FA secret, AutoAR signs in again whenever the session expires. A pasted _bugcrowd_session cookie value also works on its own.' },
  { id: 'it', name: 'Intigriti', fields: ['token'] },
- { id: 'ywh', name: 'YesWeHack', fields: ['token', 'email', 'password', 'totp_secret'] },
+ { id: 'ywh', name: 'YesWeHack', fields: ['token', 'email', 'password', 'totp_secret'],
+ labels: { token: 'Token (optional)' },
+ help: 'With email, password (and the 2FA secret if 2FA is on) AutoAR refreshes the short-lived JWT automatically. Leave Token blank to use email and password.' },
  { id: 'bizone', name: 'BI.ZONE', fields: ['token'],
  labels: { token: 'Session cookie — the sessionid value' },
  help: 'BI.ZONE has no public API. Sign in at bugbounty.bi.zone, copy the sessionid cookie’s value from your browser, and paste it here. Re-paste when it expires.' },
  { id: 'sa', name: 'bugbounty.sa', fields: ['email', 'password', 'totp_secret'],
- help: 'The Saudi national bug-bounty platform. It publishes no API, so this login is stored, not used to fetch anything — its programs come from your Notion database (set the Notion token and database id under bugbounty.sa programs). Keeping the login here puts the portal sign-in and this platform’s program test credentials in one place.' },
+ help: 'Your portal login, kept here so it is with your other accounts. Nothing is fetched with it: the programs are added through the ASM MCP programs tool.' },
  ];
- // Friendly placeholders for account fields (esp. the YWH 2FA seed).
+ // Friendly placeholders for account fields. Kept short: a long placeholder is
+ // cut off in the narrow add-form inputs (the "optional" used to be hidden).
  const ACCT_FIELD_LABELS = {
  username: 'Username', token: 'Token', email: 'Email', password: 'Password',
- totp_secret: '2FA secret or otpauth:// URI — optional',
+ totp_secret: '2FA secret (optional)',
  };
 
  function acctFieldLabel(p, f) {
@@ -759,73 +720,101 @@
  return `<select class="acct-share" aria-label="Share of ${escValue(a.label)} bounties counted in Money" title="Share of this account's bounties counted in Money: 100% own, 50% shared, 0% someone else's" onchange="window.SettingsPage.setAccountMoneyShare(${a.id}, this.value, this)">${opts}</select>`;
  }
 
- // HackerOne web sessions — moved here from the retired Credentials tab. H1
- // credential discovery/claim uses a pasted web session per account (not the API
- // token). Lives with the account cards; reuses /api/credentials/h1-session*.
- async function loadH1Sessions() {
- const host = document.getElementById('settings-h1-sessions');
- if (!host) return;
- let sessions = [];
- try { const d = await window.apiFetch('/api/credentials/h1-sessions'); sessions = d.sessions || []; }
- catch (e) { host.innerHTML = ''; return; }
- if (!sessions.length) { host.innerHTML = ''; return; }
- const inp = 'background:var(--bg-raise);border:1px solid var(--border);border-radius:6px;padding:6px 9px;color:var(--text-primary);font-size:11px;box-sizing:border-box;width:100%;';
- const chip = (s) => {
- const m = s.has_session ? (s.status === 'expired' ? ['#f87171', 'rgba(248,113,113,.14)', 'EXPIRED'] : ['#2ecc71', 'rgba(46,204,113,.14)', 'SESSION OK']) : ['var(--text-muted)', 'var(--bg-raise)', 'NO SESSION'];
- return `<span style="font-size:9px;font-weight:700;padding:1px 7px;border-radius:4px;color:${m[0]};background:${m[1]};">${m[2]}</span>`;
- };
- const rows = sessions.map((s) => `<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;">
- <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
- <span style="font-weight:600;color:var(--text-primary);font-size:13px;">${escValue(s.account_label || ('#' + s.account_id))}</span>
- ${chip(s)}
- ${s.username ? `<span style="font-size:11px;color:var(--text-muted);">@${escValue(s.username)}</span>` : ''}
- ${s.has_session && s.updated_at ? `<span style="font-size:11px;color:var(--text-muted);" title="The keepalive re-checks every 6h and keeps the session warm">checked ${escValue((window.UIHelpers && window.UIHelpers.timeAgo) ? window.UIHelpers.timeAgo(s.updated_at * 1000) : '')}</span>` : ''}
- ${s.effective_cred_email ? `<span style="font-size:11px;color:var(--text-muted);" title="${s.cred_email_inherited ? 'Taken from this account\'s Email — inquiry claims are submitted with it' : 'Per-session override'}">${window.uiIcon('mail', 12)} ${escValue(s.effective_cred_email)}${s.cred_email_inherited ? ' <span style="opacity:.7;">(from account)</span>' : ''}</span>` : `<span style="font-size:11px;color:#fbbf24;" title="Inquiry-type programs can't be claimed without an email">${window.uiIcon('warning', 12)} no cred email</span>`}
- <button type="button" class="btn btn-ghost btn-sm" data-h1s-edit="${s.account_id}" style="margin-left:auto;font-size:11px;">${s.has_session ? 'Update session' : 'Set session'}</button>
- ${s.has_session ? `<button type="button" class="btn btn-ghost btn-sm" data-h1s-clear="${s.account_id}" style="font-size:11px;">Clear</button>` : ''}
+ // HackerOne web session, shown inside each enabled HackerOne account row (it
+ // used to be a second list repeating the same accounts). The session is
+ // optional: only credential discovery and claims use it, the API token does
+ // everything else. Reuses /api/credentials/h1-session*.
+ function h1SessionStrip(a, s) {
+ const sess = s || {};
+ const has = !!sess.has_session;
+ const expired = has && sess.status === 'expired';
+ const state = has ? (expired ? ['expired', 'Expired'] : ['active', 'Active']) : ['none', 'Not set'];
+ const notes = [];
+ if (!has) notes.push('optional, only credential claims use it');
+ else {
+ if (sess.updated_at && window.UIHelpers && window.UIHelpers.timeAgo) notes.push(`checked ${escValue(window.UIHelpers.timeAgo(sess.updated_at * 1000))}`);
+ if (sess.effective_cred_email) notes.push(`claims use ${escValue(sess.effective_cred_email)}`);
+ }
+ const id = Number(a.id);
+ const accountEmail = a.email ? escValue(a.email) : 'the account email';
+ return `
+ <div class="acct-session">
+ <span class="acct-session-name">Web session</span>
+ <span class="acct-session-state ${state[0]}">${state[1]}</span>
+ <span class="acct-session-note">${notes.join(' · ')}</span>
+ <button type="button" class="acct-test" data-h1s-edit="${id}" aria-controls="h1sform-${id}">${has ? 'Update' : 'Add session'}</button>
+ ${has ? `<button type="button" class="acct-test" data-h1s-clear="${id}">Clear</button>` : ''}
+ <div class="acct-session-form" id="h1sform-${id}" hidden>
+ <textarea data-h1s-cookie rows="2" class="form-control premium-input" aria-label="HackerOne session" placeholder="Paste “Copy as cURL” of any hackerone.com/graphql request (or just the __Host-session value)"></textarea>
+ <input data-h1s-csrf class="form-control premium-input" aria-label="x-csrf-token" placeholder="x-csrf-token (not needed with a full cURL paste)">
+ <input data-h1s-email class="form-control premium-input" aria-label="Claims email" value="${escValue(sess.cred_email || '')}" placeholder="Claims email (optional, defaults to ${accountEmail})">
+ <button type="button" class="btn btn-primary acct-add-btn" data-h1s-save="${id}">Save session</button>
  </div>
- <div id="h1sform-${s.account_id}" style="display:none;flex-direction:column;gap:6px;margin-top:8px;">
- <textarea data-h1s-cookie rows="2" placeholder="Paste &quot;Copy as cURL&quot; of any graphql request — fills both fields. (Or just the __Host-session value.)" style="${inp}resize:vertical;"></textarea>
- <input data-h1s-csrf placeholder="x-csrf-token — leave empty if you pasted the full cURL above" style="${inp}">
- <input data-h1s-email value="${escValue(s.cred_email || '')}" placeholder="cred email override — optional, defaults to the account's Email" style="${inp}">
- <button type="button" class="btn btn-primary btn-sm" data-h1s-save="${s.account_id}" style="align-self:flex-start;font-size:11px;">Save session</button>
- </div>
- </div>`).join('');
- host.innerHTML = `<div style="margin-bottom:8px;"><span style="font-size:13px;font-weight:600;color:var(--text-primary);">HackerOne web sessions</span><div style="font-size:11px;color:var(--text-muted);margin-top:2px;line-height:1.5;">H1 credential discovery/claim uses a pasted <b>web session</b> per account (not the API token) — HackerOne's login is behind a Cloudflare challenge, so it can't be signed in programmatically. Fastest capture: DevTools → Network → right-click any <code>graphql</code> request → <b>Copy as cURL</b>, and paste the whole thing into the session box — the cookie and <code>x-csrf-token</code> are both read from it. AutoAR keeps the session warm and alerts you when it finally expires.</div></div>${rows}`;
+ </div>`;
  }
 
- // One delegated handler on the (persistent) container, wired once.
- function wireH1SessionsOnce() {
- const host = document.getElementById('settings-h1-sessions');
+ // A fetch that never reached the server (offline, connection dropped) rejects
+ // with a TypeError whose text is browser-specific ("Load failed" in Safari);
+ // say plainly that nothing was saved.
+ function saveErrorMessage(e) {
+ if (e && e.name === 'TypeError') return 'Could not reach ASM, so nothing was saved. Check the connection and try again.';
+ return (e && e.message) || String(e);
+ }
+
+ // One delegated handler for the session controls, on the persistent accounts
+ // container (row re-renders replace its children, not the container).
+ function wireH1SessionsOnce(host) {
  if (!host || host._h1sWired) return;
  host._h1sWired = true;
  host.addEventListener('click', async (e) => {
  const ed = e.target.closest('[data-h1s-edit]');
- if (ed) { const f = document.getElementById('h1sform-' + ed.getAttribute('data-h1s-edit')); if (f) f.style.display = f.style.display === 'none' ? 'flex' : 'none'; return; }
+ if (ed) {
+ const f = document.getElementById('h1sform-' + ed.getAttribute('data-h1s-edit'));
+ if (f) { f.hidden = !f.hidden; ed.setAttribute('aria-expanded', String(!f.hidden)); }
+ return;
+ }
  const sv = e.target.closest('[data-h1s-save]');
  if (sv) {
- const id = Number(sv.getAttribute('data-h1s-save')); const f = document.getElementById('h1sform-' + id);
+ const id = Number(sv.getAttribute('data-h1s-save'));
+ const f = document.getElementById('h1sform-' + id);
  const cookie = f.querySelector('[data-h1s-cookie]').value.trim();
  const csrf = f.querySelector('[data-h1s-csrf]').value.trim();
  const email = f.querySelector('[data-h1s-email]').value.trim();
  // A full "Copy as cURL" paste carries the csrf header, so the server can read
  // both from the cookie box — only require the csrf field when it can't.
- if (!cookie) { window.showToast && window.showToast('error', 'Missing session', 'Paste the session cookie, or the whole "Copy as cURL" of a graphql request.'); return; }
- if (!csrf && !/x-csrf-token/i.test(cookie)) { window.showToast && window.showToast('error', 'Missing CSRF token', 'Add the x-csrf-token, or paste the full "Copy as cURL" which includes it.'); return; }
+ if (!cookie) { window.showToast('error', 'Missing session', 'Paste the session cookie, or the whole "Copy as cURL" of a graphql request.'); return; }
+ if (!csrf && !/x-csrf-token/i.test(cookie)) { window.showToast('error', 'Missing CSRF token', 'Add the x-csrf-token, or paste the full "Copy as cURL" which includes it.'); return; }
  sv.disabled = true; sv.textContent = 'Saving…';
- try { await window.apiPost('/api/credentials/h1-session', { account_id: id, session_cookie: cookie, csrf_token: csrf, cred_email: email }); window.showToast && window.showToast('success', 'H1 session saved', 'Used for credential discovery + claim.'); loadH1Sessions(); }
- catch (err) { window.showToast && window.showToast('error', 'Save failed', escValue(err && err.message || String(err))); sv.disabled = false; sv.textContent = 'Save session'; }
+ try {
+ await window.apiPost('/api/credentials/h1-session', { account_id: id, session_cookie: cookie, csrf_token: csrf, cred_email: email });
+ window.showToast('success', 'Session saved', 'Used for credential discovery and claims.');
+ await loadSettingsAccounts();
+ } catch (err) {
+ window.showToast('error', 'Save failed', saveErrorMessage(err));
+ sv.disabled = false; sv.textContent = 'Save session';
+ }
  return;
  }
  const cl = e.target.closest('[data-h1s-clear]');
- if (cl) { if (!confirm('Clear this H1 web session? Claiming for this account stops until you paste a new one.')) return; try { await window.apiPost('/api/credentials/h1-session/delete', { account_id: Number(cl.getAttribute('data-h1s-clear')) }); loadH1Sessions(); } catch (err) { window.showToast && window.showToast('error', 'Clear failed', escValue(err && err.message || String(err))); } return; }
+ if (cl) {
+ const ask = 'Clear this web session? Credential claims for this account stop until you add a new one.';
+ const ok = window.uiConfirm ? await window.uiConfirm(ask) : window.confirm(ask);
+ if (!ok) return;
+ try {
+ await window.apiPost('/api/credentials/h1-session/delete', { account_id: Number(cl.getAttribute('data-h1s-clear')) });
+ await loadSettingsAccounts();
+ } catch (err) { window.showToast('error', 'Clear failed', saveErrorMessage(err)); }
+ }
  });
  }
 
  async function loadSettingsAccounts() {
  const host = document.getElementById('settings-accounts-manager');
  if (!host) return;
+ wireH1SessionsOnce(host);
  let accts = [];
+ // Sessions are a best-effort extra: the account list renders without them.
+ const sessionsReq = window.apiFetch('/api/credentials/h1-sessions').catch(() => null);
  try {
  const data = await window.apiFetch('/api/accounts'); // "" platform = all
  accts = data.accounts || [];
@@ -833,6 +822,10 @@
  host.innerHTML = `<div style="color:var(--accent-amber);font-size:13px;">Failed to load accounts: ${escValue(e.message || String(e))}</div>`;
  return;
  }
+ const sessions = {};
+ const sd = await sessionsReq;
+ for (const row of (sd && sd.sessions) || []) sessions[row.account_id] = row;
+ window.state._h1Sessions = sessions;
  // Cache for in-place re-render (e.g. entering/leaving edit mode) without refetch.
  window.state._accounts = accts;
  renderSettingsAccounts(host, accts);
@@ -996,9 +989,10 @@
  ${acctMoneyShareControl(a)}
  <button class="acct-toggle ${a.enabled ? 'on' : 'off'}" onclick="window.SettingsPage.toggleAccount(${a.id}, ${a.enabled ? 'false' : 'true'})">${a.enabled ? 'On' : 'Off'}</button>
  <button class="acct-del" title="Delete" onclick="window.SettingsPage.deleteAccount(${a.id})">Del</button>
+ ${p.id === 'h1' && a.enabled ? h1SessionStrip(a, (window.state._h1Sessions || {})[a.id]) : ''}
  </div>`;
  }).join('')
- : `<div class="acct-empty">No extra accounts yet — add one below.</div>`;
+ : `<div class="acct-empty">No account yet.</div>`;
  const addFields = p.fields.map((f) => {
  const isSecret = f === 'password' || f === 'token' || f === 'totp_secret';
  const ph = acctFieldLabel(p, f);
@@ -1009,11 +1003,14 @@
  <div class="acct-platform-head">${escValue(p.name)}${list.length ? ` <span class="acct-count">${list.length}</span>` : ''}</div>
  ${p.help ? `<div class="acct-help">${escValue(p.help)}</div>` : ''}
  <div class="acct-list">${rows}</div>
+ <details class="acct-add-wrap"${list.length ? '' : ' open'}>
+ <summary class="acct-add-toggle">Add ${escValue(p.name)} account</summary>
  <div class="acct-add">
  <input id="acct-${p.id}-label" type="text" placeholder="Label (e.g. main, alt)" class="form-control premium-input acct-input">
  ${addFields}
- <button class="btn btn-primary acct-add-btn" onclick="window.SettingsPage.addAccount('${p.id}')">+ Add</button>
+ <button class="btn btn-primary acct-add-btn" onclick="window.SettingsPage.addAccount('${p.id}')">Add</button>
  </div>
+ </details>
  </div>`;
  }).join('');
 
@@ -1074,7 +1071,7 @@
  window.showToast('success', 'Account added', `${label} saved — programs will refresh in the background.`);
  await loadSettingsAccounts();
  } catch (e) {
- window.showToast('error', 'Add failed', e.message);
+ window.showToast('error', 'Add failed', saveErrorMessage(e));
  }
  }
 
@@ -2040,41 +2037,6 @@
  }
 
 
- // bugbounty.sa program source (Notion). The token is a secret and follows the
- // masked-edit rule; the database id is sent as a pointer field, so an explicit
- // empty value turns the source off.
- function saveNotionToken() { return savePlatformToken('notion_token', 'sa-notion-token-input', 'Notion token'); }
-
- async function saveBBSADatabase() {
- const input = document.getElementById('sa-notion-db-input');
- if (!input) return;
- const val = input.value.trim();
- try {
- await postSettings({ bbsa_notion_database_id: val },
- val ? 'Notion program database saved.' : 'Notion program database cleared \u2014 bugbounty.sa will not import.');
- } catch (e) { window.showToast('error', 'Error', e.message); }
- }
-
- // Import now. The result is reported exactly as the server counted it,
- // including the entries that are real scope but cannot be catalog hosts.
- async function refreshBBSAPrograms() {
- const status = document.getElementById('sa-notion-status');
- if (status) status.textContent = 'Reading the Notion database\u2026';
- try {
- const r = await window.apiPost('/api/programs/sa/refresh', {});
- const bits = [`${r.programs} program(s)`, `${r.scope_hosts} scope host(s)`];
- if (r.mobile_assets) bits.push(`${r.mobile_assets} mobile asset(s)`);
- if (r.unsupported_scope_entries) bits.push(`${r.unsupported_scope_entries} entry(ies) that match no host`);
- if (r.skipped_rows) bits.push(`${r.skipped_rows} row(s) skipped (another platform or unnamed)`);
- const msg = bits.join(' \u00b7 ');
- if (status) status.textContent = msg;
- window.showToast('success', 'bugbounty.sa imported', msg);
- } catch (e) {
- if (status) status.textContent = '';
- window.showToast('error', 'Import failed', (e && e.message) || String(e));
- }
- }
-
  function saveBugcrowdToken() { return savePlatformToken('bc_token', 'bc-token-input', 'Bugcrowd token'); }
  function saveIntigritiToken() { return savePlatformToken('it_token', 'it-token-input', 'Intigriti token'); }
  function saveYWHToken() { return savePlatformToken('ywh_token', 'ywh-token-input', 'YesWeHack token'); }
@@ -2413,14 +2375,14 @@
  copyEnvSecret,
  copyAccountField,
  copyAccountTOTP,
+ h1SessionStrip,
+ saveErrorMessage,
+ ACCT_PLATFORMS,
  loadAIProviders,
  saveTimeoutSettings,
  saveWebhookSettings,
  saveR2Settings,
  saveH1Creds,
- saveNotionToken,
- saveBBSADatabase,
- refreshBBSAPrograms,
  saveBugcrowdToken,
  saveIntigritiToken,
  saveYWHToken,

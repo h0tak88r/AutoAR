@@ -4282,10 +4282,66 @@ select.input {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: 8px;
 }
 .acct-input { flex: 1; min-width: 130px; }
 .acct-add-btn { flex-shrink: 0; }
+
+/* add-account form folded behind a disclosure (open when the platform is empty) */
+.acct-add-wrap { margin-top: 4px; }
+.acct-add-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.acct-add-toggle::-webkit-details-marker { display: none; }
+.acct-add-toggle::before { content: '+'; font-weight: 700; }
+.acct-add-wrap[open] > .acct-add-toggle::before { content: '\2212'; }
+.acct-add-toggle:hover { color: var(--text-primary); border-color: var(--accent-cyan-dim, var(--accent-cyan)); }
+.acct-add-toggle:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 1px; }
+
+/* HackerOne web session, inside the account row */
+.acct-session {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block-start: 8px;
+  border-block-start: 1px dashed var(--border);
+}
+.acct-session-name { font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.acct-session-state {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--bg-raise);
+}
+.acct-session-state.active { color: var(--accent-emerald); background: rgba(16, 185, 129, 0.13); border-color: rgba(16, 185, 129, 0.35); }
+.acct-session-state.expired { color: #ef4444; background: rgba(239, 68, 68, 0.13); border-color: rgba(239, 68, 68, 0.35); }
+.acct-session-note { flex: 1 1 160px; min-width: 0; font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.acct-session-form {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.acct-session-form[hidden] { display: none; }
+.acct-session-form textarea { resize: vertical; font-family: 'JetBrains Mono', monospace; font-size: 11px; }
+.acct-session-form .acct-add-btn { align-self: flex-start; }
 
 /* credential validity tag + test controls */
 .acct-status {
