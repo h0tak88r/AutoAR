@@ -8,7 +8,7 @@
 // Monitor. Members see their own scans, triage, assets, the auditors — and the
 // read-only Programs tab (program updates), the one Bug Bounty view they keep.
 const MEMBER_HIDDEN_VIEWS = ['targets', 'program-lookup', 'cve-radar', 'findings', 'ports',
- 'r2', 'report-templates', 'monitor', 'triage', 'ai-agent'];
+ 'r2', 'report-templates', 'monitor', 'triage', 'ai-agent', 'tasks'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 function applyRoleNav(me) {

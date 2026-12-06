@@ -1,0 +1,106 @@
+// Tasks board: card and note rendering is escaped, notes link URLs and
+// finding ids, filters and stats count what the board shows, and the view is
+// wired as an admin-only Workspace page.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const uiDir = path.resolve(__dirname, '../../internal/api/ui');
+const read = (rel) => fs.readFileSync(path.join(uiDir, rel), 'utf8');
+
+function loadTasks() {
+  const window = {};
+  const document = { getElementById: () => null };
+  const ctx = { window, document, console, setTimeout, clearTimeout, URL };
+  vm.runInNewContext(read('pages/html-escape.js'), ctx);
+  window.esc = window.HtmlEscapePage.esc;
+  vm.runInNewContext(read('pages/tasks.js'), ctx);
+  return window.TasksPage;
+}
+
+const base = {
+  id: 'a1', name: 'Acme', platform: 'h1', status: 'in_progress', priority: 'normal', program_url: 'https://hackerone.com/acme/',
+  tags: [], checklist: [{ id: '1', text: 'x', done: true }, { id: '2', text: 'y', done: false }], checklist_done: 1,
+  finding_ids: [], findings: [], entries: [], notes: 0, reportable: 0,
+};
+
+test('notes link http(s) URLs and #finding ids, and nothing else', () => {
+  const { noteHTML } = loadTasks();
+  const html = noteHTML('see https://x.test/a?b=1&c="2" and #42, not&#39; javascript:alert(1) <img src=x onerror=alert(1)>');
+  assert.match(html, /<a href="https:\/\/x\.test\/a\?b=1&amp;c=" target="_blank" rel="noopener noreferrer">/);
+  assert.match(html, /<a href="\/findings\?id=42">#42<\/a>/);
+  assert.doesNotMatch(html, /<img/);
+  assert.doesNotMatch(html, /href="javascript/);
+  assert.equal((html.match(/<a /g) || []).length, 2);
+  assert.match(noteHTML('(#7)'), /\(<a href="\/findings\?id=7">#7<\/a>\)/);
+  assert.equal(noteHTML('issue#9'), 'issue#9');
+});
+
+test('a card escapes everything it shows and carries its badges', () => {
+  const { cardHTML } = loadTasks();
+  const html = cardHTML({
+    ...base, name: '<script>x</script>', tags: ['"><b>', 'api'], finding_ids: [1, 2], reportable: 1, notes: 3,
+    overdue: true, stale: true, due_date: '2026-01-02', priority: 'high',
+  });
+  assert.doesNotMatch(html, /<script>|<b>/);
+  assert.match(html, /data-id="a1"/);
+  assert.match(html, /tk-prio-high/);
+  assert.match(html, /Overdue/);
+  assert.match(html, /Stale/);
+  assert.match(html, /1 reportable/);
+  assert.match(html, /hackerone\.com\/acme</);
+  assert.match(html, /width:50%/);
+  const quiet = cardHTML(base);
+  assert.doesNotMatch(quiet, /Overdue|Stale|tk-prio">/);
+});
+
+test('search matches name, URL, tags and platform label; the platform filter narrows', () => {
+  const { filterTasks } = loadTasks();
+  const tasks = [
+    { ...base, id: '1', name: 'Acme', platform: 'h1', tags: ['web'] },
+    { ...base, id: '2', name: 'Globex', platform: 'ywh', program_url: 'https://yeswehack.com/programs/globex', tags: ['mobile'] },
+  ];
+  const ids = (list) => list.map((t) => t.id).join(',');
+  assert.equal(ids(filterTasks(tasks, '', 'all')), '1,2');
+  assert.equal(ids(filterTasks(tasks, 'MOBILE', 'all')), '2');
+  assert.equal(ids(filterTasks(tasks, 'yeswehack', 'all')), '2');
+  assert.equal(ids(filterTasks(tasks, 'hackerone', 'all')), '1');
+  assert.equal(ids(filterTasks(tasks, '', 'ywh')), '2');
+});
+
+test('stats count statuses, findings, reportable, overdue and stale', () => {
+  const { statsOf } = loadTasks();
+  const s = statsOf([
+    { ...base, status: 'in_progress', finding_ids: [1, 2], reportable: 1, stale: true },
+    { ...base, status: 'done', finding_ids: [3] },
+    { ...base, status: 'not_started', overdue: true },
+  ]);
+  assert.equal(s.by.in_progress, 1);
+  assert.equal(s.by.done, 1);
+  assert.equal(s.by.on_hold, 0);
+  assert.equal(s.findings, 3);
+  assert.equal(s.reportable, 1);
+  assert.equal(s.overdue, 1);
+  assert.equal(s.stale, 1);
+});
+
+test('catalog platforms map onto engagement platforms', () => {
+  const { mapPlatform } = loadTasks();
+  assert.equal(mapPlatform('HackerOne'), 'h1');
+  assert.equal(mapPlatform('bc'), 'bc');
+  assert.equal(mapPlatform('immunefi'), 'other');
+});
+
+test('Tasks is an admin-only Workspace page with its own route', () => {
+  const html = read('index.html');
+  const workspace = html.slice(html.indexOf('id="nav-section-workspace"'), html.indexOf('id="nav-group-system"'));
+  assert.match(workspace, /id="nav-tasks"/);
+  assert.match(html, /<div class="view" id="view-tasks">/);
+  assert.match(html, /<script defer src="\/ui\/pages\/tasks\.js"><\/script>/);
+  assert.match(read('pages/app-config-state.js'), /'tasks'/);
+  assert.match(read('pages/router-core.js'), /tasks: '\/tasks'/);
+  assert.match(read('pages/polling.js'), /case 'tasks': window\.loadTasksPage\(\)/);
+  assert.match(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'tasks'\]/);
+});

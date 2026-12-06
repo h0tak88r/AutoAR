@@ -3,7 +3,7 @@ window.AppConfigState = {
  POLL_INTERVAL: 15000,
  POLL_FAST_SCANS: 3500,
  POLL_FAST_ANY: 7000,
- VIEWS: ['overview', 'scans', 'ai-agent', 'domains', 'subdomains', 'targets', 'programs', 'program-lookup', 'cve-radar', 'findings', 'ports', 'keyhacks', 'monitor', 'r2', 'settings', 'report-templates', 'money', 'apkauditor', 'ipaauditor', 'adbauditor', 'securitylab'],
+ VIEWS: ['overview', 'scans', 'ai-agent', 'domains', 'subdomains', 'targets', 'programs', 'program-lookup', 'cve-radar', 'findings', 'ports', 'keyhacks', 'monitor', 'r2', 'settings', 'report-templates', 'money', 'tasks', 'apkauditor', 'ipaauditor', 'adbauditor', 'securitylab'],
  state: {
  view: 'overview',
  config: null,
