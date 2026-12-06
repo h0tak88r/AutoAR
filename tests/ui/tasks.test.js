@@ -104,3 +104,21 @@ test('Tasks is an admin-only Workspace page with its own route', () => {
   assert.match(read('pages/polling.js'), /case 'tasks': window\.loadTasksPage\(\)/);
   assert.match(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'tasks'\]/);
 });
+
+test('the agent hand-off line carries the task id and the MCP calls', () => {
+  const { agentPrompt } = loadTasks();
+  const line = agentPrompt({ id: '2e7b4f79bfc76348', name: 'Desktop targets' });
+  assert.match(line, /^ASM task 2e7b4f79bfc76348 \("Desktop targets"\)/);
+  assert.match(line, /tasks action=get id=2e7b4f79bfc76348/);
+  assert.match(line, /action=note/);
+  assert.match(line, /action=check/);
+  assert.match(line, /action=link/);
+});
+
+test('the drawer offers Copy ID and Copy for agent', () => {
+  const src = read('pages/tasks.js');
+  assert.match(src, /data-tk="copy-id"/);
+  assert.match(src, /data-tk="copy-prompt"/);
+  assert.match(src, /a === 'copy-id' \? t\.id : agentPrompt\(t\)/);
+  assert.match(read('pages/ui-helpers.js'), /\bcopy: '<rect/);
+});

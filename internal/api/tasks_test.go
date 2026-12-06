@@ -406,3 +406,70 @@ func TestMCPTasksUmbrella(t *testing.T) {
 		t.Fatal("unknown id accepted")
 	}
 }
+
+func TestMCPTasksChecklist(t *testing.T) {
+	withTestSQLite(t)
+	call := func(args map[string]any) (map[string]any, bool) {
+		t.Helper()
+		res := mcpCallTool("tasks", args)
+		content, _ := res["content"].([]map[string]any)
+		var out map[string]any
+		if len(content) > 0 {
+			s, _ := content[0]["text"].(string)
+			_ = json.Unmarshal([]byte(s), &out)
+		}
+		return out, res["isError"] == true
+	}
+	steps := func(id string) []TaskCheckItem {
+		t.Helper()
+		return taskStored(t, id).Checklist
+	}
+
+	created, isErr := call(map[string]any{"action": "add", "name": "Theta", "checklist": []any{"Install in a VM", " ", "DLL hijacking", "IPC"}})
+	if isErr {
+		t.Fatalf("add with checklist = %v", created)
+	}
+	id := created["id"].(string)
+	got := steps(id)
+	if len(got) != 3 || got[0].Text != "Install in a VM" || got[0].ID == "" || got[0].Done {
+		t.Fatalf("checklist from add = %+v", got)
+	}
+
+	// Tick by number, by unique text fragment (number sent as a JSON number), untick.
+	if out, isErr := call(map[string]any{"action": "check", "id": id, "item": float64(2)}); isErr || out["progress"] != "1/3" {
+		t.Fatalf("check by number = %v", out)
+	}
+	if _, isErr := call(map[string]any{"action": "check", "id": id, "item": "ipc"}); isErr {
+		t.Fatal("check by text failed")
+	}
+	if got := steps(id); !got[1].Done || !got[2].Done || got[0].Done {
+		t.Fatalf("ticks = %+v", got)
+	}
+	if _, isErr := call(map[string]any{"action": "check", "id": id, "item": "IPC", "done": false}); isErr || steps(id)[2].Done {
+		t.Fatal("untick failed")
+	}
+	for _, bad := range []any{"9", "nothing like it", "", "i"} { // "i": matches several steps
+		if _, isErr := call(map[string]any{"action": "check", "id": id, "item": bad}); !isErr {
+			t.Errorf("check item %q accepted", bad)
+		}
+	}
+
+	// Replacing the checklist keeps ticked steps whose text survives (and their ids).
+	ticked := steps(id)[1]
+	if _, isErr := call(map[string]any{"action": "update", "id": id, "checklist": "Read scope\nDLL hijacking\nUpdater integrity"}); isErr {
+		t.Fatal("update checklist failed")
+	}
+	got = steps(id)
+	if len(got) != 3 || got[0].Text != "Read scope" || got[0].Done || got[1].Text != "DLL hijacking" || !got[1].Done || got[1].ID != ticked.ID || got[2].Done {
+		t.Fatalf("merged checklist = %+v", got)
+	}
+	// An update without a checklist leaves it alone.
+	if _, isErr := call(map[string]any{"action": "update", "id": id, "priority": "high"}); isErr || len(steps(id)) != 3 {
+		t.Fatal("update without checklist changed it")
+	}
+
+	// The note reply counts notes, not timeline events.
+	if out, isErr := call(map[string]any{"action": "note", "id": id, "text": "first note"}); isErr || out["notes"].(float64) != 1 {
+		t.Fatalf("note reply = %v", out)
+	}
+}
