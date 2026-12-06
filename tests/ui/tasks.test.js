@@ -107,9 +107,9 @@ test('Tasks is an admin-only Workspace page with its own route', () => {
 
 test('the agent hand-off line carries the task id and the MCP calls', () => {
   const { agentPrompt } = loadTasks();
-  const line = agentPrompt({ id: '2e7b4f79bfc76348', name: 'Desktop targets' });
-  assert.match(line, /^ASM task 2e7b4f79bfc76348 \("Desktop targets"\)/);
-  assert.match(line, /tasks action=get id=2e7b4f79bfc76348/);
+  const line = agentPrompt({ id: '0123456789abcdef', name: 'Desktop targets' });
+  assert.match(line, /^ASM task 0123456789abcdef \("Desktop targets"\)/);
+  assert.match(line, /tasks action=get id=0123456789abcdef/);
   assert.match(line, /action=note/);
   assert.match(line, /action=check/);
   assert.match(line, /action=link/);
