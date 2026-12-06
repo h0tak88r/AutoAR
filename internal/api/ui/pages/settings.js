@@ -258,30 +258,20 @@
  </div>
  </div>
 
- </div>
- </div>
-
  <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header">${window.uiIcon('money', 16)} Money Management — Binance</div>
+ <div class="settings-section-header">${window.uiIcon('money', 16)} Money Management — Exchange APIs</div>
  <div class="settings-section-description">
- Read-only Binance API key for the <a href="/money">Money Management</a> page.
- Create one at <a href="https://www.binance.com/en/my/settings/api-management" target="_blank" rel="noopener">Binance API Management</a>
- — enable <strong>Read Info</strong> only (no trading, no withdrawals).
+ Read-only API keys for the <a href="/money">Money Management</a> page. Create them with
+ read permissions only (no trading, no withdrawals):
+ <a href="https://www.binance.com/en/my/settings/api-management" target="_blank" rel="noopener">Binance API Management</a>
+ (<strong>Read Info</strong>) and
+ <a href="https://www.bybit.com/app/user/api-management" target="_blank" rel="noopener">Bybit API Management</a>
+ (<strong>Read-Only</strong>). Both exchanges block the server's network, so the Mac relay
+ does the daily sync; the keys here serve manual syncs from a network they accept.
  </div>
  <div class="settings-section-body">
  ${tokenRow('Binance API Key', 'The API key (not the secret). Enable Read Info permission only.', 'binance-key-input', 'window.SettingsPage.saveBinanceKeys()', 'your api key', cfg.binance_key_set)}
  ${tokenRow('Binance API Secret', 'The HMAC secret for signing requests.', 'binance-secret-input', 'window.SettingsPage.saveBinanceKeys()', 'your api secret', cfg.binance_secret_set)}
- </div>
- </div>
-
- <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header">${window.uiIcon('gem', 16)} Bybit (Read-Only API)</div>
- <div class="settings-section-description">
- Read-only API key for Bybit. Create one at
- <a href="https://www.bybit.com/app/user/api-management" target="_blank">bybit.com API Management</a>
- — enable <strong>Read-Only</strong> permissions only (no trading, no withdrawals).
- </div>
- <div class="settings-section-body">
  ${tokenRow('Bybit API Key', 'The API key from Bybit API Management.', 'bybit-key-input', 'window.SettingsPage.saveBybitKeys()', 'your api key', cfg.bybit_key_set)}
  ${tokenRow('Bybit API Secret', 'The HMAC secret for signing requests.', 'bybit-secret-input', 'window.SettingsPage.saveBybitKeys()', 'your api secret', cfg.bybit_secret_set)}
  </div>

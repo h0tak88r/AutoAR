@@ -93,3 +93,29 @@ test('a request that never reached the server says nothing was saved', async () 
   assert.match(toasts[0].msg, /nothing was saved/);
   assert.equal(page.saveErrorMessage(new Error('label taken')), 'label taken');
 });
+
+// v5.35.3 shipped two stray </div> after the removed Notion section: they
+// closed the right-hand column early and every later section spilled under it.
+function settingsTemplate() {
+  const start = source.indexOf('el.innerHTML = `', source.indexOf('function renderSettings'));
+  const end = source.indexOf('enhanceSections(el);', start);
+  assert.ok(start > 0 && end > start);
+  return source.slice(start, end);
+}
+
+test('the Settings page template opens and closes the same number of divs', () => {
+  const tpl = settingsTemplate();
+  const opens = (tpl.match(/<div[\s>]/g) || []).length;
+  const closes = (tpl.match(/<\/div>/g) || []).length;
+  assert.equal(opens, closes);
+});
+
+test('Binance and Bybit keys share one Money Management section on the Platforms tab', () => {
+  const sections = settingsTemplate().split('<div class="settings-section" data-tab="');
+  const money = sections.filter((sec) => /binance-key-input|bybit-key-input/.test(sec));
+  assert.equal(money.length, 1);
+  assert.ok(money[0].startsWith('platforms"'));
+  for (const id of ['binance-key-input', 'binance-secret-input', 'bybit-key-input', 'bybit-secret-input']) {
+    assert.ok(money[0].includes(`'${id}'`), id);
+  }
+});
