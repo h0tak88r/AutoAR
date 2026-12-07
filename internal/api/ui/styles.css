@@ -5744,6 +5744,13 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 }
 .tk-d-name:hover { border-color: var(--border); }
 .tk-d-name:focus { outline: none; border-color: var(--accent-cyan); background: var(--bg-input); }
+.tk-idrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: -8px; }
+.tk-id {
+  font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--text-secondary);
+  background: var(--bg-sunken); border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px;
+  user-select: all;
+}
+.tk-copy { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 4px 8px; min-height: 26px; }
 .tk-saved { font-size: 11px; color: var(--accent-emerald); min-width: 40px; }
 .tk-icon-btn {
   display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px;

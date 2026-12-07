@@ -64,6 +64,13 @@
     }).join('');
   }
 
+  // A line to paste into an agent chat: it names the engagement and tells the
+  // agent how to read and update it through the ASM MCP.
+  function agentPrompt(t) {
+    return `ASM task ${t.id} ("${t.name}"). Read it with the ASM MCP: tasks action=get id=${t.id}; `
+      + `log progress with action=note, tick steps with action=check, link findings with action=link.`;
+  }
+
   function filterTasks(tasks, q, platform) {
     const needle = String(q || '').trim().toLowerCase();
     return (tasks || []).filter((t) => {
@@ -266,6 +273,11 @@
           <span class="tk-saved" id="tk-saved" aria-live="polite"></span>
           <button type="button" class="tk-icon-btn" data-tk="close" aria-label="Close">${icon('close', 16)}</button>
         </header>
+        <div class="tk-idrow">
+          <code class="tk-id" title="Task id: agents use it with the ASM MCP tasks tool">${esc(t.id)}</code>
+          <button type="button" class="btn btn-ghost tk-copy" data-tk="copy-id">${icon('copy', 13)} <span>Copy ID</span></button>
+          <button type="button" class="btn btn-ghost tk-copy" data-tk="copy-prompt" title="Copies a line for an agent chat: the task id and how to read and update it through the ASM MCP">${icon('copy', 13)} <span>Copy for agent</span></button>
+        </div>
         <div class="tk-seg" role="group" aria-label="Status" id="tk-d-status"></div>
         <div class="tk-fields">
           <label>Platform<select id="tk-d-platform" class="form-control premium-input">${opt(PLATFORM_LABELS, t.platform)}</select></label>
@@ -532,6 +544,22 @@
       const a = act.dataset.tk;
       if (a === 'new') { openNewDialog(); return; }
       if (a === 'close') { closeDrawer(); return; }
+      if (a === 'copy-id' || a === 'copy-prompt') {
+        const t = current();
+        if (!t) return;
+        const text = a === 'copy-id' ? t.id : agentPrompt(t);
+        const copy = window.copyToClipboard || (window.ClipboardUtilsPage && window.ClipboardUtilsPage.copyToClipboard);
+        try {
+          await copy(text);
+          const label = act.querySelector('span');
+          const was = label.textContent;
+          label.textContent = 'Copied';
+          setTimeout(() => { label.textContent = was; }, 1400);
+        } catch (err) {
+          window.showToast('error', 'Copy failed', `Select and copy it by hand: ${t.id}`);
+        }
+        return;
+      }
       if (a === 'delete') {
         const t = current();
         if (!t) return;
@@ -644,5 +672,5 @@
   }
 
   window.loadTasksPage = loadTasksPage;
-  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, STATUSES };
+  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, STATUSES };
 })();
