@@ -463,6 +463,14 @@ func TestMCPTasksChecklist(t *testing.T) {
 	if len(got) != 3 || got[0].Text != "Read scope" || got[0].Done || got[1].Text != "DLL hijacking" || !got[1].Done || got[1].ID != ticked.ID || got[2].Done {
 		t.Fatalf("merged checklist = %+v", got)
 	}
+	// Steps may repeat a text: each keeps its own tick, matched in order.
+	dup := []TaskCheckItem{{ID: "a", Text: "Retest", Done: true}, {ID: "b", Text: "Retest", Done: false}, {ID: "c", Text: "Report", Done: true}}
+	merged := mcpMergeChecklist(dup, []string{"Retest", "retest", "Report", "Retest"})
+	if len(merged) != 4 || merged[0].ID != "a" || !merged[0].Done || merged[1].ID != "b" || merged[1].Done ||
+		merged[2].ID != "c" || !merged[2].Done || merged[3].ID != "" || merged[3].Done {
+		t.Fatalf("duplicate-text merge = %+v", merged)
+	}
+
 	// An update without a checklist leaves it alone.
 	if _, isErr := call(map[string]any{"action": "update", "id": id, "priority": "high"}); isErr || len(steps(id)) != 3 {
 		t.Fatal("update without checklist changed it")

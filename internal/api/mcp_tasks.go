@@ -60,11 +60,14 @@ func mcpChecklistArg(v any) ([]string, bool) {
 }
 
 // mcpMergeChecklist builds the new checklist from steps, keeping the id and
-// ticked state of any existing step with the same text.
+// ticked state of any existing step with the same text. Steps may repeat a
+// text, so existing steps are matched in order: the first new step with a
+// text takes the first existing step with it, the second the second.
 func mcpMergeChecklist(existing []TaskCheckItem, steps []string) []TaskCheckItem {
-	byText := map[string]TaskCheckItem{}
+	byText := map[string][]TaskCheckItem{}
 	for _, it := range existing {
-		byText[strings.ToLower(strings.TrimSpace(it.Text))] = it
+		key := strings.ToLower(strings.TrimSpace(it.Text))
+		byText[key] = append(byText[key], it)
 	}
 	out := []TaskCheckItem{}
 	for _, s := range steps {
@@ -72,9 +75,10 @@ func mcpMergeChecklist(existing []TaskCheckItem, steps []string) []TaskCheckItem
 		if key == "" {
 			continue
 		}
-		if old, ok := byText[key]; ok {
+		if olds := byText[key]; len(olds) > 0 {
+			old := olds[0]
+			byText[key] = olds[1:]
 			out = append(out, TaskCheckItem{ID: old.ID, Text: s, Done: old.Done})
-			delete(byText, key)
 			continue
 		}
 		out = append(out, TaskCheckItem{Text: s})
