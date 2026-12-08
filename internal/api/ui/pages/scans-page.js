@@ -345,7 +345,10 @@
  if (filteredActive.length) {
  html += `<div class="card" style="margin-bottom:20px"><div class="card-header"><div class="card-title"> Active Scans <span class="badge badge-running">${filteredActive.length}</span></div></div><div class="card-body">${filteredActive.map((s) => scanItemHtml(s)).join('')}</div></div>`;
  }
- html += `<div class="card"><div class="card-header" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px"><div class="card-title"> Recent Scans ${filteredRecent.length !== recent_scans.length ? `<span style="font-size:12px;color:var(--text-muted);font-weight:400;margin-left:8px">(${filteredRecent.length} filtered)</span>` : ''}</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button type="button" class="btn btn-ghost btn-sm" onclick="deleteSelectedScans()">Delete selected</button><button type="button" class="btn btn-ghost btn-sm is-warn" onclick="deleteScansNoFindings()">Delete no findings</button><button type="button" class="btn btn-ghost btn-sm is-danger" onclick="clearAllScans()">Clear all</button></div></div><div class="card-body">`;
+ const scanActions = window.ScanActionsPage || {};
+ const delBusy = typeof scanActions.isDeleteRunning === 'function' && scanActions.isDeleteRunning();
+ const delProgress = typeof scanActions.deleteProgressText === 'function' ? scanActions.deleteProgressText() : '';
+ html += `<div class="card"><div class="card-header" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px"><div class="card-title"> Recent Scans ${filteredRecent.length !== recent_scans.length ? `<span style="font-size:12px;color:var(--text-muted);font-weight:400;margin-left:8px">(${filteredRecent.length} filtered)</span>` : ''}</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span id="scan-delete-progress" class="scan-delete-progress" role="status" aria-live="polite">${window.esc(delProgress)}</span><button type="button" class="btn btn-ghost btn-sm" data-scan-bulk onclick="deleteSelectedScans()"${delBusy ? ' disabled' : ''}>Delete selected</button><button type="button" class="btn btn-ghost btn-sm is-warn" data-scan-bulk onclick="deleteScansNoFindings()"${delBusy ? ' disabled' : ''}>Delete no findings</button><button type="button" class="btn btn-ghost btn-sm is-danger" data-scan-bulk onclick="clearAllScans()"${delBusy ? ' disabled' : ''}>Clear all</button></div></div><div class="card-body">`;
  if (!filteredRecent.length && !filteredActive.length) {
  if (sUI.search || sUI.typeFilter !== 'all' || sUI.statusFilter !== 'all') html += window.emptyState('', 'No matches found', 'Adjust your filters or search term to see more scans.');
  else html += scanErr ? window.emptyState('[!]', 'Scans unavailable', 'Fix the error above or check that the API is reachable.') : window.emptyState('', 'No scans yet', 'Start one with New scan at the top of the page, or from the CLI.', { label: 'New scan', onclick: 'openLaunchWizard()' });
@@ -356,6 +359,7 @@
  }
  html += '</div></div>';
  container.innerHTML = html;
+ if (typeof scanActions.resumeDeleteWatch === 'function') scanActions.resumeDeleteWatch();
  const searchIn = container.querySelector('#scan-search-input');
  if (searchIn) searchIn.oninput = (e) => { const pos = e.target.selectionStart; window.state.scanListUI.search = e.target.value; renderScans(); const inp = document.getElementById('scan-search-input'); if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); } };
  const typeSel = container.querySelector('#scan-type-filter');

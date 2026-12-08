@@ -64,8 +64,10 @@
  throw new Error('Session expired — sign in again');
  }
  if (!res.ok) {
- const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
- throw new Error(err.error || `HTTP ${res.status}`);
+ const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+ const err = new Error((body && body.error) || `HTTP ${res.status}`);
+ err.status = res.status; // callers branch on 409 etc., like apiFetch
+ throw err;
  }
  return res.json();
  }
