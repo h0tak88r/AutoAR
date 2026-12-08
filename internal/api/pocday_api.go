@@ -114,6 +114,7 @@ func pocdayStatusPayload(limit int) gin.H {
 		"firehose":  fh,
 		"ai_budget": gin.H{"calls_today": aiUsed, "max_per_day": aiMax},
 		"auto_race": pocdayAutoRaceStatus(),
+		"approval":  gin.H{"required": cveScanApprovalRequired(), "waiting": pocdayApprovalWaiting()},
 	}
 }
 
@@ -160,7 +161,13 @@ func apiPocdayRun(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no PoC-day run for " + cve})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"run": run, "template": pocdayTemplateText(run.TemplatePath)})
+	links := []db.CVEPoCLink{}
+	if rec, err := db.GetCVE(cve); err == nil && rec != nil {
+		if l := pocdayLinks(rec); len(l) > 0 {
+			links = l
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"run": run, "template": pocdayTemplateText(run.TemplatePath), "poc_links": links})
 }
 
 // POST /api/pocday/:cve/run — race a tracked CVE now (admin).

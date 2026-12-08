@@ -156,12 +156,20 @@ func apiPocdaySettings(c *gin.Context) {
 	var body struct {
 		AutoRace     *bool `json:"auto_race"`
 		AutoValidate *bool `json:"auto_validate"`
+		Approval     *bool `json:"approval"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || (body.AutoRace == nil && body.AutoValidate == nil) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "send auto_race and/or auto_validate"})
+	if err := c.ShouldBindJSON(&body); err != nil || (body.AutoRace == nil && body.AutoValidate == nil && body.Approval == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "send auto_race, auto_validate and/or approval"})
 		return
 	}
 	onOff := map[bool]string{true: "on", false: "off"}
+	if body.Approval != nil {
+		if err := db.SetSetting(cveScanApprovalKey, onOff[*body.Approval]); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		audit(c, "pocday.approval", "", onOff[*body.Approval])
+	}
 	if body.AutoRace != nil {
 		if err := db.SetSetting("POCDAY_AUTORACE", onOff[*body.AutoRace]); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

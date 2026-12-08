@@ -1998,7 +1998,8 @@ func apiDeleteScan(c *gin.Context) {
 	})
 }
 
-// POST /api/scans/bulk-delete — body: { "scan_ids": ["..."] }
+// POST /api/scans/bulk-delete — body: { "scan_ids": ["..."] }. Deletes in
+// the background (scan_delete_job.go); answers 202 with the job.
 func apiBulkDeleteScans(c *gin.Context) {
 	_ = db.Init()
 	_ = db.EnsureSchema()
@@ -2028,34 +2029,11 @@ func apiBulkDeleteScans(c *gin.Context) {
 		return
 	}
 
-	deleted, skippedActive, failed := 0, 0, 0
-	var firstErr string
-	for _, id := range ids {
-		if ScanIsActiveInMemory(id) {
-			skippedActive++
-			continue
-		}
-		if _, err := performScanDelete(id); err != nil {
-			failed++
-			if firstErr == "" {
-				firstErr = err.Error()
-			}
-			continue
-		}
-		deleted++
-	}
-
-	audit(c, "scan.bulk_delete", "", fmt.Sprintf("%d deleted, %d skipped-active, %d failed", deleted, skippedActive, failed))
-	c.JSON(http.StatusOK, gin.H{
-		"ok":             failed == 0,
-		"deleted":        deleted,
-		"skipped_active": skippedActive,
-		"failed":         failed,
-		"error":          firstErr,
-	})
+	respondScanDeleteJob(c, "bulk_delete", ids)
 }
 
-// POST /api/scans/clear-all — delete every scan that is not active in memory (skipped_active in response).
+// POST /api/scans/clear-all — delete every scan that is not active in memory,
+// in the background (scan_delete_job.go); answers 202 with the job.
 func apiClearAllScans(c *gin.Context) {
 	_ = db.Init()
 	_ = db.EnsureSchema()
@@ -2066,31 +2044,7 @@ func apiClearAllScans(c *gin.Context) {
 		return
 	}
 
-	deleted, skippedActive, failed := 0, 0, 0
-	var firstErr string
-	for _, id := range allIDs {
-		if ScanIsActiveInMemory(id) {
-			skippedActive++
-			continue
-		}
-		if _, err := performScanDelete(id); err != nil {
-			failed++
-			if firstErr == "" {
-				firstErr = err.Error()
-			}
-			continue
-		}
-		deleted++
-	}
-
-	audit(c, "scan.clear_all", "", fmt.Sprintf("%d deleted, %d skipped-active, %d failed", deleted, skippedActive, failed))
-	c.JSON(http.StatusOK, gin.H{
-		"ok":             failed == 0,
-		"deleted":        deleted,
-		"skipped_active": skippedActive,
-		"failed":         failed,
-		"error":          firstErr,
-	})
+	respondScanDeleteJob(c, "clear_all", allIDs)
 }
 
 // POST /api/scans/:id/cancel — stop a running scan (cancels the scan's context / child process)

@@ -206,7 +206,7 @@ var mcpTools = []mcpTool{
 		Description: "PoC-day pipeline state: recent runs (CVE → template source official/PR/AI → hosts targeted → hits, with PoC→result timing), queue, host-fingerprint coverage, PoC firehose stats and the AI template budget.",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 20)")})},
 	{Name: "pocday_run",
-		Description: "Race one radar-tracked CVE now: resolve a template (PDCP, GitHub nuclei-templates PRs, else an AI-written detection template from its PoC/fix commit), match fingerprinted hosts, run a targeted pass. Results land in Findings; nothing is submitted.",
+		Description: "Race one radar-tracked CVE now: resolve a template (PDCP, GitHub nuclei-templates PRs, else an AI-written detection template from its PoC/fix commit), match fingerprinted hosts, run a targeted pass. With CVE scan approval on (the default) the run stops at awaiting_approval before anything is sent, until the operator approves the exact template on the CVE Radar page — agents cannot approve. Results land in Findings; nothing is submitted.",
 		InputSchema: obj(map[string]any{"cve": strProp("CVE id, e.g. CVE-2026-12345")}, "cve")},
 	{Name: "ai_template",
 		Description: "Dry run: have the AI read a tracked CVE's PoC links (GitHub repo/commit or allowlisted write-up — never executed) and write a detection-only nuclei template, validated and compiled. Returns the YAML and product keywords; does NOT scan. Counts against the daily AI template budget.",
@@ -1323,6 +1323,9 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		if !pocdayEnqueue(cve, "MCP pocday_run", true) {
 			return mcpText(cve + " is already queued or running — check pocday_status")
 		}
+		if cveScanApprovalRequired() {
+			return mcpText(cve + " queued at the front of the PoC-day queue. CVE scan approval is on: once a template is found the run stops at awaiting_approval and nothing is scanned until the operator approves it on the CVE Radar page (agents cannot approve) — check pocday_status")
+		}
 		return mcpText(cve + " queued at the front of the PoC-day queue — check pocday_status for progress")
 	case "ai_template":
 		return mcpAITemplate(getStr("cve"))
@@ -1473,6 +1476,8 @@ var mcpDeniedSettings = map[string]bool{
 	"dashboard_user":           true,
 	"dashboard_password":       true,
 	mcpTokenKey:                true,
+	// Human approval of CVE scans is the operator's call, never an agent's.
+	"cve_scan_approval": true,
 }
 
 // mcpSecretKeyShape reports whether a value looks like a credential (masked

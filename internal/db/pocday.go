@@ -17,7 +17,7 @@ import (
 // PocdayRun is the pipeline state for one CVE.
 type PocdayRun struct {
 	CVEID          string `json:"cve_id"`
-	Status         string `json:"status"`          // queued | resolving | targeting | running | done | no_template | no_hosts | suspicious | skipped | error
+	Status         string `json:"status"`          // queued | resolving | targeting | running | awaiting_approval | done | no_template | no_hosts | suspicious | skipped | rejected | error
 	TemplateSource string `json:"template_source"` // pdcp | pdcp-pr | github | github-pr | ai | ""
 	TemplateID     string `json:"template_id"`
 	TemplatePath   string `json:"template_path"`
@@ -38,6 +38,13 @@ type PocdayRun struct {
 	StartedAt      int64  `json:"started_at"`
 	FinishedAt     int64  `json:"finished_at"`
 	UpdatedAt      int64  `json:"updated_at"`
+	// Human approval (CVE_SCAN_APPROVAL): a template only runs once an admin
+	// approved its exact content. PendingSHA is the sha256 of the template
+	// waiting for a decision; ApprovedSHA the one an admin approved.
+	PendingSHA  string `json:"pending_sha"`
+	ApprovedSHA string `json:"approved_sha"`
+	ApprovedBy  string `json:"approved_by"`
+	ApprovedAt  int64  `json:"approved_at"`
 }
 
 var pocdaySchema = []string{
@@ -63,7 +70,11 @@ var pocdaySchema = []string{
 		template_at BIGINT NOT NULL DEFAULT 0,
 		started_at BIGINT NOT NULL DEFAULT 0,
 		finished_at BIGINT NOT NULL DEFAULT 0,
-		updated_at BIGINT NOT NULL DEFAULT 0
+		updated_at BIGINT NOT NULL DEFAULT 0,
+		pending_sha TEXT NOT NULL DEFAULT '',
+		approved_sha TEXT NOT NULL DEFAULT '',
+		approved_by TEXT NOT NULL DEFAULT '',
+		approved_at BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_pocday_updated ON pocday_runs(updated_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_pocday_status ON pocday_runs(status)`,
@@ -95,11 +106,18 @@ func pocdayDB() (triageConn, error) {
 				return nil, fmt.Errorf("pocday schema: %w", err)
 			}
 		}
-		// Tables from the first v4.21 builds predate the AI attempt columns;
-		// CREATE IF NOT EXISTS does not add them ("duplicate column" on
-		// SQLite / "already exists" on Postgres = already there).
-		for _, col := range []string{"ai_tried", "ai_declined"} {
-			if err := c.exec(`ALTER TABLE pocday_runs ADD COLUMN ` + col + ` INTEGER NOT NULL DEFAULT 0`); err != nil {
+		// Older tables predate the AI attempt and approval columns; CREATE IF
+		// NOT EXISTS does not add them ("duplicate column" on SQLite /
+		// "already exists" on Postgres = already there).
+		for _, col := range []string{
+			"ai_tried INTEGER NOT NULL DEFAULT 0",
+			"ai_declined INTEGER NOT NULL DEFAULT 0",
+			"pending_sha TEXT NOT NULL DEFAULT ''",
+			"approved_sha TEXT NOT NULL DEFAULT ''",
+			"approved_by TEXT NOT NULL DEFAULT ''",
+			"approved_at BIGINT NOT NULL DEFAULT 0",
+		} {
+			if err := c.exec(`ALTER TABLE pocday_runs ADD COLUMN ` + col); err != nil {
 				low := strings.ToLower(err.Error())
 				if !strings.Contains(low, "duplicate column") && !strings.Contains(low, "already exists") {
 					return nil, fmt.Errorf("pocday migration (%s): %w", col, err)
@@ -113,14 +131,15 @@ func pocdayDB() (triageConn, error) {
 
 const pocdayCols = `cve_id, status, template_source, template_id, template_path, keywords, hosts,
 	hosts_matched, hits, scan_id, sweep_scan_id, sweep_pending, note, attempts, ai_tried, ai_declined, poc_at,
-	queued_at, template_at, started_at, finished_at, updated_at`
+	queued_at, template_at, started_at, finished_at, updated_at, pending_sha, approved_sha, approved_by, approved_at`
 
 func scanPocdayRun(r rowScanner) (*PocdayRun, error) {
 	var x PocdayRun
 	var sweepPending, aiDeclined int64
 	err := r.Scan(&x.CVEID, &x.Status, &x.TemplateSource, &x.TemplateID, &x.TemplatePath, &x.Keywords,
 		&x.Hosts, &x.HostsMatched, &x.Hits, &x.ScanID, &x.SweepScanID, &sweepPending, &x.Note, &x.Attempts,
-		&x.AITried, &aiDeclined, &x.PoCAt, &x.QueuedAt, &x.TemplateAt, &x.StartedAt, &x.FinishedAt, &x.UpdatedAt)
+		&x.AITried, &aiDeclined, &x.PoCAt, &x.QueuedAt, &x.TemplateAt, &x.StartedAt, &x.FinishedAt, &x.UpdatedAt,
+		&x.PendingSHA, &x.ApprovedSHA, &x.ApprovedBy, &x.ApprovedAt)
 	x.SweepPending, x.AIDeclined = sweepPending != 0, aiDeclined != 0
 	return &x, err
 }
@@ -144,7 +163,7 @@ func SavePocdayRun(x *PocdayRun) error {
 		declined = 1
 	}
 	return c.exec(`INSERT INTO pocday_runs (`+pocdayCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (cve_id) DO UPDATE SET status = excluded.status, template_source = excluded.template_source,
 			template_id = excluded.template_id, template_path = excluded.template_path, keywords = excluded.keywords,
 			hosts = excluded.hosts, hosts_matched = excluded.hosts_matched, hits = excluded.hits,
@@ -152,10 +171,12 @@ func SavePocdayRun(x *PocdayRun) error {
 			note = excluded.note, attempts = excluded.attempts, ai_tried = excluded.ai_tried, ai_declined = excluded.ai_declined,
 			poc_at = excluded.poc_at, queued_at = excluded.queued_at,
 			template_at = excluded.template_at, started_at = excluded.started_at, finished_at = excluded.finished_at,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at, pending_sha = excluded.pending_sha, approved_sha = excluded.approved_sha,
+			approved_by = excluded.approved_by, approved_at = excluded.approved_at`,
 		x.CVEID, x.Status, x.TemplateSource, x.TemplateID, x.TemplatePath, x.Keywords, x.Hosts,
 		x.HostsMatched, x.Hits, x.ScanID, x.SweepScanID, sweep, truncateRunes(x.Note, 1000), x.Attempts, x.AITried, declined,
-		x.PoCAt, x.QueuedAt, x.TemplateAt, x.StartedAt, x.FinishedAt, x.UpdatedAt)
+		x.PoCAt, x.QueuedAt, x.TemplateAt, x.StartedAt, x.FinishedAt, x.UpdatedAt,
+		x.PendingSHA, x.ApprovedSHA, truncateRunes(x.ApprovedBy, 120), x.ApprovedAt)
 }
 
 // GetPocdayRun loads one CVE's run; (nil, nil) when there is none.

@@ -260,6 +260,9 @@ type pocdayFakes struct {
 func setupPocday(t *testing.T, tpl *pocdayTemplate, note string, hosts []db.FingerprintHost, matches int) *pocdayFakes {
 	t.Helper()
 	withTestSQLite(t)
+	// These tests cover the pipeline itself; the human-approval gate (on by
+	// default) has its own tests in pocday_approval_test.go.
+	t.Setenv("CVE_SCAN_APPROVAL", "off")
 	f := &pocdayFakes{}
 	oResolve, oMatch, oPass, oNotify, oRequeue := pocdayResolveFn, pocdayMatchFn, runTargetedPassFn, pocdayNotify, pocdayRequeueFn
 	t.Cleanup(func() {

@@ -165,6 +165,10 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodPost, "/api/tasks/abc/notes/def/delete"},
 		{http.MethodPost, "/api/money/import-csv"},
 		{http.MethodPost, "/api/accounts/1/money-share"},
+		{http.MethodPost, "/api/pocday/CVE-2026-1234/run"},
+		{http.MethodPost, "/api/pocday/CVE-2026-1234/approve"},
+		{http.MethodPost, "/api/pocday/CVE-2026-1234/reject"},
+		{http.MethodPut, "/api/pocday/settings"},
 	} {
 		if w := req(t, r, rt.method, rt.path, viewerTok, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s = %d, want 403", rt.method, rt.path, w.Code)

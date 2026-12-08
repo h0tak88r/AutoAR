@@ -296,6 +296,14 @@ func nucleiTemplateAutoRunEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("NUCLEI_TEMPLATE_AUTORUN")), "off")
 }
 
+// nucleiAutoRunAllowed is the auto-run switch AND the human-approval gate:
+// with CVE_SCAN_APPROVAL on, no new template is sent anywhere without an
+// approval, so the watcher only alerts — CVEs are raced one at a time from
+// the CVE Radar page, where each template is approved by hand.
+func nucleiAutoRunAllowed() bool {
+	return nucleiTemplateAutoRunEnabled() && !cveScanApprovalRequired()
+}
+
 func nucleiTemplateWatchInterval() time.Duration {
 	if v := strings.TrimSpace(os.Getenv("NUCLEI_TEMPLATE_WATCH_INTERVAL_MINUTES")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 5 {
@@ -330,7 +338,7 @@ func StartNucleiTemplateWatch() {
 	go func() {
 		defer utils.RecoverPanic("nuclei-template-watch:loop")
 		logger.GetLogger().Infof("[NUCLEI-WATCH] watcher started (interval %s, autorun=%v)",
-			nucleiTemplateWatchInterval(), nucleiTemplateAutoRunEnabled())
+			nucleiTemplateWatchInterval(), nucleiAutoRunAllowed())
 		// First tick shortly after boot (baseline seed or catch-up after downtime).
 		time.Sleep(30 * time.Second)
 		utils.GuardedRun("nuclei-watch:first-tick", nucleiTemplateWatchCycle)
@@ -353,7 +361,7 @@ func nucleiTemplateWatchCycle() {
 	seen := nucleiWatchLoadSeen()
 
 	// raw is requested too when autorun is on, so the scan needs no extra fetch.
-	autorun := nucleiTemplateAutoRunEnabled()
+	autorun := nucleiAutoRunAllowed()
 	templates, err := nucleiWatchSearchSince(watermark, autorun)
 	if err != nil {
 		logger.GetLogger().Infof("[NUCLEI-WATCH] search failed: %v", err)
@@ -486,7 +494,7 @@ func nucleiWatchCatchupOnce() {
 	if v, _ := db.GetSetting(nucleiWatchCatchupKey); strings.TrimSpace(v) != "" {
 		return
 	}
-	if !nucleiTemplateAutoRunEnabled() {
+	if !nucleiAutoRunAllowed() {
 		return
 	}
 	if busy := globalNucleiSweepBusy(); busy != "" {
@@ -994,7 +1002,7 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 	if len(listed) > nucleiWatchListLimit {
 		listed = listed[:nucleiWatchListLimit]
 	}
-	autorun := nucleiTemplateAutoRunEnabled()
+	autorun := nucleiAutoRunAllowed()
 	for _, t := range listed {
 		// Everything here is third-party text (community PR titles included):
 		// escaped for Discord markdown, mentions off at the payload level.

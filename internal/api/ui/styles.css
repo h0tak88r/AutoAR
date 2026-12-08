@@ -5141,6 +5141,16 @@ a.fx-reflink:hover { text-decoration: underline; }
 .pd-chip[data-pd="suspicious"],
 .pd-chip[data-pd="error"]                 { --c: var(--verdict-error); }
 .pd-chip[data-pd="skipped"]               { --c: var(--text-muted); }
+.pd-chip[data-pd="awaiting_approval"]     { --c: var(--accent-amber); }
+.pd-chip[data-pd="rejected"]              { --c: var(--text-muted); }
+/* CVE-scan approval: the review box in the PoC-day drawer and the waiting list. */
+.pd-approve { border: 1px solid var(--accent-amber); border-radius: 8px; padding: 12px 14px; display: grid; gap: 10px; }
+.pd-approve p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-primary); }
+.pd-approve-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pd-approve-reason { flex: 1 1 220px; min-width: 0; }
+.pd-waiting { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--text-secondary); }
+.scan-delete-progress { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.scan-delete-progress:empty { display: none; }
 @keyframes pd-pulse { 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .pd-chip::before { animation: none !important; } }
 .pd-sub { margin-top: 3px; font-size: 11px; color: var(--text-muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

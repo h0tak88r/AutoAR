@@ -55,7 +55,94 @@
  document.querySelectorAll('#recent-scans-table .scan-row-select').forEach((cb) => { cb.checked = on; });
  }
 
+ // ── bulk deletes (run in the background on the server) ─────────────────
+ // A clear-all of hundreds of scans takes minutes: the server answers at
+ // once with a job and this polls its progress, then refreshes the list.
+ let deleteJob = null;
+ let deleteTimer = null;
+ let deleteChecked = false;
+
+ function deleteProgressText(job) {
+ if (!job || !job.running) return '';
+ return `Deleting scans… ${Number(job.done) || 0} / ${Number(job.total) || 0}`;
+ }
+
+ function isDeleteRunning() {
+ return !!(deleteJob && deleteJob.running);
+ }
+
+ function paintDeleteProgress() {
+ const el = document.getElementById('scan-delete-progress');
+ if (el) el.textContent = deleteProgressText(deleteJob);
+ document.querySelectorAll('[data-scan-bulk]').forEach((b) => { b.disabled = isDeleteRunning(); });
+ }
+
+ function deleteSummary(job) {
+ let msg = `Removed ${Number(job.deleted) || 0} of ${Number(job.total) || 0} scan(s).`;
+ if (job.skipped_active) msg += ` ${job.skipped_active} skipped (still active).`;
+ if (job.failed) msg += ` ${job.failed} failed${job.error ? `: ${job.error}` : ''}.`;
+ return msg;
+ }
+
+ async function pollDeleteJob() {
+ deleteTimer = null;
+ let res;
+ try {
+ res = await window.apiFetch('/api/scans/delete-job');
+ } catch (e) {
+ deleteTimer = setTimeout(pollDeleteJob, 4000);
+ return;
+ }
+ const job = (res && res.job) || null;
+ const wasRunning = isDeleteRunning();
+ deleteJob = job;
+ paintDeleteProgress();
+ if (job && job.running) {
+ deleteTimer = setTimeout(pollDeleteJob, 2000);
+ return;
+ }
+ if (wasRunning && job) {
+ window.showToast(job.failed ? 'error' : 'success', job.kind === 'clear_all' ? 'Clear all done' : 'Delete done', deleteSummary(job));
+ }
+ window.loadStats();
+ window.loadScans();
+ }
+
+ function watchDeleteJob(job) {
+ if (job) deleteJob = job;
+ paintDeleteProgress();
+ if (!deleteTimer) deleteTimer = setTimeout(pollDeleteJob, 1200);
+ }
+
+ // Called when the scans page renders: picks up a delete started before a
+ // reload (one request per page load), and repaints the progress line.
+ async function resumeDeleteWatch() {
+ if (deleteChecked) { paintDeleteProgress(); return; }
+ deleteChecked = true;
+ try {
+ const res = await window.apiFetch('/api/scans/delete-job');
+ if (res && res.job && res.job.running) watchDeleteJob(res.job);
+ } catch (e) { /* the buttons still work */ }
+ }
+
+ async function startScanDelete(path, body, label) {
+ try {
+ const res = await window.apiPost(path, body);
+ const job = (res && res.job) || null;
+ window.showToast('info', label, `Deleting ${job ? Number(job.total) || 0 : 'the'} scan(s) in the background. You can keep working.`);
+ watchDeleteJob(job);
+ } catch (e) {
+ if (e && e.status === 409) { // one is already running: follow it
+ window.showToast('info', 'Already deleting', 'Another scan delete is still running.');
+ watchDeleteJob(null);
+ return;
+ }
+ window.showToast('error', `${label} failed`, e.message);
+ }
+ }
+
  async function deleteSelectedScans() {
+ if (isDeleteRunning()) return;
  const cbs = Array.from(document.querySelectorAll('#recent-scans-table .scan-row-select:checked'));
  const ids = cbs.map((cb) => cb.getAttribute('data-scan-id')).filter(Boolean);
  if (!ids.length) {
@@ -63,35 +150,17 @@
  return;
  }
  if (!await window.uiConfirm(`Delete ${ids.length} scan record(s) and remove their indexed R2 artifacts?`)) return;
- try {
- const res = await window.apiPost('/api/scans/bulk-delete', { scan_ids: ids });
- let msg = `Removed ${res.deleted} scan(s).`;
- if (res.skipped_active) msg += ` ${res.skipped_active} skipped (still active).`;
- if (res.failed) msg += ` ${res.failed} failed.`;
- window.showToast(res.ok && !res.failed ? 'success' : 'error', res.ok ? 'Bulk delete done' : 'Some deletes failed', msg);
- window.loadStats();
- window.loadScans();
- } catch (e) {
- window.showToast('error', 'Bulk delete failed', e.message);
- }
+ await startScanDelete('/api/scans/bulk-delete', { scan_ids: ids }, 'Delete selected');
  }
 
  async function clearAllScans() {
- if (!await window.uiConfirm('Delete all scan history? Active scans stay; finished scans are removed with their indexed R2 objects.')) return;
- try {
- const res = await window.apiPost('/api/scans/clear-all', {});
- let msg = `Removed ${res.deleted} scan(s).`;
- if (res.skipped_active) msg += ` ${res.skipped_active} active scan(s) were skipped.`;
- if (res.failed) msg += ` ${res.failed} failed.`;
- window.showToast(res.ok && !res.failed ? 'success' : 'error', 'Clear all', msg);
- window.loadStats();
- window.loadScans();
- } catch (e) {
- window.showToast('error', 'Clear all failed', e.message);
- }
+ if (isDeleteRunning()) return;
+ if (!await window.uiConfirm('Delete all scan history? Active scans stay; finished scans are removed with their indexed R2 objects. Findings are kept.')) return;
+ await startScanDelete('/api/scans/clear-all', {}, 'Clear all');
  }
 
  async function deleteScansNoFindings() {
+ if (isDeleteRunning()) return;
  const { recent_scans = [] } = window.state.scans || {};
  const ids = recent_scans.filter(s => {
  const filesUploaded = s.files_uploaded || s.FilesUploaded || 0;
@@ -106,20 +175,8 @@
  }
 
  if (!await window.uiConfirm(`Found ${ids.length} completed/stopped scan(s) with 0 findings. Delete them and their artifacts?`)) return;
-
- try {
- const res = await window.apiPost('/api/scans/bulk-delete', { scan_ids: ids });
- let msg = `Removed ${res.deleted} scan(s).`;
- if (res.skipped_active) msg += ` ${res.skipped_active} skipped (still active).`;
- if (res.failed) msg += ` ${res.failed} failed.`;
- window.showToast(res.ok && !res.failed ? 'success' : 'error', res.ok ? 'Bulk delete done' : 'Some deletes failed', msg);
- window.loadStats();
- window.loadScans();
- } catch (e) {
- window.showToast('error', 'Bulk delete failed', e.message);
+ await startScanDelete('/api/scans/bulk-delete', { scan_ids: ids }, 'Delete no findings');
  }
- }
-
 
  async function pauseScan(scanID) {
  try {
@@ -157,6 +214,9 @@
  deleteSelectedScans,
  clearAllScans,
  deleteScansNoFindings,
+ resumeDeleteWatch,
+ isDeleteRunning,
+ deleteProgressText: () => deleteProgressText(deleteJob),
  pauseScan,
  resumePausedScan,
  };
