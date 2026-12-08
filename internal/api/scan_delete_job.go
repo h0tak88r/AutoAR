@@ -108,7 +108,6 @@ func runScanDeleteJob(job *scanDeleteJob, ip string, ids []string) {
 		scanDeleteMu.Unlock()
 	}
 	scanDeleteMu.Lock()
-	job.Running, job.FinishedAt = false, time.Now().UTC().Unix()
 	detail := fmt.Sprintf("%d deleted, %d skipped-active, %d failed", job.Deleted, job.SkippedActive, job.Failed)
 	actor, kind := job.Actor, job.Kind
 	scanDeleteMu.Unlock()
@@ -116,6 +115,11 @@ func runScanDeleteJob(job *scanDeleteJob, ip string, ids []string) {
 		log.Printf("[audit] insert failed (scan.%s): %v", kind, err)
 	}
 	log.Printf("[scan-delete] %s by %s finished: %s", kind, actor, detail)
+	// Finished only once the audit row is written: the next job (and anyone
+	// polling) sees a complete record.
+	scanDeleteMu.Lock()
+	job.Running, job.FinishedAt = false, time.Now().UTC().Unix()
+	scanDeleteMu.Unlock()
 }
 
 // respondScanDeleteJob starts the job and answers 202, or 409 with the job
