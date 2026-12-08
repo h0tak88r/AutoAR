@@ -35,6 +35,7 @@ function applyRoleNav(me) {
  state._accounts = null;
  state._users = null;
  state._me = null;
+ state._bootMe = null;
  state._settingsTab = null;
  state._monitorSuggestCache = null;
  state.monitorTargets = [];
@@ -58,10 +59,19 @@ function applyRoleNav(me) {
  window.hideAuthGate();
 
  // Before sign-in /api/config only returns a reduced public payload; load the
- // full one now that a session token exists.
- if (state.config && state.config.public) {
- try { await window.loadConfig(); } catch (_) { /* keep the public payload */ }
- }
+ // full one now that a session token exists. The full config, the stats and
+ // the identity are independent, and on a distant server each request costs
+ // a full round trip, so all three start now and are awaited where needed.
+ const configReady = (state.config && state.config.public)
+ ? window.loadConfig().catch(() => { /* keep the public payload */ })
+ : Promise.resolve();
+ const statsReady = window.loadStats();
+ // boot() already fetched the identity while checking the stored session;
+ // use it once, then forget it so another sign-in fetches its own.
+ const bootMe = state._bootMe;
+ state._bootMe = null;
+ const meReady = bootMe ? Promise.resolve(bootMe) : window.apiFetch('/api/auth/me').catch(() => null);
+ await configReady;
 
  const so = document.getElementById('sign-out-btn');
  if (so) {
@@ -127,13 +137,12 @@ function applyRoleNav(me) {
  }
  });
  }
- await window.loadStats();
+ await statsReady;
  // Load the current user's role up front so we can gate admin-only surfaces
  // (Monitor / R2 Browser / Report Templates; Settings shows only Users to
  // non-admins) before the first view renders (avoids a flash of the
  // restricted nav). If /api/auth/me fails the identity is unknown viewer.
- let me = null;
- try { me = await window.apiFetch('/api/auth/me'); } catch (e) { me = null; }
+ const me = await meReady;
  window.state._me = me || { username: '', role: 'member', is_admin: false, auth_enforced: true };
  applyRoleNav(window.state._me);
  // System metrics are admin-only on the server.
@@ -154,21 +163,36 @@ function applyRoleNav(me) {
  state._dashboardStarted = !state.config?.auth_enabled || !!(state._authAccessToken || window.localTokenGet());
  }
 
+ // Checks a stored session token by asking who it belongs to. The identity is
+ // needed right after anyway, so the check doubles as that request.
+ // status 0 means the request never got an answer (network error).
+ async function probeSession(token) {
+ try {
+ const res = await fetch(`${window.API}/api/auth/me`, {
+ headers: { Authorization: `Bearer ${token}` },
+ });
+ if (!res.ok) return { status: res.status, me: null };
+ return { status: res.status, me: await res.json() };
+ } catch {
+ return { status: 0, me: null };
+ }
+ }
+
  async function boot() {
  window.updateClock();
  setInterval(window.updateClock, 1000);
 
+ // The session check needs only the stored token, not the config, so it runs
+ // alongside the config request instead of one round trip after it.
+ const stored = window.localTokenGet();
+ const sessionCheck = stored ? probeSession(stored) : null;
  await window.loadConfig();
  const state = window.state;
 
  if (state.config?.auth_enabled) {
- const stored = window.localTokenGet();
  if (stored) {
  state._authAccessToken = stored;
- try {
- const probe = await fetch(`${window.API}/api/dashboard/stats`, {
- headers: { Authorization: `Bearer ${stored}` },
- });
+ const probe = await sessionCheck;
  if (probe.status === 401) {
  window.localTokenClear();
  state._authAccessToken = null;
@@ -176,9 +200,8 @@ function applyRoleNav(me) {
  window.wireAuthForm();
  return;
  }
- } catch {
- // Network error; continue and fail gracefully on data requests.
- }
+ // On a network error carry on and fail gracefully on data requests.
+ if (probe.me) state._bootMe = probe.me;
  } else {
  window.showAuthGate();
  window.wireAuthForm();
@@ -192,6 +215,7 @@ function applyRoleNav(me) {
  window.DashboardBootstrapPage = {
  startDashboard,
  boot,
+ probeSession,
  clearSessionState,
  applyRoleNav,
  };
