@@ -383,10 +383,10 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 		t.Errorf("accounts action=list errored: %v", res)
 	}
 	// The advertised count is the shrink we intend (21 originals + 10 findings/
-	// platform umbrellas + 1 security_lab umbrella + money + tasks = 34). If
-	// this changes on purpose, update the number.
-	if len(mcpTools) != 34 {
-		t.Errorf("advertised tools = %d, want 34", len(mcpTools))
+	// platform umbrellas + 1 security_lab umbrella + money + tasks + coverage +
+	// found_secrets = 36). If this changes on purpose, update the number.
+	if len(mcpTools) != 36 {
+		t.Errorf("advertised tools = %d, want 36", len(mcpTools))
 	}
 }
 

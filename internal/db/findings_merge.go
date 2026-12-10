@@ -685,6 +685,9 @@ type FindingEdit struct {
 	Notes     *string  `json:"notes"`
 	MatchedAt *string  `json:"matched_at"`
 	ReportMD  *string  `json:"report_md"`
+	// Evidence replaces the stored evidence (what was observed: the request, the
+	// response excerpt, the differential). Free text or JSON.
+	Evidence *string `json:"evidence"`
 }
 
 var validFindingSeverities = map[string]bool{"": true, "critical": true, "high": true, "medium": true, "low": true, "info": true}
@@ -693,7 +696,7 @@ var validFindingSeverities = map[string]bool{"": true, "critical": true, "high":
 func (e FindingEdit) Empty() bool {
 	return e.Title == nil && e.CVE == nil && e.Host == nil && e.Program == nil && e.Platform == nil &&
 		e.Severity == nil && e.CVSS == nil && e.Status == nil && e.ReportRef == nil && e.PocRef == nil && e.Notes == nil &&
-		e.MatchedAt == nil && e.ReportMD == nil
+		e.MatchedAt == nil && e.ReportMD == nil && e.Evidence == nil
 }
 
 // UpdateFindingFields applies a partial edit after validating it. An empty
@@ -761,6 +764,9 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 	text("matched_at", e.MatchedAt, 2000)
 	if e.ReportMD != nil {
 		set("report_md", clipText(*e.ReportMD, 100000))
+	}
+	if e.Evidence != nil {
+		set("evidence", ClipFindingEvidence(*e.Evidence))
 	}
 	c, _, err := findingDB()
 	if err != nil {
