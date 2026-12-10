@@ -77,6 +77,7 @@ var pocdayFetchHosts = map[string]bool{
 	"blog.projectdiscovery.io": true, "www.rapid7.com": true, "packetstormsecurity.com": true,
 	"gist.github.com": true, "gist.githubusercontent.com": true, "raw.githubusercontent.com": true,
 	"hn.algolia.com": true, "slcyber.io": true, "www.assetnote.io": true,
+	"sploitus.com": true, "cxsecurity.com": true, "seclists.org": true,
 }
 
 func pocdayHostAllowed(host string) bool {

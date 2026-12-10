@@ -66,6 +66,10 @@ func cveRadarExternalPoCFeeds() map[string]string {
 		{"watchTowr blog", cveRadarWatchTowrFeed},
 		{"Hacker News", cveRadarHNFeed},
 		{"GitHub PoC repo", cveRadarGitHubFirehose},
+		{"Sploitus", cveRadarSploitusFeed},
+		{"Metasploit module", cveRadarMetasploitFeed},
+		{"CXSecurity", cveRadarCXSecFeed},
+		{"Full Disclosure", cveRadarFullDiscFeed},
 	}
 	for _, f := range feeds {
 		for cve, link := range f.fn() {
