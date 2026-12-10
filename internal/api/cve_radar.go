@@ -42,6 +42,15 @@ import (
 //      for cveRadarFeedHitsTTL, so a PoC that surfaced before the CVE was
 //      tracked still confirms it later.
 //
+//   3. More feeds, parsed before the GitHub search so they cost it nothing:
+//      watchTowr blog, Hacker News, the GitHub PoC firehose
+//      (cve_radar_social.go, poc_firehose.go), and Sploitus, Metasploit module
+//      commits, CXSecurity and Full Disclosure (cve_radar_feeds.go).
+//
+// Before the alert goes out every confirmed CVE is reviewed and tagged
+// ([web][cve-radar][version-only], see cve_radar_review.go): by the AI
+// provider when one is configured, by a CVSS-vector heuristic otherwise.
+//
 // Every confirmed PoC link is persisted to the settings-backed memory
 // (cve_radar_poc_log, newest-first, capped) for later querying.
 //
@@ -69,6 +78,8 @@ import (
 //   CVE_RADAR_EXTRA_KEYWORDS setting  — comma-separated product keywords added
 //                                       to the built-in list without a redeploy
 //   GITHUB_TOKEN setting              — optional; steadies/raises search limits
+//   CVE_RADAR_AI_REVIEW=off           — tag by heuristic only, no AI call
+//                                       (env or settings table)
 
 const (
 	cveRadarWatermarkKey    = "cve_radar_last_run"
@@ -160,6 +171,8 @@ type cveRadarItem struct {
 	Vector    string // full CVSS vector string
 	CWE       string
 	Published string // RFC3339
+	// Tags is the pre-alert review (cve_radar_review.go).
+	Tags cveRadarTags
 }
 
 // cveRadarPendingItem is a CVE that crossed the alert bar but has no public
@@ -180,6 +193,9 @@ type cveRadarPendingItem struct {
 	Vector    string `json:"vector,omitempty"`
 	CWE       string `json:"cwe,omitempty"`
 	Published string `json:"published,omitempty"`
+	// Tags is the review an undelivered alert already has, so the retry does
+	// not pay for a second one.
+	Tags *cveRadarTags `json:"tags,omitempty"`
 }
 
 // nvdCVEEntry is the subset of an NVD 2.0 CVE record the radar uses. Metrics
@@ -494,12 +510,19 @@ func cveRadarCycle() {
 		}
 		cveRadarTrackCVE(cveRadarItem{ID: p.ID, Desc: p.Desc, CVSS: p.CVSS, Link: p.Link,
 			Vector: p.Vector, CWE: p.CWE, Published: p.Published})
+		// Vector and CWE ride along for the pre-alert review.
+		pit := cveRadarItem{ID: p.ID, Desc: p.Desc, CVSS: p.CVSS, Link: p.Link, Vector: p.Vector, CWE: p.CWE, Published: p.Published}
 		if p.Proof != "" { // confirmed earlier, alert delivery failed — retry the alert
-			confirmed = append(confirmed, cveRadarItem{ID: p.ID, Desc: p.Desc, CVSS: p.CVSS, Link: p.Link, Proof: p.Proof})
+			pit.Proof = p.Proof
+			if p.Tags != nil {
+				pit.Tags = *p.Tags
+			}
+			confirmed = append(confirmed, pit)
 			continue
 		}
 		if edbLink := edb[p.ID]; edbLink != "" {
-			confirmed = append(confirmed, cveRadarItem{ID: p.ID, Desc: p.Desc, CVSS: p.CVSS, Link: p.Link, Proof: edbLink})
+			pit.Proof = edbLink
+			confirmed = append(confirmed, pit)
 			src, link := splitFeedProof(edbLink)
 			cveRadarLogPoC(p.ID, p.CVSS, src, link)
 			continue
@@ -513,7 +536,8 @@ func cveRadarCycle() {
 			p.LastChecked = nowUnix
 		}
 		if len(display) > 0 {
-			confirmed = append(confirmed, cveRadarItem{ID: p.ID, Desc: p.Desc, CVSS: p.CVSS, Link: p.Link, Proof: strings.Join(display, " · ")})
+			pit.Proof = strings.Join(display, " · ")
+			confirmed = append(confirmed, pit)
 			for _, l := range links {
 				cveRadarLogPoC(p.ID, p.CVSS, "github", l)
 			}
@@ -545,6 +569,9 @@ func cveRadarCycle() {
 	}
 
 	if len(confirmed) > 0 {
+		// Review and tag before the alert. It never holds the alert back: an
+		// unavailable AI leaves heuristic tags.
+		cveRadarReview(confirmed)
 		if err := cveRadarNotify(confirmed, len(keptPending)); err != nil {
 			// Delivery failed: keep every confirmed CVE pending WITH its proof so
 			// the next cycle re-alerts (they used to be marked seen and lost).
@@ -558,8 +585,13 @@ func cveRadarCycle() {
 				if fs == 0 {
 					fs = nowUnix
 				}
-				keptPending = append(keptPending, cveRadarPendingItem{ID: c.ID, Desc: c.Desc, CVSS: c.CVSS, Link: c.Link,
-					FirstSeen: fs, LastChecked: nowUnix, Proof: c.Proof})
+				kp := cveRadarPendingItem{ID: c.ID, Desc: c.Desc, CVSS: c.CVSS, Link: c.Link,
+					FirstSeen: fs, LastChecked: nowUnix, Proof: c.Proof, Vector: c.Vector, CWE: c.CWE, Published: c.Published}
+				if c.Tags.reviewed() {
+					tags := c.Tags
+					kp.Tags = &tags
+				}
+				keptPending = append(keptPending, kp)
 			}
 		}
 	}
@@ -1094,9 +1126,15 @@ func cveRadarNotify(confirmed []cveRadarItem, pendingCount int) error {
 	return utils.SendMonitorWebhookErr(cveRadarAlertText(confirmed, pendingCount))
 }
 
-// cveRadarAlertText renders the alert. Descriptions and links are third-party
-// text (NVD/GHSA/feeds): escaped, and links wrapped so they can't be
-// reshaped into masked links. Proof strings are pre-rendered Discord-safe.
+// cveRadarAlertText renders the alert. Each line opens with the review tags,
+// then the CVE link, then the PoC link:
+//
+//   - [web][cve-radar][version-only] **CVE-…** <cve link> · PoC: <poc link> · CVSS **9.8**
+//
+// Descriptions, links and the reviewer's note are third-party text
+// (NVD/GHSA/feeds/model): escaped, and links wrapped so they can't be reshaped
+// into masked links. Proof strings are pre-rendered Discord-safe; the tags
+// come from fixed lists.
 func cveRadarAlertText(confirmed []cveRadarItem, pendingCount int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[CVE RADAR] **%d fresh CVE(s) with public PoC** — actionable now:\n", len(confirmed))
@@ -1105,9 +1143,13 @@ func cveRadarAlertText(confirmed []cveRadarItem, pendingCount int) string {
 		listed = listed[:cveRadarListLimit]
 	}
 	for _, it := range listed {
-		fmt.Fprintf(&b, "• **%s** — CVSS **%.1f** — %s", nucleiSafeToken(it.ID), it.CVSS, cveRadarSafeLink(it.Link))
+		fmt.Fprintf(&b, "• %s **%s** %s", it.Tags.String(), nucleiSafeToken(it.ID), cveRadarSafeLink(it.Link))
 		if it.Proof != "" {
-			fmt.Fprintf(&b, " · [WARNING] PoC: %s", it.Proof)
+			fmt.Fprintf(&b, " · PoC: %s", it.Proof)
+		}
+		fmt.Fprintf(&b, " · CVSS **%.1f**", it.CVSS)
+		if it.Tags.AI && it.Tags.Note != "" {
+			fmt.Fprintf(&b, "\n  AI: %s", utils.DiscordEscapeTrunc(it.Tags.Note, cveRadarReviewNoteMax))
 		}
 		if ex := utils.DiscordEscapeTrunc(strings.ReplaceAll(it.Desc, "\n", " "), 160); ex != "" {
 			fmt.Fprintf(&b, "\n  %s", ex)
