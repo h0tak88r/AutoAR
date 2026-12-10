@@ -30,6 +30,10 @@ var persistedEnvKeys = []string{
 	// Providers). ZHIPU_API_KEY powers the Z.ai option.
 	"AI_PROVIDER", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL",
 	"ZHIPU_API_KEY", "ZAI_MODEL", "GEMINI_MODEL",
+	// OpenCode Go and Command Code (free models), and the opt-in fallback
+	// order tried when the active provider fails.
+	"OPENCODE_GO_API_KEY", "OPENCODE_GO_MODEL", "COMMANDCODE_API_KEY", "COMMANDCODE_MODEL",
+	"AI_FALLBACK",
 	"H1_USERNAME", "H1_TOKEN",
 	"BUGCROWD_TOKEN", "INTIGRITI_TOKEN", "YWH_TOKEN",
 	"HACKADVISOR_TOKEN", "HACKADVISOR_INCLUDE_NATIVE",

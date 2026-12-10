@@ -1523,8 +1523,8 @@
  // Rendered from GET /api/ai/providers (admin-only). Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_KEY_FIELD = { deepseek: 'deepseek_key', opencode: 'opencode_key', openrouter: 'openrouter_key', zai: 'zai_key', gemini: 'gemini_key' };
- const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model' };
+ const AI_KEY_FIELD = { deepseek: 'deepseek_key', opencode: 'opencode_key', 'opencode-go': 'opencode_go_key', commandcode: 'commandcode_key', openrouter: 'openrouter_key', zai: 'zai_key', gemini: 'gemini_key' };
+ const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model' };
 
  async function loadAIProviders() {
  const host = document.getElementById('ai-providers-panel');
@@ -1546,11 +1546,12 @@
  const badge = (ok, yes, no) => ok ? `<span class="badge badge-done">${yes}</span>` : `<span class="badge badge-failed">${no}</span>`;
  const options = list.map((p) => `<option value="${escValue(p.id)}" ${p.active ? 'selected' : ''}>${escValue(p.name)}${p.default_choice ? ' — default' : ''}${p.key_set ? '' : ' (no key)'}</option>`).join('');
  const active = list.find((p) => p.active) || {};
+ const fallbackIds = String(data.fallback || '').split(',').filter(Boolean);
 
  const rows = list.map((p) => `
  <div class="settings-item" style="flex-wrap:wrap;gap:10px">
  <div class="settings-label">
- <div class="settings-title">${escValue(p.name)} ${p.active ? '<span class="badge badge-done">active</span>' : ''}</div>
+ <div class="settings-title">${escValue(p.name)} ${p.active ? '<span class="badge badge-done">active</span>' : ''}${p.fallback ? ` <span class="badge badge-running">fallback ${fallbackIds.indexOf(p.id) + 1}</span>` : ''}</div>
  <div class="settings-hint">
  ${badge(p.key_set, 'key saved', 'no key')}
  ${p.key_url ? `<a href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">Get a key</a>` : ''}
@@ -1577,12 +1578,22 @@
  <div class="settings-item">
  <div class="settings-label">
  <div class="settings-title">Active provider</div>
- <div class="settings-hint">${data.available ? badge(true, 'ready', '') : badge(false, '', 'active provider has no key')} Used by every AI feature. No silent fallback to other providers.</div>
+ <div class="settings-hint">${data.available ? badge(true, 'key saved', '') : badge(false, '', 'active provider has no key')} Used by every AI feature. "key saved" only means a key is stored; use <em>Test connection</em> to check that the provider accepts it.</div>
  </div>
  <div class="settings-control" style="gap:6px">
  <select id="ai-provider-select" class="form-control premium-input">${options}</select>
  <button class="btn btn-primary" type="button" data-ai-activate="1">Use this provider</button>
  <button class="btn btn-secondary" type="button" data-ai-test="${escValue(active.id || '')}">Test connection</button>
+ </div>
+ </div>
+ <div class="settings-item">
+ <div class="settings-label">
+ <div class="settings-title">Fallback providers</div>
+ <div class="settings-hint">Provider IDs, comma-separated, tried in order when the active provider fails (bad key, quota, outage). Leave empty for no fallback. Providers without a key are skipped. IDs: ${list.map((p) => `<code>${escValue(p.id)}</code>`).join(', ')}</div>
+ </div>
+ <div class="settings-control" style="gap:6px">
+ <input type="text" id="ai-fallback-input" value="${escValue(data.fallback || '')}" placeholder="e.g. commandcode,opencode-go" autocomplete="off" class="form-control premium-input">
+ <button class="btn btn-primary" type="button" data-ai-save-fallback="1">Save fallback</button>
  </div>
  </div>
  ${rows}`;
@@ -1593,6 +1604,8 @@
  host.querySelectorAll('[data-ai-test]').forEach((b) => b.addEventListener('click', () => testAIProvider(b.dataset.aiTest, b)));
  const act = host.querySelector('[data-ai-activate]');
  if (act) act.addEventListener('click', () => activateAIProvider(act));
+ const fb = host.querySelector('[data-ai-save-fallback]');
+ if (fb) fb.addEventListener('click', () => saveAIFallback(fb));
  attachCopyButtons();
  }
 
@@ -1703,6 +1716,18 @@
  try {
  await withBusy(btn, 'Saving…', () => saveAISetting({ ai_provider: sel.value }));
  window.showToast('success', 'Saved', 'Active AI provider updated.');
+ } catch (e) {
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
+ }
+
+ async function saveAIFallback(btn) {
+ const input = document.getElementById('ai-fallback-input');
+ if (!input) return;
+ const value = input.value.trim();
+ try {
+ await withBusy(btn, 'Saving…', () => saveAISetting({ ai_fallback: value }));
+ window.showToast('success', 'Saved', value ? `Fallback order: ${value}.` : 'Fallback turned off.');
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }

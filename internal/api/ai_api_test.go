@@ -87,3 +87,75 @@ func TestSettingsSaveAIProviderAndDeepSeekKey(t *testing.T) {
 		t.Fatalf("model override not cleared: %q", v)
 	}
 }
+
+// TestSettingsSaveFreeProvidersAndFallback covers the OpenCode Go / Command
+// Code keys and the AI_FALLBACK list: an unknown fallback ID rejects the whole
+// request, a valid list is stored canonically and reported by the listing.
+func TestSettingsSaveFreeProvidersAndFallback(t *testing.T) {
+	setupUsersTestDB(t)
+	t.Chdir(t.TempDir())
+	for _, k := range []string{"AI_PROVIDER", "AI_FALLBACK", "OPENCODE_GO_API_KEY", "OPENCODE_GO_MODEL", "COMMANDCODE_API_KEY", "COMMANDCODE_MODEL"} {
+		t.Setenv(k, "")
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/settings", apiUpdateSettingsHandler)
+	r.GET("/api/ai/providers", apiAIProviders)
+	post := func(body string) int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/settings", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	if code := post(`{"ai_fallback":"commandcode,nope","commandcode_key":"cc-should-not-save"}`); code != http.StatusBadRequest {
+		t.Fatalf("unknown fallback id: status %d, want 400", code)
+	}
+	if v, _ := db.GetSetting("COMMANDCODE_API_KEY"); v != "" {
+		t.Fatalf("key saved despite rejected request: %q", v)
+	}
+
+	body := `{"ai_fallback":" CommandCode, opencode-go ","commandcode_key":"cc-unit","opencode_go_key":"go-unit","commandcode_model":"meta/muse-ember-1.1:free"}`
+	if code := post(body); code != http.StatusOK {
+		t.Fatalf("save: status %d", code)
+	}
+	for k, want := range map[string]string{"AI_FALLBACK": "commandcode,opencode-go", "COMMANDCODE_API_KEY": "cc-unit", "OPENCODE_GO_API_KEY": "go-unit", "COMMANDCODE_MODEL": "meta/muse-ember-1.1:free"} {
+		if v, err := db.GetSetting(k); err != nil || v != want {
+			t.Fatalf("DB %s = %q (%v), want %q", k, v, err, want)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/ai/providers", nil))
+	if strings.Contains(w.Body.String(), "cc-unit") || strings.Contains(w.Body.String(), "go-unit") {
+		t.Fatal("provider listing leaks a key")
+	}
+	var got struct {
+		Fallback       string           `json:"fallback"`
+		ChainAvailable bool             `json:"chain_available"`
+		Providers      []aiProviderView `json:"providers"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Fallback != "commandcode,opencode-go" || !got.ChainAvailable {
+		t.Fatalf("fallback=%q chain_available=%v", got.Fallback, got.ChainAvailable)
+	}
+	marked := map[string]bool{}
+	for _, p := range got.Providers {
+		if p.Fallback {
+			marked[p.ID] = true
+		}
+	}
+	if !marked["commandcode"] || !marked["opencode-go"] || len(marked) != 2 {
+		t.Fatalf("fallback flags = %v", marked)
+	}
+
+	if code := post(`{"ai_fallback":""}`); code != http.StatusOK {
+		t.Fatalf("clear: status %d", code)
+	}
+	if v, _ := db.GetSetting("AI_FALLBACK"); v != "" {
+		t.Fatalf("AI_FALLBACK not cleared: %q", v)
+	}
+}
