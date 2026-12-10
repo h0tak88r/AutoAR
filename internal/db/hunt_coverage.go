@@ -1,0 +1,320 @@
+package db
+
+// Hunt coverage: what has been tested where, and how it went.
+//
+// Findings record what was found. Nothing recorded what was tested and came
+// back clean, so a later hunt (or the next agent in the same hunt) could not
+// tell an untouched host from one that had already been worked through, and
+// repeated the work. One row here is one (host, area, class) cell — "IDOR on
+// api.example.com /v2/invoices" — with the latest result, so the questions
+// "what is left on this target" and "has anyone tried X here" have an answer.
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Coverage results. clean and finding are conclusions; partial (started, not
+// finished) and blocked (WAF, no account, out of time) are not.
+const (
+	CoverageClean   = "clean"
+	CoverageFinding = "finding"
+	CoveragePartial = "partial"
+	CoverageBlocked = "blocked"
+)
+
+// CoverageResults lists the valid results, in display order.
+var CoverageResults = []string{CoverageClean, CoverageFinding, CoveragePartial, CoverageBlocked}
+
+// coverageRank orders results by how much they say. A weaker result never
+// replaces a stronger one: "blocked" from a later agent must not erase the
+// "clean" an earlier agent earned. clean and finding rank the same, so a
+// retest replaces either with the other.
+var coverageRank = map[string]int{CoverageBlocked: 0, CoveragePartial: 1, CoverageClean: 2, CoverageFinding: 2}
+
+// ValidCoverageResult reports whether s is one of CoverageResults.
+func ValidCoverageResult(s string) bool {
+	_, ok := coverageRank[s]
+	return ok
+}
+
+// HuntCoverage is one tested cell.
+type HuntCoverage struct {
+	ID       int64  `json:"id"`
+	Host     string `json:"host"`
+	Area     string `json:"area,omitempty"` // endpoint or feature; "" = the host as a whole
+	Class    string `json:"class"`          // what was tested: idor, sqli, auth-bypass, recon, …
+	Result   string `json:"result"`
+	Detail   string `json:"detail,omitempty"`
+	Program  string `json:"program,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Source   string `json:"source,omitempty"`  // who recorded it: an agent bus, mcp, manual
+	Agent    string `json:"agent,omitempty"`   // model or skill that did the testing
+	Session  string `json:"session,omitempty"` // the hunt session it came from
+	// Runs counts how many times the cell was reported; UpdatedAt is the last.
+	Runs      int   `json:"runs"`
+	FirstAt   int64 `json:"first_at"`
+	UpdatedAt int64 `json:"updated_at"`
+}
+
+// The class column is named vclass: "class" is a keyword in Postgres.
+var huntCoverageSchemaPG = []string{
+	`CREATE TABLE IF NOT EXISTS hunt_coverage (
+		id BIGSERIAL PRIMARY KEY,
+		host TEXT NOT NULL DEFAULT '',
+		area TEXT NOT NULL DEFAULT '',
+		vclass TEXT NOT NULL DEFAULT '',
+		result TEXT NOT NULL DEFAULT '',
+		detail TEXT NOT NULL DEFAULT '',
+		program TEXT NOT NULL DEFAULT '',
+		platform TEXT NOT NULL DEFAULT '',
+		source TEXT NOT NULL DEFAULT '',
+		agent TEXT NOT NULL DEFAULT '',
+		session TEXT NOT NULL DEFAULT '',
+		runs BIGINT NOT NULL DEFAULT 1,
+		first_at BIGINT NOT NULL DEFAULT 0,
+		updated_at BIGINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_hunt_coverage_key ON hunt_coverage(host, area, vclass)`,
+	`CREATE INDEX IF NOT EXISTS idx_hunt_coverage_updated ON hunt_coverage(updated_at)`,
+}
+
+var huntCoverageSchemaSQLite = []string{
+	`CREATE TABLE IF NOT EXISTS hunt_coverage (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		host TEXT NOT NULL DEFAULT '',
+		area TEXT NOT NULL DEFAULT '',
+		vclass TEXT NOT NULL DEFAULT '',
+		result TEXT NOT NULL DEFAULT '',
+		detail TEXT NOT NULL DEFAULT '',
+		program TEXT NOT NULL DEFAULT '',
+		platform TEXT NOT NULL DEFAULT '',
+		source TEXT NOT NULL DEFAULT '',
+		agent TEXT NOT NULL DEFAULT '',
+		session TEXT NOT NULL DEFAULT '',
+		runs BIGINT NOT NULL DEFAULT 1,
+		first_at BIGINT NOT NULL DEFAULT 0,
+		updated_at BIGINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_hunt_coverage_key ON hunt_coverage(host, area, vclass)`,
+	`CREATE INDEX IF NOT EXISTS idx_hunt_coverage_updated ON hunt_coverage(updated_at)`,
+}
+
+var (
+	huntCoverageMu      sync.Mutex
+	huntCoverageReadyOn DB
+)
+
+func huntCoverageDB() (triageConn, error) {
+	if err := Init(); err != nil {
+		return nil, err
+	}
+	var c triageConn
+	schema := huntCoverageSchemaPG
+	switch d := dbInstance.(type) {
+	case *PostgresDB:
+		c = pgTriage{p: d}
+	case *SQLiteDB:
+		c, schema = sqliteTriage{s: d}, huntCoverageSchemaSQLite
+	default:
+		return nil, errors.New("hunt coverage: unsupported backend")
+	}
+	huntCoverageMu.Lock()
+	defer huntCoverageMu.Unlock()
+	if huntCoverageReadyOn != dbInstance {
+		for _, q := range schema {
+			if err := c.exec(q); err != nil {
+				return nil, fmt.Errorf("hunt coverage schema: %w", err)
+			}
+		}
+		huntCoverageReadyOn = dbInstance
+	}
+	return c, nil
+}
+
+// NormalizeCoverageClass reduces a class as an agent writes it ("Auth Bypass",
+// "auth_bypass", " IDOR ") to one slug ("auth-bypass", "idor"), so the same
+// test reported by two agents lands in the same cell.
+func NormalizeCoverageClass(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			dash = false
+		case b.Len() > 0 && !dash:
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	return truncateRunes(strings.Trim(b.String(), "-"), 60)
+}
+
+const huntCoverageCols = `id, host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at`
+
+func scanHuntCoverage(r rowScanner, h *HuntCoverage) error {
+	var runs int64
+	if err := r.Scan(&h.ID, &h.Host, &h.Area, &h.Class, &h.Result, &h.Detail, &h.Program, &h.Platform,
+		&h.Source, &h.Agent, &h.Session, &runs, &h.FirstAt, &h.UpdatedAt); err != nil {
+		return err
+	}
+	h.Runs = int(runs)
+	return nil
+}
+
+// RecordHuntCoverage stores one tested cell and returns the row as it now
+// stands, plus whether it was new. Reporting the same (host, area, class)
+// again counts a run and refreshes the time; the result and its detail are
+// replaced unless the new result says less than the stored one (see
+// coverageRank), in which case the stored conclusion stays.
+func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
+	in.Host = HostOf(in.Host)
+	in.Area = truncateRunes(strings.TrimSpace(in.Area), 300)
+	in.Class = NormalizeCoverageClass(in.Class)
+	in.Result = strings.ToLower(strings.TrimSpace(in.Result))
+	in.Detail = truncateRunes(strings.TrimSpace(in.Detail), 2000)
+	if in.Host == "" {
+		return nil, false, errors.New("host is required")
+	}
+	if in.Class == "" {
+		return nil, false, errors.New("class is required (what was tested: idor, sqli, auth-bypass, …)")
+	}
+	if !ValidCoverageResult(in.Result) {
+		return nil, false, fmt.Errorf("result %q is not one of %s", in.Result, strings.Join(CoverageResults, "/"))
+	}
+	c, err := huntCoverageDB()
+	if err != nil {
+		return nil, false, err
+	}
+	now := time.Now().UTC().Unix()
+	find := func() (*HuntCoverage, error) {
+		var cur *HuntCoverage
+		err := c.query(`SELECT `+huntCoverageCols+` FROM hunt_coverage WHERE host = ? AND area = ? AND vclass = ?`,
+			func(r rowScanner) error {
+				var h HuntCoverage
+				if err := scanHuntCoverage(r, &h); err != nil {
+					return err
+				}
+				cur = &h
+				return nil
+			}, in.Host, in.Area, in.Class)
+		return cur, err
+	}
+	cur, err := find()
+	if err != nil {
+		return nil, false, err
+	}
+	created := false
+	if cur == nil {
+		err = c.exec(`INSERT INTO hunt_coverage (host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+			in.Host, in.Area, in.Class, in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, now)
+		if err == nil {
+			created = true
+		} else if cur, _ = find(); cur == nil {
+			// Not a lost race with another writer for the same cell — a real error.
+			return nil, false, err
+		}
+	}
+	if !created {
+		if coverageRank[in.Result] < coverageRank[cur.Result] {
+			err = c.exec(`UPDATE hunt_coverage SET runs = runs + 1, updated_at = ? WHERE id = ?`, now, cur.ID)
+		} else {
+			// Keep a program that was resolved earlier when this report has none.
+			if in.Program == "" {
+				in.Program, in.Platform = cur.Program, cur.Platform
+			}
+			err = c.exec(`UPDATE hunt_coverage SET result = ?, detail = ?, program = ?, platform = ?, source = ?, agent = ?, session = ?,
+				runs = runs + 1, updated_at = ? WHERE id = ?`,
+				in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, cur.ID)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	row, err := find()
+	if err != nil {
+		return nil, false, err
+	}
+	if row == nil {
+		return nil, false, errors.New("hunt coverage: row vanished after write")
+	}
+	return row, created, nil
+}
+
+// HuntCoverageFilter narrows ListHuntCoverage.
+type HuntCoverageFilter struct {
+	// Target is one hunted domain and everything under it, as in FindingFilter.
+	Target  string
+	Host    string // exact host
+	Class   string
+	Result  string
+	Program string
+	Session string
+	Limit   int
+	Offset  int
+}
+
+// ListHuntCoverage returns matching cells (most recently tested first) and the
+// total that match.
+func ListHuntCoverage(f HuntCoverageFilter) ([]*HuntCoverage, int, error) {
+	c, err := huntCoverageDB()
+	if err != nil {
+		return nil, 0, err
+	}
+	if f.Limit <= 0 || f.Limit > 5000 {
+		f.Limit = 200
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	where := []string{"1=1"}
+	var args []any
+	add := func(clause string, a ...any) { where = append(where, clause); args = append(args, a...) }
+	if t := NormalizeTarget(f.Target); t != "" {
+		add("(host = ? OR host LIKE ? ESCAPE '!')", t, "%."+likeEscape(t))
+	}
+	if h := HostOf(f.Host); h != "" {
+		add("host = ?", h)
+	}
+	if cl := NormalizeCoverageClass(f.Class); cl != "" {
+		add("vclass = ?", cl)
+	}
+	if r := strings.ToLower(strings.TrimSpace(f.Result)); r != "" {
+		if !ValidCoverageResult(r) {
+			return nil, 0, fmt.Errorf("result %q is not one of %s", f.Result, strings.Join(CoverageResults, "/"))
+		}
+		add("result = ?", r)
+	}
+	if p := strings.ToLower(strings.TrimSpace(f.Program)); p != "" {
+		add("LOWER(program) = ?", p)
+	}
+	if s := strings.TrimSpace(f.Session); s != "" {
+		add("session = ?", s)
+	}
+	wsql := strings.Join(where, " AND ")
+	total := 0
+	if err := c.query(`SELECT COUNT(*) FROM hunt_coverage WHERE `+wsql, func(r rowScanner) error {
+		return r.Scan(&total)
+	}, args...); err != nil {
+		return nil, 0, err
+	}
+	var out []*HuntCoverage
+	err = c.query(`SELECT `+huntCoverageCols+` FROM hunt_coverage WHERE `+wsql+` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
+		func(r rowScanner) error {
+			var h HuntCoverage
+			if err := scanHuntCoverage(r, &h); err != nil {
+				return err
+			}
+			out = append(out, &h)
+			return nil
+		}, append(args, f.Limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}

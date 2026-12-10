@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -39,6 +40,10 @@ type bulkFindingIn struct {
 	PocRef    string  `json:"poc_ref"`
 	ReportMD  string  `json:"report_md"`
 	Source    string  `json:"source"`
+	// Evidence is what was observed (request, response excerpt, the
+	// differential), as text or JSON. It is stored on the finding and shown
+	// in its detail view; unlike Notes it is kept out of the list and search.
+	Evidence string `json:"evidence"`
 }
 
 type bulkAddRequest struct {
@@ -66,6 +71,8 @@ type bulkAddRow struct {
 	ReportRef   string `json:"report_ref,omitempty"`
 	PocRef      string `json:"poc_ref,omitempty"`
 	ReportChars int    `json:"report_chars,omitempty"`
+	// EvidenceChars is how much evidence will be / was stored (after the cap).
+	EvidenceChars int `json:"evidence_chars,omitempty"`
 	// Action: ready (dry run) | created | duplicate | error.
 	Action      string `json:"action"`
 	ID          int64  `json:"id,omitempty"`
@@ -148,6 +155,7 @@ func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes
 		// input back cannot be checked against anything.
 		row.Title, row.Host, row.Program, row.Platform = f.Title, f.Host, f.Program, f.Platform
 		row.Severity, row.Status, row.ReportRef = f.Severity, f.Status, f.ReportRef
+		row.EvidenceChars = len(f.Evidence)
 		if row.Status == "" {
 			row.Status = "discovered" // what CreateFinding will default it to
 		}
@@ -274,6 +282,7 @@ func bulkFindingToDB(in bulkFindingIn) (*db.Finding, error) {
 		Severity: sev, CVSS: in.CVSS, CVE: strings.ToUpper(strings.TrimSpace(in.CVE)),
 		Status: status, MatchedAt: strings.TrimSpace(in.MatchedAt), Notes: strings.TrimSpace(in.Notes),
 		ReportRef: strings.TrimSpace(in.ReportRef), Source: source,
+		Evidence: clipEvidence(in.Evidence),
 	}, nil
 }
 
@@ -329,5 +338,31 @@ func mcpBulkFindingRow(m map[string]any) bulkFindingIn {
 		Severity: str("severity"), CVSS: cvss, CVE: str("cve"), Status: str("status"),
 		MatchedAt: str("matched_at"), Notes: str("notes"), ReportRef: str("report_ref"),
 		PocRef: str("poc_ref"), ReportMD: str("report_md"), Source: str("source"),
+		Evidence: mcpEvidenceArg(m["evidence"]),
+	}
+}
+
+// clipEvidence trims evidence and cuts it to what a finding stores, so the
+// preview reports the stored length rather than the pasted one.
+func clipEvidence(s string) string {
+	return db.ClipFindingEvidence(s)
+}
+
+// mcpEvidenceArg reads an MCP `evidence` argument. A client may send text or a
+// structured value (an object with request/response fields, a list of
+// observations); a structured value is stored as its JSON, which the finding
+// view pretty-prints.
+func mcpEvidenceArg(v any) string {
+	switch e := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(e)
+	default:
+		b, err := json.Marshal(e)
+		if err != nil {
+			return ""
+		}
+		return string(b)
 	}
 }

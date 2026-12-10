@@ -76,6 +76,12 @@ func boolProp(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
 
+// mcpEvidenceProp is the `evidence` argument of the finding tools. It is
+// declared a string because some model providers refuse a tool whose schema
+// has an untyped or multi-typed property; the handlers still accept an object
+// or array from a client that sends one (see mcpEvidenceArg).
+var mcpEvidenceProp = strProp("what was observed that proves it: the exact request, the response excerpt, the differential between two accounts. Plain text or JSON text. Kept on the finding (get_finding returns it, the dashboard shows it), capped at 60000 bytes. No personal data beyond what the PoC needs, and no live secrets — those go to found_secrets")
+
 var mcpTools = []mcpTool{
 	{Name: "list_findings",
 		Description: "List findings (the merged Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/... plus manual ones) with the AI review joined as `ai` (verdict, confidence, severity, reason, reportable, scope, human_verdict). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_stage. Finer detail lives on its own axis: how sure the AI was (`ai`), the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and the reminder (`remind=due`).",
@@ -118,9 +124,10 @@ var mcpTools = []mcpTool{
 			"status": strProp("initial status (default discovered)"), "cvss": map[string]any{"type": "number", "description": "CVSS score 0-10"},
 			"matched_at": strProp("exact URL/endpoint"), "notes": strProp("free notes"),
 			"report_md": strProp("report draft (markdown)"), "report_ref": strProp("platform report id/URL"),
+			"evidence": mcpEvidenceProp,
 		}, "title")},
 	{Name: "update_finding",
-		Description: "Edit any field of a finding (only the fields you pass change; \"\" clears a text field): title, host, cve, program, platform, severity, cvss, status, notes, report_ref, matched_at, report_md.",
+		Description: "Edit any field of a finding (only the fields you pass change; \"\" clears a text field): title, host, cve, program, platform, severity, cvss, status, notes, report_ref, matched_at, report_md, evidence (replaces the stored evidence).",
 		InputSchema: obj(map[string]any{
 			"id": intProp("finding id"), "title": strProp("title"), "host": strProp("host"), "cve": strProp("CVE id"),
 			"program": strProp("program handle"), "platform": strProp("h1/bc/ywh/bizone/other"),
@@ -128,6 +135,7 @@ var mcpTools = []mcpTool{
 			"status": strProp("discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix"),
 			"notes":  strProp("notes"), "report_ref": strProp("platform report id/URL"), "matched_at": strProp("exact URL"),
 			"report_md": strProp("full report markdown (replaces the stored report)"),
+			"evidence":  mcpEvidenceProp,
 		}, "id")},
 	{Name: "delete_findings",
 		Description: "Permanently delete findings (and their AI review). Pass `ids` for an explicit set, OR the list filters to delete everything they match — e.g. {\"stage\":\"not_reportable\"} clears the not-reportable pile, {\"scan_id\":\"...\"} drops one scan's hits. At least one filter is required; there is no delete-everything. A later scan that sees the same hit recreates it; manual findings are gone for good.",
@@ -214,13 +222,14 @@ var mcpTools = []mcpTool{
 	{Name: "bulk_add_findings",
 		Description: "Add many findings at once, each complete with its program, its links and its full report — the batch version of create_finding. Give findings[] (one object per finding) and/or text: a markdown document holding several write-ups, split on its shallowest heading level, where each block's whole markdown becomes that finding's report and \"Host:\" / \"Program:\" / \"Severity:\" / \"Report:\" / \"PoC:\" lines under the heading fill the fields. defaults fills anything a row left empty (one program for the whole batch), and a row that still names no program gets the one its host resolves to. A row whose title+host already exists is reported as a duplicate and NOT written, unless allow_duplicates is set. Use dry_run:true first to see exactly what would be created.",
 		InputSchema: obj(map[string]any{
-			"findings": map[string]any{"type": "array", "description": "findings to add (max 200). Fields per row: title (required), host, program, platform, severity, cvss, cve, status, matched_at, notes, report_ref, poc_ref, report_md",
+			"findings": map[string]any{"type": "array", "description": "findings to add (max 200). Fields per row: title (required), host, program, platform, severity, cvss, cve, status, matched_at, notes, evidence, report_ref, poc_ref, report_md",
 				"items": obj(map[string]any{
 					"title": strProp("short title"), "host": strProp("affected host"),
 					"program": strProp("program handle, or the label form \"ywh acme\""), "platform": strProp("h1/bc/ywh/it/bizone/other"),
 					"severity": strProp("critical/high/medium/low/info"), "cvss": map[string]any{"type": "number", "description": "0-10"},
 					"cve": strProp("CVE id"), "status": strProp("pipeline status (default discovered)"),
-					"matched_at": strProp("exact URL/endpoint"), "notes": strProp("evidence you observed"),
+					"matched_at": strProp("exact URL/endpoint"), "notes": strProp("short free note (searchable)"),
+					"evidence":   mcpEvidenceProp,
 					"report_ref": strProp("platform report id/URL"), "poc_ref": strProp("PoC/repro URL"),
 					"report_md": strProp("the full report markdown"),
 				}, "title")},
@@ -358,6 +367,53 @@ var mcpTools = []mcpTool{
 			"host":    strProp("hostname substring (action=ports)"),
 			"pattern": strProp("tech/URL substring (action=filter)"),
 		}, "action")},
+	{Name: "coverage",
+		Description: "Hunt coverage — what has been tested where, so work is not repeated and gaps are visible. One cell is (host, area, class) with a result: clean (tested, nothing there) | finding | partial (started, not finished) | blocked (WAF, no account, out of time). action=record (rows[], max 300 — record what you tested when you finish, including what came back clean; reporting a cell again counts a run, and partial/blocked never replace a stored clean/finding) | list (cells, most recent first; filters target, host, class, result, program, session) | summary (per host: which classes were tested and how each went; same filters) | gaps (target = a root domain in the corpus: its live hosts nothing was tested on, plus for each class in classes[] the hosts with no clean/finding cell).",
+		InputSchema: obj(map[string]any{
+			"action": strProp("record | list | summary | gaps"),
+			"rows": map[string]any{"type": "array", "description": "cells to record (action=record)",
+				"items": obj(map[string]any{
+					"host":   strProp("host that was tested (a URL is reduced to its hostname)"),
+					"area":   strProp("endpoint or feature, e.g. /v2/invoices/{id} or \"password reset\"; omit for the host as a whole"),
+					"class":  strProp("what was tested, as a short slug: idor, sqli, xss, ssrf, auth-bypass, race, business-logic, recon, ..."),
+					"result": strProp("clean | finding | partial | blocked"),
+					"detail": strProp("one line: what was tried and what came back, or why it was blocked"),
+				}, "host", "class", "result")},
+			"defaults": obj(map[string]any{"host": strProp("host for rows that name none"), "program": strProp("program handle"), "platform": strProp("h1/bc/ywh/it/bizone/other"),
+				"source": strProp("who records it (default mcp)"), "agent": strProp("model or skill that did the testing"), "session": strProp("hunt session id")}),
+			"target":  strProp("a domain and everything under it (list/summary), or the root domain to find gaps in (action=gaps)"),
+			"host":    strProp("exact host (list/summary)"),
+			"class":   strProp("class filter (list/summary)"),
+			"result":  strProp("result filter (list/summary)"),
+			"program": strProp("program handle filter (list/summary)"),
+			"session": strProp("hunt session filter (list/summary)"),
+			"classes": strArrProp("classes to check every live host for (action=gaps)"),
+			"limit":   intProp("max rows / hosts (list default 200; gaps default 200)"),
+			"offset":  intProp("rows to skip (action=list)"),
+		}, "action")},
+	{Name: "found_secrets",
+		Description: "Credentials, keys and tokens the TARGET leaked and a hunt found (a key in a JS bundle, a token from a debug endpoint) — not the test logins a program gives you; those are `credentials`. A leaked key is informational until it is shown to work, so each row tracks that: status unverified | valid | invalid | revoked | reported, and `access` = what it was shown to reach. action=add (kind, name, secret, plus host/location/login; the same value on the same host is stored once; audited, value never echoed) | list (REDACTED: a 4-char prefix and the length only; filters target, program, status, kind) | reveal (the full value for one id; audited) | update (id + status / access / finding_id / note / name / location) | delete (one id; audited). Store only what the proof needs, never a dump.",
+		InputSchema: obj(map[string]any{
+			"action":     strProp("add | list | reveal | update | delete"),
+			"id":         intProp("row id (reveal / update / delete)"),
+			"kind":       strProp("api_key | token | jwt | password | cookie | private_key | connection_string | other"),
+			"name":       strProp("what it is, e.g. \"Stripe live key in main.js\" (action=add)"),
+			"secret":     strProp("the value that was found (action=add)"),
+			"login":      strProp("username or key id that goes with it (action=add)"),
+			"host":       strProp("host it belongs to; taken from location when omitted (action=add)"),
+			"location":   strProp("exact URL / file / response it was found in"),
+			"program":    strProp("program handle (resolved from the host when omitted)"),
+			"platform":   strProp("h1/bc/ywh/it/bizone/other"),
+			"status":     strProp("unverified (default) | valid | invalid | revoked | reported"),
+			"access":     strProp("what the secret was shown to reach, once verified"),
+			"finding_id": intProp("the finding this secret belongs to"),
+			"note":       strProp("free note"),
+			"agent":      strProp("model or skill that found it (action=add)"),
+			"session":    strProp("hunt session id (action=add)"),
+			"target":     strProp("a domain and everything under it (action=list)"),
+			"limit":      intProp("max rows (action=list; default 100)"),
+			"offset":     intProp("rows to skip (action=list)"),
+		}, "action")},
 }
 
 // mcpResult builds a tools/call result.
@@ -406,6 +462,13 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"corpus": {
 		"assets": "discovered_assets", "ports": "port_lookup", "filter": "corpus_filter",
+	},
+	"coverage": {
+		"record": "record_coverage", "list": "list_coverage", "summary": "coverage_summary", "gaps": "coverage_gaps",
+	},
+	"found_secrets": {
+		"add": "add_found_secret", "list": "list_found_secrets", "reveal": "reveal_found_secret",
+		"update": "update_found_secret", "delete": "delete_found_secret",
 	},
 	"security_lab": {
 		"ssrf": "ssrf_payloads", "xss": "xss_payloads", "dorks": "recon_dorks",
@@ -534,7 +597,8 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 	case "create_finding":
 		f := &db.Finding{Title: getStr("title"), Platform: getStr("platform"), Severity: strings.ToLower(getStr("severity")),
 			Host: getStr("host"), Program: getStr("program"), CVE: strings.ToUpper(getStr("cve")), Status: getStr("status"),
-			MatchedAt: getStr("matched_at"), Notes: getStr("notes"), ReportRef: getStr("report_ref"), Source: "mcp"}
+			MatchedAt: getStr("matched_at"), Notes: getStr("notes"), ReportRef: getStr("report_ref"), Source: "mcp",
+			Evidence: clipEvidence(mcpEvidenceArg(args["evidence"]))}
 		if f.Title == "" {
 			return mcpErr(fmt.Errorf("title is required"))
 		}
@@ -564,6 +628,10 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		e.Title, e.Host, e.CVE, e.Program, e.Platform = strField("title"), strField("host"), strField("cve"), strField("program"), strField("platform")
 		e.Severity, e.Status, e.Notes, e.ReportRef = strField("severity"), strField("status"), strField("notes"), strField("report_ref")
 		e.MatchedAt, e.ReportMD = strField("matched_at"), strField("report_md")
+		if raw, ok := args["evidence"]; ok {
+			ev := mcpEvidenceArg(raw)
+			e.Evidence = &ev
+		}
 		if v, ok := args["cvss"].(float64); ok {
 			e.CVSS = &v
 		}
@@ -837,6 +905,24 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		return mcpRevealAccount(int64(getInt("id", 0)))
 	case "list_credentials":
 		return mcpListCredentials(getStr("platform"), getStr("program"))
+	case "record_coverage":
+		return mcpRecordCoverage(args)
+	case "list_coverage":
+		return mcpListCoverage(args)
+	case "coverage_summary":
+		return mcpCoverageSummary(args)
+	case "coverage_gaps":
+		return mcpCoverageGaps(args)
+	case "add_found_secret":
+		return mcpAddFoundSecret(args)
+	case "list_found_secrets":
+		return mcpListFoundSecrets(args)
+	case "reveal_found_secret":
+		return mcpRevealFoundSecret(int64(getInt("id", 0)))
+	case "update_found_secret":
+		return mcpUpdateFoundSecret(args)
+	case "delete_found_secret":
+		return mcpDeleteFoundSecret(int64(getInt("id", 0)))
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":

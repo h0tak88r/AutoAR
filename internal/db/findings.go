@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -346,6 +347,9 @@ var ValidFindingStatuses = map[string]bool{
 	"submitted": true, "resolved": true, "dup": true, "rejected": true, "wontfix": true,
 }
 
+// MaxFindingEvidence caps the stored evidence of one finding, in bytes.
+const MaxFindingEvidence = 60000
+
 // CreateFinding inserts a finding (status defaults to discovered).
 func CreateFinding(f *Finding) error {
 	c, _, err := findingDB()
@@ -369,7 +373,7 @@ func CreateFinding(f *Finding) error {
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, func(r rowScanner) error {
 		return r.Scan(&f.ID)
 	}, f.Title, f.CVE, f.Host, f.Program, f.Platform, f.Severity, f.CVSS, f.Source, f.Status, f.ReportRef, f.Notes, f.FirstSeen, f.UpdatedAt,
-		f.FKey, f.ScanID, f.Module, f.TemplateID, f.MatchedAt, clipText(f.Evidence, 60000), f.LastSeen, f.ProgramMatch)
+		f.FKey, f.ScanID, f.Module, f.TemplateID, f.MatchedAt, clipText(f.Evidence, MaxFindingEvidence), f.LastSeen, f.ProgramMatch)
 }
 
 // UpdateFindingStatus transitions a finding and stamps updated_at.
@@ -723,9 +727,21 @@ func UpdateFindingReport(id int64, reportMD string) error {
 		clipText(reportMD, 100000), time.Now().UTC().Unix(), id)
 }
 
+// clipText cuts s to at most n bytes, never in the middle of a UTF-8
+// character. Postgres refuses a string that ends mid-character ("invalid byte
+// sequence for encoding UTF8"), and since the cut happens inside an INSERT's
+// arguments that refusal loses the whole row, not just the tail of the text.
 func clipText(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
 	return s[:n]
+}
+
+// ClipFindingEvidence trims evidence and cuts it to what a finding stores.
+func ClipFindingEvidence(s string) string {
+	return clipText(strings.TrimSpace(s), MaxFindingEvidence)
 }
