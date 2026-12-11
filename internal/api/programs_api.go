@@ -726,10 +726,21 @@ func fetchH1WithGraphQL(bbpOnly bool) ([]ProgramSummary, error) {
 }
 
 func enrichH1ScopeCounts(programs []ProgramSummary, auth string) {
-	sem := make(chan struct{}, 10) // max 10 concurrent
+	// Every request waits on the structured_scopes limiter, so concurrency only
+	// overlaps latency; it can't push the rate past H1_SCOPE_RPM.
+	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
+	sweep := h1ScopeSweepEnabled()
 
 	for i := range programs {
+		// The scope sweep reads every program every ~25 minutes: reuse its
+		// result instead of spending the rate budget twice.
+		if sweep {
+			if s, ok := h1ScopeRecent(programs[i].Handle, h1ScopeReuseFor, time.Now()); ok {
+				applyH1Scope(&programs[i], s)
+				continue
+			}
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(p *ProgramSummary) {
@@ -739,6 +750,7 @@ func enrichH1ScopeCounts(programs []ProgramSummary, auth string) {
 
 			summary, ok := fetchH1ScopeSummary(p.Handle, auth)
 			if ok {
+				h1ScopeRemember(p.Handle, summary, time.Now())
 				p.ScopeTargets = summary.ScopeTargets
 				p.LatestTarget = summary.LatestTarget
 				p.LatestTargetUpdatedAt = summary.LatestTargetUpdatedAt
@@ -831,6 +843,7 @@ func h1ScopePage(client *http.Client, pageURL, auth string) ([]byte, bool) {
 	const maxAttempts = 3
 	backoff := 2 * time.Second
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		h1ScopePace() // H1's structured_scopes limit: see h1_scope_sweep.go
 		req, err := http.NewRequest("GET", pageURL, nil)
 		if err != nil {
 			return nil, false
