@@ -1,6 +1,9 @@
 // Package chaos is a thin client for ProjectDiscovery's Chaos DNS dataset. It
 // returns the known subdomains for a root domain from Chaos's curated data —
-// instant, single-source, no full recon pipeline. Requires CHAOS_API_KEY.
+// instant, single-source, no full recon pipeline. Requires a ProjectDiscovery
+// key (CHAOS_API_KEY / PDCP_API_KEY — one list, see apikeys.ProjectDiscovery).
+// With several keys, requests rotate across them and a 401/403/429 on one key
+// fails over to the next.
 //
 //	GET https://dns.projectdiscovery.io/dns/{domain}/subdomains
 //	Header: Authorization: <CHAOS_API_KEY>
@@ -12,21 +15,58 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/apikeys"
 )
 
 const subdomainsAPI = "https://dns.projectdiscovery.io/dns/%s/subdomains"
 
-// APIKey returns the configured Chaos API key (CHAOS_API_KEY, the same env var
-// subfinder uses for its chaos provider).
+// Keys returns every configured ProjectDiscovery key (a seam for tests).
+var Keys = apikeys.ProjectDiscovery
+
+// APIKey returns the first configured key ("" when none).
 func APIKey() string {
-	return strings.TrimSpace(os.Getenv("CHAOS_API_KEY"))
+	if k := Keys(); len(k) > 0 {
+		return k[0]
+	}
+	return ""
 }
 
 // Configured reports whether a Chaos API key is available.
 func Configured() bool { return APIKey() != "" }
+
+var rotation atomic.Uint64
+
+// Rotated returns the keys starting at the next position of a shared
+// round-robin, so consecutive calls spread over every key.
+func Rotated() []string {
+	keys := Keys()
+	if len(keys) < 2 {
+		return keys
+	}
+	start := int(rotation.Add(1)-1) % len(keys)
+	return append(append([]string{}, keys[start:]...), keys[:start]...)
+}
+
+// KeyFailover reports whether a status means "this key is unusable right
+// now, try the next one" (unauthorized, forbidden, rate limited).
+func KeyFailover(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests
+}
+
+// Mask shows a key as its last four characters.
+func Mask(k string) string {
+	if len(k) <= 4 {
+		return "…" + k
+	}
+	return "…" + k[len(k)-4:]
+}
+
+// subdomainsURL is a seam for tests.
+var subdomainsURL = subdomainsAPI
 
 // NormalizeDomain strips scheme/path/trailing slash and lowercases, so the fetch
 // and any downstream persistence agree on the exact domain key.
@@ -45,8 +85,8 @@ func NormalizeDomain(domain string) string {
 // as fully-qualified names (deduplicated, sorted-stable by insertion). It returns
 // a descriptive error when the key is missing, invalid (401), or the API errors.
 func FetchSubdomains(domain string) ([]string, error) {
-	key := APIKey()
-	if key == "" {
+	keys := Rotated()
+	if len(keys) == 0 {
 		return nil, fmt.Errorf("CHAOS_API_KEY is not set")
 	}
 	domain = NormalizeDomain(domain)
@@ -54,25 +94,36 @@ func FetchSubdomains(domain string) ([]string, error) {
 		return nil, fmt.Errorf("domain is required")
 	}
 
-	req, err := http.NewRequest("GET", fmt.Sprintf(subdomainsAPI, domain), nil)
-	if err != nil {
-		return nil, err
+	var resp *http.Response
+	var body []byte
+	var failed []string
+	for _, key := range keys {
+		req, err := http.NewRequest("GET", fmt.Sprintf(subdomainsURL, domain), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", key)
+		req.Header.Set("Accept", "application/json")
+		r, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("chaos request failed: %w", err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if KeyFailover(r.StatusCode) {
+			failed = append(failed, fmt.Sprintf("%s %d", Mask(key), r.StatusCode))
+			continue
+		}
+		resp, body = r, b
+		break
 	}
-	req.Header.Set("Authorization", key)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("chaos request failed: %w", err)
+	if resp == nil {
+		return nil, fmt.Errorf("chaos: every key was refused (%s)", strings.Join(failed, ", "))
 	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
 		// ok
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, fmt.Errorf("chaos: invalid or unauthorized CHAOS_API_KEY (%d)", resp.StatusCode)
 	case http.StatusNotFound:
 		// Chaos has no dataset for this domain — treat as zero results, not an error.
 		return []string{}, nil
@@ -108,6 +159,28 @@ func FetchSubdomains(domain string) ([]string, error) {
 		subs = append(subs, fqdn)
 	}
 	return subs, nil
+}
+
+// checkURL is a seam for tests.
+var checkURL = "https://dns.projectdiscovery.io/dns/projectdiscovery.io"
+
+// CheckKey asks Chaos for one small dataset record with key and reports the
+// HTTP status (200 or 404 = the key was accepted; 401/403 = invalid; 429 =
+// rate limited).
+func CheckKey(key string) (int, error) {
+	req, err := http.NewRequest("GET", checkURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", key)
+	req.Header.Set("Accept", "application/json")
+	r, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+	r.Body.Close()
+	return r.StatusCode, nil
 }
 
 func snippet(b []byte) string {

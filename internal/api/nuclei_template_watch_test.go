@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/scanner/chaos"
 )
 
 func TestNucleiTemplateWatchToggles(t *testing.T) {
@@ -57,16 +59,22 @@ func TestNucleiTemplateWatchToggles(t *testing.T) {
 }
 
 func TestNucleiTemplateAPIKeyFallback(t *testing.T) {
-	// PDCP_API_KEY wins; CHAOS_API_KEY (the same PDCP key) is the fallback.
+	// CHAOS_API_KEY and PDCP_API_KEY are one ProjectDiscovery key list: the
+	// template API uses whichever is set, and with both, both are in rotation.
+	withTestSQLite(t)
 	t.Setenv("PDCP_API_KEY", "pdcp-key")
 	t.Setenv("CHAOS_API_KEY", "chaos-key")
-	if got := nucleiTemplateAPIKey(); got != "pdcp-key" {
-		t.Errorf("nucleiTemplateAPIKey() = %q, want PDCP_API_KEY", got)
+	if got := strings.Join(chaos.Keys(), ","); got != "chaos-key,pdcp-key" {
+		t.Errorf("keys = %q, want chaos-key,pdcp-key", got)
 	}
-
+	t.Setenv("CHAOS_API_KEY", "")
+	if got := nucleiTemplateAPIKey(); got != "pdcp-key" {
+		t.Errorf("nucleiTemplateAPIKey() = %q, want the PDCP key", got)
+	}
 	t.Setenv("PDCP_API_KEY", "")
+	t.Setenv("CHAOS_API_KEY", "chaos-key")
 	if got := nucleiTemplateAPIKey(); got != "chaos-key" {
-		t.Errorf("nucleiTemplateAPIKey() = %q, want CHAOS_API_KEY fallback", got)
+		t.Errorf("nucleiTemplateAPIKey() = %q, want the Chaos key", got)
 	}
 
 	// No key at all: watch stays off even without an explicit =off.

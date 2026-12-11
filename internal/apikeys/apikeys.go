@@ -42,3 +42,10 @@ func Append(name string, newKeys []string) []string {
 	combined := append(All(name), newKeys...)
 	return utils.ParseKeyList(strings.Join(combined, ","))
 }
+
+// ProjectDiscovery returns every ProjectDiscovery Cloud key: one key works for
+// Chaos, subfinder's chaos source and the PDCP template API, so the two
+// historical settings (CHAOS_API_KEY, PDCP_API_KEY) are one deduplicated list.
+func ProjectDiscovery() []string {
+	return utils.ParseKeyList(strings.Join(append(All("CHAOS_API_KEY"), All("PDCP_API_KEY")...), ","))
+}

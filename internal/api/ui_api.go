@@ -29,6 +29,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/scanner/apidocs"
+	"github.com/h0tak88r/AutoAR/internal/scanner/chaos"
 	"github.com/h0tak88r/AutoAR/internal/scanner/monitor"
 	"github.com/h0tak88r/AutoAR/internal/scanner/monitorsuggest"
 	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
@@ -174,8 +175,10 @@ func buildConfigPayload() gin.H {
 		"webhook_credentials_muted": utils.PurposeMuted("credentials"),
 		// Global mute-all — silences every channel at once (overrides per-channel).
 		"webhook_mute_all": utils.AllWebhooksMuted(),
-		// ProjectDiscovery Cloud key (nuclei template watch).
-		"pdcp_key_set": strings.TrimSpace(os.Getenv("PDCP_API_KEY")) != "",
+		// ProjectDiscovery keys: one list for Chaos, subfinder's chaos source
+		// and the template watch (CHAOS_API_KEY + legacy PDCP_API_KEY).
+		"pdcp_key_set":  len(chaos.Keys()) > 0,
+		"pd_keys_count": len(chaos.Keys()),
 		// Global wall-clock ceilings, effective value in hours (Settings ▸ Timeouts).
 		"scan_timeout_hours":     ceilingHours("AUTOAR_SCAN_TIMEOUT"),
 		"pipeline_timeout_hours": ceilingHours("AUTOAR_PIPELINE_TIMEOUT"),
@@ -212,7 +215,7 @@ func buildConfigPayload() gin.H {
 		"sa_notion_token_set": bbsa.Token() != "",
 		"sa_notion_db_set":    bbsa.DatabaseID() != "",
 		"sa_accounts":         accounts.Count("sa"),
-		"chaos_key_set":       strings.TrimSpace(os.Getenv("CHAOS_API_KEY")) != "",
+		"chaos_key_set":       len(chaos.Keys()) > 0,
 		"binance_key_set":     strings.TrimSpace(os.Getenv("BINANCE_API_KEY")) != "",
 		"binance_secret_set":  strings.TrimSpace(os.Getenv("BINANCE_API_SECRET")) != "",
 		"bybit_key_set":       strings.TrimSpace(os.Getenv("BYBIT_API_KEY")) != "",
@@ -341,6 +344,10 @@ type UpdateSettingsBody struct {
 	WebhookMuteAll *bool `json:"webhook_mute_all,omitempty"`
 	// ProjectDiscovery Cloud key for the nuclei template watch.
 	PDCPKey string `json:"pdcp_key"`
+	// PDKeys REPLACES the whole ProjectDiscovery key list (comma/newline
+	// separated; "" clears it). It is stored in CHAOS_API_KEY and folds the
+	// legacy PDCP_API_KEY in, so there is one list to manage.
+	PDKeys *string `json:"pd_keys,omitempty"`
 }
 
 // changedSettingKeys lists (sorted) the settings-handler keys whose stored
@@ -475,6 +482,11 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	if body.PDCPKey != "" {
 		saveSingleCred("PDCP_API_KEY", body.PDCPKey)
+	}
+	if body.PDKeys != nil {
+		keys := utils.ParseKeyList(*body.PDKeys)
+		saveEnvSetting("CHAOS_API_KEY", strings.Join(keys, ","))
+		saveEnvSetting("PDCP_API_KEY", "")
 	}
 	// Global ceilings: >0 hours persists a duration; 0 resets to the 24h default
 	// (an empty env value is skipped by scanTimeoutFor).
