@@ -25,7 +25,7 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | Client-side analysis | JavaScript secrets and endpoints plus candidates for DOM XSS, postMessage, open redirects, prototype pollution, and unsafe storage |
 | Programs and platforms | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources |
 | Asset Inventory | A read-only, cross-account inventory of web, API, mobile, desktop, source-code, smart-contract, hardware, and other program assets, with scope and current/removed filters |
-| CVE Radar and PoC-day | Track published CVEs and PoCs, resolve official or pull-request templates, optionally generate detection templates, and run fingerprint-targeted passes |
+| CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts |
 | Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, platform report synchronization, reminders, and Discord delivery |
 | AI Agent and triage | Dashboard chat with platform tools, finding validation, batch review, report generation, configurable providers, and explicit cost controls |
 | Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |
@@ -56,7 +56,7 @@ APK Auditor parses DEX files, Android manifests, signing certificates, trackers,
 
 Findings combines scanner output, manual findings, and synchronized platform reports in one workflow. Each finding has a triage stage, severity, evidence, program mapping, report state, and optional reminder. AI review can validate evidence and draft reports, but AutoAR does not submit reports to bug bounty platforms.
 
-Scope Autopilot can plan and launch capped scans when program assets change. CVE Radar and PoC-day track the path from public PoC to detection template and targeted scan. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. Nuclei Template Watch announces new templates and can run eligible templates automatically.
+Scope Autopilot can plan and launch capped scans when program assets change. HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` disables it), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. Nuclei Template Watch announces new templates and can run eligible templates automatically.
 
 ### Money Management
 

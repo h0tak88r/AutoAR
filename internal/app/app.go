@@ -188,6 +188,12 @@ func StartAPI() error {
 		// instead of waiting for the ~20-minute full cache refresh (2h cycle).
 		api.StartProgramWatchFastLoop()
 
+		// H1 scope sweep: reads every H1 program's scope continuously at the
+		// structured_scopes rate limit (H1_SCOPE_RPM, default 40/min of H1's 50)
+		// so scope updates alert within one ~25-minute sweep, not after the 2h
+		// warm (disable: H1_SCOPE_WATCH=off).
+		api.StartH1ScopeSweep()
+
 		// Nuclei-templates watch: polls projectdiscovery/nuclei-templates for newly
 		// added templates, announces them on the Discord monitor webhook, and
 		// auto-runs them against all live hosts (disable: NUCLEI_TEMPLATE_WATCH=off).

@@ -2,13 +2,14 @@ package api
 
 // PoC-day: the race from "a public PoC exists" to "we have results".
 //
-// Every CVE the radar confirms (fresh, pending, firehose or late PoC) is
-// queued here, and one worker takes it through:
+// A CVE is queued here when the operator races it (Race on the CVE Radar
+// page, or the pocday_run tool), and one worker takes it through:
 //
 //  1. gates — confirmed PoC, network-reachable, not labeled skip/done;
 //  2. template — PDCP (merged, then PR) → GitHub nuclei-templates (main, then
-//     PR) → an AI-written detection template from the PoC itself;
-//  3. targeting — product keywords (template tags + the AI's product words)
+//     PR). AutoAR does not write templates; the operator runs their own
+//     from the CVE Radar page (Run nuclei template);
+//  3. targeting — product keywords (the template's technology tags)
 //     matched against live-host fingerprints (techs, title, server);
 //  4. human approval (CVE_SCAN_APPROVAL, on by default): the run parks as
 //     awaiting_approval until an admin approves the exact template — see
@@ -22,10 +23,10 @@ package api
 // review, plus the race-pass drafts and Discord alert. Nothing is submitted.
 // CVEs without a template yet are retried for pocdayRetryTTL.
 //
-// Kill switches: POCDAY=off (whole pipeline), POCDAY_AI=off (no AI templates).
+// Kill switch: POCDAY=off (whole pipeline). Runs start only by hand (Race,
+// pocday_run); the radar no longer queues CVEs itself.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -36,7 +37,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -74,13 +74,6 @@ func pocdayEnabled() bool {
 		return false
 	}
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("POCDAY")), "off")
-}
-
-func pocdayAIEnabled() bool {
-	if v, _ := db.GetSetting("POCDAY_AI"); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("POCDAY_AI")), "off") && brain.Available()
 }
 
 func pocdayHostCap() int {
@@ -230,7 +223,7 @@ func pocdayProcess(job pocdayJob) {
 	// do" lines would bury the results.
 	quiet := strings.HasPrefix(job.Reason, "auto-race")
 	if job.Force {
-		run.Attempts, run.AITried, run.AIDeclined = 0, 0, false
+		run.Attempts = 0
 	}
 	run.Attempts++
 	if run.QueuedAt == 0 {
@@ -272,37 +265,8 @@ func pocdayProcess(job pocdayJob) {
 // with the reason there is none).
 func pocdayResolveStep(run *db.PocdayRun, rec *db.CVERecord, job pocdayJob, quiet bool, save func(status, note string)) *pocdayTemplate {
 	save(pocdayResolving, "looking for a template ("+utils.DiscordEscapeTrunc(job.Reason, 120)+")")
-	// The model is asked at most twice per CVE (a failed attempt may retry);
-	// once it says "not auto-detectable", retries only re-check PDCP/GitHub.
-	allowAI := !run.AIDeclined && run.AITried < 2
-	// A retry of a CVE that already has an AI template (it found no hosts —
-	// fingerprints fill in over time) re-checks PDCP/GitHub for an official
-	// template, else reuses its own instead of asking the model again.
-	var stored *pocdayTemplate
-	if !job.Force {
-		stored = pocdayStoredAITemplate(run)
-	}
-	if stored != nil {
-		allowAI = false
-	}
-	tpl, note, ai := pocdayResolveFn(rec, allowAI)
-	if tpl == nil && stored != nil && !strings.HasPrefix(note, "suspicious: ") {
-		tpl, note = stored, ""
-	}
-	switch ai {
-	case "used", "failed":
-		run.AITried++
-	case "declined":
-		run.AITried++
-		run.AIDeclined = true
-	}
+	tpl, note := pocdayResolveFn(rec)
 	if tpl == nil {
-		if strings.HasPrefix(note, "suspicious: ") {
-			save(pocdaySuspicious, strings.TrimPrefix(note, "suspicious: "))
-			pocdayNotify(fmt.Sprintf("[MALWARE] **PoC-day** — `%s`: the public PoC looks like a fake/malware drop (%s). Not used — don't run it by hand either.",
-				rec.CVEID, utils.DiscordEscapeTrunc(run.Note, 200)))
-			return nil
-		}
 		save(pocdayNoTemplate, note)
 		if run.Attempts == 1 && !quiet {
 			pocdayNotify(fmt.Sprintf("[WAIT] **PoC-day** — `%s` (CVSS %.1f): no usable template yet — %s. Retrying for %s.",
@@ -403,16 +367,12 @@ func pocdayRunTemplate(run *db.PocdayRun, rec *db.CVERecord, tpl *pocdayTemplate
 	if run.SweepPending {
 		sweep = " Full-corpus sweep queued for when the sweep slot is free."
 	}
-	aiWarn := ""
-	if tpl.Source == "ai" {
-		aiWarn = " [WARNING] AI-written template — verify every hit by hand before filing."
-	}
 	if status == pocdayError {
 		pocdayNotify(fmt.Sprintf("[WARNING] **PoC-day** — `%s`: %s (scan `%s`).%s", rec.CVEID, utils.DiscordEscapeTrunc(note2, 300), scanID, sweep))
 		return
 	}
-	pocdayNotify(fmt.Sprintf("[DONE] **PoC-day** — `%s`: **%d** hit(s) on %d host(s) in %s · PoC→result %s (scan `%s`).%s%s",
-		rec.CVEID, run.Hits, len(urls), took.Round(time.Second), pocdayAgo(run.PoCAt, pocdayNow()), scanID, aiWarn, sweep))
+	pocdayNotify(fmt.Sprintf("[DONE] **PoC-day** — `%s`: **%d** hit(s) on %d host(s) in %s · PoC→result %s (scan `%s`).%s",
+		rec.CVEID, run.Hits, len(urls), took.Round(time.Second), pocdayAgo(run.PoCAt, pocdayNow()), scanID, sweep))
 	if run.Hits > 0 {
 		raceNotifyMatches(rec.CVEID, tpl.T.ID, scanID, res.Matches)
 	}
@@ -532,6 +492,14 @@ func pocdayKeywords(t *pocdayTemplate) []string {
 	return out
 }
 
+// pocdayGenericKeyword are words too common to pick hosts by.
+var pocdayGenericKeyword = map[string]bool{
+	"login": true, "admin": true, "api": true, "server": true, "http": true, "https": true, "web": true,
+	"html": true, "app": true, "application": true, "portal": true, "panel": true, "dashboard": true,
+	"nginx": true, "apache": true, "php": true, "java": true, "jquery": true, "bootstrap": true, "cloudflare": true,
+	"iis": true, "openresty": true, "envoy": true, "cdn": true, "home": true, "index": true, "welcome": true,
+}
+
 // pocdayClassTag are nuclei tags that name a bug class or a source list, not
 // a product — they must never pick hosts ("auth-bypass" leaked into the
 // PaperCut run's keywords on 2026-10-18).
@@ -547,10 +515,10 @@ var pocdayClassTag = map[string]bool{
 
 // ── template resolution ──────────────────────────────────────────────────────
 
-// pocdayResolveTemplate tries every source in order. On failure the note says
-// why; a "suspicious: " note means the PoC itself looked malicious. The third
-// value reports what the AI step did: "" (not tried), used, declined, failed.
-func pocdayResolveTemplate(rec *db.CVERecord, allowAI bool) (*pocdayTemplate, string, string) {
+// pocdayResolveTemplate looks for an official (PDCP) or community (GitHub
+// nuclei-templates PR) template. On failure the note says why. AutoAR no
+// longer writes templates itself.
+func pocdayResolveTemplate(rec *db.CVERecord) (*pocdayTemplate, string) {
 	var notes []string
 	if nucleiTemplateAPIKey() != "" {
 		if tpls, err := pdcpSearchByCVE(rec.CVEID, true); err != nil {
@@ -560,7 +528,7 @@ func pocdayResolveTemplate(rec *db.CVERecord, allowAI bool) (*pocdayTemplate, st
 			if !pick.merged() {
 				src = "pdcp-pr"
 			}
-			return pocdayStageOfficial(rec.CVEID, *pick, src), "", ""
+			return pocdayStageOfficial(rec.CVEID, *pick, src), ""
 		} else {
 			notes = append(notes, "PDCP: "+pocScanOfficialRejectNote(tpls))
 		}
@@ -572,73 +540,12 @@ func pocdayResolveTemplate(rec *db.CVERecord, allowAI bool) (*pocdayTemplate, st
 		if !pick.merged() {
 			src = "github-pr"
 		}
-		return pocdayStageOfficial(rec.CVEID, *pick, src), "", ""
+		return pocdayStageOfficial(rec.CVEID, *pick, src), ""
 	} else {
 		notes = append(notes, "GitHub: "+pocScanOfficialRejectNote(tpls))
 	}
-	join := func(more string) string { return strings.Join(append(notes, more), "; ") }
-	switch {
-	case !pocdayAIEnabled():
-		return nil, join("AI templates off or no AI key"), ""
-	case !allowAI:
-		return nil, join("AI: not asked again for this CVE (re-run to ask again)"), ""
-	}
-	sources, warnings := pocdayGatherSources(rec.CVEID, pocdayLinks(rec))
-	if len(sources) == 0 && len(warnings) > 0 {
-		return nil, "suspicious: " + strings.Join(warnings, "; "), ""
-	}
-	if len(warnings) > 0 {
-		notes = append(notes, "skipped: "+strings.Join(warnings, "; "))
-	}
-	if len(sources) == 0 {
-		return nil, join("AI: PoC material could not be read (unsupported or blocked link)"), ""
-	}
-	if !pocdayAIBudgetOK(pocdayNow()) {
-		return nil, join("AI: daily template budget used up"), ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	res, err := pocdayWriteTemplate(ctx, rec, sources)
-	if err != nil {
-		return nil, join("AI: " + err.Error()), "failed"
-	}
-	if !res.Draft.Actionable {
-		return nil, join("AI: not auto-detectable — " + res.Draft.Reason), "declined"
-	}
-	path, id, err := pocdayStageAITemplate(rec.CVEID, res.YAML)
-	if err != nil {
-		return nil, "AI template staging failed: " + err.Error(), "failed"
-	}
-	t, err := templateFromRaw(res.YAML, path, false)
-	if err != nil {
-		return nil, "AI template unreadable after staging: " + err.Error(), "failed"
-	}
-	t.ID = id
-	return &pocdayTemplate{T: t, Source: "ai", Keywords: res.Keywords, Path: path}, "", "used"
-}
-
-// pocdayStoredAITemplate reloads the AI template an earlier attempt staged
-// (nil when the run has none or the file is gone).
-func pocdayStoredAITemplate(run *db.PocdayRun) *pocdayTemplate {
-	if run == nil || run.TemplateSource != "ai" || run.TemplatePath == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(run.TemplatePath)
-	if err != nil {
-		return nil
-	}
-	t, err := templateFromRaw(string(raw), run.TemplatePath, false)
-	if err != nil {
-		return nil
-	}
-	t.ID = strings.ToLower(run.CVEID) + "-autoar-ai"
-	var kws []string
-	for _, k := range strings.Split(run.Keywords, ",") {
-		if k = strings.TrimSpace(k); k != "" {
-			kws = append(kws, k)
-		}
-	}
-	return &pocdayTemplate{T: t, Source: "ai", Keywords: kws, Path: run.TemplatePath}
+	notes = append(notes, "no AI templates: review the PoC and run a template yourself (Run nuclei template)")
+	return nil, strings.Join(notes, "; ")
 }
 
 // pocdayStageOfficial keeps a durable copy of an official/PR template so the
@@ -686,11 +593,6 @@ func pocdayMaintain() {
 			if age < pocdayRetryTTL && idle > pocdayRetryDelay(r.Attempts) && r.Attempts < pocdayMaxAttempts {
 				pocdayRequeueFn(r.CVEID, "retry", false)
 			}
-		case pocdayNoHosts:
-			// Fingerprints fill in over time: retry AI-template runs a few times.
-			if r.TemplateSource == "ai" && age < pocdayRetryTTL && idle > 6*time.Hour && r.Attempts < 4 {
-				pocdayRequeueFn(r.CVEID, "retry: more hosts fingerprinted", false)
-			}
 		}
 		if !sweepLaunched && r.SweepPending && r.SweepScanID == "" && r.TemplatePath != "" && globalNucleiSweepBusy() == "" {
 			if pocdayLaunchDeferredSweep(r) {
@@ -699,7 +601,6 @@ func pocdayMaintain() {
 		}
 	}
 	pocdayCatchUpLog(now, runs)
-	pocdayAutoRaceTick(now)
 }
 
 // pocdayRetryDelay backs retries off: 30m, 1h, 2h, 4h, 8h, then every 12h —

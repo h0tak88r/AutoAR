@@ -1,30 +1,20 @@
 package api
 
-// PoC-day auto-race: the scheduled sweep of the CVE backlog. The radar queues
-// the PoCs it confirms itself, but PoC-published CVEs also arrive by other
-// paths that never reach the queue (the daily brief writes straight into the
-// cves table, PoCs flagged while the pipeline was off, older rows). Every
-// pocdayAutoRaceEvery the bridge tick takes a few of those never-run CVEs —
-// newest PoC first — through the normal pipeline. Hits from any race pass are
-// then validated by the AI agent, and the ones it confirms are posted to the
-// findings channel with a report attached.
+// PoC-day settings and race-hit validation. Race passes run only when the
+// operator starts one (the Race button / pocday_run); nothing queues CVEs on
+// a schedule any more. Hits from any race pass can be validated by the AI
+// agent, and the ones it confirms are posted to the findings channel with a
+// report attached.
 //
-// Pacing: a few per tick, only while the PoC-day queue is idle (fresh radar
-// PoCs always go first), and paused when fewer than pocdayAIReserve AI
-// template calls are left today — that remainder belongs to fresh PoCs.
-//
-// Switches (setting or env): POCDAY_AUTORACE=off, POCDAY_AUTOVALIDATE=off.
+// Switch (setting or env): POCDAY_AUTOVALIDATE=off.
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -36,11 +26,6 @@ import (
 )
 
 const (
-	pocdayAutoRaceEvery    = 30 * time.Minute
-	pocdayAutoRaceBatch    = 3
-	pocdayAIReserve        = 5 // AI template calls per day kept for fresh radar PoCs
-	pocdayAutoRaceReason   = "auto-race: PoC public, never run"
-	pocdayAutoRaceStatsKey = "pocday_autorace_stats"
 	raceValidateMaxPerScan = 5
 )
 
@@ -53,113 +38,30 @@ func pocdaySwitch(key string) bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv(key)), "off")
 }
 
-func pocdayAutoRaceEnabled() bool   { return pocdayEnabled() && pocdaySwitch("POCDAY_AUTORACE") }
 func raceAutoValidateEnabled() bool { return pocdaySwitch("POCDAY_AUTOVALIDATE") }
 
-func pocdayAutoRaceBatchSize() int {
-	if v, _ := db.GetSetting("POCDAY_AUTORACE_BATCH"); v != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 && n <= 20 {
-			return n
-		}
-	}
-	return pocdayAutoRaceBatch
-}
-
-// pocdayAutoRaceStats is what the last tick did (the radar page shows it).
-type pocdayAutoRaceStats struct {
-	At      int64    `json:"at"`
-	Queued  []string `json:"queued"`
-	Backlog int      `json:"backlog"` // never-run PoC CVEs left after this tick
-	Paused  string   `json:"paused,omitempty"`
-}
-
-var (
-	pocdayAutoRaceMu   sync.Mutex
-	pocdayAutoRaceLast time.Time
-)
-
-// pocdayAutoRaceTick queues the next never-run PoC CVEs. Returns how many.
-func pocdayAutoRaceTick(now time.Time) int {
-	if !pocdayAutoRaceEnabled() {
-		return 0
-	}
-	pocdayAutoRaceMu.Lock()
-	if !pocdayAutoRaceLast.IsZero() && now.Sub(pocdayAutoRaceLast) < pocdayAutoRaceEvery {
-		pocdayAutoRaceMu.Unlock()
-		return 0
-	}
-	pocdayAutoRaceMu.Unlock()
-
-	stats := pocdayAutoRaceStats{At: now.Unix(), Queued: []string{}}
-	save := func() {
-		if b, err := json.Marshal(stats); err == nil {
-			_ = db.SetSetting(pocdayAutoRaceStatsKey, string(b))
-		}
-	}
-	// Fresh radar PoCs and retries first: wait for an idle queue (the next
-	// bridge tick looks again, so this costs at most 5 minutes).
-	if cur, queued := pocdayQueueSnapshot(); cur != "" || len(queued) > 0 {
-		return 0
-	}
-	pocdayAutoRaceMu.Lock()
-	pocdayAutoRaceLast = now
-	pocdayAutoRaceMu.Unlock()
-
-	if pocdayAIEnabled() {
-		if used, max := pocdayAIBudgetUsage(now); max-used <= pocdayAIReserve {
-			_, stats.Backlog, _ = db.ListUnracedPoCCVEs(0, pocdayMinCVSS)
-			stats.Paused = fmt.Sprintf("AI template budget: %d/%d used today — the last %d are kept for fresh PoCs", used, max, pocdayAIReserve)
-			save()
-			return 0
-		}
-	}
-	recs, total, err := db.ListUnracedPoCCVEs(pocdayAutoRaceBatchSize(), pocdayMinCVSS)
-	if err != nil {
-		logger.GetLogger().Infof("[POC-DAY] auto-race: backlog query failed: %v", err)
-		return 0
-	}
-	for _, r := range recs {
-		if pocdayRequeueFn(r.CVEID, pocdayAutoRaceReason, false) {
-			stats.Queued = append(stats.Queued, r.CVEID)
-		}
-	}
-	stats.Backlog = total - len(stats.Queued)
-	save()
-	if len(stats.Queued) > 0 {
-		logger.GetLogger().Infof("[POC-DAY] auto-race: queued %s (%d never-run left)", strings.Join(stats.Queued, ", "), stats.Backlog)
-	}
-	return len(stats.Queued)
-}
-
-// pocdayAutoRaceStatus is the radar page's view of the backlog.
+// pocdayAutoRaceStatus is the radar page's view of the backlog. "enabled" is
+// always false: scheduled races were removed.
 func pocdayAutoRaceStatus() gin.H {
-	var st pocdayAutoRaceStats
-	if v, _ := db.GetSetting(pocdayAutoRaceStatsKey); v != "" {
-		_ = json.Unmarshal([]byte(v), &st)
-	}
 	counts, _ := db.CountPoCCVEsByRunState()
 	if counts == nil {
 		counts = map[string]int{}
 	}
 	return gin.H{
-		"enabled":       pocdayAutoRaceEnabled(),
+		"enabled":       false,
 		"auto_validate": raceAutoValidateEnabled(),
-		"every_minutes": int(pocdayAutoRaceEvery / time.Minute),
-		"batch":         pocdayAutoRaceBatchSize(),
-		"last":          st,
 		"poc_by_state":  counts,
 	}
 }
 
-// PUT /api/pocday/settings {auto_race?, auto_validate?} (admin).
+// PUT /api/pocday/settings {auto_validate?, approval?} (admin).
 func apiPocdaySettings(c *gin.Context) {
 	var body struct {
-		AutoRace     *bool `json:"auto_race"`
 		AutoValidate *bool `json:"auto_validate"`
 		Approval     *bool `json:"approval"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || (body.AutoRace == nil && body.AutoValidate == nil && body.Approval == nil) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "send auto_race, auto_validate and/or approval"})
+	if err := c.ShouldBindJSON(&body); err != nil || (body.AutoValidate == nil && body.Approval == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "send auto_validate and/or approval"})
 		return
 	}
 	onOff := map[bool]string{true: "on", false: "off"}
@@ -169,18 +71,6 @@ func apiPocdaySettings(c *gin.Context) {
 			return
 		}
 		audit(c, "pocday.approval", "", onOff[*body.Approval])
-	}
-	if body.AutoRace != nil {
-		if err := db.SetSetting("POCDAY_AUTORACE", onOff[*body.AutoRace]); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		if *body.AutoRace { // run on the next bridge tick, not 30 minutes later
-			pocdayAutoRaceMu.Lock()
-			pocdayAutoRaceLast = time.Time{}
-			pocdayAutoRaceMu.Unlock()
-		}
-		audit(c, "pocday.auto_race", "", onOff[*body.AutoRace])
 	}
 	if body.AutoValidate != nil {
 		if err := db.SetSetting("POCDAY_AUTOVALIDATE", onOff[*body.AutoValidate]); err != nil {

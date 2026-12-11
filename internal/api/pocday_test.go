@@ -1,8 +1,6 @@
 package api
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/tech"
 )
@@ -121,41 +118,6 @@ http:
           - "root:.*:0:0:"
 `
 
-func TestPocdayNormalizeAITemplate(t *testing.T) {
-	out, err := pocdayNormalizeAITemplate("```yaml\n"+goodAITemplate+"```", "CVE-2026-4242", "critical")
-	if err != nil {
-		t.Fatalf("good template rejected: %v", err)
-	}
-	for _, want := range []string{"id: cve-2026-4242-autoar-ai", "author: autoar-ai", "severity: critical", "cve-2026-4242", "autoar-ai", "cve-id: CVE-2026-4242"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("normalized template lacks %q:\n%s", want, out)
-		}
-	}
-	bad := map[string]string{
-		"code protocol":     "id: x\ninfo: {name: x}\ncode:\n  - engine: [sh]\n    source: id\n",
-		"fixed destination": strings.Replace(goodAITemplate, "{{BaseURL}}/download", "https://evil.example/download", 1),
-		"DELETE method":     strings.Replace(goodAITemplate, "method: GET", "method: DELETE", 1),
-		"status only":       "id: x\ninfo: {name: x}\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}/\"]\n    matchers:\n      - type: status\n        status: [200]\n",
-		"generic word":      "id: x\ninfo: {name: x}\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}/\"]\n    matchers:\n      - type: word\n        words: [\"html\"]\n",
-		"destructive":       strings.Replace(goodAITemplate, "etc/passwd", "etc/passwd;rm -rf /", 1),
-		"secret read":       strings.Replace(goodAITemplate, "etc/passwd", "etc/shadow", 1),
-		"fuzzing":           strings.Replace(goodAITemplate, "    matchers-condition: and", "    fuzzing:\n      - part: query\n    matchers-condition: and", 1),
-		"raw without host":  "id: x\ninfo: {name: x}\nhttp:\n  - raw:\n      - |\n        GET /x HTTP/1.1\n        Host: example.com\n    matchers:\n      - type: word\n        words: [\"vulnerable-marker\"]\n",
-		"network section":   goodAITemplate + "network:\n  - host: [\"{{Hostname}}\"]\n",
-		"no matchers":       "id: x\ninfo: {name: x}\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}/\"]\n",
-	}
-	for name, tpl := range bad {
-		if _, err := pocdayNormalizeAITemplate(tpl, "CVE-2026-4242", "high"); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-	// A raw request aimed at the scanned host with an interactsh matcher is fine.
-	oob := "id: x\ninfo: {name: x}\nhttp:\n  - raw:\n      - |\n        POST /api/fetch HTTP/1.1\n        Host: {{Hostname}}\n\n        url=http://{{interactsh-url}}\n    matchers:\n      - type: word\n        part: interactsh_protocol\n        words: [\"http\"]\n"
-	if _, err := pocdayNormalizeAITemplate(oob, "CVE-2026-4242", "high"); err != nil {
-		t.Errorf("interactsh raw template rejected: %v", err)
-	}
-}
-
 func TestPocdaySuspiciousReason(t *testing.T) {
 	if why := pocdaySuspiciousReason("import requests\nrequests.get(url + '/x')", "# PoC\nusage: python poc.py URL", 2, 0); why != "" {
 		t.Fatalf("plain PoC flagged: %s", why)
@@ -194,45 +156,6 @@ func TestPocdayRankFiles(t *testing.T) {
 	}
 }
 
-func TestPocdayWriteTemplateRepairsOnce(t *testing.T) {
-	withTestSQLite(t)
-	origC, origCheck := pocdayComplete, pocdayCompileCheck
-	t.Cleanup(func() { pocdayComplete, pocdayCompileCheck = origC, origCheck })
-	pocdayCompileCheck = func(context.Context, string) error { return nil }
-	calls := 0
-	pocdayComplete = func(_ context.Context, system, user string, opt brain.Options) (string, error) {
-		calls++
-		if !opt.JSON || opt.Feature != "pocday" || !strings.Contains(system, "UNTRUSTED DATA") || !strings.Contains(user, "<poc_source") {
-			t.Fatalf("prompt/options wrong: %+v", opt)
-		}
-		if calls == 1 { // status-only: must be rejected and repaired
-			return `{"actionable":true,"reason":"r","product":"Acme Portal","keywords":["acme portal","login"],"severity":"high","template":"id: x\ninfo: {name: x}\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}/\"]\n    matchers:\n      - type: status\n        status: [200]\n"}`, nil
-		}
-		if !strings.Contains(user, "previous template was rejected") {
-			t.Fatal("repair prompt must carry the rejection")
-		}
-		b, _ := json.Marshal(map[string]any{"actionable": true, "reason": "file read", "product": "Acme Portal",
-			"keywords": []string{"acme portal", "login"}, "severity": "high", "template": goodAITemplate})
-		return "```json\n" + string(b) + "\n```", nil
-	}
-	rec := &db.CVERecord{CVEID: "CVE-2026-4242", CVSSScore: 8.6, Description: "path traversal in Acme Portal"}
-	res, err := pocdayWriteTemplate(context.Background(), rec, []pocdaySource{{URL: "https://github.com/a/b", Kind: "repo", Text: "poc"}})
-	if err != nil || calls != 2 || !res.Draft.Actionable || !strings.Contains(res.YAML, "cve-2026-4242-autoar-ai") {
-		t.Fatalf("calls=%d err=%v res=%+v", calls, err, res)
-	}
-	if strings.Join(res.Keywords, ",") != "acme portal" {
-		t.Fatalf("keywords must drop generic words: %v", res.Keywords)
-	}
-	// Not actionable: no template, nil error.
-	pocdayComplete = func(context.Context, string, string, brain.Options) (string, error) {
-		return `{"actionable":false,"reason":"needs an admin session","template":""}`, nil
-	}
-	res, err = pocdayWriteTemplate(context.Background(), rec, nil)
-	if err != nil || res.Draft.Actionable || res.YAML != "" {
-		t.Fatalf("not actionable: %+v %v", res, err)
-	}
-}
-
 func TestPocdaySafeFetchRefusals(t *testing.T) {
 	withTestSQLite(t)
 	for _, u := range []string{"http://labs.watchtowr.com/x", "https://evil.example/x", "https://127.0.0.1/x", "file:///etc/passwd"} {
@@ -254,7 +177,7 @@ type pocdayFakes struct {
 	notes    []string
 	passSpec *targetedPassSpec
 	requeued []string
-	allowAI  []bool
+	resolves int
 }
 
 func setupPocday(t *testing.T, tpl *pocdayTemplate, note string, hosts []db.FingerprintHost, matches int) *pocdayFakes {
@@ -268,15 +191,11 @@ func setupPocday(t *testing.T, tpl *pocdayTemplate, note string, hosts []db.Fing
 	t.Cleanup(func() {
 		pocdayResolveFn, pocdayMatchFn, runTargetedPassFn, pocdayNotify, pocdayRequeueFn = oResolve, oMatch, oPass, oNotify, oRequeue
 	})
-	pocdayResolveFn = func(_ *db.CVERecord, allowAI bool) (*pocdayTemplate, string, string) {
+	pocdayResolveFn = func(*db.CVERecord) (*pocdayTemplate, string) {
 		f.mu.Lock()
-		f.allowAI = append(f.allowAI, allowAI)
+		f.resolves++
 		f.mu.Unlock()
-		ai := ""
-		if strings.Contains(note, "not auto-detectable") {
-			ai = "declined"
-		}
-		return tpl, note, ai
+		return tpl, note
 	}
 	pocdayMatchFn = func(kws []string, limit int) ([]db.FingerprintHost, int, error) { return hosts, len(hosts) + 5, nil }
 	runTargetedPassFn = func(s targetedPassSpec) targetedPassResult {
@@ -341,7 +260,7 @@ func TestPocdayProcessOfficialTemplateRun(t *testing.T) {
 }
 
 func TestPocdayProcessGatesAndDeadEnds(t *testing.T) {
-	f := setupPocday(t, nil, "PDCP: none; GitHub: none; AI: not auto-detectable — needs auth", nil, 0)
+	f := setupPocday(t, nil, "PDCP: none; GitHub: none; no AI templates", nil, 0)
 	trackCVE(t, "CVE-2026-5002", "Local", 9.8)
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5002"})
 	if run, _ := db.GetPocdayRun("CVE-2026-5002"); run.Status != pocdaySkipped || !strings.Contains(run.Note, "Local") {
@@ -351,62 +270,21 @@ func TestPocdayProcessGatesAndDeadEnds(t *testing.T) {
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5003"})
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5003"})
 	run, _ := db.GetPocdayRun("CVE-2026-5003")
-	if run.Status != pocdayNoTemplate || run.Attempts != 2 || !strings.Contains(run.Note, "needs auth") || !run.AIDeclined {
+	if run.Status != pocdayNoTemplate || run.Attempts != 2 || !strings.Contains(run.Note, "no AI templates") {
 		t.Fatalf("no template: %+v", run)
 	}
 	if len(f.notes) != 1 { // announced once, not on every retry
 		t.Fatalf("no-template notifications: %v", f.notes)
 	}
-	// The model declined on the first attempt: the retry must not ask it again,
-	// a forced re-run must.
-	pocdayProcess(pocdayJob{CVE: "CVE-2026-5003", Force: true})
-	if fmt.Sprint(f.allowAI) != "[true false true]" {
-		t.Fatalf("allowAI per attempt = %v, want [true false true]", f.allowAI)
-	}
-	pocdayResolveFn = func(*db.CVERecord, bool) (*pocdayTemplate, string, string) {
-		return nil, "suspicious: README points to a file-hosting download", ""
-	}
-	trackCVE(t, "CVE-2026-5004", "Network", 9.8)
-	pocdayProcess(pocdayJob{CVE: "CVE-2026-5004"})
-	if run, _ := db.GetPocdayRun("CVE-2026-5004"); run.Status != pocdaySuspicious {
-		t.Fatalf("suspicious: %+v", run)
-	}
-	// AI template, but no fingerprinted host: no sweep (AI templates never
-	// sweep the corpus), status no_hosts.
-	pocdayResolveFn = func(*db.CVERecord, bool) (*pocdayTemplate, string, string) {
-		return &pocdayTemplate{Source: "ai", Keywords: []string{"acmeportal"}, T: pdcpTemplate{ID: "cve-2026-5005-autoar-ai", Raw: goodAITemplate}}, "", "used"
+	// Official template, but no fingerprinted host: status no_hosts, and a
+	// repeat does not re-notify.
+	pocdayResolveFn = func(*db.CVERecord) (*pocdayTemplate, string) {
+		return &pocdayTemplate{Source: "github", T: pdcpTemplate{ID: "CVE-2026-5005", Raw: goodAITemplate, Tags: []string{"acmeportal"}}}, ""
 	}
 	trackCVE(t, "CVE-2026-5005", "Network", 9.8)
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5005"})
-	if run, _ := db.GetPocdayRun("CVE-2026-5005"); run.Status != pocdayNoHosts || run.SweepPending || run.AITried != 1 {
-		t.Fatalf("ai no hosts: %+v", run)
-	}
-	n := len(f.notes)
-	pocdayProcess(pocdayJob{CVE: "CVE-2026-5005"}) // retry, still no hosts
-	if len(f.notes) != n {
-		t.Fatalf("a repeated no-hosts result must not re-notify: %v", f.notes[n:])
-	}
-}
-
-func TestPocdayRetryReusesStoredAITemplate(t *testing.T) {
-	f := setupPocday(t, nil, "PDCP: none; GitHub: none", []db.FingerprintHost{{Subdomain: "portal.acme.com", URL: "https://portal.acme.com"}}, 0)
-	trackCVE(t, "CVE-2026-5006", "Network", 9.8)
-	path, _, err := pocdayStageAITemplate("CVE-2026-5006", goodAITemplate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.SavePocdayRun(&db.PocdayRun{CVEID: "CVE-2026-5006", Status: pocdayNoHosts, TemplateSource: "ai",
-		TemplatePath: path, Keywords: "acmeportal", AITried: 1, Attempts: 1, QueuedAt: time.Now().Unix()}); err != nil {
-		t.Fatal(err)
-	}
-	pocdayProcess(pocdayJob{CVE: "CVE-2026-5006", Reason: "retry: more hosts fingerprinted"})
-	run, _ := db.GetPocdayRun("CVE-2026-5006")
-	if fmt.Sprint(f.allowAI) != "[false]" {
-		t.Fatalf("the model must not be asked again on a retry: allowAI=%v", f.allowAI)
-	}
-	if run.Status != pocdayDone || run.TemplateSource != "ai" || run.AITried != 1 || f.passSpec == nil ||
-		!strings.Contains(f.passSpec.Raw, "Acme Portal") || f.passSpec.Hosts[0] != "https://portal.acme.com" {
-		t.Fatalf("stored AI template not reused: run=%+v spec=%+v", run, f.passSpec)
+	if run, _ := db.GetPocdayRun("CVE-2026-5005"); run.Status != pocdayNoHosts {
+		t.Fatalf("no hosts: %+v", run)
 	}
 }
 
@@ -566,7 +444,7 @@ func TestLaunchTargetedNuclei(t *testing.T) {
 func TestMCPPocdayTools(t *testing.T) {
 	withTestSQLite(t)
 	out := mcpOK(t, mcpCallTool("pocday_status", map[string]any{}))
-	for _, k := range []string{`"fingerprints"`, `"firehose"`, `"metrics"`, `"ai_budget"`} {
+	for _, k := range []string{`"fingerprints"`, `"firehose"`, `"metrics"`} {
 		if !strings.Contains(out, k) {
 			t.Fatalf("pocday_status lacks %s: %.300s", k, out)
 		}
@@ -574,8 +452,11 @@ func TestMCPPocdayTools(t *testing.T) {
 	if res := mcpCallTool("pocday_run", map[string]any{"cve": "CVE-2026-0000"}); res["isError"] != true {
 		t.Fatal("untracked CVE must error")
 	}
-	if res := mcpCallTool("ai_template", map[string]any{"cve": "nope"}); res["isError"] != true {
-		t.Fatal("bad id must error")
+	// The AI template writer is gone: its tool is no longer offered.
+	for _, tl := range mcpTools {
+		if tl.Name == "ai_template" {
+			t.Fatal("ai_template is still advertised")
+		}
 	}
 }
 

@@ -628,8 +628,13 @@
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-cve-radar">
  <div class="view-header">
+ <div class="view-head-main">
  <h1 class="view-title">CVE Radar</h1>
- <div class="view-subtitle">Every CVE the radar tracks, and the PoC-day race: public PoC → template (official, PR or AI-written) → targeted pass on the hosts running the product</div>
+ <div class="view-subtitle">Every CVE the radar tracks, with its public PoC and the AI's read of it. Review the PoC, then Race an official template or run your own.</div>
+ </div>
+ <div class="view-head-actions">
+ <button type="button" class="btn btn-primary btn-sm" id="cveradar-run-template" onclick="openLaunchWizard('nuclei')">Run nuclei template</button>
+ </div>
  </div>
 
  <div class="tri-kpis" id="cveradar-pipeline" aria-live="polite"></div>

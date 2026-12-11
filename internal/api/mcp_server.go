@@ -214,11 +214,8 @@ var mcpTools = []mcpTool{
 		Description: "PoC-day pipeline state: recent runs (CVE → template source official/PR/AI → hosts targeted → hits, with PoC→result timing), queue, host-fingerprint coverage, PoC firehose stats and the AI template budget.",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 20)")})},
 	{Name: "pocday_run",
-		Description: "Race one radar-tracked CVE now: resolve a template (PDCP, GitHub nuclei-templates PRs, else an AI-written detection template from its PoC/fix commit), match fingerprinted hosts, run a targeted pass. With CVE scan approval on (the default) the run stops at awaiting_approval before anything is sent, until the operator approves the exact template on the CVE Radar page — agents cannot approve. Results land in Findings; nothing is submitted.",
+		Description: "Race one radar-tracked CVE now: resolve an official or community template (PDCP, GitHub nuclei-templates PRs — AutoAR writes no templates itself), match fingerprinted hosts, run a targeted pass. With CVE scan approval on (the default) the run stops at awaiting_approval before anything is sent, until the operator approves the exact template on the CVE Radar page — agents cannot approve. Results land in Findings; nothing is submitted.",
 		InputSchema: obj(map[string]any{"cve": strProp("CVE id, e.g. CVE-2026-12345")}, "cve")},
-	{Name: "ai_template",
-		Description: "Dry run: have the AI read a tracked CVE's PoC links (GitHub repo/commit or allowlisted write-up — never executed) and write a detection-only nuclei template, validated and compiled. Returns the YAML and product keywords; does NOT scan. Counts against the daily AI template budget.",
-		InputSchema: obj(map[string]any{"cve": strProp("CVE id tracked by the radar")}, "cve")},
 	{Name: "bulk_add_findings",
 		Description: "Add many findings at once, each complete with its program, its links and its full report — the batch version of create_finding. Give findings[] (one object per finding) and/or text: a markdown document holding several write-ups, split on its shallowest heading level, where each block's whole markdown becomes that finding's report and \"Host:\" / \"Program:\" / \"Severity:\" / \"Report:\" / \"PoC:\" lines under the heading fill the fields. defaults fills anything a row left empty (one program for the whole batch), and a row that still names no program gets the one its host resolves to. A row whose title+host already exists is reported as a duplicate and NOT written, unless allow_duplicates is set. Use dry_run:true first to see exactly what would be created.",
 		InputSchema: obj(map[string]any{
@@ -1413,8 +1410,6 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 			return mcpText(cve + " queued at the front of the PoC-day queue. CVE scan approval is on: once a template is found the run stops at awaiting_approval and nothing is scanned until the operator approves it on the CVE Radar page (agents cannot approve) — check pocday_status")
 		}
 		return mcpText(cve + " queued at the front of the PoC-day queue — check pocday_status for progress")
-	case "ai_template":
-		return mcpAITemplate(getStr("cve"))
 	case "run_scan":
 		name := cleanScanText(getStr("name"), scanNameMax, false)
 		scanID, msg, err := mcpLaunchScan(getStr("type"), firstNonEmptyStr(getStr("target"), getStr("root")), getStr("template"), name, args)

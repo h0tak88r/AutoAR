@@ -562,11 +562,9 @@ func cveRadarCycle() {
 		confirmed = append(confirmed, it)
 	}
 
-	// PoC-day: every confirmed CVE goes straight to template resolution and a
-	// targeted pass — independent of whether the Discord alert delivers.
-	for _, c := range confirmed {
-		pocdayEnqueue(c.ID, "radar: "+firstNonEmptyStr(c.Proof, "PoC confirmed"), false)
-	}
+	// No automatic PoC-day run: the alert carries the PoC link and the AI's
+	// read of it, and the operator runs a template by hand (Race or Run
+	// nuclei template on the CVE Radar page).
 
 	if len(confirmed) > 0 {
 		// Review and tag before the alert. It never holds the alert back: an
