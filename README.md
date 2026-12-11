@@ -25,7 +25,7 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | Client-side analysis | JavaScript secrets and endpoints plus candidates for DOM XSS, postMessage, open redirects, prototype pollution, and unsafe storage |
 | Programs and platforms | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources |
 | Asset Inventory | A read-only, cross-account inventory of web, API, mobile, desktop, source-code, smart-contract, hardware, and other program assets, with scope and current/removed filters |
-| CVE Radar and PoC-day | Track published CVEs and PoCs, resolve official or pull-request templates, optionally generate detection templates, and run fingerprint-targeted passes |
+| CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts |
 | Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, platform report synchronization, reminders, and Discord delivery |
 | AI Agent and triage | Dashboard chat with platform tools, finding validation, batch review, report generation, configurable providers, and explicit cost controls |
 | Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |

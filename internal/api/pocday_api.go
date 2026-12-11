@@ -96,10 +96,8 @@ func pocdayStatusPayload(limit int) gin.H {
 	if v, _ := db.GetSetting(pocFirehoseStatsKey); v != "" {
 		_ = json.Unmarshal([]byte(v), &fh)
 	}
-	aiUsed, aiMax := pocdayAIBudgetUsage(time.Now().UTC())
 	return gin.H{
 		"enabled":                pocdayEnabled(),
-		"ai_enabled":             pocdayAIEnabled(),
 		"host_cap":               pocdayHostCap(),
 		"radar_interval_minutes": int(cveRadarInterval() / time.Minute),
 		"current":                cur,
@@ -112,7 +110,6 @@ func pocdayStatusPayload(limit int) gin.H {
 			"backfill": fingerprintBackfillSnapshot(),
 		},
 		"firehose":  fh,
-		"ai_budget": gin.H{"calls_today": aiUsed, "max_per_day": aiMax},
 		"auto_race": pocdayAutoRaceStatus(),
 		"approval":  gin.H{"required": cveScanApprovalRequired(), "waiting": pocdayApprovalWaiting()},
 	}

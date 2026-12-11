@@ -47,8 +47,8 @@
  { id: 'ffuf', cat: 'Content & params', title: 'FFuf Fuzzing', accent: '#f97316', badge: 'per-target',
  blurb: 'Content discovery against one URL (wordlist, recursion, 403 bypass).' },
  // ── Vulnerabilities ──
- { id: 'nuclei', cat: 'Vulnerabilities', title: 'Nuclei Template', accent: '#a855f7', badge: 'targeted',
- blurb: 'One template (path/ID or raw YAML) against every live host in the database.' },
+ { id: 'nuclei', cat: 'Vulnerabilities', title: 'Run nuclei template', accent: '#a855f7', badge: 'targeted',
+ blurb: 'One template (path/ID or raw YAML you reviewed) against the live hosts in the database — fingerprint-targeted or all of them.' },
  { id: 'nuclei-domain', cat: 'Vulnerabilities', title: 'Nuclei (domain)', accent: '#9333ea', badge: 'per-domain',
  blurb: 'Full nuclei suite over one domain — mode picks the template set.' },
  { id: 'zerodays', cat: 'Vulnerabilities', title: 'Zerodays', accent: '#ef4444', badge: 'per-domain',
@@ -148,10 +148,21 @@
 
  let current = null;
 
- function openWizard() {
+ // openWizard(type?, prefill?) — with a type, the form of that scan type opens
+ // directly; prefill = { template, title, description } fills its fields.
+ function openWizard(type, prefill) {
  current = null;
  renderPick();
  document.getElementById('launch-wizard-modal').style.display = 'flex';
+ if (typeof type === 'string' && TYPES.some((t) => t.id === type)) {
+ selectType(type);
+ const set = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = String(v); };
+ const p = prefill || {};
+ set('wiz-template', p.template);
+ set('wiz-title', p.title);
+ set('wiz-desc', p.description);
+ document.getElementById('wiz-template')?.focus();
+ }
  }
  function closeWizard() {
  document.getElementById('launch-wizard-modal').style.display = 'none';

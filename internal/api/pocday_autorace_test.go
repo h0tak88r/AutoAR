@@ -15,18 +15,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/triage"
 )
 
-func resetAutoRace(t *testing.T) {
-	t.Helper()
-	pocdayAutoRaceMu.Lock()
-	pocdayAutoRaceLast = time.Time{}
-	pocdayAutoRaceMu.Unlock()
-	t.Cleanup(func() {
-		pocdayAutoRaceMu.Lock()
-		pocdayAutoRaceLast = time.Time{}
-		pocdayAutoRaceMu.Unlock()
-	})
-}
-
 func trackPoC(t *testing.T, id, av string, cvss float64, pocAgo time.Duration) {
 	t.Helper()
 	if err := db.UpsertCVE(db.CVERecord{CVEID: id, Description: "test", CVSSScore: cvss, AttackVector: av, FirstSeenAt: time.Now().Unix()}); err != nil {
@@ -34,106 +22,6 @@ func trackPoC(t *testing.T, id, av string, cvss float64, pocAgo time.Duration) {
 	}
 	if err := db.MarkCVEPoC(id, cvss, "cve-daily-brief", "https://github.com/a/"+id, time.Now().Add(-pocAgo).Unix()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The scheduled auto-race takes never-run PoC CVEs, newest PoC first, a batch
-// per interval, only while the queue is idle — the daily-brief rows the radar
-// never queued included.
-func TestPocdayAutoRaceTick(t *testing.T) {
-	f := setupPocday(t, nil, "", nil, 0)
-	resetAutoRace(t)
-	trackPoC(t, "CVE-2026-8001", "Network", 9.1, time.Hour)
-	trackPoC(t, "CVE-2026-8002", "", 0, 2*time.Hour)
-	trackPoC(t, "CVE-2026-8003", "Network", 8.0, 3*time.Hour)
-	trackPoC(t, "CVE-2026-8004", "Network", 8.0, 4*time.Hour)
-	trackPoC(t, "CVE-2026-8005", "Local", 9.8, time.Minute) // not reachable
-	trackPoC(t, "CVE-2026-8006", "Network", 9.0, time.Minute)
-	_ = db.SavePocdayRun(&db.PocdayRun{CVEID: "CVE-2026-8006", Status: pocdayNoTemplate}) // already tried
-
-	now := time.Now().UTC()
-	// A busy queue (fresh radar PoCs) goes first: nothing queued, and the
-	// interval does not start.
-	pocdayMu.Lock()
-	pocdayQueue = append(pocdayQueue, pocdayJob{CVE: "CVE-2026-1"})
-	pocdayMu.Unlock()
-	if n := pocdayAutoRaceTick(now); n != 0 {
-		t.Fatalf("queued %d while the PoC-day queue was busy", n)
-	}
-	pocdayMu.Lock()
-	pocdayQueue = nil
-	pocdayMu.Unlock()
-
-	if n := pocdayAutoRaceTick(now); n != 3 {
-		t.Fatalf("queued %d, want a batch of 3", n)
-	}
-	want := []string{"CVE-2026-8001:" + pocdayAutoRaceReason, "CVE-2026-8002:" + pocdayAutoRaceReason, "CVE-2026-8003:" + pocdayAutoRaceReason}
-	if strings.Join(f.requeued, "|") != strings.Join(want, "|") {
-		t.Fatalf("requeued: %v", f.requeued)
-	}
-	st := pocdayAutoRaceStatus()
-	last := st["last"].(pocdayAutoRaceStats)
-	if !st["enabled"].(bool) || last.Backlog != 1 || len(last.Queued) != 3 {
-		t.Fatalf("stats: %+v", st)
-	}
-	if counts := st["poc_by_state"].(map[string]int); counts["never"] != 5 || counts["tried"] != 1 {
-		t.Fatalf("counts: %v", counts)
-	}
-	// Once per interval.
-	if n := pocdayAutoRaceTick(now.Add(10 * time.Minute)); n != 0 {
-		t.Fatalf("second tick inside the interval queued %d", n)
-	}
-	if n := pocdayAutoRaceTick(now.Add(pocdayAutoRaceEvery + time.Minute)); n == 0 {
-		t.Fatal("tick after the interval queued nothing")
-	}
-	// Switched off.
-	resetAutoRace(t)
-	_ = db.SetSetting("POCDAY_AUTORACE", "off")
-	if n := pocdayAutoRaceTick(now.Add(2 * pocdayAutoRaceEvery)); n != 0 {
-		t.Fatalf("queued %d with auto-race off", n)
-	}
-}
-
-// When fewer than pocdayAIReserve AI template calls are left today, the
-// backlog waits — the rest belongs to fresh PoCs.
-func TestPocdayAutoRaceKeepsAIReserve(t *testing.T) {
-	f := setupPocday(t, nil, "", nil, 0)
-	resetAutoRace(t)
-	t.Setenv(brain.ProviderEnv, "deepseek")
-	t.Setenv("DEEPSEEK_API_KEY", "test-key")
-	trackPoC(t, "CVE-2026-8101", "Network", 9.1, time.Hour)
-	now := time.Now().UTC()
-	_ = db.SetSetting("POCDAY_AI_DAILY_MAX", "20")
-	_ = db.SetSetting(pocdayAIDailyKey, `{"day":"`+now.Format("2006-01-02")+`","calls":16}`)
-	if n := pocdayAutoRaceTick(now); n != 0 || len(f.requeued) != 0 {
-		t.Fatalf("raced into the AI reserve: %v", f.requeued)
-	}
-	if last := pocdayAutoRaceStatus()["last"].(pocdayAutoRaceStats); !strings.Contains(last.Paused, "16/20") || last.Backlog != 1 {
-		t.Fatalf("paused stats: %+v", last)
-	}
-	resetAutoRace(t)
-	_ = db.SetSetting(pocdayAIDailyKey, `{"day":"`+now.Format("2006-01-02")+`","calls":3}`)
-	if n := pocdayAutoRaceTick(now); n != 1 {
-		t.Fatalf("budget left, queued %d", n)
-	}
-}
-
-// Backlog CVEs that never reach a host stay off Discord.
-func TestPocdayAutoRaceIsQuietOnDeadEnds(t *testing.T) {
-	f := setupPocday(t, nil, "PDCP: none; GitHub: none", nil, 0)
-	trackPoC(t, "CVE-2026-8201", "Network", 9.1, time.Hour)
-	pocdayProcess(pocdayJob{CVE: "CVE-2026-8201", Reason: pocdayAutoRaceReason})
-	if run, _ := db.GetPocdayRun("CVE-2026-8201"); run == nil || run.Status != pocdayNoTemplate {
-		t.Fatalf("run: %+v", run)
-	}
-	if len(f.notes) != 0 {
-		t.Fatalf("auto-race dead end was announced: %v", f.notes)
-	}
-	// The same dead end from the radar is announced.
-	trackPoC(t, "CVE-2026-8202", "Network", 9.1, time.Hour)
-	pocdayProcess(pocdayJob{CVE: "CVE-2026-8202", Reason: "radar: github"})
-	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "no usable template yet") {
-		t.Fatalf("radar dead end: %v", f.notes)
 	}
 }
 
@@ -167,27 +55,18 @@ func TestAPIListCVEsRunFilter(t *testing.T) {
 
 func TestPocdaySettingsToggles(t *testing.T) {
 	withTestSQLite(t)
-	resetAutoRace(t)
 	r := findingsRouter()
 	r.PUT("/api/pocday/settings", apiPocdaySettings)
-	if w, out := doJSON(r, http.MethodPut, "/api/pocday/settings", `{"auto_race":false,"auto_validate":false}`); w.Code != http.StatusOK ||
+	if w, out := doJSON(r, http.MethodPut, "/api/pocday/settings", `{"auto_validate":false}`); w.Code != http.StatusOK ||
 		out["enabled"] != false || out["auto_validate"] != false {
 		t.Fatalf("off: %d %v", w.Code, out)
 	}
-	if pocdayAutoRaceEnabled() || raceAutoValidateEnabled() {
-		t.Fatal("switches still on")
+	if raceAutoValidateEnabled() {
+		t.Fatal("auto-validate still on")
 	}
-	pocdayAutoRaceMu.Lock()
-	pocdayAutoRaceLast = time.Now()
-	pocdayAutoRaceMu.Unlock()
-	if w, out := doJSON(r, http.MethodPut, "/api/pocday/settings", `{"auto_race":true}`); w.Code != http.StatusOK || out["enabled"] != true {
-		t.Fatalf("on: %d %v", w.Code, out)
-	}
-	pocdayAutoRaceMu.Lock()
-	reset := pocdayAutoRaceLast.IsZero()
-	pocdayAutoRaceMu.Unlock()
-	if !reset {
-		t.Fatal("switching auto-race on must not wait out the interval")
+	// Scheduled auto-race is gone: the old switch is no longer accepted.
+	if w, _ := doJSON(r, http.MethodPut, "/api/pocday/settings", `{"auto_race":true}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("auto_race: %d, want 400", w.Code)
 	}
 	if w, _ := doJSON(r, http.MethodPut, "/api/pocday/settings", `{}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("empty body: %d", w.Code)

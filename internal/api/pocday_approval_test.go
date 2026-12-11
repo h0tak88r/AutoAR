@@ -144,7 +144,7 @@ func TestPocdayApprovalIsPinnedToTheTemplate(t *testing.T) {
 	// ...then the PR changes: a new revision needs a new approval.
 	f.passSpec = nil
 	changed := approvalTemplate("\n# revised")
-	pocdayResolveFn = func(*db.CVERecord, bool) (*pocdayTemplate, string, string) { return changed, "", "" }
+	pocdayResolveFn = func(*db.CVERecord) (*pocdayTemplate, string) { return changed, "" }
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-9101", Force: true})
 	if run, _ = db.GetPocdayRun("CVE-2026-9101"); run.Status != pocdayAwaiting || f.passSpec != nil ||
 		run.PendingSHA != templateSHA(changed.T.Raw) {

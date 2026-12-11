@@ -382,11 +382,12 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	if res := mcpCallTool("accounts", map[string]any{"action": "list"}); res["isError"] == true {
 		t.Errorf("accounts action=list errored: %v", res)
 	}
-	// The advertised count is the shrink we intend (21 originals + 10 findings/
-	// platform umbrellas + 1 security_lab umbrella + money + tasks + coverage +
-	// found_secrets = 36). If this changes on purpose, update the number.
-	if len(mcpTools) != 36 {
-		t.Errorf("advertised tools = %d, want 36", len(mcpTools))
+	// The advertised count is the shrink we intend (20 originals — ai_template
+	// was removed with the AI template writer — + 10 findings/platform
+	// umbrellas + 1 security_lab umbrella + money + tasks + coverage +
+	// found_secrets = 35). If this changes on purpose, update the number.
+	if len(mcpTools) != 35 {
+		t.Errorf("advertised tools = %d, want 35", len(mcpTools))
 	}
 }
 
