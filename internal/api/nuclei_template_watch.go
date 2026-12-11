@@ -877,12 +877,18 @@ func pdcpSearchQuery(q url.Values) ([]pdcpTemplate, error) {
 	var failed []string
 	// Rotate across every ProjectDiscovery key; a refused or rate-limited key
 	// fails over to the next one.
-	for _, key := range chaos.Rotated() {
+	keys := chaos.Rotated()
+	if len(keys) == 0 {
+		keys = []string{""} // no key: one unauthenticated request, as before
+	}
+	for _, key := range keys {
 		req, err := http.NewRequest("GET", nucleiWatchSearchEndpoint+"?"+q.Encode(), nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("X-API-Key", key)
+		if key != "" {
+			req.Header.Set("X-API-Key", key)
+		}
 		r, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -900,9 +906,6 @@ func pdcpSearchQuery(q url.Values) ([]pdcpTemplate, error) {
 		break
 	}
 	if resp == nil {
-		if len(failed) == 0 {
-			return nil, fmt.Errorf("pdcp template search: no ProjectDiscovery key configured")
-		}
 		return nil, fmt.Errorf("pdcp template search: every key was refused (%s)", strings.Join(failed, ", "))
 	}
 	if resp.StatusCode != http.StatusOK {
