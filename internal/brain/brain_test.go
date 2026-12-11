@@ -307,3 +307,124 @@ func TestBillingRefusalIsNotCalledRateLimiting(t *testing.T) {
 		t.Fatalf("402: %v", e)
 	}
 }
+
+// fallbackServers points deepseek at a server answering status/body and
+// commandcode at one that answers "from fallback", counting calls to each.
+func fallbackServers(t *testing.T, status int, body string) (primary, fallback *int32) {
+	t.Helper()
+	primary, fallback = new(int32), new(int32)
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(primary, 1)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(fallback, 1)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"from fallback"}}]}`)
+	}))
+	t.Cleanup(bad.Close)
+	t.Cleanup(good.Close)
+	withProvider(t, "deepseek", func(p *Provider) { p.endpoint = bad.URL })
+	withProvider(t, "commandcode", func(p *Provider) { p.endpoint = good.URL })
+	t.Setenv(ProviderEnv, "deepseek")
+	t.Setenv("DEEPSEEK_API_KEY", "sk-dead")
+	t.Setenv("COMMANDCODE_API_KEY", "cc-live")
+	return primary, fallback
+}
+
+func TestFallbackUsedWhenActiveFails(t *testing.T) {
+	primary, fallback := fallbackServers(t, http.StatusUnauthorized, `{"error":{"message":"Authentication Fails"}}`)
+	t.Setenv(FallbackEnv, "commandcode")
+	out, err := Complete(context.Background(), "", "x", Options{})
+	if err != nil || out != "from fallback" {
+		t.Fatalf("Complete = %q, %v; want the fallback's reply", out, err)
+	}
+	if atomic.LoadInt32(primary) != 1 || atomic.LoadInt32(fallback) != 1 {
+		t.Fatalf("calls primary=%d fallback=%d, want 1 and 1", *primary, *fallback)
+	}
+}
+
+func TestNoFallbackUnlessListed(t *testing.T) {
+	_, fallback := fallbackServers(t, http.StatusUnauthorized, `{"error":{"message":"Authentication Fails"}}`)
+	t.Setenv(FallbackEnv, "")
+	if _, err := Complete(context.Background(), "", "x", Options{}); err == nil {
+		t.Fatal("want the active provider's error when AI_FALLBACK is empty")
+	}
+	if n := atomic.LoadInt32(fallback); n != 0 {
+		t.Fatalf("an unlisted provider was called %d times", n)
+	}
+}
+
+func TestFallbackErrorNamesEveryProviderWithoutKeys(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"message":"invalid key"}}`)
+	}))
+	defer bad.Close()
+	withProvider(t, "deepseek", func(p *Provider) { p.endpoint = bad.URL })
+	withProvider(t, "opencode-go", func(p *Provider) { p.endpoint = bad.URL })
+	t.Setenv(ProviderEnv, "deepseek")
+	t.Setenv(FallbackEnv, "gemini, opencode-go")
+	t.Setenv("DEEPSEEK_API_KEY", "sk-secret-one")
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("OPENCODE_GO_API_KEY", "sk-secret-two")
+	_, err := Complete(context.Background(), "", "x", Options{})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "DeepSeek") || !strings.Contains(msg, "OpenCode Go") || strings.Contains(msg, "Gemini") {
+		t.Fatalf("error should name the two configured providers only: %q", msg)
+	}
+	if strings.Contains(msg, "sk-secret") {
+		t.Fatalf("error leaks a key: %q", msg)
+	}
+	if IsNotConfigured(err) {
+		t.Fatal("configured providers that failed are not a not-configured error")
+	}
+}
+
+func TestAvailableThroughFallback(t *testing.T) {
+	t.Setenv(ProviderEnv, "deepseek")
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("COMMANDCODE_API_KEY", "cc-live")
+	t.Setenv(FallbackEnv, "")
+	if Available() {
+		t.Fatal("no key on the active provider and no fallback: not available")
+	}
+	t.Setenv(FallbackEnv, "commandcode")
+	if !Available() {
+		t.Fatal("a configured fallback makes AI available")
+	}
+}
+
+func TestOpenCodeGoSendsSessionHeader(t *testing.T) {
+	var session string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session = r.Header.Get("x-opencode-session")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	withProvider(t, "opencode-go", func(p *Provider) { p.endpoint = srv.URL })
+	t.Setenv(ProviderEnv, "opencode-go")
+	t.Setenv("OPENCODE_GO_API_KEY", "go-key")
+	if _, err := Complete(context.Background(), "", "x", Options{}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if !strings.HasPrefix(session, "autoar-") || len(session) < 10 {
+		t.Fatalf("x-opencode-session = %q", session)
+	}
+}
+
+func TestNormalizeFallback(t *testing.T) {
+	got, err := NormalizeFallback(" CommandCode, opencode-go,,commandcode ")
+	if err != nil || got != "commandcode,opencode-go" {
+		t.Fatalf("NormalizeFallback = %q, %v", got, err)
+	}
+	if _, err := NormalizeFallback("commandcode,nope"); err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("want an error naming the unknown id, got %v", err)
+	}
+	if got, err := NormalizeFallback(""); err != nil || got != "" {
+		t.Fatalf("empty list = %q, %v", got, err)
+	}
+}

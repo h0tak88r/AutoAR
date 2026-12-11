@@ -461,7 +461,7 @@ func apiTriageStatus(c *gin.Context) {
 	}
 	counts, _ := db.TriageCounts()
 	c.JSON(http.StatusOK, gin.H{
-		"ai_available": p.Configured(),
+		"ai_available": brain.Available(),
 		"provider":     p.Name,
 		"model":        p.Model(),
 		"auto":         cfg.AutoAfterScan,

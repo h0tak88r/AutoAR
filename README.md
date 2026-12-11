@@ -357,7 +357,7 @@ autoar catalog-sync        Run one program-catalog sync pass
 
 ## AI-assisted security workflows
 
-AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-chat`). Exactly one provider is active at a time; OpenCode Zen, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback chain — requests go to the provider you picked, and a missing key or upstream error is reported as such.
+AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-chat`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
 
 ### What the AI powers
 
@@ -395,7 +395,8 @@ Review everything on the **Findings** page: verdicts, reasons, the evidence the 
 ### Setting it up (env seed)
 
 ```env
-AI_PROVIDER=deepseek        # deepseek | opencode | openrouter | zai | gemini
+AI_PROVIDER=deepseek        # deepseek | opencode | opencode-go | commandcode | openrouter | zai | gemini
+AI_FALLBACK=                # optional, e.g. commandcode,opencode-go — tried in order when the active provider fails
 DEEPSEEK_API_KEY=sk-...
 DEEPSEEK_MODEL=             # optional; defaults to deepseek-chat
 ```
@@ -406,9 +407,13 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | ------------------------ | --- | -------------- | ------------- |
 | `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-chat` |
 | `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4-flash-free` |
+| `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `subq-savant-1.4-free` |
+| `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `subquadratic/subq-savant-1.4:free` |
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-4.5-air:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
+
+**Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback providers** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models answer only inside the OpenCode app (HTTP 429 from other clients); use an OpenCode Go key or Command Code's `:free` models for free calls from AutoAR.
 
 ---
 

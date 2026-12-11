@@ -20,6 +20,7 @@ type aiProviderView struct {
 	KeyEnv        string `json:"key_env"`
 	ListsModels   bool   `json:"lists_models"`
 	Active        bool   `json:"active"`
+	Fallback      bool   `json:"fallback"` // listed in AI_FALLBACK
 	DefaultChoice bool   `json:"default_choice"`
 }
 
@@ -27,6 +28,13 @@ type aiProviderView struct {
 func apiAIProviders(c *gin.Context) {
 	active := brain.Active()
 	list := brain.Providers()
+	fallbacks := brain.Fallbacks()
+	isFallback := map[string]bool{}
+	fallbackIDs := make([]string, 0, len(fallbacks))
+	for _, p := range fallbacks {
+		isFallback[p.ID] = true
+		fallbackIDs = append(fallbackIDs, p.ID)
+	}
 	out := make([]aiProviderView, 0, len(list))
 	for _, p := range list {
 		out = append(out, aiProviderView{
@@ -39,13 +47,16 @@ func apiAIProviders(c *gin.Context) {
 			KeyEnv:        p.KeyEnv,
 			ListsModels:   p.SupportsModelList(),
 			Active:        p.ID == active.ID,
+			Fallback:      isFallback[p.ID],
 			DefaultChoice: p.ID == brain.DefaultProviderID,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"active":    active.ID,
-		"available": active.Configured(),
-		"providers": out,
+		"active":          active.ID,
+		"available":       active.Configured(),
+		"chain_available": brain.Available(),
+		"fallback":        strings.Join(fallbackIDs, ","),
+		"providers":       out,
 	})
 }
 

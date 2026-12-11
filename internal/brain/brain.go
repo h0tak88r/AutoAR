@@ -1,11 +1,12 @@
 // Package brain is AutoAR's single gateway to LLM providers.
 //
-// Exactly one provider is active at a time, picked by AI_PROVIDER (Settings ▸
-// AI Providers). The official DeepSeek API is the default; OpenCode Zen,
-// OpenRouter, Z.ai and Gemini are opt-in alternatives. There is deliberately
-// no silent fallback chain: a request goes to the provider the operator chose,
-// and a missing key or upstream error is reported as such instead of quietly
-// landing on a different vendor.
+// One provider is active at a time, picked by AI_PROVIDER (Settings ▸ AI
+// Providers). The official DeepSeek API is the default; OpenCode Zen, OpenCode
+// Go, Command Code, OpenRouter, Z.ai and Gemini are opt-in alternatives. There
+// is no silent fallback: a request goes to the provider the operator chose,
+// and only when the operator lists fallback providers in AI_FALLBACK (empty by
+// default) is a failed request retried on those, in that order. Every failure
+// in the chain is reported, so a dead key is never hidden by a fallback.
 //
 // Keys and models live in the process env, which the API hydrates from the
 // settings DB table at boot (see api.HydrateEnvFromDB), so a key saved from the
@@ -15,6 +16,8 @@ package brain
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +82,9 @@ type Reply struct {
 const (
 	// ProviderEnv selects the active provider (a Provider.ID).
 	ProviderEnv = "AI_PROVIDER"
+	// FallbackEnv lists providers (comma-separated IDs) tried in order when the
+	// active provider fails. Empty means no fallback.
+	FallbackEnv = "AI_FALLBACK"
 	// DefaultProviderID is used when AI_PROVIDER is unset or unknown.
 	DefaultProviderID = "deepseek"
 	// DefaultTimeout bounds one completion when Options.Timeout is 0.
@@ -133,6 +139,32 @@ var providers = []Provider{
 		KeyURL:       "https://opencode.ai/zen",
 		endpoint:     "https://opencode.ai/zen/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/v1/models",
+	},
+	{
+		// OpenCode Go subscription: its key also serves the "-free" models.
+		// The gateway refuses requests without an x-opencode-session header
+		// (400 MissingSessionID); one id per process keeps routing stable.
+		ID:           "opencode-go",
+		Name:         "OpenCode Go",
+		KeyEnv:       "OPENCODE_GO_API_KEY",
+		ModelEnv:     "OPENCODE_GO_MODEL",
+		DefaultModel: "subq-savant-1.4-free",
+		KeyURL:       "https://opencode.ai/go",
+		endpoint:     "https://opencode.ai/zen/go/v1/chat/completions",
+		modelsURL:    "https://opencode.ai/zen/go/v1/models",
+		headers:      map[string]string{"x-opencode-session": "autoar-" + randomHex(8)},
+	},
+	{
+		// Command Code's OpenAI-compatible provider API; ids ending in ":free"
+		// are its free models.
+		ID:           "commandcode",
+		Name:         "Command Code",
+		KeyEnv:       "COMMANDCODE_API_KEY",
+		ModelEnv:     "COMMANDCODE_MODEL",
+		DefaultModel: "subquadratic/subq-savant-1.4:free",
+		KeyURL:       "https://commandcode.ai",
+		endpoint:     "https://api.commandcode.ai/provider/v1/chat/completions",
+		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
 	},
 	{
 		ID:           "openrouter",
@@ -194,6 +226,51 @@ func Active() Provider {
 	return p
 }
 
+// Fallbacks returns the providers listed in AI_FALLBACK, in order, skipping
+// unknown IDs, duplicates and the active provider.
+func Fallbacks() []Provider {
+	active := Active()
+	seen := map[string]bool{active.ID: true}
+	var out []Provider
+	for _, id := range strings.Split(os.Getenv(FallbackEnv), ",") {
+		p, ok := ProviderByID(id)
+		if !ok || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// Chain is the active provider followed by its fallbacks.
+func Chain() []Provider {
+	return append([]Provider{Active()}, Fallbacks()...)
+}
+
+// NormalizeFallback validates a comma-separated provider list and returns it
+// in canonical form (lower-case IDs, no blanks or duplicates). The error names
+// the first unknown ID.
+func NormalizeFallback(list string) (string, error) {
+	var ids []string
+	seen := map[string]bool{}
+	for _, raw := range strings.Split(list, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		p, ok := ProviderByID(raw)
+		if !ok {
+			return "", fmt.Errorf("unknown provider %q", raw)
+		}
+		if !seen[p.ID] {
+			seen[p.ID] = true
+			ids = append(ids, p.ID)
+		}
+	}
+	return strings.Join(ids, ","), nil
+}
+
 // Key returns the provider's configured API key ("" when unset).
 func (p Provider) Key() string { return strings.TrimSpace(os.Getenv(p.KeyEnv)) }
 
@@ -211,8 +288,16 @@ func (p Provider) Configured() bool { return p.Key() != "" }
 // SupportsModelList reports whether ListModels works for this provider.
 func (p Provider) SupportsModelList() bool { return p.modelsURL != "" }
 
-// Available reports whether the active provider is ready to take requests.
-func Available() bool { return Active().Configured() }
+// Available reports whether the active provider, or one of its fallbacks, is
+// ready to take requests.
+func Available() bool {
+	for _, p := range Chain() {
+		if p.Configured() {
+			return true
+		}
+	}
+	return false
+}
 
 // errNotConfigured is returned (wrapped) when the active provider has no key.
 var errNotConfigured = errors.New("AI provider not configured")
@@ -225,15 +310,63 @@ func Complete(ctx context.Context, system, user string, opt Options) (string, er
 	return Chat(ctx, system, []Message{{Role: "user", Content: user}}, opt)
 }
 
-// Chat sends a conversation to the active provider and returns the reply text.
+// Chat sends a conversation to the active provider (then its fallbacks) and
+// returns the reply text.
 func Chat(ctx context.Context, system string, messages []Message, opt Options) (string, error) {
-	return Active().Chat(ctx, system, messages, opt)
+	opt.Tools = nil // text callers never get tool calls
+	r, err := ChatReply(ctx, system, messages, opt)
+	if err != nil {
+		return "", err
+	}
+	if r.Text == "" {
+		p := Active()
+		return "", fmt.Errorf("%s (%s): provider returned an empty reply", p.Name, p.Model())
+	}
+	return r.Text, nil
 }
 
-// ChatReply is Chat with native tool calls (see Options.Tools).
+// ChatReply is Chat with native tool calls (see Options.Tools). It tries the
+// active provider, then each configured fallback (AI_FALLBACK) in turn; the
+// returned error lists every provider's failure.
 func ChatReply(ctx context.Context, system string, messages []Message, opt Options) (Reply, error) {
-	return Active().ChatReply(ctx, system, messages, opt)
+	chain := Chain()
+	var errs []error
+	for i, p := range chain {
+		if i > 0 && !p.Configured() {
+			continue // an unconfigured fallback is skipped, not reported
+		}
+		if ctx != nil && ctx.Err() != nil {
+			break // the caller gave up; don't spend the next provider's quota
+		}
+		r, err := p.ChatReply(ctx, system, messages, opt)
+		if err == nil {
+			if r.Text == "" && len(r.ToolCalls) == 0 && i < len(chain)-1 {
+				errs = append(errs, fmt.Errorf("%s (%s): provider returned an empty reply", p.Name, p.Model()))
+				continue
+			}
+			return r, nil
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) == 1 {
+		return Reply{}, errs[0]
+	}
+	return Reply{}, chainError(errs)
 }
+
+// chainError holds the failures of a fallback chain, in order. errors.Is and
+// errors.As see every cause.
+type chainError []error
+
+func (e chainError) Error() string {
+	msgs := make([]string, len(e))
+	for i, err := range e {
+		msgs[i] = err.Error()
+	}
+	return strings.Join(msgs, "; then ")
+}
+
+func (e chainError) Unwrap() []error { return e }
 
 // SupportsTools reports whether the provider takes native function calls.
 func (p Provider) SupportsTools() bool { return p.tools && !p.gemini }
@@ -614,6 +747,15 @@ func (p Provider) ListModels(ctx context.Context) ([]string, error) {
 		out = out[:1000]
 	}
 	return out, nil
+}
+
+// randomHex returns n random bytes as hex (used for per-process ids).
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

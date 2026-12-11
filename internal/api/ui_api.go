@@ -294,6 +294,13 @@ type UpdateSettingsBody struct {
 	DeepSeekModel *string `json:"deepseek_model,omitempty"`
 	ZAIModel      *string `json:"zai_model,omitempty"`
 	GeminiModel   *string `json:"gemini_model,omitempty"`
+	// OpenCode Go and Command Code; AIFallback is a comma-separated list of
+	// provider IDs tried in order when the active one fails ("" = no fallback).
+	OpenCodeGoKey    string  `json:"opencode_go_key"`
+	CommandCodeKey   string  `json:"commandcode_key"`
+	OpenCodeGoModel  *string `json:"opencode_go_model,omitempty"`
+	CommandCodeModel *string `json:"commandcode_model,omitempty"`
+	AIFallback       *string `json:"ai_fallback,omitempty"`
 	// Scan phase timeouts (seconds; 0 = unlimited, omit to keep current)
 	TimeoutZerodays  *int `json:"timeout_zerodays,omitempty"`
 	TimeoutNuclei    *int `json:"timeout_nuclei,omitempty"`
@@ -367,6 +374,15 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "unknown ai_provider"})
 			return
 		}
+	}
+	aiFallback := ""
+	if body.AIFallback != nil {
+		v, err := brain.NormalizeFallback(*body.AIFallback)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ai_fallback: " + err.Error()})
+			return
+		}
+		aiFallback = v
 	}
 	// Webhook URLs are fetched server-side, so an internal URL would be an
 	// SSRF into the deployment's private network: require public https and
@@ -490,6 +506,15 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	if body.ZAIKey != "" {
 		saveSingleCred("ZHIPU_API_KEY", body.ZAIKey)
+	}
+	if body.OpenCodeGoKey != "" {
+		saveSingleCred("OPENCODE_GO_API_KEY", body.OpenCodeGoKey)
+	}
+	if body.CommandCodeKey != "" {
+		saveSingleCred("COMMANDCODE_API_KEY", body.CommandCodeKey)
+	}
+	if body.AIFallback != nil {
+		saveEnvSetting(brain.FallbackEnv, aiFallback)
 	}
 	if body.AIProvider != nil {
 		p, _ := brain.ProviderByID(*body.AIProvider)
@@ -616,6 +641,8 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel("DEEPSEEK_MODEL", body.DeepSeekModel)
 	saveModel("ZAI_MODEL", body.ZAIModel)
 	saveModel("GEMINI_MODEL", body.GeminiModel)
+	saveModel("OPENCODE_GO_MODEL", body.OpenCodeGoModel)
+	saveModel("COMMANDCODE_MODEL", body.CommandCodeModel)
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
 	// immediately in this process via os.Setenv (fallback for non-DB reads).
