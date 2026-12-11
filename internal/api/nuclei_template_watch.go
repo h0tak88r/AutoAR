@@ -22,6 +22,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"github.com/h0tak88r/AutoAR/internal/scanner/chaos"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"gopkg.in/yaml.v3"
 )
@@ -270,12 +271,11 @@ func pdcpCompare(a, b string) int {
 	return strings.Compare(a, b)
 }
 
+// nucleiTemplateAPIKey returns the first ProjectDiscovery key: Chaos and the
+// template API take the same key, and every key is one list
+// (apikeys.ProjectDiscovery). Requests rotate over all of them (pdcpSearchQuery).
 func nucleiTemplateAPIKey() string {
-	if k := strings.TrimSpace(os.Getenv("PDCP_API_KEY")); k != "" {
-		return k
-	}
-	// Chaos and the template API are the same PDCP key — reuse it.
-	return strings.TrimSpace(os.Getenv("CHAOS_API_KEY"))
+	return chaos.APIKey()
 }
 
 func nucleiTemplateWatchEnabled() bool {
@@ -871,21 +871,39 @@ func nucleiWatchSearch(limit, offset int, withRaw bool) ([]pdcpTemplate, error) 
 // pdcpSearchQuery runs a PDCP template-search request (shared by the watcher
 // feed and the PoC→Scan bridge's query-by-CVE lookups).
 func pdcpSearchQuery(q url.Values) ([]pdcpTemplate, error) {
-	req, err := http.NewRequest("GET", nucleiWatchSearchEndpoint+"?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-API-Key", nucleiTemplateAPIKey())
-
 	client := &http.Client{Timeout: 25 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	var resp *http.Response
+	var body []byte
+	var failed []string
+	// Rotate across every ProjectDiscovery key; a refused or rate-limited key
+	// fails over to the next one.
+	for _, key := range chaos.Rotated() {
+		req, err := http.NewRequest("GET", nucleiWatchSearchEndpoint+"?"+q.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("X-API-Key", key)
+		r, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		b, err := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
+		r.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		if chaos.KeyFailover(r.StatusCode) {
+			failed = append(failed, fmt.Sprintf("%s %d", chaos.Mask(key), r.StatusCode))
+			continue
+		}
+		resp, body = r, b
+		break
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
-	if err != nil {
-		return nil, err
+	if resp == nil {
+		if len(failed) == 0 {
+			return nil, fmt.Errorf("pdcp template search: no ProjectDiscovery key configured")
+		}
+		return nil, fmt.Errorf("pdcp template search: every key was refused (%s)", strings.Join(failed, ", "))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("pdcp template search -> %d: %s", resp.StatusCode, strings.TrimSpace(string(body[:min(len(body), 200)])))

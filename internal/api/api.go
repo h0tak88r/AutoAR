@@ -540,6 +540,7 @@ func SetupAPI() *gin.Engine {
 	// the save endpoint: it reports which providers are configured, which is a
 	// hint about the deployment even though it returns no key material.
 	r.GET("/api/settings/provider-health", auth, requireAdmin(), apiProviderHealth)
+	r.POST("/api/settings/pd-keys/test", auth, requireAdmin(), apiTestPDKeys)
 	r.POST("/api/auth/login", apiLocalAuthLogin)
 	r.POST("/api/auth/logout", auth, apiLocalAuthLogout)
 	// Self-service (any authenticated user, viewers included).

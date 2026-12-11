@@ -363,3 +363,16 @@ func TestGenerateSubfinderConfig_ProvidersExistInSubfinder(t *testing.T) {
 		}
 	}
 }
+
+// CHAOS_API_KEY and the legacy PDCP_API_KEY are one ProjectDiscovery key list:
+// subfinder's chaos source gets every key from both, deduplicated.
+func TestGenerateSubfinderConfig_ChaosGetsEveryProjectDiscoveryKey(t *testing.T) {
+	isolateAPIKeys(t)
+	t.Setenv("CHAOS_API_KEY", "pd-one,pd-two")
+	t.Setenv("PDCP_API_KEY", "pd-two,pd-three")
+	content, parsed := generateAndParse(t)
+	got, ok := parsed["chaos"].([]interface{})
+	if !ok || len(got) != 3 || got[0] != "pd-one" || got[1] != "pd-two" || got[2] != "pd-three" {
+		t.Fatalf("chaos keys = %v, want [pd-one pd-two pd-three]; config:\n%s", parsed["chaos"], content)
+	}
+}

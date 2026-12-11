@@ -240,8 +240,20 @@
  </label>
  </div>
  </div>
- ${tokenRow('Chaos (ProjectDiscovery)', 'Subdomain-dataset API key — powers the <strong>Chaos</strong> lookup in the Targets tab. Get one at <a href="https://cloud.projectdiscovery.io" target="_blank" rel="noopener">cloud.projectdiscovery.io</a>.', 'chaos-key-input', 'window.SettingsPage.saveChaosKey()', 'chaos API key', cfg.chaos_key_set)}
- ${tokenRow('PDCP (ProjectDiscovery Cloud)', 'API key powering the <strong>nuclei template watch</strong> (new-template discovery &amp; auto-scan). Falls back to the Chaos key when unset. Get one at <a href="https://cloud.projectdiscovery.io" target="_blank" rel="noopener">cloud.projectdiscovery.io</a>.', 'pdcp-key-input', 'window.SettingsPage.savePDCPKey()', 'PDCP API key', cfg.pdcp_key_set)}
+ <div class="settings-item">
+ <div class="settings-label">
+ <div class="settings-title">ProjectDiscovery API Keys <span style="font-size:11px;color:var(--text-muted);font-weight:500">Chaos + PDCP</span></div>
+ <div class="settings-hint">One ProjectDiscovery Cloud key works for the <strong>Chaos</strong> lookup, subfinder's chaos source and the <strong>nuclei template watch</strong>. Add several, comma-separated or one per line: AutoAR rotates through them and skips a key that is refused or rate-limited. Get keys at <a href="https://cloud.projectdiscovery.io" target="_blank" rel="noopener">cloud.projectdiscovery.io</a>. ${(Number(cfg.pd_keys_count) || 0) > 0 ? `<span class="badge badge-done">${(Number(cfg.pd_keys_count) || 0)} key${(Number(cfg.pd_keys_count) || 0) === 1 ? '' : 's'} configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
+ </div>
+ <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
+ <textarea id="pd-keys-input" rows="3" placeholder="${(Number(cfg.pd_keys_count) || 0) > 0 ? '••••••• (saved — paste keys to replace the whole list)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:monospace;"></textarea>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;">
+ <button class="btn btn-primary" onclick="window.SettingsPage.savePDKeys()">Save</button>
+ ${(Number(cfg.pd_keys_count) || 0) > 0 ? '<button class="btn btn-secondary" id="pd-keys-test-btn" onclick="window.SettingsPage.testPDKeys()">Test keys</button><button class="btn btn-secondary" onclick="window.SettingsPage.clearPDKeys()">Clear all</button>' : ''}
+ </div>
+ <div id="pd-keys-test" class="pd-keys-test" aria-live="polite"></div>
+ </div>
+ </div>
  <div class="settings-item">
  <div class="settings-label">
  <div class="settings-title">Shodan API Keys</div>
@@ -916,8 +928,7 @@
  'ai-key-zai': 'ZHIPU_API_KEY',
  'ai-key-gemini': 'GEMINI_API_KEY',
  'ha-token-input': 'HACKADVISOR_TOKEN',
- 'chaos-key-input': 'CHAOS_API_KEY',
- 'pdcp-key-input': 'PDCP_API_KEY',
+ 'pd-keys-input': 'CHAOS_API_KEY',
  'r2-access-key-input': 'R2_ACCESS_KEY_ID',
  'r2-secret-key-input': 'R2_SECRET_KEY',
  'shodan-keys-input': 'SHODAN_API_KEYS',
@@ -2052,8 +2063,39 @@
  function saveBugcrowdToken() { return savePlatformToken('bc_token', 'bc-token-input', 'Bugcrowd token'); }
  function saveIntigritiToken() { return savePlatformToken('it_token', 'it-token-input', 'Intigriti token'); }
  function saveYWHToken() { return savePlatformToken('ywh_token', 'ywh-token-input', 'YesWeHack token'); }
- function saveChaosKey() { return savePlatformToken('chaos_key', 'chaos-key-input', 'Chaos API key'); }
- function savePDCPKey() { return savePlatformToken('pdcp_key', 'pdcp-key-input', 'PDCP API key'); }
+ // ProjectDiscovery key list (Chaos + PDCP): the textarea replaces the list.
+ async function savePDKeys() {
+ const input = document.getElementById('pd-keys-input');
+ if (!input) return;
+ const val = input.value.trim();
+ if (!val) { window.showToast('info', 'No change', 'Paste one or more ProjectDiscovery keys (comma-separated or one per line), or use Clear all.'); return; }
+ try { await postSettings({ pd_keys: val }, 'ProjectDiscovery API keys saved.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+ async function clearPDKeys() {
+ if (!await window.uiConfirm('Remove every stored ProjectDiscovery API key? Chaos lookups and the nuclei template watch stop until you add one.')) return;
+ try { await postSettings({ pd_keys: '' }, 'ProjectDiscovery API keys cleared.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+ const PD_STATUS = {
+ valid: ['badge-done', 'valid'], invalid: ['badge-failed', 'invalid'], rate_limited: ['badge-starting', 'rate limited'],
+ unreachable: ['badge-failed', 'unreachable'], error: ['badge-failed', 'error'],
+ };
+ async function testPDKeys() {
+ const out = document.getElementById('pd-keys-test');
+ const btn = document.getElementById('pd-keys-test-btn');
+ if (btn) btn.disabled = true;
+ if (out) out.textContent = 'Testing…';
+ try {
+ const r = await window.apiPost('/api/settings/pd-keys/test', {});
+ const rows = (r.keys || []).map((k) => {
+ const [cls, label] = PD_STATUS[k.status] || PD_STATUS.error;
+ return `<div class="pd-key-row"><code>${escValue(k.key)}</code> <span class="badge ${cls}">${escValue(label)}${k.code ? ' ' + (Number(k.code) || 0) : ''}</span>${k.error ? ` <span style="color:var(--text-muted)">${escValue(k.error)}</span>` : ''}</div>`;
+ });
+ if (out) out.innerHTML = `<div style="font-size:12px;margin-bottom:4px">${(Number(r.valid) || 0)} of ${(Number(r.total) || 0)} key${(Number(r.total) || 0) === 1 ? '' : 's'} valid</div>${rows.join('')}`;
+ } catch (e) {
+ if (out) out.textContent = '';
+ window.showToast('error', 'Key test failed', e.message || String(e));
+ } finally { if (btn) btn.disabled = false; }
+ }
  async function saveBinanceKeys() {
  const keyInput = document.getElementById('binance-key-input');
  const secretInput = document.getElementById('binance-secret-input');
@@ -2399,8 +2441,9 @@
  saveIntigritiToken,
  saveYWHToken,
  saveHackAdvisorCreds,
- saveChaosKey,
- savePDCPKey,
+ savePDKeys,
+ clearPDKeys,
+ testPDKeys,
  saveBinanceKeys,
  saveBybitKeys,
  saveWebhookField,

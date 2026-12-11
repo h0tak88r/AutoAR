@@ -607,7 +607,11 @@ func generateSubfinderConfigFromEnv() (string, error) {
 		// apikeys.All is DB-first (Settings) with env fallback and returns every
 		// key configured for this provider — subfinder accepts a list, so all of
 		// them are used, not just the first.
-		if keys := apikeys.All(envVar); len(keys) > 0 && !writtenProviders[providerName] {
+		keys := apikeys.All(envVar)
+		if providerName == "chaos" {
+			keys = apikeys.ProjectDiscovery() // CHAOS_API_KEY + PDCP_API_KEY: one key list
+		}
+		if len(keys) > 0 && !writtenProviders[providerName] {
 			quoted := make([]string, len(keys))
 			for i, k := range keys {
 				quoted[i] = fmt.Sprintf("%q", k)
