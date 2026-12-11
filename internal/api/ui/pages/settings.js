@@ -1548,55 +1548,52 @@
  const active = list.find((p) => p.active) || {};
  const fallbackIds = String(data.fallback || '').split(',').filter(Boolean);
 
- const rows = list.map((p) => `
- <div class="settings-item" style="flex-wrap:wrap;gap:10px">
- <div class="settings-label">
- <div class="settings-title">${escValue(p.name)} ${p.active ? '<span class="badge badge-done">active</span>' : ''}${p.fallback ? ` <span class="badge badge-running">fallback ${fallbackIds.indexOf(p.id) + 1}</span>` : ''}</div>
- <div class="settings-hint">
- ${badge(p.key_set, 'key saved', 'no key')}
- ${p.key_url ? `<a href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">Get a key</a>` : ''}
- · model <code>${escValue(p.model)}</code>${p.model === p.default_model ? ' (default)' : ''}
+ // Compact layout: one grid row per provider (name+status | key | model |
+ // actions), with the active-provider and fallback controls on two short rows.
+ const rows = list.map((p) => {
+ const id = escValue(p.id);
+ const tags = [
+ p.active ? '<span class="badge badge-done">active</span>' : '',
+ p.fallback ? `<span class="badge badge-running">fb ${fallbackIds.indexOf(p.id) + 1}</span>` : '',
+ badge(p.key_set, 'key', 'no key'),
+ ].join(' ');
+ return `
+ <div class="ai-prov-row">
+ <div class="ai-prov-name" title="${escValue(p.name)} — model ${escValue(p.model)}">
+ <span>${escValue(p.name)}</span> ${tags}
+ ${p.key_url ? `<a class="ai-prov-link" href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">get key</a>` : ''}
  </div>
+ <div class="ai-prov-field">
+ <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.key_set ? '•••• saved' : 'API key'}" class="form-control premium-input ai-prov-input">
+ <button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">Save</button>
  </div>
- <div class="settings-control" style="flex-wrap:wrap;gap:6px">
- <input type="password" id="ai-key-${escValue(p.id)}" value="" autocomplete="off"
- placeholder="${p.key_set ? '••••••• (saved)' : 'API key'}" class="form-control premium-input">
- <button class="btn btn-primary" type="button" data-ai-save-key="${escValue(p.id)}">Save key</button>
+ <div class="ai-prov-field">
+ <input type="text" id="ai-model-${id}" list="ai-models-${id}" value="${escValue(p.model === p.default_model ? '' : p.model)}" placeholder="${escValue(p.default_model)}" class="form-control premium-input ai-prov-input">
+ <datalist id="ai-models-${id}"></datalist>
+ ${p.lists_models ? `<button class="btn btn-secondary btn-sm" type="button" title="Load the provider's model list" data-ai-load-models="${id}">List</button>` : ''}
+ <button class="btn btn-primary btn-sm" type="button" data-ai-save-model="${id}">Save</button>
  </div>
- <div class="settings-control" style="flex-wrap:wrap;gap:6px">
- <input type="text" id="ai-model-${escValue(p.id)}" list="ai-models-${escValue(p.id)}"
- value="${escValue(p.model === p.default_model ? '' : p.model)}"
- placeholder="${escValue(p.default_model)}" class="form-control premium-input">
- <datalist id="ai-models-${escValue(p.id)}"></datalist>
- ${p.lists_models ? `<button class="btn btn-secondary" type="button" data-ai-load-models="${escValue(p.id)}">Load models</button>` : ''}
- <button class="btn btn-primary" type="button" data-ai-save-model="${escValue(p.id)}">Save model</button>
- <button class="btn btn-secondary" type="button" data-ai-test="${escValue(p.id)}">Test</button>
- </div>
- </div>`).join('');
+ <div class="ai-prov-actions"><button class="btn btn-secondary btn-sm" type="button" data-ai-test="${id}">Test</button></div>
+ </div>`;
+ }).join('');
 
  host.innerHTML = `
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Active provider</div>
- <div class="settings-hint">${data.available ? badge(true, 'key saved', '') : badge(false, '', 'active provider has no key')} Used by every AI feature. "key saved" only means a key is stored; use <em>Test connection</em> to check that the provider accepts it.</div>
+ <div class="ai-prov-top">
+ <label class="ai-prov-label">Active</label>
+ <select id="ai-provider-select" class="form-control premium-input ai-prov-input">${options}</select>
+ <button class="btn btn-primary btn-sm" type="button" data-ai-activate="1">Use</button>
+ <button class="btn btn-secondary btn-sm" type="button" data-ai-test="${escValue(active.id || '')}">Test</button>
+ ${data.available ? badge(true, 'key saved', '') : badge(false, '', 'no key')}
  </div>
- <div class="settings-control" style="gap:6px">
- <select id="ai-provider-select" class="form-control premium-input">${options}</select>
- <button class="btn btn-primary" type="button" data-ai-activate="1">Use this provider</button>
- <button class="btn btn-secondary" type="button" data-ai-test="${escValue(active.id || '')}">Test connection</button>
+ <div class="ai-prov-top">
+ <label class="ai-prov-label" title="Provider IDs tried in order when the active provider fails. Empty = no fallback. Providers without a key are skipped.">Fallback</label>
+ <input type="text" id="ai-fallback-input" value="${escValue(data.fallback || '')}" placeholder="${escValue(list.filter((p) => !p.active).map((p) => p.id).slice(0, 2).join(',') || 'commandcode,opencode-go')}" autocomplete="off" class="form-control premium-input ai-prov-input">
+ <button class="btn btn-primary btn-sm" type="button" data-ai-save-fallback="1">Save</button>
+ <span class="ai-prov-hint">IDs: ${list.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>
  </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Fallback providers</div>
- <div class="settings-hint">Provider IDs, comma-separated, tried in order when the active provider fails (bad key, quota, outage). Leave empty for no fallback. Providers without a key are skipped. IDs: ${list.map((p) => `<code>${escValue(p.id)}</code>`).join(', ')}</div>
- </div>
- <div class="settings-control" style="gap:6px">
- <input type="text" id="ai-fallback-input" value="${escValue(data.fallback || '')}" placeholder="e.g. commandcode,opencode-go" autocomplete="off" class="form-control premium-input">
- <button class="btn btn-primary" type="button" data-ai-save-fallback="1">Save fallback</button>
- </div>
- </div>
- ${rows}`;
+ <div class="ai-prov-head"><span>Provider</span><span>API key</span><span>Model (blank = default)</span><span></span></div>
+ ${rows}
+ <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it.</div>`;
 
  host.querySelectorAll('[data-ai-save-key]').forEach((b) => b.addEventListener('click', () => saveAIKey(b.dataset.aiSaveKey, b)));
  host.querySelectorAll('[data-ai-save-model]').forEach((b) => b.addEventListener('click', () => saveAIModel(b.dataset.aiSaveModel, b)));

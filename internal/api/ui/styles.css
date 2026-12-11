@@ -2422,7 +2422,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   border-radius: 10px;
   box-shadow: var(--shadow-card);
   min-width: 280px;
-  max-width: 400px;
+  max-width: min(400px, calc(100vw - 48px));
   animation: toastIn 300ms ease;
 }
 
@@ -2440,9 +2440,9 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 .toast.success .toast-icon { color: var(--accent-emerald); }
 .toast.error .toast-icon { color: var(--accent-red); }
 .toast.warning .toast-icon { color: var(--accent-amber); }
-.toast-body { flex: 1; }
+.toast-body { flex: 1; min-width: 0; }
 .toast-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
-.toast-msg { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.toast-msg { font-size: 12px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; max-height: 7.5em; overflow-y: auto; }
 .toast-close {
   background: none;
   border: none;
@@ -5849,3 +5849,20 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   .tk-fields { grid-template-columns: minmax(0, 1fr); }
   .tk-drawer { padding: 16px; }
 }
+
+/* ── Settings ▸ AI Providers (compact grid) ─────────────────────────────────── */
+.ai-prov-top { display: flex; align-items: center; gap: 6px; padding: 8px 16px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+.ai-prov-label { width: 64px; font-size: 12px; font-weight: 600; color: var(--text-secondary, var(--text-muted)); }
+.ai-prov-hint { font-size: 11px; color: var(--text-muted); }
+.ai-prov-hint code { font-size: 10.5px; padding: 0 3px; }
+.ai-prov-head, .ai-prov-row { display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(170px, 1fr) minmax(220px, 1.4fr) auto; gap: 8px; align-items: center; padding: 5px 16px; }
+.ai-prov-head { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); padding-top: 8px; }
+.ai-prov-row { border-top: 1px solid var(--border); }
+.ai-prov-name { font-size: 12.5px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.ai-prov-name .badge { font-size: 10px; padding: 1px 6px; }
+.ai-prov-link { font-size: 11px; font-weight: 400; }
+.ai-prov-field { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.ai-prov-field .btn, .ai-prov-top .btn, .ai-prov-actions .btn { padding: 4px 9px; }
+.ai-prov-input { height: 30px; padding: 4px 8px; font-size: 12px; min-width: 0; flex: 1; }
+.ai-prov-top .ai-prov-input { flex: 0 1 260px; }
+@media (max-width: 1100px) { .ai-prov-head { display: none; } .ai-prov-row { grid-template-columns: 1fr 1fr; } }

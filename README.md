@@ -56,7 +56,7 @@ APK Auditor parses DEX files, Android manifests, signing certificates, trackers,
 
 Findings combines scanner output, manual findings, and synchronized platform reports in one workflow. Each finding has a triage stage, severity, evidence, program mapping, report state, and optional reminder. AI review can validate evidence and draft reports, but AutoAR does not submit reports to bug bounty platforms.
 
-Scope Autopilot can plan and launch capped scans when program assets change. CVE Radar and PoC-day track the path from public PoC to detection template and targeted scan. Nuclei Template Watch announces new templates and can run eligible templates automatically.
+Scope Autopilot can plan and launch capped scans when program assets change. CVE Radar and PoC-day track the path from public PoC to detection template and targeted scan. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. Nuclei Template Watch announces new templates and can run eligible templates automatically.
 
 ### Money Management
 

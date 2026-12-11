@@ -1143,18 +1143,7 @@ func cveRadarAlertText(confirmed []cveRadarItem, pendingCount int) string {
 		listed = listed[:cveRadarListLimit]
 	}
 	for _, it := range listed {
-		fmt.Fprintf(&b, "• %s **%s** %s", it.Tags.String(), nucleiSafeToken(it.ID), cveRadarSafeLink(it.Link))
-		if it.Proof != "" {
-			fmt.Fprintf(&b, " · PoC: %s", it.Proof)
-		}
-		fmt.Fprintf(&b, " · CVSS **%.1f**", it.CVSS)
-		if it.Tags.AI && it.Tags.Note != "" {
-			fmt.Fprintf(&b, "\n  AI: %s", utils.DiscordEscapeTrunc(it.Tags.Note, cveRadarReviewNoteMax))
-		}
-		if ex := utils.DiscordEscapeTrunc(strings.ReplaceAll(it.Desc, "\n", " "), 160); ex != "" {
-			fmt.Fprintf(&b, "\n  %s", ex)
-		}
-		b.WriteString("\n")
+		b.WriteString(cveRadarAlertLine(it))
 	}
 	if len(confirmed) > len(listed) {
 		fmt.Fprintf(&b, "• …and %d more\n", len(confirmed)-len(listed))
@@ -1162,6 +1151,24 @@ func cveRadarAlertText(confirmed []cveRadarItem, pendingCount int) string {
 	if pendingCount > 0 {
 		fmt.Fprintf(&b, "*%d more awaiting a public PoC (auto re-checked, no alert unless one appears)*\n", pendingCount)
 	}
+	return b.String()
+}
+
+// cveRadarAlertLine renders one CVE of an alert (see cveRadarAlertText).
+func cveRadarAlertLine(it cveRadarItem) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "• %s **%s** %s", it.Tags.String(), nucleiSafeToken(it.ID), cveRadarSafeLink(it.Link))
+	if it.Proof != "" {
+		fmt.Fprintf(&b, " · PoC: %s", it.Proof)
+	}
+	fmt.Fprintf(&b, " · CVSS **%.1f**", it.CVSS)
+	if it.Tags.AI && it.Tags.Note != "" {
+		fmt.Fprintf(&b, "\n  AI: %s", utils.DiscordEscapeTrunc(it.Tags.Note, cveRadarReviewNoteMax))
+	}
+	if ex := utils.DiscordEscapeTrunc(strings.ReplaceAll(it.Desc, "\n", " "), 160); ex != "" {
+		fmt.Fprintf(&b, "\n  %s", ex)
+	}
+	b.WriteString("\n")
 	return b.String()
 }
 

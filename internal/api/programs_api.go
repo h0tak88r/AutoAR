@@ -778,52 +778,30 @@ func fetchH1ScopeSummary(handle, auth string) (ProgramSummary, bool) {
 	if !validProgramHandle(handle) {
 		return ProgramSummary{}, false
 	}
-	url := h1StructuredScopesURL(handle)
 	client := &http.Client{Timeout: 15 * time.Second}
-
-	var body []byte
-	var statusCode int
-	const maxAttempts = 3
-	backoff := 2 * time.Second
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		req, err := http.NewRequest("GET", url, nil)
-		if err != nil {
-			return ProgramSummary{}, false
-		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Authorization", "Basic "+auth)
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return ProgramSummary{}, false
-		}
-		body, _ = io.ReadAll(resp.Body)
-		statusCode = resp.StatusCode
-		// Honor an explicit Retry-After (seconds) if H1 sent one.
-		retryAfter := backoff
-		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			if secs, err := strconv.Atoi(strings.TrimSpace(ra)); err == nil && secs > 0 && secs < 30 {
-				retryAfter = time.Duration(secs) * time.Second
-			}
-		}
-		resp.Body.Close()
-
-		if statusCode != http.StatusTooManyRequests || attempt == maxAttempts-1 {
-			break // 200 (success), 4xx that isn't 429 (auth/permission), or out of retries
-		}
-		time.Sleep(retryAfter)
-		backoff *= 2
-	}
-
-	if statusCode != http.StatusOK {
-		return ProgramSummary{}, false
-	}
-
-	scopes := gjson.Get(string(body), "data")
 	summary := ProgramSummary{Platform: "h1", Handle: handle}
-	for _, s := range scopes.Array() {
-		attrs := s.Get("attributes")
-		if attrs.Get("eligible_for_submission").Bool() {
+	// H1 returns at most 100 scopes per page in id order, so a program's newest
+	// assets are on its LAST page. Every page is read (links.next); reading only
+	// the first one hid every asset past #100 and, with them, every scope update
+	// of large programs. A failed page fails the whole fetch: a partial list
+	// must not be cached or fingerprinted as the program's scope.
+	pageURL := h1StructuredScopesURL(handle)
+	for page := 0; pageURL != ""; page++ {
+		if page >= h1ScopeMaxPages {
+			return ProgramSummary{}, false
+		}
+		if !strings.HasPrefix(pageURL, h1APIBase+"/") {
+			return ProgramSummary{}, false // never send the credential elsewhere
+		}
+		body, ok := h1ScopePage(client, pageURL, auth)
+		if !ok {
+			return ProgramSummary{}, false
+		}
+		for _, s := range gjson.GetBytes(body, "data").Array() {
+			attrs := s.Get("attributes")
+			if !attrs.Get("eligible_for_submission").Bool() {
+				continue
+			}
 			summary.ScopeTargets++
 			target := attrs.Get("asset_identifier").Str
 			if target != "" {
@@ -837,8 +815,48 @@ func fetchH1ScopeSummary(handle, auth string) (ProgramSummary, bool) {
 				summary.LatestTargetBrief = firstGJSONString(attrs, "instruction", "instructions", "asset_type")
 			}
 		}
+		pageURL = strings.TrimSpace(gjson.GetBytes(body, "links.next").Str)
 	}
 	return summary, true
+}
+
+// h1ScopeMaxPages bounds the structured-scopes pagination (100 per page).
+const h1ScopeMaxPages = 30
+
+// h1ScopePage GETs one structured-scopes page, retrying 429s with exponential
+// backoff (honouring a short Retry-After). ok is false on any non-200.
+func h1ScopePage(client *http.Client, pageURL, auth string) ([]byte, bool) {
+	var body []byte
+	var statusCode int
+	const maxAttempts = 3
+	backoff := 2 * time.Second
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, err := http.NewRequest("GET", pageURL, nil)
+		if err != nil {
+			return nil, false
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Basic "+auth)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, false
+		}
+		body, _ = io.ReadAll(resp.Body)
+		statusCode = resp.StatusCode
+		retryAfter := backoff
+		if ra := resp.Header.Get("Retry-After"); ra != "" {
+			if secs, err := strconv.Atoi(strings.TrimSpace(ra)); err == nil && secs > 0 && secs < 30 {
+				retryAfter = time.Duration(secs) * time.Second
+			}
+		}
+		resp.Body.Close()
+		if statusCode != http.StatusTooManyRequests || attempt == maxAttempts-1 {
+			break
+		}
+		time.Sleep(retryAfter)
+		backoff *= 2
+	}
+	return body, statusCode == http.StatusOK
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1388,7 +1406,7 @@ func validBCBriefPath(p string) bool {
 // h1StructuredScopesURL builds the H1 structured-scopes URL for a validated
 // handle (path-escaped as defense in depth).
 func h1StructuredScopesURL(handle string) string {
-	return "https://api.hackerone.com/v1/hackers/programs/" + url.PathEscape(handle) + "/structured_scopes?page%5Bsize%5D=100"
+	return h1APIBase + "/v1/hackers/programs/" + url.PathEscape(handle) + "/structured_scopes?page%5Bsize%5D=100"
 }
 
 func firstGJSONString(result gjson.Result, paths ...string) string {

@@ -675,6 +675,8 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/cves", apiListCVEs)
 		apiGroup.GET("/cves/:id", apiGetCVE)
 		apiGroup.PATCH("/cves/:id/label", apiSetCVELabel)
+		apiGroup.POST("/cve-radar/rereview", requireAdmin(), apiCVERereviewStart)
+		apiGroup.GET("/cve-radar/rereview", requireAdmin(), apiCVERereviewStatus)
 		// PoC-day pipeline (radar PoC → template → targeted pass)
 		apiGroup.GET("/pocday", apiPocdayStatus)
 		apiGroup.GET("/pocday/:cve", apiPocdayRun)
