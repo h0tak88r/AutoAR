@@ -217,8 +217,14 @@ func cveRadarProofLinks(proof string) []db.CVEPoCLink {
 
 // cveRadarAIReview asks the provider to review one CVE.
 func cveRadarAIReview(ctx context.Context, it cveRadarItem) (cveRadarTags, error) {
+	return cveRadarAIReviewLinks(ctx, it, cveRadarProofLinks(it.Proof))
+}
+
+// cveRadarAIReviewLinks reviews one CVE against the given PoC links (the
+// re-review passes the links stored on the CVE row).
+func cveRadarAIReviewLinks(ctx context.Context, it cveRadarItem, links []db.CVEPoCLink) (cveRadarTags, error) {
 	var sources []pocdaySource
-	if links := cveRadarProofLinks(it.Proof); len(links) > 0 {
+	if len(links) > 0 {
 		sources, _ = cveRadarGatherSources(it.ID, links)
 	}
 	if err := ctx.Err(); err != nil {

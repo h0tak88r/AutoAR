@@ -146,22 +146,26 @@
  };
  const el = document.createElement('div');
  el.className = `toast ${type}`;
- // Errors/warnings stay until dismissed (a 4s auto-hide can make a failed action
- // look like it succeeded); success/info auto-dismiss as before.
+ // Every toast has a close button. Success/info hide after 4s; errors and
+ // warnings stay 15s (long enough to read, so a failure is not mistaken for
+ // success) and never while the pointer is over them.
  const sticky = type === 'error' || type === 'warning';
  el.innerHTML = `<div class="toast-icon" aria-hidden="true">${icons[type] || icons.info}</div>
  <div class="toast-body">
  <div class="toast-title">${window.esc(title)}</div>
  ${msg ? `<div class="toast-msg">${window.esc(msg)}</div>` : ''}
  </div>
- ${sticky ? '<button class="toast-close" type="button" aria-label="Dismiss">×</button>' : ''}`;
+ <button class="toast-close" type="button" aria-label="Dismiss">×</button>`;
  container.appendChild(el);
- if (sticky) {
- const close = el.querySelector('.toast-close');
- if (close) close.addEventListener('click', () => el.remove());
- } else {
- setTimeout(() => el.remove(), 4000);
- }
+ // Keep at most 4 on screen: the oldest goes first.
+ while (container.children.length > 4) container.firstElementChild.remove();
+ el.querySelector('.toast-close').addEventListener('click', () => el.remove());
+ let hovered = false;
+ el.addEventListener('mouseenter', () => { hovered = true; });
+ el.addEventListener('mouseleave', () => { hovered = false; });
+ const ttl = sticky ? 15000 : 4000;
+ const tryHide = () => { if (!el.isConnected) return; if (hovered) { setTimeout(tryHide, 1500); } else { el.remove(); } };
+ setTimeout(tryHide, ttl);
  }
 
  // uiConfirm replaces window.confirm(): an in-page dialog that resolves to
