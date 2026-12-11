@@ -301,3 +301,38 @@ func TestValidProgramHandle(t *testing.T) {
 		t.Error("validHAHandle")
 	}
 }
+
+// An asset the watch missed before (partial or throttled read) shows up later
+// with an old platform timestamp: it is recorded silently, not alerted as new.
+// A recent change is still alerted.
+func TestProgramWatchOldCatchUpIsSilent(t *testing.T) {
+	sent := setupWatchTestDB(t)
+	t.Setenv("PROGRAM_WATCH_MAX_AGE", "")
+	p := ProgramSummary{Platform: "h1", Handle: "oportun", Name: "Oportun", SubmissionState: "open",
+		ScopeTargets: 1, LatestTarget: "a.oportun.com", Assets: []string{"a.oportun.com"}, LatestTargetUpdatedAt: isoAgo(400 * 24 * time.Hour)}
+	programWatchScope([]ProgramSummary{p}, time.Now()) // baseline
+	// A full read finds an asset dated 289 days ago that the watch never saw.
+	p.Assets, p.ScopeTargets, p.LatestTarget = []string{"a.oportun.com", "db.oportun.com"}, 2, "db.oportun.com"
+	p.LatestTargetUpdatedAt = isoAgo(289 * 24 * time.Hour)
+	programWatchScope([]ProgramSummary{p}, time.Now())
+	if len(*sent) != 0 {
+		t.Fatalf("old catch-up alerted: %v", *sent)
+	}
+	// Recorded: the same snapshot stays silent, and a real addition now alerts.
+	programWatchScope([]ProgramSummary{p}, time.Now())
+	p.Assets, p.ScopeTargets, p.LatestTarget = append(p.Assets, "new.oportun.com"), 3, "new.oportun.com"
+	p.LatestTargetUpdatedAt = isoAgo(20 * time.Minute)
+	programWatchScope([]ProgramSummary{p}, time.Now())
+	if countPrefix(*sent, "[NEW] **Scope updated** — Oportun") != 1 {
+		t.Fatalf("recent addition not alerted once: %v", *sent)
+	}
+	// The cutoff is configurable.
+	t.Setenv("PROGRAM_WATCH_MAX_AGE", "2000h")
+	if programWatchMaxAge() != 2000*time.Hour {
+		t.Fatal("PROGRAM_WATCH_MAX_AGE ignored")
+	}
+	t.Setenv("PROGRAM_WATCH_MAX_AGE", "5m")
+	if programWatchMaxAge() != 72*time.Hour {
+		t.Fatal("a cutoff under 1h must fall back to 72h")
+	}
+}

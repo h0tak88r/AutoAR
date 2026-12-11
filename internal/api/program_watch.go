@@ -142,6 +142,17 @@ func StartProgramWatchFastLoop() {
 // programWatchFastInterval resolves the fast-loop period from
 // PROGRAM_WATCH_INTERVAL (e.g. "90s", "5m", "10m"). Floor of one minute so a
 // typo can't turn this into a platform-API hammer.
+// programWatchMaxAge is how old an update's platform timestamp may be and
+// still be alerted (PROGRAM_WATCH_MAX_AGE as a Go duration such as "72h" or
+// "168h"; default 72h, minimum 1h). Older ones are catch-up — assets the
+// watch missed before (a partial or throttled read) — and are recorded silently.
+func programWatchMaxAge() time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("PROGRAM_WATCH_MAX_AGE"))); err == nil && d >= time.Hour {
+		return d
+	}
+	return 72 * time.Hour
+}
+
 func programWatchFastInterval() time.Duration {
 	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("PROGRAM_WATCH_INTERVAL"))); err == nil && d >= time.Minute {
 		return d
@@ -391,8 +402,18 @@ func programWatchScope(programs []ProgramSummary, now time.Time) {
 			fpChanged = true
 		}
 	}
-	sent, suppressed, deferred, capped := 0, 0, 0, 0
+	sent, suppressed, deferred, capped, stale := 0, 0, 0, 0, 0
+	maxAge := programWatchMaxAge()
 	for _, u := range updates {
+		// Catch-up, not news: the watch had never seen this asset (an earlier
+		// read was partial, throttled or failed), but the platform dates it
+		// days ago. Record it silently; alert only on changes that are recent.
+		if t, ok := parseProgramTime(u.p.LatestTargetUpdatedAt); ok && now.Sub(t) > maxAge && u.verdict != watchDefer {
+			stale++
+			advance(u)
+			scopeAutopilotObserve(u.p, false, u.seen)
+			continue
+		}
 		switch u.verdict {
 		case watchDefer:
 			deferred++ // left pending for the loop that carries the asset list
@@ -425,9 +446,9 @@ func programWatchScope(programs []ProgramSummary, now time.Time) {
 		// autopilot (it diffs, plans and launches on its own loop).
 		scopeAutopilotObserve(u.p, u.verdict == watchNewScope, u.seen)
 	}
-	if suppressed > 0 || deferred > 0 || capped > 0 {
-		logger.GetLogger().Infof("[PROGRAM-WATCH] %d scope update(s): %d alerted, %d suppressed (no real change / closed / empty), %d deferred to the asset-carrying refresh, %d capped to a later cycle",
-			len(updates), sent, suppressed, deferred, capped)
+	if suppressed > 0 || deferred > 0 || capped > 0 || stale > 0 {
+		logger.GetLogger().Infof("[PROGRAM-WATCH] %d scope update(s): %d alerted, %d suppressed (no real change / closed / empty), %d older than %s recorded silently, %d deferred to the asset-carrying refresh, %d capped to a later cycle",
+			len(updates), sent, suppressed, stale, maxAge, deferred, capped)
 	}
 
 	if stChanged {
