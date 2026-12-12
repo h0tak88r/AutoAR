@@ -7,7 +7,8 @@
  // working provider from a revoked one, a credential subfinder could not parse,
  // or a source subfinder no longer ships — all three render as "1 key". The
  // server derives this from subfinder's own run statistics plus its source
- // registry; see internal/api/provider_health.go for why there is no live probe.
+ // registry, and from a live check (subfinder's own source code run with each
+ // key) right after a key is saved — see internal/scanner/subdomains/source_probe.go.
  let providerHealth = { byEnv: {}, available: [], loaded: false };
 
  async function loadProviderHealth() {
@@ -28,6 +29,17 @@
  if (window.state.view === 'settings') renderSettings();
  }
 
+ // keyCheckLine shows the latest live check under a field: one line per key,
+ // with the vendor's answer for a rejected key.
+ function keyCheckLine(row) {
+ const chk = row && row.check;
+ if (!chk || !(chk.keys || []).length) return '';
+ const color = { valid: 'var(--accent-emerald)', rejected: 'var(--accent-red, #e5484d)' };
+ const label = { valid: 'valid', rejected: 'rejected', no_results: 'no results', unverified: 'not verifiable' };
+ const when = chk.at ? new Date(chk.at).toLocaleTimeString() : '';
+ return `<div style="font-size:11px;margin-top:4px;line-height:1.5;color:var(--text-muted)">${chk.keys.map((k) => `<div><code>${escValue(k.key)}</code> <strong style="color:${color[k.status] || 'inherit'}">${escValue(label[k.status] || k.status)}</strong>${k.status === 'valid' ? ` — ${Number(k.results) || 0} subdomains of ${escValue(chk.domain)}` : (k.detail ? ' — ' + escValue(k.detail) : '')}</div>`).join('')}${when ? `<div>checked ${escValue(when)}</div>` : ''}</div>`;
+ }
+
  // healthBadge turns one verdict into a chip. Only states that need the
  // operator's attention get a colour; "working" stays quiet so the problems
  // are what the eye lands on.
@@ -40,11 +52,14 @@
  skipped: ['badge-failed', 'skipped'],
  quiet: ['badge-muted', 'no results yet'],
  unknown: ['badge-muted', 'not run yet'],
+ unverified: ['badge-muted', 'not verifiable'],
+ checking: ['badge-starting', 'checking…'],
  unconfigured: ['', ''],
  };
  const [cls, text] = map[row.health] || ['', ''];
  if (!text) return '';
- const title = (row.detail || '') + (row.runs ? ` — ${row.results_total} subdomain(s) over ${row.runs} run(s)` : '');
+ const perKey = (row.check && row.check.keys || []).map((k) => `\n${k.key}: ${k.status}${k.detail ? ' — ' + k.detail : ''}`).join('');
+ const title = (row.detail || '') + (row.runs ? ` — ${row.results_total} subdomain(s) over ${row.runs} run(s)` : '') + perKey;
  return `<span class="badge ${cls}" title="${title.replace(/"/g, '&quot;')}">${text}</span>`;
  }
 
@@ -324,11 +339,13 @@
  class="form-control premium-input" autocomplete="off" style="flex:1;" />
  ${btn}
  </div>
+ ${keyCheckLine(providerHealth.byEnv[p.env])}
  </div>`;
  }).join('')}
  </div>
  <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveSubfinderKeys()">Save all filled fields</button>
+ <button class="btn btn-secondary" title="Run every stored key through subfinder now, against one domain" onclick="window.SettingsPage.checkSubfinderEnvs([])">Check all keys now</button>
  <span style="font-size:11px;color:var(--text-muted);">+ adds a key and keeps the stored ones; <strong>Replace</strong> swaps the whole list (use this when rotating — it drops the old key); the remove button clears every key. Credential/username fields always replace (Set). "Save all filled fields" appends for list providers.</span>
  </div>
  ${renderProviderHealthPanel()}
@@ -2015,6 +2032,7 @@
  try {
  await postSettings({ subfinder_keys_append: { [env]: v } }, `Key added to ${env}.`);
  if (el) el.value = '';
+ checkSubfinderEnvs([env]);
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -2026,6 +2044,7 @@
  try {
  await postSettings({ subfinder_keys: { [env]: v } }, `${env} set.`);
  if (el) el.value = '';
+ checkSubfinderEnvs([env]);
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -2056,7 +2075,33 @@
  if (Object.keys(replace).length) body.subfinder_keys = replace;
  try {
  await postSettings(body, `${total} subfinder field(s) saved.`);
+ checkSubfinderEnvs([...Object.keys(append), ...Object.keys(replace)]);
  } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+
+ // Live key check: runs subfinder's own source with each stored key against one
+ // domain and reports per key (valid / rejected + the vendor's answer). Called
+ // right after a save so the verdict is immediate, not after the next scan.
+ const CHECK_STATUS = { valid: 'valid', rejected: 'rejected', no_results: 'no results', unverified: 'not verifiable' };
+ async function checkSubfinderEnvs(envs) {
+ const all = !envs || envs.length === 0;
+ // Show "checking…" on the affected rows while the check runs.
+ Object.values(providerHealth.byEnv).forEach((row) => {
+ if (all || (row.envs || []).some((e) => envs.indexOf(e) !== -1)) { row._prev = row.health; row.health = 'checking'; }
+ });
+ if (window.state.view === 'settings') renderSettings();
+ try {
+ const r = await window.apiPost('/api/settings/subfinder-keys/check', all ? {} : { envs });
+ const lines = (r.checks || []).map((c) => {
+ const keys = (c.keys || []).map((k) => `${k.key} ${CHECK_STATUS[k.status] || k.status}${k.status === 'valid' ? ` (${Number(k.results) || 0})` : ''}`).join(', ');
+ return `${c.source}: ${keys || 'no key'}`;
+ });
+ const bad = (r.checks || []).some((c) => (c.keys || []).some((k) => k.status === 'rejected'));
+ window.showToast(bad ? 'error' : 'success', 'Key check', lines.join(' · ') || 'Nothing to check.');
+ } catch (e) {
+ window.showToast('error', 'Key check failed', e.message || String(e));
+ }
+ await loadProviderHealth();
  }
 
 
@@ -2444,6 +2489,7 @@
  savePDKeys,
  clearPDKeys,
  testPDKeys,
+ checkSubfinderEnvs,
  saveBinanceKeys,
  saveBybitKeys,
  saveWebhookField,
