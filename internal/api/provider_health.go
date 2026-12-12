@@ -26,6 +26,7 @@ package api
 import (
 	"net/http"
 	"sort"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
@@ -52,6 +53,9 @@ type providerHealth struct {
 	LastErrors   int    `json:"last_errors,omitempty"`
 	LastDomain   string `json:"last_domain,omitempty"`
 	LastAt       string `json:"last_at,omitempty"`
+
+	// Check is the latest live key check (Settings ▸ save / "Check keys now").
+	Check *subdomains.SourceCheck `json:"check,omitempty"`
 }
 
 // availableSource is a source subfinder supports that AutoAR has no field for.
@@ -82,9 +86,48 @@ func classifyProvider(p *providerHealth, stat subdomains.SourceStat, haveStat bo
 	}
 }
 
+// applyKeyCheck lets a live key check that is NEWER than the last scan decide
+// the verdict: run statistics are cumulative and still describe whatever key
+// was stored before, so a replaced key would otherwise keep the old "failing".
+func applyKeyCheck(p *providerHealth, chk subdomains.SourceCheck, stat subdomains.SourceStat, haveStat bool) {
+	if haveStat && stat.At > chk.At { // both RFC3339 UTC: string order is time order
+		return
+	}
+	counts := map[string]int{}
+	for _, k := range chk.Keys {
+		counts[k.Status]++
+	}
+	n := len(chk.Keys)
+	switch {
+	case n == 0:
+		return
+	case counts["valid"] > 0:
+		p.Health = "working"
+		p.Detail = "live check: " + strconv.Itoa(counts["valid"]) + " of " + strconv.Itoa(n) + " key(s) returned subdomains of " + chk.Domain
+	case counts["unverified"] > 0:
+		p.Health, p.Detail = "unverified", "live check: this source returns data even with a wrong key, so the key could not be verified"
+	case counts["rejected"] == n:
+		p.Health, p.Detail = "failing", "live check: every key was rejected — "+chk.Keys[0].Detail
+	case counts["rejected"] > 0:
+		p.Health, p.Detail = "failing", "live check: "+strconv.Itoa(counts["rejected"])+" of "+strconv.Itoa(n)+" key(s) rejected — "+firstRejected(chk)
+	default:
+		p.Health, p.Detail = "quiet", "live check: accepted, but returned nothing for "+chk.Domain
+	}
+}
+
+func firstRejected(chk subdomains.SourceCheck) string {
+	for _, k := range chk.Keys {
+		if k.Status == "rejected" {
+			return k.Detail
+		}
+	}
+	return ""
+}
+
 // apiProviderHealth answers GET /api/settings/provider-health.
 func apiProviderHealth(c *gin.Context) {
 	stats := subdomains.LoadSourceStats()
+	checks := subdomains.LoadSourceChecks()
 
 	// Group AutoAR's env vars by the source they configure: censys-style pairs
 	// and shodan's list+legacy both map several variables onto one source.
@@ -122,6 +165,11 @@ func apiProviderHealth(c *gin.Context) {
 			row.LastDomain, row.LastAt = stat.Domain, stat.At
 		}
 		classifyProvider(&row, stat, haveStat)
+		if chk, ok := checks[source]; ok && row.Exists && row.Keys > 0 {
+			chk := chk
+			row.Check = &chk
+			applyKeyCheck(&row, chk, stat, haveStat)
+		}
 		rows = append(rows, row)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Source < rows[j].Source })

@@ -541,6 +541,7 @@ func SetupAPI() *gin.Engine {
 	// hint about the deployment even though it returns no key material.
 	r.GET("/api/settings/provider-health", auth, requireAdmin(), apiProviderHealth)
 	r.POST("/api/settings/pd-keys/test", auth, requireAdmin(), apiTestPDKeys)
+	r.POST("/api/settings/subfinder-keys/check", auth, requireAdmin(), apiCheckSubfinderKeys)
 	r.POST("/api/auth/login", apiLocalAuthLogin)
 	r.POST("/api/auth/logout", auth, apiLocalAuthLogout)
 	// Self-service (any authenticated user, viewers included).

@@ -531,17 +531,10 @@ func ProviderMap() map[string]string {
 	}
 }
 
-// generateSubfinderConfigFromEnv generates a subfinder-compatible YAML config file from environment variables
-func generateSubfinderConfigFromEnv() (string, error) {
-	// Create temp directory for config
-	tempDir := os.TempDir()
-	configDir := filepath.Join(tempDir, "autoar-subfinder-config")
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create config directory: %v", err)
-	}
-
-	configPath := filepath.Join(configDir, "config.yaml")
-
+// buildSubfinderConfig renders the provider-config YAML subfinder reads (the
+// same content generateSubfinderConfigFromEnv writes), so a key check can use
+// exactly the credential strings a scan would.
+func buildSubfinderConfig() string {
 	providerMap := ProviderMap()
 
 	var builder strings.Builder
@@ -621,8 +614,23 @@ func generateSubfinderConfigFromEnv() (string, error) {
 		}
 	}
 
+	return builder.String()
+}
+
+// generateSubfinderConfigFromEnv generates a subfinder-compatible YAML config file from environment variables
+func generateSubfinderConfigFromEnv() (string, error) {
+	// Create temp directory for config
+	tempDir := os.TempDir()
+	configDir := filepath.Join(tempDir, "autoar-subfinder-config")
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		return "", fmt.Errorf("failed to create config directory: %v", err)
+	}
+
+	configPath := filepath.Join(configDir, "config.yaml")
+
+	configContent := buildSubfinderConfig()
+
 	// Check if we have any providers configured
-	configContent := builder.String()
 	trimmedContent := strings.TrimSpace(configContent)
 
 	// If no providers were configured (only header comments), don't create a file
