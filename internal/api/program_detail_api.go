@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -188,7 +189,20 @@ func apiProgramDetail(c *gin.Context) {
 		}
 	}
 
+	// Payout / speed / rules published by the platform. HackerOne rows are
+	// refreshed on demand when missing or older than a day.
+	var metrics *db.ProgramMetrics
+	if m, ok, err := db.GetProgramMetrics(platform, handle); err == nil && ok {
+		metrics = &m
+	}
+	if platform == "h1" && (metrics == nil || time.Since(time.Unix(metrics.FetchedAt, 0)) > programMetricsMaxAge) {
+		if m, ok := fetchH1ProgramMetrics(handle); ok {
+			metrics = &m
+		}
+	}
+
 	out := gin.H{
+		"metrics":       metrics,
 		"platform":      platform,
 		"handle":        handle,
 		"name":          name,

@@ -129,40 +129,70 @@ func SearchProgramPolicies(q string) ([]string, error) {
 }
 
 // ProgramTypeCounts is the in-scope, currently-present asset count per type
-// class for one program in the normalized inventory.
+// class for one program in the normalized inventory. When the platform
+// publishes per-asset bounty terms (program_asset_terms), Paid counts the
+// assets that pay a bounty and MaxSeverity/MaxBounty give the best terms per
+// type; TermsKnown is false when no asset of the program has terms.
 type ProgramTypeCounts struct {
 	Platform    string
 	Handle      string
 	ProgramName string
 	Counts      map[string]int
+	Paid        map[string]int
+	MaxSeverity map[string]string
+	MaxBounty   map[string]float64
+	TermsKnown  bool
 }
 
 // ListProgramTypeCounts groups the inventory by program and type class.
 func ListProgramTypeCounts() ([]ProgramTypeCounts, error) {
+	if _, err := programMetricsDB(); err != nil {
+		return nil, err
+	}
 	c, err := programScopeAssetsDB()
 	if err != nil {
 		return nil, err
 	}
 	idx := map[string]int{}
 	out := []ProgramTypeCounts{}
-	err = c.query(`SELECT platform, handle, MAX(program_name), type_class, COUNT(*) FROM program_scope_assets
-		WHERE in_scope = 1 AND present = 1 GROUP BY platform, handle, type_class`, func(r rowScanner) error {
+	err = c.query(`SELECT a.platform, a.handle, MAX(a.program_name), a.type_class, COUNT(*),
+		SUM(CASE WHEN t.eligible = 1 THEN 1 ELSE 0 END),
+		SUM(CASE WHEN t.asset_key IS NULL THEN 0 ELSE 1 END),
+		MAX(CASE t.max_severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 WHEN 'none' THEN 0 ELSE -1 END),
+		MAX(COALESCE(t.max_bounty, 0))
+		FROM program_scope_assets a
+		LEFT JOIN program_asset_terms t ON t.platform = LOWER(a.platform) AND t.handle = LOWER(a.handle) AND t.asset_key = a.asset_key
+		WHERE a.in_scope = 1 AND a.present = 1
+		GROUP BY a.platform, a.handle, a.type_class`, func(r rowScanner) error {
 		var platform, handle, name, class string
-		var n int
-		if err := r.Scan(&platform, &handle, &name, &class, &n); err != nil {
+		var n, paid, withTerms, sevRank int
+		var maxBounty float64
+		if err := r.Scan(&platform, &handle, &name, &class, &n, &paid, &withTerms, &sevRank, &maxBounty); err != nil {
 			return err
 		}
 		key := strings.ToLower(platform + "|" + handle)
 		at, ok := idx[key]
 		if !ok {
-			out = append(out, ProgramTypeCounts{Platform: platform, Handle: handle, ProgramName: name, Counts: map[string]int{}})
+			out = append(out, ProgramTypeCounts{Platform: platform, Handle: handle, ProgramName: name,
+				Counts: map[string]int{}, Paid: map[string]int{}, MaxSeverity: map[string]string{}, MaxBounty: map[string]float64{}})
 			at = len(out) - 1
 			idx[key] = at
 		}
 		if class == "" {
 			class = ProgramAssetOther
 		}
-		out[at].Counts[class] += n
+		row := &out[at]
+		row.Counts[class] += n
+		if withTerms > 0 {
+			row.TermsKnown = true
+			row.Paid[class] += paid
+			if sevRank >= 0 && sevRank < len(severityNames) && severityRank(row.MaxSeverity[class]) < sevRank {
+				row.MaxSeverity[class] = severityNames[sevRank]
+			}
+			if maxBounty > row.MaxBounty[class] {
+				row.MaxBounty[class] = maxBounty
+			}
+		}
 		return nil
 	})
 	return out, err

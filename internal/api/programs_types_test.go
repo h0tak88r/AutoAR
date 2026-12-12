@@ -12,13 +12,14 @@ import (
 
 func withTypeIndex(t *testing.T, rows []db.ProgramTypeCounts) {
 	t.Helper()
-	prevLoad := typeIndexLoad
+	prevLoad, prevMetrics := typeIndexLoad, metricsIndexLoad
+	metricsIndexLoad = func() (map[string]db.ProgramMetrics, error) { return map[string]db.ProgramMetrics{}, nil }
 	typeIndexMu.Lock()
 	typeIndex, typeIndexAt = nil, time.Time{}
 	typeIndexMu.Unlock()
 	typeIndexLoad = func() ([]db.ProgramTypeCounts, error) { return rows, nil }
 	t.Cleanup(func() {
-		typeIndexLoad = prevLoad
+		typeIndexLoad, metricsIndexLoad = prevLoad, prevMetrics
 		typeIndexMu.Lock()
 		typeIndex, typeIndexAt = nil, time.Time{}
 		typeIndexMu.Unlock()

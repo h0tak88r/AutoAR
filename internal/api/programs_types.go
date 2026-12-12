@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/utils"
+	"github.com/tidwall/gjson"
 )
 
 // storeProgramPolicies keeps the policy text a listing returned (H1 ships it
@@ -28,21 +30,29 @@ func storeProgramPolicies(platform string, programs []ProgramSummary) {
 	}
 }
 
-// programTypeIndex maps a program to its inventory type counts. The inventory
-// is refreshed by the catalog sync, so a one-minute cache is plenty.
+// programTypeIndex maps a program to its inventory type counts and bounty
+// terms, plus the stored platform metrics. The inventory is refreshed by the
+// catalog sync and metrics by the background collector, so a one-minute cache
+// is plenty.
 type programTypeIndex struct {
-	byHandle map[string]map[string]int // "platform|handle"
-	byName   map[string]map[string]int // "platform|program name"
+	byHandle map[string]*db.ProgramTypeCounts // "platform|handle"
+	byName   map[string]*db.ProgramTypeCounts // "platform|program name"
+	metrics  map[string]db.ProgramMetrics     // "platform|handle"
 }
 
 var (
-	typeIndexMu   sync.Mutex
-	typeIndex     *programTypeIndex
-	typeIndexAt   time.Time
-	typeIndexLoad = db.ListProgramTypeCounts
+	typeIndexMu      sync.Mutex
+	typeIndex        *programTypeIndex
+	typeIndexAt      time.Time
+	typeIndexLoad    = db.ListProgramTypeCounts
+	metricsIndexLoad = db.ListProgramMetrics
 )
 
 const typeIndexTTL = time.Minute
+
+func emptyTypeIndex() *programTypeIndex {
+	return &programTypeIndex{byHandle: map[string]*db.ProgramTypeCounts{}, byName: map[string]*db.ProgramTypeCounts{}, metrics: map[string]db.ProgramMetrics{}}
+}
 
 func loadProgramTypeIndex() *programTypeIndex {
 	typeIndexMu.Lock()
@@ -56,15 +66,21 @@ func loadProgramTypeIndex() *programTypeIndex {
 		if typeIndex != nil {
 			return typeIndex
 		}
-		return &programTypeIndex{byHandle: map[string]map[string]int{}, byName: map[string]map[string]int{}}
+		return emptyTypeIndex()
 	}
-	idx := &programTypeIndex{byHandle: map[string]map[string]int{}, byName: map[string]map[string]int{}}
-	for _, r := range rows {
+	idx := emptyTypeIndex()
+	for i := range rows {
+		r := &rows[i]
 		platform := strings.ToLower(r.Platform)
-		idx.byHandle[platform+"|"+strings.ToLower(r.Handle)] = r.Counts
+		idx.byHandle[platform+"|"+strings.ToLower(r.Handle)] = r
 		if name := strings.ToLower(strings.TrimSpace(r.ProgramName)); name != "" {
-			idx.byName[platform+"|"+name] = r.Counts
+			idx.byName[platform+"|"+name] = r
 		}
+	}
+	if m, err := metricsIndexLoad(); err == nil {
+		idx.metrics = m
+	} else {
+		utils.GetLogger().Infof("[WARN] program metrics: %v", err)
 	}
 	typeIndex, typeIndexAt = idx, time.Now()
 	return idx
@@ -80,6 +96,13 @@ func inventoryPlatform(p ProgramSummary) (platform string, byName bool) {
 	return strings.ToLower(p.Platform), false
 }
 
+// listMetrics is what the list payload carries; the long rule lists stay in
+// the program-detail response.
+func listMetrics(m db.ProgramMetrics) *db.ProgramMetrics {
+	m.Qualifying, m.NonQualifying, m.AccountAccess = nil, nil, ""
+	return &m
+}
+
 func attachProgramTypeCounts(programs []ProgramSummary) {
 	if len(programs) == 0 {
 		return
@@ -87,15 +110,27 @@ func attachProgramTypeCounts(programs []ProgramSummary) {
 	idx := loadProgramTypeIndex()
 	for i := range programs {
 		platform, byName := inventoryPlatform(programs[i])
-		var counts map[string]int
+		var row *db.ProgramTypeCounts
 		if !byName {
-			counts = idx.byHandle[platform+"|"+strings.ToLower(programs[i].Handle)]
+			row = idx.byHandle[platform+"|"+strings.ToLower(programs[i].Handle)]
 		}
-		if counts == nil {
-			counts = idx.byName[platform+"|"+strings.ToLower(strings.TrimSpace(programs[i].Name))]
+		if row == nil {
+			row = idx.byName[platform+"|"+strings.ToLower(strings.TrimSpace(programs[i].Name))]
 		}
-		if len(counts) > 0 {
-			programs[i].TypeCounts = counts
+		if row != nil && len(row.Counts) > 0 {
+			programs[i].TypeCounts = row.Counts
+			if row.TermsKnown {
+				programs[i].PaidCounts = row.Paid
+				if len(row.MaxSeverity) > 0 {
+					programs[i].TypeMaxSeverity = row.MaxSeverity
+				}
+				if len(row.MaxBounty) > 0 {
+					programs[i].TypeMaxBounty = row.MaxBounty
+				}
+			}
+		}
+		if m, ok := idx.metrics[strings.ToLower(programs[i].Platform)+"|"+strings.ToLower(programs[i].Handle)]; ok {
+			programs[i].Metrics = listMetrics(m)
 		}
 	}
 }
@@ -117,4 +152,51 @@ func apiProgramPolicySearch(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"q": q, "keys": keys, "count": len(keys)})
+}
+
+func saveProgramAssetTerms(platform, handle string, terms []db.ProgramAssetTerm) {
+	if len(terms) == 0 {
+		return
+	}
+	if err := db.ReplaceProgramAssetTerms(platform, handle, terms); err != nil {
+		utils.GetLogger().Infof("[WARN] storing %s asset terms for %s: %v", platform, handle, err)
+	}
+}
+
+// parseMoney reads "$1,500", "€300", "$150 - $5,000" (first amount) as a number.
+func parseMoney(s string) float64 {
+	s = strings.TrimSpace(s)
+	start := strings.IndexAny(s, "0123456789")
+	if start < 0 {
+		return 0
+	}
+	end := start
+	for end < len(s) && (s[end] >= '0' && s[end] <= '9' || s[end] == ',' || s[end] == '.') {
+		end++
+	}
+	v, err := strconv.ParseFloat(strings.ReplaceAll(s[start:end], ",", ""), 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+// saveBCRewardSummary stores the payout range Bugcrowd's engagement listing
+// shows ("$150 - $5,000"); nothing else per program comes from the listing.
+func saveBCRewardSummary(handle string, rs gjson.Result) {
+	if !rs.Exists() || handle == "" {
+		return
+	}
+	min, max := parseMoney(rs.Get("minReward").Str), parseMoney(rs.Get("maxReward").Str)
+	if min == 0 && max == 0 {
+		return
+	}
+	cur := "USD"
+	if strings.Contains(rs.Get("maxReward").Str+rs.Get("minReward").Str, "€") {
+		cur = "EUR"
+	}
+	if err := db.SaveProgramMetrics(db.ProgramMetrics{Platform: "bc", Handle: handle, Source: "bc-listing",
+		Currency: cur, BountyMin: min, BountyMax: max}); err != nil {
+		utils.GetLogger().Infof("[WARN] storing Bugcrowd reward range for %s: %v", handle, err)
+	}
 }
