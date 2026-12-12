@@ -28,28 +28,34 @@ import (
 
 // ProgramSummary is the unified view sent to the UI for both H1 and BC.
 type ProgramSummary struct {
-	ID                    string       `json:"id"`
-	Platform              string       `json:"platform"` // "h1" or "bc"
-	Handle                string       `json:"handle"`
-	Name                  string       `json:"name"`
-	URL                   string       `json:"url"`
-	State                 string       `json:"state"`            // public_mode, soft_launched, open, etc.
-	SubmissionState       string       `json:"submission_state"` // open, closed, paused
-	OffersBounties        bool         `json:"offers_bounties"`
-	Currency              string       `json:"currency"`
-	FastPayments          bool         `json:"fast_payments"`
-	SafeHarbor            bool         `json:"safe_harbor"`
-	Bookmarked            bool         `json:"bookmarked"`
-	ScopeTargets          int          `json:"scope_targets"`            // count of in-scope targets
-	LatestTarget          string       `json:"latest_target"`            // one representative target
-	LatestTargetUpdatedAt string       `json:"latest_target_updated_at"` // latest in-scope target update time
-	LatestTargetBrief     string       `json:"latest_target_brief"`      // brief context for the latest target
-	UpdatedAt             string       `json:"updated_at"`               // when we last fetched this
-	Stats                 ProgramStats `json:"stats"`
-	Assets                []string     `json:"-"`                           // all in-scope asset identifiers (internal, for scope-change monitoring)
-	AssetTypes            []string     `json:"-"`                           // platform asset type per Assets entry ("" if unknown) — root extraction drops non-web types
-	ExternalPlatform      string       `json:"external_platform,omitempty"` // real platform for aggregator sources (e.g. "Immunefi" for Platform=="ha")
-	Sources               []string     `json:"sources,omitempty"`           // account label(s) that can see this program (multi-account)
+	ID                    string         `json:"id"`
+	Platform              string         `json:"platform"` // "h1" or "bc"
+	Handle                string         `json:"handle"`
+	Name                  string         `json:"name"`
+	URL                   string         `json:"url"`
+	State                 string         `json:"state"`            // public_mode, soft_launched, open, etc.
+	SubmissionState       string         `json:"submission_state"` // open, closed, paused
+	OffersBounties        bool           `json:"offers_bounties"`
+	Currency              string         `json:"currency"`
+	FastPayments          bool           `json:"fast_payments"`
+	SafeHarbor            bool           `json:"safe_harbor"`
+	Bookmarked            bool           `json:"bookmarked"`
+	ScopeTargets          int            `json:"scope_targets"`            // count of in-scope targets
+	LatestTarget          string         `json:"latest_target"`            // one representative target
+	LatestTargetUpdatedAt string         `json:"latest_target_updated_at"` // latest in-scope target update time
+	LatestTargetBrief     string         `json:"latest_target_brief"`      // brief context for the latest target
+	UpdatedAt             string         `json:"updated_at"`               // when we last fetched this
+	Stats                 ProgramStats   `json:"stats"`
+	Assets                []string       `json:"-"`                           // all in-scope asset identifiers (internal, for scope-change monitoring)
+	AssetTypes            []string       `json:"-"`                           // platform asset type per Assets entry ("" if unknown) — root extraction drops non-web types
+	ExternalPlatform      string         `json:"external_platform,omitempty"` // real platform for aggregator sources (e.g. "Immunefi" for Platform=="ha")
+	Sources               []string       `json:"sources,omitempty"`           // account label(s) that can see this program (multi-account)
+	OpenScope             bool           `json:"open_scope,omitempty"`        // H1: program accepts reports on any owned asset
+	StartedAt             string         `json:"started_at,omitempty"`        // H1: started_accepting_at (program launch)
+	TriageActive          bool           `json:"triage_active,omitempty"`     // H1: HackerOne-managed triage
+	BountySplitting       bool           `json:"bounty_splitting,omitempty"`  // H1: allows bounty splitting
+	TypeCounts            map[string]int `json:"type_counts,omitempty"`       // in-scope inventory assets per type class (web, ios, android, ...); attached when served
+	Policy                string         `json:"-"`                           // policy text from the listing; stored apart, never in the list payload
 }
 
 // mergeProgramsByHandle appends src programs into dst, deduping by (platform,
@@ -403,6 +409,7 @@ func serveProgramsPayload(c *gin.Context, payload programsCachePayload, platform
 	}
 
 	sortPrograms(programs, sortBy)
+	attachProgramTypeCounts(programs)
 	if !isAdmin {
 		redactProgramStats(programs)
 	}
@@ -634,6 +641,11 @@ func fetchH1WithREST(bbpOnly, includeScope bool, username, token string) ([]Prog
 				FastPayments:    attrs.Get("fast_payments").Bool(),
 				SafeHarbor:      attrs.Get("gold_standard_safe_harbor").Bool(),
 				Bookmarked:      attrs.Get("bookmarked").Bool(),
+				OpenScope:       attrs.Get("open_scope").Bool(),
+				StartedAt:       attrs.Get("started_accepting_at").Str,
+				TriageActive:    attrs.Get("triage_active").Bool(),
+				BountySplitting: attrs.Get("allows_bounty_splitting").Bool(),
+				Policy:          attrs.Get("policy").Str,
 				UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
 				Stats: ProgramStats{
 					ReportsForUser:      int(attrs.Get("number_of_reports_for_user").Int()),
@@ -645,6 +657,7 @@ func fetchH1WithREST(bbpOnly, includeScope bool, username, token string) ([]Prog
 		}
 		currentURL = gjson.Get(bodyStr, "links.next").Str
 	}
+	storeProgramPolicies("h1", allPrograms)
 
 	if includeScope {
 		enrichH1ScopeCounts(allPrograms, auth)

@@ -536,6 +536,9 @@
  </div>
 
  <div id="programs-main-panel">
+ <div id="programs-watch-status" style="margin-bottom:8px;"></div>
+ <div id="programs-halloffame" style="margin-bottom:8px;"></div>
+ <div id="programs-autopilot" style="margin-bottom:8px;"></div>
  <div class="filter-bar">
  <!-- The inline white-alpha fill and border left this select all but
       invisible on the light theme; it takes the shared control chrome. -->
@@ -544,9 +547,12 @@
  <option value="h1">HackerOne</option>
  <option value="bc">Bugcrowd</option>
  <option value="it">Intigriti</option>
+ <option value="ywh">YesWeHack</option>
+ <option value="sa">bugbounty.sa</option>
  <option value="ha">HackAdvisor (external)</option>
  </select>
- <input class="search-input" id="programs-search" placeholder="Search programs…" autocomplete="off" oninput="window.ProgramsPage.onSearch()" />
+ <input class="search-input" id="programs-search" placeholder="Search programs or targets…" autocomplete="off" oninput="window.ProgramsPage.onSearch()" />
+ <input class="search-input" id="programs-policy-search" placeholder="Policy mentions… e.g. ios, no scanners" title="Search inside program policies (stored from HackerOne's program listing; all words must appear)" autocomplete="off" oninput="window.ProgramsPage.onPolicySearch()" style="max-width:260px;" />
  <select class="filter-select" id="programs-creds-filter" style="display:none;" onchange="window.ProgramsPage.setCredsFilter(this.value)" title="Filter by test-credential state">
             <option value="">All programs</option>
             <option value="any">Has credentials</option>
@@ -558,10 +564,8 @@
  <button type="button" id="programs-scan-creds" class="btn btn-ghost btn-sm" style="display:none" onclick="window.ProgramsPage.scanCreds(this)" title="Discover + refresh test credentials across your accounts">Sync credentials</button>
  </div>
 
- <div id="programs-watch-status" style="margin-bottom:12px;"></div>
- <div id="programs-halloffame" style="margin-bottom:12px;"></div>
- <div id="programs-autopilot" style="margin-bottom:12px;"></div>
- <div id="programs-stats-bar" style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;margin-bottom:12px;font-size:12px;color:var(--text-muted);"></div>
+ <div id="programs-facets" style="margin-bottom:8px;"></div>
+ <div id="programs-stats-bar" style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin-bottom:8px;font-size:11px;color:var(--text-muted);"></div>
  <div id="programs-container">
  <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading programs…</div></div>
  </div>
