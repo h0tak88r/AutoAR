@@ -42,6 +42,164 @@
  // for a hunter (programs that just changed scope = lowest competition right now).
  let sortState = { key: 'latest', direction: 'desc' };
 
+ // Asset-type + flag facets. Types come from the normalized scope inventory
+ // (type_counts on each program); a program matches when it has ANY selected type.
+ const ASSET_TYPES = [
+ ['web', 'Web'], ['api', 'API'], ['ios', 'iOS'], ['android', 'Android'], ['desktop', 'Desktop'],
+ ['source_code', 'Source code'], ['hardware', 'Hardware'], ['smart_contract', 'Smart contract'],
+ ['ai_model', 'AI model'], ['ip_range', 'IP / CIDR'], ['other', 'Other'],
+ ];
+ const TYPE_SHORT = { web: 'Web', api: 'API', ios: 'iOS', android: 'APK', desktop: 'Desk', source_code: 'Src', hardware: 'HW', smart_contract: 'SC', ai_model: 'AI', ip_range: 'IP', other: 'Other' };
+ const TYPE_COLORS = { ios: '#60a5fa', android: '#34d399', desktop: '#f59e0b', api: '#a78bfa', source_code: '#f472b6', hardware: '#fb7185', smart_contract: '#facc15', ai_model: '#22d3ee', ip_range: '#94a3b8', other: '#94a3b8', web: '#64748b' };
+ const FLAGS = [
+ ['bounty', 'Bounty', 'Pays bounties'],
+ ['open', 'Accepting reports', 'Submissions are open (not paused or closed)'],
+ ['open_scope', 'Open scope', 'HackerOne open scope: any asset the company owns is in scope'],
+ ['safe_harbor', 'Safe harbor', 'Gold Standard Safe Harbor'],
+ ['fast', 'Fast pay', 'Fast payments'],
+ ['new', 'New ≤ 90d', 'Started accepting reports in the last 90 days (HackerOne)'],
+ ];
+ const PAGE_STEP = 200;
+ const typeFilter = new Set();
+ const flagFilter = new Set();
+ let policyQuery = '';
+ let policyKeys = null; // Set of "platform:handle" or null when no policy query
+ let policyBusy = false;
+ let policyTimer = null;
+ let visibleLimit = PAGE_STEP;
+
+ function typeCountsOf(p) { return p.type_counts || {}; }
+ function assetTotal(p) {
+ const c = typeCountsOf(p);
+ const sum = Object.values(c).reduce((a, b) => a + Number(b || 0), 0);
+ return sum || Number(p.scope_targets || 0);
+ }
+ function isAccepting(p) {
+ const s = String(p.submission_state || p.state || '').toLowerCase();
+ return !['closed', 'paused', 'disabled', 'inactive'].includes(s);
+ }
+ function isNewProgram(p) {
+ const ts = Date.parse(p.started_at || '');
+ return !Number.isNaN(ts) && Date.now() - ts <= 90 * 86400000;
+ }
+ function flagMatches(p, f) {
+ switch (f) {
+ case 'bounty': return !!p.offers_bounties;
+ case 'open': return isAccepting(p);
+ case 'open_scope': return !!p.open_scope;
+ case 'safe_harbor': return !!p.safe_harbor;
+ case 'fast': return !!p.fast_payments;
+ case 'new': return isNewProgram(p);
+ default: return true;
+ }
+ }
+ function hasAnyType(p, types) {
+ const c = typeCountsOf(p);
+ for (const t of types) if (Number(c[t] || 0) > 0) return true;
+ return false;
+ }
+
+ // filterPrograms applies every active filter; skip names one facet to leave
+ // out so its chips can show how many programs each choice would give.
+ function filterPrograms(skip = '') {
+ const query = (document.getElementById('programs-search')?.value || '').toLowerCase().trim();
+ let out = programsData;
+ if (query) out = out.filter((p) => matchesProgram(p, query));
+ if (credsFilter) out = out.filter((p) => {
+ const cs = credSummaryFor(p);
+ if (!cs) return false;
+ if (credsFilter === 'claimed') return cs.claimed > 0;
+ if (credsFilter === 'pending') return cs.claimed === 0 && cs.available > 0;
+ return true;
+ });
+ if (policyKeys) out = out.filter((p) => policyKeys.has(programKey(p)));
+ if (skip !== 'flags' && flagFilter.size) out = out.filter((p) => [...flagFilter].every((f) => flagMatches(p, f)));
+ if (skip !== 'types' && typeFilter.size) out = out.filter((p) => hasAnyType(p, typeFilter));
+ return out;
+ }
+
+ function chip(label, active, onclick, title, count, color) {
+ const bg = active ? 'var(--accent-primary)' : 'var(--bg-raise)';
+ const fg = active ? '#fff' : 'var(--text-secondary)';
+ const dot = color ? `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:4px;vertical-align:1px;"></span>` : '';
+ const n = count == null ? '' : `<span style="opacity:.7;margin-left:4px;font-variant-numeric:tabular-nums;">${count}</span>`;
+ const dim = !active && count === 0 ? 'opacity:.45;' : '';
+ return `<button type="button" aria-pressed="${active}" title="${esc(title || label)}" onclick="${onclick}" style="appearance:none;border:1px solid ${active ? 'var(--accent-primary)' : 'var(--border)'};background:${bg};color:${fg};font-size:11px;line-height:1;padding:4px 8px;border-radius:999px;cursor:pointer;${dim}">${dot}${esc(label)}${n}</button>`;
+ }
+
+ function renderFacets(shown, total) {
+ const el = document.getElementById('programs-facets');
+ if (!el) return;
+ const forTypes = filterPrograms('types');
+ const forFlags = filterPrograms('flags');
+ const typeChips = ASSET_TYPES.map(([key, label]) => {
+ const n = forTypes.filter((p) => Number(typeCountsOf(p)[key] || 0) > 0).length;
+ return chip(label, typeFilter.has(key), `window.ProgramsPage.toggleType('${key}')`, `Programs with in-scope ${label} assets`, n, TYPE_COLORS[key]);
+ }).join('');
+ const flagChips = FLAGS.map(([key, label, title]) => {
+ const n = forFlags.filter((p) => flagMatches(p, key)).length;
+ return chip(label, flagFilter.has(key), `window.ProgramsPage.toggleFlag('${key}')`, title, n);
+ }).join('');
+ const active = typeFilter.size || flagFilter.size || policyKeys;
+ const clear = active ? `<button type="button" class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 8px;" onclick="window.ProgramsPage.clearFacets()">Clear filters</button>` : '';
+ const policyNote = policyQuery
+ ? `<span style="font-size:11px;color:var(--text-muted);">${policyBusy ? 'searching policies…' : `policy mentions “${esc(policyQuery)}”: <strong>${policyKeys ? policyKeys.size : 0}</strong>`}</span>`
+ : '';
+ el.innerHTML = `
+ <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:6px;">
+ <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);width:64px;">Assets</span>${typeChips}
+ </div>
+ <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+ <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);width:64px;">Program</span>${flagChips}
+ <span style="flex:1"></span>${policyNote}
+ <span style="font-size:11px;color:var(--text-muted);">Showing <strong>${shown}</strong> of <strong>${total}</strong></span>${clear}
+ </div>`;
+ }
+
+ function toggleType(key) { typeFilter.has(key) ? typeFilter.delete(key) : typeFilter.add(key); visibleLimit = PAGE_STEP; renderPrograms(); }
+ function toggleFlag(key) { flagFilter.has(key) ? flagFilter.delete(key) : flagFilter.add(key); visibleLimit = PAGE_STEP; renderPrograms(); }
+ function clearFacets() {
+ typeFilter.clear(); flagFilter.clear();
+ policyQuery = ''; policyKeys = null;
+ const pi = document.getElementById('programs-policy-search');
+ if (pi) pi.value = '';
+ visibleLimit = PAGE_STEP;
+ renderPrograms();
+ }
+ function showMore(all) { visibleLimit = all ? Infinity : visibleLimit + PAGE_STEP; renderPrograms(); }
+
+ // Policy search runs server-side over the stored policy text (HackerOne
+ // ships it with every program listing).
+ function onPolicySearch() {
+ clearTimeout(policyTimer);
+ policyTimer = setTimeout(runPolicySearch, 400);
+ }
+ async function runPolicySearch() {
+ const q = (document.getElementById('programs-policy-search')?.value || '').trim();
+ visibleLimit = PAGE_STEP;
+ if (q.length < 2) { policyQuery = ''; policyKeys = null; renderPrograms(); return; }
+ policyQuery = q; policyBusy = true; renderPrograms();
+ try {
+ const res = await window.apiFetch('/api/scope/program-policy-search?q=' + encodeURIComponent(q));
+ if (policyQuery !== q) return;
+ policyKeys = new Set((res.keys || []).map((k) => String(k).replace('|', ':')));
+ } catch (e) {
+ policyKeys = new Set();
+ if (window.showToast) window.showToast('error', 'Policy search failed', e.message || '');
+ }
+ policyBusy = false;
+ renderPrograms();
+ }
+
+ function typeBadges(p) {
+ const c = typeCountsOf(p);
+ const order = ASSET_TYPES.map(([k]) => k).filter((k) => k !== 'web' && Number(c[k] || 0) > 0);
+ return order.map((k) => {
+ const on = typeFilter.has(k);
+ return `<span title="${esc(String(c[k]))} in-scope ${esc(ASSET_TYPES.find(([x]) => x === k)[1])} asset(s)" style="display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:1px 5px;border-radius:4px;background:${on ? 'rgba(96,165,250,.18)' : 'var(--bg-raise)'};color:var(--text-secondary);white-space:nowrap;"><span style="width:5px;height:5px;border-radius:50%;background:${TYPE_COLORS[k]};"></span>${TYPE_SHORT[k]} ${c[k]}</span>`;
+ }).join('');
+ }
+
  function esc(s) {
  return String(s ?? '')
  .replace(/&/g, '&amp;')
@@ -144,7 +302,7 @@
  }
 
  function sortHeader(label, key, align = 'left') {
- return `<th style="padding:8px 12px;text-align:${align};">
+ return `<th style="padding:6px 8px;text-align:${align};">
  <button type="button" onclick="window.ProgramsPage.setSort('${key}')" style="appearance:none;background:transparent;border:0;padding:0;color:var(--text-muted);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0;cursor:pointer;">${label}${sortDirectionFor(key)}</button>
  </th>`;
  }
@@ -154,7 +312,14 @@
  case 'platform': return p.platform || '';
  case 'name': return p.name || '';
  case 'state': return p.state || '';
- case 'targets': return Number(p.scope_targets || 0);
+ case 'targets': {
+ if (typeFilter.size) { const c = typeCountsOf(p); return [...typeFilter].reduce((a, t) => a + Number(c[t] || 0), 0); }
+ return assetTotal(p);
+ }
+ case 'started': {
+ const ts = Date.parse(p.started_at || '');
+ return Number.isNaN(ts) ? 0 : ts;
+ }
  case 'latest': {
  const ts = Date.parse(p.latest_target_updated_at || '');
  return Number.isNaN(ts) ? 0 : ts;
@@ -181,7 +346,7 @@
  if (sortState.key === key) {
  sortState.direction = sortState.direction === 'asc' ? 'desc' : 'asc';
  } else {
- sortState = { key, direction: ['latest', 'targets', 'payments', 'safe_harbor'].includes(key) ? 'desc' : 'asc' };
+ sortState = { key, direction: ['latest', 'targets', 'payments', 'safe_harbor', 'started'].includes(key) ? 'desc' : 'asc' };
  }
  renderPrograms();
  }
@@ -275,6 +440,7 @@
 
  // Wired to the search box: filter immediately, then live-fetch scope for matches.
  function onSearch() {
+ visibleLimit = PAGE_STEP;
  renderPrograms();
  clearTimeout(scopeSearchDebounce);
  scopeSearchDebounce = setTimeout(hydrateMatchingScope, 350);
@@ -649,120 +815,76 @@
  const container = document.getElementById('programs-container');
  if (!container) return;
 
- const query = (document.getElementById('programs-search')?.value || '').toLowerCase();
- let filtered = programsData;
- if (query) {
- filtered = programsData.filter(p =>
- (p.name || '').toLowerCase().includes(query) ||
- (p.handle || '').toLowerCase().includes(query) ||
- (p.latest_target || '').toLowerCase().includes(query) ||
- (p.latest_target_brief || '').toLowerCase().includes(query)
- );
- }
- if (credsFilter) filtered = filtered.filter((p) => {
- const cs = credSummaryFor(p);
- if (!cs) return false;
- if (credsFilter === 'claimed') return cs.claimed > 0;
- if (credsFilter === 'pending') return cs.claimed === 0 && cs.available > 0;
- return true;
- });
- filtered = filtered.slice().sort(comparePrograms);
+ const filtered = filterPrograms().slice().sort(comparePrograms);
+ const shown = filtered.slice(0, visibleLimit);
+ renderFacets(filtered.length, programsData.length);
 
  if (filtered.length === 0) {
  container.innerHTML = window.emptyState('', 'No programs found', 'Try adjusting your filters, or check your API credentials in Settings.');
  return;
  }
 
- const rows = filtered.map(p => {
+ const td = 'padding:5px 8px;vertical-align:middle;';
+ const tiny = 'font-size:10px;padding:1px 5px;border-radius:4px;white-space:nowrap;';
+ const rows = shown.map(p => {
  const colors = PLATFORM_COLORS[p.platform] || PLATFORM_COLORS.h1;
  const badge = esc(PLATFORM_LABELS[p.platform] || String(p.platform || '').toUpperCase());
  const stateLabel = esc(STATE_LABELS[p.state] || p.state || '?');
  const href = safeHref(p.url);
  const decision = decisionForProgram(p);
- // Accent colour + underline-on-hover so it reads as a link; clicking it (or the
- // row) opens the in-app detail drawer. The external platform page is the
- // external-link icon beside it.
- const nameStyle = 'color:var(--accent-primary);text-decoration:none;font-weight:600;font-size:13px;cursor:pointer;';
  const extLink = href
- ? ` <a href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open on the platform" title="Open on the platform" onclick="event.stopPropagation()" style="color:var(--text-muted);text-decoration:none;font-size:11px;margin-left:5px;vertical-align:1px;" onmouseenter="this.style.color='var(--accent-primary)'" onmouseleave="this.style.color='var(--text-muted)'">${window.uiIcon('external', 11)}</a>`
+ ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open on the platform" title="Open on the platform" onclick="event.stopPropagation()" style="color:var(--text-muted);text-decoration:none;margin-left:4px;vertical-align:-1px;">${window.uiIcon('external', 10)}</a>`
  : '';
- const nameCell = `<span style="${nameStyle}" title="Open program details" onmouseenter="this.style.textDecoration='underline'" onmouseleave="this.style.textDecoration='none'">${esc(p.name)}</span>${extLink} <span style="color:var(--text-faint);font-size:11px;" title="Open program details">›</span>`;
  const decisionChip = decision
- ? `<span title="${esc(decision.reason || '')}" style="font-size:9px;font-weight:700;letter-spacing:0.05em;padding:1px 6px;border-radius:4px;background:${decision.decision === 'killed' ? 'rgba(231,76,60,0.15);color:#e74c3c' : decision.decision === 'chosen' ? 'rgba(46,204,113,0.15);color:#2ecc71' : 'rgba(241,196,15,0.15);color:#f1c40f'};">${decision.decision === 'killed' ? 'FAILED' : String(decision.decision || '').toUpperCase()}</span>`
+ ? `<span title="${esc(decision.reason || '')}" style="font-size:9px;font-weight:700;letter-spacing:0.05em;padding:1px 5px;border-radius:4px;background:${decision.decision === 'killed' ? 'rgba(231,76,60,0.15);color:#e74c3c' : decision.decision === 'chosen' ? 'rgba(46,204,113,0.15);color:#2ecc71' : 'rgba(241,196,15,0.15);color:#f1c40f'};">${decision.decision === 'killed' ? 'FAILED' : String(decision.decision || '').toUpperCase()}</span>`
  : '';
+ const extChip = p.external_platform ? `<span style="${tiny}background:rgba(244,114,182,0.12);color:#f9a8d4;font-size:9px;">${esc(p.external_platform)}</span>` : '';
+ const nameCell = `<div style="display:flex;align-items:baseline;gap:6px;min-width:0;">
+ <span style="color:var(--accent-primary);font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;" title="${esc(p.name)} — open details">${esc(p.name)}</span>${extLink}
+ <span style="font-size:10px;color:var(--text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px;" title="${esc(p.handle)}">${esc(p.handle)}</span>${extChip}${decisionChip}
+ </div>`;
  const killBtn = isAdmin() && p.platform && p.handle
- ? `<button type="button" class="btn btn-sm" title="Kill this program — records a FAILED verdict with reason in Product validation" onclick="window.ProgramsPage.killProgram('${esc(p.platform)}','${esc(p.handle)}','${esc(String(p.name || '').replace(/'/g, ''))}')" style="font-size:10px;padding:2px 8px;">Kill</button>`
+ ? `<button type="button" class="btn btn-sm" title="Kill this program — records a FAILED verdict with reason in Product validation" onclick="event.stopPropagation();window.ProgramsPage.killProgram('${esc(p.platform)}','${esc(p.handle)}','${esc(String(p.name || '').replace(/'/g, ''))}')" style="font-size:10px;padding:1px 7px;">Kill</button>`
  : '';
  const credS = credSummaryFor(p);
  const credCell = credS
- ? `<div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
- <div style="display:flex;gap:4px;flex-wrap:wrap;">${credS.claimed ? `<span title="claimed credential sets" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;background:rgba(46,204,113,.14);color:#2ecc71;">${window.uiIcon('check', 10)} ${credS.claimed}</span>` : ''}${credS.available ? `<span title="requested / available" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;background:rgba(34,211,238,.12);color:#22d3ee;">${credS.available} pending</span>` : ''}</div>
- <div style="font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px;" title="accounts with access: ${esc(credS.accounts.join(', '))}">${esc(credS.accounts.join(', ') || '—')}</div>
- </div>`
- : (isAdmin() ? '<span style="color:var(--text-faint);">-</span>' : '');
- const latestAge = relativeAge(p.latest_target_updated_at);
- const latestBrief = truncateText(p.latest_target_brief || '');
- const latestTitle = [p.latest_target, latestAge, p.latest_target_brief].filter(Boolean).join(' | ');
- const latestCell = p.latest_target
- ? `<div style="display:flex;flex-direction:column;gap:5px;min-width:0;">
- <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
- <span style="display:inline-block;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;padding:3px 7px;border-radius:4px;background:rgba(0,212,255,0.08);color:var(--text-accent);border:1px solid rgba(0,212,255,0.18);" title="${esc(latestTitle)}">${esc(p.latest_target)}</span>
- ${latestAge ? `<span style="font-size:10px;padding:3px 6px;border-radius:4px;background:var(--bg-raise);color:var(--text-secondary);" title="${esc(p.latest_target_updated_at)}">${esc(latestAge)}</span>` : ''}
- </div>
- ${latestBrief ? `<div style="font-size:10px;line-height:1.35;color:var(--text-muted);max-width:280px;white-space:normal;">${esc(latestBrief)}</div>` : ''}
- </div>`
- : p._scope_loading
- ? '<span style="font-size:10px;padding:3px 6px;border-radius:4px;background:var(--bg-raise);color:var(--text-muted);">checking...</span>'
- : latestAge
- // No representative target (e.g. HackAdvisor list rows) but we DO know when
- // scope last changed — show the age so the "latest update" column isn't blank.
- ? `<span style="font-size:10px;padding:3px 6px;border-radius:4px;background:var(--bg-raise);color:var(--text-secondary);" title="${esc(p.latest_target_updated_at)}">${esc(latestAge)}</span>`
+ ? `<span style="display:inline-flex;gap:4px;align-items:center;" title="accounts with access: ${esc(credS.accounts.join(', '))}">${credS.claimed ? `<span style="${tiny}font-weight:700;background:rgba(46,204,113,.14);color:#2ecc71;">${window.uiIcon('check', 9)} ${credS.claimed}</span>` : ''}${credS.available ? `<span style="${tiny}font-weight:700;background:rgba(34,211,238,.12);color:#22d3ee;">${credS.available} pending</span>` : ''}</span>`
  : '<span style="color:var(--text-faint);">-</span>';
+ const latestAge = relativeAge(p.latest_target_updated_at);
+ const latestTitle = [p.latest_target, latestAge, p.latest_target_brief].filter(Boolean).join(' | ');
+ const ageChip = latestAge ? `<span style="${tiny}background:var(--bg-raise);color:var(--text-secondary);" title="${esc(p.latest_target_updated_at)}">${esc(latestAge)}</span>` : '';
+ const latestCell = p.latest_target
+ ? `<div style="display:flex;align-items:center;gap:5px;min-width:0;"><span style="display:inline-block;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-accent);" title="${esc(latestTitle)}">${esc(p.latest_target)}</span>${ageChip}</div>`
+ : p._scope_loading
+ ? `<span style="${tiny}background:var(--bg-raise);color:var(--text-muted);">checking…</span>`
+ : (ageChip || '<span style="color:var(--text-faint);">-</span>');
+ const total = typeFilter.size ? sortValue(p, 'targets') : assetTotal(p);
+ const assetsCell = `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;"><strong style="font-size:12px;color:var(--text-primary);min-width:22px;text-align:right;">${total || '-'}</strong>${typeBadges(p)}</div>`;
+ const perks = [
+ p.offers_bounties ? `<span style="${tiny}color:var(--accent-emerald);background:rgba(46,204,113,.12);" title="Offers bounties">${esc(String(p.currency || '$').toUpperCase())}</span>` : '',
+ p.fast_payments ? `<span style="${tiny}background:rgba(46,204,113,0.15);color:var(--accent-emerald);" title="Fast payments">Fast</span>` : '',
+ p.safe_harbor ? `<span style="${tiny}background:rgba(52,152,219,0.15);color:#3498db;" title="Gold Standard Safe Harbor">SH</span>` : '',
+ p.open_scope ? `<span style="${tiny}background:rgba(167,139,250,0.15);color:#a78bfa;" title="Open scope: any owned asset is in scope">Open scope</span>` : '',
+ isNewProgram(p) ? `<span style="${tiny}background:rgba(250,204,21,0.15);color:#eab308;" title="Started ${esc(p.started_at)}">New</span>` : '',
+ ].filter(Boolean).join('');
 
  return `
- <tr class="program-row" data-prog-key="${esc(programKey(p))}" title="Click for program details" style="border-bottom:1px solid var(--bg-raise);transition:background 0.15s;cursor:pointer;" onmouseenter="this.style.background='var(--bg-raise)'" onmouseleave="this.style.background=''">
- <td style="padding:10px 12px;">
- <div style="display:flex;align-items:center;gap:8px;">
- <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:0.05em;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${colors.accent}"></span>${badge}</span>
- <span style="color:#${p.offers_bounties ? '2ecc71' : '888'};font-size:10px;" title="${p.offers_bounties ? 'Offers bounties' : 'No bounties'}">${p.offers_bounties ? '$' : '-'}</span>
- </div>
- </td>
- <td style="padding:10px 12px;">
- ${nameCell}
- <div style="font-size:10px;color:var(--text-faint);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
- <span>${esc(p.handle)}</span>
- ${decisionChip}
- ${p.external_platform ? `<span style="padding:1px 6px;border-radius:4px;background:rgba(244,114,182,0.12);color:#f9a8d4;border:1px solid rgba(244,114,182,0.25);font-size:9px;font-weight:600;">${esc(p.external_platform)}</span>` : ''}
- </div>
- </td>
- <td style="padding:10px 12px;">
- <span style="font-size:11px;padding:3px 8px;border-radius:12px;background:${stateColor(p.state)};color:${stateTextColor(p.state)};font-weight:500;">${stateLabel}</span>
- ${p.submission_state && p.submission_state !== p.state ? `<span style="font-size:10px;padding:3px 8px;border-radius:12px;background:var(--bg-raise);color:var(--text-muted);margin-left:4px;">${esc(p.submission_state)}</span>` : ''}
- </td>
- <td style="padding:10px 12px;text-align:center;font-size:12px;color:var(--text-secondary);">
- ${p.scope_targets > 0 ? `<strong style="color:var(--text-primary);">${p.scope_targets}</strong>` : '<span style="color:var(--text-faint);">-</span>'}
- </td>
- <td style="padding:10px 12px;max-width:320px;">
- ${latestCell}
- </td>
- <td style="padding:10px 12px;">
- ${credCell}
- </td>
- <td style="padding:10px 12px;text-align:center;">
- ${p.offers_bounties ? `<span style="font-size:12px;color:var(--accent-emerald);">${esc(String(p.currency || '').toUpperCase())}</span>` : '<span style="color:var(--border-strong);">-</span>'}
- </td>
- <td style="padding:10px 12px;text-align:center;">
- ${p.fast_payments ? '<span style="font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(46,204,113,0.15);color:var(--accent-emerald);">Fast</span>' : '<span style="color:var(--border-strong);">-</span>'}
- </td>
- <td style="padding:10px 12px;text-align:center;">
- ${p.safe_harbor ? '<span style="font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(52,152,219,0.15);color:#3498db;">SH</span>' : '<span style="color:var(--border-strong);">-</span>'}
- </td>
- <td style="padding:10px 12px;text-align:center;">
- ${killBtn}
- </td>
+ <tr class="program-row" data-prog-key="${esc(programKey(p))}" title="Click for program details" style="border-bottom:1px solid var(--bg-raise);cursor:pointer;" onmouseenter="this.style.background='var(--bg-raise)'" onmouseleave="this.style.background=''">
+ <td style="${td}white-space:nowrap;"><span style="display:inline-block;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${colors.accent}"></span>${badge}</span></td>
+ <td style="${td}max-width:420px;">${nameCell}</td>
+ <td style="${td}white-space:nowrap;"><span style="font-size:10px;padding:2px 7px;border-radius:10px;background:${stateColor(p.state)};color:${stateTextColor(p.state)};">${stateLabel}</span>${p.submission_state && p.submission_state !== p.state ? `<span style="font-size:10px;color:var(--text-muted);margin-left:4px;">${esc(p.submission_state)}</span>` : ''}</td>
+ <td style="${td}">${assetsCell}</td>
+ <td style="${td}max-width:280px;">${latestCell}</td>
+ ${isAdmin() ? `<td style="${td}">${credCell}</td>` : ''}
+ <td style="${td}"><div style="display:flex;gap:3px;flex-wrap:wrap;">${perks || '<span style="color:var(--text-faint);">-</span>'}</div></td>
+ <td style="${td}text-align:right;">${killBtn}</td>
  </tr>`;
  }).join('');
 
+ const more = filtered.length > shown.length
+ ? `<div style="display:flex;gap:8px;justify-content:center;align-items:center;padding:10px;font-size:11px;color:var(--text-muted);">${shown.length} of ${filtered.length} shown <button type="button" class="btn btn-ghost btn-sm" onclick="window.ProgramsPage.showMore(false)">Show ${Math.min(PAGE_STEP, filtered.length - shown.length)} more</button><button type="button" class="btn btn-ghost btn-sm" onclick="window.ProgramsPage.showMore(true)">Show all</button></div>`
+ : '';
+ const th = (label) => `<th style="padding:6px 8px;text-align:left;color:var(--text-muted);font-size:10px;font-weight:600;text-transform:uppercase;">${label}</th>`;
  container.innerHTML = `
  <div style="overflow-x:auto;">
  <table style="width:100%;border-collapse:collapse;">
@@ -771,20 +893,18 @@
  ${sortHeader('Platform', 'platform')}
  ${sortHeader('Program', 'name')}
  ${sortHeader('State', 'state')}
- ${sortHeader('Targets', 'targets', 'center')}
+ ${sortHeader(typeFilter.size ? 'Assets (selected)' : 'Assets', 'targets')}
  ${sortHeader('Latest In-Scope', 'latest')}
- <th style="padding:8px 12px;text-align:left;color:var(--text-muted);font-size:10px;font-weight:600;text-transform:uppercase;">Credentials</th>
- ${sortHeader('Bounty', 'bounty', 'center')}
- ${sortHeader('Payments', 'payments', 'center')}
- ${sortHeader('Safe Harbor', 'safe_harbor', 'center')}
- <th style="padding:8px 12px;text-align:center;color:var(--text-muted);font-size:10px;font-weight:600;text-transform:uppercase;">Decision</th>
+ ${isAdmin() ? th('Creds') : ''}
+ ${sortHeader('Perks', 'bounty')}
+ ${th('')}
  </tr>
  </thead>
  <tbody>
  ${rows}
  </tbody>
  </table>
- </div>`;
+ </div>${more}`;
  }
 
  function stateColor(state) {
@@ -951,7 +1071,11 @@
  ${meta('State', esc(STATE_LABELS[p.state] || p.state || '—'))}
  ${meta('Bounty', p.offers_bounties ? ('yes' + (p.currency ? ' · ' + esc(String(p.currency).toUpperCase()) : '')) : 'no')}
  ${meta('Safe harbor', p.safe_harbor ? 'yes' : 'no')}
- ${meta('Scope targets', String(Number(d.scope_targets) || assets.length))}
+ ${meta('Scope targets', String(Number(d.scope_targets) || assetTotal(p) || assets.length))}
+ ${meta('Assets by type', typeBadges(p) || (Number(typeCountsOf(p).web || 0) ? 'web only' : '—'))}
+ ${p.platform === 'h1' ? meta('Open scope', p.open_scope ? 'yes — any owned asset' : 'no') : ''}
+ ${p.started_at ? meta('Launched', esc(String(p.started_at).slice(0, 10)) + ' · ' + esc(relativeAge(p.started_at) || '')) : ''}
+ ${p.platform === 'h1' && (p.triage_active || p.bounty_splitting) ? meta('H1 extras', [p.triage_active ? 'managed triage' : '', p.bounty_splitting ? 'bounty splitting' : ''].filter(Boolean).join(' · ')) : ''}
  ${meta('Latest scope change', esc(relativeAge(p.latest_target_updated_at) || '—'))}
  ${meta('Decision', decisionCell)}
  </dl>
@@ -1132,5 +1256,5 @@
  if (p) openProgramDetail(p);
  });
 
- window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
+ window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, onPolicySearch, toggleType, toggleFlag, clearFacets, showMore, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
 })();

@@ -23,6 +23,17 @@ func apiProgramPolicy(c *gin.Context) {
 		return
 	}
 	out := gin.H{"platform": platform, "handle": handle}
+	// A policy stored from the platform listing answers without a live call.
+	if stored, ok, err := db.GetProgramPolicy(platform, handle); err == nil && ok && strings.TrimSpace(stored.Policy) != "" {
+		out["text"] = stored.Policy
+		out["source"] = "stored"
+		out["updated_at"] = stored.UpdatedAt
+		if platform == "h1" {
+			out["url"] = "https://hackerone.com/" + handle + "/policy"
+		}
+		c.JSON(http.StatusOK, out)
+		return
+	}
 	switch platform {
 	case "h1":
 		out["url"] = "https://hackerone.com/" + handle + "/policy"

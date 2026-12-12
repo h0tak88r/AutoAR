@@ -786,6 +786,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/scope/watch-status", apiProgramWatchStatus)
 		apiGroup.GET("/scope/program-detail", apiProgramDetail)
 		apiGroup.GET("/scope/program-policy", apiProgramPolicy)
+		apiGroup.GET("/scope/program-policy-search", apiProgramPolicySearch)
 		apiGroup.GET("/scope-autopilot", apiScopeAutopilotStatus)
 		apiGroup.POST("/scope-autopilot/config", requireAdmin(), apiScopeAutopilotConfig)
 		apiGroup.POST("/scope-autopilot/plan", requireAdmin(), apiScopeAutopilotPlan)

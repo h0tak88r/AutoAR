@@ -190,6 +190,7 @@ func memberProgramsReadPath(fullPath string) bool {
 	case "/api/scope/programs",
 		"/api/scope/program-detail",
 		"/api/scope/program-policy",
+		"/api/scope/program-policy-search",
 		"/api/scope/watch-status",
 		"/api/scope/program-summaries",
 		"/api/programs/decisions",
