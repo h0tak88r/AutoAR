@@ -59,16 +59,61 @@
  ['fast', 'Fast pay', 'Fast payments'],
  ['new', 'New ≤ 90d', 'Started accepting reports in the last 90 days (HackerOne)'],
  ];
+ const PAYOUT_STEPS = [[1000, '≥ 1k'], [5000, '≥ 5k'], [10000, '≥ 10k'], [25000, '≥ 25k']];
+ const SPEED_FLAGS = [
+ ['responsive', 'Response ≥ 90%', 'HackerOne response efficiency of 90% or more'],
+ ['fast_first', 'First reply ≤ 1 day', 'HackerOne average time to first response is a day or less'],
+ ['fast_bounty', 'Bounty ≤ 30 days', 'HackerOne average time to bounty is 30 days or less'],
+ ];
  const PAGE_STEP = 200;
  const typeFilter = new Set();
  const flagFilter = new Set();
+ const speedFilter = new Set();
+ let payoutMin = 0;
+ let paidOnly = false;
  let policyQuery = '';
  let policyKeys = null; // Set of "platform:handle" or null when no policy query
  let policyBusy = false;
  let policyTimer = null;
  let visibleLimit = PAGE_STEP;
 
- function typeCountsOf(p) { return p.type_counts || {}; }
+ // With "bounty-eligible only" on, a type counts only assets that pay: the
+ // platform's per-asset terms when published (H1 eligible_for_bounty, YWH
+ // value tier), else every asset of a bounty program.
+ function allTypeCountsOf(p) { return p.type_counts || {}; }
+ function typeCountsOf(p) {
+ if (!paidOnly) return allTypeCountsOf(p);
+ if (p.paid_counts) return p.paid_counts;
+ return p.offers_bounties ? allTypeCountsOf(p) : {};
+ }
+ function metricsOf(p) { return p.metrics || {}; }
+ function payoutMax(p) { return Number(metricsOf(p).bounty_max || 0); }
+ function speedMatches(p, f) {
+ const m = metricsOf(p);
+ switch (f) {
+ case 'responsive': return m.response_efficiency != null && m.response_efficiency >= 90;
+ case 'fast_first': return m.first_response_hours != null && m.first_response_hours <= 24;
+ case 'fast_bounty': return m.bounty_hours != null && m.bounty_hours <= 30 * 24;
+ default: return true;
+ }
+ }
+ function fmtMoney(v, cur) {
+ const n = Number(v || 0);
+ if (!n) return '';
+ const sym = ({ USD: '$', EUR: '€', GBP: '£' })[String(cur || 'USD').toUpperCase()] || '';
+ const txt = n >= 1000 ? (n % 1000 === 0 ? (n / 1000) + 'k' : (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k') : String(Math.round(n));
+ return sym ? sym + txt : txt + ' ' + String(cur || '').toUpperCase();
+ }
+ function fmtHours(h) {
+ if (h == null || Number.isNaN(Number(h))) return '';
+ const v = Number(h);
+ if (v < 1) return '<1h';
+ if (v < 48) return Math.round(v) + 'h';
+ const d = v / 24;
+ if (d < 14) return Math.round(d) + 'd';
+ if (d < 60) return Math.round(d / 7) + 'w';
+ return Math.round(d / 30) + 'mo';
+ }
  function assetTotal(p) {
  const c = typeCountsOf(p);
  const sum = Object.values(c).reduce((a, b) => a + Number(b || 0), 0);
@@ -114,6 +159,8 @@
  });
  if (policyKeys) out = out.filter((p) => policyKeys.has(programKey(p)));
  if (skip !== 'flags' && flagFilter.size) out = out.filter((p) => [...flagFilter].every((f) => flagMatches(p, f)));
+ if (skip !== 'payout' && payoutMin) out = out.filter((p) => payoutMax(p) >= payoutMin);
+ if (skip !== 'speed' && speedFilter.size) out = out.filter((p) => [...speedFilter].every((f) => speedMatches(p, f)));
  if (skip !== 'types' && typeFilter.size) out = out.filter((p) => hasAnyType(p, typeFilter));
  return out;
  }
@@ -140,14 +187,29 @@
  const n = forFlags.filter((p) => flagMatches(p, key)).length;
  return chip(label, flagFilter.has(key), `window.ProgramsPage.toggleFlag('${key}')`, title, n);
  }).join('');
- const active = typeFilter.size || flagFilter.size || policyKeys;
+ const forPayout = filterPrograms('payout');
+ const payoutChips = PAYOUT_STEPS.map(([v, label]) => {
+ const n = forPayout.filter((p) => payoutMax(p) >= v).length;
+ return chip(label, payoutMin === v, `window.ProgramsPage.setPayout(${v})`, `Top bounty of at least ${v.toLocaleString()} (USD or EUR as published)`, n);
+ }).join('');
+ const forSpeed = filterPrograms('speed');
+ const speedChips = SPEED_FLAGS.map(([key, label, title]) => {
+ const n = forSpeed.filter((p) => speedMatches(p, key)).length;
+ return chip(label, speedFilter.has(key), `window.ProgramsPage.toggleSpeed('${key}')`, title, n);
+ }).join('');
+ const paidToggle = chip('Bounty-eligible assets only', paidOnly, 'window.ProgramsPage.togglePaidOnly()', 'Count only assets that pay a bounty (per-asset terms from HackerOne and YesWeHack; other platforms: all assets of bounty programs)');
+ const active = typeFilter.size || flagFilter.size || policyKeys || payoutMin || speedFilter.size || paidOnly;
  const clear = active ? `<button type="button" class="btn btn-ghost btn-sm" style="font-size:11px;padding:2px 8px;" onclick="window.ProgramsPage.clearFacets()">Clear filters</button>` : '';
  const policyNote = policyQuery
  ? `<span style="font-size:11px;color:var(--text-muted);">${policyBusy ? 'searching policies…' : `policy mentions “${esc(policyQuery)}”: <strong>${policyKeys ? policyKeys.size : 0}</strong>`}</span>`
  : '';
  el.innerHTML = `
  <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:6px;">
- <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);width:64px;">Assets</span>${typeChips}
+ <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);width:64px;">Assets</span>${typeChips}<span style="width:8px"></span>${paidToggle}
+ </div>
+ <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:6px;">
+ <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);width:64px;">Payout</span>${payoutChips}
+ <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);margin-left:10px;">Speed</span>${speedChips}
  </div>
  <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
  <span style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-faint);width:64px;">Program</span>${flagChips}
@@ -158,8 +220,12 @@
 
  function toggleType(key) { typeFilter.has(key) ? typeFilter.delete(key) : typeFilter.add(key); visibleLimit = PAGE_STEP; renderPrograms(); }
  function toggleFlag(key) { flagFilter.has(key) ? flagFilter.delete(key) : flagFilter.add(key); visibleLimit = PAGE_STEP; renderPrograms(); }
+ function setPayout(v) { payoutMin = payoutMin === v ? 0 : v; visibleLimit = PAGE_STEP; renderPrograms(); }
+ function toggleSpeed(key) { speedFilter.has(key) ? speedFilter.delete(key) : speedFilter.add(key); visibleLimit = PAGE_STEP; renderPrograms(); }
+ function togglePaidOnly() { paidOnly = !paidOnly; visibleLimit = PAGE_STEP; renderPrograms(); }
  function clearFacets() {
- typeFilter.clear(); flagFilter.clear();
+ typeFilter.clear(); flagFilter.clear(); speedFilter.clear();
+ payoutMin = 0; paidOnly = false;
  policyQuery = ''; policyKeys = null;
  const pi = document.getElementById('programs-policy-search');
  if (pi) pi.value = '';
@@ -196,7 +262,11 @@
  const order = ASSET_TYPES.map(([k]) => k).filter((k) => k !== 'web' && Number(c[k] || 0) > 0);
  return order.map((k) => {
  const on = typeFilter.has(k);
- return `<span title="${esc(String(c[k]))} in-scope ${esc(ASSET_TYPES.find(([x]) => x === k)[1])} asset(s)" style="display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:1px 5px;border-radius:4px;background:${on ? 'rgba(96,165,250,.18)' : 'var(--bg-raise)'};color:var(--text-secondary);white-space:nowrap;"><span style="width:5px;height:5px;border-radius:50%;background:${TYPE_COLORS[k]};"></span>${TYPE_SHORT[k]} ${c[k]}</span>`;
+ const terms = [];
+ if (p.paid_counts) terms.push(`${Number(p.paid_counts[k] || 0)} pay a bounty`);
+ if (p.type_max_severity && p.type_max_severity[k]) terms.push(`max severity ${p.type_max_severity[k]}`);
+ if (p.type_max_bounty && p.type_max_bounty[k]) terms.push(`up to ${fmtMoney(p.type_max_bounty[k], metricsOf(p).currency || p.currency)}`);
+ return `<span title="${esc(String(c[k]))} in-scope ${esc(ASSET_TYPES.find(([x]) => x === k)[1])} asset(s)${esc(terms.length ? ' — ' + terms.join(', ') : '')}" style="display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:1px 5px;border-radius:4px;background:${on ? 'rgba(96,165,250,.18)' : 'var(--bg-raise)'};color:var(--text-secondary);white-space:nowrap;"><span style="width:5px;height:5px;border-radius:50%;background:${TYPE_COLORS[k]};"></span>${TYPE_SHORT[k]} ${c[k]}</span>`;
  }).join('');
  }
 
@@ -316,6 +386,11 @@
  if (typeFilter.size) { const c = typeCountsOf(p); return [...typeFilter].reduce((a, t) => a + Number(c[t] || 0), 0); }
  return assetTotal(p);
  }
+ case 'payout': return payoutMax(p);
+ case 'speed': {
+ const m = metricsOf(p);
+ return m.first_response_hours == null ? Number.MAX_SAFE_INTEGER : Number(m.first_response_hours);
+ }
  case 'started': {
  const ts = Date.parse(p.started_at || '');
  return Number.isNaN(ts) ? 0 : ts;
@@ -346,7 +421,7 @@
  if (sortState.key === key) {
  sortState.direction = sortState.direction === 'asc' ? 'desc' : 'asc';
  } else {
- sortState = { key, direction: ['latest', 'targets', 'payments', 'safe_harbor', 'started'].includes(key) ? 'desc' : 'asc' };
+ sortState = { key, direction: ['latest', 'targets', 'payments', 'safe_harbor', 'started', 'payout'].includes(key) ? 'desc' : 'asc' };
  }
  renderPrograms();
  }
@@ -860,6 +935,25 @@
  : (ageChip || '<span style="color:var(--text-faint);">-</span>');
  const total = typeFilter.size ? sortValue(p, 'targets') : assetTotal(p);
  const assetsCell = `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;"><strong style="font-size:12px;color:var(--text-primary);min-width:22px;text-align:right;">${total || '-'}</strong>${typeBadges(p)}</div>`;
+ const pm = metricsOf(p);
+ const cur = pm.currency || p.currency;
+ const payoutCell = pm.bounty_max
+ ? `<span style="font-size:11px;white-space:nowrap;color:var(--text-primary);font-variant-numeric:tabular-nums;" title="${esc([pm.bounty_min ? 'Min ' + fmtMoney(pm.bounty_min, cur) : '', 'Max ' + fmtMoney(pm.bounty_max, cur), pm.bounty_table ? `Low ${fmtMoney(pm.bounty_table.low, cur) || '-'} · Med ${fmtMoney(pm.bounty_table.medium, cur) || '-'} · High ${fmtMoney(pm.bounty_table.high, cur) || '-'} · Crit ${fmtMoney(pm.bounty_table.critical, cur) || '-'}` : ''].filter(Boolean).join(' | '))}">${pm.bounty_min ? esc(fmtMoney(pm.bounty_min, cur)) + '–' : ''}<strong>${esc(fmtMoney(pm.bounty_max, cur))}</strong></span>`
+ : '<span style="color:var(--text-faint);">-</span>';
+ const speedBits = [];
+ if (pm.response_efficiency != null) speedBits.push(`${Math.round(pm.response_efficiency)}%`);
+ if (pm.first_response_hours != null) speedBits.push(fmtHours(pm.first_response_hours));
+ const speedTitle = [
+ pm.response_efficiency != null ? `Response efficiency ${Math.round(pm.response_efficiency)}%` : '',
+ pm.first_response_hours != null ? `First response ${fmtHours(pm.first_response_hours)}` : '',
+ pm.triage_hours != null ? `Triage ${fmtHours(pm.triage_hours)}` : '',
+ pm.bounty_hours != null ? `Bounty ${fmtHours(pm.bounty_hours)}` : '',
+ pm.resolution_hours != null ? `Resolution ${fmtHours(pm.resolution_hours)}` : '',
+ pm.reports_7d != null ? `${pm.reports_7d} reports in 7 days` : '',
+ ].filter(Boolean).join(' | ');
+ const speedCell = speedBits.length || pm.reports_7d != null
+ ? `<span style="font-size:11px;white-space:nowrap;color:var(--text-secondary);" title="${esc(speedTitle)}">${esc(speedBits.join(' · ') || `${pm.reports_7d}/7d`)}</span>`
+ : '<span style="color:var(--text-faint);">-</span>';
  const perks = [
  p.offers_bounties ? `<span style="${tiny}color:var(--accent-emerald);background:rgba(46,204,113,.12);" title="Offers bounties">${esc(String(p.currency || '$').toUpperCase())}</span>` : '',
  p.fast_payments ? `<span style="${tiny}background:rgba(46,204,113,0.15);color:var(--accent-emerald);" title="Fast payments">Fast</span>` : '',
@@ -875,6 +969,8 @@
  <td style="${td}white-space:nowrap;"><span style="font-size:10px;padding:2px 7px;border-radius:10px;background:${stateColor(p.state)};color:${stateTextColor(p.state)};">${stateLabel}</span>${p.submission_state && p.submission_state !== p.state ? `<span style="font-size:10px;color:var(--text-muted);margin-left:4px;">${esc(p.submission_state)}</span>` : ''}</td>
  <td style="${td}">${assetsCell}</td>
  <td style="${td}max-width:280px;">${latestCell}</td>
+ <td style="${td}">${payoutCell}</td>
+ <td style="${td}">${speedCell}</td>
  ${isAdmin() ? `<td style="${td}">${credCell}</td>` : ''}
  <td style="${td}"><div style="display:flex;gap:3px;flex-wrap:wrap;">${perks || '<span style="color:var(--text-faint);">-</span>'}</div></td>
  <td style="${td}text-align:right;">${killBtn}</td>
@@ -895,6 +991,8 @@
  ${sortHeader('State', 'state')}
  ${sortHeader(typeFilter.size ? 'Assets (selected)' : 'Assets', 'targets')}
  ${sortHeader('Latest In-Scope', 'latest')}
+ ${sortHeader('Payout', 'payout')}
+ ${sortHeader('Speed', 'speed')}
  ${isAdmin() ? th('Creds') : ''}
  ${sortHeader('Perks', 'bounty')}
  ${th('')}
@@ -979,6 +1077,45 @@
  const decisionCell = decision
  ? `<span style="font-weight:700;color:${decision.decision === 'killed' ? '#e74c3c' : decision.decision === 'chosen' ? '#2ecc71' : '#f1c40f'}">${esc(decision.decision === 'killed' ? 'FAILED' : String(decision.decision || '').toUpperCase())}</span>${decision.reason ? ' · ' + esc(decision.reason) : ''}`
  : '—';
+
+ const dm = d.metrics || null;
+ const dcur = (dm && dm.currency) || p.currency;
+ const kv = (k, v) => v ? `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>` : '';
+ let metricsHTML = '';
+ if (dm) {
+ const bt = dm.bounty_table;
+ const tableRow = bt ? `<table style="width:100%;border-collapse:collapse;font-size:11px;margin:4px 0 8px;"><tr>${['Low', 'Medium', 'High', 'Critical'].map((h) => `<th style="text-align:left;padding:3px 6px;color:var(--text-muted);font-weight:600;">${h}</th>`).join('')}</tr><tr>${[bt.low, bt.medium, bt.high, bt.critical].map((v) => `<td style="padding:3px 6px;">${esc(fmtMoney(v, dcur) || '—')}</td>`).join('')}</tr></table>` : '';
+ const payout = [
+ kv('Range', dm.bounty_max ? esc((dm.bounty_min ? fmtMoney(dm.bounty_min, dcur) + ' – ' : 'up to ') + fmtMoney(dm.bounty_max, dcur)) : ''),
+ kv('Average bounty', dm.avg_bounty_high ? esc(fmtMoney(dm.avg_bounty_low, dcur) + ' – ' + fmtMoney(dm.avg_bounty_high, dcur)) : ''),
+ kv('Top bounty', dm.top_bounty_high ? esc(fmtMoney(dm.top_bounty_low, dcur) + ' – ' + fmtMoney(dm.top_bounty_high, dcur)) : ''),
+ ].join('');
+ const speed = [
+ kv('Response efficiency', dm.response_efficiency != null ? esc(Math.round(dm.response_efficiency) + '%') : ''),
+ kv('First response', esc(fmtHours(dm.first_response_hours))),
+ kv('Triage', esc(fmtHours(dm.triage_hours))),
+ kv('Bounty paid after', esc(fmtHours(dm.bounty_hours))),
+ kv('Resolution', esc(fmtHours(dm.resolution_hours))),
+ ].join('');
+ const volume = [
+ kv('Resolved reports', dm.resolved_reports != null ? esc(String(dm.resolved_reports)) : ''),
+ kv('Total reports', dm.total_reports != null ? esc(String(dm.total_reports)) : ''),
+ kv('Last 24 h', dm.reports_24h != null ? esc(String(dm.reports_24h)) : ''),
+ kv('Last 7 days', dm.reports_7d != null ? esc(String(dm.reports_7d)) : ''),
+ kv('This month', dm.reports_month != null ? esc(String(dm.reports_month)) : ''),
+ ].join('');
+ const fetched = dm.fetched_at ? `<p class="tri-why fx-muted" style="font-size:10px;">From ${esc(dm.source || p.platform)} · ${esc(relativeAge(new Date(dm.fetched_at * 1000).toISOString()) || '')}</p>` : '';
+ metricsHTML = `<section class="tri-sec" id="pd-metrics"><h3>Payout, speed &amp; volume</h3>${tableRow}<dl class="tri-meta">${payout}${speed}${volume}</dl>${fetched}</section>`;
+ const list = (items) => `<ul style="margin:4px 0 0 16px;padding:0;font-size:11px;line-height:1.5;">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
+ const rules = [
+ dm.user_agent ? `<div style="margin-bottom:6px;"><div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Required User-Agent</div><code style="font-size:11px;user-select:all;">${esc(dm.user_agent)}</code></div>` : '',
+ dm.vpn_required != null ? `<div style="margin-bottom:6px;font-size:11px;"><strong>VPN:</strong> ${dm.vpn_required ? 'required (platform VPN)' : 'not required'}</div>` : '',
+ dm.account_access ? `<details style="margin-bottom:6px;"><summary style="font-size:11px;cursor:pointer;">How to get an account</summary><p style="font-size:11px;white-space:pre-wrap;margin:4px 0;">${esc(dm.account_access)}</p></details>` : '',
+ (dm.qualifying || []).length ? `<details style="margin-bottom:6px;"><summary style="font-size:11px;cursor:pointer;">Accepted bug classes (${dm.qualifying.length})</summary>${list(dm.qualifying)}</details>` : '',
+ (dm.non_qualifying || []).length ? `<details><summary style="font-size:11px;cursor:pointer;">Not accepted (${dm.non_qualifying.length})</summary>${list(dm.non_qualifying)}</details>` : '',
+ ].join('');
+ if (rules) metricsHTML += `<section class="tri-sec" id="pd-rules"><h3>Testing rules</h3>${rules}</section>`;
+ }
 
  const assets = Array.isArray(d.assets) ? d.assets : [];
  const assetsHTML = assets.length
@@ -1080,6 +1217,7 @@
  ${meta('Decision', decisionCell)}
  </dl>
  <section class="tri-sec"><h3>Scope / assets (${assets.length})</h3>${assetsHTML}</section>
+ ${metricsHTML}
  <section class="tri-sec" id="pd-policy"><h3>Policy</h3><p class="tri-why fx-muted">Loading policy…</p></section>
  <section class="tri-sec"><h3>Discovered subdomains${discTotal ? ' (' + discTotal.toLocaleString() + ')' : ''}</h3>${discoveredHTML}</section>
  <section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>
@@ -1256,5 +1394,5 @@
  if (p) openProgramDetail(p);
  });
 
- window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, onPolicySearch, toggleType, toggleFlag, clearFacets, showMore, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
+ window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, onPolicySearch, toggleType, toggleFlag, setPayout, toggleSpeed, togglePaidOnly, clearFacets, showMore, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
 })();

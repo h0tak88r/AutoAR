@@ -13,6 +13,10 @@ const PROGRAMS = [
     type_counts: { desktop: 3 } },
   { platform: 'ywh', handle: 'webonly', name: 'WebOnly', state: 'open', offers_bounties: false, type_counts: { web: 9 } },
 ];
+PROGRAMS[0].paid_counts = { web: 4, ios: 0, android: 1 };
+PROGRAMS[0].type_max_severity = { android: 'high' };
+PROGRAMS[0].metrics = { currency: 'USD', bounty_min: 100, bounty_max: 15000, response_efficiency: 99, first_response_hours: 2, bounty_hours: 1905 };
+PROGRAMS[1].metrics = { currency: 'USD', bounty_max: 2000, response_efficiency: 70, first_response_hours: 72, bounty_hours: 200 };
 
 function setup() {
   const elements = {};
@@ -92,4 +96,41 @@ test('policy search keeps only programs whose stored policy matches', async () =
   assert.ok(calls.some((u) => u === '/api/scope/program-policy-search?q=no%20scanners'));
   assert.deepEqual(rowsOf(elements['programs-container'].innerHTML), ['ywh:webonly']);
   assert.match(elements['programs-facets'].innerHTML, /policy mentions/);
+});
+
+test('payout and speed filters use platform metrics', async () => {
+  const { page, elements } = setup();
+  await page.loadPrograms();
+  const html = () => elements['programs-container'].innerHTML;
+  assert.match(html(), /\$100–<strong>\$15k<\/strong>/);
+  assert.match(html(), /99% · 2h/);
+  page.setPayout(5000);
+  assert.deepEqual(rowsOf(html()), ['h1:acme']);
+  page.setPayout(5000); // toggles off
+  assert.equal(rowsOf(html()).length, 3);
+  page.toggleSpeed('fast_bounty');
+  assert.deepEqual(rowsOf(html()), ['h1:deskco']);
+  page.clearFacets();
+  page.toggleSpeed('responsive');
+  assert.deepEqual(rowsOf(html()), ['h1:acme']);
+});
+
+test('bounty-eligible switch counts only assets that pay', async () => {
+  const { page, elements } = setup();
+  await page.loadPrograms();
+  const html = () => elements['programs-container'].innerHTML;
+  page.toggleType('ios');
+  assert.deepEqual(rowsOf(html()), ['h1:acme']);
+  page.togglePaidOnly(); // acme's iOS apps are not bounty-eligible
+  assert.equal(rowsOf(html()).length, 0);
+  page.toggleType('ios');
+  page.toggleType('android');
+  assert.deepEqual(rowsOf(html()), ['h1:acme']);
+  assert.match(html(), /1 pay a bounty, max severity high/);
+  page.toggleType('android');
+  page.toggleType('desktop'); // no per-asset terms: every asset of a bounty program counts
+  assert.deepEqual(rowsOf(html()), ['h1:deskco']);
+  page.toggleType('desktop');
+  page.toggleType('web'); // WebOnly pays no bounty at all
+  assert.deepEqual(rowsOf(html()), ['h1:acme']);
 });

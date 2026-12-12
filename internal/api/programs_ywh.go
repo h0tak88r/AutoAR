@@ -14,6 +14,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/utils"
+	"github.com/tidwall/gjson"
 )
 
 // fetchYWHPrograms fetches YesWeHack programs (with in-scope assets) across every
@@ -223,21 +224,105 @@ func fetchYWHProgramScope(client *http.Client, token, slug string) ([]string, []
 	body, _ := io.ReadAll(resp.Body)
 	var payload struct {
 		Scopes []struct {
-			Scope     string `json:"scope"`
-			ScopeType string `json:"scope_type"`
+			Scope      string `json:"scope"`
+			ScopeType  string `json:"scope_type"`
+			AssetValue string `json:"asset_value"`
 		} `json:"scopes"`
 	}
 	if json.Unmarshal(body, &payload) != nil {
 		return nil, nil
 	}
+	metrics, grids, bounty := parseYWHProgramMetrics(slug, body)
+	if err := db.SaveProgramMetrics(metrics); err != nil {
+		utils.GetLogger().Infof("[WARN] storing YesWeHack metrics for %s: %v", slug, err)
+	}
 	var assets, types []string
+	var terms []db.ProgramAssetTerm
 	for _, sc := range payload.Scopes {
 		if t := strings.TrimSpace(sc.Scope); t != "" {
 			assets = append(assets, t)
 			types = append(types, sc.ScopeType)
+			term := db.ProgramAssetTerm{Asset: t, AssetType: sc.ScopeType, Eligible: -1}
+			if !bounty {
+				term.Eligible = 0
+			} else if g, ok := grids[strings.ToLower(strings.TrimSpace(sc.AssetValue))]; ok {
+				// YWH pays by the asset's value tier: its grid's critical
+				// column is the most this asset can pay.
+				term.MaxBounty = g.Critical
+				if g.Critical > 0 {
+					term.Eligible = 1
+				}
+			}
+			terms = append(terms, term)
 		}
 	}
+	saveProgramAssetTerms("ywh", slug, terms)
 	return assets, types
+}
+
+// parseYWHProgramMetrics reads payout, volume and rules from a YWH program
+// detail body. grids maps an asset value tier (very_low..critical) to its
+// reward grid; bounty is the program's bounty flag.
+func parseYWHProgramMetrics(slug string, body []byte) (db.ProgramMetrics, map[string]db.BountyTable, bool) {
+	r := gjson.ParseBytes(body)
+	m := db.ProgramMetrics{Platform: "ywh", Handle: slug, Source: "ywh-program", Currency: "EUR"}
+	m.BountyMin = r.Get("bounty_reward_min").Float()
+	m.BountyMax = r.Get("bounty_reward_max").Float()
+	grids := map[string]db.BountyTable{}
+	for _, tier := range []string{"very_low", "low", "medium", "high", "critical"} {
+		g := r.Get("reward_grid_" + tier)
+		t := db.BountyTable{Low: g.Get("bounty_low").Float(), Medium: g.Get("bounty_medium").Float(),
+			High: g.Get("bounty_high").Float(), Critical: g.Get("bounty_critical").Float()}
+		if t != (db.BountyTable{}) {
+			grids[tier] = t
+		}
+	}
+	if def := r.Get("reward_grid_default"); def.Exists() {
+		t := db.BountyTable{Low: def.Get("bounty_low").Float(), Medium: def.Get("bounty_medium").Float(),
+			High: def.Get("bounty_high").Float(), Critical: def.Get("bounty_critical").Float()}
+		if t != (db.BountyTable{}) {
+			grids["default"] = t
+		}
+	}
+	// The program's headline table is its best tier.
+	for _, tier := range []string{"critical", "high", "default", "medium", "low", "very_low"} {
+		if t, ok := grids[tier]; ok {
+			tt := t
+			m.BountyTable = &tt
+			break
+		}
+	}
+	if m.BountyMax == 0 && m.BountyTable != nil {
+		m.BountyMax = m.BountyTable.Critical
+	}
+	intPtr := func(path string) *int {
+		if v := r.Get(path); v.Exists() && v.Type == gjson.Number {
+			n := int(v.Int())
+			return &n
+		}
+		return nil
+	}
+	m.TotalReports = intPtr("stats.total_reports")
+	m.Reports24h = intPtr("stats.total_reports_last24_hours")
+	m.Reports7d = intPtr("stats.total_reports_last7_days")
+	m.ReportsMonth = intPtr("stats.total_reports_current_month")
+	m.UserAgent = strings.TrimSpace(r.Get("user_agent").Str)
+	if v := r.Get("vpn_active"); v.Exists() {
+		b := v.Bool()
+		m.VPNRequired = &b
+	}
+	m.AccountAccess = strings.TrimSpace(r.Get("account_access").Str)
+	for _, v := range r.Get("qualifying_vulnerability").Array() {
+		if s := strings.TrimSpace(v.Str); s != "" {
+			m.Qualifying = append(m.Qualifying, s)
+		}
+	}
+	for _, v := range r.Get("non_qualifying_vulnerability").Array() {
+		if s := strings.TrimSpace(v.Str); s != "" {
+			m.NonQualifying = append(m.NonQualifying, s)
+		}
+	}
+	return m, grids, r.Get("bounty").Bool()
 }
 
 // ternaryYWHOpen maps the YWH list-API status code to a SubmissionState:

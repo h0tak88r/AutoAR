@@ -159,6 +159,10 @@ func StartAPI() error {
 
 		api.StartProgramsWarmer()
 
+		// Payout / response-time / volume metrics for HackerOne programs
+		// (public GraphQL, paced; PROGRAM_METRICS=off disables).
+		api.StartProgramMetricsCollector()
+
 		// Periodic catalog sync: bbp_catalog_programs previously only refreshed
 		// on account saves / manual program-sync calls, so NEW platform programs
 		// never reached the catalog and the new-program intake stayed blind.
