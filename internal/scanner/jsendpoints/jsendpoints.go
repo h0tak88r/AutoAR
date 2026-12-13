@@ -42,7 +42,9 @@ func newFetchClient() *http.Client {
 	// TLS verification is deliberately skipped: this only downloads public
 	// target content (HTML/JS) and sends nothing sensitive, and in-scope hosts
 	// with expired/self-signed/mismatched certs must still be reachable.
-	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	if tr := utils.UnwrapTransport(client.Transport); tr != nil {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
 	return client
 }
 

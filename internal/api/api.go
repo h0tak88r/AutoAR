@@ -486,6 +486,8 @@ func SetupAPI() *gin.Engine {
 	}
 
 	reconcileStaleScansOnStartup()
+	reloadProxyPool()
+	startProxyHealthChecker()
 
 	// Backfill findings counts for old completed scans that predate the automatic counter.
 	// Runs in the background so it does not block server startup.
@@ -835,6 +837,12 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/bxss/reports", requireAdmin(), apiListBlindXSSReports)
 		apiGroup.GET("/bxss/reports/:id", requireAdmin(), apiGetBlindXSSReport)
 		apiGroup.DELETE("/bxss/reports/:id", requireAdmin(), apiDeleteBlindXSSReport)
+
+		apiGroup.GET("/proxies", requireAdmin(), listProxies)
+		apiGroup.POST("/proxies", requireAdmin(), createProxy)
+		apiGroup.PATCH("/proxies/:id", requireAdmin(), updateProxy)
+		apiGroup.DELETE("/proxies/:id", requireAdmin(), deleteProxy)
+		apiGroup.POST("/proxies/:id/test", requireAdmin(), testProxy)
 	}
 
 	// Scan endpoints

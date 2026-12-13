@@ -218,6 +218,38 @@
  </div>
 
  <div class="settings-section" data-tab="platforms">
+ <div class="settings-section-header"> Scanner Identity</div>
+ <div class="settings-section-description">
+ Sent as <code>X-Bug-Bounty-Hunter</code> on every outgoing scan request so target providers know the traffic is authorized testing.
+ </div>
+ <div class="settings-section-body">
+ <div class="settings-item">
+ <div class="settings-label">
+ <div class="settings-title">Hunter ID</div>
+ <div class="settings-hint">Your platform username (e.g. your HackerOne handle). ${cfg.bb_hunter_id ? '<span class="badge badge-done">' + escValue(cfg.bb_hunter_id) + '</span>' : '<span class="badge badge-failed">not set</span>'}</div>
+ </div>
+ <div class="settings-control">
+ <input type="text" id="bb-hunter-id-input" value="" placeholder="${cfg.bb_hunter_id ? escValue(cfg.bb_hunter_id) : 'e.g. 0x88'}" class="form-control premium-input">
+ <button class="btn btn-primary" onclick="window.SettingsPage.saveBBHunterID()">Save</button>
+ </div>
+ </div>
+ </div>
+ </div>
+
+ <div class="settings-section" data-tab="platforms">
+ <div class="settings-section-header"> Proxy Pool</div>
+ <div class="settings-section-description">
+ Route scan traffic through SOCKS5/HTTP proxies to bypass geo-restrictions and IP bans.
+ Proxies are health-checked every 5 minutes; a Discord alert fires when all enabled proxies die.
+ </div>
+ <div class="settings-section-body">
+ <div id="proxy-pool-panel" style="padding:8px 24px 16px;">
+ <div style="color:var(--text-muted);font-size:13px;">Loading proxies…</div>
+ </div>
+ </div>
+ </div>
+
+ <div class="settings-section" data-tab="platforms">
  <div class="settings-section-header"> Bug Bounty Platform Accounts</div>
  <div class="settings-section-description">
  Every platform login in one place, stored in the database. Add one or more accounts per
@@ -629,6 +661,7 @@
  updateDirtyBar();
  // Populate the multi-account manager (async — fills the placeholder in-place).
  loadSettingsAccounts();
+ loadProxyPool();
  if (window.BackupUI && isAdmin) window.BackupUI.renderCard('backup-card');
  loadMCPStatus();
  // Populate the Users tab (identity + admin-only user manager), async.
@@ -2198,6 +2231,142 @@
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
+ async function saveBBHunterID() {
+ const el = document.getElementById('bb-hunter-id-input');
+ const val = el ? el.value.trim() : '';
+ if (!val) { window.showToast('info', 'No change', 'Enter your hunter ID.'); return; }
+ try {
+ await postSettings({ bb_hunter_id: val }, 'Hunter ID saved — outgoing requests will include X-Bug-Bounty-Hunter: ' + val);
+ el.value = '';
+ } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+
+ // ── Proxy Pool ──────────────────────────────────────────────────────────────
+ let _proxyEditId = null;
+
+ async function loadProxyPool() {
+ const panel = document.getElementById('proxy-pool-panel');
+ if (!panel) return;
+ try {
+ const res = await fetch('/api/proxies', { headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ if (!res.ok) throw new Error(await res.text());
+ const proxies = await res.json();
+ renderProxyPool(panel, proxies);
+ } catch (e) {
+ panel.innerHTML = `<div style="color:var(--accent-red);padding:8px;">Failed to load proxies: ${escValue(e.message)}</div>`;
+ }
+ }
+
+ function renderProxyPool(panel, proxies) {
+ const statusBadge = (s) => {
+ const cls = s === 'healthy' ? 'badge-done' : s === 'dead' ? 'badge-failed' : 'badge-pending';
+ return `<span class="badge ${cls}">${escValue(s)}</span>`;
+ };
+ const ago = (ts) => {
+ if (!ts) return 'never';
+ const d = Math.floor((Date.now() / 1000 - ts) / 60);
+ if (d < 1) return 'just now';
+ if (d < 60) return d + 'm ago';
+ return Math.floor(d / 60) + 'h ago';
+ };
+ let html = `<div style="display:flex;gap:8px;margin-bottom:12px;">
+ <button class="btn btn-primary" onclick="window.SettingsPage.showProxyForm()">Add Proxy</button>
+ </div>`;
+ html += `<div id="proxy-form-slot"></div>`;
+ if (proxies.length === 0) {
+ html += `<div style="color:var(--text-muted);font-size:13px;padding:8px 0;">No proxies configured. Add a SOCKS5 or HTTP proxy to route scan traffic.</div>`;
+ } else {
+ html += `<table class="data-table" style="width:100%;font-size:13px;"><thead><tr>
+ <th>Label</th><th>URL</th><th>Region</th><th>Status</th><th>Latency</th><th>Checked</th><th>Enabled</th><th></th>
+ </tr></thead><tbody>`;
+ for (const p of proxies) {
+ html += `<tr>
+ <td>${escValue(p.label || '—')}</td>
+ <td style="font-family:monospace;font-size:12px;">${escValue(p.url)}</td>
+ <td>${escValue(p.region || '—')}</td>
+ <td>${statusBadge(p.status)}</td>
+ <td>${p.latency_ms ? p.latency_ms + 'ms' : '—'}</td>
+ <td>${ago(p.last_check)}</td>
+ <td>${p.enabled ? 'On' : 'Off'}</td>
+ <td style="white-space:nowrap;">
+ <button class="btn btn-ghost" style="font-size:11px;" onclick="window.SettingsPage.testProxyItem('${p.id}', this)">Test</button>
+ <button class="btn btn-ghost" style="font-size:11px;" onclick="window.SettingsPage.editProxyItem('${p.id}')">Edit</button>
+ <button class="btn btn-ghost" style="font-size:11px;color:var(--accent-red);" onclick="window.SettingsPage.deleteProxyItem('${p.id}')">Del</button>
+ </td></tr>`;
+ }
+ html += '</tbody></table>';
+ }
+ panel.innerHTML = html;
+ }
+
+ function showProxyForm(editData) {
+ const slot = document.getElementById('proxy-form-slot');
+ if (!slot) return;
+ _proxyEditId = editData ? editData.id : null;
+ slot.innerHTML = `<div style="background:var(--bg-secondary);border-radius:8px;padding:12px;margin-bottom:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+ <div><label style="font-size:11px;color:var(--text-muted);">Label</label><input type="text" id="proxy-label" class="form-control premium-input" value="${escValue(editData?.label || '')}" placeholder="US residential"></div>
+ <div><label style="font-size:11px;color:var(--text-muted);">Region</label><input type="text" id="proxy-region" class="form-control premium-input" value="${escValue(editData?.region || '')}" placeholder="us, eu, asia…"></div>
+ <div style="grid-column:1/-1;"><label style="font-size:11px;color:var(--text-muted);">Proxy URL</label><input type="text" id="proxy-url" class="form-control premium-input" value="${escValue(editData?.url || '')}" placeholder="socks5://user:pass@host:port or http://host:port"></div>
+ <div style="display:flex;align-items:center;gap:8px;">
+ <label style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;"><input type="checkbox" id="proxy-enabled" ${editData?.enabled !== false ? 'checked' : ''}> Enabled</label>
+ </div>
+ <div style="display:flex;gap:8px;justify-content:flex-end;">
+ <button class="btn btn-ghost" onclick="document.getElementById('proxy-form-slot').innerHTML='';">Cancel</button>
+ <button class="btn btn-primary" onclick="window.SettingsPage.saveProxyForm()">${_proxyEditId ? 'Update' : 'Add'}</button>
+ </div>
+ </div>`;
+ }
+
+ async function saveProxyForm() {
+ const label = (document.getElementById('proxy-label')?.value || '').trim();
+ const url = (document.getElementById('proxy-url')?.value || '').trim();
+ const region = (document.getElementById('proxy-region')?.value || '').trim();
+ const enabled = document.getElementById('proxy-enabled')?.checked ?? true;
+ if (!url) { window.showToast('error', 'Error', 'Proxy URL is required.'); return; }
+ const method = _proxyEditId ? 'PATCH' : 'POST';
+ const endpoint = _proxyEditId ? `/api/proxies/${_proxyEditId}` : '/api/proxies';
+ try {
+ const res = await fetch(endpoint, { method, headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + window.state.token }, body: JSON.stringify({ label, url, region, enabled }) });
+ if (!res.ok) throw new Error((await res.json()).error || 'Failed');
+ window.showToast('success', 'Saved', _proxyEditId ? 'Proxy updated.' : 'Proxy added.');
+ _proxyEditId = null;
+ loadProxyPool();
+ } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+
+ async function editProxyItem(id) {
+ try {
+ const res = await fetch('/api/proxies', { headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const proxies = await res.json();
+ const p = proxies.find(x => x.id === id);
+ if (p) showProxyForm(p);
+ } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+
+ async function deleteProxyItem(id) {
+ if (!confirm('Delete this proxy?')) return;
+ try {
+ const res = await fetch(`/api/proxies/${id}`, { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ if (!res.ok) throw new Error('Failed to delete');
+ window.showToast('success', 'Deleted', 'Proxy removed.');
+ loadProxyPool();
+ } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+
+ async function testProxyItem(id, btn) {
+ const orig = btn.textContent;
+ btn.textContent = '…';
+ btn.disabled = true;
+ try {
+ const res = await fetch(`/api/proxies/${id}/test`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const data = await res.json();
+ if (data.status === 'healthy') window.showToast('success', 'Healthy', `${data.latency_ms}ms`);
+ else window.showToast('error', data.status, data.error || 'Probe failed');
+ loadProxyPool();
+ } catch (e) { window.showToast('error', 'Error', e.message); }
+ finally { btn.textContent = orig; btn.disabled = false; }
+ }
+
  async function saveHackAdvisorCreds() {
  const t = document.getElementById('ha-token-input');
  const n = document.getElementById('ha-include-native-input');
@@ -2487,6 +2656,13 @@
  saveBugcrowdToken,
  saveIntigritiToken,
  saveYWHToken,
+ saveBBHunterID,
+ loadProxyPool,
+ showProxyForm,
+ saveProxyForm,
+ editProxyItem,
+ deleteProxyItem,
+ testProxyItem,
  saveHackAdvisorCreds,
  savePDKeys,
  clearPDKeys,

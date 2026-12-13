@@ -199,6 +199,7 @@ func buildConfigPayload() gin.H {
 		// with a DB account no longer shows "not set". This endpoint is public
 		// (read pre-login), so we don't echo the H1 username value either (it's an
 		// identity handle) — just whether it's set.
+		"bb_hunter_id":    strings.TrimSpace(os.Getenv("BB_HUNTER_ID")),
 		"h1_username_set": strings.TrimSpace(os.Getenv("H1_USERNAME")) != "" || accounts.Count("h1") > 0,
 		"h1_token_set":    strings.TrimSpace(os.Getenv("H1_TOKEN")) != "" || accounts.Count("h1") > 0,
 		"bc_token_set":    strings.TrimSpace(os.Getenv("BUGCROWD_TOKEN")) != "" || accounts.Count("bc") > 0,
@@ -250,6 +251,7 @@ type UpdateSettingsBody struct {
 	OpenRouterKey  string `json:"openrouter_key"`
 	OpenCodeKey    string `json:"opencode_key"`
 	GeminiKey      string `json:"gemini_key"`
+	BBHunterID     string `json:"bb_hunter_id"`
 	// Bug-bounty platform credentials. Empty string = "no change" (can't clear a
 	// secret with a blank submit); H1Username is a *string so it can be set/cleared
 	// explicitly. HAIncludeNative is a *bool (present = update).
@@ -537,6 +539,10 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	// (survives redeployments) AND applied live via os.Setenv/.env — see
 	// saveEnvSetting. When any of these change we kick a background Programs-cache
 	// rebuild so the new/updated source shows up without waiting for the next warm cycle.
+	if body.BBHunterID != "" {
+		saveEnvSetting("BB_HUNTER_ID", strings.TrimSpace(body.BBHunterID))
+	}
+
 	platformCredsChanged := false
 	if body.H1Username != nil {
 		saveEnvSetting("H1_USERNAME", strings.TrimSpace(*body.H1Username))
