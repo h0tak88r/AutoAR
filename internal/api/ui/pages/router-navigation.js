@@ -8,11 +8,10 @@
  // non-admins only get its Users tab (change own password).
  const isAdmin = !!(state._me && state._me.role === 'admin');
  const memberHidden = window.MEMBER_HIDDEN_VIEWS || [];
- if (['r2', 'report-templates', 'monitor', 'money'].concat(memberHidden).includes(view) && !isAdmin) {
+ if (['r2', 'report-templates', 'monitor', 'money', 'settings', 'credentials'].concat(memberHidden).includes(view) && !isAdmin) {
  if (typeof window.showToast === 'function') window.showToast('error', 'Admins only', 'That section is restricted to administrators.');
  view = 'overview';
  }
- if (view === 'settings' && !isAdmin) state._settingsTab = 'users';
  state.view = view;
  if (view !== 'scan-detail') {
  state.scanDetailId = null;

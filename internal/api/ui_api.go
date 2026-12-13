@@ -110,7 +110,45 @@ func apiConfigHandler(c *gin.Context) {
 	}
 	out["auth_enabled"] = authOn
 	out["auth_provider"] = "local"
+	if authOn {
+		if role := configRequestRole(c); role != "" && role != "admin" {
+			stripConfigForMember(out)
+		}
+	}
 	c.JSON(http.StatusOK, out)
+}
+
+// configRequestRole extracts the role from the Bearer token without the auth
+// middleware (since /api/config is unauthenticated). Returns "" if no valid token.
+func configRequestRole(c *gin.Context) string {
+	auth := strings.TrimSpace(c.GetHeader("Authorization"))
+	const p = "Bearer "
+	if !strings.HasPrefix(auth, p) {
+		return ""
+	}
+	raw := strings.TrimSpace(auth[len(p):])
+	if raw == "" {
+		return ""
+	}
+	_, role, err := verifyLocalJWTClaims(raw)
+	if err != nil {
+		return ""
+	}
+	return role
+}
+
+// stripConfigForMember removes sensitive fields from the config response for
+// non-admin users. Members only need version, auth state, and their own role.
+func stripConfigForMember(out gin.H) {
+	keep := map[string]bool{
+		"version": true, "auth_enabled": true, "auth_provider": true,
+		"tenant": true, "db_type": true, "mode": true,
+	}
+	for k := range out {
+		if !keep[k] {
+			delete(out, k)
+		}
+	}
 }
 
 // buildConfigPayload assembles the full /api/config body (minus the auth
