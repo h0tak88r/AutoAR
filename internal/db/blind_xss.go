@@ -13,20 +13,20 @@ import (
 // BlindXSSPayload is a configured collector payload. Each payload has its own
 // URL and collect settings; the served JS reads those settings from the API.
 type BlindXSSPayload struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	CollectDOM  bool     `json:"collect_dom"`
-	CollectScreenshot bool `json:"collect_screenshot"`
-	CollectCookies bool  `json:"collect_cookies"`
-	CollectStorage bool  `json:"collect_storage"`
-	CustomJS    string   `json:"custom_js,omitempty"`
-	AllowOrigins []string `json:"allow_origins,omitempty"`
-	DenyOrigins  []string `json:"deny_origins,omitempty"`
-	DedupOn     []string `json:"dedup_on,omitempty"`
-	Paused      bool     `json:"paused"`
-	CreatedAt   int64    `json:"created_at"`
-	UpdatedAt   int64    `json:"updated_at"`
-	FireCount   int      `json:"fire_count"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	CollectDOM        bool     `json:"collect_dom"`
+	CollectScreenshot bool     `json:"collect_screenshot"`
+	CollectCookies    bool     `json:"collect_cookies"`
+	CollectStorage    bool     `json:"collect_storage"`
+	CustomJS          string   `json:"custom_js,omitempty"`
+	AllowOrigins      []string `json:"allow_origins,omitempty"`
+	DenyOrigins       []string `json:"deny_origins,omitempty"`
+	DedupOn           []string `json:"dedup_on,omitempty"`
+	Paused            bool     `json:"paused"`
+	CreatedAt         int64    `json:"created_at"`
+	UpdatedAt         int64    `json:"updated_at"`
+	FireCount         int      `json:"fire_count"`
 }
 
 // BlindXSSReport is a single callback fire from a victim browser.
