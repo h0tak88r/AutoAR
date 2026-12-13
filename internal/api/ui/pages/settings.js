@@ -941,6 +941,8 @@
  const REVEAL_INPUTS = {
  'ai-key-deepseek': 'DEEPSEEK_API_KEY',
  'ai-key-opencode': 'OPENCODE_API_KEY',
+ 'ai-key-opencode-go': 'OPENCODE_GO_API_KEY',
+ 'ai-key-commandcode': 'COMMANDCODE_API_KEY',
  'ai-key-openrouter': 'OPENROUTER_API_KEY',
  'ai-key-zai': 'ZHIPU_API_KEY',
  'ai-key-gemini': 'GEMINI_API_KEY',

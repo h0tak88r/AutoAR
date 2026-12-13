@@ -501,6 +501,10 @@ func SetupAPI() *gin.Engine {
 	// validated in mcpHandle — deliberately not under dashboard auth.
 	r.POST("/mcp", mcpHandle)
 
+	// Blind XSS: public callback + payload serving (victim browsers call these).
+	r.POST("/bxss/c", blindXSSCallback)
+	r.GET("/bxss/p/:id", blindXSSServePayload)
+
 	r.GET("/", serveDashboardUI)
 	// API landing endpoint (non-auth) for health/info checks.
 	r.GET("/api", rootHandler)
@@ -525,7 +529,7 @@ func SetupAPI() *gin.Engine {
 	// section is bookmarkable/shareable with working back/forward (the client
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks"} {
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "blind-xss"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 
@@ -821,6 +825,16 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/report-templates/:name", requireAdmin(), apiGetReportTemplate)
 		apiGroup.POST("/report-templates", requireAdmin(), apiSaveReportTemplate)
 		apiGroup.DELETE("/report-templates/:name", requireAdmin(), apiDeleteReportTemplate)
+
+		// Blind XSS management
+		apiGroup.GET("/bxss/payloads", requireAdmin(), apiListBlindXSSPayloads)
+		apiGroup.POST("/bxss/payloads", requireAdmin(), apiCreateBlindXSSPayload)
+		apiGroup.PATCH("/bxss/payloads/:id", requireAdmin(), apiUpdateBlindXSSPayload)
+		apiGroup.DELETE("/bxss/payloads/:id", requireAdmin(), apiDeleteBlindXSSPayload)
+		apiGroup.POST("/bxss/payloads/:id/toggle", requireAdmin(), apiToggleBlindXSSPayload)
+		apiGroup.GET("/bxss/reports", requireAdmin(), apiListBlindXSSReports)
+		apiGroup.GET("/bxss/reports/:id", requireAdmin(), apiGetBlindXSSReport)
+		apiGroup.DELETE("/bxss/reports/:id", requireAdmin(), apiDeleteBlindXSSReport)
 	}
 
 	// Scan endpoints

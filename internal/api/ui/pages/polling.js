@@ -68,6 +68,7 @@
  case 'report-templates': window.renderReportTemplates(); break;
  case 'money': window.loadMoneyPage(); break;
  case 'tasks': window.loadTasksPage(); break;
+ case 'blind-xss': window.loadBlindXSSPage(); break;
  case 'r2': window.loadR2(state.r2.prefix); break;
  case 'settings': window.loadConfig(); break;
  case 'scan-detail':
