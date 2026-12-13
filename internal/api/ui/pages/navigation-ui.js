@@ -8,6 +8,7 @@
  'cve-radar': 'CVE Radar',
  'findings': 'Findings', 'ports': 'Port Surface',
  keyhacks: 'Keyhacks',
+ 'blind-xss': 'Blind XSS',
  monitor: 'Monitor',    r2: 'R2 Storage', settings: 'Settings',
     'report-templates': 'Report Templates',
     money: 'Money Management',
