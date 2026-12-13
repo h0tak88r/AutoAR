@@ -486,6 +486,8 @@ func SetupAPI() *gin.Engine {
 	}
 
 	reconcileStaleScansOnStartup()
+	reloadProxyPool()
+	startProxyHealthChecker()
 
 	// Backfill findings counts for old completed scans that predate the automatic counter.
 	// Runs in the background so it does not block server startup.
@@ -670,8 +672,8 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/ports", apiListHostPorts)
 		apiGroup.POST("/mcp/rotate-token", requireAdmin(), apiMCPRotateToken)
 		apiGroup.GET("/mcp/status", requireAdmin(), apiMCPStatus)
-		apiGroup.POST("/subdomains/import", apiImportSubdomains)
-		apiGroup.POST("/pipeline/root-scan", apiRunRootPipeline)
+		apiGroup.POST("/subdomains/import", requireAdmin(), apiImportSubdomains)
+		apiGroup.POST("/pipeline/root-scan", requireAdmin(), apiRunRootPipeline)
 		apiGroup.POST("/ai/agent/chat", apiAgentChat)
 		apiGroup.GET("/ai/agent/sessions", apiAgentSessions)
 		apiGroup.DELETE("/ai/agent/sessions", apiAgentResetAll)
@@ -835,40 +837,46 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/bxss/reports", requireAdmin(), apiListBlindXSSReports)
 		apiGroup.GET("/bxss/reports/:id", requireAdmin(), apiGetBlindXSSReport)
 		apiGroup.DELETE("/bxss/reports/:id", requireAdmin(), apiDeleteBlindXSSReport)
+
+		apiGroup.GET("/proxies", requireAdmin(), listProxies)
+		apiGroup.POST("/proxies", requireAdmin(), createProxy)
+		apiGroup.PATCH("/proxies/:id", requireAdmin(), updateProxy)
+		apiGroup.DELETE("/proxies/:id", requireAdmin(), deleteProxy)
+		apiGroup.POST("/proxies/:id/test", requireAdmin(), testProxy)
 	}
 
-	// Scan endpoints
+	// Scan endpoints — launching scans is admin-only; result access uses ownScanOnly.
 	api := r.Group("/scan")
 	api.Use(auth)
 	{
-		api.POST("/domain_run", scanDomainRun)
-		api.POST("/subdomain_run", scanSubdomainRun)
-		api.POST("/subdomains", scanSubdomains)
-		api.POST("/livehosts", scanLivehosts)
-		api.POST("/cnames", scanCnames)
-		api.POST("/urls", scanURLs)
-		api.POST("/js", scanJS)
-		api.POST("/clientside", scanJS)
-		api.POST("/reflection", scanReflection)
-		api.POST("/nuclei", scanNuclei)
-		api.POST("/tech", scanTech)
-		api.POST("/ports", scanPorts)
-		api.POST("/gf", scanGF)
-		api.POST("/dns-takeover", scanDNSTakeover)
-		api.POST("/dns", scanDNS)              // New unified DNS endpoint (supports takeover and dangling-ip)
-		api.POST("/dns-cf1016", scanDNSCF1016) // Cloudflare 1016 dangling DNS scan
-		api.POST("/firebase", scanFirebase)    // Firebase misconfiguration exposure scan
-		api.POST("/mcp-discovery", scanMCPDiscovery)
-		api.POST("/s3", scanS3)
-		api.POST("/js-endpoints", scanJSEndpoints)
-		api.POST("/github", scanGitHub)
-		api.POST("/github_org", scanGitHubOrg)
-		api.POST("/recon", scanRecon)         // Unified asset discovery: subdomains, livehosts, tech, cnames
-		api.POST("/ffuf", scanFFuf)           // FFuf fuzzing
-		api.POST("/backup", scanBackup)       // Backup file discovery
-		api.POST("/misconfig", scanMisconfig) // Cloud misconfiguration scan
-		api.POST("/zerodays", scanZerodays)   // Zerodays scan (CVE-2025-55182 React2Shell, CVE-2025-14847 MongoDB)
-		api.POST("/asr", scanASR)             // Attack Surface Reduction scan
+		api.POST("/domain_run", requireAdmin(), scanDomainRun)
+		api.POST("/subdomain_run", requireAdmin(), scanSubdomainRun)
+		api.POST("/subdomains", requireAdmin(), scanSubdomains)
+		api.POST("/livehosts", requireAdmin(), scanLivehosts)
+		api.POST("/cnames", requireAdmin(), scanCnames)
+		api.POST("/urls", requireAdmin(), scanURLs)
+		api.POST("/js", requireAdmin(), scanJS)
+		api.POST("/clientside", requireAdmin(), scanJS)
+		api.POST("/reflection", requireAdmin(), scanReflection)
+		api.POST("/nuclei", requireAdmin(), scanNuclei)
+		api.POST("/tech", requireAdmin(), scanTech)
+		api.POST("/ports", requireAdmin(), scanPorts)
+		api.POST("/gf", requireAdmin(), scanGF)
+		api.POST("/dns-takeover", requireAdmin(), scanDNSTakeover)
+		api.POST("/dns", requireAdmin(), scanDNS)
+		api.POST("/dns-cf1016", requireAdmin(), scanDNSCF1016)
+		api.POST("/firebase", requireAdmin(), scanFirebase)
+		api.POST("/mcp-discovery", requireAdmin(), scanMCPDiscovery)
+		api.POST("/s3", requireAdmin(), scanS3)
+		api.POST("/js-endpoints", requireAdmin(), scanJSEndpoints)
+		api.POST("/github", requireAdmin(), scanGitHub)
+		api.POST("/github_org", requireAdmin(), scanGitHubOrg)
+		api.POST("/recon", requireAdmin(), scanRecon)
+		api.POST("/ffuf", requireAdmin(), scanFFuf)
+		api.POST("/backup", requireAdmin(), scanBackup)
+		api.POST("/misconfig", requireAdmin(), scanMisconfig)
+		api.POST("/zerodays", requireAdmin(), scanZerodays)
+		api.POST("/asr", requireAdmin(), scanASR)
 		api.GET("/:scan_id/status", ownScanOnly(getScanStatus))
 		api.GET("/:scan_id/results", ownScanOnly(getScanResults))
 		api.GET("/:scan_id/download", ownScanOnly(downloadScanResults))

@@ -8,19 +8,18 @@
 // Monitor. Members see their own scans, triage, assets, the auditors — and the
 // read-only Programs tab (program updates), the one Bug Bounty view they keep.
 const MEMBER_HIDDEN_VIEWS = ['targets', 'program-lookup', 'cve-radar', 'findings', 'ports',
- 'r2', 'report-templates', 'monitor', 'triage', 'ai-agent', 'tasks', 'blind-xss'];
+ 'r2', 'report-templates', 'monitor', 'triage', 'ai-agent', 'tasks', 'blind-xss',
+ 'settings', 'credentials', 'money'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 function applyRoleNav(me) {
  const isAdmin = !!(me && me.role === 'admin');
  const show = (el, on) => { if (el) el.style.display = on ? '' : 'none'; };
- // Settings stays reachable for everyone: non-admins only get its Users tab
- // (change own password).
  ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics'].forEach((id) => show(document.getElementById(id), isAdmin));
- // Reset every role-controlled item on each login. Without this, items hidden
- // for a member stay hidden when an admin subsequently signs in in-place.
  show(document.getElementById('nav-group-system'), isAdmin);
  show(document.getElementById('nav-money'), isAdmin);
+ show(document.getElementById('nav-settings'), isAdmin);
+ show(document.getElementById('nav-credentials'), isAdmin);
  show(document.getElementById('nav-section-workspace'), isAdmin);
  show(document.getElementById('nav-programs'), true);
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));

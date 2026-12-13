@@ -110,7 +110,45 @@ func apiConfigHandler(c *gin.Context) {
 	}
 	out["auth_enabled"] = authOn
 	out["auth_provider"] = "local"
+	if authOn {
+		if role := configRequestRole(c); role != "" && role != "admin" {
+			stripConfigForMember(out)
+		}
+	}
 	c.JSON(http.StatusOK, out)
+}
+
+// configRequestRole extracts the role from the Bearer token without the auth
+// middleware (since /api/config is unauthenticated). Returns "" if no valid token.
+func configRequestRole(c *gin.Context) string {
+	auth := strings.TrimSpace(c.GetHeader("Authorization"))
+	const p = "Bearer "
+	if !strings.HasPrefix(auth, p) {
+		return ""
+	}
+	raw := strings.TrimSpace(auth[len(p):])
+	if raw == "" {
+		return ""
+	}
+	_, role, err := verifyLocalJWTClaims(raw)
+	if err != nil {
+		return ""
+	}
+	return role
+}
+
+// stripConfigForMember removes sensitive fields from the config response for
+// non-admin users. Members only need version, auth state, and their own role.
+func stripConfigForMember(out gin.H) {
+	keep := map[string]bool{
+		"version": true, "auth_enabled": true, "auth_provider": true,
+		"tenant": true, "db_type": true, "mode": true,
+	}
+	for k := range out {
+		if !keep[k] {
+			delete(out, k)
+		}
+	}
 }
 
 // buildConfigPayload assembles the full /api/config body (minus the auth
@@ -199,6 +237,7 @@ func buildConfigPayload() gin.H {
 		// with a DB account no longer shows "not set". This endpoint is public
 		// (read pre-login), so we don't echo the H1 username value either (it's an
 		// identity handle) — just whether it's set.
+		"bb_hunter_id":    strings.TrimSpace(os.Getenv("BB_HUNTER_ID")),
 		"h1_username_set": strings.TrimSpace(os.Getenv("H1_USERNAME")) != "" || accounts.Count("h1") > 0,
 		"h1_token_set":    strings.TrimSpace(os.Getenv("H1_TOKEN")) != "" || accounts.Count("h1") > 0,
 		"bc_token_set":    strings.TrimSpace(os.Getenv("BUGCROWD_TOKEN")) != "" || accounts.Count("bc") > 0,
@@ -250,6 +289,7 @@ type UpdateSettingsBody struct {
 	OpenRouterKey  string `json:"openrouter_key"`
 	OpenCodeKey    string `json:"opencode_key"`
 	GeminiKey      string `json:"gemini_key"`
+	BBHunterID     string `json:"bb_hunter_id"`
 	// Bug-bounty platform credentials. Empty string = "no change" (can't clear a
 	// secret with a blank submit); H1Username is a *string so it can be set/cleared
 	// explicitly. HAIncludeNative is a *bool (present = update).
@@ -537,6 +577,10 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	// (survives redeployments) AND applied live via os.Setenv/.env — see
 	// saveEnvSetting. When any of these change we kick a background Programs-cache
 	// rebuild so the new/updated source shows up without waiting for the next warm cycle.
+	if body.BBHunterID != "" {
+		saveEnvSetting("BB_HUNTER_ID", strings.TrimSpace(body.BBHunterID))
+	}
+
 	platformCredsChanged := false
 	if body.H1Username != nil {
 		saveEnvSetting("H1_USERNAME", strings.TrimSpace(*body.H1Username))
