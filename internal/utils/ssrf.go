@@ -114,11 +114,26 @@ func canonicalProxyAddr(u *url.URL) string {
 // that the transport's own Proxy func chose (operator environment, never the
 // target) are exempt — the proxy is commonly on loopback or a private network.
 func NewPublicTransport() *http.Transport {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
+	base := UnwrapTransport(http.DefaultTransport)
+	if base == nil {
 		base = &http.Transport{Proxy: http.ProxyFromEnvironment}
 	}
 	return newPublicTransport(base.Clone(), base.Proxy)
+}
+
+// UnwrapTransport peels any RoundTripper wrapper (e.g. bbHeaderTransport)
+// to reach the underlying *http.Transport for cloning or TLS config.
+func UnwrapTransport(rt http.RoundTripper) *http.Transport {
+	for {
+		switch v := rt.(type) {
+		case *http.Transport:
+			return v
+		case *bbHeaderTransport:
+			rt = v.base
+		default:
+			return nil
+		}
+	}
 }
 
 func newPublicTransport(tr *http.Transport, proxyFunc func(*http.Request) (*url.URL, error)) *http.Transport {
@@ -151,7 +166,7 @@ func newPublicTransport(tr *http.Transport, proxyFunc func(*http.Request) (*url.
 func NewPublicHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: NewPublicTransport(),
+		Transport: WrapWithBBHeader(NewPublicTransport()),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("too many redirects")

@@ -37,6 +37,7 @@ var persistedEnvKeys = []string{
 	// Claude Code on the admin's own plan (token from `claude setup-token`):
 	// serves only AI calls an admin starts — see brain.WithAdmin.
 	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MODEL",
+	"BB_HUNTER_ID",
 	"H1_USERNAME", "H1_TOKEN",
 	"BUGCROWD_TOKEN", "INTIGRITI_TOKEN", "YWH_TOKEN",
 	"HACKADVISOR_TOKEN", "HACKADVISOR_INCLUDE_NATIVE",
