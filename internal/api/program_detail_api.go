@@ -36,11 +36,34 @@ type programDiscovered struct {
 // for a program the catalog had just learned 34 hosts for.
 //
 // Out-of-scope catalog entries are left out: these are the assets to hunt.
-func programScopeAssets(platform, handle string) []string {
-	assets, _ := db.ListProgramScopeAssets(platform + ":" + handle)
-	if len(assets) > 0 {
-		return assets
+// programScopeAssets returns a program's in-scope assets (every type) and the
+// web ones among them. The synced scope inventory is the source of truth; the
+// legacy program_assets table and the public bounty-targets catalog (which
+// lists only part of a private program's scope) are fallbacks for programs
+// the inventory has never seen.
+func programScopeAssets(platform, handle string) (all, web []string) {
+	if inv, err := db.ListProgramInScopeAssets(platform, handle); err == nil && len(inv) > 0 {
+		seen := map[string]bool{}
+		for _, a := range inv {
+			if a.Asset == "" || seen[a.Asset] {
+				continue
+			}
+			seen[a.Asset] = true
+			all = append(all, a.Asset)
+			if a.TypeClass == "web" || a.TypeClass == "" {
+				web = append(web, a.Asset)
+			}
+		}
+		return all, web
 	}
+	if assets, _ := db.ListProgramScopeAssets(platform + ":" + handle); len(assets) > 0 {
+		return assets, assets
+	}
+	out := programCatalogAssets(platform, handle)
+	return out, out
+}
+
+func programCatalogAssets(platform, handle string) []string {
 	rows, err := db.CatalogProgramsNamed(handle)
 	if err != nil {
 		return []string{}
@@ -129,7 +152,10 @@ func apiProgramDetail(c *gin.Context) {
 	}
 
 	// In-scope assets (domains/wildcards) for this program.
-	assets := programScopeAssets(platform, handle)
+	assets, webAssets := programScopeAssets(platform, handle)
+	if assets == nil {
+		assets = []string{}
+	}
 
 	// Findings for this program. f.program may hold the catalog name or the
 	// handle depending on how it was resolved, so try the name then the handle
@@ -165,7 +191,7 @@ func apiProgramDetail(c *gin.Context) {
 	// handful of cheap queries, not a scan of the whole corpus.
 	disc := programDiscovered{Roots: []programRootCount{}, Sample: []string{}}
 	seenSub := map[string]bool{}
-	for _, root := range programScopeRoots(assets) {
+	for _, root := range programScopeRoots(webAssets) {
 		n, err := db.CountSubdomains(root)
 		if err != nil || n == 0 {
 			continue

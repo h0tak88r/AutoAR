@@ -150,7 +150,7 @@
  if (btn) { btn.disabled = true; btn.textContent = '⟳ Syncing…'; }
  const startedAt = Date.now();
  syncPoll = setInterval(async () => {
- if ((window.state && window.state.view !== 'program-lookup') || Date.now() - startedAt > POLL_MAX_MS) {
+ if ((window.state && window.state.view !== 'programs') || Date.now() - startedAt > POLL_MAX_MS) {
  stopSyncPoll();
  return;
  }

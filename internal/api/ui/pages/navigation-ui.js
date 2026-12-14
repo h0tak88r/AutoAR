@@ -4,7 +4,6 @@
  overview: 'Overview', scans: 'Scans', triage: 'AI Triage', 'ai-agent': 'AI Agent', domains: 'Domains', subdomains: 'Subdomains',
  targets: 'Bug Bounty Targets',
  programs: 'Programs',
- 'program-lookup': 'Program Lookup',
  'cve-radar': 'CVE Radar',
  'findings': 'Findings', 'ports': 'Port Surface',
  keyhacks: 'Keyhacks',

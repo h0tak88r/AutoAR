@@ -8,6 +8,15 @@
  let selectedPayloadFilter = '';
  let selectedReport = null;
 
+ // window.apiFetch/apiPost/apiPatch/apiDelete return parsed JSON and throw
+ // on HTTP errors (they are not fetch()): never call .json() on them.
+ function bxssError(what, e) {
+  if (typeof window.showToast === 'function') window.showToast('error', what, (e && e.message) || String(e));
+ }
+ async function bxssConfirm(msg) {
+  return typeof window.uiConfirm === 'function' ? window.uiConfirm(msg) : confirm(msg);
+ }
+
  async function loadBlindXSSPage() {
   await loadPayloads();
   await loadReports();
@@ -16,20 +25,18 @@
 
  async function loadPayloads() {
   try {
-   const r = await window.apiFetch(`${API}/api/bxss/payloads`);
-   payloads = await r.json();
-  } catch { payloads = []; }
+   payloads = (await window.apiFetch('/api/bxss/payloads')) || [];
+  } catch (e) { payloads = []; bxssError('Could not load payloads', e); }
  }
 
  async function loadReports() {
   try {
-   let url = `${API}/api/bxss/reports?limit=${REPORTS_PER_PAGE}&offset=${(reportsPage - 1) * REPORTS_PER_PAGE}`;
+   let url = `/api/bxss/reports?limit=${REPORTS_PER_PAGE}&offset=${(reportsPage - 1) * REPORTS_PER_PAGE}`;
    if (selectedPayloadFilter) url += `&payload_id=${encodeURIComponent(selectedPayloadFilter)}`;
-   const r = await window.apiFetch(url);
-   const data = await r.json();
+   const data = (await window.apiFetch(url)) || {};
    reports = data.reports || [];
    reportsTotal = data.total || 0;
-  } catch { reports = []; reportsTotal = 0; }
+  } catch (e) { reports = []; reportsTotal = 0; bxssError('Could not load reports', e); }
  }
 
  function render() {
@@ -236,15 +243,15 @@
   }));
   el.querySelectorAll('.bxss-toggle').forEach(btn => btn.addEventListener('click', async e => {
    e.stopPropagation();
-   await window.apiFetch(`${API}/api/bxss/payloads/${btn.dataset.id}/toggle`, { method: 'POST' });
+   try { await window.apiPost(`/api/bxss/payloads/${encodeURIComponent(btn.dataset.id)}/toggle`, {}); } catch (err) { bxssError('Could not pause/resume', err); }
    await loadPayloads();
    document.getElementById('bxss-payloads-list').innerHTML = renderPayloadsList();
    wireEvents();
   }));
   el.querySelectorAll('.bxss-delete-payload').forEach(btn => btn.addEventListener('click', async e => {
    e.stopPropagation();
-   if (!confirm('Delete this payload and all its reports?')) return;
-   await window.apiFetch(`${API}/api/bxss/payloads/${btn.dataset.id}`, { method: 'DELETE' });
+   if (!await bxssConfirm('Delete this payload and all its reports?')) return;
+   try { await window.apiDelete(`/api/bxss/payloads/${encodeURIComponent(btn.dataset.id)}`); } catch (err) { bxssError('Could not delete the payload', err); }
    await loadPayloads();
    await loadReports();
    render();
@@ -253,8 +260,7 @@
    if (e.target.closest('.bxss-delete-report')) return;
    const id = row.dataset.id;
    try {
-    const r = await window.apiFetch(`${API}/api/bxss/reports/${id}`);
-    selectedReport = await r.json();
+    selectedReport = await window.apiFetch(`/api/bxss/reports/${encodeURIComponent(id)}`);
     const d = document.getElementById('bxss-report-detail');
     if (d) { d.style.display = 'block'; d.innerHTML = renderReportDetail(selectedReport); }
     el.querySelector('#bxss-close-detail')?.addEventListener('click', () => {
@@ -262,11 +268,11 @@
      const d = document.getElementById('bxss-report-detail');
      if (d) { d.style.display = 'none'; d.innerHTML = ''; }
     });
-   } catch {}
+   } catch (err) { bxssError('Could not open the report', err); }
   }));
   el.querySelectorAll('.bxss-delete-report').forEach(btn => btn.addEventListener('click', async e => {
    e.stopPropagation();
-   await window.apiFetch(`${API}/api/bxss/reports/${btn.dataset.id}`, { method: 'DELETE' });
+   try { await window.apiDelete(`/api/bxss/reports/${encodeURIComponent(btn.dataset.id)}`); } catch (err) { bxssError('Could not delete the report', err); }
    await loadReports();
    document.getElementById('bxss-reports-list').innerHTML = renderReportsList();
    wireEvents();
@@ -284,11 +290,10 @@
   document.getElementById('bxss-modal-save')?.addEventListener('click', async () => {
    const id = document.getElementById('bxss-modal-save')?.dataset.id;
    const data = readForm();
-   if (id) {
-    await window.apiFetch(`${API}/api/bxss/payloads/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-   } else {
-    await window.apiFetch(`${API}/api/bxss/payloads`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-   }
+   try {
+    if (id) await window.apiPatch(`/api/bxss/payloads/${encodeURIComponent(id)}`, data);
+    else await window.apiPost('/api/bxss/payloads', data);
+   } catch (err) { bxssError('Could not save the payload', err); return; }
    closeModal();
    await loadPayloads();
    document.getElementById('bxss-payloads-list').innerHTML = renderPayloadsList();

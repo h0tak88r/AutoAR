@@ -37,7 +37,10 @@ func mcpProgramInfo(platform, handle string) map[string]any {
 	out := map[string]any{"platform": platform, "handle": handle}
 
 	// Scope assets (in-scope domains/wildcards).
-	assets := programScopeAssets(platform, handle)
+	assets, webAssets := programScopeAssets(platform, handle)
+	if assets == nil {
+		assets = []string{}
+	}
 	out["scope_assets"] = assets
 	out["scope_targets"] = len(assets)
 
@@ -45,7 +48,7 @@ func mcpProgramInfo(platform, handle string) map[string]any {
 	total := 0
 	roots := []map[string]any{}
 	sample := []string{}
-	for _, root := range programScopeRoots(assets) {
+	for _, root := range programScopeRoots(webAssets) {
 		n, err := db.CountSubdomains(root)
 		if err != nil || n == 0 {
 			continue

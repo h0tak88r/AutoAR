@@ -5,11 +5,12 @@
  it: { bg: '#1a1430', border: '#3a2a6a', accent: '#9b8cff', text: '#b3a6ff' },
  ha: { bg: '#2e1020', border: '#5a2040', accent: '#f472b6', text: '#f472b6' },
  sa: { bg: '#10281e', border: '#1f5a42', accent: '#34d399', text: '#34d399' },
+ manual: { bg: '#1e2430', border: '#3a4a60', accent: '#93c5fd', text: '#93c5fd' },
  };
 
- const PLATFORM_LABELS = { h1: 'H1', bc: 'BC', it: 'IT', ha: 'HA', sa: 'SA' };
+ const PLATFORM_LABELS = { h1: 'H1', bc: 'BC', it: 'IT', ha: 'HA', sa: 'SA', manual: 'IMP' };
  // Spelled out wherever there is room: "SA" on its own says nothing.
- const PLATFORM_NAMES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ha: 'HackAdvisor', ywh: 'YesWeHack', sa: 'bugbounty.sa' };
+ const PLATFORM_NAMES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ha: 'HackAdvisor', ywh: 'YesWeHack', sa: 'bugbounty.sa', manual: 'Imported' };
  const STATE_LABELS = {
  public_mode: 'Public',
  soft_launched: 'Private',
