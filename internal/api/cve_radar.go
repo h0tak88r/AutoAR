@@ -695,6 +695,9 @@ func cveRadarPoCRepoVerdict(r cveRadarGHRepo, now time.Time) (ok, trusted bool) 
 	if cveRadarTrustedPoCOwners[owner] {
 		return true, true
 	}
+	if _, blocked := pocBlockedAuthor(owner); blocked {
+		return false, false
+	}
 	if r.Stars >= 1 || (!r.CreatedAt.IsZero() && now.Sub(r.CreatedAt) > cveRadarPoCMinRepoAge) {
 		return true, false
 	}
