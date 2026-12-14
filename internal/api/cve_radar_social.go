@@ -73,12 +73,15 @@ func cveRadarExternalPoCFeeds() map[string]string {
 	}
 	for _, f := range feeds {
 		for cve, link := range f.fn() {
+			if _, blocked := pocBlockedLink(link); blocked {
+				continue // blocklisted author/domain: another source may still confirm it
+			}
 			if _, seen := fresh[cve]; !seen {
 				fresh[cve] = f.label + ": " + cveRadarSafeLink(link)
 			}
 		}
 	}
-	return cveRadarMergeFeedHits(fresh)
+	return pocFilterFeedHits(cveRadarMergeFeedHits(fresh))
 }
 
 // cveRadarFeedHit is one persisted feed signal.

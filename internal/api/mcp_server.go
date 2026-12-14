@@ -499,9 +499,9 @@ func mcpAliasActions(name string) []string {
 // mcpCallTool executes one tool. Errors are tool RESULTS (isError), not
 // transport errors — that's the MCP convention.
 func mcpCallTool(name string, args map[string]any) map[string]any {
-	if name == "blind_xss" {
-		// Reached here only from the in-process AI agent: fail safe to masked output.
-		return mcpBlindXSS(mcpRoleMember, "ai-agent", os.Getenv("AUTOAR_PUBLIC_URL"), args)
+	if fn := mcpRoleTools[name]; fn != nil {
+		// Reached here only from the in-process AI agent: fail safe to member rights.
+		return fn(mcpRoleMember, "ai-agent", os.Getenv("AUTOAR_PUBLIC_URL"), args)
 	}
 	getStr := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
 	getFloat := func(k string, def float64) float64 {
@@ -1465,6 +1465,10 @@ type jsonRPCRequest struct {
 	Params  map[string]any  `json:"params"`
 }
 
+// mcpRoleTools are tools whose output or allowed actions depend on the
+// caller's role; mcpHandle passes the role derived from the bearer token.
+var mcpRoleTools = map[string]func(role, actor, base string, args map[string]any) map[string]any{}
+
 // mcpHandle is the /mcp endpoint: bearer mcp_token, one JSON-RPC per POST.
 func mcpHandle(c *gin.Context) {
 	tok := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
@@ -1522,13 +1526,13 @@ func mcpHandle(c *gin.Context) {
 			resp["result"] = mcpErr(fmt.Errorf("tool %q is not available to this MCP token (member access)", name))
 			break
 		}
-		if name == "blind_xss" {
-			// Role-aware: captured cookies/storage are unmasked only for the admin token.
+		if fn := mcpRoleTools[name]; fn != nil {
+			// Role-aware tools get the bearer-derived role (never an argument).
 			actor := "mcp-admin"
 			if role == mcpRoleMember {
 				actor = "mcp-member:" + mcpMemberLabel(memberID)
 			}
-			resp["result"] = mcpBlindXSS(role, actor, mcpBaseURL(c), args)
+			resp["result"] = fn(role, actor, mcpBaseURL(c), args)
 			break
 		}
 		resp["result"] = mcpCallTool(name, args)

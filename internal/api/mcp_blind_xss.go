@@ -48,6 +48,7 @@ var mcpBlindXSSTool = mcpTool{
 func init() {
 	mcpTools = append(mcpTools, mcpBlindXSSTool)
 	mcpMemberTools["blind_xss"] = true
+	mcpRoleTools["blind_xss"] = mcpBlindXSS
 }
 
 const mcpBXSSDOMMax = 20000
