@@ -131,7 +131,11 @@ func inventoryScopeFor(host string) (triage.Scope, bool) {
 	byProgram := map[string]*verdict{}
 	for _, r := range rows {
 		platform := r.Platform
-		if platform == importedPlatform {
+		// "manual:h1" is a hand-added or imported program's catalog copy,
+		// mirrored into the inventory at startup: the same program as "h1".
+		if code, ok := strings.CutPrefix(platform, importedPlatform+":"); ok && code != "" {
+			platform = code
+		} else if platform == importedPlatform {
 			if importedOn == nil {
 				importedOn = map[string]string{}
 				for _, p := range loadImportedPrograms() {

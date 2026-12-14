@@ -277,3 +277,38 @@ func TestScopeCheckMidLabelWildcard(t *testing.T) {
 		}
 	}
 }
+
+// Startup mirrors an imported program's catalog copy ("manual:h1") into the
+// inventory. That copy loses mid-label exclusions, so it must be judged as the
+// same program as the import, not as a third program that says in scope.
+func TestScopeCheckMergesManualCatalogCopy(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, out := mcpCall(t, r, adminTok, "tools/call", map[string]any{"name": "program_import", "arguments": map[string]any{
+		"action": "import", "programs": []any{map[string]any{"name": "Acme Mirror", "handle": "acme_mirror", "platform": "HackerOne",
+			"url": "https://hackerone.com/acme_mirror", "scope": []any{
+				map[string]any{"asset": "*.acme-mirror.example/*", "type": "URL"},
+				map[string]any{"asset": "boards.*.acme-mirror.example", "type": "URL", "in_scope": false},
+			}}}}}, 1)
+	if text, isErr := mcpRPCText(t, out); isErr {
+		t.Fatalf("import: %s", text)
+	}
+	if _, err := db.BackfillProgramScopeAssets(); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	rows, _ := db.ProgramScopeAssetsCoveringHost("boards.na.acme-mirror.example")
+	var copied bool
+	for _, a := range rows {
+		copied = copied || strings.HasPrefix(a.Platform, "manual:")
+	}
+	if !copied {
+		t.Fatalf("backfill made no manual:* inventory copy: %+v", rows)
+	}
+	for host, want := range map[string]string{
+		"boards.na.acme-mirror.example": "out",
+		"status.acme-mirror.example":    "in",
+	} {
+		if sc := triageScopeFor(host); sc.Status != want || sc.Program != "h1 acme_mirror" {
+			t.Errorf("%s = %+v, want %s from h1 acme_mirror", host, sc, want)
+		}
+	}
+}
