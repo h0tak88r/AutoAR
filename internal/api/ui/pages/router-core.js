@@ -12,7 +12,7 @@
  const VIEW_PATHS = {
  overview: '/ui', scans: '/scans', 'ai-agent': '/ai-agent', monitor: '/monitor', domains: '/domains',
  subdomains: '/subdomains', targets: '/targets', programs: '/programs',
- 'program-lookup': '/program-lookup', 'cve-radar': '/cve-radar', 'findings': '/findings', 'ports': '/ports', keyhacks: '/keyhacks', r2: '/r2',
+ 'cve-radar': '/cve-radar', 'findings': '/findings', 'ports': '/ports', keyhacks: '/keyhacks', r2: '/r2',
  settings: '/settings', 'report-templates': '/report-templates', money: '/money', tasks: '/tasks', 'blind-xss': '/blind-xss',
  };
  function pathForView(view) { return VIEW_PATHS[view] || '/ui'; }
@@ -21,6 +21,7 @@
  if (p === '/' || p === '/ui') return 'overview';
  if (p === '/triage') return 'findings'; // AI Triage merged into Findings
  if (p === '/credentials') return 'programs'; // Credentials merged into Programs (v4.88.0)
+ if (p === '/program-lookup') { window.__programsOpenTab = 'lookup'; return 'programs'; } // Program Lookup merged into Programs
  for (const v in VIEW_PATHS) { if (VIEW_PATHS[v] === p) return v; }
  return null; // unknown path caller defaults to overview
  }

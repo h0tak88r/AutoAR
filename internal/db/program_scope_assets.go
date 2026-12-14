@@ -444,12 +444,19 @@ const backfillProgramScopeAssetSQL = `INSERT INTO program_scope_assets (
 		THEN excluded.last_seen_at ELSE program_scope_assets.last_seen_at END`
 
 func storeProgramScopeAssets(input []ProgramScopeAsset, platform string, authoritative bool) error {
+	return storeProgramScopeAssetsFor(input, platform, "", authoritative)
+}
+
+// storeProgramScopeAssetsFor is storeProgramScopeAssets with an optional handle:
+// an authoritative store with a handle replaces only that program's rows.
+func storeProgramScopeAssetsFor(input []ProgramScopeAsset, platform, handle string, authoritative bool) error {
 	now := time.Now().UTC().Unix()
 	assets := normalizeProgramScopeAssets(input, now, authoritative)
 	if authoritative && strings.TrimSpace(platform) == "" {
 		return errors.New("program scope assets: authoritative platform is required")
 	}
 	platform = strings.ToLower(strings.TrimSpace(platform))
+	handle = strings.ToLower(strings.TrimSpace(handle))
 	return withProgramAssetsTx(func(tx triageConn) error {
 		seen := map[string]bool{}
 		for _, a := range assets {
@@ -460,7 +467,12 @@ func storeProgramScopeAssets(input []ProgramScopeAsset, platform string, authori
 		// same-second timestamp trick is needed.
 		missing := map[int64]bool{}
 		if authoritative {
-			if err := tx.query(`SELECT id, handle, asset_key FROM program_scope_assets WHERE platform = ? AND present = 1`, func(r rowScanner) error {
+			missingQ, missingArgs := `SELECT id, handle, asset_key FROM program_scope_assets WHERE platform = ? AND present = 1`, []any{platform}
+			if handle != "" {
+				missingQ += ` AND handle = ?`
+				missingArgs = append(missingArgs, handle)
+			}
+			if err := tx.query(missingQ, func(r rowScanner) error {
 				var id int64
 				var handle, key string
 				if err := r.Scan(&id, &handle, &key); err != nil {
@@ -471,7 +483,7 @@ func storeProgramScopeAssets(input []ProgramScopeAsset, platform string, authori
 					missing[id] = true
 				}
 				return nil
-			}, platform); err != nil {
+			}, missingArgs...); err != nil {
 				return err
 			}
 		}
@@ -533,6 +545,15 @@ func CountProgramScopeInventory(platform string) (int, error) {
 // and every enabled account fetched successfully.
 func ReplaceProgramScopeInventory(platform string, assets []ProgramScopeAsset) error {
 	return storeProgramScopeAssets(assets, platform, true)
+}
+
+// ReplaceProgramScopeFor applies one program's complete scope: its rows that
+// are not in assets become present=false. Other programs are untouched.
+func ReplaceProgramScopeFor(platform, handle string, assets []ProgramScopeAsset) error {
+	if strings.TrimSpace(handle) == "" {
+		return errors.New("program scope assets: handle is required")
+	}
+	return storeProgramScopeAssetsFor(assets, platform, handle, true)
 }
 
 // MergeProgramScopeInventory adds non-authoritative observations without
@@ -849,4 +870,25 @@ func programAssetSQLTime(v any) int64 {
 		}
 	}
 	return 0
+}
+
+// ListProgramInScopeAssets returns one program's current in-scope assets from
+// the synced scope inventory (every asset type), web first then by asset.
+func ListProgramInScopeAssets(platform, handle string) ([]ProgramScopeAsset, error) {
+	c, err := programScopeAssetsDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []ProgramScopeAsset
+	err = c.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
+		WHERE platform = ? AND lower(handle) = ? AND in_scope = 1 AND present = 1
+		ORDER BY CASE WHEN type_class = 'web' THEN 0 ELSE 1 END, type_class, asset LIMIT 2000`,
+		func(r rowScanner) error {
+			a, err := scanProgramScopeAsset(r)
+			if err == nil {
+				out = append(out, a)
+			}
+			return err
+		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
+	return out, err
 }

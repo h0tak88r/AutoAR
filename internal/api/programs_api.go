@@ -211,7 +211,7 @@ func apiListPrograms(c *gin.Context) {
 
 	// Single-flight + short memo: without a DB every request used to run its
 	// own full live fetch (and include_scope=true thousands of scope calls).
-	allPrograms := append([]ProgramSummary(nil), fetchProgramsLiveShared(platform, bbpOnly, includeScope)...)
+	allPrograms := withImportedPrograms(append([]ProgramSummary(nil), fetchProgramsLiveShared(platform, bbpOnly, includeScope)...), platform)
 	sortPrograms(allPrograms, sortBy)
 	if !isAdmin {
 		redactProgramStats(allPrograms)
@@ -381,7 +381,7 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 // get the rows without the account owner's private stats/account labels.
 func serveProgramsPayload(c *gin.Context, payload programsCachePayload, platform, sortBy string, stale, isAdmin bool) {
 	programs := make([]ProgramSummary, 0, len(payload.Programs))
-	for _, p := range payload.Programs {
+	for _, p := range withImportedPrograms(append([]ProgramSummary(nil), payload.Programs...), platform) {
 		switch platform {
 		case "all", "":
 			programs = append(programs, p)
@@ -407,6 +407,10 @@ func serveProgramsPayload(c *gin.Context, payload programsCachePayload, platform
 			}
 		case "sa", "bugbounty.sa":
 			if p.Platform == "sa" {
+				programs = append(programs, p)
+			}
+		case importedPlatform, "imported":
+			if p.Platform == importedPlatform {
 				programs = append(programs, p)
 			}
 		}

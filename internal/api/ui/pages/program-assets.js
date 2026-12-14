@@ -195,7 +195,7 @@
     const assets = Array.isArray(data.assets) ? data.assets : [];
     if (!assets.length) {
       container.innerHTML = window.emptyState
-        ? window.emptyState('', 'No assets found', 'Adjust the filters or run Sync catalog from Program Lookup to refresh platform scope.')
+        ? window.emptyState('', 'No assets found', 'Adjust the filters or run Sync catalog from Programs → Find program to refresh platform scope.')
         : '<div class="empty-state"><div class="empty-title">No assets found</div></div>';
     } else {
       container.innerHTML = `<div style="overflow-x:auto;">
@@ -328,28 +328,36 @@
     if (summary) summary.textContent = '';
     const status = document.getElementById('program-assets-page-status');
     if (status) status.textContent = '';
-    if (activeTab === 'assets') selectTab('programs');
+    if (activeTab === 'assets' || activeTab === 'lookup') selectTab('programs');
   }
 
   function syncAccess() {
     const allowed = canViewInventory();
-    const button = document.getElementById('programs-tab-assets');
-    if (button) button.style.display = allowed ? '' : 'none';
+    ['assets', 'lookup'].forEach((name) => {
+      const button = document.getElementById(`programs-tab-${name}`);
+      if (button) button.style.display = allowed ? '' : 'none';
+    });
     if (!allowed) clearSessionState();
     return allowed;
   }
 
   function selectTab(tab) {
-    if (tab === 'assets' && !canViewInventory()) {
-      if (window.showToast) window.showToast('error', 'Admins only', 'The raw asset inventory contains private programs and OOS scope.');
+    if ((tab === 'assets' || tab === 'lookup') && !canViewInventory()) {
+      if (window.showToast) window.showToast('error', 'Admins only', 'The raw asset inventory and program lookup contain private programs and OOS scope.');
       return;
     }
-    activeTab = tab === 'assets' ? 'assets' : 'programs';
+    activeTab = tab === 'assets' || tab === 'lookup' ? tab : 'programs';
     const programs = document.getElementById('programs-main-panel');
     const assets = document.getElementById('programs-assets-panel');
+    const lookup = document.getElementById('programs-lookup-panel');
     if (programs) programs.style.display = activeTab === 'programs' ? '' : 'none';
     if (assets) assets.style.display = activeTab === 'assets' ? '' : 'none';
-    ['programs', 'assets'].forEach((name) => {
+    if (lookup) lookup.style.display = activeTab === 'lookup' ? '' : 'none';
+    if (activeTab === 'lookup' && typeof window.loadProgramLookup === 'function') {
+      window.loadProgramLookup();
+      setTimeout(() => document.getElementById('plookup-search')?.focus(), 0);
+    }
+    ['programs', 'assets', 'lookup'].forEach((name) => {
       const button = document.getElementById(`programs-tab-${name}`);
       if (!button) return;
       const selected = activeTab === name;
@@ -377,6 +385,7 @@
     clearSessionState,
     showAssets: () => selectTab('assets'),
     showPrograms: () => selectTab('programs'),
+    showLookup: () => selectTab('lookup'),
     syncAccess,
     isActive,
   };

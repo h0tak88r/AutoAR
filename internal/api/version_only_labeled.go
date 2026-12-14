@@ -94,7 +94,7 @@ func versionOnlyLabeledScope() (hosts []string, programs []db.ProgramIntel) {
 		return true
 	}
 	for _, pi := range labeled {
-		assets, _ := db.ListProgramScopeAssets(pi.Platform + ":" + pi.Program)
+		_, assets := programScopeAssets(pi.Platform, pi.Program) // web assets only: app-store URLs are not hosts
 		if len(assets) == 0 {
 			continue
 		}

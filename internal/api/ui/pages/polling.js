@@ -57,8 +57,11 @@
  // platforms — not just re-read the cached payload. refreshNow() triggers a
  // backend warmer rebuild, then re-renders the table once it's done.
  window.ProgramsPage.refreshNow();
+ if (window.__programsOpenTab && window.ProgramAssetsPage) {
+ const tab = window.__programsOpenTab; window.__programsOpenTab = '';
+ if (tab === 'lookup') window.ProgramAssetsPage.showLookup();
+ }
  break;
- case 'program-lookup': window.loadProgramLookup(); break;
  case 'cve-radar': window.loadCVERadar(); break;
  case 'findings': window.loadFindingsPage(); break;
  case 'ports': window.loadPortsSurface(); break;

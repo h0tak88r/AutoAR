@@ -93,7 +93,6 @@
  <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
  <div class="nav-subitems" id="assets-subnav" role="menu">
- <div class="nav-subitem" id="nav-program-lookup" data-label="Program Lookup" role="menuitem">Program Lookup</div>
  <div class="nav-subitem" id="nav-programs" data-label="Programs" role="menuitem">Programs</div>
  <div class="nav-subitem" id="nav-targets" data-label="Platforms" role="menuitem">Platforms</div>
  <div class="nav-subitem" id="nav-domains" data-label="Domains" role="menuitem">Domains</div>
@@ -538,6 +537,23 @@
  <div style="display:flex;gap:6px;margin-bottom:12px;" role="group" aria-label="Programs view">
  <button id="programs-tab-programs" class="btn btn-primary btn-sm" type="button" aria-pressed="true" onclick="window.ProgramAssetsPage.showPrograms()">Programs</button>
  <button id="programs-tab-assets" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" onclick="window.ProgramAssetsPage.showAssets()">Asset Inventory</button>
+ <button id="programs-tab-lookup" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" onclick="window.ProgramAssetsPage.showLookup()" title="Find the program for a keyword or domain across your accounts and the public aggregator">Find program</button>
+ </div>
+
+ <!-- Program Lookup (merged into Programs): find the program for a keyword or domain. -->
+ <div id="programs-lookup-panel" style="display:none">
+ <div class="view-subtitle" style="margin-bottom:8px">Find the program for a keyword or domain — your accounts (bounty + vulnerability-disclosure) + public aggregator</div>
+ <div class="filter-bar">
+ <input class="search-input" id="plookup-search" placeholder="Company keyword or domain (e.g. acme, api.acme.com)…" autocomplete="off"
+ onkeydown="if(event.key==='Enter'){window.programLookupSearch();}" style="flex:1;min-width:260px;" />
+ <button class="btn btn-primary" onclick="window.programLookupSearch()">Search</button>
+ <button class="btn btn-ghost" id="plookup-sync-btn" onclick="window.programLookupSync()" title="Rebuild the catalog from your accounts + the as93 aggregator">⟳ Sync catalog</button>
+ </div>
+
+ <div id="plookup-status" style="margin-bottom:12px;font-size:12px;color:var(--text-muted);"></div>
+ <div id="plookup-results">
+ <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Search a keyword or domain to find its bug-bounty program</div></div>
+ </div>
  </div>
 
  <div id="programs-main-panel">
@@ -555,6 +571,7 @@
  <option value="ywh">YesWeHack</option>
  <option value="sa">bugbounty.sa</option>
  <option value="ha">HackAdvisor (external)</option>
+ <option value="manual">Imported</option>
  </select>
  <input class="search-input" id="programs-search" placeholder="Search programs or targets…" autocomplete="off" oninput="window.ProgramsPage.onSearch()" />
  <input class="search-input" id="programs-policy-search" placeholder="Policy mentions… e.g. ios, no scanners" title="Search inside program policies (stored from HackerOne's program listing; all words must appear)" autocomplete="off" oninput="window.ProgramsPage.onPolicySearch()" style="max-width:260px;" />
@@ -606,32 +623,11 @@
  <button id="program-assets-next" type="button" class="btn btn-ghost btn-sm" disabled onclick="window.ProgramAssetsPage.nextPage()">Next</button>
  </div>
  </div>
- <div style="margin-top:8px;font-size:11px;color:var(--text-faint);">Inventory reloads are read-only. Use Program Lookup to sync the latest platform scope.</div>
+ <div style="margin-top:8px;font-size:11px;color:var(--text-faint);">Inventory reloads are read-only. Use Find program → Sync catalog to pull the latest platform scope.</div>
  </div>
  </div><!-- /view-programs -->
 
 
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: Program Lookup -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-program-lookup">
- <div class="view-header">
- <h1 class="view-title">Program Lookup</h1>
- <div class="view-subtitle">Find the program for a keyword or domain — your accounts (bounty + vulnerability-disclosure) + public aggregator</div>
- </div>
-
- <div class="filter-bar">
- <input class="search-input" id="plookup-search" placeholder="Company keyword or domain (e.g. acme, api.acme.com)…" autocomplete="off"
- onkeydown="if(event.key==='Enter'){window.programLookupSearch();}" style="flex:1;min-width:260px;" />
- <button class="btn btn-primary" onclick="window.programLookupSearch()">Search</button>
- <button class="btn btn-ghost" id="plookup-sync-btn" onclick="window.programLookupSync()" title="Rebuild the catalog from your accounts + the as93 aggregator">⟳ Sync catalog</button>
- </div>
-
- <div id="plookup-status" style="margin-bottom:12px;font-size:12px;color:var(--text-muted);"></div>
- <div id="plookup-results">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Search a keyword or domain to find its bug-bounty program</div></div>
- </div>
- </div><!-- /view-program-lookup -->
 
  <!-- VIEW: CVE Radar -->
  <!-- ══════════════════════════════════════════════════════════════════ -->

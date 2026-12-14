@@ -1,0 +1,124 @@
+package api
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+const testScopeCSV = `identifier,asset_type,instruction,eligible_for_bounty,eligible_for_submission,availability_requirement,confidentiality_requirement,integrity_requirement,max_severity,system_tags,created_at,updated_at
+*.acme.example,WILDCARD,"",true,true,,,,critical,,2026-03-09 07:03:53 UTC,2026-03-09 07:03:53 UTC
+acme.example,URL,"",true,true,,,,critical,,2026-03-09 07:04:23 UTC,2026-03-09 07:04:23 UTC
+careers.acme.example,URL,"",false,false,,,,critical,,2026-06-09 11:22:45 UTC,2026-06-09 11:25:19 UTC
+https://apps.apple.com/us/app/acme/id1000000001,APPLE_STORE_APP_ID,"",true,true,,,,critical,,2026-11-05 17:28:12 UTC,2026-11-05 17:28:12 UTC
+`
+
+func TestParseScopeCSV(t *testing.T) {
+	rows, err := parseScopeCSV("\ufeff" + testScopeCSV)
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	if rows[2].Asset != "careers.acme.example" || rows[2].InScope == nil || *rows[2].InScope {
+		t.Errorf("out-of-scope row = %+v", rows[2])
+	}
+	if rows[3].Type != "APPLE_STORE_APP_ID" || !*rows[3].InScope {
+		t.Errorf("app row = %+v", rows[3])
+	}
+	if _, err := parseScopeCSV("foo,bar\n1,2\n"); err == nil {
+		t.Error("CSV without an asset column accepted")
+	}
+}
+
+func TestProgramImportMCP(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, memberTok := mcpMemberIssue(t, "import-member")
+	call := func(tok string, args map[string]any) (string, bool) {
+		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "program_import", "arguments": args}, 1)
+		return mcpRPCText(t, out)
+	}
+	programs := []any{
+		map[string]any{"name": "Acme Private", "platform": "HackerOne", "url": "https://hackerone.com/acme_private",
+			"policy": "No automated scanners. Use your @wearehackerone.com alias.", "scope_csv": testScopeCSV},
+		map[string]any{"name": "Beta VDP", "bounty": false, "scope": []any{
+			map[string]any{"asset": "*.beta.example"}, map[string]any{"asset": "admin.beta.example", "in_scope": false}}},
+		map[string]any{"name": "", "handle": ""}, // invalid: reported, does not stop the others
+	}
+
+	// Members can list but not import.
+	if text, isErr := call(memberTok, map[string]any{"action": "import", "programs": programs}); !isErr {
+		t.Fatalf("member import allowed: %s", text)
+	}
+	text, isErr := call(adminTok, map[string]any{"action": "import", "programs": programs})
+	if isErr {
+		t.Fatalf("admin import: %s", text)
+	}
+	var res struct{ Results []importResult }
+	if err := json.Unmarshal([]byte(text), &res); err != nil || len(res.Results) != 3 {
+		t.Fatalf("results: %s", text)
+	}
+	if r0 := res.Results[0]; r0.Handle != "acme_private" || r0.InScope != 3 || r0.OutOfScope != 1 || !r0.Policy || !r0.Created {
+		t.Errorf("acme result = %+v", r0)
+	}
+	if r1 := res.Results[1]; r1.Handle != "beta_vdp" || r1.InScope != 1 || r1.OutOfScope != 1 {
+		t.Errorf("beta result = %+v", r1)
+	}
+	if res.Results[2].Error == "" {
+		t.Error("empty program accepted")
+	}
+
+	// Scope reaches the inventory, the drawer and the policy store.
+	all, web := programScopeAssets(importedPlatform, "acme_private")
+	if len(all) != 3 || len(web) != 2 {
+		t.Errorf("scope all=%v web=%v", all, web)
+	}
+	if pol, ok, _ := db.GetProgramPolicy(importedPlatform, "acme_private"); !ok || !strings.Contains(pol.Policy, "No automated scanners") {
+		t.Errorf("policy = %+v %v", pol, ok)
+	}
+	// The Programs page lists them under "manual" and in "all", never under a platform.
+	if got := withImportedPrograms(nil, "all"); len(got) != 2 {
+		t.Errorf("all listing = %d rows", len(got))
+	}
+	if got := withImportedPrograms(nil, "h1"); len(got) != 0 {
+		t.Errorf("h1 listing includes imported rows: %v", got)
+	}
+	// A real platform sync never removes imported scope.
+	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{{Platform: "h1", Handle: "other", Asset: "x.example", InScope: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := programScopeAssets(importedPlatform, "acme_private"); len(all) != 3 {
+		t.Errorf("h1 sync touched imported scope: %v", all)
+	}
+
+	// Re-import replaces scope (careers removed, new asset added); policy-only update keeps scope.
+	text, _ = call(adminTok, map[string]any{"action": "import", "programs": []any{
+		map[string]any{"name": "Acme Private", "scope": []any{map[string]any{"asset": "*.acme.example"}, map[string]any{"asset": "new.acme.example"}}}}})
+	if !strings.Contains(text, `"created": false`) {
+		t.Errorf("re-import: %s", text)
+	}
+	if all, _ := programScopeAssets(importedPlatform, "acme_private"); len(all) != 2 {
+		t.Errorf("re-imported scope = %v", all)
+	}
+	call(adminTok, map[string]any{"action": "import", "programs": []any{map[string]any{"name": "Acme Private", "policy": "Updated policy"}}})
+	if all, _ := programScopeAssets(importedPlatform, "acme_private"); len(all) != 2 {
+		t.Errorf("policy-only update changed scope: %v", all)
+	}
+
+	// List (member ok) and delete (admin only).
+	if text, isErr := call(memberTok, map[string]any{"action": "list"}); isErr || !strings.Contains(text, "beta_vdp") {
+		t.Errorf("member list: %v %s", isErr, text)
+	}
+	if _, isErr := call(memberTok, map[string]any{"action": "delete", "handle": "beta_vdp"}); !isErr {
+		t.Error("member delete allowed")
+	}
+	if text, isErr := call(adminTok, map[string]any{"action": "delete", "handle": "beta_vdp"}); isErr {
+		t.Fatalf("admin delete: %s", text)
+	}
+	if all, _ := programScopeAssets(importedPlatform, "beta_vdp"); len(all) != 0 {
+		t.Errorf("deleted program still has scope: %v", all)
+	}
+	if got := loadImportedPrograms(); len(got) != 1 || got[0].Handle != "acme_private" {
+		t.Errorf("remaining = %+v", got)
+	}
+}
