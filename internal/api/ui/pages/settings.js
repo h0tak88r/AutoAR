@@ -171,6 +171,29 @@
  <button class="btn btn-primary" onclick="window.SettingsPage.rotateMCP()">Rotate</button>
  </div>
  </div>
+ <div class="settings-item">
+ <div class="settings-label">
+ <div class="settings-title">Member tokens</div>
+ <div class="settings-hint">Limited MCP access for another agent or a teammate: findings, scans, programs, recon, CVEs and coverage only. A member token <strong>cannot</strong> list, read or change settings, API keys, platform accounts, test credentials, leaked secrets or money, and cannot bulk-delete findings. Each token is shown once, stored hashed, and can be revoked on its own.</div>
+ </div>
+ <div class="settings-control">
+ <input type="text" id="mcp-member-label" data-no-dirty="1" maxlength="64" class="form-control premium-input" placeholder="label — who or what uses it">
+ <button class="btn btn-primary" onclick="window.SettingsPage.createMCPMember()">Create</button>
+ </div>
+ </div>
+ <div class="settings-item" id="mcp-member-new" style="display:none">
+ <div class="settings-label">
+ <div class="settings-title">New member token</div>
+ <div class="settings-hint">Copy it now — it is never shown again.</div>
+ </div>
+ <div class="settings-control">
+ <input type="text" id="mcp-member-token-out" readonly class="form-control premium-input" style="font-family:monospace;font-size:12px">
+ <button class="btn btn-secondary" onclick="window.SettingsPage.copyMCPMemberToken()">Copy</button>
+ </div>
+ </div>
+ <div class="settings-item">
+ <div class="settings-value" id="mcp-member-list" style="width:100%">loading…</div>
+ </div>
  </div>
  </div>` : ''}
  <div class="settings-section" data-tab="status">
@@ -1540,6 +1563,7 @@
  const el = ev.target;
  if (!el || !el.tagName) return;
  if (el.id === 'settings-search') return;
+ if (el.dataset && el.dataset.noDirty === '1') return; // action inputs, not stored settings
  if (!/^(INPUT|TEXTAREA)$/.test(el.tagName)) return;
  if (el.readOnly || el.type === 'checkbox' || el.type === 'radio') return;
  const row = el.closest('.settings-item');
@@ -2525,6 +2549,10 @@
  loadMCPStatus,
  rotateMCP,
  copyMCPToken,
+ loadMCPMembers,
+ createMCPMember,
+ revokeMCPMember,
+ copyMCPMemberToken,
  };
 
  // ── MCP Server tab (admin-only) ──────────────────────────────────────────
@@ -2536,7 +2564,8 @@
  try {
  const st = await window.apiFetch('/api/mcp/status');
  const last = st.last_used && st.last_used !== '1970-01-01T00:00:00Z' ? new Date(st.last_used).toLocaleString() : 'never';
- line.innerHTML = 'Endpoint: <b>POST /mcp</b> · tools: <b>' + st.tools + '</b> · token: <b>' + (st.enabled ? 'active' : 'none') + '</b> · last used: <b>' + last + '</b>';
+ line.innerHTML = 'Endpoint: <b>POST /mcp</b> · tools: <b>' + st.tools + '</b> · token: <b>' + (st.enabled ? 'active' : 'none') + '</b> · last used: <b>' + last + '</b>' + (st.member_tools != null ? ' · member tokens: <b>' + st.member_tokens + '</b> (' + st.member_tools + ' tools)' : '');
+ loadMCPMembers();
  } catch (e) {
  line.textContent = 'status unavailable: ' + e.message;
  }
@@ -2576,6 +2605,73 @@
  } catch (e) {
  out.select();
  window.showToast('error', 'Copy blocked', 'The browser refused clipboard access — the token is selected, press ⌘C / Ctrl+C.');
+ }
+ }
+
+ // ── MCP member tokens (admin-only) ────────────────────────────────────────
+ function mcpWhen(ts) {
+ return ts ? new Date(ts * 1000).toLocaleString() : 'never';
+ }
+
+ async function loadMCPMembers() {
+ const box = document.getElementById('mcp-member-list');
+ if (!box) return;
+ try {
+ const r = await window.apiFetch('/api/mcp/member-tokens');
+ const rows = (r.tokens || []).map(m =>
+ '<tr><td>' + escValue(m.label) + '</td><td>' + escValue(mcpWhen(m.created)) + (m.created_by ? ' · ' + escValue(m.created_by) : '') + '</td><td>' + escValue(mcpWhen(m.last_used)) +
+ '</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" data-mcp-revoke="' + escValue(m.id) + '">Revoke</button></td></tr>').join('');
+ box.innerHTML = rows
+ ? '<table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+ : '<span style="color:var(--text-muted);font-size:12px">No member tokens.</span>';
+ box.querySelectorAll('[data-mcp-revoke]').forEach(b => b.addEventListener('click', () => revokeMCPMember(b.getAttribute('data-mcp-revoke'))));
+ } catch (e) {
+ box.textContent = 'member tokens unavailable: ' + e.message;
+ }
+ }
+
+ async function createMCPMember() {
+ const input = document.getElementById('mcp-member-label');
+ const label = input ? input.value.trim() : '';
+ if (!label) {
+ window.showToast('error', 'Label needed', 'Name who or what will use this token.');
+ return;
+ }
+ try {
+ const r = await window.apiPost('/api/mcp/member-tokens', { label });
+ const wrap = document.getElementById('mcp-member-new');
+ const out = document.getElementById('mcp-member-token-out');
+ if (wrap) wrap.style.display = '';
+ if (out) { out.value = r.token || ''; out.focus(); out.select(); }
+ if (input) input.value = '';
+ window.showToast('success', 'Member token created', 'Copy it now — it is shown only here');
+ loadMCPStatus();
+ } catch (e) {
+ window.showToast('error', 'Error', e.message);
+ }
+ }
+
+ async function revokeMCPMember(id) {
+ if (!id || !await window.uiConfirm('Revoke this member token? Clients using it stop working immediately.')) return;
+ try {
+ await window.apiDelete('/api/mcp/member-tokens/' + encodeURIComponent(id));
+ window.showToast('success', 'Revoked', 'Member token revoked');
+ loadMCPStatus();
+ } catch (e) {
+ window.showToast('error', 'Error', e.message);
+ }
+ }
+
+ async function copyMCPMemberToken() {
+ const out = document.getElementById('mcp-member-token-out');
+ const token = out && out.value.trim();
+ if (!token) return;
+ try {
+ await window.ClipboardUtilsPage.copyToClipboard(token);
+ window.showToast('success', 'Copied', 'Member token copied.');
+ } catch (e) {
+ out.select();
+ window.showToast('error', 'Copy blocked', 'The token is selected, press ⌘C / Ctrl+C.');
  }
  }
 })();
