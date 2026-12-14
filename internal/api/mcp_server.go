@@ -499,6 +499,10 @@ func mcpAliasActions(name string) []string {
 // mcpCallTool executes one tool. Errors are tool RESULTS (isError), not
 // transport errors — that's the MCP convention.
 func mcpCallTool(name string, args map[string]any) map[string]any {
+	if name == "blind_xss" {
+		// Reached here only from the in-process AI agent: fail safe to masked output.
+		return mcpBlindXSS(mcpRoleMember, "ai-agent", os.Getenv("AUTOAR_PUBLIC_URL"), args)
+	}
 	getStr := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
 	getFloat := func(k string, def float64) float64 {
 		if f, ok := args[k].(float64); ok {
@@ -1516,6 +1520,15 @@ func mcpHandle(c *gin.Context) {
 		if !mcpToolAllowed(role, name) {
 			auditActor("mcp-member:"+mcpMemberLabel(memberID), "mcp.member.denied", name, "")
 			resp["result"] = mcpErr(fmt.Errorf("tool %q is not available to this MCP token (member access)", name))
+			break
+		}
+		if name == "blind_xss" {
+			// Role-aware: captured cookies/storage are unmasked only for the admin token.
+			actor := "mcp-admin"
+			if role == mcpRoleMember {
+				actor = "mcp-member:" + mcpMemberLabel(memberID)
+			}
+			resp["result"] = mcpBlindXSS(role, actor, mcpBaseURL(c), args)
 			break
 		}
 		resp["result"] = mcpCallTool(name, args)
