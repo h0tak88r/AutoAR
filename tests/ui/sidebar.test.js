@@ -24,9 +24,11 @@ test('sidebar uses explicit workflow categories in reading order', () => {
 
 test('program discovery and every resulting asset view share one group', () => {
   const assets = group('nav-group-assets');
-  for (const id of ['nav-program-lookup', 'nav-programs', 'nav-targets', 'nav-domains', 'nav-subdomains', 'nav-ports']) {
+  for (const id of ['nav-programs', 'nav-targets', 'nav-domains', 'nav-subdomains', 'nav-ports']) {
     assert.ok(assets.includes(`id="${id}"`), `${id} belongs to Programs & Assets`);
   }
+  // Program Lookup is the Programs page's "Find program" tab, not its own entry.
+  assert.equal(sidebar.includes('id="nav-program-lookup"'), false, 'Program Lookup has no sidebar entry of its own');
   assert.match(assets, /data-label="Programs &amp; Assets"/);
   assert.equal(sidebar.includes('id="nav-group-bb"'), false, 'the overlapping Bug Bounty group is removed');
 });
