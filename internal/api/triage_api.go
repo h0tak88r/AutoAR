@@ -112,7 +112,10 @@ func triageScopeFor(host string) triage.Scope {
 // inventoryScopeFor answers from the synced scope inventory (the platforms'
 // own scope for the operator's programs, and imported programs) before the
 // public catalog, which drops or flattens private wildcards. Per program an
-// out-of-scope entry wins; across programs an in-scope one does.
+// out-of-scope entry wins; across programs an in-scope one does. An imported
+// program on a known platform is the same program as its synced copy
+// ("manual riot" from HackerOne is "h1 riot"): the import usually adds the
+// policy's exclusions, so the two are judged together.
 func inventoryScopeFor(host string) (triage.Scope, bool) {
 	rows, err := db.ProgramScopeAssetsCoveringHost(host)
 	if err != nil || len(rows) == 0 {
@@ -123,13 +126,26 @@ func inventoryScopeFor(host string) (triage.Scope, bool) {
 		in    bool
 		key   string
 	}
+	var importedOn map[string]string // imported handle -> platform code
 	var order []string
 	byProgram := map[string]*verdict{}
 	for _, r := range rows {
-		k := strings.ToLower(r.Platform + "|" + r.Handle)
+		platform := r.Platform
+		if platform == importedPlatform {
+			if importedOn == nil {
+				importedOn = map[string]string{}
+				for _, p := range loadImportedPrograms() {
+					importedOn[p.Handle] = importedCatalogPlatform(p.Platform)
+				}
+			}
+			if code := importedOn[strings.ToLower(r.Handle)]; code != "" {
+				platform = code
+			}
+		}
+		k := strings.ToLower(platform + "|" + r.Handle)
 		v := byProgram[k]
 		if v == nil {
-			v = &verdict{label: r.Platform + " " + r.Handle, in: true, key: k}
+			v = &verdict{label: platform + " " + r.Handle, in: true, key: k}
 			byProgram[k] = v
 			order = append(order, k)
 		}
