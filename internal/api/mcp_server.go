@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1465,8 +1464,8 @@ type jsonRPCRequest struct {
 // mcpHandle is the /mcp endpoint: bearer mcp_token, one JSON-RPC per POST.
 func mcpHandle(c *gin.Context) {
 	tok := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
-	want, _ := db.GetSetting(mcpTokenKey)
-	if tok == "" || want == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(want)) != 1 {
+	role, memberID, ok := mcpAuthenticate(tok)
+	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"jsonrpc": "2.0", "error": gin.H{"code": -32001, "message": "invalid or missing MCP token"}, "id": nil})
 		return
 	}
@@ -1481,7 +1480,9 @@ func mcpHandle(c *gin.Context) {
 		return
 	}
 	// last-used is informational: one DB write per minute, not per request.
-	if now := time.Now().UTC().Unix(); now-mcpLastUsedWritten.Load() >= 60 {
+	if role == mcpRoleMember {
+		touchMCPMember(memberID)
+	} else if now := time.Now().UTC().Unix(); now-mcpLastUsedWritten.Load() >= 60 {
 		mcpLastUsedWritten.Store(now)
 		_ = db.SetSetting(mcpLastUsedKey, fmt.Sprintf("%d", now))
 	}
@@ -1502,12 +1503,20 @@ func mcpHandle(c *gin.Context) {
 	case "ping":
 		resp["result"] = gin.H{}
 	case "tools/list":
-		resp["result"] = gin.H{"tools": mcpTools}
+		resp["result"] = gin.H{"tools": mcpToolsFor(role)}
 	case "tools/call":
 		name, _ := req.Params["name"].(string)
 		args, _ := req.Params["arguments"].(map[string]any)
 		if args == nil {
 			args = map[string]any{}
+		}
+		// Checked on the exact name sent, before dispatch: internal action
+		// names (reveal_setting, money_overview, ...) are not on the member
+		// allowlist, so they are refused as well.
+		if !mcpToolAllowed(role, name) {
+			auditActor("mcp-member:"+mcpMemberLabel(memberID), "mcp.member.denied", name, "")
+			resp["result"] = mcpErr(fmt.Errorf("tool %q is not available to this MCP token (member access)", name))
+			break
 		}
 		resp["result"] = mcpCallTool(name, args)
 	default:
@@ -1536,10 +1545,12 @@ func apiMCPStatus(c *gin.Context) {
 	tok, _ := db.GetSetting(mcpTokenKey)
 	last := db.GetSettingInt(mcpLastUsedKey, 0)
 	c.JSON(http.StatusOK, gin.H{
-		"enabled":   tok != "",
-		"last_used": time.Unix(int64(last), 0).UTC().Format(time.RFC3339),
-		"endpoint":  "/mcp",
-		"tools":     len(mcpTools),
+		"enabled":       tok != "",
+		"last_used":     time.Unix(int64(last), 0).UTC().Format(time.RFC3339),
+		"endpoint":      "/mcp",
+		"tools":         len(mcpTools),
+		"member_tokens": len(loadMCPMemberTokens()),
+		"member_tools":  len(mcpToolsFor(mcpRoleMember)),
 	})
 }
 
@@ -1557,6 +1568,7 @@ var mcpDeniedSettings = map[string]bool{
 	"dashboard_user":           true,
 	"dashboard_password":       true,
 	mcpTokenKey:                true,
+	mcpMemberTokensKey:         true,
 	// Human approval of CVE scans is the operator's call, never an agent's.
 	"cve_scan_approval": true,
 }
