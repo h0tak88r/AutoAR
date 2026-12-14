@@ -396,7 +396,14 @@ func TestChangePasswordRevokesThrottlesAudits(t *testing.T) {
 		t.Errorf("auth.change_password audit events = %d, want 1", len(ev))
 	}
 
-	for i := 0; i < loginMaxFails; i++ {
+	// A wrong current password must not look like an expired session: the
+	// dashboard signs the user out on any 401.
+	w = req(t, r, http.MethodPost, "/api/auth/change-password", resp.Token,
+		map[string]string{"old_password": "guess", "new_password": "whatever-123"})
+	if w.Code != http.StatusForbidden {
+		t.Errorf("wrong current password = %d, want 403", w.Code)
+	}
+	for i := 1; i < loginMaxFails; i++ {
 		_ = req(t, r, http.MethodPost, "/api/auth/change-password", resp.Token,
 			map[string]string{"old_password": "guess", "new_password": "whatever-123"})
 	}

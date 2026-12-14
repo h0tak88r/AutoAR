@@ -13,14 +13,16 @@
 
  async function deleteScan(scanID, target = '') {
  const label = target ? ` for ${target}` : '';
- if (!await window.uiConfirm(`Delete this scan record${label} and remove its R2 indexed artifacts?`)) return;
+ if (!await window.uiConfirm(`Delete this scan record${label} and remove its R2 indexed artifacts?`)) return false;
  try {
  await window.apiDelete(`/api/scans/${encodeURIComponent(scanID)}`);
  window.showToast('success', 'Scan deleted', '');
  window.loadStats();
  window.loadScans();
+ return true;
  } catch (e) {
  window.showToast('error', 'Delete failed', e.message);
+ return false;
  }
  }
 

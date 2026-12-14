@@ -1221,7 +1221,7 @@
  ${metricsHTML}
  <section class="tri-sec" id="pd-policy"><h3>Policy</h3><p class="tri-why fx-muted">Loading policy…</p></section>
  <section class="tri-sec"><h3>Discovered subdomains${discTotal ? ' (' + discTotal.toLocaleString() + ')' : ''}</h3>${discoveredHTML}</section>
- <section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>
+ ${d.findings ? `<section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>` : ''}
  ${credsHTML}
  ${admin ? '<section class="tri-sec" id="pd-intel"></section>' : ''}
  </div>

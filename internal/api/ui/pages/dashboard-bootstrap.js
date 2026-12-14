@@ -11,6 +11,15 @@ const MEMBER_HIDDEN_VIEWS = ['targets', 'cve-radar', 'findings', 'ports',
  'r2', 'report-templates', 'monitor', 'triage', 'ai-agent', 'tasks', 'blind-xss'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
+// isAdminUser: true for admins and for open (no-auth) mode, where _me is not
+// loaded. Pages use it to drop controls the server refuses for members (scan
+// delete/edit, R2, domain delete), instead of showing a
+// button that always ends in a 403 toast.
+window.isAdminUser = () => {
+ const me = window.state && window.state._me;
+ return !me || me.role === 'admin';
+};
+
 function applyRoleNav(me) {
  const isAdmin = !!(me && me.role === 'admin');
  const show = (el, on) => { if (el) el.style.display = on ? '' : 'none'; };
@@ -24,6 +33,11 @@ function applyRoleNav(me) {
  show(document.getElementById('nav-section-workspace'), isAdmin);
  show(document.getElementById('nav-programs'), true);
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
+
+ // Static controls on member-visible pages whose API refuses members: the
+ // discovered-assets feed (GET is blocked) and the CNAME retry / subdomain
+ // import buttons (POSTs fail the read-only check).
+ ['discovered-assets-panel', 'retry-cnames-btn', 'import-subs-btn'].forEach((id) => show(document.getElementById(id), isAdmin));
  }
 
  // Drop everything the previous session loaded that a different user must not

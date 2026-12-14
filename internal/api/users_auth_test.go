@@ -341,11 +341,12 @@ func TestViewerCanChangeOwnPassword(t *testing.T) {
 	if !checkPassword(u.PasswordHash, "new-pass-456") {
 		t.Error("password was not updated")
 	}
-	// Wrong old password → 401.
+	// Wrong old password → 403: the session is valid, and a 401 would make
+	// the dashboard sign the user out as "session expired".
 	w = req(t, r, http.MethodPost, "/api/auth/change-password", viewerTok,
 		map[string]string{"old_password": "totally-wrong", "new_password": "another-pass-1"})
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("change-password wrong old = %d, want 401", w.Code)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("change-password wrong old = %d, want 403", w.Code)
 	}
 }
 
