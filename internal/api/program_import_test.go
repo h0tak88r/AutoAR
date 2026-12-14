@@ -240,3 +240,40 @@ func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 		}
 	}
 }
+
+// A mid-label wildcard (boards.*.example) next to a leading wildcard used to
+// share its inventory key and overwrite it: an out-of-scope boards.* made the
+// whole *.example out of scope. Each keeps its own row and verdict now.
+func TestScopeCheckMidLabelWildcard(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, out := mcpCall(t, r, adminTok, "tools/call", map[string]any{"name": "program_import", "arguments": map[string]any{
+		"action": "import", "programs": []any{map[string]any{"name": "Acme Games", "handle": "acme_games", "scope": []any{
+			map[string]any{"asset": "*.acme-arena.example/*", "type": "URL"},
+			map[string]any{"asset": "boards.*.acme-arena.example", "type": "URL", "in_scope": false},
+			map[string]any{"asset": "api-*.acme-edge.example", "type": "URL"},
+		}}}}}, 1)
+	if text, isErr := mcpRPCText(t, out); isErr {
+		t.Fatalf("import: %s", text)
+	}
+	for host, want := range map[string]string{
+		"status.acme-arena.example":      "in",
+		"boards.na.acme-arena.example":   "out",
+		"boards.acme-arena.example":      "in", // boards.* needs a label in place of the *
+		"api-eu.acme-edge.example":       "in",
+		"www.acme-edge.example":          "unknown", // api-* does not widen to *.acme-edge.example
+		"x.boards.na.acme-arena.example": "in",      // * is a single label
+	} {
+		if sc := triageScopeFor(host); sc.Status != want {
+			t.Errorf("%s = %+v, want %s", host, sc, want)
+		}
+	}
+	for asset, want := range map[string]string{
+		"*.acme-arena.example/*":      "*.acme-arena.example",
+		"boards.*.acme-arena.example": "boards.*.acme-arena.example",
+		"https://api-*.acme.example/": "https://api-*.acme.example/",
+	} {
+		if got := db.ProgramScopeAssetKey(db.ProgramScopeAsset{Asset: asset, AssetType: "URL"}); got != want {
+			t.Errorf("key(%s) = %q, want %q", asset, got, want)
+		}
+	}
+}

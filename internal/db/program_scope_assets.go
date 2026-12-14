@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -200,7 +201,7 @@ func programAssetKey(asset string) string {
 // other asset types must never be reinterpreted as URLs.
 func ProgramScopeAssetKey(a ProgramScopeAsset) string {
 	raw := programAssetKey(a.Asset)
-	if NormalizeProgramAssetType(a.AssetType) != ProgramAssetWeb {
+	if NormalizeProgramAssetType(a.AssetType) != ProgramAssetWeb || midLabelWildcard(a.Asset) {
 		return raw
 	}
 	entries := scopemod.CatalogEntries(bbscope.ProgramData{InScope: []bbscope.ScopeElement{{
@@ -565,11 +566,18 @@ func MergeProgramScopeInventory(assets []ProgramScopeAsset) error {
 }
 
 func scanProgramScopeAsset(r rowScanner) (ProgramScopeAsset, error) {
+	return scanProgramScopeAssetWith(r)
+}
+
+// scanProgramScopeAssetWith scans programScopeAssetCols followed by extra
+// columns into extra.
+func scanProgramScopeAssetWith(r rowScanner, extra ...any) (ProgramScopeAsset, error) {
 	var a ProgramScopeAsset
 	var inScope, present any
 	var accounts string
-	err := r.Scan(&a.ID, &a.Platform, &a.Handle, &a.ProgramName, &a.ProgramURL, &a.Asset, &a.AssetType,
-		&a.TypeClass, &inScope, &present, &accounts, &a.FirstSeenAt, &a.LastSeenAt, &a.UpdatedAt)
+	dest := append([]any{&a.ID, &a.Platform, &a.Handle, &a.ProgramName, &a.ProgramURL, &a.Asset, &a.AssetType,
+		&a.TypeClass, &inScope, &present, &accounts, &a.FirstSeenAt, &a.LastSeenAt, &a.UpdatedAt}, extra...)
+	err := r.Scan(dest...)
 	a.InScope, a.Present = truthy(inScope), truthy(present)
 	_ = json.Unmarshal([]byte(accounts), &a.Accounts)
 	a.Accounts = normalizeAccountLabels(a.Accounts)
@@ -894,6 +902,49 @@ func ListProgramInScopeAssets(platform, handle string) ([]ProgramScopeAsset, err
 	return out, err
 }
 
+// midLabelWildcard reports a host pattern with a "*" beyond a leading "*."
+// (boards.*.example.com, api-*.example.com). The catalog form widens it to
+// "*.example.com", so it would share, and overwrite, the real wildcard's row:
+// an out-of-scope boards.* made all of *.example.com out of scope, an
+// in-scope api.* made all of it in scope. Such patterns keep their raw key.
+func midLabelWildcard(asset string) bool {
+	s := strings.ToLower(strings.TrimSpace(asset))
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.Contains(strings.TrimPrefix(s, "*."), "*")
+}
+
+// midLabelPatternRE turns a mid-label wildcard key into a host matcher: each
+// "*" is one or more characters of a single label.
+func midLabelPatternRE(key string) *regexp.Regexp {
+	s := strings.ToLower(key)
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	wildApex := strings.HasPrefix(s, "*.")
+	s = strings.TrimPrefix(s, "*.")
+	parts := strings.Split(s, "*")
+	for i := range parts {
+		parts[i] = regexp.QuoteMeta(parts[i])
+	}
+	expr := strings.Join(parts, `[a-z0-9_-]+`)
+	if wildApex {
+		expr = `(?:[a-z0-9_-]+\.)+` + expr
+	}
+	re, err := regexp.Compile(`^` + expr + `$`)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
 // ProgramScopeAssetsCoveringHost returns the present web inventory rows that
 // cover host: the exact host or a "*.parent" wildcard (a wildcard does not
 // cover its own apex, as in the catalog). Out-of-scope rows are included.
@@ -922,5 +973,28 @@ func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 			}
 			return err
 		}, keys...)
+	if err != nil {
+		return out, err
+	}
+	// Mid-label wildcards (boards.*.example.com) cannot be matched by key:
+	// fetch the ones under the host's last two labels and match them here.
+	if len(labels) >= 2 {
+		suffix := "%." + strings.Join(labels[len(labels)-2:], ".")
+		err = c.query(`SELECT `+programScopeAssetCols+`, asset_key FROM program_scope_assets
+			WHERE present = 1 AND type_class = 'web' AND asset_key LIKE ? AND asset_key LIKE '%*%' LIMIT 500`,
+			func(r rowScanner) error {
+				var key string
+				a, err := scanProgramScopeAssetWith(r, &key)
+				if err != nil {
+					return err
+				}
+				if midLabelWildcard(key) {
+					if re := midLabelPatternRE(key); re != nil && re.MatchString(h) {
+						out = append(out, a)
+					}
+				}
+				return nil
+			}, suffix)
+	}
 	return out, err
 }
