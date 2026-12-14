@@ -102,3 +102,21 @@ func TestWatchMarkerOutput(t *testing.T) {
 		t.Errorf("markers = %q/%q, want [NEW]/[EDIT]", watchMarkerNew, watchMarkerEdit)
 	}
 }
+
+// Standoff via HackAdvisor: timestamp moved, asset set unchanged, but no named
+// latest asset — no evidence any asset was touched, so no "[EDIT] Latest asset: —".
+func TestClassifyWatchNoLatestAssetSkipsEdit(t *testing.T) {
+	before := ProgramSummary{Platform: "ha", Handle: "gov-frgu", SubmissionState: "open",
+		ScopeTargets: 4, LatestTargetUpdatedAt: "2026-12-10T10:00:00Z"}
+	after := before
+	after.LatestTargetUpdatedAt = "2026-12-13T10:00:00Z"
+	if v, _ := classifyWatch(after, programWatchFingerprint(before), true); v != watchSkip {
+		t.Fatalf("timestamp-only bump without a latest asset = %v, want watchSkip", v)
+	}
+	// A real scope change on the same program is still announced.
+	grown := after
+	grown.ScopeTargets = 5
+	if v, _ := classifyWatch(grown, programWatchFingerprint(before), true); v != watchNewScope {
+		t.Fatalf("asset count change = %v, want watchNewScope", v)
+	}
+}

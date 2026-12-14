@@ -971,6 +971,11 @@ const (
 	watchMarkerEdit = "[EDIT]"
 )
 
+// An [EDIT] notice needs a named latest asset: without one (e.g. Standoff
+// programs relayed by HackAdvisor, whose timestamp moves on program-level
+// edits) a moved timestamp with an unchanged asset set says nothing about any
+// asset, so it is skipped silently instead of posting "Latest asset: —".
+//
 // classifyWatch is the pure decision core of the announce paths. prevFP/seen
 // come from the persisted fingerprint map; the returned string is the
 // fingerprint to persist when the update is processed (prevFP for skips).
@@ -993,11 +998,21 @@ func classifyWatch(p ProgramSummary, prevFP string, seen bool) (watchVerdict, st
 		return watchDefer, prevFP
 	case !same:
 		return watchNewScope, merged
-	case programWatchAssetLevel(p.Platform):
+	case programWatchAssetLevel(p.Platform) && watchEditHasAsset(p):
 		return watchAssetTouched, merged
 	default:
 		return watchSkip, merged
 	}
+}
+
+// watchEditHasAsset reports whether an [EDIT] notice could name the touched
+// asset. HackAdvisor-relayed programs (Standoff365, BI.ZONE, ...) move their
+// timestamp on program-level edits, so there only a named latest asset counts.
+func watchEditHasAsset(p ProgramSummary) bool {
+	if strings.TrimSpace(p.LatestTarget) != "" {
+		return true
+	}
+	return len(p.Assets) > 0 && p.Platform != "ha"
 }
 
 // sameWatchScope compares a stored fingerprint with the current snapshot.
