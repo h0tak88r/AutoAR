@@ -65,7 +65,7 @@
      </div>
     </div>
    </div>
-   <div id="bxss-modal-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:1000;display:flex;align-items:center;justify-content:center">
+   <div id="bxss-modal-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:1000;align-items:center;justify-content:center">
     <div class="card" id="bxss-modal" style="padding:20px;width:500px;max-height:80vh;overflow:auto"></div>
    </div>`;
   wireEvents();
