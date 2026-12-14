@@ -201,3 +201,42 @@ func TestScopeCheckReadsInventoryFirst(t *testing.T) {
 		t.Errorf("removed scope still answers: %+v", sc)
 	}
 }
+
+// An imported copy of a synced program adds the policy's exclusions: the two
+// are one program, so its out-of-scope entry wins over the synced wildcard.
+// Unrelated programs still don't veto each other.
+func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+		{Platform: "h1", Handle: "acme", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
+		{Platform: "h1", Handle: "saas", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
+		{Platform: "h1", Handle: "other", Asset: "shop.acme-games.example", AssetType: "URL", InScope: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, out := mcpCall(t, r, adminTok, "tools/call", map[string]any{"name": "program_import", "arguments": map[string]any{
+		"action": "import", "programs": []any{map[string]any{"name": "Acme", "handle": "acme", "platform": "HackerOne",
+			"scope": []any{map[string]any{"asset": "*.acme-games.example"}, map[string]any{"asset": "wiki.acme-games.example", "in_scope": false}}}}}}, 1)
+	if text, isErr := mcpRPCText(t, out); isErr {
+		t.Fatalf("import: %s", text)
+	}
+	if sc := triageScopeFor("wiki.acme-games.example"); sc.Status != "in" || sc.Program != "h1 saas" {
+		// saas also covers it: in-scope there, so in (not acme's exclusion).
+		t.Errorf("wiki with a second covering program = %+v", sc)
+	}
+	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+		{Platform: "h1", Handle: "acme", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
+		{Platform: "h1", Handle: "other", Asset: "shop.acme-games.example", AssetType: "URL", InScope: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]string{
+		"wiki.acme-games.example": "out h1 acme", // the import's exclusion wins over the synced wildcard
+		"api.acme-games.example":  "in h1 acme",
+		"shop.acme-games.example": "in h1 acme", // another program's exclusion does not veto
+	} {
+		if sc := triageScopeFor(host); sc.Status+" "+sc.Program != want {
+			t.Errorf("%s = %+v, want %s", host, sc, want)
+		}
+	}
+}
