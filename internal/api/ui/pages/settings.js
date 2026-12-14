@@ -1577,8 +1577,8 @@
  // Rendered from GET /api/ai/providers (admin-only). Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_KEY_FIELD = { deepseek: 'deepseek_key', opencode: 'opencode_key', 'opencode-go': 'opencode_go_key', commandcode: 'commandcode_key', openrouter: 'openrouter_key', zai: 'zai_key', gemini: 'gemini_key' };
- const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model' };
+ const AI_KEY_FIELD = { deepseek: 'deepseek_key', opencode: 'opencode_key', 'opencode-go': 'opencode_go_key', commandcode: 'commandcode_key', openrouter: 'openrouter_key', zai: 'zai_key', gemini: 'gemini_key', claudecode: 'claude_code_token' };
+ const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', claudecode: 'claude_code_model' };
 
  async function loadAIProviders() {
  const host = document.getElementById('ai-providers-panel');
@@ -1597,8 +1597,11 @@
 
  function renderAIProviders(host, data) {
  const list = Array.isArray(data.providers) ? data.providers : [];
+ // Admin-only providers (Claude Code on the admin's own plan) serve only AI
+ // calls an admin starts, so they are never offered as active or fallback.
+ const shared = list.filter((p) => !p.admin_only);
  const badge = (ok, yes, no) => ok ? `<span class="badge badge-done">${yes}</span>` : `<span class="badge badge-failed">${no}</span>`;
- const options = list.map((p) => `<option value="${escValue(p.id)}" ${p.active ? 'selected' : ''}>${escValue(p.name)}${p.default_choice ? ' — default' : ''}${p.key_set ? '' : ' (no key)'}</option>`).join('');
+ const options = shared.map((p) => `<option value="${escValue(p.id)}" ${p.active ? 'selected' : ''}>${escValue(p.name)}${p.default_choice ? ' — default' : ''}${p.key_set ? '' : ' (no key)'}</option>`).join('');
  const active = list.find((p) => p.active) || {};
  const fallbackIds = String(data.fallback || '').split(',').filter(Boolean);
 
@@ -1608,6 +1611,7 @@
  const id = escValue(p.id);
  const tags = [
  p.active ? '<span class="badge badge-done">active</span>' : '',
+ p.admin_only ? '<span class="badge badge-running" title="Used only for AI you start yourself as an admin: AI review, validate, report, manual triage, agent chat. Members, MCP and background jobs keep the providers above.">admin only</span>' : '',
  p.fallback ? `<span class="badge badge-running">fb ${fallbackIds.indexOf(p.id) + 1}</span>` : '',
  badge(p.key_set, 'key', 'no key'),
  ].join(' ');
@@ -1615,10 +1619,10 @@
  <div class="ai-prov-row">
  <div class="ai-prov-name" title="${escValue(p.name)} — model ${escValue(p.model)}">
  <span>${escValue(p.name)}</span> ${tags}
- ${p.key_url ? `<a class="ai-prov-link" href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">get key</a>` : ''}
+ ${p.key_url ? `<a class="ai-prov-link" href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">${p.admin_only ? 'get token' : 'get key'}</a>` : ''}
  </div>
  <div class="ai-prov-field">
- <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.key_set ? '•••• saved' : 'API key'}" class="form-control premium-input ai-prov-input">
+ <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.key_set ? '•••• saved' : (p.admin_only ? 'claude setup-token' : 'API key')}" class="form-control premium-input ai-prov-input">
  <button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">Save</button>
  </div>
  <div class="ai-prov-field">
@@ -1641,13 +1645,13 @@
  </div>
  <div class="ai-prov-top">
  <label class="ai-prov-label" title="Provider IDs tried in order when the active provider fails. Empty = no fallback. Providers without a key are skipped.">Fallback</label>
- <input type="text" id="ai-fallback-input" value="${escValue(data.fallback || '')}" placeholder="${escValue(list.filter((p) => !p.active).map((p) => p.id).slice(0, 2).join(',') || 'commandcode,opencode-go')}" autocomplete="off" class="form-control premium-input ai-prov-input">
+ <input type="text" id="ai-fallback-input" value="${escValue(data.fallback || '')}" placeholder="${escValue(shared.filter((p) => !p.active).map((p) => p.id).slice(0, 2).join(',') || 'commandcode,opencode-go')}" autocomplete="off" class="form-control premium-input ai-prov-input">
  <button class="btn btn-primary btn-sm" type="button" data-ai-save-fallback="1">Save</button>
- <span class="ai-prov-hint">IDs: ${list.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>
+ <span class="ai-prov-hint">IDs: ${shared.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>
  </div>
  <div class="ai-prov-head"><span>Provider</span><span>API key</span><span>Model (blank = default)</span><span></span></div>
  ${rows}
- <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it.</div>`;
+ <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it.${list.some((p) => p.admin_only) ? ' <strong>Claude Code</strong> runs on your own Claude plan (token from <code>claude setup-token</code>), with no tools: it answers AI you start yourself as an admin first, then falls back to the active provider. Members, MCP and background jobs never use it.' : ''}</div>`;
 
  host.querySelectorAll('[data-ai-save-key]').forEach((b) => b.addEventListener('click', () => saveAIKey(b.dataset.aiSaveKey, b)));
  host.querySelectorAll('[data-ai-save-model]').forEach((b) => b.addEventListener('click', () => saveAIModel(b.dataset.aiSaveModel, b)));

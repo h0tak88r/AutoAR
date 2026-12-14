@@ -87,7 +87,7 @@ func apiGenerateFindingReport(c *gin.Context) {
 		if draft != "" {
 			report, provider = draft, "triage-record"
 		} else {
-			reply, cerr := brain.Complete(context.Background(), reportSpecSystem, evidence,
+			reply, cerr := brain.Complete(c.Request.Context(), reportSpecSystem, evidence,
 				brain.Options{MaxTokens: 4096, Timeout: 3 * time.Minute, Feature: "report"})
 			if cerr == nil && strings.TrimSpace(reply) != "" {
 				report, provider = strings.TrimSpace(reply), "ai"

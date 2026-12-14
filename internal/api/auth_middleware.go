@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -75,6 +76,11 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		}
 		c.Set("auth_sub", sub)
 		c.Set("auth_role", role)
+		if role == roleAdmin {
+			// AI calls made while serving this request may use the admin's own
+			// Claude Code plan (brain.WithAdmin). Open no-auth mode never does.
+			c.Request = c.Request.WithContext(brain.WithAdmin(c.Request.Context()))
+		}
 
 		// Allowlist: only the exact "admin" role may mutate. Every other role
 		// Members (the renamed viewer role) are read-only, except for the

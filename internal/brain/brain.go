@@ -110,6 +110,8 @@ type Provider struct {
 	jsonMode  bool              // accepts response_format {"type":"json_object"}
 	tools     bool              // native function calling (OpenAI "tools")
 	gemini    bool              // Gemini generateContent wire format instead of OpenAI chat
+	adminOnly bool              // serves only calls an admin started; never active or a fallback
+	cli       bool              // runs the local claude CLI instead of an HTTP API
 }
 
 // providers is the registry, in the order the Settings page lists them.
@@ -199,6 +201,7 @@ var providers = []Provider{
 		endpoint:     "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent",
 		gemini:       true,
 	},
+	claudeCodeProvider,
 }
 
 // Providers returns the registry (copy) in display order.
@@ -217,9 +220,13 @@ func ProviderByID(id string) (Provider, bool) {
 	return Provider{}, false
 }
 
+// AdminOnly reports a provider that serves only calls an admin started
+// (Claude Code on the admin's own plan). It is never active or a fallback.
+func (p Provider) AdminOnly() bool { return p.adminOnly }
+
 // Active returns the provider selected by AI_PROVIDER, or DeepSeek.
 func Active() Provider {
-	if p, ok := ProviderByID(os.Getenv(ProviderEnv)); ok {
+	if p, ok := ProviderByID(os.Getenv(ProviderEnv)); ok && !p.adminOnly {
 		return p
 	}
 	p, _ := ProviderByID(DefaultProviderID)
@@ -234,7 +241,7 @@ func Fallbacks() []Provider {
 	var out []Provider
 	for _, id := range strings.Split(os.Getenv(FallbackEnv), ",") {
 		p, ok := ProviderByID(id)
-		if !ok || seen[p.ID] {
+		if !ok || seen[p.ID] || p.adminOnly {
 			continue
 		}
 		seen[p.ID] = true
@@ -262,6 +269,9 @@ func NormalizeFallback(list string) (string, error) {
 		p, ok := ProviderByID(raw)
 		if !ok {
 			return "", fmt.Errorf("unknown provider %q", raw)
+		}
+		if p.adminOnly {
+			return "", fmt.Errorf("%s is admin-only and can't be a fallback", p.ID)
 		}
 		if !seen[p.ID] {
 			seen[p.ID] = true
@@ -327,9 +337,13 @@ func Chat(ctx context.Context, system string, messages []Message, opt Options) (
 
 // ChatReply is Chat with native tool calls (see Options.Tools). It tries the
 // active provider, then each configured fallback (AI_FALLBACK) in turn; the
-// returned error lists every provider's failure.
+// returned error lists every provider's failure. A call an admin started
+// (WithAdmin) tries Claude Code first when its token is saved.
 func ChatReply(ctx context.Context, system string, messages []Message, opt Options) (Reply, error) {
 	chain := Chain()
+	if IsAdmin(ctx) && claudeCodeProvider.Configured() {
+		chain = append([]Provider{claudeCodeProvider}, chain...)
+	}
 	var errs []error
 	for i, p := range chain {
 		if i > 0 && !p.Configured() {
@@ -395,6 +409,9 @@ func (p Provider) Chat(ctx context.Context, system string, messages []Message, o
 
 // ChatReply sends a conversation and returns the text plus native tool calls.
 func (p Provider) ChatReply(ctx context.Context, system string, messages []Message, opt Options) (Reply, error) {
+	if p.cli {
+		return p.claudeCodeReply(ctx, system, messages, opt)
+	}
 	key := p.Key()
 	if key == "" {
 		return Reply{}, fmt.Errorf("%w: %s has no API key — add it in Settings ▸ AI Providers", errNotConfigured, p.Name)

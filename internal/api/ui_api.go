@@ -304,6 +304,9 @@ type UpdateSettingsBody struct {
 	OpenCodeGoModel  *string `json:"opencode_go_model,omitempty"`
 	CommandCodeModel *string `json:"commandcode_model,omitempty"`
 	AIFallback       *string `json:"ai_fallback,omitempty"`
+	// Claude Code (admin-only): the `claude setup-token` token and model alias.
+	ClaudeCodeToken string  `json:"claude_code_token"`
+	ClaudeCodeModel *string `json:"claude_code_model,omitempty"`
 	// Scan phase timeouts (seconds; 0 = unlimited, omit to keep current)
 	TimeoutZerodays  *int `json:"timeout_zerodays,omitempty"`
 	TimeoutNuclei    *int `json:"timeout_nuclei,omitempty"`
@@ -377,8 +380,13 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	// Validate before saving anything so a bad provider ID can't half-apply a request.
 	if body.AIProvider != nil {
-		if _, ok := brain.ProviderByID(*body.AIProvider); !ok {
+		p, ok := brain.ProviderByID(*body.AIProvider)
+		if !ok {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "unknown ai_provider"})
+			return
+		}
+		if p.AdminOnly() {
+			c.JSON(http.StatusBadRequest, gin.H{"error": p.Name + " can't be the active provider: it only serves AI calls an admin starts"})
 			return
 		}
 	}
@@ -525,6 +533,9 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	if body.CommandCodeKey != "" {
 		saveSingleCred("COMMANDCODE_API_KEY", body.CommandCodeKey)
 	}
+	if body.ClaudeCodeToken != "" {
+		saveSingleCred(brain.ClaudeCodeTokenEnv, body.ClaudeCodeToken)
+	}
 	if body.AIFallback != nil {
 		saveEnvSetting(brain.FallbackEnv, aiFallback)
 	}
@@ -655,6 +666,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel("GEMINI_MODEL", body.GeminiModel)
 	saveModel("OPENCODE_GO_MODEL", body.OpenCodeGoModel)
 	saveModel("COMMANDCODE_MODEL", body.CommandCodeModel)
+	saveModel(brain.ClaudeCodeModelEnv, body.ClaudeCodeModel)
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
 	// immediately in this process via os.Setenv (fallback for non-DB reads).
