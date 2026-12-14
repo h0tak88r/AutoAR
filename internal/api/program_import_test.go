@@ -67,6 +67,26 @@ func TestProgramImportMCP(t *testing.T) {
 	if res.Results[2].Error == "" {
 		t.Error("empty program accepted")
 	}
+	// Web scope reaches the catalog (finding attribution, race pass); app ids do not.
+	if res.Results[0].CatalogHosts != 3 || res.Results[1].CatalogHosts != 2 {
+		t.Errorf("catalog hosts = %d, %d", res.Results[0].CatalogHosts, res.Results[1].CatalogHosts)
+	}
+	if m := raceProgramsForHost("x.acme.example"); len(m) != 1 || m[0].Source != "manual:h1" || m[0].Handle != "acme_private" || !m[0].InScope {
+		t.Errorf("catalog match for x.acme.example = %+v", m)
+	}
+	if m := raceProgramsForHost("careers.acme.example"); len(m) != 1 || m[0].InScope {
+		t.Errorf("catalog match for careers.acme.example = %+v", m)
+	}
+	for host, want := range map[string]string{"x.acme.example": "in", "acme.example": "in", "careers.acme.example": "out",
+		"admin.beta.example": "out", "www.beta.example": "in", "unrelated.example": "unknown"} {
+		sc := triageScopeFor(host)
+		if sc.Status != want {
+			t.Errorf("scope_check %s = %+v, want %s", host, sc, want)
+		}
+		if want == "in" && !strings.Contains(sc.Program, "acme_private") && !strings.Contains(sc.Program, "beta_vdp") {
+			t.Errorf("scope_check %s program = %q", host, sc.Program)
+		}
+	}
 
 	// Scope reaches the inventory, the drawer and the policy store.
 	all, web := programScopeAssets(importedPlatform, "acme_private")
@@ -100,9 +120,17 @@ func TestProgramImportMCP(t *testing.T) {
 	if all, _ := programScopeAssets(importedPlatform, "acme_private"); len(all) != 2 {
 		t.Errorf("re-imported scope = %v", all)
 	}
+	if sc := triageScopeFor("careers.acme.example"); sc.Status != "in" {
+		t.Errorf("re-import did not replace catalog scope: careers = %+v", sc)
+	}
 	call(adminTok, map[string]any{"action": "import", "programs": []any{map[string]any{"name": "Acme Private", "policy": "Updated policy"}}})
 	if all, _ := programScopeAssets(importedPlatform, "acme_private"); len(all) != 2 {
 		t.Errorf("policy-only update changed scope: %v", all)
+	}
+	for _, rec := range loadImportedPrograms() {
+		if rec.Handle == "acme_private" && (rec.Platform != "HackerOne" || rec.URL != "https://hackerone.com/acme_private" || !rec.Bounty) {
+			t.Errorf("re-import without platform/url lost them: %+v", rec)
+		}
 	}
 
 	// List (member ok) and delete (admin only).
@@ -118,7 +146,58 @@ func TestProgramImportMCP(t *testing.T) {
 	if all, _ := programScopeAssets(importedPlatform, "beta_vdp"); len(all) != 0 {
 		t.Errorf("deleted program still has scope: %v", all)
 	}
+	if sc := triageScopeFor("www.beta.example"); sc.Status != "unknown" {
+		t.Errorf("deleted program still in the catalog: %+v", sc)
+	}
 	if got := loadImportedPrograms(); len(got) != 1 || got[0].Handle != "acme_private" {
 		t.Errorf("remaining = %+v", got)
+	}
+}
+
+func TestScopeCheckReadsInventoryFirst(t *testing.T) {
+	mcpTestSetup(t)
+	// The operator's synced scope: a wildcard the public catalog does not list.
+	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+		{Platform: "h1", Handle: "acme", Asset: "*.acme-private.example", AssetType: "WILDCARD", InScope: true},
+		{Platform: "h1", Handle: "acme", Asset: "forums.acme-private.example", AssetType: "URL", InScope: false},
+		{Platform: "h1", Handle: "acme", Asset: "com.acme.app", AssetType: "GOOGLE_PLAY_APP_ID", InScope: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A catalog-only program still answers through the catalog.
+	if _, _, err := db.AddManualCatalogProgram("bc", db.CatalogProgram{Handle: "other"}, []db.CatalogDomain{{Domain: "*.other.example", InScope: true}}); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]db.ProgramScopeAsset{
+		"api.acme-private.example":             {Platform: "h1", Handle: "acme", InScope: true},
+		"https://a.b.acme-private.example/x?y": {Platform: "h1", Handle: "acme", InScope: true},
+		"forums.acme-private.example":          {Platform: "h1", Handle: "acme", InScope: false},
+		"acme-private.example":                 {}, // a wildcard does not cover its apex
+		"com.acme.app":                         {}, // app ids are not hosts
+		"www.other.example":                    {Platform: "catalog", InScope: true},
+	} {
+		sc := triageScopeFor(host)
+		switch {
+		case want.Platform == "":
+			if sc.Status != "unknown" {
+				t.Errorf("%s = %+v, want unknown", host, sc)
+			}
+		case want.Platform == "catalog":
+			if sc.Status != "in" || !strings.Contains(sc.Program, "other") {
+				t.Errorf("%s = %+v, want in via the catalog", host, sc)
+			}
+		default:
+			status := map[bool]string{true: "in", false: "out"}[want.InScope]
+			if sc.Status != status || sc.Program != "h1 acme" {
+				t.Errorf("%s = %+v, want %s h1 acme", host, sc, status)
+			}
+		}
+	}
+	// A removed asset no longer answers.
+	if err := db.ReplaceProgramScopeInventory("h1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if sc := triageScopeFor("api.acme-private.example"); sc.Status != "unknown" {
+		t.Errorf("removed scope still answers: %+v", sc)
 	}
 }

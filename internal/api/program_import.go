@@ -195,7 +195,76 @@ type importResult struct {
 	InScope    int    `json:"in_scope"`
 	OutOfScope int    `json:"out_of_scope"`
 	Policy     bool   `json:"policy_saved"`
-	Error      string `json:"error,omitempty"`
+	// CatalogHosts is how many web scope entries scope_check, finding
+	// attribution and the race pass now resolve to this program.
+	CatalogHosts   int    `json:"catalog_hosts"`
+	FindingsLinked int    `json:"findings_linked,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// importHandleOf is the handle an import input is stored under.
+func importHandleOf(p importProgramInput) string {
+	if h := importedSlug(p.Handle); h != "" {
+		return h
+	}
+	return importedSlug(p.Name)
+}
+
+// importedCatalogPlatform maps a platform label (HackerOne, Bugcrowd…) to the
+// catalog's platform code; "" for anything else (self-hosted, VDPs).
+func importedCatalogPlatform(label string) string {
+	switch strings.ToLower(strings.ReplaceAll(strings.TrimSpace(label), " ", "")) {
+	case "hackerone", "h1":
+		return "h1"
+	case "bugcrowd", "bc":
+		return "bc"
+	case "intigriti", "it":
+		return "it"
+	case "yeswehack", "ywh":
+		return "ywh"
+	}
+	return ""
+}
+
+// syncImportedCatalog writes an imported program's web scope to the bounty
+// catalog under its manual source ("manual:h1" …), replacing what it held:
+// scope_check, finding attribution and the race pass read the catalog, not
+// the scope inventory. Findings with no program under its in-scope entries
+// are attributed to it.
+func syncImportedCatalog(rec importedProgram, assets []db.ProgramScopeAsset) (hosts, linked int, err error) {
+	var domains []db.CatalogDomain
+	at := map[string]int{}
+	for _, a := range assets {
+		if db.NormalizeProgramAssetType(a.AssetType) != db.ProgramAssetWeb {
+			continue
+		}
+		e := normalizeScopeEntry(a.Asset)
+		if e == "" {
+			continue
+		}
+		if i, ok := at[e]; ok {
+			if !a.InScope {
+				domains[i].InScope = false // listed both ways: out of scope wins
+			}
+			continue
+		}
+		at[e] = len(domains)
+		domains = append(domains, db.CatalogDomain{Domain: e, InScope: a.InScope})
+	}
+	if _, err := db.SetManualCatalogScope(importedCatalogPlatform(rec.Platform), db.CatalogProgram{
+		Handle: rec.Handle, Company: rec.Name, URL: rec.URL, OffersBounty: rec.Bounty,
+	}, domains); err != nil {
+		return 0, 0, err
+	}
+	invalidateHostProgramCache()
+	var in []string
+	for _, d := range domains {
+		if d.InScope {
+			in = append(in, d.Domain)
+		}
+	}
+	linked, _ = relinkFindingsForScope(in)
+	return len(domains), linked, nil
 }
 
 // importPrograms validates and stores each program; one bad program does not
@@ -217,21 +286,27 @@ func importPrograms(in []importProgramInput, actor string) ([]importResult, erro
 	now := time.Now().Unix()
 	results := make([]importResult, 0, len(in))
 	for _, p := range in {
-		res, rec, err := importOne(p, now, actor)
+		var prev *importedProgram
+		i, exists := idx[importHandleOf(p)]
+		if exists {
+			cp := list[i]
+			prev = &cp
+		} else if len(list) >= importedMaxPrograms {
+			// Checked before anything is stored, so no orphaned scope.
+			results = append(results, importResult{Handle: importHandleOf(p), Name: p.Name,
+				Error: fmt.Sprintf("import limit reached (%d programs)", importedMaxPrograms)})
+			continue
+		}
+		res, rec, err := importOne(p, prev, now, actor)
 		if err != nil {
 			res.Error = err.Error()
 			results = append(results, res)
 			continue
 		}
-		if i, ok := idx[rec.Handle]; ok {
+		if exists {
 			rec.ImportedAt, rec.ImportedBy = list[i].ImportedAt, list[i].ImportedBy
 			list[i] = rec
 		} else {
-			if len(list) >= importedMaxPrograms {
-				res.Error = fmt.Sprintf("import limit reached (%d programs)", importedMaxPrograms)
-				results = append(results, res)
-				continue
-			}
 			res.Created = true
 			idx[rec.Handle] = len(list)
 			list = append(list, rec)
@@ -246,7 +321,9 @@ func importPrograms(in []importProgramInput, actor string) ([]importResult, erro
 	return results, nil
 }
 
-func importOne(p importProgramInput, now int64, actor string) (importResult, importedProgram, error) {
+// importOne stores one program. prev is the stored record on a re-import:
+// fields the call leaves out (platform, url, bounty) keep their values.
+func importOne(p importProgramInput, prev *importedProgram, now int64, actor string) (importResult, importedProgram, error) {
 	name := strings.Join(strings.Fields(p.Name), " ")
 	if r := []rune(name); len(r) > 200 {
 		name = string(r[:200])
@@ -291,7 +368,19 @@ func importOne(p importProgramInput, now int64, actor string) (importResult, imp
 	if r := []rune(platformLabel); len(r) > 40 {
 		platformLabel = string(r[:40])
 	}
-	rec := importedProgram{Handle: handle, Name: name, Platform: platformLabel, URL: url, Bounty: p.Bounty == nil || *p.Bounty,
+	bounty := p.Bounty == nil || *p.Bounty
+	if prev != nil {
+		if platformLabel == "" {
+			platformLabel = prev.Platform
+		}
+		if url == "" {
+			url = prev.URL
+		}
+		if p.Bounty == nil {
+			bounty = prev.Bounty
+		}
+	}
+	rec := importedProgram{Handle: handle, Name: name, Platform: platformLabel, URL: url, Bounty: bounty,
 		ImportedAt: now, UpdatedAt: now, ImportedBy: actor}
 
 	var assets []db.ProgramScopeAsset
@@ -331,6 +420,14 @@ func importOne(p importProgramInput, now int64, actor string) (importResult, imp
 		if err := db.ReplaceProgramScopeFor(importedPlatform, handle, assets); err != nil {
 			return res, rec, fmt.Errorf("save scope: %v", err)
 		}
+		if prev != nil && importedCatalogPlatform(prev.Platform) != importedCatalogPlatform(rec.Platform) {
+			_ = db.DeleteManualCatalogProgram(importedCatalogPlatform(prev.Platform), handle) // moved platform
+		}
+		hosts, linked, err := syncImportedCatalog(rec, assets)
+		if err != nil {
+			return res, rec, fmt.Errorf("save catalog scope: %v", err)
+		}
+		res.CatalogHosts, res.FindingsLinked = hosts, linked
 	} else if inv, err := db.ListProgramInScopeAssets(importedPlatform, handle); err == nil {
 		rec.InScope = len(inv)
 		if len(inv) > 0 {
@@ -359,9 +456,10 @@ func deleteImportedProgram(handle, actor string) (bool, error) {
 	list := loadImportedPrograms()
 	out := list[:0:0]
 	found := false
+	var gone importedProgram
 	for _, p := range list {
 		if p.Handle == handle {
-			found = true
+			found, gone = true, p
 			continue
 		}
 		out = append(out, p)
@@ -372,6 +470,10 @@ func deleteImportedProgram(handle, actor string) (bool, error) {
 	if err := db.ReplaceProgramScopeFor(importedPlatform, handle, nil); err != nil {
 		return false, err
 	}
+	if err := db.DeleteManualCatalogProgram(importedCatalogPlatform(gone.Platform), handle); err != nil {
+		return false, err
+	}
+	invalidateHostProgramCache()
 	if err := saveImportedPrograms(out); err != nil {
 		return false, err
 	}
@@ -384,7 +486,7 @@ func deleteImportedProgram(handle, actor string) (bool, error) {
 var mcpProgramImportTool = mcpTool{
 	Name: "program_import",
 	Description: "Add programs by hand with their scope and policy (private invites, VDPs, self-hosted programs, or a platform scope export). " +
-		"Imported programs appear on the Programs page under \"Imported\" (platform key \"manual\"), their scope feeds the program drawer, programs info and scope_check, and their policy the policy view. " +
+		"Imported programs appear on the Programs page under \"Imported\" (platform key \"manual\"); their scope feeds the program drawer and programs info, their web scope the catalog (scope_check, finding attribution, race pass; findings with no program on those hosts are attributed), and their policy the policy view. " +
 		"action: list | import (programs: [{name, handle?, platform? (label, e.g. HackerOne), url?, bounty?, policy?, scope?: [{asset, type?, in_scope?}], scope_csv?: the platform's scope CSV export text}]; " +
 		"re-importing a handle replaces its scope when scope/scope_csv is given and updates the rest) | delete (handle). import and delete need the admin token.",
 	InputSchema: obj(map[string]any{

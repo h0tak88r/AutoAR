@@ -263,3 +263,39 @@ func AddManualCatalogProgram(platform string, p CatalogProgram, domains []Catalo
 	}
 	return id, added, nil
 }
+
+// SetManualCatalogScope upserts a hand-added program and REPLACES its scope
+// with domains, for an import that carries the program's complete scope
+// (AddManualCatalogProgram merges instead).
+func SetManualCatalogScope(platform string, p CatalogProgram, domains []CatalogDomain) (int64, error) {
+	p.Source = ManualCatalogSourceFor(platform)
+	p.Handle = strings.TrimSpace(p.Handle)
+	if p.Handle == "" {
+		return 0, errors.New("handle is required")
+	}
+	if p.Company == "" {
+		p.Company = p.Handle
+	}
+	id, err := UpsertCatalogProgram(p)
+	if err != nil {
+		return 0, err
+	}
+	return id, ReplaceCatalogDomains(id, domains)
+}
+
+// DeleteManualCatalogProgram removes a hand-added program and its scope; a
+// program that is not there is not an error.
+func DeleteManualCatalogProgram(platform, handle string) error {
+	p, err := catalogProgramAt(ManualCatalogSourceFor(platform), handle)
+	if err != nil || p == nil {
+		return err
+	}
+	if err := ReplaceCatalogDomains(p.ID, nil); err != nil {
+		return err
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`DELETE FROM bbp_catalog_programs WHERE id = ?`, p.ID)
+}

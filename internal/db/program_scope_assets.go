@@ -178,6 +178,7 @@ func programScopeAssetsDB() (triageConn, error) {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_program_scope_assets_updated ON program_scope_assets(updated_at, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_program_scope_assets_filter ON program_scope_assets(platform, type_class, in_scope, present)`,
+		`CREATE INDEX IF NOT EXISTS idx_program_scope_assets_key ON program_scope_assets(asset_key)`,
 	} {
 		if err := c.exec(q); err != nil {
 			return nil, fmt.Errorf("program scope assets schema: %w", err)
@@ -890,5 +891,36 @@ func ListProgramInScopeAssets(platform, handle string) ([]ProgramScopeAsset, err
 			}
 			return err
 		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
+	return out, err
+}
+
+// ProgramScopeAssetsCoveringHost returns the present web inventory rows that
+// cover host: the exact host or a "*.parent" wildcard (a wildcard does not
+// cover its own apex, as in the catalog). Out-of-scope rows are included.
+func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
+	h := NormalizeCatalogHost(host)
+	if h == "" {
+		return nil, nil
+	}
+	labels := strings.Split(h, ".")
+	keys := []any{h}
+	for i := 1; i+2 <= len(labels); i++ {
+		keys = append(keys, "*."+strings.Join(labels[i:], "."))
+	}
+	c, err := programScopeAssetsDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []ProgramScopeAsset
+	err = c.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
+		WHERE present = 1 AND type_class = 'web' AND asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)
+		ORDER BY platform, handle LIMIT 200`,
+		func(r rowScanner) error {
+			a, err := scanProgramScopeAsset(r)
+			if err == nil {
+				out = append(out, a)
+			}
+			return err
+		}, keys...)
 	return out, err
 }
