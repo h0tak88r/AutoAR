@@ -341,9 +341,18 @@ func TestViewerCanChangeOwnPassword(t *testing.T) {
 	if !checkPassword(u.PasswordHash, "new-pass-456") {
 		t.Error("password was not updated")
 	}
+	// Success ends the old sessions, so carry on with the token it returned:
+	// reusing viewerTok gave a 401 from revocation whenever the two calls
+	// straddled a second, which hid what the wrong-password path answers.
+	var resp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Token == "" {
+		t.Fatalf("change-password returned no fresh token: %s", w.Body.String())
+	}
 	// Wrong old password → 403: the session is valid, and a 401 would make
 	// the dashboard sign the user out as "session expired".
-	w = req(t, r, http.MethodPost, "/api/auth/change-password", viewerTok,
+	w = req(t, r, http.MethodPost, "/api/auth/change-password", resp.Token,
 		map[string]string{"old_password": "totally-wrong", "new_password": "another-pass-1"})
 	if w.Code != http.StatusForbidden {
 		t.Errorf("change-password wrong old = %d, want 403", w.Code)
