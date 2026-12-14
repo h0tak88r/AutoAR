@@ -141,6 +141,11 @@ test('Programs view integrates the inventory without duplicate or non-deferred m
   for (const id of ['program-assets-platform-filter', 'program-assets-scope-filter', 'program-assets-type-filter', 'program-assets-account-filter', 'program-assets-present-filter']) {
     assert.ok(view.includes(`id="${id}"`), id);
   }
+  // Program Lookup lives in the Programs view as the "Find program" tab.
+  for (const id of ['programs-tab-lookup', 'programs-lookup-panel', 'plookup-search', 'plookup-results']) {
+    assert.ok(view.includes(`id="${id}"`), `${id} is in the Programs view`);
+  }
+  assert.equal(html.includes('id="view-program-lookup"'), false, 'no separate Program Lookup view');
 });
 
 test('Programs navigation and global Refresh stay read-only on the inventory tab', () => {
