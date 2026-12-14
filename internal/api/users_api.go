@@ -342,7 +342,10 @@ func apiAuthChangePassword(c *gin.Context) {
 	if !checkPassword(u.PasswordHash, body.OldPassword) {
 		loginRecordFailure(lockKey)
 		audit(c, "auth.change_password_failed", u.Username, "wrong current password")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "current password is incorrect"})
+		// 403, not 401: the session is valid. The dashboard treats every 401 as
+		// "session expired" and signs the user out, so a typo here used to drop
+		// them to the login screen without saying why.
+		c.JSON(http.StatusForbidden, gin.H{"error": "current password is incorrect"})
 		return
 	}
 	loginReset(lockKey)

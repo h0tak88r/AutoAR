@@ -24,7 +24,11 @@
  return out;
  }
 
- function r2PrefixesForScan(target, scanType) {
+ // scanId is optional: only the github / github_org prefixes use it, and
+ // they are skipped without one (they used to throw a ReferenceError on an
+ // undefined `scanID`, so Browse R2 did nothing for those scans).
+ function r2PrefixesForScan(target, scanType, scanId) {
+ const sid = String(scanId || '').trim();
  const t = (target || '').trim();
  const st = (scanType || '').toLowerCase();
  const host = targetToHostname(t) || t;
@@ -78,8 +82,8 @@
  if (st === 'github') {
  const slug = t;
  return uniquePrefixList([
- `new-results/${scanID}/`,
- `new-results/${scanID}/github-secrets.json`,
+ sid && `new-results/${sid}/`,
+ sid && `new-results/${sid}/github-secrets.json`,
  `new-results/github/repos/${slug}/`,
  `github/repos/${slug}/`,
  ...domainTriad(host),
@@ -88,8 +92,8 @@
 
  if (st === 'github_org') {
  return uniquePrefixList([
- `new-results/${scanID}/`,
- `new-results/${scanID}/github-secrets.json`,
+ sid && `new-results/${sid}/`,
+ sid && `new-results/${sid}/github-secrets.json`,
  `new-results/github/orgs/${t}/`,
  `github/orgs/${t}/`,
  ]);

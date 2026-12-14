@@ -241,13 +241,13 @@ function uniquePrefixList(prefixes) {
 /**
  * R2 key prefixes to search per scan type (mirrors local new-results/ layout + UploadResultsDirectory results/).
  */
-function r2PrefixesForScan(target, scanType) {
-  return callPageMethod('R2PrefixesPage', 'r2PrefixesForScan', [target, scanType], []);
+function r2PrefixesForScan(target, scanType, scanId) {
+  return callPageMethod('R2PrefixesPage', 'r2PrefixesForScan', [target, scanType, scanId], []);
 }
 
 /** Jump to R2 view and open the first prefix that has objects for this scan type + target. */
-async function browseR2ForScan(target, scanType) {
-  return callPageMethod('DomainR2ActionsPage', 'browseR2ForScan', [target, scanType]);
+async function browseR2ForScan(target, scanType, scanId) {
+  return callPageMethod('DomainR2ActionsPage', 'browseR2ForScan', [target, scanType, scanId]);
 }
 
 async function loadDomainSubdomains(domain) {
