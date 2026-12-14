@@ -114,7 +114,7 @@ func triageScopeFor(host string) triage.Scope {
 // public catalog, which drops or flattens private wildcards. Per program an
 // out-of-scope entry wins; across programs an in-scope one does. An imported
 // program on a known platform is the same program as its synced copy
-// ("manual riot" from HackerOne is "h1 riot"): the import usually adds the
+// ("manual acme" from HackerOne is "h1 acme"): the import usually adds the
 // policy's exclusions, so the two are judged together.
 func inventoryScopeFor(host string) (triage.Scope, bool) {
 	rows, err := db.ProgramScopeAssetsCoveringHost(host)
