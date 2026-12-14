@@ -176,7 +176,9 @@ func sendBlindXSSAlert(payloadName string, r *db.BlindXSSReport) {
 	if r.Cookies != "" {
 		msg += fmt.Sprintf("\n**Cookies:** ```%s```", truncate(r.Cookies, 500))
 	}
-	_ = utils.SendPurposeWebhookErr("findings", msg)
+	// A fire is a hit: it goes to the Scans & Hits channel with the live
+	// nuclei hits, through the same queued, rate-limit-safe sender.
+	utils.SendWebhook(msg)
 }
 
 func truncate(s string, n int) string {

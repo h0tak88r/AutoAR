@@ -483,7 +483,7 @@
  <div class="settings-item">
  <div class="settings-label">
  <div class="settings-title"> Scans &amp; Hits Webhook</div>
- <div class="settings-hint">Scan start/finish events, live nuclei hits, and unauth API-audit summaries. ${whBadge(cfg.webhook_scans_muted || cfg.webhook_mute_all, cfg.webhook_scans_set)}</div>
+ <div class="settings-hint">Scan start/finish events, live nuclei hits, Blind XSS fires, and unauth API-audit summaries. ${whBadge(cfg.webhook_scans_muted || cfg.webhook_mute_all, cfg.webhook_scans_set)}</div>
  </div>
  <div class="settings-control">
  <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_scans_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_scans_muted', this.checked, 'Scans &amp; hits')"> Mute</label>
