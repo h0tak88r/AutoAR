@@ -1727,8 +1727,18 @@
  try { return await fn(); } finally { if (btn) { btn.disabled = false; btn.textContent = orig; } }
  }
 
+ // /api/settings answers 200 even when it refused a value: a credential that
+ // looks like two tokens pasted together is skipped and named in `warnings`.
+ // Callers used to toast "Saved" while the old key stayed in place.
+ function settingsRefused(body) {
+ const w = body && Array.isArray(body.warnings) ? body.warnings.filter(Boolean) : [];
+ return w.length ? w.join('; ') : '';
+ }
+
  async function saveAISetting(payload) {
- await window.apiPost('/api/settings', payload);
+ const res = await window.apiPost('/api/settings', payload);
+ const refused = settingsRefused(res);
+ if (refused) throw new Error(refused);
  try { window.state.config = await window.apiFetch('/api/config'); } catch (_) { /* non-fatal */ }
  await loadAIProviders();
  }
@@ -1966,7 +1976,10 @@
  async function postSettings(payload, successMsg) {
  const headers = await window.buildAuthHeaders({ 'Content-Type': 'application/json' });
  const res = await fetch('/api/settings', { method: 'POST', headers, body: JSON.stringify(payload) });
- if (!res.ok) throw new Error('Failed to update server config');
+ const body = await res.json().catch(() => null);
+ if (!res.ok) throw new Error((body && body.error) || 'Failed to update server config');
+ const refused = settingsRefused(body);
+ if (refused) throw new Error(refused);
  window.showToast('success', 'Saved!', successMsg);
  try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch (_) {}
  }

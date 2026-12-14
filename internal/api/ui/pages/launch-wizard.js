@@ -28,7 +28,7 @@
  { id: 'dns-takeover', cat: 'Subdomain intel', title: 'DNS Takeover', accent: '#f87171', badge: 'per-domain',
  blurb: 'Check a domain subdomains for takeover-able DNS records.' },
  { id: 'dns', cat: 'Subdomain intel', title: 'DNS (unified)', accent: '#a3e635', badge: 'per-domain',
- blurb: 'Unified DNS scan: takeover + dangling-IP checks.' },
+ blurb: 'Unified DNS scan: pick takeover or dangling-IP checks.' },
  // ── Content & params ──
  { id: 'urls', cat: 'Content & params', title: 'URL Collection', accent: '#60a5fa', badge: 'per-domain',
  blurb: 'Wayback/common-crawl/alpha queue URL harvesting for a domain.' },
@@ -106,7 +106,7 @@
  livehosts: domainForm,
  cnames: domainForm,
  'dns-takeover': domainForm,
- dns: domainForm,
+ dns: () => domainForm() + select('wiz-dns-type', [['takeover', 'Takeover'], ['dangling-ip', 'Dangling IP']], 'width:180px'),
  urls: domainForm,
  js: domainForm,
  'js-endpoints': domainForm,
@@ -122,7 +122,8 @@
  check('wiz-z-smarty', 'Smarty cache-poisoning (CVE-2026-82531)') +
  check('wiz-z-zammad', 'Zammad WS session disclosure (CVE-2026-102489)') +
  check('wiz-z-php2shell', 'php2shell session-fixation (CVE-2026-109618/19)'),
- asr: () => domainForm() + select('wiz-mode', [['2', 'mode 2 (default)'], ['0', 'mode 0'], ['1', 'mode 1']], 'width:180px'),
+ // scanASR takes modes 1-5 and defaults to 5; "mode 0" used to run 5.
+ asr: () => domainForm() + select('wiz-mode', [['5', 'mode 5 (deepest, default)'], ['4', 'mode 4'], ['3', 'mode 3'], ['2', 'mode 2'], ['1', 'mode 1 (fastest)']], 'width:220px'),
  'nuclei-domain': () => domainForm() + select('wiz-mode', NUCLEI_MODES, 'width:260px'),
  s3: () => input('wiz-bucket', 'Bucket name (without s3://)') + input('wiz-region', 'Region (default us-east-1)'),
  github: () => input('wiz-repo', 'Repository (owner/name)'),
@@ -269,10 +270,15 @@
  endpoint = '/scan/nuclei';
  payload = { domain, mode: val('wiz-mode') || 'full' };
  break;
+ case 'dns':
+ if (!domain) throw new Error('Domain is required');
+ endpoint = '/scan/dns';
+ payload = { domain, dns_type: val('wiz-dns-type') || 'takeover' };
+ break;
  case 'asr':
  if (!domain) throw new Error('Domain is required');
  endpoint = '/scan/asr';
- payload = { domain, mode: val('wiz-mode') || '2' };
+ payload = { domain, mode: val('wiz-mode') || '5' };
  break;
  case 's3':
  if (!val('wiz-bucket')) throw new Error('Bucket name is required');

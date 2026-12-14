@@ -160,14 +160,18 @@ func apiProgramDetail(c *gin.Context) {
 	// Findings for this program. f.program may hold the catalog name or the
 	// handle depending on how it was resolved, so try the name then the handle
 	// and report whichever matches (the drawer jumps to Findings with that value).
+	// Admins only: members can read this drawer but not /api/findings, so the
+	// block used to hand them finding titles plus a "View all" button the
+	// router then refused.
+	isAdmin := requestIsAdmin(c)
 	recent := []programDetailFinding{}
 	findingsCount := 0
 	matchedProg := name
 	tryVals := []string{}
-	if name != "" {
+	if isAdmin && name != "" {
 		tryVals = append(tryVals, name)
 	}
-	if handle != "" && !strings.EqualFold(handle, name) {
+	if isAdmin && handle != "" && !strings.EqualFold(handle, name) {
 		tryVals = append(tryVals, handle)
 	}
 	for _, pv := range tryVals {
@@ -235,11 +239,13 @@ func apiProgramDetail(c *gin.Context) {
 		"assets":        assets,
 		"scope_targets": len(assets),
 		"discovered":    disc,
-		"findings": gin.H{
+	}
+	if isAdmin {
+		out["findings"] = gin.H{
 			"count":         findingsCount,
 			"recent":        recent,
 			"program_value": matchedProg,
-		},
+		}
 	}
 
 	// Hall-of-Fame intelligence (labels + notes + evidence). Not a secret, but

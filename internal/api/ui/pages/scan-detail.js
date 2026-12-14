@@ -139,13 +139,14 @@
  }
  if (apiA) apiA.style.display = 'none';
  const r2DetailBtn = document.getElementById('scan-detail-r2-btn');
+ const detailAdmin = !window.isAdminUser || window.isAdminUser();
  if (r2DetailBtn) {
- if (st) {
+ if (st && detailAdmin) {
  r2DetailBtn.style.display = 'inline-flex';
  if (target) {
  r2DetailBtn.disabled = false;
  r2DetailBtn.title = 'Browse scan artifacts in R2';
- r2DetailBtn.onclick = () => window.browseR2ForScan(target, st);
+ r2DetailBtn.onclick = () => window.browseR2ForScan(target, st, scanId);
  } else {
  r2DetailBtn.disabled = true;
  r2DetailBtn.title = 'Target is unavailable for this scan record';
@@ -200,9 +201,11 @@
  }
  const deleteDetailBtn = document.getElementById('scan-detail-delete-btn');
  if (deleteDetailBtn) {
+ deleteDetailBtn.style.display = detailAdmin ? '' : 'none';
  deleteDetailBtn.onclick = async () => {
- await window.deleteScan(scanId, target);
- navigateTo('overview');
+ // Leave only if the scan is gone: a cancelled confirm or a failed delete
+ // used to jump to Overview as if it had worked.
+ if (await window.deleteScan(scanId, target)) navigateTo('overview');
  };
  }
 
@@ -1216,7 +1219,12 @@
  else { standardView.style.display = 'block'; assetsView.style.display = 'none'; urlsView.style.display = 'none'; _currentPage = 1; renderBody(); }
  };
 
- const showAssetsView = async () => { if (_assetsCache) { renderAssetsGrid(assetsContent, _assetsCache); return; } if (_assetsLoading) return; _assetsLoading = true; assetsContent.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted)">Building asset inventory…</div>'; try { const data = await apiFetch(`/api/scans/${encodeURIComponent(scanId)}/results/assets`); _assetsCache = data.assets || []; renderAssetsGrid(assetsContent, _assetsCache); } catch (e) { assetsContent.innerHTML = `<div style="padding:24px;color:var(--accent-red)">Failed: ${esc(e.message)}</div>`; } finally { _assetsLoading = false; } };
+ // The endpoint pages at 100 by default (max 1000) and the grid has no pager:
+ // ask for the max and say so when the scan has more, instead of silently
+ // showing the first 100 hosts as if they were all of them.
+ let _assetsTotal = 0;
+ const renderAssetsWithNote = () => { renderAssetsGrid(assetsContent, _assetsCache); if (_assetsTotal > _assetsCache.length) assetsContent.insertAdjacentHTML('afterbegin', `<div style="padding:8px 12px;font-size:12px;color:var(--text-muted)">Showing the first ${_assetsCache.length.toLocaleString()} of ${_assetsTotal.toLocaleString()} hosts.</div>`); };
+ const showAssetsView = async () => { if (_assetsCache) { renderAssetsWithNote(); return; } if (_assetsLoading) return; _assetsLoading = true; assetsContent.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted)">Building asset inventory…</div>'; try { const data = await apiFetch(`/api/scans/${encodeURIComponent(scanId)}/results/assets?per_page=1000`); _assetsCache = data.assets || []; _assetsTotal = Number(data.total) || _assetsCache.length; renderAssetsWithNote(); } catch (e) { assetsContent.innerHTML = `<div style="padding:24px;color:var(--accent-red)">Failed: ${esc(e.message)}</div>`; } finally { _assetsLoading = false; } };
  let _urlsCache = [];
  const getUrlValue = (entry) => String(entry?.url || entry?.target || entry?.value || '').trim();
  const isLikelyJSURL = (u) => /\.m?jsx?(\?|$)/i.test(u) || /\/js(?:\/|$)|javascript/i.test(u);
@@ -1289,6 +1297,8 @@
  const copyTsvBtn = root.querySelector('#recon-copy-selected-tsv');
  const exportJsonBtn = root.querySelector('#recon-export-all-json');
  const reportAiBtn = root.querySelector('#recon-report-selected-ai');
+ // /api/findings/report-batch is refused for members.
+ if (reportAiBtn && window.isAdminUser && !window.isAdminUser()) reportAiBtn.style.display = 'none';
  const exportCsvBtn = document.getElementById('scan-detail-export-csv-btn');
  if (copyTsvBtn) {
  copyTsvBtn.addEventListener('click', async () => {

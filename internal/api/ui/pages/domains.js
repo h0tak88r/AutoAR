@@ -21,11 +21,13 @@
  : `${domains.length} domain${domains.length === 1 ? '' : 's'}`;
  }
 
+ // Members can browse domains but the server refuses DELETE for them.
+ const canDelete = !window.isAdminUser || window.isAdminUser();
  container.innerHTML = `
  <div class="domain-grid">
  ${filtered.map(d => `
  <div class="domain-card" style="position:relative" data-domain-action="open" data-domain="${window.esc(d.domain)}">
- <button type="button" class="btn btn-ghost btn-xs is-danger" style="position:absolute;top:8px;right:8px;z-index:1" data-domain-action="delete" data-domain="${window.esc(d.domain)}">Delete</button>
+ ${canDelete ? `<button type="button" class="btn btn-ghost btn-xs is-danger" style="position:absolute;top:8px;right:8px;z-index:1" data-domain-action="delete" data-domain="${window.esc(d.domain)}">Delete</button>` : ''}
  <div class="domain-name" style="padding-right:76px">${window.esc(d.domain)}</div>
  <div class="domain-stats">
  <div class="domain-stat">
@@ -77,9 +79,9 @@
  <button type="button" id="copy-domain-subs-btn" class="btn btn-ghost" style="font-size:12px;padding:6px 12px">
  Copy All (${allSubNames.length})
  </button>
- <button type="button" class="btn btn-ghost" style="font-size:12px;padding:6px 12px;color:var(--accent-red);border-color:rgba(248,113,113,.35)" data-domain-action="delete">
+${!window.isAdminUser || window.isAdminUser() ? `<button type="button" class="btn btn-ghost" style="font-size:12px;padding:6px 12px;color:var(--accent-red);border-color:rgba(248,113,113,.35)" data-domain-action="delete">
  Delete domain…
- </button>
+ </button>` : ''}
  </div>
  </div>
  <div class="view-header">
