@@ -86,6 +86,17 @@ RUN install -d /usr/share/postgresql-common/pgdg \
     && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18 \
     && rm -rf /var/lib/apt/lists/*
 
+# Claude Code CLI: the admin-only AI provider that runs on the operator's own
+# Claude plan (internal/brain/claudecode.go). The native installer writes to
+# root's home, so the binary is copied onto PATH for the autoar user and the
+# installer's files are removed. Pin with --build-arg CLAUDE_CODE_VERSION=<ver>
+# (empty = the installer's default channel). Auto-updates are off at runtime.
+ARG CLAUDE_CODE_VERSION=
+RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION} \
+    && install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
+    && /usr/local/bin/claude --version \
+    && rm -rf /root/.local/bin/claude /root/.local/share/claude /root/.claude /root/.claude.json
+
 # Copy only public runtime assets. Optional AI-agent guides can be mounted at
 # /app/skills; the public image deliberately has no private operator playbooks.
 COPY regexes/ ./regexes/

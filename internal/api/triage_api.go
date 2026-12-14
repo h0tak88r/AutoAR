@@ -280,6 +280,7 @@ type triageJob struct {
 	Reason      string `json:"reason"`
 	AI          bool   `json:"ai"`           // run the AI review after importing findings
 	IncludeInfo bool   `json:"include_info"` // also import info-level nuclei detections
+	Admin       bool   `json:"admin"`        // queued by an admin: may use their Claude Code plan
 }
 
 type triageQueueState struct {
@@ -367,7 +368,11 @@ func runTriageJob(j triageJob) (sum triage.Summary) {
 		log.Printf("[findings] %s (%s): ingested=%d new=%d (no AI review)", j.ScanID, j.Reason, sum.Ingested, sum.NewFindings)
 		return sum
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	base := context.Background()
+	if j.Admin {
+		base = brain.WithAdmin(base)
+	}
+	ctx, cancel := context.WithTimeout(base, 2*time.Hour)
 	defer cancel()
 	ingested, fresh := sum.Ingested, sum.NewFindings
 	sum = triageEngine.TriageScan(ctx, cfg, j.ScanID, findings, j.Force)
@@ -585,7 +590,8 @@ func apiTriageScan(c *gin.Context) {
 		Force bool `json:"force"`
 	}
 	_ = c.ShouldBindJSON(&body)
-	enqueueTriage(triageJob{ScanID: id, Force: body.Force, Reason: "manual", AI: true}, true)
+	enqueueTriage(triageJob{ScanID: id, Force: body.Force, Reason: "manual", AI: true,
+		Admin: brain.IsAdmin(c.Request.Context())}, true)
 	audit(c, "triage.scan", id, fmt.Sprintf("force=%v", body.Force))
 	c.JSON(http.StatusAccepted, gin.H{"queued": true, "scan_id": id})
 }

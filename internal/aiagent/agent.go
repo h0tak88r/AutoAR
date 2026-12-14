@@ -154,7 +154,13 @@ TOOLS:
 // Chat runs one user turn through the agent loop and returns the final
 // answer plus the tool log.
 func Chat(sessionID, userMsg string) (string, []LogEntry, error) {
-	return run(sessionID, systemPrompt, userMsg, maxIterations, "agent")
+	return ChatCtx(context.Background(), sessionID, userMsg)
+}
+
+// ChatCtx is Chat under ctx: a context marked brain.WithAdmin lets the
+// admin's own Claude Code plan serve the model calls.
+func ChatCtx(ctx context.Context, sessionID, userMsg string) (string, []LogEntry, error) {
+	return run(ctx, sessionID, systemPrompt, userMsg, maxIterations, "agent")
 }
 
 // chatReply is the model call (a seam for tests).
@@ -265,14 +271,13 @@ const formatNudge = "FORMAT ERROR: your last reply was neither a tool call nor a
 
 // run is the agent loop with a persona prompt, an iteration cap and the
 // usage-metering label.
-func run(sessionID, system, userMsg string, maxIter int, feature string) (string, []LogEntry, error) {
+func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string) (string, []LogEntry, error) {
 	s := Get(sessionID)
 	s.UpdatedAt = time.Now()
 	s.push("user", userMsg)
 
 	var log []LogEntry
 	var nudges []brain.Message // transient: never persisted to the owner's history
-	ctx := context.Background()
 	for step := 1; step <= maxIter; step++ {
 		transcript := msgs(append(append([]brain.Message(nil), s.Messages...), nudges...))
 		reply, err := chatReply(ctx, system, []brain.Message{{Role: "user", Content: transcript}},

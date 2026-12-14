@@ -22,6 +22,7 @@ type aiProviderView struct {
 	Active        bool   `json:"active"`
 	Fallback      bool   `json:"fallback"` // listed in AI_FALLBACK
 	DefaultChoice bool   `json:"default_choice"`
+	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
 }
 
 // GET /api/ai/providers (admin) — the provider registry with live status.
@@ -49,6 +50,7 @@ func apiAIProviders(c *gin.Context) {
 			Active:        p.ID == active.ID,
 			Fallback:      isFallback[p.ID],
 			DefaultChoice: p.ID == brain.DefaultProviderID,
+			AdminOnly:     p.AdminOnly(),
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{
