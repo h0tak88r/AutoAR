@@ -29,6 +29,12 @@ func saCatalogRows(handle string) []db.CatalogProgramRow {
 // from reveal_credential), and the live program policy/rules text. Mirrors the
 // program-detail + program-policy endpoints, formatted for an agent.
 func mcpProgramInfo(platform, handle string) map[string]any {
+	return mcpProgramInfoView(platform, handle, false)
+}
+
+// mcpProgramInfoView is mcpProgramInfo; hidePrivate leaves out findings from
+// private scans (a member's view).
+func mcpProgramInfoView(platform, handle string, hidePrivate bool) map[string]any {
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	handle = strings.TrimSpace(handle)
 	if platform == "" || !validProgramHandle(handle) {
@@ -71,7 +77,7 @@ func mcpProgramInfo(platform, handle string) map[string]any {
 	out["discovered_subdomains"] = map[string]any{"total": total, "roots": roots, "sample": sample}
 
 	// Recent findings for this program.
-	if list, cnt, err := db.ListFindings(db.FindingFilter{Program: handle, Limit: 10}); err == nil && cnt > 0 {
+	if list, cnt, err := db.ListFindings(db.FindingFilter{Program: handle, Limit: 10, ExcludePrivate: hidePrivate}); err == nil && cnt > 0 {
 		recent := make([]map[string]any, 0, len(list))
 		for _, f := range list {
 			recent = append(recent, map[string]any{"id": f.ID, "title": f.Title, "severity": f.Severity, "status": f.Status})

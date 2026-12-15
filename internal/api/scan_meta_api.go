@@ -64,6 +64,9 @@ func applyScanMeta(scanID string, name, desc *string) (found bool, err error) {
 type scanMetaReq struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
+	// Private (admins only): the scan and its findings are hidden from
+	// members. Works before the scan row exists, like name/description.
+	Private *bool `json:"private"`
 }
 
 // apiUpdateScanMeta (PATCH /api/scans/:id) renames a scan and/or sets its
@@ -75,8 +78,12 @@ func apiUpdateScanMeta(c *gin.Context) {
 		return
 	}
 	var req scanMetaReq
-	if err := c.ShouldBindJSON(&req); err != nil || (req.Name == nil && req.Description == nil) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "send name and/or description"})
+	if err := c.ShouldBindJSON(&req); err != nil || (req.Name == nil && req.Description == nil && req.Private == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "send name, description and/or private"})
+		return
+	}
+	if req.Private != nil && !requestIsAdmin(c) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "private scans are admin only"})
 		return
 	}
 	if req.Name != nil {
@@ -87,16 +94,28 @@ func apiUpdateScanMeta(c *gin.Context) {
 		v := cleanScanText(*req.Description, scanDescMax, true)
 		req.Description = &v
 	}
-	found, err := applyScanMeta(id, req.Name, req.Description)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
+	found := true
+	if req.Name != nil || req.Description != nil {
+		var err error
+		if found, err = applyScanMeta(id, req.Name, req.Description); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	if req.Private != nil {
+		if err := db.SetScanPrivate(id, currentUsername(c), *req.Private); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		auditActor(currentUsername(c), "scan.private", id, map[bool]string{true: "private", false: "shared"}[*req.Private])
 	}
 	detail := ""
 	if req.Name != nil {
 		detail = "title: " + *req.Name
 	}
-	auditActor(currentUsername(c), "scan.edit", id, detail)
+	if req.Name != nil || req.Description != nil {
+		auditActor(currentUsername(c), "scan.edit", id, detail)
+	}
 	status := "saved"
 	if !found {
 		status = "pending" // row not written yet; the runner applies it at create
@@ -107,6 +126,9 @@ func apiUpdateScanMeta(c *gin.Context) {
 	}
 	if req.Description != nil {
 		resp["description"] = *req.Description
+	}
+	if req.Private != nil {
+		resp["private"] = *req.Private
 	}
 	c.JSON(http.StatusOK, resp)
 }

@@ -148,6 +148,11 @@
  const me = window.state && window.state._me;
  return !me || me.role === 'admin';
  }
+ // Findings are shared: members add, label, comment on, report and AI-review
+ // them like the admin. isAdmin() keeps what stays the admin's: submitting
+ // (their platform accounts), deleting, agent validation (that agent has a
+ // shell) and syncing platform reports.
+ function canEdit() { return true; }
  const num = (n) => Number(n) || 0;
  const pct = (n) => Math.max(0, Math.min(100, Math.round(num(n))));
  function fmtTime(unix) {
@@ -357,13 +362,13 @@
  function remindBadge(f) {
  const id = num(f.id);
  if (!f.remind_at) {
- return isAdmin() ? `<button type="button" class="fx-remind fx-remind-add" data-fx-remindedit="${id}" title="Remind me to revisit this finding">${window.uiIcon('alarm')} Remind</button>` : '';
+ return canEdit() ? `<button type="button" class="fx-remind fx-remind-add" data-fx-remindedit="${id}" title="Remind me to revisit this finding">${window.uiIcon('alarm')} Remind</button>` : '';
  }
  const d = Math.round((num(f.remind_at) - Date.now() / 1000) / 86400);
  const due = d <= 0;
  const label = `${window.uiIcon('alarm')} ${due ? 'due' : d + 'd'}`;
- const tip = `Reminder: ${esc(fmtTime(f.remind_at))}${isAdmin() ? ' · click to change or clear' : ''}`;
- if (!isAdmin()) return `<span class="fx-remind${due ? ' due' : ''}" title="${tip}">${label}</span>`;
+ const tip = `Reminder: ${esc(fmtTime(f.remind_at))}${canEdit() ? ' · click to change or clear' : ''}`;
+ if (!canEdit()) return `<span class="fx-remind${due ? ' due' : ''}" title="${tip}">${label}</span>`;
  return `<button type="button" class="fx-remind${due ? ' due' : ''}" data-fx-remindedit="${id}" title="${tip}">${label}</button>`;
  }
  // The quick picker: swaps the reminder chip for a tiny <select> (same swap-in
@@ -445,7 +450,7 @@
  function stageSelect(f) {
  const cur = stageOf(f);
  const opts = STAGES.map(([k, l]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
- return `<select class="fx-status" data-fx-setstage="${num(f.id)}" data-stage="${cur}" aria-label="Label"${isAdmin() ? '' : ' disabled'}>${opts}</select>`;
+ return `<select class="fx-status" data-fx-setstage="${num(f.id)}" data-stage="${cur}" aria-label="Label"${canEdit() ? '' : ' disabled'}>${opts}</select>`;
  }
 
  // ── Data ───────────────────────────────────────────────────────────────
@@ -453,6 +458,9 @@
  const root = document.getElementById('fx-root');
  if (!root) return;
  if (!root.dataset.wired) wire(root);
+ // Syncing reports uses the admin's platform accounts.
+ const syncBtn = document.getElementById('fx-sync-reports-btn');
+ if (syncBtn) syncBtn.style.display = isAdmin() ? '' : 'none';
  await Promise.all([loadEngine(), loadItems()]);
  // Deep link: ?id=<finding id>, or the scan key that Discord alerts carry
  // (old /triage?id=<key> links land here too).
@@ -723,18 +731,19 @@
  return;
  }
  const admin = isAdmin();
+ const edit = canEdit();
  const allSel = state.items.every((f) => state.selected.has(num(f.id)));
  const rows = state.items.map((f) => {
  const id = num(f.id);
  const v = aiInfo(f);
  const sev = sevOf(f);
  const where = f.matched_at || f.host || '';
- const reviewable = admin && (!f.ai || v.key === 'error');
+ const reviewable = edit && (!f.ai || v.key === 'error');
  return `
  <tr class="tri-row" data-sev="${sev}" data-fx-row="${id}" tabindex="0">
- <td class="tri-checkcell">${admin ? `<input type="checkbox" data-fx-check="${id}" ${state.selected.has(id) ? 'checked' : ''} aria-label="Select finding" />` : ''}</td>
+ <td class="tri-checkcell">${edit ? `<input type="checkbox" data-fx-check="${id}" ${state.selected.has(id) ? 'checked' : ''} aria-label="Select finding" />` : ''}</td>
  <td class="tri-when" title="${esc(fmtTime(seen(f)))}">${esc(relTime(seen(f)))}</td>
- <td><div class="tri-vcell" data-stage="${stageOf(f)}">${stagePill(f, admin)}${v.conf !== null ? `<div class="tri-conf"><i><b style="--w:${v.conf}%"></b></i>${v.conf}%</div>` : ''}${agentChip(f)}</div></td>
+ <td><div class="tri-vcell" data-stage="${stageOf(f)}">${stagePill(f, edit)}${v.conf !== null ? `<div class="tri-conf"><i><b style="--w:${v.conf}%"></b></i>${v.conf}%</div>` : ''}${agentChip(f)}</div></td>
  <td>${sevPill(f)}</td>
  <td><div class="tri-title" title="${esc(f.title)}">${esc(f.title)}</div>
  <div class="tri-url" title="${esc(where)}">${esc(where)}</div>
@@ -742,27 +751,27 @@
  <td class="tri-c-scope">${scopeChip(f)}</td>
  <td><div class="tri-actions">
  ${reviewable ? `<button class="btn btn-ghost" type="button" data-fx-review="${id}">AI review</button>` : ''}
- ${admin ? `<button class="btn btn-ghost" type="button" data-fx-report="${id}">${f.report_md ? 'Report' : 'Draft'}</button>` : ''}
- ${admin ? `<button class="btn btn-ghost" type="button" data-fx-reflink="${id}" title="${f.report_ref ? 'Edit the report link' : 'Add the platform report link'}">${f.report_ref ? 'Edit link' : 'Add link'}</button>` : ''}
+ ${edit ? `<button class="btn btn-ghost" type="button" data-fx-report="${id}">${f.report_md ? 'Report' : 'Draft'}</button>` : ''}
+ ${edit ? `<button class="btn btn-ghost" type="button" data-fx-reflink="${id}" title="${f.report_ref ? 'Edit the report link' : 'Add the platform report link'}">${f.report_ref ? 'Edit link' : 'Add link'}</button>` : ''}
  ${admin ? `<button class="btn btn-ghost fx-del" type="button" data-fx-del="${id}" title="Delete this finding row" aria-label="Delete finding">${window.uiIcon('trash')}</button>` : ''}
  </div></td>
  </tr>`;
  }).join('');
  box.innerHTML = `
- ${admin && state.selected.size ? `<div class="tri-bulkbar">
+ ${edit && state.selected.size ? `<div class="tri-bulkbar">
  <span><b>${state.selected.size}</b> selected</span>
  <button type="button" class="btn btn-secondary" data-fx-selall>${allSel ? 'Deselect all' : 'Select all'}</button>
  <span class="grow"></span>
- <button type="button" class="btn btn-primary" data-fx-bulkagent title="The AI agent validates each one with real tools">Validate with agent</button>
+ ${admin ? '<button type="button" class="btn btn-primary" data-fx-bulkagent title="The AI agent validates each one with real tools">Validate with agent</button>' : ''}
  <button type="button" class="btn btn-ghost" data-fx-bulkreview>AI review</button>
  <select class="fx-bulkstatus" data-fx-bulkstage aria-label="Set label"><option value="">Set label…</option>${STAGES.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>
  <select class="fx-bulkstatus" data-fx-bulkremind aria-label="Remind about selected"><option value="">Remind…</option>${REMIND_DAYS.map(([dd, l]) => `<option value="${dd}">${esc(l)}</option>`).join('')}<option value="0">Clear reminder</option></select>
- <button type="button" class="btn btn-ghost" data-fx-bulkdel style="color:var(--accent-red)">Delete ${state.selected.size}</button>
- ${num(state.total) > state.selected.size ? `<button type="button" class="btn btn-ghost" data-fx-delfiltered style="color:var(--accent-red)" title="Delete every finding the current filter matches, across all pages">Delete all ${num(state.total).toLocaleString()} matching</button>` : ''}
+ ${admin ? `<button type="button" class="btn btn-ghost" data-fx-bulkdel style="color:var(--accent-red)">Delete ${state.selected.size}</button>` : ''}
+ ${admin && num(state.total) > state.selected.size ? `<button type="button" class="btn btn-ghost" data-fx-delfiltered style="color:var(--accent-red)" title="Delete every finding the current filter matches, across all pages">Delete all ${num(state.total).toLocaleString()} matching</button>` : ''}
  </div>` : ''}
  <div class="tri-table-wrap">
  <table class="tri-table">
- <thead><tr>${admin ? `<th class="tri-checkcell"><input type="checkbox" data-fx-selall ${allSel ? 'checked' : ''} aria-label="Select all" /></th>` : '<th></th>'}<th>Seen</th><th>Label</th><th>Severity</th><th>Finding</th><th>Program</th><th></th></tr></thead>
+ <thead><tr>${edit ? `<th class="tri-checkcell"><input type="checkbox" data-fx-selall ${allSel ? 'checked' : ''} aria-label="Select all" /></th>` : '<th></th>'}<th>Seen</th><th>Label</th><th>Severity</th><th>Finding</th><th>Program</th><th></th></tr></thead>
  <tbody>${rows}</tbody>
  </table>
  </div>`;
@@ -1103,6 +1112,7 @@
  }
  document.getElementById('finding-detail-modal')?.remove();
  const admin = isAdmin();
+ const edit = canEdit();
  const opener = document.activeElement;
  const v = aiInfo(f);
  const a = f.ai || {};
@@ -1113,9 +1123,9 @@
  const draft = !report && a.report_md ? a.report_md : '';
  const reportBlock = report || draft
  ? `<div class="tri-code"><div class="tri-code-bar"><span>${report ? 'Your report' : "AI review's draft"} · Markdown, shown as plain text</span>
- <span>${admin ? `<button type="button" class="btn btn-secondary" data-act="report">${report ? 'Edit' : 'Use & edit'}</button> ` : ''}<button type="button" class="btn btn-secondary" data-act="copy">Copy</button></span></div>
+ <span>${edit ? `<button type="button" class="btn btn-secondary" data-act="report">${report ? 'Edit' : 'Use & edit'}</button> ` : ''}<button type="button" class="btn btn-secondary" data-act="copy">Copy</button></span></div>
  <pre>${esc(report || draft)}</pre></div>`
- : `<div class="fx-noreport">No report yet.${admin ? ' <button type="button" class="btn btn-primary" data-act="report">Draft report</button>' : ''}</div>`;
+ : `<div class="fx-noreport">No report yet.${edit ? ' <button type="button" class="btn btn-primary" data-act="report">Draft report</button>' : ''}</div>`;
 
  const overlay = document.createElement('div');
  overlay.id = 'finding-detail-modal';
@@ -1140,15 +1150,15 @@
  ${meta('Location', esc(f.matched_at || f.host || '—'))}
  ${meta('Source', esc([f.module || 'manual', f.template_id].filter(Boolean).join(' · ')))}
  ${meta('Reference', refLinks(f))}
- ${meta('PoC', `${pocLinkHTML(f.poc_ref) || '—'}${admin ? ` <button type="button" class="tri-link" data-act="pocref">${f.poc_ref ? 'Edit' : 'Add'}</button>` : ''}`)}
+ ${meta('PoC', `${pocLinkHTML(f.poc_ref) || '—'}${edit ? ` <button type="button" class="tri-link" data-act="pocref">${f.poc_ref ? 'Edit' : 'Add'}</button>` : ''}`)}
  ${meta('Scan', f.scan_id ? `${esc(f.scan_id)} <button type="button" class="tri-copy" data-copy="${esc(f.scan_id)}" title="Copy scan id">⧉</button>` : '—')}
  ${meta('AI model', esc([a.provider, a.model].filter(Boolean).join(' / ') || '—'))}
  ${meta('Re-check', a.replay_status ? `HTTP ${esc(a.replay_status)}` : 'not run')}
  ${meta('Discord', a.notified_at ? `sent ${esc(fmtTime(a.notified_at))}` : esc(a.notify_note || 'not sent'))}
  ${meta('First seen', esc(fmtTime(f.first_seen)))}
  ${meta('Last seen', esc(fmtTime(seen(f))))}
- ${meta('Report link', `${reportLinkHTML(f.report_ref) || '—'}${admin ? ` <button type="button" class="tri-link" data-act="reflink">${f.report_ref ? 'Edit' : 'Add'}</button>` : ''}`)}
- ${admin ? meta('Remind me', remindControls(f)) : (f.remind_at ? meta('Reminder', esc(fmtTime(f.remind_at))) : '')}
+ ${meta('Report link', `${reportLinkHTML(f.report_ref) || '—'}${edit ? ` <button type="button" class="tri-link" data-act="reflink">${f.report_ref ? 'Edit' : 'Add'}</button>` : ''}`)}
+ ${edit ? meta('Remind me', remindControls(f)) : (f.remind_at ? meta('Reminder', esc(fmtTime(f.remind_at))) : '')}
  </dl>
  <section class="tri-sec"><h3>AI review</h3>
  ${f.ai && (a.reason || a.error)
@@ -1160,7 +1170,7 @@
  ${f.notes ? `<section class="tri-sec"><h3>Evidence</h3><p class="tri-why">${esc(f.notes)}</p></section>` : ''}
  <section class="tri-sec"><h3>Comments</h3>
  <div class="fx-comments" id="fx-comment-list"><p class="tri-why fx-muted">Loading…</p></div>
- ${admin ? `<div class="fx-comment-add">
+ ${edit ? `<div class="fx-comment-add">
  <textarea id="fx-comment-input" rows="2" maxlength="8000" placeholder="Add a comment — a retest result, a program reply, an escalation idea…"></textarea>
  <button type="button" class="btn btn-secondary" data-act="comment-add">Comment</button>
  </div>` : ''}
@@ -1170,11 +1180,11 @@
  <div class="tri-dfoot">
    ${admin ? `<button type="button" class="btn btn-ghost fx-del" data-act="delete">Delete</button>` : ''}
    <span class="grow"></span>
- ${admin ? `<button type="button" class="btn btn-ghost" data-act="agent">Ask the agent</button>
- <button type="button" class="btn btn-secondary" data-act="validate"${agentBusy(f) ? ' disabled' : ''}>${f.validation && f.validation.status === 'done' ? 'Re-validate' : 'Validate with agent'}</button>
- <button type="button" class="btn btn-secondary" data-act="review">${f.ai && a.status !== 'human' ? 'Re-review' : 'AI review'}</button>
- <button type="button" class="btn btn-primary" data-act="notify">${a.notified_at ? 'Resend to Discord' : 'Send to Discord'}</button>
- <button type="button" class="btn btn-submit" data-act="submit" title="File this report to the program">Submit ${window.uiIcon('external')}</button>` : ''}
+ ${edit ? `<button type="button" class="btn btn-ghost" data-act="agent">Ask the agent</button>` : ''}
+ ${admin ? `<button type="button" class="btn btn-secondary" data-act="validate"${agentBusy(f) ? ' disabled' : ''}>${f.validation && f.validation.status === 'done' ? 'Re-validate' : 'Validate with agent'}</button>` : ''}
+ ${edit ? `<button type="button" class="btn btn-secondary" data-act="review">${f.ai && a.status !== 'human' ? 'Re-review' : 'AI review'}</button>
+ <button type="button" class="btn btn-primary" data-act="notify">${a.notified_at ? 'Resend to Discord' : 'Send to Discord'}</button>` : ''}
+ ${admin ? `<button type="button" class="btn btn-submit" data-act="submit" title="File this report to the program">Submit ${window.uiIcon('external')}</button>` : ''}
  </div>
  </div>`;
 

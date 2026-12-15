@@ -162,7 +162,7 @@ var mcpTools = []mcpTool{
 		Description: "Recent scans (id, type, target, status, name, description).",
 		InputSchema: obj(map[string]any{"limit": intProp("max rows (default 20)")})},
 	{Name: "scan_detail",
-		Description: "One scan row by scan_id (status, command, timestamps).",
+		Description: "One scan row by scan_id (status, command, timestamps). Nuclei scans also carry the template(s) they ran: id, name, severity and the YAML source.",
 		InputSchema: obj(map[string]any{"scan_id": strProp("scan id")}, "scan_id")},
 	{Name: "scan_results",
 		Description: "Raw scan hits straight from the on-disk result JSONL (disk-truth: never the parsed API). Optional template substring filter; returns host, matched-at, template id/name, capped rows + total count.",
@@ -200,6 +200,7 @@ var mcpTools = []mcpTool{
 			"template":    strProp("nuclei template path/ID or raw YAML (type=nuclei)"),
 			"hosts":       strProp("type=nuclei: comma-separated product words (e.g. 'gitlab' or 'zoneminder,zm') — runs only on live hosts whose tech/title/server fingerprint matches, in minutes, outside the full-sweep queue. Prefer this over a full sweep."),
 			"max_hosts":   intProp("type=nuclei with hosts: cap on matched hosts (default 2000, max 5000)"),
+			"private":     map[string]any{"type": "boolean", "description": "admin token only: make the scan private — it and its findings are hidden from members"},
 			"targeted":    map[string]any{"type": "boolean", "description": "type=nuclei: auto-target by the template's own technology tags — run only on live hosts whose fingerprint matches (minutes, outside the full-sweep queue). Use when you don't want to name the product yourself."},
 			"queue":       map[string]any{"type": "boolean", "description": "type=nuclei without hosts: wait behind a running full-corpus sweep instead of failing"},
 			"mode":        strProp("nuclei_target: full | cves | panels | default-logins | vulnerabilities; asr: 1-5"),
@@ -499,6 +500,18 @@ func mcpAliasActions(name string) []string {
 // mcpCallTool executes one tool. Errors are tool RESULTS (isError), not
 // transport errors — that's the MCP convention.
 func mcpCallTool(name string, args map[string]any) map[string]any {
+	return mcpCallToolRole(mcpRoleAdmin, name, args)
+}
+
+// mcpCallToolRole is mcpCallTool for a caller role: a member never reaches a
+// private scan or a finding from one (see mcp_private.go). The tool allowlist
+// itself is checked by the caller, on the name the client sent.
+func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
+	if role != mcpRoleAdmin {
+		if res := mcpMemberPrivateGuard(name, args); res != nil {
+			return res
+		}
+	}
 	if fn := mcpRoleTools[name]; fn != nil {
 		// Reached here only from the in-process AI agent: fail safe to member rights.
 		return fn(mcpRoleMember, "ai-agent", os.Getenv("AUTOAR_PUBLIC_URL"), args)
@@ -525,7 +538,7 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		if !ok {
 			return mcpErr(fmt.Errorf("%s: action must be one of %s", name, strings.Join(mcpAliasActions(name), " | ")))
 		}
-		return mcpCallTool(target, args)
+		return mcpCallToolRole(role, target, args)
 	}
 
 	switch name {
@@ -548,7 +561,7 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		hideClosed, _ := args["hide_closed"].(bool)
 		rows, total, err := db.ListFindings(db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), AI: getStr("ai"), Module: getStr("module"),
 			ScanID: getStr("scan_id"), Target: getStr("target"), Q: getStr("q"), Severity: getStr("severity"), Platform: platform,
-			Program: program, Report: report, HideClosed: hideClosed,
+			Program: program, Report: report, HideClosed: hideClosed, ExcludePrivate: role != mcpRoleAdmin,
 			Limit: limit, Offset: getInt("offset", 0)})
 		if err != nil {
 			return mcpErr(err)
@@ -569,6 +582,9 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		runs, err := db.ListAutopilotRuns(getInt("limit", 30))
 		if err != nil {
 			return mcpErr(err)
+		}
+		if role != mcpRoleAdmin {
+			runs = mcpAutopilotRunsView(runs)
 		}
 		return mcpText(mcpJSON(map[string]any{"config": loadAutopilotConfig(), "runs": runs}))
 	case "validate_findings":
@@ -796,6 +812,9 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
+		if role != mcpRoleAdmin {
+			list, unread = mcpMemberNotifications(list)
+		}
 		return mcpText(fmt.Sprintf("%d unread:\n%s", unread, mcpJSON(list)))
 
 	case "create_notification":
@@ -829,14 +848,14 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		return mcpText(mcpJSON(rows))
+		return mcpText(mcpJSON(mcpScanRows(role, rows)))
 
 	case "scan_detail":
 		rec, err := db.GetScan(getStr("scan_id"))
 		if err != nil || rec == nil {
 			return mcpErr(fmt.Errorf("scan not found"))
 		}
-		return mcpText(mcpJSON(rec))
+		return mcpText(mcpJSON(mcpScanDetail(rec)))
 
 	case "scan_results":
 		return mcpScanResults(args)
@@ -926,7 +945,7 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":
-		return mcpProgramInfo(getStr("platform"), getStr("handle"))
+		return mcpProgramInfoView(getStr("platform"), getStr("handle"), role != mcpRoleAdmin)
 	case "sa_refresh_programs":
 		return mcpRefreshBBSA()
 	case "set_credential":
@@ -1123,7 +1142,7 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 	case "money_statement_status":
 		return mcpText(mcpJSON(map[string]any{"qnb": moneyQNBStatus(time.Now().UTC())}))
 	case "tasks_list", "tasks_get", "tasks_add", "tasks_update", "tasks_note", "tasks_link_findings", "tasks_check":
-		return mcpTasksCall(name, args)
+		return mcpTasksCallRole(role, name, args)
 	case "money_overview":
 		accts, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey)
 		if err != nil {
@@ -1414,6 +1433,10 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		}
 		return mcpText(cve + " queued at the front of the PoC-day queue — check pocday_status for progress")
 	case "run_scan":
+		private, _ := args["private"].(bool)
+		if private && role != mcpRoleAdmin {
+			return mcpErr(fmt.Errorf("private scans are admin only"))
+		}
 		name := cleanScanText(getStr("name"), scanNameMax, false)
 		scanID, msg, err := mcpLaunchScan(getStr("type"), firstNonEmptyStr(getStr("target"), getStr("root")), getStr("template"), name, args)
 		if err != nil {
@@ -1428,6 +1451,12 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 		}
 		if namePtr != nil || descPtr != nil {
 			_, _ = applyScanMeta(scanID, namePtr, descPtr)
+		}
+		if private {
+			if err := db.SetScanPrivate(scanID, "mcp-admin", true); err != nil {
+				return mcpErr(fmt.Errorf("scan %s launched but NOT marked private: %w", scanID, err))
+			}
+			msg += " — private: admins only"
 		}
 		return mcpText(msg + " (scan_id: " + scanID + ")")
 	}
@@ -1535,7 +1564,7 @@ func mcpHandle(c *gin.Context) {
 			resp["result"] = fn(role, actor, mcpBaseURL(c), args)
 			break
 		}
-		resp["result"] = mcpCallTool(name, args)
+		resp["result"] = mcpCallToolRole(role, name, args)
 	default:
 		resp["error"] = gin.H{"code": -32601, "message": "method not found: " + req.Method}
 	}

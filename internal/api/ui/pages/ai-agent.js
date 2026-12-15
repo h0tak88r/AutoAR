@@ -117,6 +117,55 @@
     if (!el) return;
     const cur = sessions.find((x) => x.session_id === sessionId);
     el.textContent = (cur && cur.preview) || 'New chat';
+    // Export needs a saved turn; a brand-new chat has nothing to download.
+    const saved = !!(cur && cur.messages) || turns > 0;
+    for (const id of ['agent-export-md', 'agent-export-json']) {
+      const b = $(id);
+      if (b) b.disabled = !saved;
+    }
+    const sub = $('agent-chat-sub');
+    if (sub && typeof window.isAdminUser === 'function' && !window.isAdminUser()) sub.textContent = MEMBER_SUB;
+  }
+
+  // Members' agent has the platform tools a member may use and no shell.
+  const MEMBER_SUB = 'Drives the platform tools you can use (findings, scans, programs, CVEs, coverage, tasks), reads skill guides and can post to Discord. No shell in your chats. Your chats are private to you; every turn is saved.';
+
+  // exportName mirrors the server's download name when the header is missing.
+  function exportName(id, ext) {
+    const safe = String(id || 'chat').replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 64) || 'chat';
+    return `autoar-agent-${safe}.${ext}`;
+  }
+
+  function fileFromDisposition(h, fallback) {
+    const m = /filename="?([^";]+)"?/i.exec(h || '');
+    return m ? m[1] : fallback;
+  }
+
+  // Download the open chat (GET /api/ai/agent/session/:id/export).
+  async function exportChat(format) {
+    const sid = sessionId;
+    const ext = format === 'json' ? 'json' : 'md';
+    try {
+      const res = await fetch(`/api/ai/agent/session/${encodeURIComponent(sid)}/export?format=${ext}`, {
+        headers: await window.buildAuthHeaders(),
+      });
+      if (!res.ok) {
+        let msg = res.statusText;
+        try { msg = (await res.json()).error || msg; } catch (e) { /* not JSON */ }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileFromDisposition(res.headers.get('Content-Disposition'), exportName(sid, ext));
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      window.showToast('error', 'Export failed', e.message || String(e));
+    }
   }
 
   function setBusy(b) {
@@ -197,7 +246,7 @@
   async function clearAllChats() {
     const n = sessions.filter((x) => x.messages).length;
     if (!n) { window.showToast('info', 'Nothing to delete', 'There are no saved chats yet.'); return; }
-    if (!await window.uiConfirm(`Delete all ${n} chat${n === 1 ? '' : 's'}?\n\nEvery conversation's history and the agent's scratch workspaces are removed. This cannot be undone.`)) return;
+    if (!await window.uiConfirm(`Delete all ${n} chat${n === 1 ? '' : 's'}?\n\nEach chat's history and the agent's scratch workspace are removed. This cannot be undone.`)) return;
     try {
       await window.apiDelete('/api/ai/agent/sessions');
     } catch (e) {
@@ -261,6 +310,8 @@
     $('agent-send-btn')?.addEventListener('click', () => send());
     $('agent-new-session-btn')?.addEventListener('click', newChat);
     $('agent-clear-all-btn')?.addEventListener('click', clearAllChats);
+    $('agent-export-md')?.addEventListener('click', () => exportChat('md'));
+    $('agent-export-json')?.addEventListener('click', () => exportChat('json'));
     const input = $('agent-input');
     input?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
@@ -309,5 +360,5 @@
 
   window.loadAgentPage = loadAgentPage;
   window.openAgentWith = openAgentWith;
-  window.AgentPage = { loadAgentPage, openAgentWith, fmt };
+  window.AgentPage = { loadAgentPage, openAgentWith, fmt, exportName, fileFromDisposition };
 })();

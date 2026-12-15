@@ -133,6 +133,10 @@ type FindingFilter struct {
 	// unix time (due reminders). RemindSet keeps any finding with a reminder.
 	RemindDueBefore int64
 	RemindSet       bool
+
+	// ExcludePrivate leaves out findings from private scans (admin-only work):
+	// set for every member-facing read.
+	ExcludePrivate bool
 }
 
 const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at`
@@ -294,6 +298,8 @@ func findingsMigrate(c triageConn) {
 	// One finding per scanner hit; manual findings (fkey '') are exempt.
 	_ = c.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_fkey ON findings(fkey) WHERE fkey <> ''`)
 	_ = c.exec(`CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id)`)
+	// Member reads filter on it, so it must exist before the first one.
+	_ = c.exec(privateScansSchema)
 }
 
 func findingDB() (triageConn, []string, error) {
@@ -529,6 +535,9 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 	}
 	if t := NormalizeTarget(f.Target); t != "" {
 		add("(LOWER(f.host) = ? OR LOWER(f.host) LIKE ? ESCAPE '!')", t, "%."+likeEscape(t))
+	}
+	if f.ExcludePrivate {
+		add("NOT (" + privateScanFindingsCond + ")")
 	}
 	switch f.Module {
 	case "":

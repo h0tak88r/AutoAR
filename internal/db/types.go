@@ -378,6 +378,9 @@ type ScanRecord struct {
 	CreatedBy       string     `json:"created_by,omitempty"`  // dashboard username that started the scan ("" = system/automated)
 	Name            string     `json:"name,omitempty"`        // operator-supplied display name ("" = none)
 	Description     string     `json:"description,omitempty"` // operator notes on what the scan is for
+	// Private is not a scans column: the API layer fills it from the
+	// private_scans table (admin-only scans; see scan_private.go).
+	Private bool `json:"private,omitempty"`
 }
 
 // ScanArtifact represents an output artifact produced by a scan and stored in R2.

@@ -136,6 +136,8 @@
  } else {
  sub.textContent = `${st} · ${statLower}`;
  }
+ // Admin-only scans: the API sets private only for admins.
+ if (scan.private) sub.insertAdjacentHTML('beforeend', ' <span class="badge scan-private-badge" title="Private: only admins see this scan and its findings">private</span>');
  }
  if (apiA) apiA.style.display = 'none';
  const r2DetailBtn = document.getElementById('scan-detail-r2-btn');
@@ -180,6 +182,7 @@
  editDetailBtn.onclick = () => window.editScanMeta(scan, (u) => {
  scan.name = u.name;
  scan.description = u.description;
+ if ('private' in u && u.private !== scan.private) { scan.private = u.private; renderScanDetailView(scanId); }
  if (titleEl) titleEl.textContent = window.scanTitle(scan);
  if (descEl) { descEl.textContent = u.description || ''; descEl.hidden = !u.description; }
  });
@@ -285,6 +288,8 @@
  if (manifestCardEl) {
  window.ScanDetailManifest.wireManifestRowClicks(manifestCardEl);
  }
+ // The nuclei template the scan ran (sweeps, race passes, watcher runs).
+ if (window.ScanTemplate) window.ScanTemplate.mount(scanId, scan, container);
 
  window.wireScanFileRows(container, scanId);
  window.wireScanDetailFilters(scanId, files);

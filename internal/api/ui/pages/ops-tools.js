@@ -158,6 +158,11 @@
  return;
  }
  document.getElementById('nuclei-template-input').value = '';
+ // Private scans are the admin's (the server refuses the flag for members).
+ const privRow = document.getElementById('nuclei-private-row');
+ const priv = document.getElementById('nuclei-private');
+ if (priv) priv.checked = false;
+ if (privRow) privRow.style.display = (!window.isAdminUser || window.isAdminUser()) ? 'flex' : 'none';
  document.getElementById('nuclei-modal').style.display = 'flex';
  }
 
@@ -184,8 +189,10 @@
  try {
  const name = (document.getElementById('nuclei-scan-name')?.value || '').trim();
  const targeted = !!document.getElementById('nuclei-targeted')?.checked;
+ const priv = !!document.getElementById('nuclei-private')?.checked;
  const data = await window.apiPost('/api/subdomains/nuclei/run', { template, name, targeted });
- window.showToast('success', 'Started', data.message || 'Global Nuclei scan started');
+ if (priv && data.scan_id && window.applyLaunchMeta) await window.applyLaunchMeta(data.scan_id, { private: true });
+ window.showToast('success', 'Started', (data.message || 'Global Nuclei scan started') + (priv ? ' — private' : ''));
  closeNucleiModal();
  if (data.scan_id) {
  setTimeout(() => {

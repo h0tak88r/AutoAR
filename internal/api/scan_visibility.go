@@ -21,7 +21,7 @@ func scanVisible(c *gin.Context, rec *db.ScanRecord) bool {
 		return true
 	}
 	u := currentUsername(c)
-	return u != "" && rec != nil && rec.CreatedBy == u
+	return u != "" && rec != nil && rec.CreatedBy == u && !db.IsScanPrivate(rec.ScanID)
 }
 
 // ownScanOnly wraps scan handlers with the visibility gate. It accepts both
@@ -52,13 +52,25 @@ func ownScanOnly(h gin.HandlerFunc) gin.HandlerFunc {
 
 // filterScansToOwner drops rows a non-admin may not see (in place, returns the
 // kept slice). Admins get the input unchanged.
+// Admins get every row, private scans marked; members lose private scans
+// (even ones they started, once an admin made them private).
 func filterScansToOwner(c *gin.Context, scans []*db.ScanRecord) []*db.ScanRecord {
+	priv, err := db.PrivateScanIDs()
 	if requestIsAdmin(c) {
+		for _, s := range scans {
+			if s != nil && priv[s.ScanID] {
+				s.Private = true
+			}
+		}
 		return scans
 	}
+	u := currentUsername(c)
 	kept := make([]*db.ScanRecord, 0, len(scans))
+	if err != nil {
+		return kept // fail closed
+	}
 	for _, s := range scans {
-		if scanVisible(c, s) {
+		if u != "" && s != nil && s.CreatedBy == u && !priv[s.ScanID] {
 			kept = append(kept, s)
 		}
 	}

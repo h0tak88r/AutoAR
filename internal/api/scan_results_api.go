@@ -40,6 +40,9 @@ func apiGetScan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
+	if rec != nil {
+		rec.Private = db.IsScanPrivate(rec.ScanID)
+	}
 	c.JSON(http.StatusOK, gin.H{"scan": rec})
 }
 
@@ -824,6 +827,9 @@ func apiScanResultsSummary(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
+	}
+	if rec != nil && requestIsAdmin(c) {
+		rec.Private = db.IsScanPrivate(rec.ScanID)
 	}
 
 	entries, err := listLocalFiles(scanID)

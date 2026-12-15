@@ -2,10 +2,12 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -88,7 +90,7 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		if role != roleAdmin && role != roleMember {
 			role = roleMember // unknown/mis-cased legacy values degrade to member
 		}
-		if role != roleAdmin && isMutatingMethod(c.Request.Method) && !viewerSelfServicePath(c.FullPath()) && !memberScanAllowed(c.FullPath()) && !memberProgramsSummaryAllowed(c.FullPath()) {
+		if role != roleAdmin && isMutatingMethod(c.Request.Method) && !viewerSelfServicePath(c.FullPath()) && !memberScanAllowed(c.FullPath()) && !memberProgramsSummaryAllowed(c.FullPath()) && !memberFindingWriteAllowed(c.FullPath()) && !memberAgentAllowed(c.FullPath()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "read-only: the member role cannot modify data"})
 			return
 		}
@@ -98,6 +100,12 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		// cannot leak it.
 		if role != roleAdmin && memberBlockedPath(c.FullPath()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "not available to the member role"})
+			return
+		}
+		// An admin's private scan, and every finding from it, does not exist
+		// for a member: 404, the same as a missing one.
+		if role != roleAdmin && memberPrivateTarget(c) {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "not found"})
 			return
 		}
 
@@ -137,13 +145,11 @@ func memberBlockedPath(fullPath string) bool {
 		strings.HasPrefix(fullPath, "/api/programs"),
 		strings.HasPrefix(fullPath, "/api/credentials"),
 		strings.HasPrefix(fullPath, "/api/cves"),
-		strings.HasPrefix(fullPath, "/api/findings"),
 		strings.HasPrefix(fullPath, "/api/ports"),
 		strings.HasPrefix(fullPath, "/api/chaos"),
 		strings.HasPrefix(fullPath, "/api/digest"),
 		strings.HasPrefix(fullPath, "/api/subdomains/discovered"),
-		strings.HasPrefix(fullPath, "/api/triage"),
-		strings.HasPrefix(fullPath, "/api/ai/agent"):
+		strings.HasPrefix(fullPath, "/api/triage"):
 		return true
 	}
 	return false
@@ -203,6 +209,60 @@ func memberProgramsReadPath(fullPath string) bool {
 		"/api/programs/decisions/export",
 		"/api/programs/intel":
 		return true
+	}
+	return false
+}
+
+// memberFindingWriteAllowed lists the Findings work a member may do: the tab
+// is shared, so members add, edit, label, comment on, report and AI-review
+// findings like the admin. Admin-only stays: submitting to a platform (the
+// admin's accounts), syncing platform reports, bulk delete, deleting comments,
+// and agent validation (that agent has a shell, and a finding's text reaches
+// its prompt).
+func memberFindingWriteAllowed(fullPath string) bool {
+	switch fullPath {
+	case "/api/findings",
+		"/api/findings/:id",
+		"/api/findings/:id/report",
+		"/api/findings/:id/ai-review",
+		"/api/findings/:id/verdict",
+		"/api/findings/:id/notify",
+		"/api/findings/:id/remind",
+		"/api/findings/:id/stage",
+		"/api/findings/:id/comments",
+		"/api/findings/import-scan",
+		"/api/findings/bulk-add",
+		"/api/findings/validate",
+		"/api/findings/report",
+		"/api/findings/report-batch":
+		return true
+	}
+	return false
+}
+
+// memberAgentAllowed: a member chats with the AI agent and deletes their own
+// chats. Each chat belongs to the user who started it (ai_agent_api.go), and a
+// member's agent has the member tool set and no shell.
+func memberAgentAllowed(fullPath string) bool {
+	switch fullPath {
+	case "/api/ai/agent/chat", "/api/ai/agent/sessions", "/api/ai/agent/session/:id":
+		return true
+	}
+	return false
+}
+
+// memberPrivateTarget reports whether a request names a private scan or a
+// finding from one, by path.
+func memberPrivateTarget(c *gin.Context) bool {
+	p := c.FullPath()
+	switch {
+	case strings.HasPrefix(p, "/api/findings/:id"):
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		return err == nil && id > 0 && db.FindingIsPrivate(id)
+	case strings.HasPrefix(p, "/api/scans/:id"):
+		return db.IsScanPrivate(c.Param("id"))
+	case strings.Contains(p, ":scan_id"):
+		return db.IsScanPrivate(c.Param("scan_id"))
 	}
 	return false
 }

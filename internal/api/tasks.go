@@ -47,6 +47,9 @@ var (
 	taskStatuses   = []string{"not_started", "in_progress", "on_hold", "done"}
 	taskPlatforms  = []string{"h1", "ywh", "bc", "it", "sa", "bizone", "private", "other"}
 	taskPriorities = []string{"low", "normal", "high"}
+	// A card is a hunting engagement (a program, with the methodology
+	// checklist and platform) or a plain to-do task.
+	taskKinds = []string{"task", "engagement"}
 
 	taskStatusLabels = map[string]string{
 		"not_started": "Not started", "in_progress": "In progress", "on_hold": "On hold", "done": "Done",
@@ -84,6 +87,7 @@ type TaskCheckItem struct {
 // TaskEngagement is one card on the board.
 type TaskEngagement struct {
 	ID         string          `json:"id"`
+	Kind       string          `json:"kind"` // engagement | task; cards from before kinds are engagements
 	Name       string          `json:"name"`
 	Platform   string          `json:"platform"`
 	ProgramURL string          `json:"program_url"`
@@ -102,6 +106,7 @@ type TaskEngagement struct {
 
 // taskPatch is a partial update: nil fields are left alone.
 type taskPatch struct {
+	Kind       *string          `json:"kind"`
 	Name       *string          `json:"name"`
 	Platform   *string          `json:"platform"`
 	ProgramURL *string          `json:"program_url"`
@@ -123,7 +128,7 @@ func taskBad(format string, args ...any) error {
 	return taskInputError{msg: fmt.Sprintf(format, args...)}
 }
 
-var errTaskNotFound = errors.New("engagement not found")
+var errTaskNotFound = errors.New("task not found")
 
 func taskNewID() string {
 	b := make([]byte, 8)
@@ -222,7 +227,7 @@ func taskAddEntry(e *TaskEngagement, kind, text string, at time.Time) error {
 			if kind == "event" {
 				return nil
 			}
-			return taskBad("this engagement already has %d notes", tasksMaxEntries)
+			return taskBad("this card already has %d notes", tasksMaxEntries)
 		}
 	}
 	e.Entries = append(e.Entries, TaskEntry{ID: taskNewID(), At: at.Format(time.RFC3339), Kind: kind, Text: text})
@@ -243,7 +248,7 @@ func taskCheckFindings(ids []int64) ([]int64, error) {
 		}
 	}
 	if len(out) > tasksMaxFindings {
-		return nil, taskBad("at most %d findings per engagement", tasksMaxFindings)
+		return nil, taskBad("at most %d findings per card", tasksMaxFindings)
 	}
 	if len(out) == 0 {
 		return out, nil
@@ -274,6 +279,16 @@ func taskApply(e *TaskEngagement, p taskPatch, now time.Time) error {
 			return taskBad("name is required")
 		}
 		e.Name = name
+	}
+	if p.Kind != nil {
+		v := strings.ToLower(strings.TrimSpace(*p.Kind))
+		if v == "" {
+			v = "engagement"
+		}
+		if !taskOneOf(v, taskKinds) {
+			return taskBad("kind must be task or engagement")
+		}
+		e.Kind = v
 	}
 	if p.Platform != nil {
 		v := strings.ToLower(strings.TrimSpace(*p.Platform))
@@ -396,6 +411,9 @@ func taskApply(e *TaskEngagement, p taskPatch, now time.Time) error {
 
 // normalize keeps list fields as JSON arrays (never null) for the UI.
 func (e *TaskEngagement) normalize() {
+	if e.Kind == "" {
+		e.Kind = "engagement"
+	}
 	if e.Tags == nil {
 		e.Tags = []string{}
 	}
@@ -419,8 +437,9 @@ func taskFind(list []TaskEngagement, id string) int {
 	return -1
 }
 
-// taskCreate adds an engagement. A new card starts not started, normal
-// priority, with the default checklist unless the request brings its own.
+// taskCreate adds a card. A new card starts not started, normal priority; an
+// engagement gets the methodology checklist unless the request brings its
+// own, a plain task starts with none.
 func taskCreate(p taskPatch) (TaskEngagement, error) {
 	if p.Name == nil || strings.TrimSpace(*p.Name) == "" {
 		return TaskEngagement{}, taskBad("name is required")
@@ -432,7 +451,7 @@ func taskCreate(p taskPatch) (TaskEngagement, error) {
 		return TaskEngagement{}, err
 	}
 	if len(list) >= tasksMaxEngagement {
-		return TaskEngagement{}, taskBad("the board already holds %d engagements", tasksMaxEngagement)
+		return TaskEngagement{}, taskBad("the board already holds %d cards", tasksMaxEngagement)
 	}
 	now := taskNow()
 	e := TaskEngagement{
@@ -440,8 +459,14 @@ func taskCreate(p taskPatch) (TaskEngagement, error) {
 		Tags: []string{}, Entries: []TaskEntry{}, FindingIDs: []int64{},
 		CreatedAt: now.Format(time.RFC3339),
 	}
-	for _, text := range taskDefaultChecklist {
-		e.Checklist = append(e.Checklist, TaskCheckItem{ID: taskNewID(), Text: text})
+	e.Kind = "engagement"
+	if p.Kind != nil && strings.EqualFold(strings.TrimSpace(*p.Kind), "task") {
+		e.Kind = "task"
+	}
+	if e.Kind == "engagement" {
+		for _, text := range taskDefaultChecklist {
+			e.Checklist = append(e.Checklist, TaskCheckItem{ID: taskNewID(), Text: text})
+		}
 	}
 	if err := taskAddEntry(&e, "event", "Created", now); err != nil {
 		return TaskEngagement{}, err
@@ -667,7 +692,7 @@ func apiListTasks(c *gin.Context) {
 	views, stats := taskViews(list, taskNow())
 	c.JSON(http.StatusOK, gin.H{
 		"tasks": views, "stats": stats,
-		"statuses": taskStatuses, "platforms": taskPlatforms, "priorities": taskPriorities,
+		"statuses": taskStatuses, "platforms": taskPlatforms, "priorities": taskPriorities, "kinds": taskKinds,
 	})
 }
 

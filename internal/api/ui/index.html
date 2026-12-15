@@ -809,8 +809,14 @@
  </aside>
  <section class="agent-chat" aria-label="Conversation">
  <header class="agent-chat-head">
+ <div class="agent-chat-head-row">
  <div class="agent-chat-title" id="agent-chat-title">New chat</div>
- <div class="agent-chat-sub">Runs bash in the AutoAR container, drives the platform tools (scans, findings, settings, monitors), reads skill guides and can post to Discord. Every turn is saved.</div>
+ <div class="agent-export" role="group" aria-label="Export this chat">
+ <button type="button" class="btn btn-ghost btn-sm" id="agent-export-md" title="Download this chat as Markdown" disabled>Export .md</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="agent-export-json" title="Download this chat as JSON (every turn, tool calls and results)" disabled>.json</button>
+ </div>
+ </div>
+ <div class="agent-chat-sub" id="agent-chat-sub">Runs bash in the AutoAR container, drives the platform tools (scans, findings, settings, monitors), reads skill guides and can post to Discord. Every turn is saved.</div>
  </header>
  <div id="agent-messages" class="agent-messages" aria-live="polite"></div>
  <div class="agent-composer">
@@ -1243,6 +1249,7 @@
 
  <input id="nuclei-scan-name" class="search-input auth-input" placeholder="Scan name (optional, e.g. log4j sweep)" style="margin-top:10px" />
  <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:10px;cursor:pointer"><input type="checkbox" id="nuclei-targeted" checked /> Fingerprint-targeted — only hosts matching the template&rsquo;s tech tags (fast; uncheck to sweep every host)</label>
+ <label id="nuclei-private-row" style="display:none;align-items:center;gap:8px;font-size:12.5px;margin-top:10px;cursor:pointer"><input type="checkbox" id="nuclei-private" /> <span><b>Private</b> — only admins see this scan and its findings</span></label>
  <div style="display: flex; gap: 12px; justify-content: flex-end; margin-top: 20px; flex-shrink: 0;">
  <button type="button" class="btn btn-ghost" onclick="closeNucleiModal()">Cancel</button>
  <button type="button" class="btn btn-primary" onclick="submitNucleiModal()" style="background:var(--accent-purple-dim);color:var(--accent-purple);border-color:rgba(168,85,247,0.3)"> Run Scan</button>
@@ -1367,6 +1374,7 @@
 <script defer src="/ui/pages/scan-detail-manifest.js"></script>
 <script defer src="/ui/pages/scan-detail-assets.js"></script>
 <script defer src="/ui/pages/scan-detail.js"></script>
+<script defer src="/ui/pages/scan-template.js"></script>
 <script defer src="/ui/pages/domains.js"></script>
 <script defer src="/ui/pages/ops-tools.js"></script>
 <script defer src="/ui/pages/launcher.js"></script>

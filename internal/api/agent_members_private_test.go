@@ -1,0 +1,320 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+func TestAgentExportTurnsAndMarkdown(t *testing.T) {
+	msgs := []db.AgentMessage{
+		{Role: "user", Content: "list my findings", CreatedAt: 1765760400},
+		{Role: "assistant", Content: "```json\n{\"tool\":\"platform\",\"args\":{\"tool\":\"list_findings\",\"args\":{\"limit\":5}}}\n```", CreatedAt: 1765760401},
+		{Role: "user", Content: agentToolResultPrefix + "\n[{\"id\":1}]", CreatedAt: 1765760402},
+		{Role: "user", Content: "You've reached the step limit — answer now.", CreatedAt: 1765760403},
+		{Role: "assistant", Content: `{"final":"One finding: #1"}`, CreatedAt: 1765760404},
+		{Role: "assistant", Content: "plain answer with ``` fence", CreatedAt: 1765760405},
+	}
+	turns := agentExportTurns(msgs)
+	kinds := []string{}
+	for _, tr := range turns {
+		kinds = append(kinds, tr.Kind)
+	}
+	if got := strings.Join(kinds, ","); got != "you,tool_call,tool_result,note,agent,agent" {
+		t.Fatalf("kinds = %s", got)
+	}
+	if turns[1].Tool != "platform" || turns[1].Args["tool"] != "list_findings" {
+		t.Fatalf("tool call = %+v", turns[1])
+	}
+	if turns[4].Text != "One finding: #1" {
+		t.Fatalf("final text = %q", turns[4].Text)
+	}
+	md := agentTranscriptMarkdown("s-1", "list my findings", msgs, time.Unix(1765760500, 0))
+	for _, want := range []string{"# list my findings", "### You", "Tool call: platform → list_findings", "<details>", "One finding: #1", "plain answer with"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown lacks %q", want)
+		}
+	}
+	if f := mdFence("a ```` b", "text"); !strings.HasPrefix(f, "`````text") {
+		t.Errorf("fence must outgrow the longest backtick run: %q", f)
+	}
+	if fn := agentExportFilename("../evil id", "md", time.Unix(1765760500, 0)); strings.ContainsAny(fn, "/ ") || !strings.HasSuffix(fn, ".md") {
+		t.Errorf("unsafe filename %q", fn)
+	}
+}
+
+func agentCtx(role, user string) *gin.Context {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("auth_role", role)
+	c.Set("auth_sub", user)
+	return c
+}
+
+// A chat is its owner's; legacy chats are admins'; a fresh id is free.
+func TestAgentSessionOwnership(t *testing.T) {
+	setupUsersTestDB(t)
+	if err := db.SaveAgentMessage("legacy", "user", "old chat"); err != nil {
+		t.Fatal(err)
+	}
+	if !agentSessionAccessible(agentCtx("admin", "adm"), "legacy") || agentSessionAccessible(agentCtx("member", "mbr"), "legacy") {
+		t.Fatal("an unowned chat with history is the admins' only")
+	}
+	if !agentSessionAccessible(agentCtx("member", "mbr"), "fresh") {
+		t.Fatal("an unused id is free")
+	}
+	if owner, err := db.ClaimAgentSession("fresh", "mbr"); err != nil || owner != "mbr" {
+		t.Fatalf("claim = %q, %v", owner, err)
+	}
+	if owner, _ := db.ClaimAgentSession("fresh", "other"); owner != "mbr" {
+		t.Fatalf("a second claim must not steal the chat, owner = %q", owner)
+	}
+	_ = db.SaveAgentMessage("fresh", "user", "member chat")
+	if agentSessionAccessible(agentCtx("admin", "adm"), "fresh") || agentSessionAccessible(agentCtx("member", "other"), "fresh") {
+		t.Fatal("a claimed chat is its owner's alone")
+	}
+	mine, err := db.ListAgentSessionsFor("mbr", false)
+	if err != nil || len(mine) != 1 || mine[0].SessionID != "fresh" {
+		t.Fatalf("member list = %+v, %v", mine, err)
+	}
+	adm, _ := db.ListAgentSessionsFor("adm", true)
+	if len(adm) != 1 || adm[0].SessionID != "legacy" {
+		t.Fatalf("admin list = %+v; want the legacy chat only", adm)
+	}
+	if !agentSessionIDValid("abc-123") || agentSessionIDValid("a/b") || agentSessionIDValid("") || agentSessionIDValid(strings.Repeat("x", 65)) {
+		t.Fatal("session id validation")
+	}
+}
+
+// Findings from a private scan are left out of member reads everywhere.
+func TestPrivateScanFindingsHiddenFromMembers(t *testing.T) {
+	setupUsersTestDB(t)
+	pub := &db.Finding{Title: "shared bug", Host: "a.example.com", ScanID: "scan-shared", Severity: "high"}
+	priv := &db.Finding{Title: "private bug", Host: "b.example.com", ScanID: "scan-private", Severity: "high"}
+	for _, f := range []*db.Finding{pub, priv} {
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetScanPrivate("scan-private", "adm", true); err != nil {
+		t.Fatal(err)
+	}
+	all, n, _ := db.ListFindings(db.FindingFilter{Limit: 10})
+	if n != 2 || len(all) != 2 {
+		t.Fatalf("admin view = %d", n)
+	}
+	mem, n, _ := db.ListFindings(db.FindingFilter{Limit: 10, ExcludePrivate: true})
+	if n != 1 || mem[0].ID != pub.ID {
+		t.Fatalf("member view = %d rows", n)
+	}
+	if !db.FindingIsPrivate(priv.ID) || db.FindingIsPrivate(pub.ID) {
+		t.Fatal("FindingIsPrivate")
+	}
+	adminFacets, ok1 := cachedFindingFacetsView("", false, false)
+	memberFacets, ok2 := cachedFindingFacetsView("", false, true)
+	if !ok1 || !ok2 || adminFacets.Total != 2 || memberFacets.Total != 1 {
+		t.Fatalf("facets admin=%d member=%d", adminFacets.Total, memberFacets.Total)
+	}
+
+	// MCP: a member naming the private finding or scan gets "not found".
+	for _, call := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"get_finding", map[string]any{"id": float64(priv.ID)}},
+		{"set_finding_label", map[string]any{"ids": []any{float64(pub.ID), float64(priv.ID)}, "label": "reportable"}},
+		{"scan_results", map[string]any{"scan_id": "scan-private"}},
+		{"review_findings", map[string]any{"action": "agent", "ids": []any{float64(pub.ID)}}},
+	} {
+		if res := mcpCallToolRole(mcpRoleMember, call.name, call.args); res["isError"] != true {
+			t.Errorf("member %s must be refused: %v", call.name, res)
+		}
+	}
+	res := mcpCallToolRole(mcpRoleMember, "list_findings", map[string]any{})
+	text := res["content"].([]map[string]any)[0]["text"].(string)
+	if strings.Contains(text, "private bug") || !strings.Contains(text, "shared bug") {
+		t.Fatalf("member list_findings leaked or lost rows: %s", text)
+	}
+	if res := mcpCallToolRole(mcpRoleMember, "get_finding", map[string]any{"id": float64(pub.ID)}); res["isError"] == true {
+		t.Fatalf("member get_finding on a shared finding: %v", res)
+	}
+	if res := mcpCallToolRole(mcpRoleAdmin, "get_finding", map[string]any{"id": float64(priv.ID)}); res["isError"] == true {
+		t.Fatalf("admin get_finding on a private finding: %v", res)
+	}
+	if res := mcpCallToolRole(mcpRoleMember, "run_scan", map[string]any{"type": "nuclei", "private": true}); res["isError"] != true {
+		t.Fatal("a member cannot launch a private scan")
+	}
+
+	// HTTP: the middleware answers 404 for the private finding.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Params = gin.Params{{Key: "id", Value: "x"}}
+	if memberPrivateTarget(c) {
+		t.Fatal("a non-numeric id is not private")
+	}
+
+	// Tasks: a member's view of a card drops the private finding.
+	e := taskHidePrivate(TaskEngagement{FindingIDs: []int64{pub.ID, priv.ID}}, true)
+	if len(e.FindingIDs) != 1 || e.FindingIDs[0] != pub.ID {
+		t.Fatalf("task view = %v", e.FindingIDs)
+	}
+}
+
+func TestPrivateScanFlagViaPatch(t *testing.T) {
+	setupUsersTestDB(t)
+	gin.SetMode(gin.TestMode)
+	run := func(role string, body string) int {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("auth_role", role)
+		c.Set("auth_sub", role+"-user")
+		c.Params = gin.Params{{Key: "id", Value: "scan-later"}}
+		c.Request = httptest.NewRequest(http.MethodPatch, "/api/scans/scan-later", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		apiUpdateScanMeta(c)
+		return w.Code
+	}
+	if code := run("member", `{"private":true}`); code != http.StatusForbidden {
+		t.Fatalf("member PATCH private = %d", code)
+	}
+	if code := run("admin", `{"private":true}`); code != http.StatusOK {
+		t.Fatalf("admin PATCH private = %d", code)
+	}
+	if !db.IsScanPrivate("scan-later") {
+		t.Fatal("the flag must stick before the scan row exists")
+	}
+}
+
+func TestResolveScanTemplate(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("AUTOAR_RESULTS_DIR", "res")
+	res, _ := filepath.Abs("res")
+	tplDir := filepath.Join(res, "global-subdomains", "templates")
+	staged := filepath.Join(tplDir, "scan-race")
+	if err := os.MkdirAll(staged, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yamlOne := "id: race-check\ninfo:\n  name: Race check\n  severity: High\nhttp: []\n"
+	_ = os.WriteFile(filepath.Join(tplDir, "scan-raw.yaml"), []byte(yamlOne), 0o600)
+	_ = os.WriteFile(filepath.Join(staged, "template.yaml"), []byte(yamlOne), 0o600)
+	_ = os.WriteFile(filepath.Join(staged, "notes.txt"), []byte("skip"), 0o600)
+	outside := filepath.Join(dir, "secret.yaml")
+	_ = os.WriteFile(outside, []byte("id: nope\n"), 0o600)
+	_ = os.Symlink(outside, filepath.Join(staged, "link.yaml"))
+
+	got := resolveScanTemplate(&db.ScanRecord{Command: "inprocess:nuclei target=all template=" + filepath.Join(tplDir, "scan-raw.yaml")})
+	if got == nil || len(got.Files) != 1 || got.Files[0].ID != "race-check" || got.Files[0].Severity != "high" || got.Files[0].Name != "Race check" {
+		t.Fatalf("raw yaml = %+v", got)
+	}
+	got = resolveScanTemplate(&db.ScanRecord{Command: "inprocess:nuclei target=race-pass template=" + staged + " targeted=true hosts=3"})
+	if got == nil || len(got.Files) != 1 || got.Files[0].File != "template.yaml" {
+		t.Fatalf("staged dir (symlink and non-yaml skipped) = %+v", got)
+	}
+	got = resolveScanTemplate(&db.ScanRecord{Command: "inprocess:nuclei target=all template=" + outside})
+	if got == nil || len(got.Files) != 0 || got.Note == "" {
+		t.Fatalf("a template outside the allowed folders must not be read: %+v", got)
+	}
+	got = resolveScanTemplate(&db.ScanRecord{Command: "inprocess:nuclei target=all template=" + filepath.Join(tplDir, "gone.yaml")})
+	if got == nil || got.Note == "" {
+		t.Fatalf("missing template note: %+v", got)
+	}
+	if resolveScanTemplate(&db.ScanRecord{Command: "subfinder -d example.com"}) != nil {
+		t.Fatal("a scan without a template has none")
+	}
+	b, _ := json.Marshal(mcpScanDetailNoDB(&db.ScanRecord{ScanID: "x", Command: "inprocess:nuclei target=all template=" + filepath.Join(tplDir, "scan-raw.yaml")}))
+	if !strings.Contains(string(b), `"template"`) || !strings.Contains(string(b), "race-check") {
+		t.Fatalf("scan_detail lacks the template: %s", b)
+	}
+}
+
+// mcpScanDetailNoDB is mcpScanDetail without the private lookup.
+func mcpScanDetailNoDB(rec *db.ScanRecord) scanDetailView {
+	return scanDetailView{ScanRecord: rec, Template: resolveScanTemplate(rec)}
+}
+
+func TestTaskKinds(t *testing.T) {
+	setupUsersTestDB(t)
+	kind := "task"
+	name := "Renew VPS"
+	todo, err := taskCreate(taskPatch{Name: &name, Kind: &kind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if todo.Kind != "task" || len(todo.Checklist) != 0 {
+		t.Fatalf("a to-do starts with no checklist: %+v", todo)
+	}
+	name2 := "Acme program"
+	eng, err := taskCreate(taskPatch{Name: &name2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eng.Kind != "engagement" || len(eng.Checklist) != len(taskDefaultChecklist) {
+		t.Fatalf("an engagement gets the methodology checklist: kind=%s steps=%d", eng.Kind, len(eng.Checklist))
+	}
+	legacy := TaskEngagement{ID: "old"}
+	legacy.normalize()
+	if legacy.Kind != "engagement" {
+		t.Fatal("cards from before kinds are engagements")
+	}
+	bad := "chore"
+	if err := taskApply(&legacy, taskPatch{Kind: &bad}, time.Now()); err == nil {
+		t.Fatal("unknown kind must be refused")
+	}
+	res := mcpCallTool("tasks", map[string]any{"action": "list", "kind": "task"})
+	text := res["content"].([]map[string]any)[0]["text"].(string)
+	if !strings.Contains(text, "Renew VPS") || strings.Contains(text, "Acme program") {
+		t.Fatalf("kind filter: %s", text)
+	}
+}
+
+func TestMemberNotificationsFiltered(t *testing.T) {
+	setupUsersTestDB(t)
+	priv := &db.Finding{Title: "p", Host: "p.example.com", ScanID: "scan-p"}
+	if err := db.CreateFinding(priv); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetScanPrivate("scan-p", "adm", true)
+	for _, n := range []db.Notification{
+		{Kind: "money_statement", Title: "QNB statement due", Link: "/money"},
+		{Kind: "credentials", Title: "creds claimed"},
+		{Kind: "reminder", Title: "private reminder", Link: "/findings?id=" + strconv.FormatInt(priv.ID, 10)},
+		{Kind: "health", Title: "disk ok"},
+	} {
+		if err := db.CreateNotification(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := mcpCallToolRole(mcpRoleMember, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
+	for _, hidden := range []string{"QNB", "creds claimed", "private reminder"} {
+		if strings.Contains(text, hidden) {
+			t.Errorf("member saw %q", hidden)
+		}
+	}
+	if !strings.Contains(text, "disk ok") || !strings.HasPrefix(text, "1 unread") {
+		t.Fatalf("member notifications: %s", text)
+	}
+	admin := mcpCallToolRole(mcpRoleAdmin, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
+	if !strings.Contains(admin, "QNB") {
+		t.Fatal("admin sees everything")
+	}
+}
+
+func TestMemberAutopilotRunsHidePrivate(t *testing.T) {
+	runs := []*db.AutopilotRun{{ScanID: "scan-open"}, {ScanID: "scan-priv", Insight: "secret read"}, {ScanID: ""}, nil}
+	setupUsersTestDB(t)
+	_ = db.SetScanPrivate("scan-priv", "adm", true)
+	got := mcpAutopilotRunsView(runs)
+	if len(got) != 2 || got[0].ScanID != "scan-open" || got[1].ScanID != "" {
+		t.Fatalf("member autopilot view: %+v", got)
+	}
+}

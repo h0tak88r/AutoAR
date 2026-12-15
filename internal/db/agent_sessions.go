@@ -21,6 +21,13 @@ var agentSchema = []string{
 		created_at BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_agent_msgs_session ON ai_agent_messages(session_id)`,
+	// Who a chat belongs to. Chats from before ownership (and the validation
+	// agent's runs) have no row: admins see those, members never do.
+	`CREATE TABLE IF NOT EXISTS ai_agent_session_owners (
+		session_id TEXT PRIMARY KEY,
+		owner TEXT NOT NULL DEFAULT '',
+		created_at BIGINT NOT NULL DEFAULT 0
+	)`,
 }
 
 type AgentMessage struct {
@@ -108,9 +115,67 @@ func ListAgentMessages(sessionID string) ([]AgentMessage, error) {
 	return out, err
 }
 
+// ClaimAgentSession records owner as the owner of a chat that has none yet
+// and returns the chat's owner (which is someone else's when another user
+// claimed it first).
+func ClaimAgentSession(sessionID, owner string) (string, error) {
+	c, err := agentDB()
+	if err != nil {
+		return "", err
+	}
+	if err := c.exec(`INSERT INTO ai_agent_session_owners (session_id, owner, created_at) VALUES (?, ?, ?) ON CONFLICT (session_id) DO NOTHING`,
+		sessionID, owner, time.Now().UTC().Unix()); err != nil {
+		return "", err
+	}
+	got, _, err := AgentSessionOwner(sessionID)
+	return got, err
+}
+
+// AgentSessionOwner returns a chat's owner; claimed is false for a chat with
+// no owner row (new, legacy, or a validation run).
+func AgentSessionOwner(sessionID string) (owner string, claimed bool, err error) {
+	c, err := agentDB()
+	if err != nil {
+		return "", false, err
+	}
+	err = c.query(`SELECT owner FROM ai_agent_session_owners WHERE session_id = ?`, func(r rowScanner) error {
+		claimed = true
+		return r.Scan(&owner)
+	}, sessionID)
+	return owner, claimed, err
+}
+
+// AgentSessionHasMessages reports whether a chat has any stored turn.
+func AgentSessionHasMessages(sessionID string) (bool, error) {
+	c, err := agentDB()
+	if err != nil {
+		return false, err
+	}
+	n := int64(0)
+	err = c.query(`SELECT COUNT(*) FROM ai_agent_messages WHERE session_id = ?`, func(r rowScanner) error {
+		return r.Scan(&n)
+	}, sessionID)
+	return n > 0, err
+}
+
 // ListAgentSessions summarizes every conversation, newest first, with the
 // first user message as a preview.
 func ListAgentSessions() ([]AgentSessionInfo, error) {
+	return listAgentSessions("", nil)
+}
+
+// ListAgentSessionsFor is ListAgentSessions limited to owner's chats, plus
+// the chats nobody owns when includeUnowned (admins).
+func ListAgentSessionsFor(owner string, includeUnowned bool) ([]AgentSessionInfo, error) {
+	where := `WHERE m.session_id IN (SELECT session_id FROM ai_agent_session_owners WHERE owner = ?)`
+	if includeUnowned {
+		where = `WHERE (m.session_id IN (SELECT session_id FROM ai_agent_session_owners WHERE owner = ?)
+			OR m.session_id NOT IN (SELECT session_id FROM ai_agent_session_owners))`
+	}
+	return listAgentSessions(where, []any{owner})
+}
+
+func listAgentSessions(where string, args []any) ([]AgentSessionInfo, error) {
 	c, err := agentDB()
 	if err != nil {
 		return nil, err
@@ -123,6 +188,7 @@ func ListAgentSessions() ([]AgentSessionInfo, error) {
 				WHERE m2.session_id = m.session_id AND m2.role = 'user'
 				ORDER BY m2.id ASC LIMIT 1), '') AS preview
 		FROM ai_agent_messages m
+		`+where+`
 		GROUP BY session_id
 		ORDER BY last_at DESC
 		LIMIT 100`,
@@ -136,7 +202,7 @@ func ListAgentSessions() ([]AgentSessionInfo, error) {
 			}
 			out = append(out, s)
 			return nil
-		})
+		}, args...)
 	return out, err
 }
 
@@ -146,7 +212,10 @@ func DeleteAgentSession(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`DELETE FROM ai_agent_messages WHERE session_id = ?`, sessionID)
+	if err := c.exec(`DELETE FROM ai_agent_messages WHERE session_id = ?`, sessionID); err != nil {
+		return err
+	}
+	return c.exec(`DELETE FROM ai_agent_session_owners WHERE session_id = ?`, sessionID)
 }
 
 // DeleteAllAgentSessions wipes every conversation's rows ("delete all chats").
@@ -155,5 +224,8 @@ func DeleteAllAgentSessions() error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`DELETE FROM ai_agent_messages`)
+	if err := c.exec(`DELETE FROM ai_agent_messages`); err != nil {
+		return err
+	}
+	return c.exec(`DELETE FROM ai_agent_session_owners`)
 }

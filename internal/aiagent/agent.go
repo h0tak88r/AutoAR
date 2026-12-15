@@ -39,8 +39,28 @@ const capFinalNudge = "You've reached the step limit — no more tools are avail
 
 // ToolFunc executes one platform (MCP) tool by name — wired by the api
 // package to the MCP tool surface, so the agent gets every platform
-// capability for free.
-type ToolFunc func(name string, args map[string]any) string
+// capability for free. The caller says whose turn it is: a member's agent
+// gets the member tool set only.
+type ToolFunc func(caller Caller, name string, args map[string]any) string
+
+// Caller is who started a turn. An admin's agent (and the validation agent,
+// which only admins start) has the full tool menu; a member's agent has the
+// platform tools a member may use and no shell or workspace files: the shell
+// runs inside the server container, where scan output and other users'
+// processes are readable.
+type Caller struct {
+	Role string // "admin" or "member"; anything else counts as member
+	User string
+}
+
+// Admin is the caller for admin turns and internal runs.
+var Admin = Caller{Role: "admin"}
+
+// IsAdmin reports whether the caller has the full tool menu.
+func (c Caller) IsAdmin() bool { return c.Role == "admin" }
+
+// memberBlockedTools are agent tools a member's turn may not use.
+var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true}
 
 // Session is one agent conversation with its scratch workspace.
 type Session struct {
@@ -64,8 +84,14 @@ var (
 	toolFn   ToolFunc
 )
 
-// Wire registers the platform tool executor (call once at boot).
-func Wire(f ToolFunc) { toolFn = f }
+// Wire registers a platform tool executor that ignores the caller (tests).
+func Wire(f func(name string, args map[string]any) string) {
+	toolFn = func(_ Caller, name string, args map[string]any) string { return f(name, args) }
+}
+
+// WireCaller registers the role-aware platform tool executor (call once at
+// boot).
+func WireCaller(f ToolFunc) { toolFn = f }
 
 // Get returns (creating if needed) a session. A session that exists in the
 // persistent store but not in memory (e.g. after a restart) is rehydrated so
@@ -130,7 +156,21 @@ func (s *Session) workspace() string {
 const systemPrompt = `You are the AutoAR security agent — a bug-bounty automation operator with REAL tool access, chatting with the platform owner.
 
 ` + toolMenu + `
+` + operatingRules
 
+// memberSystemPrompt is the persona for a member's turn: the same platform
+// tools a member's MCP token reaches, and no shell.
+const memberSystemPrompt = `You are the AutoAR security agent — a bug-bounty automation operator with REAL platform tool access, chatting with a team member (not the platform owner).
+
+` + memberToolMenu + `
+
+OPERATING RULES:
+- You hunt bugs on authorized targets (the team's bug-bounty corpus). Stay within scope the platform reports (scope_check).
+- You have no shell and no workspace files in this chat. Settings, stored keys and secrets, credentials and money are not available to members; say so if asked.
+- NEVER submit anything to a bug bounty platform — drafting findings is your ceiling.
+- Be concise and technical. When you used tools, the final answer should summarize what you did and what you found.`
+
+const operatingRules = `
 OPERATING RULES:
 - You hunt bugs on authorized targets (the owner's bug-bounty corpus). Stay within scope the platform reports (scope_check).
 - Prefer the platform tools for platform state; use bash for analysis, PoC cloning (git clone into your workspace), scripting.
@@ -151,6 +191,17 @@ TOOLS:
 - read_skill {"name": "..."} — read one skill's full guide.
 - read_file {"path": "..."} / write_file {"path": "...", "content": "..."} — workspace files only.`
 
+// memberToolMenu is toolMenu without the shell and workspace files.
+const memberToolMenu = `You have these tools. Call ONE per turn — as a native function call, or as a SINGLE JSON object:
+  {"tool": "<name>", "args": {...}}   to act
+  {"final": "<markdown answer>"}      when done (answer the member directly)
+
+TOOLS:
+- platform {"tool": "<mcp tool name>", "args": {...}} — call an AutoAR platform tool a member may use: list_findings, get_finding, create_finding, update_finding, set_finding_label, write_finding_report, list_scans, scan_detail, scan_results, run_scan, scope_check, programs, cves, corpus, coverage, tasks, monitor_targets, notifications.
+- discord {"message": "..."} — send a message to the team's Discord monitor channel (markdown supported); it is tagged with your member's name.
+- list_skills {} — list the loaded cybersecurity skill guides.
+- read_skill {"name": "..."} — read one skill's full guide.`
+
 // Chat runs one user turn through the agent loop and returns the final
 // answer plus the tool log.
 func Chat(sessionID, userMsg string) (string, []LogEntry, error) {
@@ -160,7 +211,16 @@ func Chat(sessionID, userMsg string) (string, []LogEntry, error) {
 // ChatCtx is Chat under ctx: a context marked brain.WithAdmin lets the
 // admin's own Claude Code plan serve the model calls.
 func ChatCtx(ctx context.Context, sessionID, userMsg string) (string, []LogEntry, error) {
-	return run(ctx, sessionID, systemPrompt, userMsg, maxIterations, "agent")
+	return ChatAs(ctx, sessionID, userMsg, Admin)
+}
+
+// ChatAs runs one turn for caller: an admin gets the full tool menu, a member
+// the member tools only (see Caller).
+func ChatAs(ctx context.Context, sessionID, userMsg string, caller Caller) (string, []LogEntry, error) {
+	if caller.IsAdmin() {
+		return run(ctx, sessionID, systemPrompt, userMsg, maxIterations, "agent", caller)
+	}
+	return run(ctx, sessionID, memberSystemPrompt, userMsg, maxIterations, "agent", caller)
 }
 
 // chatReply is the model call (a seam for tests).
@@ -190,6 +250,20 @@ var agentTools = []brain.ToolDef{
 	{Name: "read_file", Description: "Read a file in your workspace.", Parameters: objSchema(map[string]any{"path": strSchema("path")}, "path")},
 	{Name: "write_file", Description: "Write a file in your workspace.",
 		Parameters: objSchema(map[string]any{"path": strSchema("path"), "content": strSchema("file content")}, "path", "content")},
+}
+
+// toolsFor is the tool menu declared to the model for a caller.
+func toolsFor(caller Caller) []brain.ToolDef {
+	if caller.IsAdmin() {
+		return agentTools
+	}
+	out := make([]brain.ToolDef, 0, len(agentTools))
+	for _, t := range agentTools {
+		if !memberBlockedTools[t.Name] {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 var agentToolNames = func() map[string]bool {
@@ -271,7 +345,7 @@ const formatNudge = "FORMAT ERROR: your last reply was neither a tool call nor a
 
 // run is the agent loop with a persona prompt, an iteration cap and the
 // usage-metering label.
-func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string) (string, []LogEntry, error) {
+func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller Caller) (string, []LogEntry, error) {
 	s := Get(sessionID)
 	s.UpdatedAt = time.Now()
 	s.push("user", userMsg)
@@ -281,7 +355,7 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 	for step := 1; step <= maxIter; step++ {
 		transcript := msgs(append(append([]brain.Message(nil), s.Messages...), nudges...))
 		reply, err := chatReply(ctx, system, []brain.Message{{Role: "user", Content: transcript}},
-			brain.Options{JSON: true, MaxTokens: 8192, Timeout: 4 * time.Minute, Feature: feature, Tools: agentTools})
+			brain.Options{JSON: true, MaxTokens: 8192, Timeout: 4 * time.Minute, Feature: feature, Tools: toolsFor(caller)})
 		if err != nil {
 			return "", log, fmt.Errorf("model: %w", err)
 		}
@@ -311,7 +385,7 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 			s.push("assistant", final)
 			return final, log, nil
 		}
-		out := execute(s, call.Tool, call.Args)
+		out := execute(s, caller, call.Tool, call.Args)
 		log = append(log, LogEntry{Step: step, Tool: call.Tool,
 			Summary: summarize(call.Tool, call.Args), Output: clip(out, 800)})
 		s.push("assistant", raw)
@@ -336,8 +410,11 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 	return final, log, nil
 }
 
-func execute(s *Session, tool string, args map[string]any) string {
+func execute(s *Session, caller Caller, tool string, args map[string]any) string {
 	str := func(k string) string { v, _ := args[k].(string); return v }
+	if !caller.IsAdmin() && memberBlockedTools[tool] {
+		return "error: " + tool + " is not available in a member's chat (no shell or workspace files); use the platform tools"
+	}
 	switch tool {
 	case "bash":
 		if s.CmdCount >= commandBudget {
@@ -351,13 +428,17 @@ func execute(s *Session, tool string, args map[string]any) string {
 		}
 		name := str("tool")
 		pargs, _ := args["args"].(map[string]any)
-		return toolFn(name, pargs)
+		return toolFn(caller, name, pargs)
 	case "discord":
 		msg := str("message")
 		if msg == "" {
 			return "error: message required"
 		}
-		utils.SendMonitorWebhook("**AI agent** — " + msg)
+		who := "**AI agent**"
+		if !caller.IsAdmin() {
+			who = "**AI agent (member " + firstNonBlank(caller.User, "unknown") + ")**"
+		}
+		utils.SendMonitorWebhook(who + " — " + msg)
 		return "sent to discord"
 	case "list_skills":
 		return listSkills()

@@ -166,7 +166,8 @@ func apiFindingsImportScan(c *gin.Context) {
 		return
 	}
 	id := strings.TrimSpace(body.ScanID)
-	if rec, err := db.GetScan(id); err != nil || rec == nil {
+	rec, err := db.GetScan(id)
+	if err != nil || rec == nil || !scanVisible(c, rec) || (!requestIsAdmin(c) && db.IsScanPrivate(id)) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "scan not found"})
 		return
 	}
