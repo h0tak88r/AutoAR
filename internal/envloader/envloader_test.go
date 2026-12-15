@@ -152,3 +152,29 @@ func TestLoadEnvParsesFile(t *testing.T) {
 		os.Unsetenv(k)
 	}
 }
+
+// The .env file holds every secret saved in Settings, so other users in the
+// container (the agent's sandbox user among them) must not read it.
+func TestUpdateEnvKeepsFileOwnerOnly(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+	t.Cleanup(func() { os.Unsetenv("PERM_KEY"); os.Unsetenv("PERM_KEY2") })
+
+	if err := UpdateEnv("PERM_KEY", "v"); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(tmpDir, ".env")
+	if fi, _ := os.Stat(envPath); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("new .env mode %v", fi.Mode().Perm())
+	}
+
+	if err := os.Chmod(envPath, 0o644); err != nil { // as older versions left it
+		t.Fatal(err)
+	}
+	if err := UpdateEnv("PERM_KEY2", "v"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(envPath); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("existing .env left at %v", fi.Mode().Perm())
+	}
+}

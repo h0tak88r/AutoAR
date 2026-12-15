@@ -364,21 +364,9 @@ func execute(s *Session, tool string, args map[string]any) string {
 	case "read_skill":
 		return readSkill(str("name"))
 	case "read_file":
-		p := safePath(s.workspace(), str("path"))
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		return string(b)
+		return readWorkspaceFile(s.workspace(), str("path"))
 	case "write_file":
-		p := safePath(s.workspace(), str("path"))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return "error: " + err.Error()
-		}
-		if err := os.WriteFile(p, []byte(str("content")), 0o644); err != nil {
-			return "error: " + err.Error()
-		}
-		return "wrote " + p
+		return writeWorkspaceFile(s.workspace(), str("path"), str("content"))
 	}
 	return "error: unknown tool " + tool
 }
@@ -390,7 +378,9 @@ func runBash(dir, command string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), bashTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Dir = dir
+	if err := sandbox(cmd, dir); err != nil {
+		return "error: " + err.Error()
+	}
 	out, err := cmd.CombinedOutput()
 	res := string(out)
 	if err != nil {
