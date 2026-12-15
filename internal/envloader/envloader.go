@@ -115,8 +115,8 @@ func UpdateEnv(key, value string) error {
 			return err
 		}
 		envPath = filepath.Join(cwd, ".env")
-		os.WriteFile(envPath, []byte(fmt.Sprintf("%s=\"%s\"\n", key, value)), 0644)
-		return nil
+		// 0600: the file holds every secret saved in Settings.
+		return os.WriteFile(envPath, []byte(fmt.Sprintf("%s=\"%s\"\n", key, value)), 0o600)
 	}
 
 	content, err := os.ReadFile(envPath)
@@ -148,5 +148,9 @@ func UpdateEnv(key, value string) error {
 	if !strings.HasSuffix(newContent, "\n") {
 		newContent += "\n"
 	}
-	return os.WriteFile(envPath, []byte(newContent), 0644)
+	if err := os.WriteFile(envPath, []byte(newContent), 0o600); err != nil {
+		return err
+	}
+	// WriteFile keeps an existing file's mode, and older versions wrote 0644.
+	return os.Chmod(envPath, 0o600)
 }
