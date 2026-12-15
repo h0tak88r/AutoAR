@@ -24,32 +24,53 @@
 
   const descOf = (s) => String((s && (s.description || s.Description)) || '').trim();
 
-  // Applies title/description right after a launch (most launch endpoints
-  // don't take them). The server holds them if the scan row isn't written yet.
+  const isAdmin = () => (typeof window.isAdminUser === 'function' ? window.isAdminUser() : true);
+
+  // Applies title/description (and, for admins, Private) right after a launch
+  // (most launch endpoints don't take them). The server holds them if the scan
+  // row isn't written yet.
   async function applyLaunchMeta(scanId, meta) {
     const body = {};
     if (meta && meta.name) body.name = meta.name;
     if (meta && meta.description) body.description = meta.description;
+    if (meta && meta.private) body.private = true;
     if (!scanId || !Object.keys(body).length) return;
     try {
       await window.apiPatch(`/api/scans/${encodeURIComponent(scanId)}`, body);
     } catch (e) {
-      window.showToast('error', 'Title not saved', e.message || String(e));
+      if (body.private) window.showToast('error', 'Scan is NOT private', `The scan started, but marking it private failed: ${e.message || e}. Open it and set Private, or cancel it.`);
+      else window.showToast('error', 'Title not saved', e.message || String(e));
     }
   }
 
-  // Title + description inputs shared by the launch forms.
+  // privateBadge marks an admin's private scan in lists (the API sets private
+  // only for admins; members never receive private scans).
+  function privateBadge(s) {
+    return s && s.private ? ' <span class="badge scan-private-badge" title="Private: only admins see this scan and its findings">private</span>' : '';
+  }
+
+  // Title + description inputs shared by the launch forms, plus the
+  // admin-only Private switch.
   function launchMetaFields(prefix) {
     return `<div class="sm-launch-meta">
       <label class="ff-field"><span>Title (optional)</span>
         <input id="${prefix}-title" maxlength="120" placeholder="e.g. Smarty CVE-2026-82531 sweep" autocomplete="off"></label>
       <label class="ff-field"><span>Description (optional)</span>
         <textarea id="${prefix}-desc" rows="2" maxlength="2000" placeholder="Why this scan, what to look for"></textarea></label>
+      ${isAdmin() ? privateField(`${prefix}-private`, false) : ''}
     </div>`;
+  }
+  function privateField(id, checked) {
+    return `<label class="sm-private"><input type="checkbox" id="${id}" name="private"${checked ? ' checked' : ''}>
+        <span><b>Private</b> — only admins see this scan and its findings (members, their MCP tokens and their AI agent don't)</span></label>`;
   }
   function readLaunchMeta(prefix) {
     const v = (id) => String(document.getElementById(id)?.value || '').trim();
-    return { name: v(prefix + '-title'), description: v(prefix + '-desc') };
+    return {
+      name: v(prefix + '-title'),
+      description: v(prefix + '-desc'),
+      private: isAdmin() && !!document.getElementById(prefix + '-private')?.checked,
+    };
   }
 
   function editScanMeta(scan, onSaved) {
@@ -70,6 +91,7 @@
           <label class="ff-field ff-wide"><span>Description</span>
             <textarea name="description" rows="4" maxlength="2000" placeholder="Why this scan, what it covers, what to look for"></textarea></label>
           <div class="sm-hint ff-wide">Leave the title empty to show the default: <b></b></div>
+          ${isAdmin() ? `<div class="ff-wide">${privateField('sm-private', !!scan.private)}</div>` : ''}
           <div class="ff-err" role="alert" hidden></div>
         </div>
         <div class="ff-foot">
@@ -100,10 +122,12 @@
       btn.disabled = true;
       btn.textContent = 'Saving…';
       try {
-        const res = await window.apiPatch(`/api/scans/${encodeURIComponent(scanId)}`, {
-          name: form.elements.name.value, description: form.elements.description.value,
-        });
+        const body = { name: form.elements.name.value, description: form.elements.description.value };
+        const priv = form.querySelector('#sm-private');
+        if (priv && priv.checked !== !!scan.private) body.private = priv.checked;
+        const res = await window.apiPatch(`/api/scans/${encodeURIComponent(scanId)}`, body);
         const updated = { ...scan, name: res.name ?? '', description: res.description ?? '' };
+        if ('private' in res) updated.private = !!res.private;
         window.showToast('success', 'Scan updated', scanTitle(updated));
         close();
         if (typeof onSaved === 'function') onSaved(updated);
@@ -125,5 +149,6 @@
   window.scanDescription = descOf;
   window.editScanMeta = editScanMeta;
   window.applyLaunchMeta = applyLaunchMeta;
-  window.ScanMeta = { scanTitle, prettyScanTarget, descOf, editScanMeta, applyLaunchMeta, launchMetaFields, readLaunchMeta };
+  window.scanPrivateBadge = privateBadge;
+  window.ScanMeta = { scanTitle, prettyScanTarget, descOf, editScanMeta, applyLaunchMeta, launchMetaFields, readLaunchMeta, privateBadge };
 })();

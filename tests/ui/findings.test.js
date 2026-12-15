@@ -214,14 +214,16 @@ test('Due stacks on top of the selected label instead of replacing it', async ()
   assert.match(last, /remind=due/, 'and the due filter rides alongside it');
 });
 
-test('AI review is offered on unreviewed rows only, and only to admins', async () => {
+test('AI review is offered on unreviewed rows only; members share it', async () => {
   const unreviewed = { ...HOSTILE, id: 8, ai: null };
   let { win, els } = load([HOSTILE, unreviewed]);
   await win.loadFindingsPage();
   assert.equal((els['fx-results'].innerHTML.match(/data-fx-review=/g) || []).length, 1);
+  // Findings are shared: a member reviews and selects rows too.
   ({ win, els } = load([unreviewed], { role: 'member' }));
   await win.loadFindingsPage();
-  assert.doesNotMatch(els['fx-results'].innerHTML, /data-fx-review=|data-fx-check=/);
+  assert.match(els['fx-results'].innerHTML, /data-fx-review=/);
+  assert.match(els['fx-results'].innerHTML, /data-fx-check=/);
 });
 
 test('each row offers a per-row delete, admins only', async () => {
@@ -687,7 +689,7 @@ test('comments render as inert, escaped text; delete is admin-only', () => {
   assert.equal(win.FindingsPage.renderComments([], true), '<p class="tri-why fx-muted">No comments yet.</p>');
 });
 
-test('drawer has a Comments section; the add box is admin-only', async () => {
+test('drawer has a Comments section; members comment, only admins submit, delete or agent-validate', async () => {
   let res = load([HOSTILE]);
   await res.win.FindingsPage.openDetail(7);
   let html = res.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
@@ -697,8 +699,12 @@ test('drawer has a Comments section; the add box is admin-only', async () => {
   res = load([HOSTILE], { role: 'member' });
   await res.win.FindingsPage.openDetail(7);
   html = res.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.ok(html.includes('<h3>Comments</h3>'), 'members still see the thread');
-  assert.ok(!html.includes('data-act="comment-add"'), 'members get no add box');
+  assert.ok(html.includes('<h3>Comments</h3>'), 'members see the thread');
+  assert.ok(html.includes('data-act="comment-add"'), 'members comment too');
+  assert.ok(html.includes('data-act="review"') && html.includes('data-act="notify"'), 'members AI-review and send to Discord');
+  for (const act of ['submit', 'validate', 'delete']) {
+    assert.ok(!html.includes(`data-act="${act}"`), `members get no ${act}`);
+  }
 });
 
 test('the Stage column is the control: an admin row pill is a click-to-set button, no separate stage column', async () => {
@@ -709,12 +715,12 @@ test('the Stage column is the control: an admin row pill is a click-to-set butto
   assert.ok(html.includes('tri-pill-btn'), 'pill rendered as a button');
   assert.ok(!html.includes('data-fx-setstage'), 'the standalone Set stage column is gone from the table');
   assert.ok(!html.includes('<th>Set stage</th>'), 'no Set stage header');
-  // A member gets a read-only span pill, not a button.
+  // Findings are shared: a member labels them too, but gets no delete.
   const m = load([{ id: 1, title: 't', status: 'discovered' }], { role: 'member' });
   await m.win.loadFindingsPage();
   const mhtml = m.els['fx-results'].innerHTML;
-  assert.ok(!mhtml.includes('data-fx-stageedit'), 'members get no stage control');
-  assert.ok(!mhtml.includes('tri-pill-btn'), 'members get a plain span pill');
+  assert.ok(mhtml.includes('data-fx-stageedit="1"'), 'members set the label');
+  assert.ok(!mhtml.includes('data-fx-del='), 'members get no delete');
 });
 
 test('a comment count shows as an icon badge on the row', async () => {

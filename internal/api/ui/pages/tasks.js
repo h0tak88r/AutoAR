@@ -1,11 +1,12 @@
-// Tasks: a board of hunting engagements (one card per program you work).
-// Columns are the engagement status; drag a card to move it, or open it to
-// edit details, tick the methodology checklist, link findings and keep a
-// notes timeline. Everything saves as you go through /api/tasks.
+// Tasks: one board for plain to-do tasks and hunting engagements (a program
+// you work, with its platform, URL and methodology checklist). Columns are the
+// status; drag a card to move it, or open it to edit details, tick steps, link
+// findings and keep a notes timeline. Everything saves as you go through
+// /api/tasks.
 (() => {
   const STATUSES = [
-    { key: 'not_started', label: 'Not started', hint: 'Queued programs' },
-    { key: 'in_progress', label: 'In progress', hint: 'Hunting now' },
+    { key: 'not_started', label: 'Not started', hint: 'Queued' },
+    { key: 'in_progress', label: 'In progress', hint: 'Working on it' },
     { key: 'on_hold', label: 'On hold', hint: 'Paused or blocked' },
     { key: 'done', label: 'Done', hint: 'Wrapped up' },
   ];
@@ -15,11 +16,14 @@
     bizone: 'BI.ZONE', private: 'Private', other: 'Other',
   };
   const PRIORITY_LABELS = { high: 'High', normal: 'Normal', low: 'Low' };
+  const KIND_LABELS = { task: 'Task', engagement: 'Engagement' };
+  // Cards from before kinds existed are engagements.
+  const kindOf = (t) => (t && t.kind === 'task' ? 'task' : 'engagement');
   const STAGE_LABELS = {
     not_reviewed: 'Not reviewed', reportable: 'Reportable', reported: 'Reported', not_reportable: 'Not reportable',
   };
 
-  const state = { tasks: [], q: '', platform: 'all', openId: null, dragId: null, suggestSeq: 0 };
+  const state = { tasks: [], q: '', platform: 'all', kind: 'all', openId: null, dragId: null, suggestSeq: 0 };
 
   function esc(v) {
     if (typeof window.esc === 'function') return window.esc(v);
@@ -71,10 +75,11 @@
       + `log progress with action=note, tick steps with action=check, link findings with action=link.`;
   }
 
-  function filterTasks(tasks, q, platform) {
+  function filterTasks(tasks, q, platform, kind) {
     const needle = String(q || '').trim().toLowerCase();
     return (tasks || []).filter((t) => {
       if (platform && platform !== 'all' && t.platform !== platform) return false;
+      if (kind && kind !== 'all' && kindOf(t) !== kind) return false;
       if (!needle) return true;
       const hay = [t.name, t.program_url, PLATFORM_LABELS[t.platform] || t.platform, (t.tags || []).join(' ')].join(' ').toLowerCase();
       return hay.includes(needle);
@@ -117,7 +122,9 @@
     return `
       <article class="tk-card tk-prio-${esc(t.priority)}" draggable="true" tabindex="0" role="button" data-id="${esc(t.id)}" aria-label="Open ${esc(t.name)}">
         <div class="tk-card-top">
-          <span class="tk-plat tk-plat-${esc(t.platform)}">${esc(PLATFORM_LABELS[t.platform] || t.platform)}</span>
+          ${kindOf(t) === 'task' && (!t.platform || t.platform === 'other')
+    ? '<span class="tk-plat tk-kind-task">Task</span>'
+    : `<span class="tk-plat tk-plat-${esc(t.platform)}">${esc(PLATFORM_LABELS[t.platform] || t.platform)}</span>`}
           ${t.priority !== 'normal' ? `<span class="tk-prio">${esc(PRIORITY_LABELS[t.priority] || t.priority)}</span>` : ''}
           ${badges.join('')}
         </div>
@@ -140,15 +147,21 @@
       <div class="view-header">
         <div class="view-head-main">
           <h1 class="view-title">Tasks</h1>
-          <div class="view-subtitle">Programs you're hunting: where each one stands, your notes and the findings it produced.</div>
+          <div class="view-subtitle">Your to-dos and the programs you're hunting: where each stands, your notes and the findings they produced.</div>
         </div>
         <div class="view-head-actions">
-          <button type="button" class="btn btn-primary" data-tk="new">New engagement</button>
+          <button type="button" class="btn btn-ghost" data-tk="new-engagement">New engagement</button>
+          <button type="button" class="btn btn-primary" data-tk="new">New task</button>
         </div>
       </div>
       <div class="tk-stats" id="tk-stats"></div>
       <div class="tk-toolbar">
-        <input type="search" id="tk-search" class="form-control premium-input" placeholder="Search name, URL or tag" aria-label="Search engagements" value="${esc(state.q)}">
+        <input type="search" id="tk-search" class="form-control premium-input" placeholder="Search name, URL or tag" aria-label="Search tasks" value="${esc(state.q)}">
+        <select id="tk-kind" class="form-control premium-input" aria-label="Filter by type">
+          <option value="all"${state.kind === 'all' ? ' selected' : ''}>Tasks and engagements</option>
+          <option value="task"${state.kind === 'task' ? ' selected' : ''}>Tasks</option>
+          <option value="engagement"${state.kind === 'engagement' ? ' selected' : ''}>Engagements</option>
+        </select>
         <select id="tk-platform" class="form-control premium-input" aria-label="Filter by platform">
           <option value="all">All platforms</option>${platforms}
         </select>
@@ -178,7 +191,7 @@
   function renderBoard() {
     const host = document.getElementById('tk-board');
     if (!host) return;
-    const visible = filterTasks(state.tasks, state.q, state.platform);
+    const visible = filterTasks(state.tasks, state.q, state.platform, state.kind);
     host.innerHTML = STATUSES.map((col) => {
       const cards = visible.filter((t) => t.status === col.key);
       const body = cards.length
@@ -193,7 +206,7 @@
           </header>
           <div class="tk-col-body" data-drop="${col.key}">${body}</div>
           <form class="tk-quick" data-status="${col.key}">
-            <input class="form-control premium-input" name="name" placeholder="Add an engagement" aria-label="Add an engagement to ${esc(col.label)}" maxlength="120">
+            <input class="form-control premium-input" name="name" placeholder="Add a task" aria-label="Add a task to ${esc(col.label)}" maxlength="120">
           </form>
         </section>`;
     }).join('');
@@ -265,11 +278,12 @@
     state.returnFocus = document.activeElement;
     const layer = document.getElementById('tk-layer');
     const opt = (map, sel) => Object.keys(map).map((k) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(map[k])}</option>`).join('');
+    const isTask = kindOf(t) === 'task';
     layer.innerHTML = `
       <div class="tk-backdrop" data-tk="close"></div>
-      <aside class="tk-drawer" role="dialog" aria-modal="true" aria-label="Engagement ${esc(t.name)}">
+      <aside class="tk-drawer" role="dialog" aria-modal="true" aria-label="${esc(KIND_LABELS[kindOf(t)])} ${esc(t.name)}">
         <header class="tk-drawer-head">
-          <input id="tk-d-name" class="tk-d-name" value="${esc(t.name)}" maxlength="120" aria-label="Engagement name">
+          <input id="tk-d-name" class="tk-d-name" value="${esc(t.name)}" maxlength="120" aria-label="${esc(KIND_LABELS[kindOf(t)])} name">
           <span class="tk-saved" id="tk-saved" aria-live="polite"></span>
           <button type="button" class="tk-icon-btn" data-tk="close" aria-label="Close">${icon('close', 16)}</button>
         </header>
@@ -280,12 +294,13 @@
         </div>
         <div class="tk-seg" role="group" aria-label="Status" id="tk-d-status"></div>
         <div class="tk-fields">
-          <label>Platform<select id="tk-d-platform" class="form-control premium-input">${opt(PLATFORM_LABELS, t.platform)}</select></label>
+          <label>Type<select id="tk-d-kind" class="form-control premium-input">${opt(KIND_LABELS, kindOf(t))}</select></label>
+          ${isTask ? '' : `<label>Platform<select id="tk-d-platform" class="form-control premium-input">${opt(PLATFORM_LABELS, t.platform)}</select></label>`}
           <label>Priority<select id="tk-d-priority" class="form-control premium-input">${opt(PRIORITY_LABELS, t.priority)}</select></label>
           <label>Started<input id="tk-d-start" type="date" class="form-control premium-input" value="${esc(t.start_date)}"></label>
           <label>Due<input id="tk-d-due" type="date" class="form-control premium-input" value="${esc(t.due_date)}"></label>
         </div>
-        <label class="tk-field-wide">Program URL
+        <label class="tk-field-wide"${isTask && !t.program_url ? ' hidden' : ''}>${isTask ? 'Link' : 'Program URL'}
           <span class="tk-url-row">
             <input id="tk-d-url" type="url" class="form-control premium-input" value="${esc(t.program_url)}" placeholder="https://hackerone.com/program">
             <a id="tk-d-url-open" class="btn btn-ghost" target="_blank" rel="noopener noreferrer" ${t.program_url ? `href="${esc(t.program_url)}"` : 'hidden'}>${icon('external', 13)} Open</a>
@@ -295,7 +310,7 @@
           <input id="tk-d-tags" class="form-control premium-input" value="${esc((t.tags || []).join(', '))}" placeholder="web, api, mobile">
         </label>
         <section class="tk-section">
-          <h3>Checklist <span id="tk-d-progress"></span></h3>
+          <h3>${isTask ? 'Steps' : 'Checklist'} <span id="tk-d-progress"></span></h3>
           <div id="tk-d-checklist"></div>
           <form class="tk-inline-form" data-tk-form="check">
             <input class="form-control premium-input" name="text" placeholder="Add a step" maxlength="200" aria-label="Add a checklist step">
@@ -400,6 +415,8 @@
     };
     bind('tk-d-name', (v) => { if (v.trim()) save(state.openId, { name: v }); });
     bind('tk-d-platform', (v) => save(state.openId, { platform: v }));
+    // Switching type re-opens the drawer so the fields match it.
+    bind('tk-d-kind', async (v) => { const id = state.openId; if (await save(id, { kind: v })) openDrawer(id); });
     bind('tk-d-priority', (v) => save(state.openId, { priority: v }));
     bind('tk-d-start', (v) => save(state.openId, { start_date: v }));
     bind('tk-d-due', (v) => save(state.openId, { due_date: v }));
@@ -409,7 +426,8 @@
 
   // ── new engagement dialog ───────────────────────────────────────────────
 
-  function openNewDialog() {
+  function openNewDialog(kind) {
+    if (kind === 'task') { openNewTaskDialog(); return; }
     state.returnFocus = document.activeElement;
     const layer = document.getElementById('tk-layer');
     const opt = (map, sel) => Object.keys(map).map((k) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(map[k])}</option>`).join('');
@@ -439,6 +457,31 @@
     const form = layer.querySelector('form');
     form.elements.name.focus();
     form.elements.name.addEventListener('input', () => suggest(form));
+  }
+
+  // A plain to-do: a title, status, priority and due date; no platform or
+  // methodology checklist.
+  function openNewTaskDialog() {
+    state.returnFocus = document.activeElement;
+    const layer = document.getElementById('tk-layer');
+    const opt = (map, sel) => Object.keys(map).map((k) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(map[k])}</option>`).join('');
+    layer.innerHTML = `
+      <div class="tk-backdrop" data-tk="close"></div>
+      <form class="tk-dialog" role="dialog" aria-modal="true" aria-labelledby="tk-new-title" data-tk-form="new-task">
+        <h2 id="tk-new-title">New task</h2>
+        <label>Title<input name="name" required maxlength="120" class="form-control premium-input" placeholder="What needs doing?" autocomplete="off"></label>
+        <div class="tk-fields">
+          <label>Status<select name="status" class="form-control premium-input">${opt(STATUS_LABELS, 'not_started')}</select></label>
+          <label>Priority<select name="priority" class="form-control premium-input">${opt(PRIORITY_LABELS, 'normal')}</select></label>
+          <label>Due<input name="due_date" type="date" class="form-control premium-input"></label>
+        </div>
+        <label>Tags<input name="tags" class="form-control premium-input" placeholder="recon, writeup, admin"></label>
+        <div class="tk-dialog-actions">
+          <button type="button" class="btn btn-ghost" data-tk="close">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create</button>
+        </div>
+      </form>`;
+    layer.querySelector('form').elements.name.focus();
   }
 
   function mapPlatform(p) {
@@ -488,6 +531,7 @@
     });
     el.addEventListener('change', (e) => {
       if (e.target.id === 'tk-platform') { state.platform = e.target.value; renderBoard(); }
+      if (e.target.id === 'tk-kind') { state.kind = e.target.value; renderBoard(); }
     });
     el.addEventListener('click', onClick);
     el.addEventListener('keydown', (e) => {
@@ -542,7 +586,8 @@
     const act = e.target.closest('[data-tk]');
     if (act) {
       const a = act.dataset.tk;
-      if (a === 'new') { openNewDialog(); return; }
+      if (a === 'new') { openNewDialog('task'); return; }
+      if (a === 'new-engagement') { openNewDialog('engagement'); return; }
       if (a === 'close') { closeDrawer(); return; }
       if (a === 'copy-id' || a === 'copy-prompt') {
         const t = current();
@@ -613,7 +658,7 @@
       e.preventDefault();
       const name = form.elements.name.value.trim();
       if (!name) return;
-      const made = await create({ name, status: form.dataset.status });
+      const made = await create({ name, status: form.dataset.status, kind: 'task' });
       if (made) {
         const again = root().querySelector(`.tk-quick[data-status="${form.dataset.status}"] input`);
         if (again) again.focus();
@@ -623,9 +668,19 @@
     const kind = form.dataset.tkForm;
     if (!kind) return;
     e.preventDefault();
+    if (kind === 'new-task') {
+      const f = form.elements;
+      const body = { kind: 'task', name: f.name.value, status: f.status.value, priority: f.priority.value };
+      if (f.due_date.value) body.due_date = f.due_date.value;
+      const tags = f.tags.value.split(',').map((x) => x.trim()).filter(Boolean);
+      if (tags.length) body.tags = tags;
+      const made = await create(body);
+      if (made) openDrawer(made.id);
+      return;
+    }
     if (kind === 'new') {
       const f = form.elements;
-      const body = { name: f.name.value, platform: f.platform.value, status: f.status.value, priority: f.priority.value };
+      const body = { kind: 'engagement', name: f.name.value, platform: f.platform.value, status: f.status.value, priority: f.priority.value };
       if (f.due_date.value) body.due_date = f.due_date.value;
       if (f.program_url.value.trim()) body.program_url = f.program_url.value.trim();
       const made = await create(body);
@@ -672,5 +727,5 @@
   }
 
   window.loadTasksPage = loadTasksPage;
-  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, STATUSES };
+  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, kindOf, STATUSES };
 })();

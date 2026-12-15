@@ -23,11 +23,16 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | Vulnerability scanning | Nuclei, technology-aware CVE scans, XSS and SQL injection tooling, GF patterns, Firebase checks, S3 exposure, backup discovery, and 100+ service misconfiguration checks |
 | DNS takeover | CNAME, NS, Azure/AWS, DNSReaper, dangling-IP, and Cloudflare CF-1016 dangling-record detection |
 | Client-side analysis | JavaScript secrets and endpoints plus candidates for DOM XSS, postMessage, open redirects, prototype pollution, and unsafe storage |
-| Programs and platforms | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources |
+| Programs and platforms | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources, with payout, response speed and per-asset bounty terms, asset-type filters and policy search |
 | Asset Inventory | A read-only, cross-account inventory of web, API, mobile, desktop, source-code, smart-contract, hardware, and other program assets, with scope and current/removed filters |
-| CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts |
-| Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, platform report synchronization, reminders, and Discord delivery |
-| AI Agent and triage | Dashboard chat with platform tools, finding validation, batch review, report generation, configurable providers, and explicit cost controls |
+| CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
+| Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
+| Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, comments, platform report synchronization, reminders, and Discord delivery. Shared with team members |
+| Team access | Admin and member roles. Members share Findings, the AI agent, scans and Programs; money, settings and stored keys stay the admin's. An admin can make a scan **private**: it and its findings are hidden from members |
+| AI Agent and triage | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, finding validation, batch review, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
+| Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
+| Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
+| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track keys a target leaked until they are shown to work |
 | Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |
 | Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts; informational templates remain alert-only |
 | Security Lab | Search dorks, SSRF payloads, XSS references, JWT analysis, regex tooling, dependency-confusion triage, and takeover references |
@@ -56,7 +61,25 @@ APK Auditor parses DEX files, Android manifests, signing certificates, trackers,
 
 Findings combines scanner output, manual findings, and synchronized platform reports in one workflow. Each finding has a triage stage, severity, evidence, program mapping, report state, and optional reminder. AI review can validate evidence and draft reports, but AutoAR does not submit reports to bug bounty platforms.
 
+Findings are shared by the team. Members add findings, set labels and reminders, comment, draft reports, run the AI review and send findings to Discord. Submitting to a platform (it uses the admin's platform accounts), syncing platform reports, deleting findings and agent validation stay admin-only.
+
 Scope Autopilot can plan and launch capped scans when program assets change. HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` disables it), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. Nuclei Template Watch announces new templates and can run eligible templates automatically.
+
+### Team access and private scans
+
+AutoAR has two roles. **Admins** reach everything. **Members** share the day-to-day work: Findings, the AI agent, their own scans, Programs, the auditors and Security Lab. Members cannot reach Money Management, Settings (beyond changing their own password), stored API keys, platform accounts, program credentials or found secrets, in the dashboard or through a member MCP token.
+
+An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and every finding it produced are hidden from members everywhere: scan lists, the Findings list and its counts, finding and scan pages by id (404), program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
+
+### AI agent
+
+The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, coverage, tasks. It reads the bundled skill guides and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
+
+An admin's agent also has a shell and workspace files. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
+
+### Tasks
+
+**Tasks** is one board for plain to-do tasks and hunting engagements. A task is a to-do: a title, status, priority, due date, tags, optional steps and notes. An engagement is a program you hunt: platform, program URL, and a methodology checklist it starts with. Both move through Not started, In progress, On hold and Done, keep a notes timeline and can link findings. Filter the board by type, platform or text. Agents read and update the same board with the MCP `tasks` tool (`kind=task|engagement`).
 
 ### Money Management
 
@@ -104,7 +127,9 @@ Example client configuration:
 
 ### Authenticated dashboard server
 
-The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Its tool surface covers findings, reports, programs, assets, scope checks, CVE/PoC workflows, Security Lab, Money Management, and whitelisted scan launches.
+The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Its tool surface covers findings, reports, programs, assets, scope checks, CVE/PoC workflows, tasks, hunt coverage, found secrets, blind XSS, Security Lab, Money Management, and whitelisted scan launches. `scan_detail` returns the nuclei template a scan ran.
+
+An admin can also issue **member tokens**. A member token lists and calls only the hunting tools (findings, scans, programs, CVEs, corpus, coverage, tasks, Security Lab): no settings, platform accounts, credentials, found secrets, money, bulk delete, agent validation or report sync. It never sees private scans or their findings, and its notification list leaves out money and credential notices.
 
 This interface deliberately has no shell tool and no report-submission tool. Intrusive options such as denial-of-service checks, arbitrary write tests, and server file-path inputs are not exposed.
 
@@ -363,7 +388,7 @@ AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.dee
 
 | Feature | Where |
 | ------- | ----- |
-| Dashboard AI Agent with platform tools and task progress | AI Agent page |
+| Dashboard AI Agent with platform tools, per-user chats and chat export | AI Agent page |
 | AI vulnerability reports for selected findings (one or many) | Scan detail → select rows → **AI report** |
 | **Automatic triage of every finished scan** → reportable findings to Discord with a draft report | **Findings** page |
 | Finding validation / report endpoints | `POST /api/findings/validate`, `/api/findings/report`, `/api/findings/report-batch` |
@@ -412,6 +437,9 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-4.5-air:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | the CLI's default |
+
+**Claude Code.** The `claudecode` provider runs the `claude` CLI on the operator's own Claude plan, with the token `claude setup-token` prints (paste it in **Settings → AI Providers → Claude Code**). Because the plan is one person's, it serves only AI calls an admin started from the dashboard. Members, MCP clients and background jobs use the normal provider chain, and Claude Code is never the active provider or a fallback.
 
 **Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback providers** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models answer only inside the OpenCode app (HTTP 429 from other clients); use an OpenCode Go key or Command Code's `:free` models for free calls from AutoAR.
 

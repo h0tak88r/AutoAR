@@ -66,3 +66,12 @@ test('the open chat id is remembered across reloads', () => {
   const { store } = loadAgent();
   assert.match(store.autoar_agent_session, /^s[a-z0-9]+$/, 'server accepts it: <=64 chars, no spaces or slashes');
 });
+
+test('chat export names a safe file, preferring the server download name', () => {
+  const { win } = loadAgent();
+  const { exportName, fileFromDisposition } = win.AgentPage;
+  assert.equal(exportName('../evil id', 'md'), 'autoar-agent--evil-id.md');
+  assert.equal(exportName('', 'json'), 'autoar-agent-chat.json');
+  assert.equal(fileFromDisposition('attachment; filename="autoar-agent-s1-20261215-0700.md"', 'x.md'), 'autoar-agent-s1-20261215-0700.md');
+  assert.equal(fileFromDisposition(null, 'fallback.json'), 'fallback.json');
+});

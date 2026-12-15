@@ -122,3 +122,21 @@ test('the drawer offers Copy ID and Copy for agent', () => {
   assert.match(src, /a === 'copy-id' \? t\.id : agentPrompt\(t\)/);
   assert.match(read('pages/ui-helpers.js'), /\bcopy: '<rect/);
 });
+
+test('plain tasks and engagements: kind filter, legacy cards, task chip', () => {
+  const { filterTasks, cardHTML, kindOf } = loadTasks();
+  const tasks = [
+    { ...base, id: '1', name: 'Acme', platform: 'h1' }, // before kinds: an engagement
+    { ...base, id: '2', name: 'Renew VPS', kind: 'task', platform: 'other' },
+    { ...base, id: '3', name: 'Globex', kind: 'engagement', platform: 'ywh' },
+  ];
+  const ids = (list) => list.map((t) => t.id).join(',');
+  assert.equal(kindOf(tasks[0]), 'engagement');
+  assert.equal(ids(filterTasks(tasks, '', 'all', 'task')), '2');
+  assert.equal(ids(filterTasks(tasks, '', 'all', 'engagement')), '1,3');
+  assert.equal(ids(filterTasks(tasks, '', 'all', 'all')), '1,2,3');
+  assert.equal(ids(filterTasks(tasks, '', 'all')), '1,2,3');
+  assert.match(cardHTML(tasks[1]), /tk-kind-task">Task</);
+  assert.doesNotMatch(cardHTML(tasks[1]), /tk-plat-other/);
+  assert.match(cardHTML(tasks[0]), /tk-plat-h1/);
+});

@@ -172,7 +172,7 @@
  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0">
  <div style="min-width:0">
  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
- <span class="scan-title">${window.esc(window.scanTitle(s))}</span>
+ <span class="scan-title">${window.esc(window.scanTitle(s))}</span>${window.scanPrivateBadge ? window.scanPrivateBadge(s) : ''}
  ${customTitle ? `<span class="scan-type-chip" title="${window.esc(scanType)}">${window.esc(scanTypeLabel(scanType))}</span>` : ''}
  <button type="button" class="scan-copy-id" data-scan-action="copy" data-scan-id="${window.esc(scanID)}" title="Copy scan id: ${window.esc(scanID)}">⧉ id</button>
  ${badge}
@@ -257,7 +257,7 @@
  const rowDesc = window.scanDescription(s);
  return `<tr class="clickable-row" data-scan-action="open" data-scan-id="${window.esc(scanID)}">
  <td data-scan-stop="1">${rowSelect}</td>
- <td class="scan-row-name"${rowDesc ? ` title="${window.esc(rowDesc)}"` : ''}><div class="scan-row-title">${window.esc(window.scanTitle(s))} <button type="button" class="scan-copy-id" data-scan-action="copy" data-scan-id="${window.esc(scanID)}" title="Copy scan id: ${window.esc(scanID)}" onclick="event.stopPropagation()">⧉</button></div><div class="scan-row-target">${window.esc(target)}</div>${rowDesc ? `<div class="scan-row-desc">${window.esc(rowDesc)}</div>` : ''}</td>
+ <td class="scan-row-name"${rowDesc ? ` title="${window.esc(rowDesc)}"` : ''}><div class="scan-row-title">${window.esc(window.scanTitle(s))}${window.scanPrivateBadge ? window.scanPrivateBadge(s) : ''} <button type="button" class="scan-copy-id" data-scan-action="copy" data-scan-id="${window.esc(scanID)}" title="Copy scan id: ${window.esc(scanID)}" onclick="event.stopPropagation()">⧉</button></div><div class="scan-row-target">${window.esc(target)}</div>${rowDesc ? `<div class="scan-row-desc">${window.esc(rowDesc)}</div>` : ''}</td>
  <td><span class="scan-type" title="${window.esc(scanType)}">${window.esc(scanTypeLabel(scanType))}</span></td>
  <td>${byCell}</td>
  <td>${badge}</td>

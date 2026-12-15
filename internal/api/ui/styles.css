@@ -4873,6 +4873,9 @@ button { -webkit-tap-highlight-color: transparent; }
   background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
 }
 .agent-chat-head { padding: 14px 20px; border-bottom: 1px solid var(--border); }
+.agent-chat-head-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.agent-chat-head-row .agent-chat-title { flex: 1; min-width: 0; }
+.agent-export { display: flex; gap: 6px; flex-shrink: 0; }
 .agent-chat-title { font-size: 15px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-chat-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; line-height: 1.45; }
 .agent-messages {
@@ -5723,6 +5726,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 }
 .tk-plat { color: var(--accent-purple); background: var(--accent-purple-dim); }
 .tk-plat-h1 { color: var(--text-primary); background: var(--bg-raise); }
+.tk-kind-task { color: var(--accent-primary); background: var(--accent-primary-dim); }
 .tk-prio { color: var(--accent-red); background: var(--accent-red-dim); }
 .tk-prio-low .tk-prio { color: var(--text-muted); background: var(--bg-raise); }
 .tk-badge-overdue { color: var(--accent-red); background: var(--accent-red-dim); }
@@ -5866,3 +5870,24 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .ai-prov-input { height: 30px; padding: 4px 8px; font-size: 12px; min-width: 0; flex: 1; }
 .ai-prov-top .ai-prov-input { flex: 0 1 260px; }
 @media (max-width: 1100px) { .ai-prov-head { display: none; } .ai-prov-row { grid-template-columns: 1fr 1fr; } }
+
+/* Scan detail: the nuclei template a scan ran */
+.scan-tpl-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.scan-tpl-ref { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: var(--text-muted); overflow-wrap: anywhere; }
+.scan-tpl-note { font-size: 12px; color: var(--text-muted); }
+.scan-tpl-file { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raise); }
+.scan-tpl-file > summary {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; cursor: pointer; list-style: none;
+}
+.scan-tpl-file > summary::-webkit-details-marker { display: none; }
+.scan-tpl-name { font-weight: 600; font-size: 13px; color: var(--text-primary); }
+.scan-tpl-id { font-size: 11px; }
+.scan-tpl-meta { font-size: 11.5px; color: var(--text-muted); }
+.scan-tpl-actions { margin-left: auto; display: flex; gap: 6px; }
+.scan-tpl-yaml {
+  margin: 0; padding: 12px; border-top: 1px solid var(--border); max-height: 480px; overflow: auto;
+  font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.5; white-space: pre; color: var(--text-primary);
+}
+.scan-private-badge { background: var(--accent-amber-dim); color: var(--accent-amber); font-size: 10px; padding: 2px 8px; }
+.sm-private { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--text-secondary); cursor: pointer; margin-top: 4px; }
+.sm-private input { margin-top: 2px; }

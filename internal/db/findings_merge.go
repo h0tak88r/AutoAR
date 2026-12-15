@@ -373,6 +373,12 @@ func GetFindingFacets(scanID string) (FindingFacets, error) {
 // hideClosed the counts leave out rejected / dup / wontfix findings (Closed
 // still reports how many there are, for the "show closed" toggle).
 func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error) {
+	return GetFindingFacetsView(scanID, hideClosed, false)
+}
+
+// GetFindingFacetsView is GetFindingFacetsOpts that can also leave out the
+// findings of private scans (a member's view).
+func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (FindingFacets, error) {
 	out := FindingFacets{AI: map[string]int{}, Status: map[string]int{}, Platforms: map[string]int{}, Programs: []ProgramFacet{}}
 	c, _, err := findingDB()
 	if err != nil {
@@ -381,6 +387,9 @@ func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error)
 	scope, args := "1=1", []any{}
 	if scanID != "" {
 		scope, args = "f.scan_id = ?", []any{scanID}
+	}
+	if excludePrivate {
+		scope += " AND NOT (" + privateScanFindingsCond + ")"
 	}
 	if err := c.query(`SELECT COUNT(*) FROM findings f WHERE `+scope+` AND f.status IN (`+closedStatusList+`)`, func(r rowScanner) error {
 		var n int64
@@ -521,6 +530,11 @@ func HostOf(s string) string {
 // GetFindingFacetsOpts. The API layer folds these into root domains for the
 // Targets facet.
 func FindingHostCounts(scanID string, hideClosed bool) (map[string]int, error) {
+	return FindingHostCountsView(scanID, hideClosed, false)
+}
+
+// FindingHostCountsView is FindingHostCounts that can leave out private scans.
+func FindingHostCountsView(scanID string, hideClosed, excludePrivate bool) (map[string]int, error) {
 	out := map[string]int{}
 	c, _, err := findingDB()
 	if err != nil {
@@ -532,6 +546,9 @@ func FindingHostCounts(scanID string, hideClosed bool) (map[string]int, error) {
 	}
 	if hideClosed {
 		where += ` AND f.status NOT IN (` + closedStatusList + `)`
+	}
+	if excludePrivate {
+		where += " AND NOT (" + privateScanFindingsCond + ")"
 	}
 	err = c.query(`SELECT LOWER(f.host), COUNT(*) FROM findings f WHERE `+where+` AND f.host <> '' GROUP BY LOWER(f.host)`,
 		func(r rowScanner) error {

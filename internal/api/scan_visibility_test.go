@@ -19,6 +19,7 @@ func visCtx(t *testing.T, role, user string) *gin.Context {
 }
 
 func TestScanVisible(t *testing.T) {
+	setupUsersTestDB(t)
 	mine := &db.ScanRecord{ScanID: "s1", CreatedBy: "sabla"}
 	sys := &db.ScanRecord{ScanID: "s2", CreatedBy: "system"}
 	legacy := &db.ScanRecord{ScanID: "s3", CreatedBy: ""}
@@ -46,6 +47,7 @@ func TestScanVisible(t *testing.T) {
 }
 
 func TestFilterScansToOwner(t *testing.T) {
+	setupUsersTestDB(t)
 	in := []*db.ScanRecord{
 		{ScanID: "a", CreatedBy: "sabla"},
 		{ScanID: "b", CreatedBy: "system"},
@@ -77,5 +79,34 @@ func TestOwnScanOnlyWrapper(t *testing.T) {
 	h(c)
 	if !called {
 		t.Error("admin request must reach the handler")
+	}
+}
+
+// An admin's private scan is gone for members — even the member who started
+// it — and marked for admins.
+func TestPrivateScanVisibility(t *testing.T) {
+	setupUsersTestDB(t)
+	if err := db.SetScanPrivate("a", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	in := func() []*db.ScanRecord {
+		return []*db.ScanRecord{{ScanID: "a", CreatedBy: "sabla"}, {ScanID: "b", CreatedBy: "sabla"}}
+	}
+	got := filterScansToOwner(visCtx(t, "member", "sabla"), in())
+	if len(got) != 1 || got[0].ScanID != "b" {
+		t.Fatalf("member filter = %v; want only the shared scan b", got)
+	}
+	if scanVisible(visCtx(t, "member", "sabla"), &db.ScanRecord{ScanID: "a", CreatedBy: "sabla"}) {
+		t.Error("member must not see a private scan")
+	}
+	all := filterScansToOwner(visCtx(t, "admin", "admin"), in())
+	if len(all) != 2 || !all[0].Private || all[1].Private {
+		t.Fatalf("admin filter = %+v; want both, a marked private", all)
+	}
+	if err := db.SetScanPrivate("a", "admin", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := filterScansToOwner(visCtx(t, "member", "sabla"), in()); len(got) != 2 {
+		t.Fatalf("after sharing again the member sees %d scans, want 2", len(got))
 	}
 }

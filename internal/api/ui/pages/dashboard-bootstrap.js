@@ -5,10 +5,13 @@
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
  // Member-restricted views: most of the Bug Bounty group, the System group and
-// Monitor. Members see their own scans, triage, assets, the auditors — and the
-// read-only Programs tab (program updates), the one Bug Bounty view they keep.
-const MEMBER_HIDDEN_VIEWS = ['targets', 'cve-radar', 'findings', 'ports',
- 'r2', 'report-templates', 'monitor', 'triage', 'ai-agent', 'tasks', 'blind-xss'];
+// Monitor. Members see their own scans, triage, assets, the auditors, the
+// read-only Programs tab, and — shared with the team — Findings and the AI
+// agent (their own chats, no shell). Findings from an admin's private scans
+// never reach them. Money, Settings (beyond their password) and stored keys
+// stay the admin's.
+const MEMBER_HIDDEN_VIEWS = ['targets', 'cve-radar', 'ports',
+ 'r2', 'report-templates', 'monitor', 'triage', 'tasks', 'blind-xss'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not

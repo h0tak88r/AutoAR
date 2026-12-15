@@ -11,9 +11,10 @@ import (
 )
 
 var mcpTasksTool = mcpTool{Name: "tasks",
-	Description: "Tasks board of hunting engagements (programs you work: status, notes, linked findings). action=list (compact board; optional status=not_started|in_progress|on_hold|done, q=text) | get (one engagement with its notes timeline and resolved findings: id) | add (name required; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (id + any of name, platform, program_url, status, priority, start_date, due_date, tags, finding_ids, checklist — finding_ids and checklist replace the list; steps kept by text stay ticked) | note (id, text: append a note) | link (id, ids: link more findings, keeping existing links) | check (id, item = step number, id or text; done=false unticks).",
+	Description: "Tasks board: plain to-do tasks (kind=task) and hunting engagements (kind=engagement: a program you work, with platform, program URL and a methodology checklist). Both have status, notes and linked findings. action=list (compact board; optional kind=task|engagement, status=not_started|in_progress|on_hold|done, q=text) | get (one card with its notes timeline and resolved findings: id) | add (name required; kind defaults to engagement — pass kind=task for a to-do, which starts with no checklist; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (id + any of name, platform, program_url, status, priority, start_date, due_date, tags, finding_ids, checklist — finding_ids and checklist replace the list; steps kept by text stay ticked) | note (id, text: append a note) | link (id, ids: link more findings, keeping existing links) | check (id, item = step number, id or text; done=false unticks).",
 	InputSchema: obj(map[string]any{
 		"action":      strProp("list | get | add | update | note | link | check"),
+		"kind":        strProp("task | engagement (add, update; filter for list)"),
 		"id":          strProp("engagement id (get, update, note, link)"),
 		"q":           strProp("text filter on name, platform, URL and tags (action=list)"),
 		"name":        strProp("engagement name, usually the program (add, update)"),
@@ -131,7 +132,7 @@ func mcpTaskPatch(args map[string]any) taskPatch {
 		s, _ := v.(string)
 		return &s
 	}
-	p.Name, p.Platform, p.ProgramURL = str("name"), str("platform"), str("program_url")
+	p.Kind, p.Name, p.Platform, p.ProgramURL = str("kind"), str("name"), str("platform"), str("program_url")
 	p.Status, p.Priority, p.StartDate, p.DueDate = str("status"), str("priority"), str("start_date"), str("due_date")
 	if v, ok := args["tags"]; ok && v != nil {
 		tags := []string{}
@@ -158,6 +159,14 @@ func mcpTaskPatch(args map[string]any) taskPatch {
 }
 
 func mcpTasksCall(name string, args map[string]any) map[string]any {
+	return mcpTasksCallRole(mcpRoleAdmin, name, args)
+}
+
+// mcpTasksCallRole: a member's view of a task leaves out findings from
+// private scans (the stored task keeps them).
+func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
+	hide := role != mcpRoleAdmin
+	view := func(e TaskEngagement) taskView { return taskViewOf(taskHidePrivate(e, hide)) }
 	getStr := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
 	switch name {
 	case "tasks_list":
@@ -167,18 +176,21 @@ func mcpTasksCall(name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		views, stats := taskViews(list, taskNow())
-		status, q := strings.ToLower(getStr("status")), strings.ToLower(getStr("q"))
+		views, stats := taskViews(taskListHidePrivate(list, hide), taskNow())
+		status, q, kind := strings.ToLower(getStr("status")), strings.ToLower(getStr("q")), strings.ToLower(getStr("kind"))
 		rows := []map[string]any{}
 		for _, v := range views {
 			if status != "" && v.Status != status {
+				continue
+			}
+			if kind != "" && v.Kind != kind {
 				continue
 			}
 			if q != "" && !strings.Contains(strings.ToLower(v.Name+" "+v.Platform+" "+v.ProgramURL+" "+strings.Join(v.Tags, " ")), q) {
 				continue
 			}
 			rows = append(rows, map[string]any{
-				"id": v.ID, "name": v.Name, "platform": v.Platform, "status": v.Status, "priority": v.Priority,
+				"id": v.ID, "kind": v.Kind, "name": v.Name, "platform": v.Platform, "status": v.Status, "priority": v.Priority,
 				"program_url": v.ProgramURL, "due_date": v.DueDate, "tags": v.Tags,
 				"findings": len(v.FindingIDs), "reportable": v.Reportable, "notes": v.Notes,
 				"checklist": map[string]int{"done": v.ChecklistDone, "total": len(v.Checklist)},
@@ -197,7 +209,7 @@ func mcpTasksCall(name string, args map[string]any) map[string]any {
 		if i < 0 {
 			return mcpErr(errTaskNotFound)
 		}
-		return mcpText(mcpJSON(taskViewOf(list[i])))
+		return mcpText(mcpJSON(view(list[i])))
 	case "tasks_add":
 		p := mcpTaskPatch(args)
 		if steps, ok := mcpChecklistArg(args["checklist"]); ok {
@@ -208,7 +220,7 @@ func mcpTasksCall(name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		return mcpText(mcpJSON(taskViewOf(e)))
+		return mcpText(mcpJSON(view(e)))
 	case "tasks_update":
 		p := mcpTaskPatch(args)
 		steps, hasSteps := mcpChecklistArg(args["checklist"])
@@ -222,13 +234,13 @@ func mcpTasksCall(name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		return mcpText(mcpJSON(taskViewOf(e)))
+		return mcpText(mcpJSON(view(e)))
 	case "tasks_note":
 		e, err := taskAddNote(getStr("id"), getStr("text"))
 		if err != nil {
 			return mcpErr(err)
 		}
-		return mcpText(mcpJSON(map[string]any{"ok": true, "id": e.ID, "notes": taskViewOf(e).Notes}))
+		return mcpText(mcpJSON(map[string]any{"ok": true, "id": e.ID, "notes": view(e).Notes}))
 	case "tasks_check":
 		done := true
 		if b, ok := args["done"].(bool); ok {
@@ -249,7 +261,7 @@ func mcpTasksCall(name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		v := taskViewOf(e)
+		v := view(e)
 		return mcpText(mcpJSON(map[string]any{"ok": true, "id": e.ID, "checklist": e.Checklist,
 			"progress": strconv.Itoa(v.ChecklistDone) + "/" + strconv.Itoa(len(e.Checklist))}))
 	case "tasks_link_findings":

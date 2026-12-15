@@ -77,3 +77,26 @@ test('type labels carry no leading space (emoji-strip leftover)', () => {
     assert.equal(label, label.trim(), `"${label}" for ${t}`);
   }
 });
+
+test('private scans: admins get the switch and the badge, members neither', () => {
+  const w = load();
+  assert.match(w.ScanMeta.launchMetaFields('wiz'), /id="wiz-private"/, 'open/admin mode offers Private');
+  assert.match(w.ScansPage.scanItemHtml({ scan_id: 's', scan_type: 'nuclei', target: 't', status: 'running', private: true }), /scan-private-badge/);
+  assert.doesNotMatch(w.ScansPage.scanItemHtml({ scan_id: 's', scan_type: 'nuclei', target: 't', status: 'running' }), /scan-private-badge/);
+  w.isAdminUser = () => false;
+  assert.doesNotMatch(w.ScanMeta.launchMetaFields('wiz'), /private/i, 'members get no switch');
+  assert.equal(w.ScanMeta.readLaunchMeta('wiz').private, false);
+});
+
+test('applyLaunchMeta sends private and says so loudly when it fails', async () => {
+  const w = load();
+  const sent = [];
+  const toasts = [];
+  w.showToast = (type, title) => toasts.push([type, title]);
+  w.apiPatch = async (url, body) => { sent.push(body); };
+  await w.applyLaunchMeta('s1', { name: '', description: '', private: true });
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ private: true }]));
+  w.apiPatch = async () => { throw new Error('boom'); };
+  await w.applyLaunchMeta('s1', { private: true });
+  assert.deepEqual(toasts, [['error', 'Scan is NOT private']]);
+});

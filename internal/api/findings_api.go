@@ -28,7 +28,7 @@ func apiListFindings(c *gin.Context) {
 	q := func(k string) string { return strings.TrimSpace(c.Query(k)) }
 	f := db.FindingFilter{Status: q("status"), Platform: q("platform"), AI: q("ai"), Stage: q("stage"), Severity: q("severity"),
 		Module: q("module"), ScanID: q("scan_id"), Target: q("target"), Q: q("q"), FKey: q("fkey"), Program: q("program"), Report: q("report"),
-		HideClosed: q("closed") == "0"}
+		HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
 	if q("remind") == "due" {
 		f.RemindDueBefore = time.Now().UTC().Unix()
 	}
@@ -62,7 +62,7 @@ func apiListFindings(c *gin.Context) {
 		// Cached against the findings change counter — the page asks for this
 		// on every 15s refresh and it is the most expensive thing the endpoint
 		// does. See findings_facets_cache.go.
-		if facets, ok := cachedFindingFacets(f.ScanID, hideClosed); ok {
+		if facets, ok := cachedFindingFacetsView(f.ScanID, hideClosed, f.ExcludePrivate); ok {
 			resp["facets"] = facets
 		}
 	}
@@ -75,7 +75,11 @@ func apiListFindings(c *gin.Context) {
 // name with no public suffix) counts under itself. Most findings first, at
 // most 300, matching the programs facet.
 func attachTargetFacets(fc *db.FindingFacets, scanID string, hideClosed bool) {
-	hosts, err := db.FindingHostCounts(scanID, hideClosed)
+	attachTargetFacetsView(fc, scanID, hideClosed, false)
+}
+
+func attachTargetFacetsView(fc *db.FindingFacets, scanID string, hideClosed, excludePrivate bool) {
+	hosts, err := db.FindingHostCountsView(scanID, hideClosed, excludePrivate)
 	if err != nil || len(hosts) == 0 {
 		return
 	}

@@ -236,7 +236,12 @@ func buildAuthEngine() *gin.Engine {
 		apiGroup.GET("/ports", ok) // bug-bounty surface: blocked for members
 		apiGroup.POST("/scans/:id/cancel", ok)
 		apiGroup.POST("/scans/bulk-delete", ok) // scan launch/control is allowed; bulk delete is not
-		apiGroup.POST("/findings", ok)          // bug-bounty surface: blocked
+		apiGroup.POST("/findings", ok)          // shared Findings tab: members may add
+		apiGroup.GET("/findings/:id", ok)
+		apiGroup.POST("/findings/:id/submit", ok) // the admin's platform accounts: admin only
+		apiGroup.POST("/findings/bulk-delete", ok)
+		apiGroup.POST("/ai/agent/chat", ok)
+		apiGroup.GET("/scans/:id", ok)
 		scan := r.Group("/scan")
 		scan.Use(auth)
 		scan.POST("/domain_run", ok)
@@ -312,8 +317,14 @@ func TestMemberCanLaunchScans(t *testing.T) {
 			t.Errorf("member POST %s = %d, want 200", path, w.Code)
 		}
 	}
-	// But not destructive scan management or the bug-bounty surface.
-	for _, path := range []string{"/api/scans/bulk-delete", "/api/findings"} {
+	// Findings are shared: members add them and chat with the AI agent.
+	for _, path := range []string{"/api/findings", "/api/ai/agent/chat"} {
+		if w := req(t, r, http.MethodPost, path, memberTok, map[string]string{}); w.Code != 200 {
+			t.Errorf("member POST %s = %d, want 200", path, w.Code)
+		}
+	}
+	// But not destructive management or the admin's platform accounts.
+	for _, path := range []string{"/api/scans/bulk-delete", "/api/findings/bulk-delete", "/api/findings/7/submit"} {
 		if w := req(t, r, http.MethodPost, path, memberTok, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("member POST %s = %d, want 403", path, w.Code)
 		}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,11 +18,51 @@ import (
 // AI agent endpoints: the chat harness over the platform + container shell.
 
 func init() {
-	// The agent's platform tool = the MCP tool surface, in-process.
-	aiagent.Wire(func(name string, args map[string]any) string {
-		res := mcpCallTool(name, args)
+	// The agent's platform tool = the MCP tool surface, in-process. A member's
+	// agent gets exactly what a member MCP token gets: the member allowlist
+	// (no settings, keys, secrets, credentials or money) and no private scans.
+	aiagent.WireCaller(func(caller aiagent.Caller, name string, args map[string]any) string {
+		role := mcpRoleMember
+		if caller.IsAdmin() {
+			role = mcpRoleAdmin
+		}
+		if !mcpToolAllowed(role, name) {
+			return fmt.Sprintf("error: tool %q is not available to members", name)
+		}
+		res := mcpCallToolRole(role, name, args)
 		return res["content"].([]map[string]any)[0]["text"].(string)
 	})
+}
+
+// agentSessionIDValid accepts the ids the dashboard generates.
+func agentSessionIDValid(id string) bool {
+	return id != "" && len(id) <= 64 && !strings.ContainsAny(id, " /\\")
+}
+
+// agentCaller is the requesting user as the agent sees them.
+func agentCaller(c *gin.Context) aiagent.Caller {
+	if requestIsAdmin(c) {
+		return aiagent.Caller{Role: "admin", User: currentUsername(c)}
+	}
+	return aiagent.Caller{Role: "member", User: currentUsername(c)}
+}
+
+// agentSessionAccessible: a chat is its owner's alone. Chats with no owner
+// (from before ownership, and validation runs) are admins'. An id nobody has
+// used yet is free.
+func agentSessionAccessible(c *gin.Context, id string) bool {
+	owner, claimed, err := db.AgentSessionOwner(id)
+	if err != nil {
+		return false
+	}
+	if claimed {
+		return owner == currentUsername(c)
+	}
+	if requestIsAdmin(c) {
+		return true
+	}
+	used, err := db.AgentSessionHasMessages(id)
+	return err == nil && !used
 }
 
 type agentChatReq struct {
@@ -39,11 +80,23 @@ func apiAgentChat(c *gin.Context) {
 	if req.SessionID == "" {
 		req.SessionID = "default"
 	}
-	if len(req.SessionID) > 64 || strings.ContainsAny(req.SessionID, " /\\") {
+	if !agentSessionIDValid(req.SessionID) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
 		return
 	}
-	reply, log, err := aiagent.ChatCtx(context.WithoutCancel(c.Request.Context()), req.SessionID, req.Message)
+	if !agentSessionAccessible(c, req.SessionID) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "chat not found"})
+		return
+	}
+	// Claim it before the turn runs; a chat someone else claimed first is
+	// theirs (two users racing on one new id).
+	if _, claimed, _ := db.AgentSessionOwner(req.SessionID); !claimed {
+		if owner, err := db.ClaimAgentSession(req.SessionID, currentUsername(c)); err != nil || owner != currentUsername(c) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "chat not found"})
+			return
+		}
+	}
+	reply, log, err := aiagent.ChatAs(context.WithoutCancel(c.Request.Context()), req.SessionID, req.Message, agentCaller(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -54,8 +107,12 @@ func apiAgentChat(c *gin.Context) {
 // apiAgentReset (DELETE /api/ai/agent/session/:id) wipes history + workspace.
 func apiAgentReset(c *gin.Context) {
 	id := strings.TrimSpace(c.Param("id"))
-	if id == "" || strings.ContainsAny(id, " /\\") {
+	if !agentSessionIDValid(id) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
+		return
+	}
+	if !agentSessionAccessible(c, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "chat not found"})
 		return
 	}
 	aiagent.Cleanup(id)
@@ -63,15 +120,23 @@ func apiAgentReset(c *gin.Context) {
 }
 
 // apiAgentResetAll (DELETE /api/ai/agent/sessions) wipes every conversation
-// (history + each session's scratch workspace).
+// the caller can see (history + each session's scratch workspace).
 func apiAgentResetAll(c *gin.Context) {
-	aiagent.CleanupAll()
-	c.JSON(http.StatusOK, gin.H{"status": "cleared"})
+	list, err := db.ListAgentSessionsFor(currentUsername(c), requestIsAdmin(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	for _, s := range list {
+		aiagent.Cleanup(s.SessionID)
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "cleared", "deleted": len(list)})
 }
 
-// apiAgentSessions (GET /api/ai/agent/sessions) lists past conversations.
+// apiAgentSessions (GET /api/ai/agent/sessions) lists the caller's past
+// conversations.
 func apiAgentSessions(c *gin.Context) {
-	list, err := db.ListAgentSessions()
+	list, err := db.ListAgentSessionsFor(currentUsername(c), requestIsAdmin(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -83,8 +148,12 @@ func apiAgentSessions(c *gin.Context) {
 // conversation's stored turns so a refresh restores the chat.
 func apiAgentSessionHistory(c *gin.Context) {
 	id := strings.TrimSpace(c.Param("id"))
-	if id == "" || strings.ContainsAny(id, " /\\") {
+	if !agentSessionIDValid(id) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid session id"})
+		return
+	}
+	if !agentSessionAccessible(c, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "chat not found"})
 		return
 	}
 	msgs, err := db.ListAgentMessages(id)

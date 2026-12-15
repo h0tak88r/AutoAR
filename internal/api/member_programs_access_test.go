@@ -17,6 +17,10 @@ func TestMemberProgramsAccessGating(t *testing.T) {
 		"/api/programs/decisions",
 		"/api/programs/decisions/export",
 		"/api/programs/intel",
+		// The Findings tab and the AI agent are shared with members.
+		"/api/findings",
+		"/api/findings/:id",
+		"/api/ai/agent/chat",
 	} {
 		if memberBlockedPath(p) {
 			t.Errorf("%s should be readable by a member (not blocked)", p)
@@ -26,8 +30,6 @@ func TestMemberProgramsAccessGating(t *testing.T) {
 	// Still blocked for members: the rest of the bug-bounty surface, including
 	// the Programs-tab write routes.
 	for _, p := range []string{
-		"/api/findings",
-		"/api/findings/:id",
 		"/api/cves",
 		"/api/ports/discovered",
 		"/api/scope/watch-test",
