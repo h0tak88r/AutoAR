@@ -1443,7 +1443,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(fmt.Errorf("private scans are admin only"))
 		}
 		name := cleanScanText(getStr("name"), scanNameMax, false)
-		scanID, msg, err := mcpLaunchScan(getStr("type"), firstNonEmptyStr(getStr("target"), getStr("root")), getStr("template"), name, args)
+		scanID, msg, err := mcpLaunchScan(role, getStr("type"), firstNonEmptyStr(getStr("target"), getStr("root")), getStr("template"), name, args)
 		if err != nil {
 			return mcpErr(err)
 		}

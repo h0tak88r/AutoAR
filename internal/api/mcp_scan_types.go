@@ -20,8 +20,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// mcpScanActor is the initiator recorded for scans the MCP launches.
-const mcpScanActor = "mcp"
+// mcpScanActor is the initiator recorded for scans an admin MCP token
+// launches; mcpMemberScanActor for a member token's, so a member token can
+// control its own launches and not the admin's.
+const (
+	mcpScanActor       = "mcp"
+	mcpMemberScanActor = "mcp-member"
+)
 
 type mcpScanType struct {
 	handler gin.HandlerFunc
@@ -203,9 +208,14 @@ func mcpCVEsVerifierOnly(args map[string]any) bool {
 	return true
 }
 
-// mcpLaunchScan starts a whitelisted run_scan type and returns its scan id.
-func mcpLaunchScan(typ, target, template, name string, args map[string]any) (string, string, error) {
-	return launchScanByType(mcpScanActor, typ, target, template, name, args)
+// mcpLaunchScan starts a whitelisted run_scan type for an MCP token of the
+// given role and returns its scan id.
+func mcpLaunchScan(role, typ, target, template, name string, args map[string]any) (string, string, error) {
+	actor := mcpScanActor
+	if role != mcpRoleAdmin {
+		actor = mcpMemberScanActor
+	}
+	return launchScanByType(actor, typ, target, template, name, args)
 }
 
 // launchScanByType starts any run_scan type as actor (mcp, scope-autopilot …).

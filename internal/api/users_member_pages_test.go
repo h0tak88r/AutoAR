@@ -461,13 +461,15 @@ func TestMemberSeesAllScansControlsOwn(t *testing.T) {
 	}
 }
 
-// The MCP lets a member token control only the scans started through the MCP.
+// The MCP lets a member token control only the scans a member token started,
+// not an admin token's MCP launches.
 func TestMCPMemberScanControlOwnOnly(t *testing.T) {
 	newMemberPagesEnv(t)
 	now := time.Now().UTC()
 	for _, s := range []*db.ScanRecord{
 		{ScanID: "scan-by-admin", CreatedBy: "adm"},
-		{ScanID: "scan-by-mcp", CreatedBy: mcpScanActor},
+		{ScanID: "scan-by-mcp", CreatedBy: mcpMemberScanActor},
+		{ScanID: "scan-by-admin-mcp", CreatedBy: mcpScanActor},
 	} {
 		s.Target, s.ScanType, s.Status, s.StartedAt, s.LastUpdate = "example.com", "subdomains", "completed", now, now
 		if err := db.CreateScan(s); err != nil {
@@ -477,6 +479,9 @@ func TestMCPMemberScanControlOwnOnly(t *testing.T) {
 	res := mcpCallToolRole(mcpRoleMember, "scan_control", map[string]any{"action": "edit", "scan_id": "scan-by-admin", "name": "x"})
 	if res["isError"] != true {
 		t.Errorf("member token edited an admin's scan: %v", res)
+	}
+	if res := mcpCallToolRole(mcpRoleMember, "scan_control", map[string]any{"action": "cancel", "scan_id": "scan-by-admin-mcp"}); res["isError"] != true {
+		t.Errorf("member token cancelled an admin token's MCP scan: %v", res)
 	}
 	if res := mcpCallToolRole(mcpRoleMember, "scan_control", map[string]any{"action": "edit", "scan_id": "scan-by-mcp", "name": "x"}); res["isError"] == true {
 		t.Errorf("member token edit of an MCP scan: %v", res)

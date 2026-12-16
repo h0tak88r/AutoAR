@@ -39,16 +39,15 @@ func mcpMemberPrivateGuard(name string, args map[string]any) map[string]any {
 	}
 	if mcpScanControlTools[name] {
 		// A member reads every shared scan but changes only its own. A member
-		// token has no dashboard user, so "its own" is a scan started through
-		// the MCP (CreatedBy "mcp"), as the dashboard limits a member to the
-		// scans they started.
+		// token has no dashboard user, so "its own" is a scan a member token
+		// started (CreatedBy "mcp-member"); an admin token's launches are "mcp".
 		id, _ := args["scan_id"].(string)
 		rec, err := db.GetScan(strings.TrimSpace(id))
 		if err != nil || rec == nil {
 			return mcpErr(fmt.Errorf("scan not found"))
 		}
-		if rec.CreatedBy != mcpScanActor {
-			return mcpErr(fmt.Errorf("a member token can only control scans started through the MCP; scan %s was started by %s", rec.ScanID, nonEmptyStr(rec.CreatedBy, "the system")))
+		if rec.CreatedBy != mcpMemberScanActor {
+			return mcpErr(fmt.Errorf("a member token can only control scans a member token started; scan %s was started by %s", rec.ScanID, nonEmptyStr(rec.CreatedBy, "the system")))
 		}
 	}
 	if !mcpFindingIDTools[name] {
