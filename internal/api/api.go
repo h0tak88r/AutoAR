@@ -369,6 +369,8 @@ type ScanRequest struct {
 	Bucket            *string `json:"bucket"`
 	Region            *string `json:"region"`
 	Repo              *string `json:"repo"`
+	Namespaces        *string `json:"namespaces"` // docker: comma-separated Docker Hub namespaces
+	NoVerify          *bool   `json:"no_verify"`  // docker: never test found keys against their provider
 	Strategy          *string `json:"strategy"`
 	Pattern           *string `json:"pattern"`
 	Interval          *int    `json:"interval"`
@@ -1439,9 +1441,10 @@ func executeScan(scanID string, command []string, scanType string) {
 	if initialTotalPhases == 0 {
 		scanLabel := map[string]string{
 			"dns_cf1016": "CF1016 Dangling DNS", "dns-cf1016": "CF1016 Dangling DNS",
-			"firebase":      "Firebase Exposure",
-			"mcp-discovery": "MCP Discovery",
-			"misconfig":     "Misconfiguration", "s3": "S3 Bucket",
+			"firebase":        "Firebase Exposure",
+			"mcp-discovery":   "MCP Discovery",
+			"docker-exposure": "Docker Exposure",
+			"misconfig":       "Misconfiguration", "s3": "S3 Bucket",
 			"github": "GitHub Recon", "github_org": "GitHub Org Recon",
 			"dns-takeover": "DNS Takeover", "dns-dangling-ip": "Dangling IP",
 			"nuclei": "Nuclei Scan", "tech": "Tech Detection",

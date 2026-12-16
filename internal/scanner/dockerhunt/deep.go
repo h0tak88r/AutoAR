@@ -1,0 +1,213 @@
+package dockerhunt
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/utils"
+)
+
+// imageTimeout bounds one TruffleHog run over one image.
+const imageTimeout = 20 * time.Minute
+
+type deepPick struct {
+	ref     string // namespace/repo:tag
+	repoRef string // namespace/repo
+	size    int64
+	flagged bool
+	conf    string
+	updated time.Time
+	reason  string
+}
+
+// pickDeepImages chooses what TruffleHog scans: every tag with a flagged
+// build step, and the newest tag of each repo in a linked namespace. Flagged
+// and high-confidence images go first.
+func pickDeepImages(res *Result) []deepPick {
+	flagged := map[string]bool{}
+	for _, h := range res.HistoryHits {
+		flagged[h.Image] = true
+	}
+	seen := map[string]bool{}
+	var picks []deepPick
+	for _, ns := range res.Namespaces {
+		if ns.Confidence == ConfLow {
+			continue
+		}
+		for _, r := range ns.Repos {
+			for i, tg := range r.Tags {
+				ref := r.Ref() + ":" + tg.Name
+				isFlagged := flagged[ref]
+				if (i == 0 || isFlagged) && !seen[ref] {
+					seen[ref] = true
+					reason := "newest tag"
+					if isFlagged {
+						reason = "build history flagged"
+					}
+					picks = append(picks, deepPick{ref: ref, repoRef: r.Ref(), size: tg.FullSize,
+						flagged: isFlagged, conf: ns.Confidence, updated: parseTime(tg.LastUpdated), reason: reason})
+				}
+			}
+		}
+	}
+	sort.SliceStable(picks, func(i, j int) bool {
+		a, b := picks[i], picks[j]
+		if a.flagged != b.flagged {
+			return a.flagged
+		}
+		if confRank(a.conf) != confRank(b.conf) {
+			return confRank(a.conf) > confRank(b.conf)
+		}
+		return a.updated.After(b.updated)
+	})
+	return picks
+}
+
+// deepScan runs TruffleHog over the chosen images, one at a time, and stops
+// before the registry pull limit runs out.
+func deepScan(ctx context.Context, hub *hubClient, res *Result, opts Options) {
+	if _, err := exec.LookPath("trufflehog"); err != nil {
+		warnf("[DOCKER] trufflehog is not installed; layer secrets were not scanned")
+		return
+	}
+	picks := pickDeepImages(res)
+	if len(picks) == 0 {
+		return
+	}
+	logf("[DOCKER] Scanning layers of up to %d of %d image(s) with TruffleHog", min(opts.MaxDeep, len(picks)), len(picks))
+	for i, p := range picks {
+		if ctx.Err() != nil {
+			return
+		}
+		if len(res.DeepScanned) >= opts.MaxDeep {
+			res.DeepSkipped = append(res.DeepSkipped, p.ref+" (image cap reached)")
+			continue
+		}
+		if p.size > opts.MaxImageBytes {
+			res.DeepSkipped = append(res.DeepSkipped, fmt.Sprintf("%s (%d MB, over the size cap)", p.ref, p.size>>20))
+			continue
+		}
+		token, err := hub.registryToken(ctx, p.repoRef)
+		if err != nil {
+			warnf("[DOCKER] Registry token for %s failed: %v", p.repoRef, err)
+			continue
+		}
+		if budget := hub.pullBudget(ctx, p.repoRef, token); budget.Known {
+			res.PullBudget = budget
+			// One image costs one or two manifest pulls (index + platform).
+			if budget.Remaining < 2 {
+				warnf("[DOCKER] Docker Hub pull limit reached (%d of %d left for %s); %d image(s) not scanned. Add a Docker Hub token in Settings or run again later",
+					budget.Remaining, budget.Limit, firstNonEmpty(budget.Source, "this IP"), len(picks)-i)
+				for _, rest := range picks[i:] {
+					res.DeepSkipped = append(res.DeepSkipped, rest.ref+" (pull limit)")
+				}
+				return
+			}
+		}
+		// Verify keys only where the image is clearly the target's: a
+		// name-guess namespace may belong to someone else.
+		verify := !opts.NoVerify && p.conf == ConfHigh
+		lines, err := runTruffleHog(ctx, "docker.io/"+p.ref, token, verify)
+		res.DeepScanned = append(res.DeepScanned, p.ref)
+		if err != nil {
+			warnf("[DOCKER] TruffleHog on %s: %v", p.ref, err)
+		}
+		mode := "keys verified"
+		if !verify {
+			mode = "keys not verified"
+		}
+		logf("[DOCKER] %s (%s, %s confidence, %s): %d secret finding(s)", p.ref, p.reason, p.conf, mode, len(lines))
+		res.Secrets = append(res.Secrets, lines...)
+	}
+}
+
+// runTruffleHog scans one image's layers (every layer on its own, so files a
+// later layer deleted are still seen). With verify off TruffleHog never calls
+// a provider with a found key. The plaintext secret is stripped before
+// anything is kept.
+func runTruffleHog(ctx context.Context, image, token string, verify bool) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, imageTimeout)
+	defer cancel()
+	args := []string{"docker", "--image", image, "--json", "--no-update"}
+	if !verify {
+		args = append(args, "--no-verification")
+	}
+	cmd := exec.CommandContext(ctx, "trufflehog", args...)
+	cmd.Env = append(os.Environ(), "TRUFFLEHOG_NO_UPDATE=true", "TRUFFLEHOG_AUTOUPDATE=false")
+	if token != "" {
+		// Passed through the environment, not argv, so it stays out of ps.
+		cmd.Env = append(cmd.Env, "DOCKER_TOKEN="+token)
+	}
+	out, runErr := cmd.CombinedOutput()
+	var findings, logs []string
+	for _, raw := range strings.Split(string(out), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, `"level":`) || strings.Contains(line, `"logger":`) || !strings.HasPrefix(line, "{") {
+			logs = append(logs, line)
+			continue
+		}
+		if clean, ok := sanitizeFinding(line); ok {
+			findings = append(findings, clean)
+		}
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return findings, fmt.Errorf("stopped at the %s limit; %d finding(s) kept", imageTimeout, len(findings))
+	}
+	if runErr != nil {
+		return findings, fmt.Errorf("%v: %s", runErr, lastLog(logs))
+	}
+	return findings, nil
+}
+
+// sanitizeFinding drops TruffleHog's plaintext secret fields, keeping a masked
+// stand-in so the finding still says which credential it is.
+func sanitizeFinding(line string) (string, bool) {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(line), &m); err != nil {
+		return "", false
+	}
+	if _, ok := m["DetectorName"]; !ok {
+		return "", false
+	}
+	if red, _ := m["Redacted"].(string); strings.TrimSpace(red) == "" {
+		if raw, _ := m["Raw"].(string); raw != "" {
+			m["Redacted"] = utils.MaskSecret(raw)
+		}
+	}
+	delete(m, "Raw")
+	delete(m, "RawV2")
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+func lastLog(lines []string) string {
+	if len(lines) == 0 {
+		return "no output"
+	}
+	l := lines[len(lines)-1]
+	var m map[string]any
+	if json.Unmarshal([]byte(l), &m) == nil {
+		if msg, _ := m["msg"].(string); msg != "" {
+			if e, _ := m["error"].(string); e != "" {
+				return msg + ": " + e
+			}
+			return msg
+		}
+	}
+	if len(l) > 300 {
+		l = l[:300]
+	}
+	return l
+}

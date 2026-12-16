@@ -294,6 +294,19 @@
  </div>
  <div class="settings-item">
  <div class="settings-label">
+ <div class="settings-title">Docker Hub</div>
+ <div class="settings-hint">Used by the Docker exposure scan to pull public images for layer scanning. Without it pulls are anonymous and Docker Hub's per-IP pull limit stops the scan early. Create a <strong>Public Repo Read-only</strong> personal access token at <a href="https://app.docker.com/settings/personal-access-tokens" target="_blank" rel="noopener">Docker account settings</a>. ${cfg.dockerhub_token_set ? '<span class="badge badge-done">token set</span>' : '<span class="badge badge-failed">not set</span>'}</div>
+ </div>
+ <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
+ <input id="dockerhub-username-input" class="form-control premium-input" placeholder="Docker Hub username" value="${escValue(cfg.dockerhub_username || '')}" />
+ <input id="dockerhub-token-input" type="password" autocomplete="off" class="form-control premium-input" placeholder="${cfg.dockerhub_token_set ? '••••••• (saved — enter a new token to replace it)' : 'dckr_pat_…'}" />
+ <div style="display:flex;gap:8px;">
+ <button class="btn btn-primary" onclick="window.SettingsPage.saveDockerHub()">Save</button>
+ </div>
+ </div>
+ </div>
+ <div class="settings-item">
+ <div class="settings-label">
  <div class="settings-title">Shodan API Keys</div>
  <div class="settings-hint">One or more Shodan keys — comma-separated or one per line. All keys are passed to subfinder for subdomain enumeration. Stored in the database. ${cfg.shodan_keys_set ? `<span class="badge badge-done">${cfg.shodan_keys_count} key(s) configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
  </div>
@@ -980,6 +993,7 @@
  'r2-access-key-input': 'R2_ACCESS_KEY_ID',
  'r2-secret-key-input': 'R2_SECRET_KEY',
  'shodan-keys-input': 'SHODAN_API_KEYS',
+ 'dockerhub-token-input': 'DOCKERHUB_TOKEN',
  'h1-token-input': 'H1_TOKEN',
  'bc-token-input': 'BUGCROWD_TOKEN',
  'it-token-input': 'INTIGRITI_TOKEN',
@@ -2216,6 +2230,17 @@
  try { await postSettings(body, 'Bybit API keys saved.'); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
+ // Docker Hub account for the docker exposure scan. The username is sent as
+ // typed (empty clears it); a blank token field keeps the stored token.
+ async function saveDockerHub() {
+ const u = document.getElementById('dockerhub-username-input');
+ const t = document.getElementById('dockerhub-token-input');
+ const body = { dockerhub_username: u ? u.value.trim() : '' };
+ const token = t ? t.value.trim() : '';
+ if (token) body.dockerhub_token = token;
+ try { await postSettings(body, 'Docker Hub account saved.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ }
+
  // Shodan multi-key list — the whole textarea replaces the stored list
  // (server normalizes comma/newline-separated input).
  async function saveShodanKeys() {
@@ -2552,6 +2577,7 @@
  saveWebhookMute,
  sendWebhookTest,
  saveShodanKeys,
+ saveDockerHub,
  clearShodanKeys,
  saveSubfinderKeys,
  addSubfinderKey,

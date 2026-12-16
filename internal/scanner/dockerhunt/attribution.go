@@ -1,0 +1,139 @@
+package dockerhunt
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/utils"
+	"golang.org/x/net/publicsuffix"
+)
+
+// Confidence that a Docker Hub namespace belongs to the target.
+const (
+	ConfHigh   = "high"   // the namespace profile or its images name the target's domain, or the operator named it
+	ConfMedium = "medium" // the namespace is the company name or a common variant of it
+	ConfLow    = "low"    // only a keyword search hit
+)
+
+// namespaceSuffixes are the endings companies add when their plain name is
+// taken on Docker Hub ("acme" -> "acmeco", "acmehq").
+var namespaceSuffixes = []string{"", "co", "inc", "hq", "io", "app", "dev", "labs", "tech", "corp", "official", "team", "eng", "cloud", "ops", "docker"}
+
+var nsValidRe = regexp.MustCompile(`^[a-z0-9]{2,30}$`)
+
+// BrandLabel is the registrable label of a domain without its public suffix:
+// "app.acme-corp.co.uk" -> "acme-corp".
+func BrandLabel(target string) string {
+	host := utils.HostOf(target)
+	if host == "" {
+		return ""
+	}
+	etld1, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil {
+		etld1 = host
+	}
+	suffix, _ := publicsuffix.PublicSuffix(etld1)
+	label := strings.TrimSuffix(etld1, "."+suffix)
+	if i := strings.LastIndex(label, "."); i >= 0 {
+		label = label[i+1:]
+	}
+	return label
+}
+
+// NamespaceCandidates lists Docker Hub namespaces worth checking for a brand
+// label. Docker IDs are lowercase letters and digits, so separators are
+// dropped ("acme-corp" -> "acmecorp").
+func NamespaceCandidates(label string) []string {
+	base := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return -1
+	}, strings.ToLower(label))
+	if base == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		if nsValidRe.MatchString(s) && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, suf := range namespaceSuffixes {
+		add(base + suf)
+	}
+	return out
+}
+
+// ProfileNamesTarget reports whether a namespace profile field (company,
+// profile URL, full name, location) points at the target's domain.
+func ProfileNamesTarget(rootDomain string, fields ...string) bool {
+	rootDomain = strings.ToLower(strings.TrimSpace(rootDomain))
+	if rootDomain == "" {
+		return false
+	}
+	for _, f := range fields {
+		f = strings.ToLower(f)
+		if f == "" {
+			continue
+		}
+		if h := utils.HostOf(f); h == rootDomain || strings.HasSuffix(h, "."+rootDomain) {
+			return true
+		}
+		if strings.Contains(f, "@"+rootDomain) || strings.Contains(f, "://"+rootDomain) || strings.Contains(f, "."+rootDomain) || f == rootDomain {
+			return true
+		}
+	}
+	return false
+}
+
+// MentionsDomain reports whether text (a build step, a label value) names the
+// target domain, one of its subdomains, or an address at it. "acme.com" does
+// not match inside "notacme.com" or "acme.com.evil.net".
+func MentionsDomain(text, rootDomain string) bool {
+	rootDomain = strings.ToLower(strings.TrimSpace(rootDomain))
+	if rootDomain == "" {
+		return false
+	}
+	t := strings.ToLower(text)
+	for from := 0; from < len(t); {
+		j := strings.Index(t[from:], rootDomain)
+		if j < 0 {
+			return false
+		}
+		i := from + j
+		end := i + len(rootDomain)
+		beforeOK := i == 0 || !isLabelChar(t[i-1])
+		afterOK := end == len(t) || !isHostChar(t[end]) ||
+			(t[end] == '.' && (end+1 == len(t) || !isHostChar(t[end+1])))
+		if beforeOK && afterOK {
+			return true
+		}
+		from = i + 1
+	}
+	return false
+}
+
+func isLabelChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+}
+
+func isHostChar(c byte) bool { return isLabelChar(c) || c == '.' }
+
+// searchNamespaceMatches: a search hit's namespace is kept (as a low-confidence
+// lead) only when it contains the brand label. Labels shorter than 4
+// characters match too much to be useful.
+func searchNamespaceMatches(ns, brand string) bool {
+	b := strings.ToLower(strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return -1
+	}, brand))
+	if len(b) < 4 {
+		return false
+	}
+	return strings.Contains(strings.ToLower(ns), b)
+}

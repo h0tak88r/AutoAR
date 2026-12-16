@@ -58,6 +58,8 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 	lf := strings.ToLower(fileName)
 	if strings.Contains(lf, "katana") {
 		module = "katana-crawler"
+	} else if strings.HasPrefix(lf, "docker-") {
+		module = "docker-exposure"
 	} else if strings.Contains(lf, "github-secret") || strings.Contains(lf, "trufflehog") {
 		module = "github-scan"
 	} else if strings.Contains(lf, "js-endpoint") {
@@ -125,6 +127,7 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 			strings.Contains(fileName, "nuclei-summary") ||
 			strings.Contains(fileName, "scan-manifest") ||
 			strings.Contains(fileName, "s3-discovered") ||
+			strings.Contains(fileName, "docker-inventory") ||
 			strings.Contains(fileName, "dns-takeover-vulnerabilities") // counted separately via WriteDNSTakeoverJSON
 		// The category above already marks URL/subdomain/tech/CNAME lists as
 		// recon: a client-side scan's urls.json ({"items": [...]}) used to be
