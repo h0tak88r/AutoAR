@@ -1027,7 +1027,7 @@
  <span class="card-title"><span class="card-title-icon"></span>Change History</span>
  <span class="acc-chip" id="monitor-changes-chip">—</span>
  </button>
- <button type="button" class="btn btn-ghost" style="font-size:12px;padding:6px 12px" onclick="clearMonitorChangeHistory()">Clear history</button>
+ <button type="button" class="btn btn-ghost" id="monitor-clear-history-btn" style="font-size:12px;padding:6px 12px" onclick="clearMonitorChangeHistory()">Clear history</button>
  </div>
  <div class="acc-panel open" id="acc-panel-changes"><div class="acc-inner">
  <div class="card-body change-feed" id="monitor-changes-feed">
@@ -1158,8 +1158,8 @@
  </div>
  <div class="view-head-actions">
  <button class="btn btn-ghost btn-sm" onclick="exportReportTemplates()">Export JSON</button>
- <button class="btn btn-ghost btn-sm" onclick="triggerImportReportTemplates()">Import JSON</button>
- <button class="btn btn-primary btn-sm" onclick="openReportTemplateModal()">Add template</button>
+ <button class="btn btn-ghost btn-sm" id="report-templates-import-btn" onclick="triggerImportReportTemplates()">Import JSON</button>
+ <button class="btn btn-primary btn-sm" id="report-templates-add-btn" onclick="openReportTemplateModal()">Add template</button>
  </div>
  </div>
  <div class="filter-bar">
@@ -1238,7 +1238,7 @@
 
  <div style="display: flex; gap: 12px; justify-content: flex-end; margin-top: 10px; flex-shrink: 0;">
  <button type="button" class="btn btn-ghost" onclick="closeReportTemplateModal()">Cancel</button>
- <button type="button" class="btn btn-primary" onclick="saveReportTemplate()">Save Template</button>
+ <button type="button" class="btn btn-primary" id="report-template-save-btn" onclick="saveReportTemplate()">Save Template</button>
  </div>
  </div>
  </div>

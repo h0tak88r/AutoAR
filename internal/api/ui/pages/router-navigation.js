@@ -2,13 +2,14 @@
  function navigateTo(view, opts) {
  opts = opts || {};
  const state = window.state;
- // Admin-only views: keep non-admins out even via a programmatic navigate
- // (the backend also 403s the sensitive endpoints — this is the UX half). An
- // unknown identity counts as a viewer. Settings stays open to everyone, but
- // non-admins only get its Users tab (change own password).
+ // Admin-only views (MEMBER_HIDDEN_VIEWS: Money Management): keep non-admins
+ // out even via a programmatic navigate or a deep link (the backend also 403s
+ // the endpoints — this is the UX half). An unknown identity counts as a
+ // member. Settings stays open to everyone, but non-admins only get its Users
+ // tab (change own password).
  const isAdmin = !!(state._me && state._me.role === 'admin');
- const memberHidden = window.MEMBER_HIDDEN_VIEWS || [];
- if (['r2', 'report-templates', 'monitor', 'money'].concat(memberHidden).includes(view) && !isAdmin) {
+ const memberHidden = window.MEMBER_HIDDEN_VIEWS || ['money'];
+ if (memberHidden.includes(view) && !isAdmin) {
  if (typeof window.showToast === 'function') window.showToast('error', 'Admins only', 'That section is restricted to administrators.');
  view = 'overview';
  }

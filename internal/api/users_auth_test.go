@@ -233,7 +233,7 @@ func buildAuthEngine() *gin.Engine {
 		apiGroup.POST("/subdomains/nuclei/run", ok)
 		apiGroup.POST("/php2shell/run", ok)
 		apiGroup.POST("/ports/run", ok)
-		apiGroup.GET("/ports", ok) // bug-bounty surface: blocked for members
+		apiGroup.GET("/ports", ok) // every page but Money is open to members
 		apiGroup.POST("/scans/:id/cancel", ok)
 		apiGroup.POST("/scans/bulk-delete", ok) // scan launch/control is allowed; bulk delete is not
 		apiGroup.POST("/findings", ok)          // shared Findings tab: members may add
@@ -329,9 +329,9 @@ func TestMemberCanLaunchScans(t *testing.T) {
 			t.Errorf("member POST %s = %d, want 403", path, w.Code)
 		}
 	}
-	// Port scans run, but the port bug-bounty listing stays blocked.
-	if w := req(t, r, http.MethodGet, "/api/ports", memberTok, nil); w.Code != http.StatusForbidden {
-		t.Errorf("member GET /api/ports = %d, want 403", w.Code)
+	// Port scans run, and the port listing (Port Surface page) is readable.
+	if w := req(t, r, http.MethodGet, "/api/ports", memberTok, nil); w.Code != http.StatusOK {
+		t.Errorf("member GET /api/ports = %d, want 200", w.Code)
 	}
 }
 

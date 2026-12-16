@@ -113,18 +113,21 @@ test('pagination state is deterministic at first, middle and final pages', () =>
   assert.deepEqual(plain(api.paginationState(0, 100, 0)), { start: 0, end: 0, prev: false, next: false });
 });
 
-test('members cannot open the admin-only raw inventory tab', () => {
+test('members open the raw inventory tab like admins', () => {
+  const { document, elements } = domFixture();
   let fetches = 0;
   let toast = '';
-  const api = load({ window: {
-    state: { _me: { role: 'member' } },
-    apiFetch: () => { fetches += 1; return Promise.resolve({}); },
+  const api = load({ document, window: {
+    state: { _me: { role: 'member', username: 'mbr' } },
+    apiFetch: async () => { fetches += 1; return assetResponse(); },
     showToast: (...args) => { toast = args.join(' '); },
   } });
+  assert.equal(api.syncAccess(), true);
+  assert.equal(elements['programs-tab-assets'].style.display, '');
   api.showAssets();
-  assert.equal(fetches, 0);
-  assert.match(toast, /Admins only/);
-  assert.equal(api.isActive(), false);
+  assert.equal(toast, '');
+  assert.equal(api.isActive(), true);
+  assert.ok(fetches >= 1, 'the member view loads the inventory');
 });
 
 test('Programs view integrates the inventory without duplicate or non-deferred modules', () => {

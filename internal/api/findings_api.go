@@ -171,13 +171,14 @@ type digestSection struct {
 }
 
 // buildBountyDigest assembles the weekly digest from the findings pipeline,
-// scan activity and the discovered-assets feed.
-func buildBountyDigest() string {
+// scan activity and the discovered-assets feed. excludePrivate leaves out the
+// findings from private scans (a member's preview).
+func buildBountyDigest(excludePrivate bool) string {
 	var secs []digestSection
 
 	// 1. Decisions waiting on the operator — validated/drafted findings.
 	for _, st := range []string{"validated", "drafted"} {
-		rows, _, err := db.ListFindings(db.FindingFilter{Status: st, Limit: 25})
+		rows, _, err := db.ListFindings(db.FindingFilter{Status: st, Limit: 25, ExcludePrivate: excludePrivate})
 		if err != nil || len(rows) == 0 {
 			continue
 		}
@@ -195,7 +196,7 @@ func buildBountyDigest() string {
 	}
 
 	// 2. In flight.
-	if rows, _, err := db.ListFindings(db.FindingFilter{Status: "submitted", Limit: 10}); err == nil && len(rows) > 0 {
+	if rows, _, err := db.ListFindings(db.FindingFilter{Status: "submitted", Limit: 10, ExcludePrivate: excludePrivate}); err == nil && len(rows) > 0 {
 		var lines []string
 		for _, f := range rows {
 			lines = append(lines, fmt.Sprintf("• **%s** → %s `%s` · submitted %s ago",
@@ -205,7 +206,7 @@ func buildBountyDigest() string {
 	}
 
 	// 3. Fresh findings not yet triaged.
-	if rows, _, err := db.ListFindings(db.FindingFilter{Status: "discovered", Limit: 10}); err == nil && len(rows) > 0 {
+	if rows, _, err := db.ListFindings(db.FindingFilter{Status: "discovered", Limit: 10, ExcludePrivate: excludePrivate}); err == nil && len(rows) > 0 {
 		var lines []string
 		for _, f := range rows {
 			lines = append(lines, fmt.Sprintf("• **%s** — %s `%s` · %s", f.Title, f.Platform, f.Severity, time.Since(time.Unix(f.UpdatedAt, 0)).Round(time.Hour)))
@@ -233,14 +234,15 @@ func buildBountyDigest() string {
 	return b.String()
 }
 
-// apiDigestPreview serves the digest text (dashboard preview).
+// apiDigestPreview serves the digest text (dashboard preview). A member's
+// preview leaves out the findings from private scans.
 func apiDigestPreview(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"digest": buildBountyDigest()})
+	c.JSON(http.StatusOK, gin.H{"digest": buildBountyDigest(!requestIsAdmin(c))})
 }
 
 // apiDigestSend forces the weekly digest out now (admin).
 func apiDigestSend(c *gin.Context) {
-	msg := buildBountyDigest()
+	msg := buildBountyDigest(false)
 	utils.SendMonitorWebhook(msg)
 	_ = db.SetSetting(digestLastSentKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	c.JSON(http.StatusOK, gin.H{"status": "sent"})
@@ -259,7 +261,7 @@ func StartBountyDigest() {
 				continue
 			}
 			_ = db.SetSetting(digestLastSentKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
-			utils.SendMonitorWebhook(buildBountyDigest())
+			utils.SendMonitorWebhook(buildBountyDigest(false))
 		}
 	})
 }

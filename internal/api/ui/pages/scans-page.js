@@ -1,4 +1,12 @@
 (() => {
+ // canControl: may the signed-in user stop, pause, resume, rescan, edit or
+ // delete this scan? (dashboard-bootstrap.js canControlScan: an admin any
+ // scan, a member only their own). Without it, fall back to admin-only.
+ function canControl(s) {
+ if (typeof window.canControlScan === 'function') return window.canControlScan(s);
+ return !window.isAdminUser || window.isAdminUser();
+ }
+
  function elapsedStr(start) {
  try {
  const diff = Date.now() - new Date(start).getTime();
@@ -94,7 +102,8 @@
  const errorCount = s.error_count || s.ErrorCount || 0;
  const lastUpdate = s.last_update || s.LastUpdate || '';
  const scanID = s.scan_id || s.ScanID || '';
- const admin = !window.isAdminUser || window.isAdminUser();
+ // Members see every scan but stop, pause, resume and edit only their own.
+ const control = canControl(s);
  const customTitle = !!String(s.name || s.Name || '').trim();
  const scanDesc = window.scanDescription(s);
 
@@ -112,13 +121,13 @@
 
  const actions = isActive ? `
  <div class="scan-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-scan-stop="1">
- ${statusRaw !== 'paused' && statusRaw !== 'cancelling' && statusRaw !== 'queued'
+ ${control && statusRaw !== 'paused' && statusRaw !== 'cancelling' && statusRaw !== 'queued'
  ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="pause" data-scan-id="${window.esc(scanID)}"> Pause</button>` : ''}
- ${statusRaw === 'paused'
+ ${control && statusRaw === 'paused'
  ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="resume-paused" data-scan-id="${window.esc(scanID)}"> Resume</button>` : ''}
- <button type="button" class="btn btn-ghost scan-btn-stop" style="font-size:11px;padding:4px 10px" data-scan-action="cancel" data-scan-id="${window.esc(scanID)}"> Stop</button>
+ ${control ? `<button type="button" class="btn btn-ghost scan-btn-stop" style="font-size:11px;padding:4px 10px" data-scan-action="cancel" data-scan-id="${window.esc(scanID)}"> Stop</button>` : ''}
  <button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="open" data-scan-id="${window.esc(scanID)}"> View</button>
- ${admin ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="edit" data-scan-id="${window.esc(scanID)}" title="Edit title and description">Edit</button>` : ''}
+ ${control ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="edit" data-scan-id="${window.esc(scanID)}" title="Edit title and description">Edit</button>` : ''}
  </div>` : '';
 
  const phaseElapsed = phaseStartTime ? elapsedStr(phaseStartTime) : '';
@@ -226,8 +235,10 @@
  const badge = window.statusBadge(status);
  const elapsed = completedAt ? elapsedBetween(startedAt, completedAt) : elapsedStr(startedAt);
  const scanID = s.scan_id || s.ScanID || '';
- // Members: no delete (server read-only check) and no R2 (requireAdmin).
+ // Members see every scan (and its R2 files) but rescan, resume and delete
+ // only their own; bulk selection is the admin's (bulk delete).
  const admin = !window.isAdminUser || window.isAdminUser();
+ const control = canControl(s);
  const filesUploaded = s.files_uploaded || s.FilesUploaded || 0;
  const isFindingType = ['reflection', 'dns_cf1016', 'dns-cf1016', 'firebase', 'dns', 'dns-takeover', 'dns-dangling-ip', 'nuclei', 'nuclei-full', 'nuclei-cves', 'nuclei-panels', 'nuclei-vulnerabilities', 'nuclei-default-logins', 'misconfig', 's3', 'github', 'github_org', 'github_scan', 'zerodays', 'jwt', 'pipeline', 'gf', 'ffuf', 'sqlmap', 'backup', 'mcp-discovery'].includes(scanType);
  const label = isFindingType ? 'findings' : 'files';
@@ -235,9 +246,9 @@
  const badgeHtml = filesUploaded > 0 ? `<span class="badge badge-running" style="font-size:10px;padding:2px 6px;margin-bottom:4px;display:inline-block;background:rgba(6,182,212,0.15);border:1px solid rgba(6,182,212,0.3);color:var(--accent-cyan);cursor:help" title="${filesUploaded} ${label} identified">${icon} ${filesUploaded} ${label}</span><br/>` : '';
  const resultsCell = resultURL
  ? `${badgeHtml}<a href="${window.esc(resultURL)}" target="_blank" onclick="event.stopPropagation()" class="scan-result-link">Download</a>`
- : `${badgeHtml}${admin ? `<button type="button" class="scan-control-btn-r2" data-scan-action="browse-r2" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}" data-scan-type="${window.esc(scanType)}">Browse R2</button>` : ''}`;
+ : `${badgeHtml}<button type="button" class="scan-control-btn-r2" data-scan-action="browse-r2" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}" data-scan-type="${window.esc(scanType)}">Browse R2</button>`;
  const running = ['queued', 'running', 'starting', 'paused'].includes(statusLc);
- const rescanBtn = !running
+ const rescanBtn = control && !running
  ? `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(52,211,153,.35);color:var(--accent-emerald)" data-scan-action="rescan" data-scan-id="${window.esc(scanID)}" title="Re-run with same command"> Rescan</button>`
  : '';
  const cloneBtn = !running
@@ -245,12 +256,12 @@
  : '';
  // Resume: only failed/timed-out/cancelled workflow scans (domain_run / subdomain_run)
  // can continue from their last completed phase; other types must Rescan from scratch.
- const resumable = !running && ['failed', 'timed_out', 'cancelled', 'stopped'].includes(statusLc) && ['domain_run', 'subdomain_run'].includes(scanType);
+ const resumable = control && !running && ['failed', 'timed_out', 'cancelled', 'stopped'].includes(statusLc) && ['domain_run', 'subdomain_run'].includes(scanType);
  const resumeBtn = resumable
  ? `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(52,211,153,.45);color:var(--accent-emerald)" data-scan-action="resume" data-scan-id="${window.esc(scanID)}" title="Resume from the last completed phase"> Resume</button>`
  : '';
- const deleteBtn = !admin ? '' : `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(248,113,113,.35);color:var(--accent-red)" data-scan-action="delete" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}">Delete</button>`;
- const rowSelect = `<input type="checkbox" class="scan-row-select" data-scan-id="${window.esc(scanID)}" aria-label="Select scan" />`;
+ const deleteBtn = !control ? '' : `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(248,113,113,.35);color:var(--accent-red)" data-scan-action="delete" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}">Delete</button>`;
+ const rowSelect = admin ? `<input type="checkbox" class="scan-row-select" data-scan-id="${window.esc(scanID)}" aria-label="Select scan" />` : '';
  const createdBy = s.created_by || s.CreatedBy || '';
  const byCell = createdBy
  ? `<span style="font-size:11px;color:var(--text-secondary)" title="Initiated by ${window.esc(createdBy)}">${window.esc(createdBy)}</span>`
@@ -467,8 +478,6 @@
  async function loadDiscoveredAssets() {
  const box = document.getElementById('discovered-assets-rows');
  if (!box) return;
- // The feed is admin-only server-side; the panel is hidden for members.
- if (window.isAdminUser && !window.isAdminUser()) return;
  try {
  const data = await window.apiFetch('/api/subdomains/discovered?limit=25&hours=168');
  const rows = data.assets || [];

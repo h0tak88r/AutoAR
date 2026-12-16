@@ -85,7 +85,7 @@ test('the map query names a program or a target', () => {
   assert.equal(mapQuery('', 'acme.com'), 'target=acme.com');
 });
 
-test('Coverage Map is an admin-only Workspace page with its own route', () => {
+test('Coverage Map is a member-visible Workspace page with its own route', () => {
   const html = read('index.html');
   const workspace = html.slice(html.indexOf('id="nav-section-workspace"'), html.indexOf('id="nav-group-system"'));
   assert.match(workspace, /id="nav-coverage"/);
@@ -94,7 +94,7 @@ test('Coverage Map is an admin-only Workspace page with its own route', () => {
   assert.match(read('pages/app-config-state.js'), /'coverage'/);
   assert.match(read('pages/router-core.js'), /coverage: '\/coverage'/);
   assert.match(read('pages/polling.js'), /case 'coverage': window\.loadCoveragePage\(\)/);
-  assert.match(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'coverage'[^\]]*\]/);
+  assert.doesNotMatch(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'coverage'[^\]]*\]/);
 });
 
 test('an engagement card links to its program coverage map', () => {

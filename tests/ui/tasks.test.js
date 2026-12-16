@@ -1,6 +1,6 @@
 // Tasks board: card and note rendering is escaped, notes link URLs and
 // finding ids, filters and stats count what the board shows, and the view is
-// wired as an admin-only Workspace page.
+// wired as a Workspace page open to members.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -93,7 +93,7 @@ test('catalog platforms map onto engagement platforms', () => {
   assert.equal(mapPlatform('immunefi'), 'other');
 });
 
-test('Tasks is an admin-only Workspace page with its own route', () => {
+test('Tasks is a member-visible Workspace page with its own route', () => {
   const html = read('index.html');
   const workspace = html.slice(html.indexOf('id="nav-section-workspace"'), html.indexOf('id="nav-group-system"'));
   assert.match(workspace, /id="nav-tasks"/);
@@ -102,7 +102,7 @@ test('Tasks is an admin-only Workspace page with its own route', () => {
   assert.match(read('pages/app-config-state.js'), /'tasks'/);
   assert.match(read('pages/router-core.js'), /tasks: '\/tasks'/);
   assert.match(read('pages/polling.js'), /case 'tasks': window\.loadTasksPage\(\)/);
-  assert.match(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'tasks'[^\]]*\]/);
+  assert.doesNotMatch(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'tasks'[^\]]*\]/);
 });
 
 test('the agent hand-off line carries the task id and the MCP calls', () => {
@@ -139,4 +139,10 @@ test('plain tasks and engagements: kind filter, legacy cards, task chip', () => 
   assert.match(cardHTML(tasks[1]), /tk-kind-task">Task</);
   assert.doesNotMatch(cardHTML(tasks[1]), /tk-plat-other/);
   assert.match(cardHTML(tasks[0]), /tk-plat-h1/);
+});
+
+test('members get no card or note Delete (the server refuses both)', () => {
+  const src = read('pages/tasks.js');
+  assert.match(src, /\$\{isAdmin\(\) \? `<button type="button" class="btn btn-ghost tk-danger" data-tk="delete">/);
+  assert.match(src, /\$\{isAdmin\(\) \? `<button type="button" class="tk-icon-btn" data-tk-del-note=/);
 });

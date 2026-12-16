@@ -141,9 +141,13 @@
  }
  if (apiA) apiA.style.display = 'none';
  const r2DetailBtn = document.getElementById('scan-detail-r2-btn');
- const detailAdmin = !window.isAdminUser || window.isAdminUser();
+ // Members read every shared scan (and its R2 files) but rescan, edit and
+ // delete only the scans they started.
+ const detailControl = typeof window.canControlScan === 'function'
+ ? window.canControlScan(scan)
+ : (!window.isAdminUser || window.isAdminUser());
  if (r2DetailBtn) {
- if (st && detailAdmin) {
+ if (st) {
  r2DetailBtn.style.display = 'inline-flex';
  if (target) {
  r2DetailBtn.disabled = false;
@@ -165,7 +169,7 @@
  const rescanDetailBtn = document.getElementById('scan-detail-rescan-btn');
  if (rescanDetailBtn) {
  const isActive = /running|starting|paused|cancelling/i.test(stat);
- if (!isActive) {
+ if (!isActive && detailControl) {
  rescanDetailBtn.style.display = 'inline-flex';
  rescanDetailBtn._rescan = () => window.rescanScan(scanId);
  } else {
@@ -173,12 +177,11 @@
  rescanDetailBtn._rescan = null;
  }
  }
- // Title/description edit: admins (members are read-only server-side).
+ // Title/description edit: admins, and a member on a scan they started
+ // (the Private switch inside stays admin-only).
  const editDetailBtn = document.getElementById('scan-detail-edit-btn');
  if (editDetailBtn) {
- const me = window.state && window.state._me;
- const admin = !me || me.role === 'admin';
- editDetailBtn.style.display = admin && typeof window.editScanMeta === 'function' ? 'inline-flex' : 'none';
+ editDetailBtn.style.display = detailControl && typeof window.editScanMeta === 'function' ? 'inline-flex' : 'none';
  editDetailBtn.onclick = () => window.editScanMeta(scan, (u) => {
  scan.name = u.name;
  scan.description = u.description;
@@ -204,7 +207,7 @@
  }
  const deleteDetailBtn = document.getElementById('scan-detail-delete-btn');
  if (deleteDetailBtn) {
- deleteDetailBtn.style.display = detailAdmin ? '' : 'none';
+ deleteDetailBtn.style.display = detailControl ? '' : 'none';
  deleteDetailBtn.onclick = async () => {
  // Leave only if the scan is gone: a cancelled confirm or a failed delete
  // used to jump to Overview as if it had worked.

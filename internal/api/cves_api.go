@@ -67,8 +67,16 @@ func apiListCVEs(c *gin.Context) {
 	if err != nil || runs == nil {
 		runs = map[string]*db.PocdayRun{}
 	}
+	hide := scanRefHider(c)
 	for _, r := range rows {
 		r.RunState = db.CVERunState(r, runs[r.CVEID])
+		hide(&r.ScanID)
+	}
+	for _, run := range runs {
+		if run != nil {
+			hide(&run.ScanID)
+			hide(&run.SweepScanID)
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"cves": rows, "total": total, "limit": f.Limit, "offset": f.Offset, "pocday": runs})
 }
@@ -81,6 +89,7 @@ func apiGetCVE(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "cve not found"})
 		return
 	}
+	scanRefHider(c)(&rec.ScanID)
 	c.JSON(http.StatusOK, rec)
 }
 

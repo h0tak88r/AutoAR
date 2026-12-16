@@ -33,8 +33,14 @@
  .replace(/'/g, '&#39;');
  }
 
+ // Members see the Platforms page as a status board: which platforms are
+ // configured. Credentials, platform accounts (their reveal/TOTP), the scope
+ // fetch (it runs on the admin's accounts) and the Chaos lookup are the
+ // admin's, so none of those controls render and none of their calls are made.
+ const isAdmin = () => typeof window.isAdminUser !== 'function' || window.isAdminUser();
+
  function renderPlatformCredFields(p) {
- if (!p.auth_fields || p.auth_fields.length === 0) return '';
+ if (!isAdmin() || !p.auth_fields || p.auth_fields.length === 0) return '';
  const creds = targetsState.credentials[p.id] || {};
  return p.auth_fields.map((field) => {
  const label = field.charAt(0).toUpperCase() + field.slice(1);
@@ -65,7 +71,7 @@
  card.id = `targets-platform-${p.id}`;
  card.style.cssText = `
  background:var(--bg-card);border:1px solid ${restBorder};border-top:3px solid ${accent};
- border-radius:14px;padding:18px;cursor:pointer;transition:border-color 0.18s, box-shadow 0.18s;
+ border-radius:14px;padding:18px;cursor:${isAdmin() ? 'pointer' : 'default'};transition:border-color 0.18s, box-shadow 0.18s;
  display:flex;flex-direction:column;
  ${isSelected ? 'box-shadow:0 0 0 1px var(--accent-primary), var(--shadow-card);' : ''}
  `;
@@ -76,7 +82,8 @@
  <span style="width:7px;height:7px;border-radius:50%;background:currentColor;"></span>Configured${acctSuffix}</span>`
  : `<span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--accent-amber);">
  <span style="width:7px;height:7px;border-radius:50%;background:currentColor;"></span>Needs credentials</span>`;
- const manageBtn = (p.auth_fields && p.auth_fields.length)
+ const admin = isAdmin();
+ const manageBtn = (admin && p.auth_fields && p.auth_fields.length)
  ? `<button type="button" class="btn btn-ghost" data-targets-manage="1" style="width:100%;margin-top:8px;font-size:12px;">
  Manage accounts${acctCount > 0 ? ` (${acctCount})` : ''}</button>`
  : '';
@@ -95,9 +102,9 @@
  <div style="margin-top:auto;">
  ${renderPlatformCredFields(p)}
  ${manageBtn}
- <button type="button" class="btn${isSelected ? ' btn-primary' : ''}" data-targets-select="1" style="width:100%;margin-top:10px;justify-content:center;">
+ ${admin ? `<button type="button" class="btn${isSelected ? ' btn-primary' : ''}" data-targets-select="1" style="width:100%;margin-top:10px;justify-content:center;">
  ${isSelected ? 'Selected' : 'Select'}
- </button>
+ </button>` : ''}
  </div>
  `;
  // Handlers close over the platform object — its values are never
@@ -128,6 +135,13 @@
  renderTargetsPlatforms();
  } catch (e) {
  window.showToast('error', 'Scope Error', e.message);
+ }
+ const admin = isAdmin();
+ ['targets-chaos-card'].forEach((id) => { const el = document.getElementById(id); if (el) el.style.display = admin ? '' : 'none'; });
+ if (!admin) {
+ ['targets-fetch-card', 'targets-results-card'].forEach((id) => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
+ targetsState.selectedPlatform = null;
+ return;
  }
  // Chaos key status hint (best-effort — doesn't block the page)
  try {
@@ -211,6 +225,7 @@
  }
 
  function targetsSelectPlatform(id) {
+ if (!isAdmin()) return; // the scope fetch runs on the admin's accounts
  targetsState.selectedPlatform = id;
  renderTargetsPlatforms();
  const p = targetsState.platforms.find((x) => x.id === id);
@@ -453,6 +468,7 @@
  };
 
  async function targetsManageAccounts(platformId) {
+ if (!isAdmin()) return; // platform logins (reveal, TOTP) are the admin's
  const p = targetsState.platforms.find((x) => x.id === platformId);
  if (!p) return;
  let accts = [];

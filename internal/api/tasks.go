@@ -683,6 +683,12 @@ func taskRespondErr(c *gin.Context, err error) {
 	}
 }
 
+// taskViewFor is a card as the caller sees it: a member's view leaves out
+// the findings from private scans (taskHidePrivate).
+func taskViewFor(c *gin.Context, e TaskEngagement) taskView {
+	return taskViewOf(taskHidePrivate(e, !requestIsAdmin(c)))
+}
+
 // GET /api/tasks
 func apiListTasks(c *gin.Context) {
 	tasksMu.Lock()
@@ -692,19 +698,27 @@ func apiListTasks(c *gin.Context) {
 		taskRespondErr(c, err)
 		return
 	}
-	views, stats := taskViews(list, taskNow())
+	views, stats := taskViews(taskListHidePrivate(list, !requestIsAdmin(c)), taskNow())
 	c.JSON(http.StatusOK, gin.H{
 		"tasks": views, "stats": stats,
 		"statuses": taskStatuses, "platforms": taskPlatforms, "priorities": taskPriorities, "kinds": taskKinds,
 	})
 }
 
-// POST /api/tasks
+// POST /api/tasks — admins and members (team work). A member cannot link a
+// finding from a private scan.
 func apiCreateTask(c *gin.Context) {
 	var p taskPatch
 	if err := c.ShouldBindJSON(&p); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request: " + err.Error()})
 		return
+	}
+	if !requestIsAdmin(c) {
+		var err error
+		if p, err = taskMemberPatch(nil, p); err != nil {
+			taskRespondErr(c, err)
+			return
+		}
 	}
 	e, err := taskCreate(p)
 	if err != nil {
@@ -712,22 +726,33 @@ func apiCreateTask(c *gin.Context) {
 		return
 	}
 	audit(c, "tasks.create", e.ID, e.Name)
-	c.JSON(http.StatusOK, gin.H{"task": taskViewOf(e)})
+	c.JSON(http.StatusOK, gin.H{"task": taskViewFor(c, e)})
 }
 
-// POST /api/tasks/:id
+// POST /api/tasks/:id — admins and members. A member's finding list keeps
+// the card's private findings, which the member never saw.
 func apiUpdateTask(c *gin.Context) {
 	var p taskPatch
 	if err := c.ShouldBindJSON(&p); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request: " + err.Error()})
 		return
 	}
-	e, err := taskUpdate(c.Param("id"), p)
+	member := !requestIsAdmin(c)
+	e, err := taskMutate(c.Param("id"), func(e *TaskEngagement, now time.Time) error {
+		patch := p
+		if member {
+			var err error
+			if patch, err = taskMemberPatch(e, p); err != nil {
+				return err
+			}
+		}
+		return taskApply(e, patch, now)
+	})
 	if err != nil {
 		taskRespondErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"task": taskViewOf(e)})
+	c.JSON(http.StatusOK, gin.H{"task": taskViewFor(c, e)})
 }
 
 // POST /api/tasks/:id/delete
@@ -754,7 +779,7 @@ func apiAddTaskNote(c *gin.Context) {
 		taskRespondErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"task": taskViewOf(e)})
+	c.JSON(http.StatusOK, gin.H{"task": taskViewFor(c, e)})
 }
 
 // POST /api/tasks/:id/notes/:entry/delete
@@ -764,7 +789,7 @@ func apiDeleteTaskNote(c *gin.Context) {
 		taskRespondErr(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"task": taskViewOf(e)})
+	c.JSON(http.StatusOK, gin.H{"task": taskViewFor(c, e)})
 }
 
 // GET /api/tasks/programs?q= suggests programs from the catalog cache, so a

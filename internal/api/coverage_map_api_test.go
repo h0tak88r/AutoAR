@@ -71,7 +71,7 @@ func seedCoverage(t *testing.T) (blockedID int64) {
 func TestCoverageMapForATarget(t *testing.T) {
 	withTestSQLite(t)
 	seedCoverage(t)
-	view, err := buildCoverageMap("", "", "acme-corp.com")
+	view, err := buildCoverageMap("", "", "acme-corp.com", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestCoverageMapForATarget(t *testing.T) {
 	if len(view.Hosts[0].Cells) == 0 || len(view.Hosts[len(view.Hosts)-1].Cells) != 0 {
 		t.Fatalf("order: %+v", view.Hosts)
 	}
-	if _, err := buildCoverageMap("", "", ""); err == nil {
+	if _, err := buildCoverageMap("", "", "", false); err == nil {
 		t.Fatal("no program and no target accepted")
 	}
 }
@@ -105,7 +105,7 @@ func TestCoverageMapForATarget(t *testing.T) {
 func TestCoverageMapForAProgram(t *testing.T) {
 	withTestSQLite(t)
 	seedCoverage(t)
-	view, err := buildCoverageMap("hackerone", "acme", "")
+	view, err := buildCoverageMap("hackerone", "acme", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestCoverageTodoGoesOnTheProgramCard(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("step added %d times: %+v", n, e.Checklist)
 	}
-	view, _ := buildCoverageMap("h1", "acme", "")
+	view, _ := buildCoverageMap("h1", "acme", "", false)
 	if view.Task == nil || view.Task.ID != e.ID {
 		t.Fatalf("map does not link the card: %+v", view.Task)
 	}

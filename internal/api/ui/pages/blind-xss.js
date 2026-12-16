@@ -45,7 +45,7 @@
   el.innerHTML = `
    <div class="view-header" style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap">
     <h2 style="margin:0;font-size:18px;font-weight:600">Blind XSS</h2>
-    <button class="btn btn-primary btn-sm" id="bxss-new-payload">+ New Payload</button>
+    ${isAdmin() ? '<button class="btn btn-primary btn-sm" id="bxss-new-payload">+ New Payload</button>' : ''}
    </div>
    <div style="display:grid;grid-template-columns:340px 1fr;gap:16px;min-height:400px">
     <div>
@@ -61,7 +61,7 @@
        <span style="color:var(--text-muted);font-size:12px">${reportsTotal} total</span>
        <select id="bxss-filter-payload" class="search-input" style="width:auto;font-size:12px;padding:4px 8px;margin-left:auto">
         <option value="">All payloads</option>
-        ${payloads.map(p => `<option value="${p.id}"${selectedPayloadFilter === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}
+        ${payloads.map(p => `<option value="${esc(p.id)}"${selectedPayloadFilter === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}
        </select>
       </div>
       <div id="bxss-reports-list">${renderReportsList()}</div>
@@ -79,10 +79,10 @@
  }
 
  function renderPayloadsList() {
-  if (!payloads.length) return '<p style="color:var(--text-muted);font-size:13px">No payloads yet. Create one to get started.</p>';
+  if (!payloads.length) return `<p style="color:var(--text-muted);font-size:13px">${isAdmin() ? 'No payloads yet. Create one to get started.' : 'No payloads yet. An admin creates them.'}</p>`;
   return payloads.map(p => {
-   const baseURL = `${location.origin}/bxss/p/${p.id}`;
-   return `<div class="bxss-payload-card" data-id="${p.id}" style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;cursor:pointer;transition:background .15s">
+   const baseURL = `${location.origin}/bxss/p/${encodeURIComponent(p.id)}`;
+   return `<div class="bxss-payload-card" data-id="${esc(p.id)}" style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;cursor:pointer;transition:background .15s">
     <div style="display:flex;align-items:center;gap:8px">
      <span style="font-weight:600;font-size:13px;flex:1">${esc(p.name)}</span>
      <span class="badge ${p.paused ? 'badge-muted' : 'badge-success'}" style="font-size:10px">${p.paused ? 'Paused' : 'Active'}</span>
@@ -92,9 +92,9 @@
      <button class="btn btn-ghost btn-xs bxss-copy-script" data-url="${esc(baseURL)}" title="Copy script tag">Script</button>
      <button class="btn btn-ghost btn-xs bxss-copy-img" data-url="${esc(baseURL)}" title="Copy img tag">Img</button>
      <button class="btn btn-ghost btn-xs bxss-copy-url" data-url="${esc(baseURL)}" title="Copy URL">URL</button>
-     <button class="btn btn-ghost btn-xs bxss-edit" data-id="${p.id}" title="Edit">Edit</button>
-     <button class="btn btn-ghost btn-xs bxss-toggle" data-id="${p.id}" title="${p.paused ? 'Resume' : 'Pause'}">${p.paused ? 'Resume' : 'Pause'}</button>
-     <button class="btn btn-ghost btn-xs bxss-delete-payload" data-id="${p.id}" title="Delete" style="color:var(--danger)">Del</button>
+     ${isAdmin() ? `<button class="btn btn-ghost btn-xs bxss-edit" data-id="${esc(p.id)}" title="Edit">Edit</button>
+     <button class="btn btn-ghost btn-xs bxss-toggle" data-id="${esc(p.id)}" title="${p.paused ? 'Resume' : 'Pause'}">${p.paused ? 'Resume' : 'Pause'}</button>
+     <button class="btn btn-ghost btn-xs bxss-delete-payload" data-id="${esc(p.id)}" title="Delete" style="color:var(--danger)">Del</button>` : ''}
     </div>
    </div>`;
   }).join('');
@@ -103,12 +103,12 @@
  function renderReportsList() {
   if (!reports.length) return '<p style="color:var(--text-muted);font-size:13px">No reports yet.</p>';
   return `<div style="display:flex;flex-direction:column;gap:4px">${reports.map(r => `
-   <div class="bxss-report-row" data-id="${r.id}" style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;border:1px solid var(--border);font-size:12px;transition:background .15s">
+   <div class="bxss-report-row" data-id="${esc(r.id)}" style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;border:1px solid var(--border);font-size:12px;transition:background .15s">
     <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.uri)}">${esc(r.uri)}</span>
     <span style="color:var(--text-muted);white-space:nowrap">${esc(r.payload_name || r.payload_id)}</span>
     ${r.is_duplicate ? '<span class="badge badge-muted" style="font-size:10px">Dup</span>' : ''}
     <span style="color:var(--text-muted);white-space:nowrap;font-size:11px">${timeAgo(r.created_at)}</span>
-    <button class="btn btn-ghost btn-xs bxss-delete-report" data-id="${r.id}" style="color:var(--danger)" title="Delete">x</button>
+    ${isAdmin() ? `<button class="btn btn-ghost btn-xs bxss-delete-report" data-id="${esc(r.id)}" style="color:var(--danger)" title="Delete">x</button>` : ''}
    </div>`).join('')}</div>`;
  }
 
@@ -128,6 +128,7 @@
    <span style="color:var(--text-muted);font-size:11px">${new Date(r.created_at * 1000).toLocaleString()}</span>
    <button class="btn btn-ghost btn-xs" id="bxss-close-detail" style="margin-left:auto">Close</button>
   </div>
+  ${!isAdmin() ? '<div style="font-size:11px;color:var(--text-muted);margin-bottom:8px">Captured cookies and storage are masked for members.</div>' : ''}
   <div style="display:grid;grid-template-columns:120px 1fr;gap:6px 12px;font-size:12px">
    ${detailRow('URI', r.uri)}
    ${detailRow('IP', r.ip)}
@@ -141,11 +142,11 @@
    ${r.extra ? detailRow('Extra', r.extra) : ''}
   </div>
   ${r.dom ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;font-weight:600">DOM (${(r.dom.length / 1024).toFixed(1)} KB)</summary><pre style="max-height:300px;overflow:auto;font-size:11px;background:var(--bg-inset);padding:8px;border-radius:6px;white-space:pre-wrap">${esc(r.dom.substring(0, 50000))}</pre></details>` : ''}
-  ${r.screenshot ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;font-weight:600">Screenshot</summary><img src="${r.screenshot}" style="max-width:100%;border-radius:6px;margin-top:6px" /></details>` : ''}`;
+  ${safeScreenshot(r.screenshot) ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;font-weight:600">Screenshot</summary><img src="${esc(r.screenshot)}" style="max-width:100%;border-radius:6px;margin-top:6px" /></details>` : ''}`;
  }
 
  function detailRow(label, val) {
-  return `<div style="color:var(--text-muted);font-weight:600">${label}</div><div style="word-break:break-all">${esc(val || '-')}</div>`;
+  return `<div style="color:var(--text-muted);font-weight:600">${esc(label)}</div><div style="word-break:break-all">${esc(val || '-')}</div>`;
  }
 
  function showModal(html) {
@@ -309,7 +310,21 @@
   return Math.floor(s / 86400) + 'd ago';
  }
 
- function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+ // Report fields come from the page that fired the payload (attacker- or
+ // victim-controlled), and some land in attributes: escape quotes too.
+ function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+ }
+
+ // Only an inline raster image renders as the screenshot (never a URL the
+ // capture chose, which the browser would fetch).
+ function safeScreenshot(v) {
+  return typeof v === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/.test(v);
+ }
+
+ // Members read payloads and reports (captured secrets masked server-side);
+ // creating, editing, pausing and deleting are the admin's.
+ function isAdmin() { return typeof window.isAdminUser !== 'function' || window.isAdminUser(); }
 
  window.loadBlindXSSPage = loadBlindXSSPage;
 })();

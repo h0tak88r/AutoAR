@@ -4,43 +4,55 @@
  // full nav back. An unknown identity is treated as a viewer (UX only — the
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
- // Member-restricted views: most of the Bug Bounty group, the System group and
-// Monitor. Members see their own scans, triage, assets, the auditors, the
-// read-only Programs tab, and — shared with the team — Findings and the AI
-// agent (their own chats, no shell). Findings from an admin's private scans
-// never reach them. Money, Settings (beyond their password) and stored keys
-// stay the admin's.
-const MEMBER_HIDDEN_VIEWS = ['targets', 'cve-radar', 'ports',
- 'r2', 'report-templates', 'monitor', 'triage', 'tasks', 'coverage', 'blind-xss'];
+ // Member-restricted views: only Money Management. Members see every other
+// page — scans (all of them; they stop, edit and delete only their own),
+// Findings, triage, Programs, Platforms, assets, CVE Radar, Monitor, R2,
+// Report Templates, Tasks, Coverage, Blind XSS (captured cookies and storage
+// masked) and the AI agent. An admin's private scans, and everything that
+// came from them, never reach a member. Settings shows members only its Users
+// tab (their own password); stored keys and platform logins stay the admin's.
+const MEMBER_HIDDEN_VIEWS = ['money'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not
-// loaded. Pages use it to drop controls the server refuses for members (scan
-// delete/edit, R2, domain delete), instead of showing a
+// loaded. Pages use it to drop controls the server refuses for members (bulk
+// scan delete, R2 delete, domain delete, admin actions), instead of showing a
 // button that always ends in a 403 toast.
 window.isAdminUser = () => {
  const me = window.state && window.state._me;
  return !me || me.role === 'admin';
 };
 
+// canControlScan: may the signed-in user stop, pause, resume, rescan, edit or
+// delete this scan? Admins any scan; a member only the scans they started
+// (created_by is their username) — the server answers 403 otherwise.
+window.canControlScan = (s) => {
+ if (window.isAdminUser()) return true;
+ const me = window.state && window.state._me;
+ const by = s && (s.created_by || s.CreatedBy);
+ return !!(me && me.username && by && by === me.username);
+};
+
 function applyRoleNav(me) {
  const isAdmin = !!(me && me.role === 'admin');
  const show = (el, on) => { if (el) el.style.display = on ? '' : 'none'; };
- // Settings stays reachable for everyone: non-admins only get its Users tab
- // (change own password).
- ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics'].forEach((id) => show(document.getElementById(id), isAdmin));
- // Reset every role-controlled item on each login. Without this, items hidden
- // for a member stay hidden when an admin subsequently signs in in-place.
- show(document.getElementById('nav-group-system'), isAdmin);
- show(document.getElementById('nav-money'), isAdmin);
- show(document.getElementById('nav-section-workspace'), isAdmin);
- show(document.getElementById('nav-programs'), true);
+ // Every page but Money Management is open to members. Reset every
+ // role-controlled item on each login, so a member signing in after an
+ // admin (or the other way round) gets the right nav in place. Settings
+ // stays reachable for everyone: non-admins only get its Users tab (change
+ // own password).
+ ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics',
+ 'nav-group-system', 'nav-section-workspace', 'nav-programs', 'discovered-assets-panel'].forEach((id) => show(document.getElementById(id), true));
+ // Re-show the views an earlier build hid from members, then hide the
+ // member-hidden ones (Money) for a non-admin.
+ ['targets', 'cve-radar', 'ports', 'triage', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
 
  // Static controls on member-visible pages whose API refuses members: the
- // discovered-assets feed (GET is blocked) and the CNAME retry / subdomain
- // import buttons (POSTs fail the read-only check).
- ['discovered-assets-panel', 'retry-cnames-btn', 'import-subs-btn'].forEach((id) => show(document.getElementById(id), isAdmin));
+ // CNAME retry / subdomain import (POSTs fail the read-only check) and the
+ // admin actions of Program lookup and Report Templates.
+ ['retry-cnames-btn', 'import-subs-btn', 'plookup-sync-btn',
+ 'report-templates-import-btn', 'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => show(document.getElementById(id), isAdmin));
  }
 
  // Drop everything the previous session loaded that a different user must not
@@ -162,8 +174,8 @@ function applyRoleNav(me) {
  const me = await meReady;
  window.state._me = me || { username: '', role: 'member', is_admin: false, auth_enforced: true };
  applyRoleNav(window.state._me);
- // System metrics are admin-only on the server.
- if (window.state._me.role === 'admin') window.startMetricsPolling();
+ // The sidebar system metrics are shown to every signed-in user.
+ window.startMetricsPolling();
  // Offer to continue from a backup when this instance is empty and one exists.
  if (window.state._me.role === 'admin' && window.BackupUI) window.BackupUI.checkBanner();
  // In-app notification bell (admin-only; hides itself for others).

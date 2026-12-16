@@ -947,6 +947,9 @@ func apiScopeAutopilotStatus(c *gin.Context) {
 	if runs == nil {
 		runs = []*db.AutopilotRun{}
 	}
+	if !requestIsAdmin(c) {
+		runs = mcpAutopilotRunsView(runs) // a member never sees a private scan's run
+	}
 	snaps, _ := db.CountAssetSnapshots()
 	now := autopilotNow()
 	launchedToday, _ := db.CountAutopilotLaunchedSince(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Unix())

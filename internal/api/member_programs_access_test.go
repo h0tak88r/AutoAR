@@ -2,22 +2,28 @@ package api
 
 import "testing"
 
-// Members read the Programs tab (catalog, watch status, decision log) but keep
-// no other bug-bounty surface, and may send only the read-only scope-summaries
-// POST — never a decision write or the watch test.
+// Members see every dashboard page except Money Management: no path is
+// closed to them by prefix except the stored platform credentials (the other
+// admin-only routes carry requireAdmin). The Programs-tab writes still fail
+// the read-only check, except the scope-summaries POST.
 func TestMemberProgramsAccessGating(t *testing.T) {
-	// Readable by a member: carved out of the blocked /api/scope and
-	// /api/programs prefixes.
 	for _, p := range []string{
 		"/api/scope/programs",
 		"/api/scope/program-detail",
 		"/api/scope/program-policy",
 		"/api/scope/watch-status",
 		"/api/scope/program-summaries",
+		"/api/scope/platforms",
+		"/api/scope-autopilot",
 		"/api/programs/decisions",
 		"/api/programs/decisions/export",
 		"/api/programs/intel",
-		// The Findings tab and the AI agent are shared with members.
+		"/api/programs/assets",
+		"/api/cves",
+		"/api/ports",
+		"/api/digest/preview",
+		"/api/subdomains/discovered",
+		"/api/triage",
 		"/api/findings",
 		"/api/findings/:id",
 		"/api/ai/agent/chat",
@@ -27,14 +33,8 @@ func TestMemberProgramsAccessGating(t *testing.T) {
 		}
 	}
 
-	// Still blocked for members: the rest of the bug-bounty surface, including
-	// the Programs-tab write routes.
-	for _, p := range []string{
-		"/api/cves",
-		"/api/ports/discovered",
-		"/api/scope/watch-test",
-		"/api/scope/debug",
-	} {
+	// Closed to members whatever the method: the stored platform credentials.
+	for _, p := range []string{"/api/credentials", "/api/credentials/:id/reveal"} {
 		if !memberBlockedPath(p) {
 			t.Errorf("%s must stay blocked for members", p)
 		}

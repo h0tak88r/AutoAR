@@ -28,7 +28,7 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
 | Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, comments, platform report synchronization, reminders, and Discord delivery. Shared with team members |
-| Team access | Admin and member roles. Members share Findings, the AI agent, scans and Programs; money, settings and stored keys stay the admin's. An admin can make a scan **private**: it and its findings are hidden from members |
+| Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and triage | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, finding validation, batch review, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
@@ -67,9 +67,15 @@ Scope Autopilot can plan and launch capped scans when program assets change. Hac
 
 ### Team access and private scans
 
-AutoAR has two roles. **Admins** reach everything. **Members** share the day-to-day work: Findings, the AI agent, their own scans, Programs, the auditors and Security Lab. Members cannot reach Money Management, Settings (beyond changing their own password), stored API keys, platform accounts, program credentials or found secrets, in the dashboard or through a member MCP token.
+AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**, and Settings shows them only the Users tab, to change their own password.
 
-An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and every finding it produced are hidden from members everywhere: scan lists, the Findings list and its counts, finding and scan pages by id (404), program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
+- **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and R2 files, and launch their own. They stop, pause, resume, rescan, edit and delete only the scans they started; bulk delete is the admin's.
+- **Shared work.** Members work Findings, the AI agent, Tasks (create, edit, add notes) and the Coverage Map (record and resolve cells, add to a task) with the team.
+- **Read-only for members.** Programs, Platforms (status only), the asset inventory and program lookup, Domains, Subdomains, Port Surface, CVE Radar and PoC-day, Monitor, R2 Browser, Report Templates, Blind XSS and the system metrics. The buttons the server refuses are hidden.
+- **Admin only.** Money Management; Settings writes, stored API keys, platform accounts (password reveal, TOTP), program credentials and found secrets, MCP tokens, users, backups, the audit log and notifications; deleting tasks, notes, R2 objects, Blind XSS payloads and reports; CVE Radar blocklist and re-review, monitor changes, report template edits, triage actions, program refresh, Scope Autopilot config and PoC-day approvals. The same holds through a member MCP token.
+- **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
+
+An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), AI triage results, the R2 Browser (the scan's objects), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
 
 ### AI agent
 
@@ -100,8 +106,8 @@ the work into four lists and refreshes itself while it's open:
 
 Click a host to see its cells, open its Findings, or record a test you did by hand. **Add to my
 task** puts a manual test on the program's Tasks card (it makes the card if there isn't one), and
-every engagement card has a **Coverage map** button. The page is admin-only; members still read
-and record coverage through the MCP.
+every engagement card has a **Coverage map** button. Members use the page like admins, and also
+read and record coverage through the MCP.
 ### Money Management
 
 Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.
@@ -150,7 +156,7 @@ Example client configuration:
 
 The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Its tool surface covers findings, reports, programs, assets, scope checks, CVE/PoC workflows, tasks, hunt coverage, found secrets, blind XSS, Security Lab, Money Management, and whitelisted scan launches. `scan_detail` returns the nuclei template a scan ran.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting tools (findings, scans, programs, CVEs, corpus, coverage, tasks, Security Lab): no settings, platform accounts, credentials, found secrets, money, bulk delete, agent validation or report sync. It never sees private scans or their findings, and its notification list leaves out money and credential notices.
+An admin can also issue **member tokens**. A member token lists and calls only the hunting tools (findings, scans, programs, CVEs, corpus, coverage, tasks, Security Lab): no settings, platform accounts, credentials, found secrets, money, bulk delete, agent validation or report sync. It never sees private scans or their findings, and its notification list leaves out money and credential notices. It reads every shared scan, but `scan_control` (cancel, pause, resume, edit) works only on scans started through the MCP.
 
 This interface deliberately has no shell tool and no report-submission tool. Intrusive options such as denial-of-service checks, arbitrary write tests, and server file-path inputs are not exposed.
 
