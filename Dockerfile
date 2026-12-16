@@ -18,6 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # commit can't silently land in the image. Bump deliberately.
 ARG TRUFFLEHOG_VERSION=v3.98.1
 ARG PUREDNS_VERSION=v2.1.1
+# massdns: puredns only drives it. Without the binary every puredns run exits 1
+# and ASR's DNS brute force found nothing.
+ARG MASSDNS_VERSION=v1.1.0
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     git clone --depth 1 --branch ${TRUFFLEHOG_VERSION} https://github.com/trufflesecurity/trufflehog.git /tmp/trufflehog && \
@@ -25,7 +28,11 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -o /go/bin/trufflehog . && \
     cd /app && \
     rm -rf /tmp/trufflehog && \
-    go install -v github.com/d3mondev/puredns/v2@${PUREDNS_VERSION}
+    go install -v github.com/d3mondev/puredns/v2@${PUREDNS_VERSION} && \
+    git clone --depth 1 --branch ${MASSDNS_VERSION} https://github.com/blechschmidt/massdns.git /tmp/massdns && \
+    make -C /tmp/massdns && \
+    cp /tmp/massdns/bin/massdns /go/bin/massdns && \
+    rm -rf /tmp/massdns
 
 # Build AutoAR main CLI and entrypoint
 WORKDIR /app

@@ -600,7 +600,7 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	apiScansMutex.Unlock()
 
 	// Index artifacts written by the module.
-	indexScanArtifacts(scanID, scanType, target)
+	indexScanArtifacts(scanID, scanType, target, startedAt)
 
 	// findingsCount comes from the DB row's files_uploaded (set by the module via
 	// db.UpdateScanStats, e.g. pipeline/global-nuclei match counts) -- NOT a
