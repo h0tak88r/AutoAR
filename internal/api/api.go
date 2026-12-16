@@ -847,36 +847,13 @@ func SetupAPI() *gin.Engine {
 
 	// Scan endpoints
 	api := r.Group("/scan")
-	api.Use(auth)
+	api.Use(auth, captureScanLaunch)
 	{
-		api.POST("/domain_run", scanDomainRun)
-		api.POST("/subdomain_run", scanSubdomainRun)
-		api.POST("/subdomains", scanSubdomains)
-		api.POST("/livehosts", scanLivehosts)
-		api.POST("/cnames", scanCnames)
-		api.POST("/urls", scanURLs)
-		api.POST("/js", scanJS)
-		api.POST("/clientside", scanJS)
-		api.POST("/reflection", scanReflection)
-		api.POST("/nuclei", scanNuclei)
-		api.POST("/tech", scanTech)
-		api.POST("/ports", scanPorts)
-		api.POST("/gf", scanGF)
-		api.POST("/dns-takeover", scanDNSTakeover)
-		api.POST("/dns", scanDNS)              // New unified DNS endpoint (supports takeover and dangling-ip)
-		api.POST("/dns-cf1016", scanDNSCF1016) // Cloudflare 1016 dangling DNS scan
-		api.POST("/firebase", scanFirebase)    // Firebase misconfiguration exposure scan
-		api.POST("/mcp-discovery", scanMCPDiscovery)
-		api.POST("/s3", scanS3)
-		api.POST("/js-endpoints", scanJSEndpoints)
-		api.POST("/github", scanGitHub)
-		api.POST("/github_org", scanGitHubOrg)
-		api.POST("/recon", scanRecon)         // Unified asset discovery: subdomains, livehosts, tech, cnames
-		api.POST("/ffuf", scanFFuf)           // FFuf fuzzing
-		api.POST("/backup", scanBackup)       // Backup file discovery
-		api.POST("/misconfig", scanMisconfig) // Cloud misconfiguration scan
-		api.POST("/zerodays", scanZerodays)   // Zerodays scan (CVE-2025-55182 React2Shell, CVE-2025-14847 MongoDB)
-		api.POST("/asr", scanASR)             // Attack Surface Reduction scan
+		// Launch routes come from scanRouteHandlers (scan_replay.go), which also
+		// starts their scans again after a restart.
+		for _, name := range scanRouteNames() {
+			api.POST("/"+name, scanRouteHandlers[name])
+		}
 		api.GET("/:scan_id/status", ownScanOnly(getScanStatus))
 		api.GET("/:scan_id/results", ownScanOnly(getScanResults))
 		api.GET("/:scan_id/download", ownScanOnly(downloadScanResults))
@@ -1196,8 +1173,12 @@ func downloadScanResults(c *gin.Context) {
 // non-user/system contexts. Recording happens synchronously here, before the scan
 // goroutine starts, so there is no race with CreateScan.
 func generateScanID(c *gin.Context) string {
-	id := uuid.New().String()
+	id := replayScanID(c) // a restart starts the scan again under its own id
+	if id == "" {
+		id = uuid.New().String()
+	}
 	recordScanInitiator(id, currentUsername(c))
+	noteScanLaunch(c, id)
 	return id
 }
 

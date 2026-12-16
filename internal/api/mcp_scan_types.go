@@ -11,11 +11,8 @@ package api
 // tests), custom resolvers and headers.
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"sort"
 	"strings"
@@ -185,34 +182,6 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 	return body, nil
 }
 
-// mcpInvokeScan runs a /scan/* handler in-process as actor and returns the
-// scan id it started, or the handler's error message.
-func mcpInvokeScan(h gin.HandlerFunc, body map[string]any, actor string) (string, string, error) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return "", "", err
-	}
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodPost, "/scan/mcp", bytes.NewReader(raw))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("auth_sub", actor)
-	h(c)
-	var resp struct {
-		ScanID  string `json:"scan_id"`
-		Message string `json:"message"`
-		Error   string `json:"error"`
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if w.Code != http.StatusOK || resp.ScanID == "" {
-		if resp.Error == "" {
-			resp.Error = fmt.Sprintf("scan was not started (HTTP %d)", w.Code)
-		}
-		return "", "", fmt.Errorf("%s", resp.Error)
-	}
-	return resp.ScanID, resp.Message, nil
-}
-
 // mcpLaunchTargeted is a seam over launchTargetedNuclei for tests.
 var mcpLaunchTargeted = launchTargetedNuclei
 
@@ -302,5 +271,9 @@ func launchScanByType(actor, typ, target, template, name string, args map[string
 	if err != nil {
 		return "", "", err
 	}
-	return mcpInvokeScan(t.handler, body, actor)
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return "", "", err
+	}
+	return invokeScanHandler(t.handler, raw, actor, &pendingLaunch{kind: scanLaunchKindMCP, name: typ, body: string(raw)}, "")
 }

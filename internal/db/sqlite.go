@@ -1856,7 +1856,7 @@ func (s *SQLiteDB) CreateScan(scan *ScanRecord) error {
 // a scan cancelled or deleted while it waited reports false and never runs.
 func (s *SQLiteDB) StartQueuedScan(scanID string) (bool, error) {
 	now := time.Now()
-	res, err := s.db.Exec(`UPDATE scans SET status = 'running', started_at = ?, last_update = ?, updated_at = datetime('now') WHERE scan_id = ? AND status = 'queued'`, now, now, scanID)
+	res, err := s.db.Exec(`UPDATE scans SET status = 'running', started_at = ?, last_update = ?, completed_at = NULL, updated_at = datetime('now') WHERE scan_id = ? AND status = 'queued'`, now, now, scanID)
 	if err != nil {
 		return false, err
 	}

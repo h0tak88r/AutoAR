@@ -48,10 +48,21 @@ func launchPortSurface(rawRoot, name, actor string) (string, string, error) {
 		target = r
 	}
 	scanID := "ports-" + time.Now().Format("20060102150405") + "-" + generateScanID(nil)[:8]
-	recordScanInitiator(scanID, actor)
 	recordScanName(scanID, name)
-	command := fmt.Sprintf("inprocess:ports target=%s", target)
 	utils.SendPurposeWebhookErr("scans", "[PORTS] **Port-surface scan** — `"+nonEmptyStr(name, target)+"` launched (top-100 ports).")
+	startPortSurface(scanID, target, actor)
+	return scanID, "port-surface scan launched for " + target, nil
+}
+
+// startPortSurface runs the port-surface scan of target (a root, or
+// "port-surface" for the whole live corpus) as scanID — a new scan, or one a
+// restart starts again.
+func startPortSurface(scanID, target, actor string) {
+	if strings.TrimSpace(target) == "" {
+		target = "port-surface"
+	}
+	recordScanInitiator(scanID, actor)
+	command := fmt.Sprintf("inprocess:ports target=%s", target)
 
 	go RunScanInProcessWithCommand(scanID, "ports", target, command, func() error {
 		stdLog(scanID, "[INFO] Streaming live hosts for %s…", target)
@@ -122,7 +133,6 @@ func launchPortSurface(rawRoot, name, actor string) (string, string, error) {
 			target, len(hosts), openTotal))
 		return nil
 	})
-	return scanID, "port-surface scan launched for " + target, nil
 }
 
 func hostOfURL(u string) string {

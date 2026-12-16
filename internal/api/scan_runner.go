@@ -246,6 +246,7 @@ func createScanRow(scanID, scanType, target, command, status string, launchedAt 
 		return false
 	}
 	auditActor(dbRecord.CreatedBy, "scan.launch", target, scanType+" ("+scanID+")")
+	saveScanLaunch(scanID) // how it was launched, so a restart can start it again
 	// CreateScan carries the name; a description (sent with the launch or
 	// by an early edit) is applied once the row exists.
 	if meta.hasDesc && meta.desc != "" {
@@ -375,12 +376,19 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 			holding = true
 		default:
 		}
-		status := "running"
-		if !holding {
-			status = db.ScanStatusQueued
-		}
-		if !createScanRow(scanID, scanType, target, command, status, startedAt) {
-			return
+		if takeScanReplay(scanID) {
+			// A restart starts this scan again: reuse its row (scan_replay.go).
+			if !requeueReplayedScan(scanID, scanType, holding) {
+				return
+			}
+		} else {
+			status := "running"
+			if !holding {
+				status = db.ScanStatusQueued
+			}
+			if !createScanRow(scanID, scanType, target, command, status, startedAt) {
+				return
+			}
 		}
 		if !holding {
 			if !waitForScanSlot(scanID, scanType) {

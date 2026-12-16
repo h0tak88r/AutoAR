@@ -7,9 +7,11 @@ package api
 //	                            manual "Run template" sweeps and the template
 //	                            watcher's auto-runs
 //
-// Paused and cancelling scans stay failed (someone stopped them), and so do
-// race passes (their host list isn't stored) and every other scan type —
-// those are rescanned by hand. The deploy only waits for those.
+// Paused and cancelling scans stay failed (someone stopped them). Every other
+// running or queued scan without a checkpoint starts again from the beginning
+// (scan_replay.go); only scans whose launch settings are not stored (race
+// passes, fingerprint-targeted runs, old rows with options) stay failed and
+// are rescanned by hand. The deploy only waits for those.
 
 import (
 	"encoding/json"
@@ -19,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,9 +39,20 @@ const watcherSweepTarget = "nuclei-templates-watch"
 // resumeStagger spaces their starts, oldest first, so the oldest reaches the
 // (unordered) global-sweep queue first.
 var (
-	resumeDelay   = 30 * time.Second
-	resumeStagger = 3 * time.Second
+	resumeDelay    = 30 * time.Second
+	resumeStagger  = 3 * time.Second
+	restartStagger = 250 * time.Millisecond
 )
+
+// scanWasLive: the scan was running or waiting for a slot when AutoAR
+// stopped (not paused or being stopped by someone).
+func scanWasLive(rec *db.ScanRecord) bool {
+	switch strings.ToLower(rec.Status) {
+	case "running", "starting", db.ScanStatusQueued:
+		return true
+	}
+	return false
+}
 
 // ResumeInterruptedScans continues the scans a restart cut off. recs are the
 // rows that were still active before the startup reconcile marked them
@@ -53,17 +67,33 @@ func ResumeInterruptedScans(recs []*db.ScanRecord) {
 	})
 }
 
-func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, failed []string) {
-	recs = append([]*db.ScanRecord(nil), recs...)
-	sort.SliceStable(recs, func(i, j int) bool { return recs[i].StartedAt.Before(recs[j].StartedAt) }) // oldest first
-	for _, rec := range recs {
-		if rec == nil {
-			continue
+func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, failed []string) {
+	recs = slices.DeleteFunc(append([]*db.ScanRecord(nil), recs...), func(r *db.ScanRecord) bool { return r == nil })
+	// Scans that were running take the slots back first, oldest first; then
+	// the queued ones, in the order they were launched.
+	queued := func(r *db.ScanRecord) bool { return strings.EqualFold(r.Status, db.ScanStatusQueued) }
+	sort.SliceStable(recs, func(i, j int) bool {
+		if qi, qj := queued(recs[i]), queued(recs[j]); qi != qj {
+			return qj
 		}
+		return recs[i].StartedAt.Before(recs[j].StartedAt)
+	})
+	for _, rec := range recs {
 		label := fmt.Sprintf("%s %s %s", utils.DiscordEscapeTrunc(rec.ScanType, 40), utils.DiscordEscapeTrunc(rec.Target, 120), discordCode(rec.ScanID, 80))
 		fn, why := resumeFuncFor(rec)
 		if fn == nil {
-			failed = append(failed, label+" — "+why)
+			if !scanWasLive(rec) {
+				failed = append(failed, label+" — "+why)
+				continue
+			}
+			// No checkpoint: start it again from the beginning (same id and
+			// settings) rather than lose it.
+			if err := restartFuncFor(rec); err != nil {
+				failed = append(failed, label+" — "+why+"; can't restart: "+err.Error())
+				continue
+			}
+			restarted = append(restarted, label)
+			time.Sleep(restartStagger) // each waits for a slot in this order
 			continue
 		}
 		if err := startResumeScan(rec.ScanID, rec.ScanType, rec.Target, rec.Command, "system", fn); err != nil {
@@ -73,19 +103,22 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, failed []string)
 		resumed = append(resumed, label)
 		time.Sleep(resumeStagger)
 	}
-	if len(resumed) == 0 && len(failed) == 0 {
+	if len(resumed) == 0 && len(restarted) == 0 && len(failed) == 0 {
 		return
 	}
-	log.Printf("[resume] after restart: %d scan(s) resumed, %d left failed", len(resumed), len(failed))
+	log.Printf("[resume] after restart: %d scan(s) resumed, %d restarted from the beginning, %d left failed", len(resumed), len(restarted), len(failed))
 	msg := "[RESTART] **AutoAR restarted**"
 	if len(resumed) > 0 {
 		msg += fmt.Sprintf("\nResumed %d scan(s) where they stopped:%s", len(resumed), bulletList(resumed, 8))
+	}
+	if len(restarted) > 0 {
+		msg += fmt.Sprintf("\nRestarted %d scan(s) from the beginning (no checkpoint; same id and settings):%s", len(restarted), bulletList(restarted, 8))
 	}
 	if len(failed) > 0 {
 		msg += fmt.Sprintf("\nCan't resume %d (marked failed — rescan by hand):%s", len(failed), bulletList(failed, 8))
 	}
 	utils.SendMonitorWebhook(msg)
-	return resumed, failed
+	return resumed, restarted, failed
 }
 
 // bulletList is up to max lines of a Discord bullet list.
