@@ -13,7 +13,11 @@ func TestParseDockerNamespaces(t *testing.T) {
 	if strings.Join(got, ",") != "acmeco,acme-labs,acme_ops" {
 		t.Fatalf("got %v", got)
 	}
-	for _, bad := range []string{"acme/app", "../x", "a", "-acme", "acme;rm"} {
+	got, err = parseDockerNamespaces("ghcr.io/Acme-Corp, quay.io/acme_ops, docker.io/acme")
+	if err != nil || strings.Join(got, ",") != "ghcr.io/acme-corp,quay.io/acme_ops,docker.io/acme" {
+		t.Fatalf("registry-prefixed namespaces: %v %v", got, err)
+	}
+	for _, bad := range []string{"acme/app", "../x", "a", "-acme", "acme;rm", "gcr.io/acme", "ghcr.io/acme/app", "ghcr.io/"} {
 		if _, err := parseDockerNamespaces(bad); err == nil {
 			t.Errorf("%q: want error", bad)
 		}
@@ -53,12 +57,41 @@ func TestMCPDockerScanValidation(t *testing.T) {
 	}{
 		{map[string]any{"type": "docker"}, "needs a target"},
 		{map[string]any{"type": "docker", "target": "acme co"}, "invalid target"},
-		{map[string]any{"type": "docker", "target": "acme.com", "namespaces": []any{"acme;x"}}, "invalid Docker Hub namespace"},
+		{map[string]any{"type": "docker", "target": "acme.com", "namespaces": []any{"acme;x"}}, "invalid namespace"},
 	} {
 		res := mcpCallTool("run_scan", tc.args)
 		text := res["content"].([]map[string]any)[0]["text"].(string)
 		if res["isError"] != true || !strings.Contains(text, tc.want) {
 			t.Errorf("%v: want error containing %q, got %v %q", tc.args, tc.want, res["isError"], text)
+		}
+	}
+}
+
+// A docker target may be a registry-prefixed namespace; other paths are refused.
+func TestMCPDockerRegistryTargets(t *testing.T) {
+	withTestSQLite(t)
+	res := mcpCallTool("run_scan", map[string]any{"type": "docker", "target": "acme.com/app"})
+	text := res["content"].([]map[string]any)[0]["text"].(string)
+	if res["isError"] != true || !strings.Contains(text, "invalid target") {
+		t.Fatalf("acme.com/app: %v %q", res["isError"], text)
+	}
+	b, err := mcpScanBody(mcpScanTypes["docker"], "ghcr.io/acme", map[string]any{"namespaces": []any{"quay.io/acme", "acmeco"}})
+	if err != nil || b["domain"] != "ghcr.io/acme" || b["namespaces"] != "quay.io/acme,acmeco" {
+		t.Fatalf("body = %v, %v", b, err)
+	}
+}
+
+func TestDockerSecretLinksPerRegistry(t *testing.T) {
+	for img, want := range map[string]string{
+		"docker.io/acme/app": "https://hub.docker.com/r/acme/app/tags?name=1.0",
+		"ghcr.io/acme/app":   "https://github.com/users/acme/packages/container/package/app",
+		"quay.io/acme/app":   "https://quay.io/repository/acme/app?tab=tags&tag=1.0",
+	} {
+		finding := map[string]any{"SourceMetadata": map[string]any{"Data": map[string]any{
+			"Docker": map[string]any{"image": img, "tag": "1.0", "file": "/root/.npmrc", "layer": "sha256:abc"}}}}
+		link, file, _ := trufflehogSourceParts(finding)
+		if link != want || !strings.Contains(file, "/root/.npmrc") {
+			t.Errorf("%s: link %q file %q", img, link, file)
 		}
 	}
 }
