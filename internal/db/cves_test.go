@@ -303,3 +303,85 @@ func TestPocdayRunsMigratesOldTable(t *testing.T) {
 		t.Fatalf("second migration pass: %v", err)
 	}
 }
+
+// An operator's ran / never mark overrides the computed run state in Go and in
+// SQL alike, except that a run in progress stays active; clearing it goes back
+// to the computed state.
+func TestCVERunMarkSQLite(t *testing.T) {
+	t.Setenv("DB_TYPE", "sqlite")
+	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "runmark.db"))
+	t.Setenv("AUTOAR_SILENT", "true")
+	SetDB(nil)
+	t.Cleanup(func() { SetDB(nil) })
+	if err := Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitSchema(); err != nil {
+		t.Fatal(err)
+	}
+	track := func(id string) {
+		t.Helper()
+		if err := UpsertCVE(CVERecord{CVEID: id, Description: "d", CVSSScore: 9, AttackVector: "Network", FirstSeenAt: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := MarkCVEPoC(id, 9, "cve-daily-brief", "https://github.com/x/"+id, time.Now().Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	track("CVE-2026-8001") // never, on the worklist
+	track("CVE-2026-8002") // ran: swept
+	_ = MarkCVEScanState("CVE-2026-8002", "merged", "sweep-1")
+	track("CVE-2026-8003") // tried
+	_ = SavePocdayRun(&PocdayRun{CVEID: "CVE-2026-8003", Status: "no_template"})
+	track("CVE-2026-8004") // active
+	_ = SavePocdayRun(&PocdayRun{CVEID: "CVE-2026-8004", Status: "resolving"})
+
+	for id, m := range map[string]string{"CVE-2026-8001": CVEMarkRan, "CVE-2026-8002": CVEMarkNever, "CVE-2026-8003": CVEMarkRan, "CVE-2026-8004": CVEMarkNever} {
+		if err := SetCVERunMark(id, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SetCVERunMark("CVE-2026-8001", "maybe"); err == nil {
+		t.Fatal("unknown mark accepted")
+	}
+	check := func(want map[string]string) {
+		t.Helper()
+		bySQL := map[string]string{}
+		for _, st := range []string{CVERunNever, CVERunActive, CVERunTried, CVERunRan} {
+			rows, _, err := ListCVEs(CVEFilter{RunState: st, Limit: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				if prev, dup := bySQL[r.CVEID]; dup {
+					t.Fatalf("%s in both %s and %s", r.CVEID, prev, st)
+				}
+				bySQL[r.CVEID] = st
+			}
+		}
+		for id, st := range want {
+			rec, _ := GetCVE(id)
+			run, _ := GetPocdayRun(id)
+			if got := CVERunState(rec, run); got != st {
+				t.Errorf("%s: Go says %s, want %s", id, got, st)
+			}
+			if bySQL[id] != st {
+				t.Errorf("%s: SQL says %q, want %s", id, bySQL[id], st)
+			}
+		}
+	}
+	check(map[string]string{"CVE-2026-8001": CVERunRan, "CVE-2026-8002": CVERunNever, "CVE-2026-8003": CVERunRan, "CVE-2026-8004": CVERunActive})
+	if _, n, _ := ListUnracedPoCCVEs(0, 7.0); n != 0 {
+		t.Fatalf("a CVE marked ran is still on the auto-race worklist (%d)", n)
+	}
+
+	_ = SetCVERunMark("CVE-2026-8001", CVEMarkAuto)
+	_ = SetCVERunMark("CVE-2026-8002", CVEMarkAuto)
+	check(map[string]string{"CVE-2026-8001": CVERunNever, "CVE-2026-8002": CVERunRan})
+	if _, n, _ := ListUnracedPoCCVEs(0, 7.0); n != 1 {
+		t.Fatalf("cleared mark: worklist %d, want 1", n)
+	}
+	if rec, _ := GetCVE("CVE-2026-8003"); rec.RunMark != CVEMarkRan {
+		t.Fatalf("run_mark not read back: %q", rec.RunMark)
+	}
+}
