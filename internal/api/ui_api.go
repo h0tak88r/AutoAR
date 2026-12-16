@@ -182,6 +182,8 @@ func buildConfigPayload() gin.H {
 		// Global wall-clock ceilings, effective value in hours (Settings ▸ Timeouts).
 		"scan_timeout_hours":     ceilingHours("AUTOAR_SCAN_TIMEOUT"),
 		"pipeline_timeout_hours": ceilingHours("AUTOAR_PIPELINE_TIMEOUT"),
+		// Scans that run at once (Settings ▸ Timeouts ▸ Parallel scans).
+		"max_concurrent_scans": scanSlots.Limit(),
 		// Hosted per-person tenant instance: the UI hides operator-only,
 		// corpus-wide features (the global Nuclei sweep) the server also refuses.
 		"tenant": config.IsTenant(),
@@ -327,7 +329,9 @@ type UpdateSettingsBody struct {
 	R2SecretKey string  `json:"r2_secret_key"`
 	// Global wall-clock ceilings in HOURS (0 = reset to the 24h default).
 	// Persisted as AUTOAR_SCAN_TIMEOUT / AUTOAR_PIPELINE_TIMEOUT durations.
-	ScanTimeoutHours     *int `json:"scan_timeout_hours,omitempty"`
+	ScanTimeoutHours *int `json:"scan_timeout_hours,omitempty"`
+	// How many scans run at once, 1..50; applied without a restart.
+	MaxConcurrentScans   *int `json:"max_concurrent_scans,omitempty"`
 	PipelineTimeoutHours *int `json:"pipeline_timeout_hours,omitempty"`
 	// Purpose-routed Discord webhooks ("" = keep current). Each falls back to
 	// MONITOR_WEBHOOK_URL server-side when unset.
@@ -498,6 +502,9 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	// Global ceilings: >0 hours persists a duration; 0 resets to the 24h default
 	// (an empty env value is skipped by scanTimeoutFor).
+	if body.MaxConcurrentScans != nil {
+		saveEnvSetting(maxConcurrentScansEnv, strconv.Itoa(clampScanSlots(*body.MaxConcurrentScans)))
+	}
 	if body.ScanTimeoutHours != nil {
 		if h := *body.ScanTimeoutHours; h > 0 {
 			saveEnvSetting("AUTOAR_SCAN_TIMEOUT", fmt.Sprintf("%dh", h))

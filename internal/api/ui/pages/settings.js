@@ -140,7 +140,7 @@
  ${navBtn('platforms', 'Platforms &amp; Keys', 'Accounts, recon &amp; provider keys')}
  ${navBtn('ai', 'AI Providers', 'Models, triage &amp; reporting')}
  ${navBtn('notifications', 'Notifications', 'Discord channels &amp; mute')}
- ${navBtn('timeouts', 'Scan Timeouts', 'Per-phase ceilings')}
+ ${navBtn('timeouts', 'Scans & Timeouts', 'Parallel scans, phase ceilings')}
  ${navBtn('users', 'Users', 'Dashboard accounts &amp; password')}
  ${navBtn('status', 'System', 'Version, storage &amp; backups')}
  ${navBtn('audit', 'Audit', 'Activity log')}
@@ -376,13 +376,19 @@
  </div>
 
  <div class="settings-section" data-tab="timeouts">
- <div class="settings-section-header"> Scan Phase Timeouts</div>
+ <div class="settings-section-header"> Scans &amp; Timeouts</div>
  <div class="settings-section-description">
- Define max duration for each scan phase. Set to <strong>0</strong> for unlimited.
+ <strong>Parallel scans</strong> is how many scans run at the same time; the rest wait in the queue and start in order as slots free up. A change applies at once, no restart: raising it starts queued scans now, lowering it lets running scans finish.
+ For the timeouts, set <strong>0</strong> for unlimited.
  Stored in DB, persists across redeployments.
  </div>
  <div class="settings-section-body">
  <div class="settings-timeout-grid">
+ <div class="timeout-field">
+ <label for="parallel-scans-input"> Parallel scans</label>
+ <input id="parallel-scans-input" type="number" min="1" max="50" step="1" class="form-control premium-input" value="${escValue(String(cfg.max_concurrent_scans ?? 8))}" />
+ <span>scans at once (1–50, default 8)</span>
+ </div>
  <div class="timeout-field">
  <label> Global Scan Ceiling</label>
  <input id="timeout-scan-ceiling-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.scan_timeout_hours ?? 24))}" />
@@ -430,7 +436,7 @@
  </div>
  </div>
  <div style="margin-top: 20px; display: flex; align-items: center; gap: 15px;">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveTimeoutSettings()" id="timeout-save-btn"> Save All Timeouts</button>
+ <button class="btn btn-primary" onclick="window.SettingsPage.saveTimeoutSettings()" id="timeout-save-btn"> Save</button>
  <div id="timeout-save-note" style="font-size:11px; color:var(--text-muted);">Persistence verified</div>
  </div>
  </div>
@@ -1835,6 +1841,7 @@
  const kaInput = document.getElementById('timeout-katana-input');
  const xsInput = document.getElementById('timeout-xss-input');
  const thInput = document.getElementById('nuclei-threads-input');
+ const psInput = document.getElementById('parallel-scans-input');
  const btn = document.getElementById('timeout-save-btn');
  const note = document.getElementById('timeout-save-note');
  if (!scInput || !plInput || !zdInput || !nuInput || !buInput || !mcInput || !kaInput || !xsInput) return;
@@ -1848,6 +1855,11 @@
  const xsVal = parseInt(xsInput.value, 10);
  if ([scVal, plVal, zdVal, nuVal, buVal, mcVal, kaVal, xsVal].some(v => isNaN(v) || v < 0)) {
  window.showToast('error', 'Invalid value', 'Timeouts must be 0 or a positive integer.');
+ return;
+ }
+ const psVal = psInput ? Number(psInput.value) : NaN;
+ if (psInput && (!Number.isInteger(psVal) || psVal < 1 || psVal > 50)) {
+ window.showToast('error', 'Invalid value', 'Parallel scans must be a whole number from 1 to 50.');
  return;
  }
  let thVal = thInput ? parseInt(thInput.value, 10) : NaN;
@@ -1870,16 +1882,17 @@
  timeout_katana: kaVal,
  timeout_xss: xsVal,
  nuclei_threads: thVal,
+ ...(psInput ? { max_concurrent_scans: psVal } : {}),
  })
  });
  if (!res.ok) throw new Error('Failed to update timeout settings');
- window.showToast('success', 'Saved!', `Ceilings: scan ${scVal}h · pipeline ${plVal}h · Phases: ZD ${zdVal}s · Nuclei ${nuVal}s · Backup ${buVal}s · Misconfig ${mcVal}s · Katana ${kaVal}s · XSS ${xsVal}s · Threads ${thVal}`);
+ window.showToast('success', 'Saved!', `${psInput ? `Parallel scans ${psVal} · ` : ''}Ceilings: scan ${scVal}h · pipeline ${plVal}h · Phases: ZD ${zdVal}s · Nuclei ${nuVal}s · Backup ${buVal}s · Misconfig ${mcVal}s · Katana ${kaVal}s · XSS ${xsVal}s · Threads ${thVal}`);
  if (note) note.textContent = ` Saved to DB at ${new Date().toLocaleTimeString()} — persists across redeployments`;
  try { window.state.config = await window.apiFetch('/api/config'); } catch(_) {}
  } catch (e) {
  window.showToast('error', 'Error', e.message);
  }
- if (btn) { btn.disabled = false; btn.textContent = ' Save all timeouts'; }
+ if (btn) { btn.disabled = false; btn.textContent = ' Save'; }
  }
 
  async function saveWebhookField(field, inputId, label) {

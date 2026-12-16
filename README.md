@@ -721,6 +721,12 @@ someone had paused or was stopping it, or when its settings weren't saved (scans
 before v5.57.0 restart with default options when the target was their only setting). The
 Discord monitor channel lists what was resumed, restarted, or left failed.
 
+**Parallel scans.** Settings ▸ Scans & Timeouts ▸ **Parallel scans** sets how many scans run at
+once (1–50, default 8); the rest wait in the queue and start in order as slots free up. A
+change applies at once without a restart: raising it starts queued scans now, lowering it
+lets the running ones finish. It is stored as `AUTOAR_MAX_CONCURRENT_SCANS` (also settable
+with the MCP `settings` tool). `AUTOAR_SMALL_VPS` no longer lowers it.
+
 <a id="dashboard-settings"></a>
 ### Dashboard Settings
 

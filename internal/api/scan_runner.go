@@ -312,16 +312,11 @@ func waitForScanSlot(scanID, scanType string) bool {
 		queuedScansMu.Unlock()
 		cancel()
 	}()
-	log.Printf("[runner] scan %s (%s) queued: all %d scan slots are busy", scanID, scanType, cap(scanSemaphore))
+	log.Printf("[runner] scan %s (%s) queued: all %d scan slots are busy", scanID, scanType, scanSlots.Limit())
 
-	got := false
-	select {
-	case scanSemaphore <- struct{}{}:
-		got = true
-	case <-ctx.Done():
-	}
+	got := scanSlots.Acquire(ctx)
 	if got && ctx.Err() != nil {
-		<-scanSemaphore // cancelled as the slot freed: give it back
+		scanSlots.Release() // cancelled as the slot freed: give it back
 		got = false
 	}
 	if !got {
@@ -334,7 +329,7 @@ func waitForScanSlot(scanID, scanType string) bool {
 	}
 	started, err := db.StartQueuedScan(scanID)
 	if err != nil || !started {
-		<-scanSemaphore
+		scanSlots.Release()
 		log.Printf("[runner] queued scan %s (%s) not started: row no longer queued (err=%v)", scanID, scanType, err)
 		return false
 	}
@@ -358,12 +353,12 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	holding := false
 	defer func() {
 		if holding {
-			<-scanSemaphore
+			scanSlots.Release()
 		}
 	}()
 
 	if resume {
-		scanSemaphore <- struct{}{}
+		scanSlots.Acquire(context.Background())
 		holding = true
 		startedAt = time.Now()
 	} else {
@@ -371,11 +366,7 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 		// written only after: with every slot busy (three long scans), launches
 		// were held in memory with no row — scan_detail said "not found", the
 		// lists and the deploy check could not see them, and a restart lost them.
-		select {
-		case scanSemaphore <- struct{}{}:
-			holding = true
-		default:
-		}
+		holding = scanSlots.TryAcquire()
 		if takeScanReplay(scanID) {
 			// A restart starts this scan again: reuse its row (scan_replay.go).
 			if !requeueReplayedScan(scanID, scanType, holding) {
@@ -626,7 +617,7 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	}()
 
 	// If fn is still running (it ignored the deadline/cancel), keep holding the
-	// concurrency slot — the deferred `<-scanSemaphore` fires only when this function
+	// concurrency slot — the deferred slot release fires only when this function
 	// returns — until fn actually exits, so live goroutines never exceed the cap.
 	// Bounded by a second budget: if it somehow never winds down (should not happen
 	// once network calls all have timeouts), release the slot and log rather than

@@ -58,7 +58,7 @@ func apiGetRuntimeLimits(c *gin.Context) {
 	initRuntimeResourceLimits()
 	c.JSON(http.StatusOK, RuntimeLimitsResponse{
 		SmallVPS:               isTruthyEnv("AUTOAR_SMALL_VPS"),
-		MaxConcurrentScans:     maxConcurrentScans,
+		MaxConcurrentScans:     scanSlots.Limit(),
 		MaxScanResults:         maxScanResults,
 		MaxScanResultsBytes:    maxScanResultsBytes,
 		ScanOutputCaptureBytes: scanOutputCaptureBytes,
