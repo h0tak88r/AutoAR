@@ -263,26 +263,7 @@ func CollectURLs(domain string, threads int, skipSubdomainEnum bool) (*Result, e
 // extractRootDomain extracts the root domain from a subdomain
 // e.g., "www.example.com" -> "example.com", "sub.sub.example.com" -> "example.com"
 func extractRootDomain(host string) string {
-	// Remove protocol if present
-	host = strings.TrimPrefix(host, "http://")
-	host = strings.TrimPrefix(host, "https://")
-
-	// Remove port if present
-	if idx := strings.Index(host, ":"); idx != -1 {
-		host = host[:idx]
-	}
-
-	// Remove path if present
-	if idx := strings.Index(host, "/"); idx != -1 {
-		host = host[:idx]
-	}
-
-	parts := strings.Split(host, ".")
-	if len(parts) >= 2 {
-		// Return last two parts (e.g., example.com)
-		return strings.Join(parts[len(parts)-2:], ".")
-	}
-	return host
+	return utils.RootDomain(host)
 }
 
 // FilterInterestingURLs returns the subset of URLs that are likely high-value

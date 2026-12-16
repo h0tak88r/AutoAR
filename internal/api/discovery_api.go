@@ -71,7 +71,7 @@ func startAssetDiscovery(scanID, root, actor string) error {
 	go RunScanInProcessWithCommand(scanID, "subdomains", root, command, func() error {
 		before, _ := db.CountSubdomains(root)
 		stdLog(scanID, "[INFO] Enumerating subdomains for %s (threads %d)…", root, threads)
-		subs, err := subdomains.EnumerateSubdomains(root, threads)
+		subs, err := subdomains.EnumerateSubdomainsRefresh(root, threads)
 		if err != nil {
 			stdLog(scanID, "[WARN] enumeration failed: %v", err)
 			return err

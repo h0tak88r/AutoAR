@@ -169,3 +169,23 @@ func TestShallowCloneRefusesNonHTTPS(t *testing.T) {
 		t.Fatal("file:// clone checked out content")
 	}
 }
+
+// TestTruffleHogLocation: the location comes from the nested Git/Github block,
+// so two secrets of one detector in two files stay two findings.
+func TestTruffleHogLocation(t *testing.T) {
+	cases := map[string]string{
+		`{"DetectorName":"AWS","SourceMetadata":{"Data":{"Git":{"commit":"abc123","file":"cfg/a.py","line":3,"repository":"https://github.com/acme-corp/app.git"}}}}`: "https://github.com/acme-corp/app/blob/abc123/cfg/a.py#L3",
+		`{"DetectorName":"AWS","SourceMetadata":{"Data":{"Github":{"link":"https://github.com/acme-corp/app/blob/x/b.go#L9","file":"b.go"}}}}`:                        "https://github.com/acme-corp/app/blob/x/b.go#L9",
+		`{"DetectorName":"AWS","SourceMetadata":{"Data":{"Git":{"file":"c.txt","line":7,"repository":"/tmp/clone"}}}}`:                                                "c.txt:7",
+		`{"DetectorName":"AWS","SourceMetadata":{"Data":{"Filesystem":{"file":"d"}}}}`:                                                                                "",
+	}
+	for line, want := range cases {
+		var s TruffleHogSecret
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Location(); got != want {
+			t.Errorf("Location() = %q, want %q for %s", got, want, line)
+		}
+	}
+}

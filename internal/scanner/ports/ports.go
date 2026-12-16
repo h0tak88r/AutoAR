@@ -74,7 +74,7 @@ func ScanPorts(domain string, threads int) (*Result, error) {
 	logger.GetLogger().Infof("[INFO] Running naabu port scan with %d threads (library mode)", threads)
 	count, records, err := naabutool.ScanFromFile(subsFile, threads, outFile)
 	if err != nil {
-		logger.GetLogger().Infof("[WARN] Naabu scan failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "naabu port scan failed: %v", err)
 		count = 0
 	}
 	logger.GetLogger().Infof("[OK] Port scan completed, found %d open ports", count)

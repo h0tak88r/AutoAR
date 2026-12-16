@@ -1,22 +1,95 @@
 package utils
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-var (
-	ErrTimeout = fmt.Errorf("timeout")
-	// Global semaphore to limit concurrent heavy phases (e.g., 4 at a time)
-	phaseSemaphore = make(chan struct{}, 4)
-)
+var ErrTimeout = fmt.Errorf("timeout")
+
+// phaseGate limits how many workflow phases run at once across every scan. Its
+// size follows the Parallel scans setting (SetPhaseConcurrency), so raising
+// that setting is not silently capped here. A phase that has to wait says so in
+// its scan's log.
+type phaseGate struct {
+	mu    sync.Mutex
+	cond  *sync.Cond
+	limit int
+	used  int
+}
+
+var phaseSlots = newPhaseGate(4)
+
+func newPhaseGate(limit int) *phaseGate {
+	g := &phaseGate{limit: limit}
+	g.cond = sync.NewCond(&g.mu)
+	// Wake waiters now and then so a cancelled scan stops waiting.
+	go func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			g.cond.Broadcast()
+		}
+	}()
+	return g
+}
+
+// SetPhaseConcurrency sets how many workflow phases may run at once (min 1).
+func SetPhaseConcurrency(n int) {
+	if n < 1 {
+		n = 1
+	}
+	phaseSlots.mu.Lock()
+	phaseSlots.limit = n
+	phaseSlots.mu.Unlock()
+	phaseSlots.cond.Broadcast()
+}
+
+// PhaseConcurrency reports the phase limit and how many phases are running.
+func PhaseConcurrency() (limit, used int) {
+	phaseSlots.mu.Lock()
+	defer phaseSlots.mu.Unlock()
+	return phaseSlots.limit, phaseSlots.used
+}
+
+// acquire takes a phase slot. It returns how long it waited and false when
+// the scan was cancelled while waiting (no slot is held then).
+func (g *phaseGate) acquire(scanID, description string) (time.Duration, bool) {
+	start := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	logged := false
+	for g.used >= g.limit {
+		if IsScanCancelled(scanID) {
+			return time.Since(start), false
+		}
+		if !logged {
+			GetLogger().Infof("[WAIT] %s is waiting for a free phase slot (%d/%d phases running across all scans)", description, g.used, g.limit)
+			logged = true
+		}
+		g.cond.Wait()
+	}
+	g.used++
+	return time.Since(start), true
+}
+
+func (g *phaseGate) release() {
+	g.mu.Lock()
+	if g.used > 0 {
+		g.used--
+	}
+	g.mu.Unlock()
+	g.cond.Signal()
+}
 
 // RunWorkflowPhase is a shared helper to run a single workflow step with reporting
 func RunWorkflowPhase(phaseKey string, step, total int, description, target string, timeoutSeconds int, fn func() error) error {
@@ -46,8 +119,19 @@ func RunWorkflowPhase(phaseKey string, step, total int, description, target stri
 		return fmt.Errorf("scan cancelled")
 	}
 
-	// Await occupancy in the worker pool
-	phaseSemaphore <- struct{}{}
+	// Wait for a phase slot, then check for a cancel that came in meanwhile.
+	waited, ok := phaseSlots.acquire(scanID, description)
+	if !ok || IsScanCancelled(scanID) {
+		if ok {
+			phaseSlots.release()
+		}
+		GetLogger().Infof("[CANCEL] %s — scan %s was cancelled while waiting; skipping", description, scanID)
+		return fmt.Errorf("scan cancelled")
+	}
+	if waited > time.Second {
+		GetLogger().Infof("[INFO] %s got a phase slot after waiting %s", description, waited.Round(time.Second))
+	}
+	phaseStart := time.Now()
 
 	GetLogger().WithField("step", step).WithField("total", total).Infof("[INFO] %s", description)
 	if scanID != "" {
@@ -62,39 +146,53 @@ func RunWorkflowPhase(phaseKey string, step, total int, description, target stri
 
 	var err error
 	if timeoutSeconds > 0 {
+		// The phase's own deadline: a child of the scan's context, handed to the
+		// work through CurrentScanContext so engines built on it stop at the
+		// timeout instead of running on after the phase was reported timed out.
+		phaseCtx, cancelPhase := context.WithTimeout(CurrentScanContext(), time.Duration(timeoutSeconds)*time.Second)
 		done := make(chan error, 1)
-		// The timeout goroutine also sets the phase key so logs from fn()
-		// are captured under this phase's key.
 		go func() {
 			SetGoroutinePhaseKey(phaseKey)
 			SetGoroutineScanID(scanID)
+			SetGoroutineScanContext(phaseCtx)
+			defer ClearGoroutineScanContext()
 			defer ClearGoroutineScanID()
 			defer ClearGoroutinePhaseKey()
-			done <- fn()
+			done <- SafeCall(fn)
 		}()
 		select {
 		case err = <-done:
-			<-phaseSemaphore
-		case <-time.After(time.Duration(timeoutSeconds) * time.Second):
+			cancelPhase()
+			phaseSlots.release()
+		case <-phaseCtx.Done():
 			err = ErrTimeout
-			// Keep slot occupied until underlying work truly exits to avoid runaway parallelism.
-			// But prevent a permanent leak if fn() hangs indefinitely: release after 5m.
+			cancelPhase()
+			// Keep the slot until the work really exits, so a timed-out phase
+			// that ignores its context cannot add load on top of new phases, but
+			// never hold it for more than 5 more minutes.
 			go func() {
 				select {
 				case <-done:
 				case <-time.After(5 * time.Minute):
+					GetLogger().Warnf("[WARN] %s still running 5m after its timeout; releasing its phase slot", description)
 				}
-				<-phaseSemaphore
+				phaseSlots.release()
 			}()
 		}
 	} else {
-		err = fn()
-		<-phaseSemaphore
+		err = SafeCall(fn)
+		phaseSlots.release()
 	}
+	took := time.Since(phaseStart).Round(time.Second)
 
 	if err != nil {
+		if scanID != "" {
+			if cerr := db.IncrementScanErrorCount(scanID, 1); cerr != nil {
+				GetLogger().Debugf("error_count update failed for %s: %v", scanID, cerr)
+			}
+		}
 		if errors.Is(err, ErrTimeout) {
-			GetLogger().Warnf("[WARN] %s timed out", description)
+			GetLogger().Warnf("[WARN] %s timed out after %s", description, took)
 		} else {
 			// Use the error STRING as the field value — WithError(err) serializes a
 			// plain error to "{}" under the JSON formatter, which is what produced
@@ -109,7 +207,7 @@ func RunWorkflowPhase(phaseKey string, step, total int, description, target stri
 		return err
 	}
 
-	GetLogger().Infof("[OK] %s completed", description)
+	GetLogger().Infof("[OK] %s completed in %s", description, took)
 	if scanID != "" {
 		_ = db.AppendScanPhase(scanID, description, false)
 	}

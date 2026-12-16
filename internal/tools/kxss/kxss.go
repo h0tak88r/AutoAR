@@ -17,6 +17,9 @@ type Result struct {
 	Chars []string
 }
 
+// maxBodyBytes caps how much of a response is read for reflection checks.
+const maxBodyBytes = 5 << 20
+
 // ScanURLs runs the kxss reflection logic against the provided URLs.
 // It returns a slice of Result objects similar to the original CLI output.
 func ScanURLs(urls []string) ([]Result, error) {
@@ -30,8 +33,12 @@ func ScanURLs(urls []string) ([]Result, error) {
 		}).DialContext,
 	}
 
+	// A whole-request timeout: the dialer's only bounds connecting, so a host
+	// that accepts and then never answers held a worker until the scan's own
+	// limit, and the scan "timed out" with nothing written.
 	httpClient := &http.Client{
 		Transport: transport,
+		Timeout:   20 * time.Second,
 	}
 
 	// Match original redirect behaviour (do not follow redirects).
@@ -108,7 +115,9 @@ func checkReflectedWithClient(client *http.Client, targetURL string) ([]string, 
 	}
 	defer resp.Body.Close()
 
-	b, err := io.ReadAll(resp.Body)
+	// Reflection only needs the page; cap it so one huge response cannot
+	// take the worker's memory.
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
 		return out, err
 	}

@@ -87,6 +87,14 @@ func resolveWordlistPath(rootDir, name string) (string, error) {
 // RunFFuf executes ffuf fuzzing with custom filtering
 // If Domain is set, it runs in domain mode (fuzz all live hosts for the domain)
 // Otherwise, it runs in single target mode
+// ffufMatchStatuses is the status matcher: 200, plus 403 when the bypass runs.
+func ffufMatchStatuses(bypass403 bool) string {
+	if bypass403 {
+		return "200,403"
+	}
+	return "200"
+}
+
 func RunFFuf(opts Options) (*Result, error) {
 	// Setup log filter to silence noisy library logs
 	setupLogFilter()
@@ -206,9 +214,16 @@ func RunFFuf(opts Options) (*Result, error) {
 		}
 	}
 
-	// Match only 200 status codes
+	// Extensions must be on the config before the input provider is built
+	// from it: set after, as before, they were never fuzzed.
+	if len(opts.Extensions) > 0 {
+		conf.Extensions = opts.Extensions
+	}
+
+	// Match 200s; with the 403 bypass on, 403s too, so they reach the output
+	// handler that tries the bypasses (a 200-only matcher never let one through).
 	conf.MatcherManager = filter.NewMatcherManager()
-	if err := conf.MatcherManager.AddMatcher("status", "200"); err != nil {
+	if err := conf.MatcherManager.AddMatcher("status", ffufMatchStatuses(opts.Bypass403)); err != nil {
 		return nil, fmt.Errorf("failed to add status matcher: %w", err)
 	}
 
@@ -332,11 +347,6 @@ func RunFFuf(opts Options) (*Result, error) {
 		for k, v := range opts.CustomHeaders {
 			conf.Headers[k] = v
 		}
-	}
-
-	// Add extensions if provided
-	if len(opts.Extensions) > 0 {
-		conf.Extensions = opts.Extensions
 	}
 
 	logger.GetLogger().Infof("[INFO] Starting fuzzing: %s", opts.Target)
@@ -1152,9 +1162,16 @@ func runFFufSingleTarget(opts Options) (*Result, error) {
 		}
 	}
 
-	// Match only 200 status codes
+	// Extensions must be on the config before the input provider is built
+	// from it: set after, as before, they were never fuzzed.
+	if len(opts.Extensions) > 0 {
+		conf.Extensions = opts.Extensions
+	}
+
+	// Match 200s; with the 403 bypass on, 403s too, so they reach the output
+	// handler that tries the bypasses (a 200-only matcher never let one through).
 	conf.MatcherManager = filter.NewMatcherManager()
-	if err := conf.MatcherManager.AddMatcher("status", "200"); err != nil {
+	if err := conf.MatcherManager.AddMatcher("status", ffufMatchStatuses(opts.Bypass403)); err != nil {
 		return nil, fmt.Errorf("failed to add status matcher: %w", err)
 	}
 
@@ -1289,11 +1306,6 @@ func runFFufSingleTarget(opts Options) (*Result, error) {
 		for k, v := range opts.CustomHeaders {
 			conf.Headers[k] = v
 		}
-	}
-
-	// Add extensions if provided
-	if len(opts.Extensions) > 0 {
-		conf.Extensions = opts.Extensions
 	}
 
 	logger.GetLogger().Infof("[INFO] Starting fuzzing: %s", opts.Target)

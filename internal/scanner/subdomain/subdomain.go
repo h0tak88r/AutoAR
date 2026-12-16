@@ -1,8 +1,6 @@
 package subdomain
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -99,12 +97,28 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 	// Extract root domain for modules that need it (e.g., DNS, S3)
 	rootDomain := extractDomain(subdomainClean)
 
-	// Phase 1 (1) + Phase 2 (13) + Phase 2.5 (1) + Phase 3 (4/5) + Phase 4 (1)
-	totalSteps := 20
+	// Phase 1 (1) + Phase 2 (14) + Phase 2.5 (1) + Phase 3 (4/5) + Phase 4 (1).
+	// Keep in step with the phases below and subdomainWorkflowPhaseSpecs.
+	totalSteps := 21
 	if !opts.SkipFFuf {
-		totalSteps = 21
+		totalSteps = 22
 	}
 	var currentStep int32
+
+	// Every phase's outcome, so the scan can say how it really went.
+	var phasesRun, phasesFailed int32
+	var failedMu sync.Mutex
+	var failedNames []string
+	track := func(desc string, err error) error {
+		atomic.AddInt32(&phasesRun, 1)
+		if err != nil {
+			atomic.AddInt32(&phasesFailed, 1)
+			failedMu.Lock()
+			failedNames = append(failedNames, desc)
+			failedMu.Unlock()
+		}
+		return err
+	}
 
 	// Helper to get next step safely
 	getNextStep := func() int {
@@ -115,9 +129,9 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 	// httpx/DNS hiccup, WAF, slow TLS, redirect quirk) must NOT abort the whole scan.
 	// Log it, seed the target itself as a fallback live host so the remaining modules
 	// still have something to run against, then continue with the rest of the pipeline.
-	if err := utils.RunWorkflowPhase("livehosts", getNextStep(), totalSteps, "Live host check", subdomain, 0, func() error {
+	if err := track("Live host check", utils.RunWorkflowPhase("livehosts", getNextStep(), totalSteps, "Live host check", subdomain, 0, func() error {
 		return checkAndSaveLiveSubdomain(subdomain, liveHostsFile)
-	}); err != nil {
+	})); err != nil {
 		logger.GetLogger().Infof("[WARN] Live host check did not confirm %s as live (%v) — continuing anyway with the target as a fallback so the other modules still run", subdomain, err)
 		seedFallbackLiveHost(subdomain, liveHostsFile)
 	}
@@ -143,53 +157,11 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 				utils.SetGoroutineScanID(parentScanID)
 				defer utils.ClearGoroutineScanID()
 			}
-			var wrappedFn func() error
-			if timeout > 0 {
-				wrappedFn = func() error {
-					// The phase runs on a child of the SCAN's context (captured here,
-					// where the scan ID is registered), so a UI cancel or the scan
-					// deadline stops it, and the phase timeout cancels it too.
-					ctx, cancel := context.WithTimeout(utils.CurrentScanContext(), time.Duration(timeout)*time.Second)
-					defer cancel()
-					scanID, phaseKey := utils.GetCurrentScanID(), utils.GetCurrentPhaseKey()
-					done := make(chan error, 1)
-					go func() {
-						// Goroutine IDs are goroutine-local: without re-registering, fn
-						// (e.g. the nuclei phase) saw no scan ID, built its engine on
-						// context.Background() and kept sweeping/alerting after the scan
-						// was cancelled or this phase timed out.
-						if scanID != "" {
-							utils.SetGoroutineScanID(scanID)
-							defer utils.ClearGoroutineScanID()
-						}
-						if phaseKey != "" {
-							utils.SetGoroutinePhaseKey(phaseKey)
-							defer utils.ClearGoroutinePhaseKey()
-						}
-						utils.SetGoroutineScanContext(ctx)
-						defer utils.ClearGoroutineScanContext()
-						defer func() {
-							if r := recover(); r != nil {
-								done <- fmt.Errorf("phase %s panicked: %v", key, r)
-							}
-						}()
-						done <- fn()
-					}()
-					select {
-					case err := <-done:
-						return err
-					case <-ctx.Done():
-						if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-							logger.GetLogger().Infof("[WARN] phase %s timed out after %ds", key, timeout)
-							return fmt.Errorf("phase %s timed out", key)
-						}
-						return fmt.Errorf("phase %s stopped: %w", key, ctx.Err())
-					}
-				}
-			} else {
-				wrappedFn = fn
-			}
-			if err := utils.RunWorkflowPhase(key, getNextStep(), totalSteps, desc, subdomain, timeout, wrappedFn); err != nil {
+			// RunWorkflowPhase owns the timeout: it runs fn on a child of the scan's
+			// context with the phase deadline (CurrentScanContext), so a UI cancel,
+			// the scan deadline or the phase timeout all stop it, and a panic in fn
+			// fails this phase instead of the server.
+			if err := track(desc, utils.RunWorkflowPhase(key, getNextStep(), totalSteps, desc, subdomain, timeout, fn)); err != nil {
 				logger.GetLogger().Infof("[WARN] %s failed: %v", desc, err)
 			}
 		}()
@@ -306,9 +278,9 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 	// Phase 2.5: Katana (sequential — after URL collection, before deep scanning)
 	// Needs live hosts + initial URL corpus from Phase 2. Results merged into all-urls.txt
 	// so GF, reflection, and other Phase 3 tools see the complete URL set.
-	if err := utils.RunWorkflowPhase("katana", getNextStep(), totalSteps, "[Stage 2.5] Katana crawler", subdomainClean, katanaTimeout(), func() error {
+	if err := track("[Stage 2.5] Katana crawler", utils.RunWorkflowPhase("katana", getNextStep(), totalSteps, "[Stage 2.5] Katana crawler", subdomainClean, katanaTimeout(), func() error {
 		return urls.RunKatanaPhase(subdomainClean)
-	}); err != nil {
+	})); err != nil {
 		logger.GetLogger().Infof("[WARN] Katana phase failed: %v", err)
 	}
 
@@ -372,13 +344,13 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 
 	// Phase 4: Dalfox XSS confirmation (sequential, needs reflection/kxss results from Phase 3)
 	// Reads kxss-results.txt produced by the reflection phase above.
-	if err := utils.RunWorkflowPhase("xss-detection", getNextStep(), totalSteps, "[Stage 4] Dalfox XSS confirmation", subdomainClean, xssTimeout(), func() error {
+	if err := track("[Stage 4] Dalfox XSS confirmation", utils.RunWorkflowPhase("xss-detection", getNextStep(), totalSteps, "[Stage 4] Dalfox XSS confirmation", subdomainClean, xssTimeout(), func() error {
 		return reflection.RunDalfoxPhase(subdomainClean)
-	}); err != nil {
+	})); err != nil {
 		logger.GetLogger().Infof("[WARN] Dalfox XSS phase failed: %v", err)
 	}
 
-	logger.GetLogger().Infof("[OK] Full subdomain scan completed for %s", subdomain)
+	outcome := workflowOutcome(subdomain, int(phasesRun), int(phasesFailed), failedNames)
 
 	// Get subdomain directory path (resultsDir already declared earlier)
 	subdomainDir := filepath.Join(resultsDir, utils.SanitizeTargetSegment(subdomainClean))
@@ -471,7 +443,22 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 		logger.GetLogger().Infof("[OK] Removed empty subdomain directory: %s", domainDir)
 	}
 
-	return &Result{Subdomain: subdomain}, nil
+	return &Result{Subdomain: subdomain}, outcome
+}
+
+// workflowOutcome logs how the phases went and returns an error only when
+// every phase that ran failed, so nothing was really scanned and the scan must
+// not show "completed". Each failed phase is already in the scan's error_count.
+func workflowOutcome(target string, run, failed int, failedNames []string) error {
+	if failed == 0 {
+		logger.GetLogger().Infof("[SUMMARY] subdomain_run %s: all %d phase(s) completed", target, run)
+		return nil
+	}
+	logger.GetLogger().Warnf("[SUMMARY] subdomain_run %s: %d of %d phase(s) failed: %s", target, failed, run, strings.Join(failedNames, ", "))
+	if run > 0 && failed >= run {
+		return fmt.Errorf("every phase failed (%d): %s", failed, strings.Join(failedNames, ", "))
+	}
+	return nil
 }
 
 // checkAndSaveLiveSubdomain checks if a single subdomain is live and saves it to file
@@ -609,14 +596,5 @@ func seedFallbackLiveHost(subdomain, liveHostsFile string) {
 
 // extractDomain extracts the root domain from a subdomain
 func extractDomain(subdomain string) string {
-	// Remove protocol if present
-	subdomain = strings.TrimPrefix(subdomain, "http://")
-	subdomain = strings.TrimPrefix(subdomain, "https://")
-
-	parts := strings.Split(subdomain, ".")
-	if len(parts) >= 2 {
-		// Return last two parts (e.g., example.com)
-		return strings.Join(parts[len(parts)-2:], ".")
-	}
-	return subdomain
+	return utils.RootDomain(subdomain)
 }

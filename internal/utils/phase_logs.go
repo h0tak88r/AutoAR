@@ -3,6 +3,7 @@ package utils
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,21 +27,26 @@ type phaseLogEntry struct {
 type phaseLogBuffer struct {
 	mu      sync.RWMutex
 	entries []phaseLogEntry
+	dropped int // lines past maxPhaseLogEntries, reported when the buffer is saved
 }
 
+// maxPhaseLogEntries caps one buffer so a chatty module cannot hold unbounded
+// memory; the rest of its lines still reach the live stream and stdout.
+const maxPhaseLogEntries = 5000
+
 // phaseLogHook is a global logrus hook that routes entries to the right
-// per-phase buffer based on the current goroutine's scanID + phaseKey.
+// per-phase buffer based on the scan and phase of the goroutine that logged.
 type phaseLogHook struct {
 	mu      sync.RWMutex
 	buffers map[string]*phaseLogBuffer // key = "scanID:phaseKey"
-	hookRef logrus.Hook
 }
 
 var (
 	globalPhaseLogHook = &phaseLogHook{
 		buffers: make(map[string]*phaseLogBuffer),
 	}
-	phaseLogHookOnce sync.Once
+	phaseLogHookMu     sync.Mutex
+	phaseLogHookLogger *logrus.Logger // the logger the hook is installed on
 )
 
 // Levels returns all log levels.
@@ -48,15 +54,28 @@ func (h *phaseLogHook) Levels() []logrus.Level {
 	return logrus.AllLevels
 }
 
-// Fire captures the log entry if the current goroutine is running inside
-// a tracked phase.
+// Fire captures the log entry when the goroutine that logged belongs to a scan
+// (directly, or as a worker the scan started; see currentLogContext).
 func (h *phaseLogHook) Fire(entry *logrus.Entry) error {
-	scanID := GetCurrentScanID()
-	phaseKey := GetCurrentPhaseKey()
-	if scanID == "" || phaseKey == "" {
+	scanID, phaseKey := currentLogContext()
+	if scanID == "" {
 		return nil
 	}
+	fields := make(map[string]any, len(entry.Data))
+	for k, v := range entry.Data {
+		fields[k] = v
+	}
+	captureScanLogLine(scanID, phaseKey, entry.Level.String(), entry.Message, fields)
+	return nil
+}
 
+// captureScanLogLine stores one line in the scan's buffer for phaseKey (the
+// scan-level log when phaseKey is empty) and forwards it to the live stream.
+func captureScanLogLine(scanID, phaseKey, level, msg string, fields map[string]any) {
+	if phaseKey == "" {
+		phaseKey = ScanLogKey
+	}
+	h := globalPhaseLogHook
 	key := scanID + ":" + phaseKey
 
 	h.mu.RLock()
@@ -72,30 +91,36 @@ func (h *phaseLogHook) Fire(entry *logrus.Entry) error {
 		h.mu.Unlock()
 	}
 
-	fields := make(map[string]any, len(entry.Data))
-	for k, v := range entry.Data {
-		fields[k] = v
-	}
-
 	buf.mu.Lock()
-	buf.entries = append(buf.entries, phaseLogEntry{
-		Timestamp: entry.Time,
-		Level:     entry.Level.String(),
-		Message:   entry.Message,
-		Fields:    fields,
-	})
+	if len(buf.entries) < maxPhaseLogEntries {
+		buf.entries = append(buf.entries, phaseLogEntry{
+			Timestamp: time.Now(),
+			Level:     level,
+			Message:   msg,
+			Fields:    fields,
+		})
+	} else {
+		buf.dropped++
+	}
 	buf.mu.Unlock()
-	return nil
+
+	forwardScanLogLine(scanID, phaseKey, level, msg)
 }
 
-// RegisterPhaseLogHook installs the global phase log hook on logrus.
+// RegisterPhaseLogHook installs the global phase log hook on the current
+// logrus logger, again if the logger was replaced (InitLogger builds a new one).
 func RegisterPhaseLogHook() {
-	phaseLogHookOnce.Do(func() {
-		logger := GetLogger()
-		if logger != nil {
-			logger.AddHook(globalPhaseLogHook)
-		}
-	})
+	logger := GetLogger()
+	if logger == nil {
+		return
+	}
+	phaseLogHookMu.Lock()
+	defer phaseLogHookMu.Unlock()
+	if phaseLogHookLogger == logger {
+		return
+	}
+	logger.AddHook(globalPhaseLogHook)
+	phaseLogHookLogger = logger
 }
 
 // StartPhaseLogCapture ensures the hook is registered and returns a flush func.
@@ -106,14 +131,13 @@ func StartPhaseLogCapture(scanID, phaseKey string) func() {
 	}
 }
 
-// FlushPhaseLogBuffer writes captured logs for a scanID+phaseKey to disk
-// and clears the in-memory buffer. Concurrent writes during flush are discarded.
+// FlushPhaseLogBuffer appends captured logs for a scanID+phaseKey to disk and
+// drops the in-memory buffer. A line logged afterwards starts a new buffer, which
+// ReleaseScanLog or the next flush saves; readers merge the file and the buffer.
 func FlushPhaseLogBuffer(scanID, phaseKey string) error {
 	key := scanID + ":" + phaseKey
 
 	globalPhaseLogHook.mu.Lock()
-	// Set a closing flag on the buffer so new Fire() calls for this key
-	// are rejected rather than creating a leaking orphan buffer.
 	buf, ok := globalPhaseLogHook.buffers[key]
 	delete(globalPhaseLogHook.buffers, key)
 	globalPhaseLogHook.mu.Unlock()
@@ -125,7 +149,15 @@ func FlushPhaseLogBuffer(scanID, phaseKey string) error {
 	buf.mu.Lock()
 	entries := make([]phaseLogEntry, len(buf.entries))
 	copy(entries, buf.entries)
+	if buf.dropped > 0 {
+		entries = append(entries, phaseLogEntry{
+			Timestamp: time.Now(),
+			Level:     "warning",
+			Message:   fmt.Sprintf("%d more line(s) not kept here (limit %d per log); they are in the container log", buf.dropped, maxPhaseLogEntries),
+		})
+	}
 	buf.entries = nil // prevent any concurrent access from reading stale data
+	buf.dropped = 0
 	buf.mu.Unlock()
 
 	if len(entries) == 0 {

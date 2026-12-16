@@ -1931,8 +1931,8 @@ func (p *PostgresDB) UpdateScanProgress(scanID string, progress *ScanProgress) e
 			phase_start_time = $4,
 			completed_phases = CASE WHEN $5 = '[]' THEN completed_phases ELSE $5 END,
 			failed_phases = CASE WHEN $6 = '[]' THEN failed_phases ELSE $6 END,
-			files_uploaded = $7,
-			error_count = $8,
+			files_uploaded = GREATEST(files_uploaded, $7),
+			error_count = GREATEST(error_count, $8),
 			last_update = $9,
 			updated_at = NOW()
 		WHERE scan_id = $10;
@@ -2878,11 +2878,37 @@ func (p *PostgresDB) UpdateScanStats(scanID string, filesUploaded, errorCount in
 	_, err := p.pool.Exec(p.ctx, `
 		UPDATE scans SET
 			files_uploaded = $1,
-			error_count = $2,
+			error_count = GREATEST(error_count, $2),
 			last_update = NOW(),
 			updated_at = NOW()
 		WHERE scan_id = $3
 	`, filesUploaded, errorCount, scanID)
+	return err
+}
+
+// IncrementScanResultCount adds n to a scan's result count (files_uploaded) in
+// one statement, so modules finishing in parallel never overwrite each other.
+func (p *PostgresDB) IncrementScanResultCount(scanID string, n int) error {
+	_, err := p.pool.Exec(p.ctx, `
+		UPDATE scans SET
+			files_uploaded = COALESCE(files_uploaded, 0) + $1,
+			last_update = NOW(),
+			updated_at = NOW()
+		WHERE scan_id = $2
+	`, n, scanID)
+	return err
+}
+
+// IncrementScanErrorCount adds n to a scan's error_count in one statement, so
+// parallel phases recording warnings never overwrite each other.
+func (p *PostgresDB) IncrementScanErrorCount(scanID string, n int) error {
+	_, err := p.pool.Exec(p.ctx, `
+		UPDATE scans SET
+			error_count = COALESCE(error_count, 0) + $1,
+			last_update = NOW(),
+			updated_at = NOW()
+		WHERE scan_id = $2
+	`, n, scanID)
 	return err
 }
 

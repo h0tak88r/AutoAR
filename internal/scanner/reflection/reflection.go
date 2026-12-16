@@ -74,8 +74,9 @@ func ScanReflectionWithOptions(opts Options) (*Result, error) {
 		skipSubdomainEnum = false
 	}
 
-	// Create context with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), opts.Timeout)
+	// Create context with timeout, under the scan's own context so a cancel
+	// from the UI stops it too.
+	ctx, cancel := context.WithTimeout(utils.CurrentScanContext(), opts.Timeout)
 	defer cancel()
 
 	resultsDir := utils.GetResultsDir()
@@ -155,30 +156,24 @@ func ScanReflectionWithOptions(opts Options) (*Result, error) {
 		})
 	}
 	if err != nil {
+		// Keep what was found before the stop: a timeout used to write an empty
+		// result file, losing every reflection already confirmed.
 		if errors.Is(err, context.DeadlineExceeded) {
-			logger.GetLogger().Infof("[WARN] kxss scan timed out after %v", opts.Timeout)
+			utils.RecordScanWarning(utils.GetCurrentScanID(), "kxss stopped at its %v limit; %d reflection(s) kept from the URLs scanned by then", opts.Timeout, len(findings))
 		} else {
-			logger.GetLogger().Infof("[WARN] kxss scan failed: %v", err)
+			utils.RecordScanWarning(utils.GetCurrentScanID(), "kxss scan stopped: %v; %d reflection(s) kept", err, len(findings))
 		}
-		// Create empty file to keep downstream logic consistent
-		if err := utils.WriteFile(outFile, []byte("")); err != nil {
-			return nil, fmt.Errorf("failed to create empty output file: %w", err)
-		}
-		logger.GetLogger().Infof("[INFO] No reflection points found after scanning %d URL(s)", len(validURLs))
-	} else {
-		// Write results in the same text format as original kxss
-		var lines []string
-		for _, f := range findings {
-			lines = append(lines, fmt.Sprintf("URL: %s Param: %s Unfiltered: %v ", f.MatchedAt, f.Param, f.Unfiltered))
-		}
-		logger.GetLogger().Infof("[OK] Found %d reflection point(s) out of %d URL(s) scanned", len(findings), len(validURLs))
-		if err := utils.WriteFile(outFile, []byte(strings.Join(lines, "\n"))); err != nil {
-			return nil, fmt.Errorf("failed to write kxss results: %w", err)
-		}
-		// Filter out empty results as before
-		if err := filterEmptyLines(outFile); err != nil {
-			logger.GetLogger().Infof("[WARN] Failed to filter empty lines: %v", err)
-		}
+	}
+	var lines []string
+	for _, f := range findings {
+		lines = append(lines, fmt.Sprintf("URL: %s Param: %s Unfiltered: %v ", f.MatchedAt, f.Param, f.Unfiltered))
+	}
+	logger.GetLogger().Infof("[SUMMARY] kxss: %d reflection point(s) out of %d URL(s)", len(findings), len(validURLs))
+	if err := utils.WriteFile(outFile, []byte(strings.Join(lines, "\n"))); err != nil {
+		return nil, fmt.Errorf("failed to write kxss results: %w", err)
+	}
+	if err := filterEmptyLines(outFile); err != nil {
+		logger.GetLogger().Infof("[WARN] Failed to filter empty lines: %v", err)
 	}
 
 	reflectionCount := len(findings)

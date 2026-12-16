@@ -242,7 +242,7 @@ func CollectCNAMEsWithOptions(opts Options) (*Result, error) {
 	case <-done:
 		// Completed
 	case <-ctx.Done():
-		logger.GetLogger().Infof("[WARN] CNAME collection timed out after %v", opts.Timeout)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "CNAME collection stopped at its %v limit — the results cover only the hosts resolved by then", opts.Timeout)
 	}
 
 	// On timeout some workers may still be appending to cnameRecords, so take a

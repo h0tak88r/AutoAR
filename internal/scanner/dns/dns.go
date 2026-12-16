@@ -282,22 +282,22 @@ func TakeoverWithOptions(opts TakeoverOptions) error {
 	}
 
 	if err := runNucleiTakeover(processingDir, findingsDir, subsFile); err != nil {
-		logger.GetLogger().Infof("[WARN] Nuclei takeover step failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: nuclei takeover step failed: %v", err)
 	}
 	if err := runDNSReaper(processingDir, findingsDir, subsFile); err != nil {
-		logger.GetLogger().Infof("[WARN] DNSReaper step failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: DNSReaper step failed: %v", err)
 	}
 	if err := checkAzureAWS(processingDir, findingsDir, subsFile); err != nil {
-		logger.GetLogger().Infof("[WARN] Azure/AWS check failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: Azure/AWS check failed: %v", err)
 	}
 	if err := runNSTakeover(processingDir, findingsDir, subsFile); err != nil {
-		logger.GetLogger().Infof("[WARN] NS takeover step failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: NS takeover step failed: %v", err)
 	}
 	if err := checkDanglingIPs(processingDir, findingsDir, subsFile); err != nil {
-		logger.GetLogger().Infof("[WARN] Dangling IP check failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: dangling IP check failed: %v", err)
 	}
 	if err := checkCloudflareTunnels(processingDir, findingsDir, subsFile); err != nil {
-		logger.GetLogger().Infof("[WARN] Cloudflare Tunnel availability check failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: Cloudflare Tunnel check failed: %v", err)
 	}
 	// CF-1016 is part of comprehensive DNS takeover coverage.
 	// Use the same subdomain input set prepared for this DNS scan.
@@ -307,7 +307,7 @@ func TakeoverWithOptions(opts TakeoverOptions) error {
 		Threads:        100,
 		Timeout:        10 * time.Second,
 	}); err != nil {
-		logger.GetLogger().Infof("[WARN] CF1016 step failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: CF1016 step failed: %v", err)
 	}
 
 	// Summary file generation removed - only raw results are sent
@@ -493,7 +493,7 @@ func runNucleiTakeover(domainDir, findingsDir, subsFile string) error {
 			}
 		}
 	} else {
-		logger.GetLogger().Infof("[WARN] No Nuclei public takeover templates directory found, skipping")
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: no public nuclei takeover templates found — that step did not run")
 	}
 
 	// custom templates (optional, same layout as bash script assumed)

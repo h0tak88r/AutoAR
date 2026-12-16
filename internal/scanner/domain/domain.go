@@ -72,26 +72,43 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 
 	liveHostsFile := filepath.Join(domainDir, "subs", "live-subs.txt")
 
-	totalSteps := 18
+	// 1 enumeration + 2 host-discovery + 12 stage-3 + reflection, gf, nuclei
+	// (+ ffuf). Keep in step with the phases below and domainWorkflowPhaseSpecs.
+	totalSteps := 19
 	if opts.SkipFFuf {
-		totalSteps = 17
+		totalSteps = 18
 	}
 	var currentStep int32
+
+	// Every phase's outcome, so the scan can say how it really went instead of
+	// always reporting success.
+	var phasesRun, phasesFailed int32
+	var failedMu sync.Mutex
+	var failedNames []string
+	track := func(desc string, err error) {
+		atomic.AddInt32(&phasesRun, 1)
+		if err != nil {
+			atomic.AddInt32(&phasesFailed, 1)
+			failedMu.Lock()
+			failedNames = append(failedNames, desc)
+			failedMu.Unlock()
+		}
+	}
 
 	getNextStep := func() int {
 		return int(atomic.AddInt32(&currentStep, 1))
 	}
 
 	// Phase 1: Reconnaissance
-	if err := utils.RunWorkflowPhase("subdomains", getNextStep(), totalSteps, "Subdomain enumeration", domain, 0, func() error {
-		subs, err := subdomains.EnumerateSubdomains(domain, 150)
+	if err := trackErr(track, "Subdomain enumeration", utils.RunWorkflowPhase("subdomains", getNextStep(), totalSteps, "Subdomain enumeration", domain, 0, func() error {
+		subs, err := subdomains.EnumerateSubdomainsRefresh(domain, 150)
 		if err != nil {
 			return err
 		}
 		subsDir := filepath.Join(domainDir, "subs")
 		_ = os.MkdirAll(subsDir, 0755)
 		return utils.WriteLines(filepath.Join(subsDir, "all-subs.txt"), subs)
-	}); err != nil {
+	})); err != nil {
 		logger.GetLogger().Infof("[WARN] Subdomain enumeration failed: %v", err)
 	}
 
@@ -106,10 +123,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			utils.SetGoroutineScanID(parentScanID)
 			defer utils.ClearGoroutineScanID()
 		}
-		_ = utils.RunWorkflowPhase("cnames", getNextStep(), totalSteps, "CNAME collection", domain, 0, func() error {
+		track("CNAME collection", utils.RunWorkflowPhase("cnames", getNextStep(), totalSteps, "CNAME collection", domain, 0, func() error {
 			_, err := cnames.CollectCNAMEsWithOptions(cnames.Options{Domain: domain, Threads: 150, Timeout: 5 * time.Minute})
 			return err
-		})
+		}))
 	}()
 	go func() {
 		defer wgPhase2.Done()
@@ -117,10 +134,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			utils.SetGoroutineScanID(parentScanID)
 			defer utils.ClearGoroutineScanID()
 		}
-		_ = utils.RunWorkflowPhase("livehosts", getNextStep(), totalSteps, "Live host filtering", domain, 0, func() error {
+		track("Live host filtering", utils.RunWorkflowPhase("livehosts", getNextStep(), totalSteps, "Live host filtering", domain, 0, func() error {
 			_, err := livehosts.FilterLiveHosts(domain, 150, true)
 			return err
-		})
+		}))
 	}()
 	wgPhase2.Wait()
 
@@ -210,7 +227,7 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 				utils.SetGoroutineScanID(parentScanID)
 				defer utils.ClearGoroutineScanID()
 			}
-			_ = utils.RunWorkflowPhase(phase.key, getNextStep(), totalSteps, phase.desc, domain, phase.timeout, phase.fn)
+			track(phase.desc, utils.RunWorkflowPhase(phase.key, getNextStep(), totalSteps, phase.desc, domain, phase.timeout, phase.fn))
 		}(p)
 	}
 	wgPhase3.Wait()
@@ -228,7 +245,7 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			utils.SetGoroutineScanID(parentScanID)
 			defer utils.ClearGoroutineScanID()
 		}
-		_ = utils.RunWorkflowPhase("reflection", getNextStep(), totalSteps, "Reflection scan", domain, 0, func() error { _, err := reflection.ScanReflection(domain); return err })
+		track("Reflection scan", utils.RunWorkflowPhase("reflection", getNextStep(), totalSteps, "Reflection scan", domain, 0, func() error { _, err := reflection.ScanReflection(domain); return err }))
 	}()
 	go func() {
 		defer wgPhase4.Done()
@@ -236,7 +253,7 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			utils.SetGoroutineScanID(parentScanID)
 			defer utils.ClearGoroutineScanID()
 		}
-		_ = utils.RunWorkflowPhase("gf", getNextStep(), totalSteps, "GF pattern matching", domain, 0, func() error { _, err := gf.ScanGFWithOptions(gf.Options{Domain: domain, SkipCheck: true}); return err })
+		track("GF pattern matching", utils.RunWorkflowPhase("gf", getNextStep(), totalSteps, "GF pattern matching", domain, 0, func() error { _, err := gf.ScanGFWithOptions(gf.Options{Domain: domain, SkipCheck: true}); return err }))
 	}()
 	go func() {
 		defer wgPhase4.Done()
@@ -245,10 +262,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 			defer utils.ClearGoroutineScanID()
 		}
 		nucleiCap := nucleiTimeoutDomain()
-		_ = utils.RunWorkflowPhase("nuclei", getNextStep(), totalSteps, "Nuclei scan", domain, nucleiCap, func() error {
+		track("Nuclei scan", utils.RunWorkflowPhase("nuclei", getNextStep(), totalSteps, "Nuclei scan", domain, nucleiCap, func() error {
 			_, err := nuclei.RunNuclei(nuclei.Options{Domain: domain, Mode: nuclei.ModeFull, Threads: 120})
 			return err
-		})
+		}))
 	}()
 	if !opts.SkipFFuf {
 		go func() {
@@ -257,10 +274,10 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 				utils.SetGoroutineScanID(parentScanID)
 				defer utils.ClearGoroutineScanID()
 			}
-			_ = utils.RunWorkflowPhase("ffuf", getNextStep(), totalSteps, "FFuf fuzzing", domain, 0, func() error {
+			track("FFuf fuzzing", utils.RunWorkflowPhase("ffuf", getNextStep(), totalSteps, "FFuf fuzzing", domain, 0, func() error {
 				_, err := ffuf.RunFFuf(ffuf.Options{Domain: domain, Threads: 40, Bypass403: true})
 				return err
-			})
+			}))
 		}()
 	}
 	wgPhase4.Wait()
@@ -268,5 +285,27 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 	// Cleanup
 	_ = os.RemoveAll(filepath.Join(resultsDir, "aem"))
 	metrics.IncrementCompletedScans()
-	return &Result{Domain: domain}, nil
+	return &Result{Domain: domain}, workflowOutcome("domain_run", domain, int(phasesRun), int(phasesFailed), failedNames)
+}
+
+// trackErr records a phase outcome and hands the error back to the caller.
+func trackErr(track func(string, error), desc string, err error) error {
+	track(desc, err)
+	return err
+}
+
+// workflowOutcome logs how a workflow's phases went and returns an error only
+// when every phase that ran failed: then nothing was really scanned and the
+// scan must not show "completed". Partial failures keep the scan completed;
+// each failed phase is already counted in the scan's error_count.
+func workflowOutcome(name, target string, run, failed int, failedNames []string) error {
+	if failed == 0 {
+		logger.GetLogger().Infof("[SUMMARY] %s %s: all %d phase(s) completed", name, target, run)
+		return nil
+	}
+	logger.GetLogger().Warnf("[SUMMARY] %s %s: %d of %d phase(s) failed: %s", name, target, failed, run, strings.Join(failedNames, ", "))
+	if run > 0 && failed >= run {
+		return fmt.Errorf("every phase failed (%d): %s", failed, strings.Join(failedNames, ", "))
+	}
+	return nil
 }

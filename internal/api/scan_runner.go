@@ -31,11 +31,14 @@ var ErrScanCancelled = errors.New("scan cancelled by user")
 // stopped this" apart from "this outgrew its budget" — they need opposite fixes.
 var ErrScanTimedOut = errors.New("scan exceeded its time budget")
 
-// stdLog re-emits to both the global logger and the scan-local log bus.
+// stdLog re-emits to both the global logger and the scan's own log. On one of
+// the scan's goroutines the std-log capture already files the line there.
 func stdLog(scanID, format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
 	log.Print(msg)
-	ScanLogf(scanID, "%s", msg)
+	if utils.CurrentLogScanID() != scanID {
+		utils.AppendScanLog(scanID, "info", "%s", msg)
+	}
 }
 
 // scanTimeoutFor returns the wall-clock budget for a scan type.
@@ -439,7 +442,11 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	}
 
 	utils.SendScanNotification("start", scanID, target, scanType, "running", 0)
-	ScanLogf(scanID, "[%s] scan started for %s", scanType, target)
+	utils.InstallScanLogCapture() // re-hooks a logger that InitLogger replaced
+	utils.AppendScanLog(scanID, "info", "[%s] scan started for %s", scanType, target)
+	// Save whatever the scan's log still holds once this run is over (fn has
+	// returned, or the runner gave up on it).
+	defer utils.ReleaseScanLog(scanID)
 
 	// Run fn in a separate goroutine so we can watch the cancel context.
 	// IMPORTANT: SetGoroutineScanID must be called inside this goroutine
@@ -514,17 +521,17 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	if errors.Is(err, ErrScanTimedOut) {
 		status = "timed_out"
 		errMsg = err.Error()
-		ScanLogf(scanID, "[%s] scan TIMED OUT: %v", scanType, err)
+		utils.AppendScanLog(scanID, "error", "[%s] scan TIMED OUT: %v", scanType, err)
 		log.Printf("[runner] scan %s (%s) timed out after %s", scanID, scanType, maxDur)
 	} else if errors.Is(err, ErrScanCancelled) {
 		status = "cancelled"
 		errMsg = "cancelled by user"
-		ScanLogf(scanID, "[%s] scan cancelled by user", scanType)
+		utils.AppendScanLog(scanID, "warning", "[%s] scan cancelled by user", scanType)
 		log.Printf("[runner] scan %s (%s) cancelled", scanID, scanType)
 	} else if err != nil {
 		status = "failed"
 		errMsg = err.Error()
-		ScanLogf(scanID, "[%s] scan FAILED: %v", scanType, err)
+		utils.AppendScanLog(scanID, "error", "[%s] scan FAILED: %v", scanType, err)
 		log.Printf("[runner] scan %s (%s) failed: %v", scanID, scanType, err)
 	}
 
@@ -599,11 +606,18 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	// db.UpdateScanStats, e.g. pipeline/global-nuclei match counts) -- NOT a
 	// percent-complete flag. A prior version passed a 0/100 "progress" value here,
 	// so every completed scan reported "100 findings" regardless of real matches.
-	findingsCount := 0
-	if record != nil {
-		findingsCount = record.FilesUploaded
+	findingsCount, warnings := 0, 0
+	if final, _ := db.GetScan(scanID); final != nil {
+		findingsCount, warnings = final.FilesUploaded, final.ErrorCount
+	} else if record != nil {
+		findingsCount, warnings = record.FilesUploaded, record.ErrorCount
 	}
-	ScanLogf(scanID, "[%s] scan %s in %s", scanType, status, completedAt.Sub(startedAt).Round(time.Second))
+	endLevel := "info"
+	if warnings > 0 || status != "completed" {
+		endLevel = "warning"
+	}
+	utils.AppendScanLog(scanID, endLevel, "[%s] scan %s in %s · %d result(s) · %d warning(s)/error(s)",
+		scanType, status, completedAt.Sub(startedAt).Round(time.Second), findingsCount, warnings)
 	utils.SendScanNotification("complete", scanID, target, scanType, status, findingsCount)
 	log.Printf("[runner] scan %s (%s/%s) %s in %s",
 		scanID, scanType, target, status, completedAt.Sub(startedAt).Round(time.Second))

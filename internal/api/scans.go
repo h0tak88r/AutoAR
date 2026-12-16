@@ -84,6 +84,10 @@ func init() {
 	// build their engines on the scan's lifetime context via
 	// utils.CurrentScanContext() — cancel/timeout then genuinely stops them.
 	utils.RegisterScanContextResolver(scanContext)
+	// Every line a scan's code logs (logrus or std log, on the scan goroutine or
+	// a worker it started) goes to that scan's saved log and its live stream.
+	utils.RegisterScanLogSink(func(scanID, line string) { globalLogBus.Logf(scanID, "%s", line) })
+	utils.InstallScanLogCapture()
 }
 
 type ScanInfo struct {

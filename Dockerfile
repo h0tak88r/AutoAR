@@ -104,11 +104,17 @@ COPY templates/ ./templates/
 COPY web/static/data/ ./web/static/data/
 COPY env.example ./
 
-# Clone submodules directly
+# Clone submodules directly. nuclei-templates is ProjectDiscovery's public
+# library: nuclei_target's full/cves/panels/default-logins/vulnerabilities modes
+# read it from /app/nuclei-templates, and without it they silently ran only the
+# custom templates above. Its .git is dropped to keep the image small; each
+# release ships the library as of its build.
 RUN cd /app && \
-    rm -rf nuclei_templates Wordlists && \
+    rm -rf nuclei_templates Wordlists nuclei-templates && \
     git clone --depth 1 https://github.com/h0tak88r/nuclei_templates.git nuclei_templates && \
-    git clone --depth 1 https://github.com/h0tak88r/Wordlists.git Wordlists
+    git clone --depth 1 https://github.com/h0tak88r/Wordlists.git Wordlists && \
+    git clone --depth 1 https://github.com/projectdiscovery/nuclei-templates.git nuclei-templates && \
+    rm -rf nuclei-templates/.git
 
 # Copy Go tools from builder stage
 COPY --from=builder /go/bin/ /usr/local/bin/

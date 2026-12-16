@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // scanSlotPool limits how many scans run at once. Unlike a buffered channel its
@@ -150,6 +152,14 @@ func applyScanSlotSetting(value string) {
 		n = defaultMaxConcurrentScans
 	}
 	n = clampScanSlots(n)
+	setScanParallelism(n)
+	log.Printf("[runner] parallel scan limit set to %d (workflow phases: %d at once)", n, n)
+}
+
+// setScanParallelism sizes both limits from the one Parallel scans setting: the
+// scan slot pool and the workflow phase gate. The gate used to be fixed at 4, so
+// raising the setting did not let more workflow phases run.
+func setScanParallelism(n int) {
 	scanSlots.SetLimit(n)
-	log.Printf("[runner] parallel scan limit set to %d", n)
+	utils.SetPhaseConcurrency(n)
 }

@@ -124,6 +124,7 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 			strings.Contains(fileName, "interesting-urls") ||
 			strings.Contains(fileName, "nuclei-summary") ||
 			strings.Contains(fileName, "scan-manifest") ||
+			strings.Contains(fileName, "s3-discovered") ||
 			strings.Contains(fileName, "dns-takeover-vulnerabilities") // counted separately via WriteDNSTakeoverJSON
 		// The category above already marks URL/subdomain/tech/CNAME lists as
 		// recon: a client-side scan's urls.json ({"items": [...]}) used to be

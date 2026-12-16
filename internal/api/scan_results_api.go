@@ -132,17 +132,15 @@ func apiGetScanPhaseLogs(c *gin.Context) {
 		return
 	}
 
-	// Try in-memory buffer first (for live / recent scans).
-	entries := utils.ReadPhaseLogBuffer(scanID, module)
-	if len(entries) == 0 {
-		// Fallback to persisted JSONL file.
-		var err error
-		entries, err = utils.ReadPhaseLogFile(scanID, module)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
+	// The saved lines first, then what the live buffer holds since its last
+	// save: a phase's log is flushed when the phase ends, and a line logged after
+	// that (or a still-running scan's) is only in memory.
+	entries, err := utils.ReadPhaseLogFile(scanID, module)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
+	entries = append(entries, utils.ReadPhaseLogBuffer(scanID, module)...)
 
 	// Convert to simple lines for the frontend.
 	lines := make([]map[string]interface{}, 0, len(entries))
