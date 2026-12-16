@@ -421,7 +421,10 @@ func ListRecentlyDiscoveredSubdomains(limit, hours int) ([]*DiscoveredSubdomain,
 			return err
 		}
 		a.IsLive = live != 0
-		if t, err := time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created[:19])); err == nil {
+		if len(created) > 19 {
+			created = created[:19]
+		}
+		if t, err := time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created)); err == nil {
 			a.CreatedAt = t.Unix()
 		}
 		out = append(out, &a)
@@ -430,7 +433,9 @@ func ListRecentlyDiscoveredSubdomains(limit, hours int) ([]*DiscoveredSubdomain,
 	// Dialect split: SQLite and Postgres spell "created in the last N hours"
 	// differently; everything else is portable.
 	if _, isPG := dbInstance.(*PostgresDB); isPG {
-		err = c.query(`SELECT s.subdomain, COALESCE(d.domain, ''), COALESCE(s.is_live, false),
+		// is_live is BOOLEAN on Postgres; return 0/1 so both backends scan
+		// into the same int.
+		err = c.query(`SELECT s.subdomain, COALESCE(d.domain, ''), CASE WHEN COALESCE(s.is_live, false) THEN 1 ELSE 0 END,
 			COALESCE(s.https_url, ''), COALESCE(s.http_url, ''), to_char(s.created_at, 'YYYY-MM-DD HH24:MI:SS')
 			FROM subdomains s LEFT JOIN domains d ON s.domain_id = d.id
 			WHERE s.created_at > now() - make_interval(hours => ?)
