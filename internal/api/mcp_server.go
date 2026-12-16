@@ -90,7 +90,8 @@ var mcpTools = []mcpTool{
 			"ai":       strProp("AI label: reportable | true_positive | likely | needs_manual_review | false_positive | unreviewed | error"),
 			"module":   strProp("source module: nuclei, zerodays, misconfig, dns-takeover, exposure, ..."),
 			"scan_id":  strProp("only findings from this scan"),
-			"target":   strProp("one hunted domain and everything under it: \"example.com\" also returns findings on api.example.com. A URL, *.example.com or host:port is reduced to the hostname"),
+			"target":   strProp("host filter: one host or domain and everything under it — \"example.com\" also returns findings on api.example.com. A URL, *.example.com or host:port is reduced to the hostname"),
+			"host":     strProp("alias of target"),
 			"q":        strProp("free text matched against every field of the finding and its AI review — title, host, program, platform, status, module, template, CVE, matched URL, notes, scan id, the model's reason and the drafted report (raw scanner evidence is excluded — short queries match its random tokens by accident). Several words all have to appear, but each may be in a different field"),
 			"severity": strProp("critical | high | medium | low | info (the AI's severity when it has one)"),
 			"platform": strProp("h1 | bc | ywh | it | bizone | sa | other"),
@@ -159,10 +160,13 @@ var mcpTools = []mcpTool{
 			"days": intProp("days from now (1-365); 0 clears the reminder"),
 		}, "id", "days")},
 	{Name: "list_scans",
-		Description: "Recent scans (id, type, target, status, name, description).",
-		InputSchema: obj(map[string]any{"limit": intProp("max rows (default 20)")})},
+		Description: "Scans, active first (queued, running, paused — a queued scan is waiting for a free scan slot and starts on its own), then finished ones, newest first. Each row: scan_id, type, target, status, name, description. The first line counts running and queued scans.",
+		InputSchema: obj(map[string]any{
+			"limit":  intProp("max rows (default 20, max 200)"),
+			"status": strProp("active | finished | queued | running | paused | completed | failed | cancelled | timed_out"),
+		})},
 	{Name: "scan_detail",
-		Description: "One scan row by scan_id (status, command, timestamps). Nuclei scans also carry the template(s) they ran: id, name, severity and the YAML source.",
+		Description: "One scan row by scan_id (status, command, timestamps). A queued scan carries `queue` (its position and the slot count). Nuclei scans also carry the template(s) they ran: id, name, severity and the YAML source.",
 		InputSchema: obj(map[string]any{"scan_id": strProp("scan id")}, "scan_id")},
 	{Name: "scan_results",
 		Description: "Raw scan hits straight from the on-disk result JSONL (disk-truth: never the parsed API). Optional template substring filter; returns host, matched-at, template id/name, capped rows + total count.",
@@ -335,6 +339,7 @@ var mcpTools = []mcpTool{
 			"action":        strProp("info | add | accounts | refresh_sa"),
 			"platform":      strProp("h1 | bc | ywh | it | sa"),
 			"handle":        strProp("program handle/slug"),
+			"program":       strProp("instead of platform+handle: \"h1 <handle>\" (the label findings show), or the handle with platform set"),
 			"finding_id":    intProp("take platform+program (or an in-scope host) from this finding"),
 			"company":       strProp("company name (action=add)"),
 			"url":           strProp("program page URL (action=add)"),
@@ -560,7 +565,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		hideClosed, _ := args["hide_closed"].(bool)
 		rows, total, err := db.ListFindings(db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), AI: getStr("ai"), Module: getStr("module"),
-			ScanID: getStr("scan_id"), Target: getStr("target"), Q: getStr("q"), Severity: getStr("severity"), Platform: platform,
+			ScanID: getStr("scan_id"), Target: firstNonEmptyStr(getStr("target"), getStr("host")), Q: getStr("q"), Severity: getStr("severity"), Platform: platform,
 			Program: program, Report: report, HideClosed: hideClosed, ExcludePrivate: role != mcpRoleAdmin,
 			Limit: limit, Offset: getInt("offset", 0)})
 		if err != nil {
@@ -844,11 +849,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText("marked read")
 
 	case "list_scans":
-		rows, err := db.ListRecentScans(getInt("limit", 20))
-		if err != nil {
-			return mcpErr(err)
-		}
-		return mcpText(mcpJSON(mcpScanRows(role, rows)))
+		return mcpListScans(role, args)
 
 	case "scan_detail":
 		rec, err := db.GetScan(getStr("scan_id"))
@@ -945,7 +946,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":
-		return mcpProgramInfoView(getStr("platform"), getStr("handle"), role != mcpRoleAdmin)
+		platform, handle := mcpProgramRef(getStr("platform"), getStr("handle"), getStr("program"))
+		return mcpProgramInfoView(platform, handle, role != mcpRoleAdmin)
 	case "sa_refresh_programs":
 		return mcpRefreshBBSA()
 	case "set_credential":
@@ -978,7 +980,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		})
 
 	case "program_accounts":
-		platform, handle := strings.ToLower(getStr("platform")), getStr("handle")
+		platform, handle := mcpProgramRef(getStr("platform"), getStr("handle"), getStr("program"))
+		platform = strings.ToLower(platform)
 		if id := int64(getInt("finding_id", 0)); id > 0 && handle == "" {
 			p, h, err := findingProgramRef(fmt.Sprint(id))
 			if err != nil {
@@ -987,7 +990,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			platform, handle = p, h
 		}
 		if platform == "" || !validProgramHandle(handle) {
-			return mcpErr(fmt.Errorf("platform and a valid handle are required"))
+			return mcpErr(errProgramRefRequired)
 		}
 		var probe map[string]string
 		if live, _ := args["check"].(bool); live {
@@ -1458,7 +1461,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			}
 			msg += " — private: admins only"
 		}
-		return mcpText(msg + " (scan_id: " + scanID + ")")
+		return mcpText(msg + " (scan_id: " + scanID + ")" + mcpLaunchState(scanID))
 	}
 	// Security Lab reference libraries + keyhack (see mcp_securitylab.go).
 	if res, handled := callSecurityLabTool(name, getStr, getInt); handled {

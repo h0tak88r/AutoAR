@@ -160,12 +160,13 @@ func resolveScanTemplate(rec *db.ScanRecord) *scanTemplateInfo {
 type scanDetailView struct {
 	*db.ScanRecord
 	Template *scanTemplateInfo `json:"template,omitempty"`
+	Queue    *scanQueueInfo    `json:"queue,omitempty"` // set while the scan waits for a slot
 }
 
 // mcpScanDetail is the scan_detail tool's answer.
 func mcpScanDetail(rec *db.ScanRecord) scanDetailView {
 	rec.Private = db.IsScanPrivate(rec.ScanID)
-	return scanDetailView{ScanRecord: rec, Template: resolveScanTemplate(rec)}
+	return scanDetailView{ScanRecord: rec, Template: resolveScanTemplate(rec), Queue: scanQueueState(rec)}
 }
 
 // apiScanTemplate (GET /api/scans/:id/template) — the template(s) a nuclei

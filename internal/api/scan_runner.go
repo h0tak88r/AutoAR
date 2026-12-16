@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -221,6 +222,124 @@ func startResumeScan(scanID, scanType, target, command, initiator string, fn fun
 	return nil
 }
 
+// createScanRow writes a new scan's DB row (status running, or queued while
+// it waits for a slot). false: the row could not be written and the scan must
+// not run — an unrecorded scan's results could never be found.
+func createScanRow(scanID, scanType, target, command, status string, launchedAt time.Time) bool {
+	meta := takeScanMeta(scanID)
+	dbRecord := &db.ScanRecord{
+		ScanID:     scanID,
+		ScanType:   scanType,
+		Target:     target,
+		Status:     status,
+		StartedAt:  launchedAt,
+		LastUpdate: launchedAt,
+		Command:    command,
+		CreatedBy:  takeScanInitiator(scanID), // dashboard user that launched it ("" = system)
+		Name:       meta.name,                 // operator display name ("" = none)
+	}
+	if err := db.CreateScan(dbRecord); err != nil {
+		log.Printf("[runner] ABORT: failed to create DB record for %s (%s): %v", scanID, scanType, err)
+		// The client was already told "started" — leave a failed result behind
+		// so polling /scan/:id/status reports why instead of a bare 404.
+		storeScanEndResult(scanID, scanType, launchedAt, "failed", "could not record the scan: "+err.Error())
+		return false
+	}
+	auditActor(dbRecord.CreatedBy, "scan.launch", target, scanType+" ("+scanID+")")
+	// CreateScan carries the name; a description (sent with the launch or
+	// by an early edit) is applied once the row exists.
+	if meta.hasDesc && meta.desc != "" {
+		if _, err := db.UpdateScanMeta(scanID, nil, &meta.desc); err != nil {
+			log.Printf("[runner] scan %s: description not saved: %v", scanID, err)
+		}
+	}
+	return true
+}
+
+// storeScanEndResult records a terminal in-memory result for /scan/:id/status.
+func storeScanEndResult(scanID, scanType string, startedAt time.Time, status, errMsg string) {
+	endedAt := time.Now()
+	apiScansMutex.Lock()
+	storeScanResultLocked(scanID, &ScanResult{
+		ScanID:      scanID,
+		Status:      status,
+		ScanType:    scanType,
+		StartedAt:   startedAt,
+		CompletedAt: &endedAt,
+		Error:       errMsg,
+	})
+	apiScansMutex.Unlock()
+}
+
+// queuedScans holds the cancel func of every scan waiting for a slot.
+var (
+	queuedScansMu sync.Mutex
+	queuedScans   = map[string]context.CancelFunc{}
+)
+
+// scanQueued reports whether scanID is waiting for a scan slot in this process.
+func scanQueued(scanID string) bool {
+	queuedScansMu.Lock()
+	defer queuedScansMu.Unlock()
+	_, ok := queuedScans[scanID]
+	return ok
+}
+
+// cancelQueuedScan stops a scan that is still waiting for a slot; false when
+// scanID is not queued here.
+func cancelQueuedScan(scanID string) bool {
+	queuedScansMu.Lock()
+	cancel, ok := queuedScans[scanID]
+	queuedScansMu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
+}
+
+// waitForScanSlot blocks a queued scan until it gets a scan slot (true; the
+// row is then running and the caller holds the slot) or is cancelled or
+// deleted while it waits (false; nothing holds a slot).
+func waitForScanSlot(scanID, scanType string) bool {
+	ctx, cancel := context.WithCancel(context.Background())
+	queuedScansMu.Lock()
+	queuedScans[scanID] = cancel
+	queuedScansMu.Unlock()
+	defer func() {
+		queuedScansMu.Lock()
+		delete(queuedScans, scanID)
+		queuedScansMu.Unlock()
+		cancel()
+	}()
+	log.Printf("[runner] scan %s (%s) queued: all %d scan slots are busy", scanID, scanType, cap(scanSemaphore))
+
+	got := false
+	select {
+	case scanSemaphore <- struct{}{}:
+		got = true
+	case <-ctx.Done():
+	}
+	if got && ctx.Err() != nil {
+		<-scanSemaphore // cancelled as the slot freed: give it back
+		got = false
+	}
+	if !got {
+		if err := updateScanResultWithRetry(scanID, "cancelled"); err != nil {
+			log.Printf("[runner] queued scan %s cancelled but the status write failed: %v", scanID, err)
+		}
+		storeScanEndResult(scanID, scanType, time.Now(), "cancelled", "cancelled before it started")
+		log.Printf("[runner] queued scan %s (%s) cancelled before it started", scanID, scanType)
+		return false
+	}
+	started, err := db.StartQueuedScan(scanID)
+	if err != nil || !started {
+		<-scanSemaphore
+		log.Printf("[runner] queued scan %s (%s) not started: row no longer queued (err=%v)", scanID, scanType, err)
+		return false
+	}
+	return true
+}
+
 // runScanInProcessImpl runs one scan. claimed reports whether the caller already
 // holds the scan's run claim (startResumeScan); otherwise it is taken here. The
 // claim is held until fn has truly exited, so no second run of the same scan ID
@@ -234,8 +353,43 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	}
 	defer releaseScanRun(scanID)
 
-	scanSemaphore <- struct{}{}
-	defer func() { <-scanSemaphore }()
+	// holding: this run owns a scan slot; the deferred release frees it once.
+	holding := false
+	defer func() {
+		if holding {
+			<-scanSemaphore
+		}
+	}()
+
+	if resume {
+		scanSemaphore <- struct{}{}
+		holding = true
+		startedAt = time.Now()
+	} else {
+		// A new scan's row is written BEFORE it waits for a slot. It used to be
+		// written only after: with every slot busy (three long scans), launches
+		// were held in memory with no row — scan_detail said "not found", the
+		// lists and the deploy check could not see them, and a restart lost them.
+		select {
+		case scanSemaphore <- struct{}{}:
+			holding = true
+		default:
+		}
+		status := "running"
+		if !holding {
+			status = db.ScanStatusQueued
+		}
+		if !createScanRow(scanID, scanType, target, command, status, startedAt) {
+			return
+		}
+		if !holding {
+			if !waitForScanSlot(scanID, scanType) {
+				return
+			}
+			holding = true
+			startedAt = time.Now()
+		}
+	}
 
 	if resume {
 		// Reuse the existing row so completed_phases survives (finished phases skip);
@@ -247,48 +401,6 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 			return
 		}
 		auditActor(takeScanInitiator(scanID), "scan.resume", target, scanType+" ("+scanID+")")
-	} else {
-		meta := takeScanMeta(scanID)
-		dbRecord := &db.ScanRecord{
-			ScanID:     scanID,
-			ScanType:   scanType,
-			Target:     target,
-			Status:     "running",
-			StartedAt:  startedAt,
-			LastUpdate: startedAt,
-			Command:    command,
-			CreatedBy:  takeScanInitiator(scanID), // dashboard user that launched it ("" = system)
-			Name:       meta.name,                 // operator display name ("" = none)
-		}
-		if err := db.CreateScan(dbRecord); err != nil {
-			// Without a DB record the scan would be invisible to the UI — abort rather
-			// than run an orphaned scan whose results can never be retrieved.
-			log.Printf("[runner] ABORT: failed to create DB record for %s (%s): %v", scanID, scanType, err)
-			// The client was already told "started" — leave a failed result behind
-			// so polling /scan/:id/status reports why instead of a bare 404.
-			failedAt := time.Now()
-			apiScansMutex.Lock()
-			storeScanResultLocked(scanID, &ScanResult{
-				ScanID:      scanID,
-				Status:      "failed",
-				ScanType:    scanType,
-				StartedAt:   startedAt,
-				CompletedAt: &failedAt,
-				Error:       "could not record the scan: " + err.Error(),
-			})
-			apiScansMutex.Unlock()
-			// The deferred release above already frees the acquired slot; releasing
-			// again here would unbalance the semaphore (steal another scan's slot).
-			return
-		}
-		auditActor(dbRecord.CreatedBy, "scan.launch", target, scanType+" ("+scanID+")")
-		// CreateScan carries the name; a description (sent with the launch or
-		// by an early edit) is applied once the row exists.
-		if meta.hasDesc && meta.desc != "" {
-			if _, err := db.UpdateScanMeta(scanID, nil, &meta.desc); err != nil {
-				log.Printf("[runner] scan %s: description not saved: %v", scanID, err)
-			}
-		}
 	}
 
 	// Create a cancel context with a configurable maximum duration so that a

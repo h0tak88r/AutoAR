@@ -684,6 +684,11 @@ var ErrScanNotResumable = errors.New("scan is not in a resumable state")
 // re-open; shared by both dialects so they can't drift.
 const resumableScanStatusesSQL = `'failed', 'timed_out', 'cancelled', 'stopped'`
 
+// ScanStatusQueued is a launched scan waiting for a free scan slot. The row is
+// written at launch, so the scan is visible (scan detail, lists, deploy
+// checks) and cancellable before it runs.
+const ScanStatusQueued = "queued"
+
 // defaultScanTimestamps fills a new scan row's zero started_at/last_update with
 // now. CLI-created rows used to be inserted without them, so the orphan reaper
 // saw them as idle since year 1 and closed running CLI scans within minutes.
@@ -722,6 +727,16 @@ func ReactivateScan(scanID string) error {
 		}
 	}
 	return dbInstance.ReactivateScan(scanID)
+}
+
+// StartQueuedScan moves a queued scan to running (see DB.StartQueuedScan).
+func StartQueuedScan(scanID string) (bool, error) {
+	if dbInstance == nil {
+		if err := Init(); err != nil {
+			return false, err
+		}
+	}
+	return dbInstance.StartQueuedScan(scanID)
 }
 
 // UpdateScanProgress updates scan progress

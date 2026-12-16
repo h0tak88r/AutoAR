@@ -1726,6 +1726,12 @@ func apiDeleteDomain(c *gin.Context) {
 		return
 	}
 
+	for _, id := range scanIDs {
+		if scanQueued(id) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "a scan for this domain is still queued; cancel it first", "scan_id": id})
+			return
+		}
+	}
 	ScansMutex.RLock()
 	for _, id := range scanIDs {
 		if s, ok := ActiveScans[id]; ok && s != nil {
@@ -2160,7 +2166,7 @@ func apiRescan(c *gin.Context) {
 	}
 	// Only rescan completed or failed scans (not running/paused ones).
 	st := strings.ToLower(record.Status)
-	if st == "running" || st == "starting" || st == "paused" {
+	if st == "running" || st == "starting" || st == "paused" || st == db.ScanStatusQueued {
 		c.JSON(http.StatusConflict, gin.H{"error": "scan is still active — cancel it first before rescanning"})
 		return
 	}

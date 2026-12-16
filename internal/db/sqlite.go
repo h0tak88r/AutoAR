@@ -1851,6 +1851,22 @@ func (s *SQLiteDB) CreateScan(scan *ScanRecord) error {
 	return nil
 }
 
+// StartQueuedScan moves a queued scan to running once it holds a scan slot,
+// stamping started_at with the real start. Only a row still queued is flipped:
+// a scan cancelled or deleted while it waited reports false and never runs.
+func (s *SQLiteDB) StartQueuedScan(scanID string) (bool, error) {
+	now := time.Now()
+	res, err := s.db.Exec(`UPDATE scans SET status = 'running', started_at = ?, last_update = ?, updated_at = datetime('now') WHERE scan_id = ? AND status = 'queued'`, now, now, scanID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 // ReactivateScan re-opens an existing scan for a phase-resume: sets status
 // running and clears failed_phases while KEEPING completed_phases so finished
 // phases are skipped on the resumed run. Only a row still in a resumable state
@@ -2044,7 +2060,7 @@ func (s *SQLiteDB) ListActiveScans() ([]*ScanRecord, error) {
 			files_uploaded, error_count, started_at, completed_at, last_update, COALESCE(command, ''), COALESCE(result_url, ''), COALESCE(created_by, ''), COALESCE(name, ''), COALESCE(description, ''),
 			created_at
 		FROM scans
-		WHERE status IN ('running', 'starting', 'paused')
+		WHERE status IN ('queued', 'running', 'starting', 'paused')
 		ORDER BY started_at DESC;
 	`)
 	if err != nil {
@@ -2106,7 +2122,7 @@ func (s *SQLiteDB) FailStaleActiveScans() (int64, error) {
 			completed_at = ?,
 			last_update = ?,
 			updated_at = datetime('now')
-		WHERE status IN ('running', 'starting', 'paused', 'cancelling');
+		WHERE status IN ('queued', 'running', 'starting', 'paused', 'cancelling');
 	`, now, now)
 	if err != nil {
 		return 0, fmt.Errorf("failed to fail stale scans: %v", err)

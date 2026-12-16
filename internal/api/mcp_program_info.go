@@ -23,6 +23,26 @@ func saCatalogRows(handle string) []db.CatalogProgramRow {
 	return out
 }
 
+// errProgramRefRequired names the arguments that identify a program.
+var errProgramRefRequired = fmt.Errorf(`a program is named by platform (h1 | bc | ywh | it | sa) + handle, e.g. platform="h1" handle="security", ` +
+	`or by program="h1 security" (accounts also takes finding_id); scope_check(host) tells which program a host belongs to`)
+
+// mcpProgramRef resolves the program arguments: platform+handle, or program
+// as "h1 <handle>" (the label findings show) or a bare handle with platform.
+func mcpProgramRef(platform, handle, program string) (string, string) {
+	platform, handle, program = strings.TrimSpace(platform), strings.TrimSpace(handle), strings.TrimSpace(program)
+	if handle != "" || program == "" {
+		return platform, handle
+	}
+	if pl, h := db.ProgramOf(program); pl != "" && pl != "other" && h != "" {
+		if platform == "" {
+			platform = pl
+		}
+		return platform, strings.TrimSpace(h)
+	}
+	return platform, program
+}
+
 // mcpProgramInfo returns everything a hunting agent needs about one program:
 // scope assets, discovered corpus subdomains, recent findings, Hall-of-Fame
 // intel/labels, this operator's test credentials for it (REDACTED — secrets come
@@ -38,7 +58,7 @@ func mcpProgramInfoView(platform, handle string, hidePrivate bool) map[string]an
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	handle = strings.TrimSpace(handle)
 	if platform == "" || !validProgramHandle(handle) {
-		return mcpErr(fmt.Errorf("platform and a valid handle are required"))
+		return mcpErr(errProgramRefRequired)
 	}
 	out := map[string]any{"platform": platform, "handle": handle}
 
