@@ -687,6 +687,15 @@ AUTOAR_TIMEOUT_NUCLEI=0
 > Per-phase scan timeouts are also editable in **Settings → Scan Timeouts** (DB-backed as
 > `timeout_<phase>`; the DB value wins over `AUTOAR_TIMEOUT_<PHASE>`).
 
+**Restarts and deploys don't lose scans.** When AutoAR restarts, scans with a checkpoint
+(domain and subdomain workflows, global nuclei and php2shell sweeps) continue where they
+stopped. Every other scan that was running or waiting for a slot starts again from the
+beginning, with the same scan id, settings and owner; queued ones go back in the queue.
+AutoAR saves how each scan was launched so it can do this. A scan stays failed only when
+someone had paused or was stopping it, or when its settings weren't saved (scans started
+before v5.57.0 restart with default options when the target was their only setting). The
+Discord monitor channel lists what was resumed, restarted, or left failed.
+
 <a id="dashboard-settings"></a>
 ### Dashboard Settings
 

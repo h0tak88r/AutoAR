@@ -856,7 +856,11 @@ func DeleteScan(scanID string) error {
 			return err
 		}
 	}
-	return dbInstance.DeleteScan(scanID)
+	if err := dbInstance.DeleteScan(scanID); err != nil {
+		return err
+	}
+	_ = DeleteScanLaunchSpec(scanID) // best effort: an orphan spec only costs a row
+	return nil
 }
 
 // r2KeyQueryChunk bounds how many keys one ListR2KeysReferencedByOtherScans

@@ -49,12 +49,24 @@ func launchAssetDiscovery(rawRoot, name, actor string) (string, string, error) {
 	if root == "" || strings.ContainsAny(root, " \t\"'<>|;$`\\") || len(root) > 253 {
 		return "", "", fmt.Errorf("a plain root domain is required (e.g. example.com)")
 	}
-	threads := 30
 	scanID := "discover-" + time.Now().Format("20060102150405") + "-" + generateScanID(nil)[:8]
-	recordScanInitiator(scanID, actor)
 	recordScanName(scanID, name)
-	command := fmt.Sprintf("inprocess:discover root=%s threads=%d", root, threads)
 	utils.SendPurposeWebhookErr("scans", "[DISCOVERY] **Asset discovery** — `"+root+"` ("+nonEmptyStr(name, scanID)+") launched.")
+	if err := startAssetDiscovery(scanID, root, actor); err != nil {
+		return "", "", err
+	}
+	return scanID, "asset discovery launched for " + root, nil
+}
+
+// startAssetDiscovery runs discovery of root as scanID (a new scan, or one a
+// restart starts again).
+func startAssetDiscovery(scanID, root, actor string) error {
+	if root == "" || strings.ContainsAny(root, " \t\"'<>|;$`\\") || len(root) > 253 {
+		return fmt.Errorf("a plain root domain is required (e.g. example.com)")
+	}
+	threads := 30
+	recordScanInitiator(scanID, actor)
+	command := fmt.Sprintf("inprocess:discover root=%s threads=%d", root, threads)
 
 	go RunScanInProcessWithCommand(scanID, "subdomains", root, command, func() error {
 		before, _ := db.CountSubdomains(root)
@@ -86,7 +98,7 @@ func launchAssetDiscovery(rawRoot, name, actor string) (string, string, error) {
 			root, len(subs), liveN, newN))
 		return nil
 	})
-	return scanID, "asset discovery launched for " + root, nil
+	return nil
 }
 
 func nonEmptyStr(v, fallback string) string {

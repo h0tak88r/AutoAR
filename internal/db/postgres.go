@@ -1899,7 +1899,7 @@ func (p *PostgresDB) CreateScan(scan *ScanRecord) error {
 // StartQueuedScan moves a queued scan to running (see the SQLite twin).
 func (p *PostgresDB) StartQueuedScan(scanID string) (bool, error) {
 	now := time.Now()
-	tag, err := p.pool.Exec(p.ctx, `UPDATE scans SET status = 'running', started_at = $2, last_update = $2, updated_at = NOW() WHERE scan_id = $1 AND status = 'queued'`, scanID, now)
+	tag, err := p.pool.Exec(p.ctx, `UPDATE scans SET status = 'running', started_at = $2, last_update = $2, completed_at = NULL, updated_at = NOW() WHERE scan_id = $1 AND status = 'queued'`, scanID, now)
 	if err != nil {
 		return false, err
 	}
