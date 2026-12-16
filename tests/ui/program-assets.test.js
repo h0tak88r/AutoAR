@@ -218,3 +218,12 @@ test('unknown sessions fail closed and clear cached admin inventory', () => {
   assert.equal(fetches, 0);
   assert.equal(api.isActive(), false);
 });
+
+// A height-capped column flex list shrinks overflow:hidden rows to nothing
+// unless they opt out: 78 scope assets rendered as an empty box.
+test('program drawer list rows never shrink to zero height', () => {
+  const src = require('node:fs').readFileSync(require('node:path').resolve(__dirname, '../../internal/api/ui/pages/programs.js'), 'utf8');
+  for (const v of ['assets', 'discSample']) {
+    assert.match(src, new RegExp('\\$\\{' + v + '\\.map\\(\\(\\w\\) => `<div style="flex-shrink:0;'));
+  }
+});
