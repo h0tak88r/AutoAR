@@ -90,14 +90,14 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		if role != roleAdmin && role != roleMember {
 			role = roleMember // unknown/mis-cased legacy values degrade to member
 		}
-		if role != roleAdmin && isMutatingMethod(c.Request.Method) && !viewerSelfServicePath(c.FullPath()) && !memberScanAllowed(c.FullPath()) && !memberProgramsSummaryAllowed(c.FullPath()) && !memberFindingWriteAllowed(c.FullPath()) && !memberAgentAllowed(c.FullPath()) {
+		if role != roleAdmin && isMutatingMethod(c.Request.Method) && !viewerSelfServicePath(c.FullPath()) && !memberScanAllowed(c.FullPath()) && !memberProgramsSummaryAllowed(c.FullPath()) && !memberFindingWriteAllowed(c.FullPath()) && !memberAgentAllowed(c.FullPath()) && !memberTeamWorkAllowed(c.FullPath()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "read-only: the member role cannot modify data"})
 			return
 		}
-		// Members never see the Bug Bounty surface (programs, scope, CVEs,
-		// findings, port surface) — the tabs are hidden in the UI and the
-		// APIs refuse regardless of method, so deep links and direct calls
-		// cannot leak it.
+		// Members see every dashboard page except Money Management (and get
+		// only the Users tab of Settings). The stored platform credentials stay
+		// the admin's whatever the method; the other admin-only reads carry
+		// requireAdmin on their route.
 		if role != roleAdmin && memberBlockedPath(c.FullPath()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "not available to the member role"})
 			return
@@ -123,36 +123,11 @@ func isMutatingMethod(m string) bool {
 	}
 }
 
-// memberBlockedPath reports whether an authenticated route belongs to the
-// Bug Bounty surface that members cannot access at all.
+// memberBlockedPath reports whether an authenticated route is closed to
+// members whatever the method: the stored platform credentials. Each of those
+// routes is also requireAdmin; this is the second lock.
 func memberBlockedPath(fullPath string) bool {
-	if fullPath == "" {
-		return false
-	}
-	// Scan launching/control members are allowed to do is never blocked, even
-	// when it lives under an otherwise bug-bounty prefix (e.g. /api/ports/run).
-	if memberScanAllowed(fullPath) {
-		return false
-	}
-	// The Programs tab (program catalog, scope-update watch status, product-
-	// validation decision log) is readable by members — carve it out of the
-	// otherwise-blocked /api/scope and /api/programs prefixes below.
-	if memberProgramsReadPath(fullPath) {
-		return false
-	}
-	switch {
-	case strings.HasPrefix(fullPath, "/api/scope"),
-		strings.HasPrefix(fullPath, "/api/programs"),
-		strings.HasPrefix(fullPath, "/api/credentials"),
-		strings.HasPrefix(fullPath, "/api/cves"),
-		strings.HasPrefix(fullPath, "/api/ports"),
-		strings.HasPrefix(fullPath, "/api/chaos"),
-		strings.HasPrefix(fullPath, "/api/digest"),
-		strings.HasPrefix(fullPath, "/api/subdomains/discovered"),
-		strings.HasPrefix(fullPath, "/api/triage"):
-		return true
-	}
-	return false
+	return strings.HasPrefix(fullPath, "/api/credentials")
 }
 
 // viewerSelfServicePath lists the few mutating endpoints a read-only viewer may
@@ -166,10 +141,11 @@ func viewerSelfServicePath(fullPath string) bool {
 }
 
 // memberScanAllowed lists the scan launch/control endpoints the member role may
-// POST — members run scans and manage their own, but still can't see the
-// bug-bounty surface (findings/programs/scope) or delete scans in bulk. The
-// `/scan/*` group is the core per-target scans; the rest are the corpus-wide
-// launchers and single-scan control.
+// call — members run scans and stop, pause, resume, rescan, edit and delete
+// their own (scanGate checks the scan is theirs), but cannot delete scans in
+// bulk. The `/scan/*` group is the core per-target scans; the rest are the
+// corpus-wide launchers and single-scan control (/api/scans/:id is the DELETE
+// and PATCH route).
 func memberScanAllowed(fullPath string) bool {
 	if strings.HasPrefix(fullPath, "/scan/") {
 		return true
@@ -179,35 +155,12 @@ func memberScanAllowed(fullPath string) bool {
 		"/api/subdomains/discover",
 		"/api/ports/run",
 		"/api/pipeline/root-scan",
+		"/api/scans/:id",
 		"/api/scans/:id/cancel",
 		"/api/scans/:id/pause",
 		"/api/scans/:id/resume",
 		"/api/scans/:id/resume-run",
 		"/api/scans/:id/rescan":
-		return true
-	}
-	return false
-}
-
-// memberProgramsReadPath lists the Programs-tab endpoints a member may reach:
-// the program catalog, a single program's detail drawer, the scope-update watch
-// status, the Hall-of-Fame intel, and the product-validation decision log (list
-// + export). These let a member read program updates without gaining the rest of
-// the bug-bounty surface (findings, scope editing, CVEs, ports). Writes under
-// /api/programs and /api/scope (recording a decision, saving intel, the watch
-// test) are not method-exempted, so the read-only mutation check still refuses
-// them; program-detail itself admin-gates the credential block in its handler.
-func memberProgramsReadPath(fullPath string) bool {
-	switch fullPath {
-	case "/api/scope/programs",
-		"/api/scope/program-detail",
-		"/api/scope/program-policy",
-		"/api/scope/program-policy-search",
-		"/api/scope/watch-status",
-		"/api/scope/program-summaries",
-		"/api/programs/decisions",
-		"/api/programs/decisions/export",
-		"/api/programs/intel":
 		return true
 	}
 	return false
@@ -246,6 +199,23 @@ func memberFindingWriteAllowed(fullPath string) bool {
 func memberAgentAllowed(fullPath string) bool {
 	switch fullPath {
 	case "/api/ai/agent/chat", "/api/ai/agent/sessions", "/api/ai/agent/session/:id":
+		return true
+	}
+	return false
+}
+
+// memberTeamWorkAllowed lists the team-work writes a member may send: the
+// Tasks board (add a card, edit it, add a note) and the Coverage Map (record a
+// test, clear a blocked cell, put a manual test on the program's card).
+// Deleting a card or a note stays the admin's.
+func memberTeamWorkAllowed(fullPath string) bool {
+	switch fullPath {
+	case "/api/tasks",
+		"/api/tasks/:id",
+		"/api/tasks/:id/notes",
+		"/api/coverage/cells",
+		"/api/coverage/cells/:id/resolve",
+		"/api/coverage/todo":
 		return true
 	}
 	return false

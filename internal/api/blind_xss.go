@@ -278,7 +278,22 @@ func apiListBlindXSSReports(c *gin.Context) {
 	if reports == nil {
 		reports = []db.BlindXSSReport{}
 	}
+	if !requestIsAdmin(c) {
+		for i := range reports {
+			bxssMaskForMember(&reports[i])
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"reports": reports, "total": total})
+}
+
+// bxssMaskForMember masks what a report captured from the victim's browser
+// (cookies, local/sessionStorage, custom-JS output) for a member, with the
+// same helper and fields as the blind_xss MCP tool for member tokens.
+func bxssMaskForMember(r *db.BlindXSSReport) {
+	r.Cookies = mcpMaskCaptured(r.Cookies)
+	r.LocalStorage = mcpMaskCaptured(r.LocalStorage)
+	r.SessionStorage = mcpMaskCaptured(r.SessionStorage)
+	r.Extra = mcpMaskCaptured(r.Extra)
 }
 
 func apiGetBlindXSSReport(c *gin.Context) {
@@ -291,6 +306,9 @@ func apiGetBlindXSSReport(c *gin.Context) {
 	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
+	}
+	if !requestIsAdmin(c) {
+		bxssMaskForMember(&r)
 	}
 	c.JSON(http.StatusOK, r)
 }

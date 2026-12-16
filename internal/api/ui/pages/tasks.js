@@ -19,6 +19,9 @@
   const KIND_LABELS = { task: 'Task', engagement: 'Engagement' };
   // Cards from before kinds existed are engagements.
   const kindOf = (t) => (t && t.kind === 'task' ? 'task' : 'engagement');
+  // Members create, edit and add notes to cards; deleting a card or a note is
+  // the admin's (the server refuses it).
+  const isAdmin = () => typeof window.isAdminUser !== 'function' || window.isAdminUser();
   const STAGE_LABELS = {
     not_reviewed: 'Not reviewed', reportable: 'Reportable', reported: 'Reported', not_reportable: 'Not reportable',
   };
@@ -349,7 +352,7 @@
         </section>
         <footer class="tk-drawer-foot">
           <span id="tk-d-dates"></span>
-          <button type="button" class="btn btn-ghost tk-danger" data-tk="delete">${icon('trash', 13)} Delete</button>
+          ${isAdmin() ? `<button type="button" class="btn btn-ghost tk-danger" data-tk="delete">${icon('trash', 13)} Delete</button>` : ''}
         </footer>
       </aside>`;
     renderDrawerLists();
@@ -410,7 +413,7 @@
       tl.innerHTML = (t.entries || []).slice().reverse().map((x) => x.kind === 'note'
         ? `<div class="tk-note">
             <div class="tk-note-head"><span title="${esc(x.at)}">${esc(ago(x.at))}</span>
-              <button type="button" class="tk-icon-btn" data-tk-del-note="${esc(x.id)}" aria-label="Delete note">${icon('trash', 12)}</button></div>
+              ${isAdmin() ? `<button type="button" class="tk-icon-btn" data-tk-del-note="${esc(x.id)}" aria-label="Delete note">${icon('trash', 12)}</button>` : ''}</div>
             <div class="tk-note-body">${noteHTML(x.text)}</div>
           </div>`
         : `<div class="tk-event"><span class="tk-event-dot"></span>${esc(x.text)} <span title="${esc(x.at)}">· ${esc(ago(x.at))}</span></div>`).join('');

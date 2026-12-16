@@ -41,7 +41,7 @@ func programAssetsTestEngine(role string) *gin.Engine {
 			c.Set("auth_role", role)
 		}
 		c.Next()
-	}, requireAdmin(), apiListProgramAssets)
+	}, apiListProgramAssets)
 	return r
 }
 
@@ -91,16 +91,14 @@ func TestProgramAssetsAPIFiltersAndPagination(t *testing.T) {
 	}
 }
 
-func TestProgramAssetsAPIAdminOnly(t *testing.T) {
+// The asset inventory is open to every signed-in user (v5.59.0: members see
+// every page but Money Management).
+func TestProgramAssetsAPIOpenToMembers(t *testing.T) {
 	setupProgramAssetsAPITestDB(t)
-	for _, role := range []string{roleMember, roleViewer, ""} {
-		status, _ := getProgramAssets(t, programAssetsTestEngine(role), "?scope=all&present=all")
-		if status != http.StatusForbidden {
-			t.Errorf("role %q status = %d, want 403", role, status)
+	for _, role := range []string{roleAdmin, roleMember, roleViewer} {
+		if status, _ := getProgramAssets(t, programAssetsTestEngine(role), "?scope=all&present=all"); status != http.StatusOK {
+			t.Errorf("role %q status = %d, want 200", role, status)
 		}
-	}
-	if status, _ := getProgramAssets(t, programAssetsTestEngine(roleAdmin), "?scope=all&present=all"); status != http.StatusOK {
-		t.Errorf("admin status = %d, want 200", status)
 	}
 }
 

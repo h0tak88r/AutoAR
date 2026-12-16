@@ -485,6 +485,7 @@ func registerTriageRoutes(g *gin.RouterGroup) {
 }
 
 // GET /api/triage?scan_id=&verdict=&reportable=1&limit=&offset=
+// A member never sees the verdicts from an admin's private scan.
 func apiTriageList(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
@@ -492,6 +493,7 @@ func apiTriageList(c *gin.Context) {
 		ScanID:         strings.TrimSpace(c.Query("scan_id")),
 		Verdict:        strings.TrimSpace(c.Query("verdict")),
 		ReportableOnly: c.Query("reportable") == "1" || c.Query("reportable") == "true",
+		ExcludePrivate: !requestIsAdmin(c),
 		Limit:          limit,
 		Offset:         offset,
 	})
@@ -505,10 +507,11 @@ func apiTriageList(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": rows})
 }
 
-// GET /api/triage/item/:id
+// GET /api/triage/item/:id — a verdict from a private scan is "not found"
+// for a member, the same as a missing one.
 func apiTriageGet(c *gin.Context) {
 	r, err := db.GetTriage(c.Param("id"))
-	if errors.Is(err, db.ErrTriageNotFound) {
+	if errors.Is(err, db.ErrTriageNotFound) || (err == nil && !requestIsAdmin(c) && db.IsScanPrivate(r.ScanID)) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}
@@ -519,7 +522,8 @@ func apiTriageGet(c *gin.Context) {
 	c.JSON(http.StatusOK, r)
 }
 
-// GET /api/triage/status
+// GET /api/triage/status — for a member, the queue and the counts leave out
+// private scans.
 func apiTriageStatus(c *gin.Context) {
 	cfg := loadTriageConfig()
 	p := brain.Active()
@@ -536,7 +540,11 @@ func apiTriageStatus(c *gin.Context) {
 	for i, j := 0, len(recent)-1; i < j; i, j = i+1, j-1 {
 		recent[i], recent[j] = recent[j], recent[i] // newest first
 	}
-	counts, _ := db.TriageCounts()
+	hide := !requestIsAdmin(c)
+	if hide {
+		pending, running, recent = triageStatusHidePrivate(pending, running, recent)
+	}
+	counts, _ := db.TriageCountsView(hide)
 	c.JSON(http.StatusOK, gin.H{
 		"ai_available": brain.Available(),
 		"provider":     p.Name,
@@ -550,6 +558,29 @@ func apiTriageStatus(c *gin.Context) {
 		"recent":       recent,
 		"counts":       counts,
 	})
+}
+
+// triageStatusHidePrivate drops the queue entries of private scans (a
+// member's view of the triage status). On a lookup error it keeps none.
+func triageStatusHidePrivate(pending []triageJob, running *triageJob, recent []triage.Summary) ([]triageJob, *triageJob, []triage.Summary) {
+	priv, err := db.PrivateScanIDs()
+	hidden := func(scanID string) bool { return err != nil || priv[scanID] }
+	keptJobs := make([]triageJob, 0, len(pending))
+	for _, j := range pending {
+		if !hidden(j.ScanID) {
+			keptJobs = append(keptJobs, j)
+		}
+	}
+	if running != nil && hidden(running.ScanID) {
+		running = nil
+	}
+	keptRecent := make([]triage.Summary, 0, len(recent))
+	for _, s := range recent {
+		if !hidden(s.ScanID) {
+			keptRecent = append(keptRecent, s)
+		}
+	}
+	return keptJobs, running, keptRecent
 }
 
 func apiTriageGetConfig(c *gin.Context) { c.JSON(http.StatusOK, loadTriageConfig()) }

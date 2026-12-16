@@ -298,9 +298,11 @@
     return loadAssets();
   }
 
+  // Every signed-in user (admin or member) reads the inventory and the
+  // program lookup; an unknown session (identity not loaded) fails closed.
   function canViewInventory() {
     const me = window.state && window.state._me;
-    return !!(me && me.role === 'admin');
+    return !!(me && me.role);
   }
 
   function clearSessionState() {
@@ -343,7 +345,7 @@
 
   function selectTab(tab) {
     if ((tab === 'assets' || tab === 'lookup') && !canViewInventory()) {
-      if (window.showToast) window.showToast('error', 'Admins only', 'The raw asset inventory and program lookup contain private programs and OOS scope.');
+      if (window.showToast) window.showToast('error', 'Sign in first', 'The asset inventory and program lookup need a signed-in user.');
       return;
     }
     activeTab = tab === 'assets' || tab === 'lookup' ? tab : 'programs';

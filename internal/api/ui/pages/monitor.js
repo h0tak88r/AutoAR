@@ -429,10 +429,19 @@
  const feedContainer = document.getElementById('monitor-changes-feed');
  if (!urlContainer || !subContainer || !hunterContainer || !feedContainer) return;
 
+ // Members read the monitors and their change history; adding, pausing,
+ // resuming, deleting and clearing are the admin's (the server refuses them).
+ const admin = !window.isAdminUser || window.isAdminUser();
+ if (typeof document.querySelectorAll === 'function') {
+ document.querySelectorAll('#view-monitor .monitor-quick-launch, #view-monitor .monitor-ai-suggest, #monitor-clear-history-btn')
+ .forEach((el) => { el.style.display = admin ? '' : 'none'; });
+ }
+ const rowActions = (pauseResume, del) => (admin ? `${pauseResume}\n ${del}` : '<span style="font-size:11px;color:var(--text-muted)">—</span>');
+
  const targets = window.state.monitorTargets;
  { const c = targetsChip(targets); setAccChip('monitor-url-chip', c.text, c.on); }
  if (!targets.length) {
- urlContainer.innerHTML = window.emptyState('', 'No URL monitors yet', 'Use Quick launch above, or CLI: autoar monitor updates add -u <url>');
+ urlContainer.innerHTML = window.emptyState('', 'No URL monitors yet', admin ? 'Use Quick launch above, or CLI: autoar monitor updates add -u <url>' : 'An admin adds URL monitors.');
  } else {
  urlContainer.innerHTML = `<table class="data-table">
  <thead><tr><th>URL</th><th>Strategy</th><th>Status</th><th>Changes</th><th>Last Run</th><th>Actions</th></tr></thead>
@@ -450,8 +459,7 @@
  : `<span class="badge badge-monitor-off">stopped</span>`}</td>
  <td style="font-size:12px;color:var(--text-muted)">${t.ChangeCount || t.change_count || 0}</td>
  <td style="font-size:11px;color:var(--text-muted)">${fmtDate(t.LastRunAt || t.last_run_at)}</td>
- <td style="white-space:nowrap">${pauseResume}
- <button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px;margin-left:4px;color:var(--danger,#f87171)" onclick="window.MonitorPage.deleteUrlMonitor(${id})">Delete</button></td>
+ <td style="white-space:nowrap">${rowActions(pauseResume, `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px;margin-left:4px;color:var(--danger,#f87171)" onclick="window.MonitorPage.deleteUrlMonitor(${id})">Delete</button>`)}</td>
  </tr>`;
  }).join('')}</tbody>
  </table>`;
@@ -460,7 +468,7 @@
  const subTargets = window.state.subMonitorTargets;
  { const c = targetsChip(subTargets); setAccChip('monitor-sub-chip', c.text, c.on); }
  if (!subTargets.length) {
- subContainer.innerHTML = window.emptyState('', 'No subdomain monitors yet', 'Use Quick launch above, or CLI: autoar monitor subdomains manage add -d <domain>');
+ subContainer.innerHTML = window.emptyState('', 'No subdomain monitors yet', admin ? 'Use Quick launch above, or CLI: autoar monitor subdomains manage add -d <domain>' : 'An admin adds subdomain monitors.');
  } else {
  subContainer.innerHTML = `<table class="data-table">
  <thead><tr><th>Domain</th><th>Interval</th><th>Status</th><th>Last Run</th><th>Actions</th></tr></thead>
@@ -477,8 +485,7 @@
  ? `<span class="badge badge-monitor-on">* running</span>`
  : `<span class="badge badge-monitor-off">stopped</span>`}</td>
  <td style="font-size:11px;color:var(--text-muted)">${fmtDate(t.LastRunAt || t.last_run_at)}</td>
- <td style="white-space:nowrap">${pauseResume}
- <button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px;margin-left:4px;color:var(--danger,#f87171)" onclick="window.MonitorPage.deleteSubdomainMonitor(${id})">Delete</button></td>
+ <td style="white-space:nowrap">${rowActions(pauseResume, `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px;margin-left:4px;color:var(--danger,#f87171)" onclick="window.MonitorPage.deleteSubdomainMonitor(${id})">Delete</button>`)}</td>
  </tr>`;
  }).join('')}</tbody>
  </table>`;
@@ -510,8 +517,7 @@
  ? `<span class="badge badge-monitor-on">* running</span>`
  : `<span class="badge badge-monitor-off">stopped</span>`}</td>
  <td style="font-size:11px;color:var(--text-muted)">${fmtDate(t.LastRunAt || t.last_run_at)}</td>
- <td style="white-space:nowrap">${pauseResume}
- <button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px;margin-left:4px;color:var(--danger,#f87171)" onclick="window.MonitorPage.deleteHunterMonitor(${id})">Delete</button></td>
+ <td style="white-space:nowrap">${rowActions(pauseResume, `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px;margin-left:4px;color:var(--danger,#f87171)" onclick="window.MonitorPage.deleteHunterMonitor(${id})">Delete</button>`)}</td>
  </tr>`;
  }).join('')}</tbody>
  </table>`;

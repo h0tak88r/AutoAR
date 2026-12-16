@@ -19,21 +19,48 @@ test('role navigation is restored when an admin signs in after a member', () => 
   const window = {};
   vm.runInNewContext(load('dashboard-bootstrap.js'), { window, document, console });
   const nav = window.DashboardBootstrapPage.applyRoleNav;
+  const shown = (id) => document.getElementById(id).style.display === '';
+  // Every page but Money Management is open to members.
+  const memberPages = ['nav-targets', 'nav-cve-radar', 'nav-ports', 'nav-blind-xss', 'nav-tasks', 'nav-coverage',
+    'nav-monitor', 'nav-r2', 'nav-report-templates', 'nav-programs', 'nav-section-workspace', 'nav-group-system',
+    'sidebar-metrics', 'discovered-assets-panel'];
   nav({ role: 'member' });
-  assert.equal(document.getElementById('nav-targets').style.display, 'none');
+  memberPages.forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));
   assert.equal(document.getElementById('nav-money').style.display, 'none');
-  assert.equal(document.getElementById('nav-section-workspace').style.display, 'none');
-  assert.equal(document.getElementById('nav-group-system').style.display, 'none');
+  // Admin actions on member-visible pages stay hidden for members.
+  ['retry-cnames-btn', 'import-subs-btn', 'plookup-sync-btn', 'report-templates-import-btn',
+    'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => assert.equal(document.getElementById(id).style.display, 'none', id));
   nav({ role: 'admin' });
-  assert.equal(document.getElementById('nav-targets').style.display, '');
-  assert.equal(document.getElementById('nav-cve-radar').style.display, '');
-  assert.equal(document.getElementById('nav-money').style.display, '');
-  assert.equal(document.getElementById('nav-section-workspace').style.display, '');
-  assert.equal(document.getElementById('nav-group-system').style.display, '');
+  memberPages.concat(['nav-money', 'retry-cnames-btn', 'report-templates-add-btn']).forEach((id) => assert.ok(shown(id), `${id} hidden from an admin`));
   nav({ role: 'member' });
-  assert.equal(document.getElementById('nav-targets').style.display, 'none');
   assert.equal(document.getElementById('nav-money').style.display, 'none');
-  assert.equal(document.getElementById('nav-programs').style.display, '');
+  assert.equal(document.getElementById('report-templates-add-btn').style.display, 'none');
+  assert.ok(shown('nav-targets'));
+});
+
+test('the member-hidden view list is exactly Money Management', () => {
+  const window = {};
+  vm.runInNewContext(load('dashboard-bootstrap.js'), { window, document: { getElementById: () => null }, console });
+  assert.deepEqual([...window.MEMBER_HIDDEN_VIEWS], ['money']);
+  // Deep links use the same list (router-navigation.js), with Money as the
+  // fallback when the bootstrap has not run.
+  const router = load('router-navigation.js');
+  assert.match(router, /const memberHidden = window\.MEMBER_HIDDEN_VIEWS \|\| \['money'\];/);
+  assert.doesNotMatch(router, /\['r2', 'report-templates', 'monitor', 'money'\]/);
+});
+
+test('canControlScan: admins any scan, a member only the scans they started', () => {
+  const window = { state: { _me: { role: 'member', username: 'alice' } } };
+  vm.runInNewContext(load('dashboard-bootstrap.js'), { window, document: { getElementById: () => null }, console });
+  assert.equal(window.canControlScan({ created_by: 'alice' }), true);
+  assert.equal(window.canControlScan({ CreatedBy: 'alice' }), true);
+  assert.equal(window.canControlScan({ created_by: 'bob' }), false);
+  assert.equal(window.canControlScan({ created_by: '' }), false);
+  assert.equal(window.canControlScan({ created_by: 'system' }), false);
+  window.state._me = { role: 'member', username: '' };
+  assert.equal(window.canControlScan({ created_by: '' }), false, 'no username controls nothing');
+  window.state._me = { role: 'admin', username: 'root' };
+  assert.equal(window.canControlScan({ created_by: 'bob' }), true);
 });
 
 test('session transitions explicitly clear the admin asset inventory', () => {

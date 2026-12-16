@@ -49,6 +49,15 @@ func recordScanInitiator(scanID, username string) {
 	scanInitiators[scanID] = username
 }
 
+// peekScanInitiator returns the recorded initiator of a scan whose DB row is
+// not written yet, without consuming it ("", false when none is recorded).
+func peekScanInitiator(scanID string) (string, bool) {
+	scanInitiatorMu.Lock()
+	defer scanInitiatorMu.Unlock()
+	u, ok := scanInitiators[scanID]
+	return u, ok
+}
+
 // takeScanInitiator returns and removes the recorded initiator for a scan ("" if
 // none was recorded, e.g. an automated/system scan).
 func takeScanInitiator(scanID string) string {

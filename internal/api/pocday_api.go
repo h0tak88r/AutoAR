@@ -118,7 +118,17 @@ func pocdayStatusPayload(limit int) gin.H {
 // GET /api/pocday — pipeline state.
 func apiPocdayStatus(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
-	c.JSON(http.StatusOK, pocdayStatusPayload(limit))
+	payload := pocdayStatusPayload(limit)
+	if runs, ok := payload["runs"].([]*db.PocdayRun); ok {
+		hide := scanRefHider(c)
+		for _, r := range runs {
+			if r != nil {
+				hide(&r.ScanID)
+				hide(&r.SweepScanID)
+			}
+		}
+	}
+	c.JSON(http.StatusOK, payload)
 }
 
 // pocdayTemplateText returns a run's template YAML when the path is one the
@@ -164,6 +174,9 @@ func apiPocdayRun(c *gin.Context) {
 			links = l
 		}
 	}
+	hide := scanRefHider(c)
+	hide(&run.ScanID)
+	hide(&run.SweepScanID)
 	c.JSON(http.StatusOK, gin.H{"run": run, "template": pocdayTemplateText(run.TemplatePath), "poc_links": links})
 }
 

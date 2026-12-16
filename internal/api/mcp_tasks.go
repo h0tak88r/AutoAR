@@ -216,6 +216,12 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 			items := mcpMergeChecklist(nil, steps)
 			p.Checklist = &items
 		}
+		if hide {
+			var err error
+			if p, err = taskMemberPatch(nil, p); err != nil {
+				return mcpErr(err)
+			}
+		}
 		e, err := taskCreate(p)
 		if err != nil {
 			return mcpErr(err)
@@ -229,7 +235,15 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 				items := mcpMergeChecklist(e.Checklist, steps)
 				p.Checklist = &items
 			}
-			return taskApply(e, p, now)
+			patch := p
+			if hide {
+				// A member's finding list keeps the card's private findings.
+				var err error
+				if patch, err = taskMemberPatch(e, p); err != nil {
+					return err
+				}
+			}
+			return taskApply(e, patch, now)
 		})
 		if err != nil {
 			return mcpErr(err)

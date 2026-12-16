@@ -15,8 +15,13 @@
  // Export / Import / Add moved into the page header in index.html, so they
  // line up with every other view's actions.
 
+ // Members read and export templates; adding, importing, saving and
+ // deleting are the admin's (the server refuses them).
+ const admin = !window.isAdminUser || window.isAdminUser();
  if (!templates || templates.length === 0) {
- container.innerHTML = window.emptyState('', 'No templates found', 'Create your first markdown report template.', { label: 'Add template', onclick: 'openReportTemplateModal()' });
+ container.innerHTML = admin
+ ? window.emptyState('', 'No templates found', 'Create your first markdown report template.', { label: 'Add template', onclick: 'openReportTemplateModal()' })
+ : window.emptyState('', 'No templates found', 'An admin has not added any report templates yet.');
  return;
  }
 
@@ -32,8 +37,8 @@
  </div>
  </div>
  <div style="margin-top: 16px; display: flex; gap: 8px;">
- <button type="button" class="btn btn-ghost btn-sm" data-template-action="edit" data-template-name="${window.esc(name)}"> Edit</button>
- <button type="button" class="btn btn-ghost btn-sm" style="color: var(--accent-red);" data-template-action="delete" data-template-name="${window.esc(name)}"> Delete</button>
+ <button type="button" class="btn btn-ghost btn-sm" data-template-action="edit" data-template-name="${window.esc(name)}"> ${admin ? 'Edit' : 'View'}</button>
+ ${admin ? `<button type="button" class="btn btn-ghost btn-sm" style="color: var(--accent-red);" data-template-action="delete" data-template-name="${window.esc(name)}"> Delete</button>` : ''}
  </div>
  </div>
  `).join('')}

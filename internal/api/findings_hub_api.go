@@ -167,7 +167,10 @@ func apiFindingsImportScan(c *gin.Context) {
 	}
 	id := strings.TrimSpace(body.ScanID)
 	rec, err := db.GetScan(id)
-	if err != nil || rec == nil || !scanVisible(c, rec) || (!requestIsAdmin(c) && db.IsScanPrivate(id)) {
+	// Any scan the caller can read (a member: any non-private scan, as the
+	// MCP import_scan_findings tool allows): this adds to the shared Findings
+	// pool and does not change the scan.
+	if err != nil || rec == nil || !scanVisible(c, rec) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "scan not found"})
 		return
 	}

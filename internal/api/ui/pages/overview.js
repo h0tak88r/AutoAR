@@ -1,12 +1,9 @@
 (() => {
  const has = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
- const isViewer = () => { const r = window.state._me && window.state._me.role; return r === 'member' || r === 'viewer'; };
-
- // Monitor is admin-only: /api/dashboard/stats omits the monitor fields
- // (monitor_targets, recent_changes) for viewers, so each widget is shown only
- // when its field is actually present (and never for a viewer).
+ // Monitor is readable by every signed-in user, so /api/dashboard/stats
+ // carries the monitor fields (monitor_targets, recent_changes) for members
+ // too; each widget is still shown only when its field is present.
  function monitorFieldVisible(s, key) {
- if (isViewer()) return false;
  return has(s, key);
  }
 
@@ -107,7 +104,7 @@
  const s = window.state.stats;
  // Stats not loaded (yet / error) keeps the card with its placeholder; once
  // loaded, hide it when the server withheld the field.
- const show = s ? monitorFieldVisible(s, 'recent_changes') : !isViewer();
+ const show = s ? monitorFieldVisible(s, 'recent_changes') : true;
  setHidden('recent-changes-card', !show);
  if (!show) {
  el.innerHTML = '';

@@ -780,13 +780,13 @@ func apiDashboardStats(c *gin.Context) {
 
 	activeScansList, _ := db.ListActiveScans()
 	activeScansList = mergeActiveScansFromMemory(activeScansList)
-	// Members count only their own runs: the admin's and other users' active
-	// scans are not their business (same contract as the scans list).
-	activeScansList = filterScansToOwner(c, activeScansList)
+	// Members count every scan except an admin's private ones (same contract
+	// as the scans list).
+	activeScansList = filterScansForViewer(c, activeScansList)
 	stats["active_scans"] = len(activeScansList)
 
 	recentScans, _ := db.ListRecentScans(100)
-	recentScans = filterScansToOwner(c, recentScans)
+	recentScans = filterScansForViewer(c, recentScans)
 	completedScans := 0
 	for _, s := range recentScans {
 		if s.Status == "done" || s.Status == "completed" {
@@ -795,13 +795,8 @@ func apiDashboardStats(c *gin.Context) {
 	}
 	stats["completed_scans"] = completedScans
 
-	// Monitor data (targets, running count, recent change details) belongs to
-	// the admin-only Monitor page — viewers don't get it via the dashboard.
-	if c.GetString("auth_role") != "admin" {
-		c.JSON(http.StatusOK, stats)
-		return
-	}
-
+	// Monitor data (targets, running count, recent change details): the
+	// Monitor page is readable by members too.
 	monitorTargets, _ := db.ListMonitorTargets()
 	subMonitorTargets, _ := db.ListSubdomainMonitorTargets()
 
@@ -1798,11 +1793,11 @@ func apiListScans(c *gin.Context) {
 
 	active = mergeActiveScansFromMemory(active)
 
-	// Owner-directed visibility: non-admins see only their own scans; admins
-	// (and no-auth single-operator mode, where the middleware sets the admin
-	// role) see everything including system-initiated scans.
-	active = filterScansToOwner(c, active)
-	recent = filterScansToOwner(c, recent)
+	// Owner-directed visibility: everyone sees every scan, system-initiated
+	// ones included, except that non-admins never see an admin's private
+	// scans (no-auth single-operator mode counts as admin).
+	active = filterScansForViewer(c, active)
+	recent = filterScansForViewer(c, recent)
 
 	if active == nil {
 		active = make([]*db.ScanRecord, 0)
@@ -2809,6 +2804,18 @@ func apiR2Files(c *gin.Context) {
 
 	recursive := c.Query("recursive") == "1" || strings.EqualFold(c.Query("recursive"), "true")
 
+	// A member's listing leaves out private scans' objects and database
+	// backups (r2_member.go); it fails closed.
+	hidden := func(string) bool { return false }
+	if !requestIsAdmin(c) {
+		h, err := r2MemberHidden()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check private scans"})
+			return
+		}
+		hidden = h
+	}
+
 	input := &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucketName),
 	}
@@ -2831,7 +2838,7 @@ func apiR2Files(c *gin.Context) {
 		}
 
 		for _, cp := range page.CommonPrefixes {
-			if cp.Prefix != nil {
+			if cp.Prefix != nil && !hidden(*cp.Prefix) {
 				dirs = append(dirs, *cp.Prefix)
 			}
 		}
@@ -2840,6 +2847,9 @@ func apiR2Files(c *gin.Context) {
 			key := aws.ToString(obj.Key)
 			if listPrefix != "" && key == listPrefix {
 				continue // skip the virtual "dir" itself
+			}
+			if hidden(key) {
+				continue
 			}
 			size := int64(0)
 			if obj.Size != nil {

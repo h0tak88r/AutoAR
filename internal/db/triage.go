@@ -52,9 +52,14 @@ type TriageFilter struct {
 	Host           string
 	Verdict        string
 	ReportableOnly bool
+	// ExcludePrivate leaves out verdicts from private scans (a member's view).
+	ExcludePrivate bool
 	Limit          int
 	Offset         int
 }
+
+// privateScanTriageCond is true for a verdict that came from a private scan.
+const privateScanTriageCond = `scan_id IN (SELECT scan_id FROM private_scans)`
 
 const triageCols = `id, scan_id, template_id, title, host, matched_at, severity, ai_severity,
 	verdict, confidence, reportable, scope, scope_program, reason, report_md, evidence,
@@ -304,6 +309,12 @@ func ListTriage(f TriageFilter) ([]*TriageRecord, error) {
 	if f.ReportableOnly {
 		where = append(where, "reportable = 1")
 	}
+	if f.ExcludePrivate {
+		if _, err := privateScansDB(); err != nil {
+			return nil, err
+		}
+		where = append(where, "NOT ("+privateScanTriageCond+")")
+	}
 	args = append(args, f.Limit, f.Offset)
 	out := []*TriageRecord{}
 	err = c.query(`SELECT `+triageCols+` FROM ai_triage WHERE `+strings.Join(where, " AND ")+
@@ -320,12 +331,25 @@ func ListTriage(f TriageFilter) ([]*TriageRecord, error) {
 // TriageCounts returns how many verdicts exist per verdict value, plus
 // "reportable" and "total".
 func TriageCounts() (map[string]int, error) {
+	return TriageCountsView(false)
+}
+
+// TriageCountsView is TriageCounts, without the verdicts from private scans
+// when excludePrivate is set (a member's view).
+func TriageCountsView(excludePrivate bool) (map[string]int, error) {
 	c, err := triageDB()
 	if err != nil {
 		return nil, err
 	}
+	where := ""
+	if excludePrivate {
+		if _, err := privateScansDB(); err != nil {
+			return nil, err
+		}
+		where = " WHERE NOT (" + privateScanTriageCond + ")"
+	}
 	out := map[string]int{}
-	err = c.query(`SELECT verdict, reportable, COUNT(*) FROM ai_triage GROUP BY verdict, reportable`, func(r rowScanner) error {
+	err = c.query(`SELECT verdict, reportable, COUNT(*) FROM ai_triage`+where+` GROUP BY verdict, reportable`, func(r rowScanner) error {
 		var v string
 		var rep, n int64
 		if err := r.Scan(&v, &rep, &n); err != nil {

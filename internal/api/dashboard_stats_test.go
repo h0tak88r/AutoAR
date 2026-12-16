@@ -11,10 +11,11 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// TestDashboardStatsHidesMonitorDataFromViewers: Monitor is admin-only, so the
-// dashboard must not leak its change details / counts to other roles, and the
-// subdomain totals come from the aggregate query.
-func TestDashboardStatsHidesMonitorDataFromViewers(t *testing.T) {
+// TestDashboardStatsForMembers: the Monitor page is readable by members, so
+// the dashboard carries its counts for every role; the scan counts leave an
+// admin's private scans out for members; the subdomain totals come from the
+// aggregate query.
+func TestDashboardStatsForMembers(t *testing.T) {
 	withTestSQLite(t)
 	gin.SetMode(gin.TestMode)
 	resetCache := func() {
@@ -46,19 +47,32 @@ func TestDashboardStatsHidesMonitorDataFromViewers(t *testing.T) {
 		return out
 	}
 
-	viewer := get("viewer")
-	for _, k := range []string{"recent_changes", "monitor_targets", "running_monitors"} {
-		if _, ok := viewer[k]; ok {
-			t.Errorf("viewer response leaks %q", k)
+	now := time.Now().UTC()
+	for _, id := range []string{"done-shared", "done-private"} {
+		if err := db.CreateScan(&db.ScanRecord{ScanID: id, Target: "example.com", ScanType: "subdomains", Status: "completed", StartedAt: now, LastUpdate: now}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if viewer["domains"] != float64(1) || viewer["subdomains"] != float64(2) {
-		t.Errorf("viewer counts = domains %v subdomains %v, want 1 / 2", viewer["domains"], viewer["subdomains"])
+	if err := db.SetScanPrivate("done-private", "adm", true); err != nil {
+		t.Fatal(err)
 	}
-	admin := get("admin")
-	for _, k := range []string{"recent_changes", "monitor_targets", "running_monitors"} {
-		if _, ok := admin[k]; !ok {
-			t.Errorf("admin response is missing %q", k)
+
+	for _, role := range []string{"viewer", "member", "admin"} {
+		out := get(role)
+		for _, k := range []string{"recent_changes", "monitor_targets", "running_monitors"} {
+			if _, ok := out[k]; !ok {
+				t.Errorf("%s response is missing %q", role, k)
+			}
+		}
+		if out["domains"] != float64(1) || out["subdomains"] != float64(2) {
+			t.Errorf("%s counts = domains %v subdomains %v, want 1 / 2", role, out["domains"], out["subdomains"])
+		}
+		want := float64(1)
+		if role == "admin" {
+			want = 2
+		}
+		if out["completed_scans"] != want {
+			t.Errorf("%s completed_scans = %v, want %v", role, out["completed_scans"], want)
 		}
 	}
 }

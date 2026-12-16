@@ -113,8 +113,9 @@ func coverageCorpusRoot(host string) string {
 }
 
 // buildCoverageMap assembles the map for a program (platform+handle) or a
-// root domain (target).
-func buildCoverageMap(platform, handle, target string) (*coverageMapView, error) {
+// root domain (target). excludePrivate leaves findings from private scans out
+// of the per-host counts (a member's view).
+func buildCoverageMap(platform, handle, target string, excludePrivate bool) (*coverageMapView, error) {
 	view := &coverageMapView{Scope: []string{}, Hosts: []coverageMapHost{}, Classes: []string{}, Summary: map[string]int{}}
 	var patterns []coverageScopePattern
 	var cells []*db.HuntCoverage
@@ -226,9 +227,10 @@ func buildCoverageMap(platform, handle, target string) (*coverageMapView, error)
 		classSet[c.Class] = true
 	}
 
-	// Findings per host (admin view: private scans included).
+	// Findings per host. An admin's count includes private scans; a member's
+	// does not.
 	for root := range readRoots {
-		rows, _, err := db.ListFindings(db.FindingFilter{Target: root, Limit: coverageMapFindingCap})
+		rows, _, err := db.ListFindings(db.FindingFilter{Target: root, Limit: coverageMapFindingCap, ExcludePrivate: excludePrivate})
 		if err != nil {
 			continue
 		}
@@ -307,7 +309,7 @@ func coverageTaskFor(list []TaskEngagement, platform, handle string) *TaskEngage
 
 // GET /api/coverage/map?platform=&program=  or  ?target=
 func apiCoverageMap(c *gin.Context) {
-	view, err := buildCoverageMap(c.Query("platform"), strings.TrimSpace(c.Query("program")), strings.TrimSpace(c.Query("target")))
+	view, err := buildCoverageMap(c.Query("platform"), strings.TrimSpace(c.Query("program")), strings.TrimSpace(c.Query("target")), !requestIsAdmin(c))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -18,63 +19,73 @@ func visCtx(t *testing.T, role, user string) *gin.Context {
 	return c
 }
 
-func TestScanVisible(t *testing.T) {
+// Every signed-in user reads every scan that is not private; only the member
+// who started a scan (or an admin) controls it.
+func TestScanVisibleAndControllable(t *testing.T) {
 	setupUsersTestDB(t)
-	mine := &db.ScanRecord{ScanID: "s1", CreatedBy: "sabla"}
-	sys := &db.ScanRecord{ScanID: "s2", CreatedBy: "system"}
-	legacy := &db.ScanRecord{ScanID: "s3", CreatedBy: ""}
+	mine := &db.ScanRecord{ScanID: "s1", CreatedBy: "alice"}
+	other := &db.ScanRecord{ScanID: "s2", CreatedBy: "bob"}
+	sys := &db.ScanRecord{ScanID: "s3", CreatedBy: "system"}
+	legacy := &db.ScanRecord{ScanID: "s4", CreatedBy: ""}
 
-	// Admin sees everything.
-	for _, rec := range []*db.ScanRecord{mine, sys, legacy, nil} {
-		if !scanVisible(visCtx(t, "admin", "admin"), rec) {
-			t.Errorf("admin must see scan %v", rec)
+	for _, rec := range []*db.ScanRecord{mine, other, sys, legacy, nil} {
+		if !scanVisible(visCtx(t, "admin", "root"), rec) || !scanControllable(visCtx(t, "admin", "root"), rec) {
+			t.Errorf("admin must see and control scan %v", rec)
 		}
 	}
-	// Viewer sees only their own.
-	viewer := visCtx(t, "viewer", "sabla")
-	if !scanVisible(viewer, mine) {
-		t.Error("viewer must see own scan")
-	}
-	for _, rec := range []*db.ScanRecord{sys, legacy, nil} {
-		if scanVisible(viewer, rec) {
-			t.Errorf("viewer must NOT see scan owned by %q", rec.CreatedBy)
+	member := visCtx(t, "member", "alice")
+	for _, rec := range []*db.ScanRecord{mine, other, sys, legacy} {
+		if !scanVisible(member, rec) {
+			t.Errorf("member must see the shared scan started by %q", rec.CreatedBy)
 		}
 	}
-	// Viewer with no attached username sees nothing.
-	if scanVisible(visCtx(t, "viewer", ""), mine) {
-		t.Error("anonymous non-admin must see nothing")
+	if scanVisible(member, nil) {
+		t.Error("a missing scan is not visible")
+	}
+	if !scanControllable(member, mine) {
+		t.Error("member must control their own scan")
+	}
+	for _, rec := range []*db.ScanRecord{other, sys, legacy} {
+		if scanControllable(member, rec) {
+			t.Errorf("member must NOT control the scan started by %q", rec.CreatedBy)
+		}
+	}
+	if scanControllable(visCtx(t, "member", ""), legacy) {
+		t.Error("a member with no username controls nothing")
 	}
 }
 
-func TestFilterScansToOwner(t *testing.T) {
+func TestFilterScansForViewer(t *testing.T) {
 	setupUsersTestDB(t)
-	in := []*db.ScanRecord{
-		{ScanID: "a", CreatedBy: "sabla"},
-		{ScanID: "b", CreatedBy: "system"},
-		{ScanID: "c", CreatedBy: "samii"},
-		{ScanID: "d", CreatedBy: ""},
+	in := func() []*db.ScanRecord {
+		return []*db.ScanRecord{
+			{ScanID: "a", CreatedBy: "alice"},
+			{ScanID: "b", CreatedBy: "system"},
+			{ScanID: "c", CreatedBy: "bob"},
+			{ScanID: "d", CreatedBy: ""},
+			{ScanID: "e", CreatedBy: "root"},
+		}
 	}
-	got := filterScansToOwner(visCtx(t, "viewer", "sabla"), in)
-	if len(got) != 1 || got[0].ScanID != "a" {
-		t.Fatalf("viewer filter = %v; want only own scan", got)
+	for _, who := range []string{"alice", "bob"} {
+		if got := filterScansForViewer(visCtx(t, "member", who), in()); len(got) != 5 {
+			t.Fatalf("member %s sees %d scans, want all 5 shared ones", who, len(got))
+		}
 	}
-	if got := filterScansToOwner(visCtx(t, "admin", "admin"), in); len(got) != 4 {
-		t.Fatalf("admin filter must keep all 4, got %d", len(got))
-	}
-	if got := filterScansToOwner(visCtx(t, "viewer", "samii"), in); len(got) != 1 || got[0].ScanID != "c" {
-		t.Fatalf("second viewer filter = %v; want only c", got)
+	if got := filterScansForViewer(visCtx(t, "admin", "root"), in()); len(got) != 5 {
+		t.Fatalf("admin filter must keep all 5, got %d", len(got))
 	}
 }
 
-func TestOwnScanOnlyWrapper(t *testing.T) {
+func TestScanGateAdminPassesThrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	called := false
-	h := ownScanOnly(func(c *gin.Context) { called = true })
+	h := scanGate(func(c *gin.Context) { called = true })
 
 	// Admin passes through without a DB lookup.
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Params = gin.Params{{Key: "id", Value: "anything"}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	c.Set("auth_role", "admin")
 	h(c)
 	if !called {
@@ -90,23 +101,24 @@ func TestPrivateScanVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := func() []*db.ScanRecord {
-		return []*db.ScanRecord{{ScanID: "a", CreatedBy: "sabla"}, {ScanID: "b", CreatedBy: "sabla"}}
+		return []*db.ScanRecord{{ScanID: "a", CreatedBy: "alice"}, {ScanID: "b", CreatedBy: "alice"}, {ScanID: "c", CreatedBy: "bob"}}
 	}
-	got := filterScansToOwner(visCtx(t, "member", "sabla"), in())
-	if len(got) != 1 || got[0].ScanID != "b" {
-		t.Fatalf("member filter = %v; want only the shared scan b", got)
+	got := filterScansForViewer(visCtx(t, "member", "alice"), in())
+	if len(got) != 2 || got[0].ScanID != "b" || got[1].ScanID != "c" {
+		t.Fatalf("member filter = %v; want the shared scans b and c", got)
 	}
-	if scanVisible(visCtx(t, "member", "sabla"), &db.ScanRecord{ScanID: "a", CreatedBy: "sabla"}) {
-		t.Error("member must not see a private scan")
+	priv := &db.ScanRecord{ScanID: "a", CreatedBy: "alice"}
+	if scanVisible(visCtx(t, "member", "alice"), priv) || scanControllable(visCtx(t, "member", "alice"), priv) {
+		t.Error("member must neither see nor control a private scan, even their own")
 	}
-	all := filterScansToOwner(visCtx(t, "admin", "admin"), in())
-	if len(all) != 2 || !all[0].Private || all[1].Private {
-		t.Fatalf("admin filter = %+v; want both, a marked private", all)
+	all := filterScansForViewer(visCtx(t, "admin", "root"), in())
+	if len(all) != 3 || !all[0].Private || all[1].Private {
+		t.Fatalf("admin filter = %+v; want all three, a marked private", all)
 	}
 	if err := db.SetScanPrivate("a", "admin", false); err != nil {
 		t.Fatal(err)
 	}
-	if got := filterScansToOwner(visCtx(t, "member", "sabla"), in()); len(got) != 2 {
-		t.Fatalf("after sharing again the member sees %d scans, want 2", len(got))
+	if got := filterScansForViewer(visCtx(t, "member", "alice"), in()); len(got) != 3 {
+		t.Fatalf("after sharing again the member sees %d scans, want 3", len(got))
 	}
 }
