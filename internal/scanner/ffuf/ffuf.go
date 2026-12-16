@@ -170,6 +170,13 @@ func RunFFuf(opts Options) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get absolute path for wordlist: %w", err)
 	}
+	if cleaned, changed, cerr := normalizeWordlist(absWordlist, strings.Contains(opts.Target, "/FUZZ")); cerr != nil {
+		logger.GetLogger().Infof("[WARN] wordlist normalization skipped: %v", cerr)
+	} else if changed > 0 {
+		defer os.Remove(cleaned)
+		logger.GetLogger().Infof("[INFO] Normalized %d wordlist entries (leading slash after /FUZZ, bare %%)", changed)
+		absWordlist = cleaned
+	}
 	// IMPORTANT: We need to create InputProviders, not just set Wordlists
 	// The InputProviders are what actually load the wordlist file
 	// InputMode defaults to "clusterbomb" which works fine for single wordlist
@@ -1118,6 +1125,10 @@ func runFFufSingleTarget(opts Options) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get absolute path for wordlist: %w", err)
 	}
+	if cleaned, changed, cerr := normalizeWordlist(absWordlist, strings.Contains(opts.Target, "/FUZZ")); cerr == nil && changed > 0 {
+		defer os.Remove(cleaned)
+		absWordlist = cleaned
+	}
 	// IMPORTANT: We need to create InputProviders, not just set Wordlists
 	// The InputProviders are what actually load the wordlist file
 	// InputMode defaults to "clusterbomb" which works fine for single wordlist
@@ -1382,4 +1393,68 @@ func runFFufSingleTarget(opts Options) (*Result, error) {
 		OutputFile:  opts.OutputFile,
 		UniqueSizes: uniqueSizes,
 	}, nil
+}
+
+// normalizeWordlist returns a cleaned temp copy of the wordlist when entries
+// need it: with a ".../FUZZ" target an entry starting with "/" produced a
+// "//path" request, and a bare "%" (not a %XX escape) made the request URL
+// fail to parse, so that entry was never sent. Returns the original path and
+// 0 when nothing changes.
+func normalizeWordlist(path string, slashFUZZ bool) (string, int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return path, 0, err
+	}
+	lines := strings.Split(string(data), "\n")
+	changed := 0
+	for i, l := range lines {
+		n := normalizePayload(l, slashFUZZ)
+		if n != l {
+			lines[i] = n
+			changed++
+		}
+	}
+	if changed == 0 {
+		return path, 0, nil
+	}
+	f, err := os.CreateTemp("", "ffuf-wordlist-*.txt")
+	if err != nil {
+		return path, 0, err
+	}
+	if _, err := f.WriteString(strings.Join(lines, "\n")); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return path, 0, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return path, 0, err
+	}
+	return f.Name(), changed, nil
+}
+
+// normalizePayload trims the leading slashes of an entry used after "/FUZZ"
+// and escapes every "%" that does not start a %XX escape.
+func normalizePayload(p string, slashFUZZ bool) string {
+	if slashFUZZ {
+		if t := strings.TrimLeft(p, "/"); t != "" {
+			p = t
+		}
+	}
+	if !strings.Contains(p, "%") {
+		return p
+	}
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		if p[i] == '%' && !(i+2 < len(p) && isHex(p[i+1]) && isHex(p[i+2])) {
+			b.WriteString("%25")
+			continue
+		}
+		b.WriteByte(p[i])
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
