@@ -1487,6 +1487,7 @@ func executeScan(scanID string, command []string, scanType string) {
 	}
 	// Always save full console log for the dashboard
 	logPath := filepath.Join(utils.GetScanResultsDir(scanID), "scan.log")
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
 	_ = os.WriteFile(logPath, output, 0644)
 	if _, statErr := os.Stat(logPath); statErr == nil {
 		if _, err := utils.IndexExistingResultFile(scanID, logPath); err != nil {

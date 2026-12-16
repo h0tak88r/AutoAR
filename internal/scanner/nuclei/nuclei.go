@@ -111,25 +111,7 @@ func RunNuclei(opts Options) (*Result, error) {
 		// We preserve the nuclei JSONL format rather than re-wrapping lines, so template-id,
 		// matched-at, info.severity etc. remain accessible for clean dashboard parsing.
 		if scanID := utils.GetCurrentScanID(); scanID != "" {
-			foundVulnerabilities := false
-			for _, rf := range resultFiles {
-				info, err := os.Stat(rf)
-				if err != nil || info.Size() == 0 {
-					continue
-				}
-				foundVulnerabilities = true
-				// Queue any exposed API-doc hits for the unauth endpoint audit
-				apidocs.OfferFromFile(rf)
-				// Copy file into scan dir
-				scanFile := filepath.Join(utils.GetScanResultsDir(scanID), filepath.Base(rf))
-				if data, readErr := os.ReadFile(rf); readErr == nil {
-					if writeErr := os.WriteFile(scanFile, data, 0644); writeErr == nil {
-						if _, idxErr := utils.IndexExistingResultFile(scanID, scanFile); idxErr != nil {
-							logger.GetLogger().Infof("[WARN] Failed to index nuclei file %s: %v", filepath.Base(rf), idxErr)
-						}
-					}
-				}
-			}
+			foundVulnerabilities := copyResultsToScanDir(scanID, resultFiles)
 			countAndReportHits(scanID, targetName, string(opts.Mode), 1, resultFiles)
 			if !foundVulnerabilities {
 				_ = utils.WriteNoFindingsJSON(scanID, targetName, "nuclei", "nuclei-results.json")
@@ -204,24 +186,7 @@ func RunNuclei(opts Options) (*Result, error) {
 
 	// Index each JSONL result file into the scan dir (preserves nuclei JSON structure)
 	if scanID := utils.GetCurrentScanID(); scanID != "" {
-		foundVulnerabilities := false
-		for _, rf := range resultFiles {
-			info, err := os.Stat(rf)
-			if err != nil || info.Size() == 0 {
-				continue
-			}
-			foundVulnerabilities = true
-			// Queue any exposed API-doc hits for the unauth endpoint audit
-			apidocs.OfferFromFile(rf)
-			scanFile := filepath.Join(utils.GetScanResultsDir(scanID), filepath.Base(rf))
-			if data, readErr := os.ReadFile(rf); readErr == nil {
-				if writeErr := os.WriteFile(scanFile, data, 0644); writeErr == nil {
-					if _, idxErr := utils.IndexExistingResultFile(scanID, scanFile); idxErr != nil {
-						logger.GetLogger().Infof("[WARN] Failed to index nuclei file %s: %v", filepath.Base(rf), idxErr)
-					}
-				}
-			}
-		}
+		foundVulnerabilities := copyResultsToScanDir(scanID, resultFiles)
 
 		countAndReportHits(scanID, targetName, string(opts.Mode), targetCount, resultFiles)
 		if !foundVulnerabilities {
@@ -985,4 +950,39 @@ func ensureNucleiIgnoreFile() error {
 		return err
 	}
 	return f.Close()
+}
+
+// copyResultsToScanDir copies each non-empty result file into the scan's
+// folder and indexes it, and reports whether any file had hits. The folder may
+// not exist yet: a standalone nuclei scan writes nothing else there first, and
+// the failed copy was dropped silently, so the scan reported its hit count with
+// no result files.
+func copyResultsToScanDir(scanID string, resultFiles []string) bool {
+	found := false
+	dir := utils.GetScanResultsDir(scanID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		utils.RecordScanWarning(scanID, "nuclei: cannot create the scan folder %s: %v", dir, err)
+	}
+	for _, rf := range resultFiles {
+		info, err := os.Stat(rf)
+		if err != nil || info.Size() == 0 {
+			continue
+		}
+		found = true
+		// Queue any exposed API-doc hits for the unauth endpoint audit
+		apidocs.OfferFromFile(rf)
+		scanFile := filepath.Join(dir, filepath.Base(rf))
+		data, err := os.ReadFile(rf)
+		if err == nil {
+			err = os.WriteFile(scanFile, data, 0o644)
+		}
+		if err != nil {
+			utils.RecordScanWarning(scanID, "nuclei: result file %s was not saved to the scan: %v", filepath.Base(rf), err)
+			continue
+		}
+		if _, idxErr := utils.IndexExistingResultFile(scanID, scanFile); idxErr != nil {
+			logger.GetLogger().Infof("[WARN] Failed to index nuclei file %s: %v", filepath.Base(rf), idxErr)
+		}
+	}
+	return found
 }
