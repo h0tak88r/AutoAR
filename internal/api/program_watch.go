@@ -698,6 +698,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 	seenPairs := map[string]bool{}
 
 	var alerts []string
+	var newPrograms []ProgramSummary // announced as new: each gets a Tasks card
 	dropped := 0
 	for i := range programs {
 		p := programs[i]
@@ -738,6 +739,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 					msg += "\n" + u
 				}
 				alerts = append(alerts, msg)
+				newPrograms = append(newPrograms, p)
 			}
 			st.Programs[key] = pauseEntry{S: cur, T: nowUnix}
 			continue
@@ -789,6 +791,11 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 	}
 	if dropped > 0 {
 		logger.GetLogger().Infof("[PROGRAM-WATCH] %d new-program/pause/return alert(s) over the per-cycle cap — deferred to the next cycle", dropped)
+	}
+	if n, err := addProgramTasks(newPrograms, now); err != nil {
+		logger.GetLogger().Infof("[PROGRAM-WATCH] new-program tasks not saved: %v", err)
+	} else if n > 0 {
+		logger.GetLogger().Infof("[PROGRAM-WATCH] %d new program(s) added to Tasks", n)
 	}
 	savePauseStore(st, now)
 }

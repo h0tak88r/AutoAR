@@ -81,6 +81,8 @@ An admin's agent also has a shell and workspace files. Its commands run in a scr
 
 **Tasks** is one board for plain to-do tasks and hunting engagements. A task is a to-do: a title, status, priority, due date, tags, optional steps and notes. An engagement is a program you hunt: platform, program URL, and a methodology checklist it starts with. Both move through Not started, In progress, On hold and Done, keep a notes timeline and can link findings. Filter the board by type, platform or text. Agents read and update the same board with the MCP `tasks` tool (`kind=task|engagement`).
 
+Every **New program** alert the program watch posts to Discord also adds an engagement card for that program: Not started, the methodology checklist, the program link, tags `new-program` and `bounty` or `vdp`, and High priority for a bounty program. A program that already has a card (same program URL) gets no second one. The card does not name which of your platform accounts can see the program. Set `PROGRAM_TASKS=off` (setting or env) to keep the alerts without the cards.
+
 ### Money Management
 
 Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.

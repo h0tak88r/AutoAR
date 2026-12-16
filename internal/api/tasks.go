@@ -102,6 +102,9 @@ type TaskEngagement struct {
 	FindingIDs []int64         `json:"finding_ids"`
 	CreatedAt  string          `json:"created_at"`
 	UpdatedAt  string          `json:"updated_at"`
+	// Source marks a card AutoAR added ("program:h1|acme" for a new-program
+	// alert); empty for cards made by hand. Not settable through the API.
+	Source string `json:"source,omitempty"`
 }
 
 // taskPatch is a partial update: nil fields are left alone.
