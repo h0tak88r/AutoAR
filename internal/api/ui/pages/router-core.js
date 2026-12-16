@@ -13,7 +13,7 @@
  overview: '/ui', scans: '/scans', 'ai-agent': '/ai-agent', monitor: '/monitor', domains: '/domains',
  subdomains: '/subdomains', targets: '/targets', programs: '/programs',
  'cve-radar': '/cve-radar', 'findings': '/findings', 'ports': '/ports', keyhacks: '/keyhacks', r2: '/r2',
- settings: '/settings', 'report-templates': '/report-templates', money: '/money', tasks: '/tasks', 'blind-xss': '/blind-xss',
+ settings: '/settings', 'report-templates': '/report-templates', money: '/money', tasks: '/tasks', coverage: '/coverage', 'blind-xss': '/blind-xss',
  };
  function pathForView(view) { return VIEW_PATHS[view] || '/ui'; }
  function viewForPath(pathname) {

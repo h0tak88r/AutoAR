@@ -83,6 +83,25 @@ An admin's agent also has a shell and workspace files. Its commands run in a scr
 
 Every **New program** alert the program watch posts to Discord also adds an engagement card for that program: Not started, the methodology checklist, the program link, tags `new-program` and `bounty` or `vdp`, and High priority for a bounty program. A program that already has a card (same program URL) gets no second one. The card does not name which of your platform accounts can see the program. Set `PROGRAM_TASKS=off` (setting or env) to keep the alerts without the cards.
 
+### Coverage Map
+
+**Workspace → Coverage Map** shows a program's hunt coverage as a graph, from the program to its
+hosts to the bug classes tested on each. Agents fill it in through the MCP `coverage` tool:
+AutoAR hunt mode, or any agent connected to the ASM MCP (OpenCode, Claude Code). Every live
+in-scope host from the recon corpus appears, so hosts nobody tested stand out. The page splits
+the work into four lists and refreshes itself while it's open:
+
+- **Blocked, needs you**: what stopped the agents, with their reason. Fix it (an account, a WAF
+  allowance), press **Cleared it**, and the cell becomes *retry*; agents find it first in
+  `coverage action=todo`.
+- **Not tested**: hosts with no tests yet, plus tested hosts missing a result for the classes you pick.
+- **In progress**: started and not finished, or waiting for an agent to retry.
+- **Done**: tested to a conclusion, clean or a finding.
+
+Click a host to see its cells, open its Findings, or record a test you did by hand. **Add to my
+task** puts a manual test on the program's Tasks card (it makes the card if there isn't one), and
+every engagement card has a **Coverage map** button. The page is admin-only; members still read
+and record coverage through the MCP.
 ### Money Management
 
 Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.

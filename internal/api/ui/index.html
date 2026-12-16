@@ -156,6 +156,10 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg></span>
  <span>Tasks</span>
  </div>
+ <div class="nav-item" id="nav-coverage" data-label="Coverage Map">
+ <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h9M7 11l9.6-5M7 13l9.6 5"/></svg></span>
+ <span>Coverage Map</span>
+ </div>
 
  <div class="nav-group">
  <div class="nav-item nav-group-head" id="nav-group-system" data-label="System" aria-expanded="false">
@@ -1181,6 +1185,11 @@
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
  </div><!-- /view-tasks -->
 
+ <!-- VIEW: Coverage map (what agents tested, missed and were blocked on) -->
+ <div class="view" id="view-coverage">
+ <div class="empty-state"><div class="empty-title">Loading…</div></div>
+ </div><!-- /view-coverage -->
+
  <div class="view" id="view-blind-xss">
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
  </div><!-- /view-blind-xss -->
@@ -1369,6 +1378,7 @@
 <script defer src="/ui/pages/settings.js"></script>
 <script defer src="/ui/pages/money.js"></script>
 <script defer src="/ui/pages/tasks.js"></script>
+<script defer src="/ui/pages/coverage.js"></script>
 <script defer src="/ui/pages/blind-xss.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>
 <script defer src="/ui/pages/scan-detail-manifest.js"></script>

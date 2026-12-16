@@ -141,7 +141,7 @@ func mcpListCoverage(args map[string]any) map[string]any {
 
 // coverageSummaryRank picks the result to show for a class tested in several
 // areas of one host: any finding wins, then clean, then the inconclusive ones.
-var coverageSummaryRank = map[string]int{db.CoverageBlocked: 0, db.CoveragePartial: 1, db.CoverageClean: 2, db.CoverageFinding: 3}
+var coverageSummaryRank = map[string]int{db.CoverageBlocked: 0, db.CoverageRetry: 0, db.CoveragePartial: 1, db.CoverageClean: 2, db.CoverageFinding: 3}
 
 // coverageSummaryCap bounds how many cells one summary reads.
 const coverageSummaryCap = 5000
@@ -418,4 +418,34 @@ func mcpDeleteFoundSecret(id int64) map[string]any {
 	}
 	mcpAudit("found_secret.delete", foundSecretTarget(s), "via MCP")
 	return mcpText(fmt.Sprintf("deleted found secret #%d", id))
+}
+
+// mcpCoverageTodo lists the cells that still need work for a target or
+// program: the ones the operator unblocked (retry) first, then the ones left
+// partial, then the ones still blocked.
+func mcpCoverageTodo(args map[string]any) map[string]any {
+	base := coverageFilterFromArgs(args)
+	if base.Target == "" && base.Program == "" && base.Host == "" {
+		return mcpErr(fmt.Errorf("target, program or host is required"))
+	}
+	limit := argInt(args, "limit", 200)
+	if limit <= 0 || limit > 2000 {
+		limit = 200
+	}
+	out := map[string]any{}
+	n := 0
+	for _, res := range []string{db.CoverageRetry, db.CoveragePartial, db.CoverageBlocked} {
+		f := base
+		f.Result, f.Limit, f.Offset = res, limit, 0
+		rows, total, err := db.ListHuntCoverage(f)
+		if err != nil {
+			return mcpErr(err)
+		}
+		if rows == nil {
+			rows = []*db.HuntCoverage{}
+		}
+		out[res] = map[string]any{"total": total, "cells": rows}
+		n += total
+	}
+	return mcpText(fmt.Sprintf("%d cell(s) need work — retry: the operator cleared the blocker (read detail), test again and record the result; partial: finish it; blocked: still blocked, skip unless you can get past it.\n%s", n, mcpJSON(out)))
 }

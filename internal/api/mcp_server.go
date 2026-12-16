@@ -370,15 +370,15 @@ var mcpTools = []mcpTool{
 			"pattern": strProp("tech/URL substring (action=filter)"),
 		}, "action")},
 	{Name: "coverage",
-		Description: "Hunt coverage — what has been tested where, so work is not repeated and gaps are visible. One cell is (host, area, class) with a result: clean (tested, nothing there) | finding | partial (started, not finished) | blocked (WAF, no account, out of time). action=record (rows[], max 300 — record what you tested when you finish, including what came back clean; reporting a cell again counts a run, and partial/blocked never replace a stored clean/finding) | list (cells, most recent first; filters target, host, class, result, program, session) | summary (per host: which classes were tested and how each went; same filters) | gaps (target = a root domain in the corpus: its live hosts nothing was tested on, plus for each class in classes[] the hosts with no clean/finding cell).",
+		Description: "Hunt coverage — what has been tested where, so work is not repeated and gaps are visible; the operator watches it live on the dashboard's Coverage map. One cell is (host, area, class) with a result: clean (tested, nothing there) | finding | partial (started, not finished) | blocked (WAF, no account, out of time — say why in detail) | retry (the operator cleared the blocker: test it again). action=record (rows[], max 300 — record a cell as partial when you start it and its result when you finish, including what came back clean; reporting a cell again counts a run, and partial/blocked never replace a stored clean/finding) | todo (cells that need work for a target or program: retry first, then partial, then blocked) | list (cells, most recent first; filters target, host, class, result, program, session) | summary (per host: which classes were tested and how each went; same filters) | gaps (target = a root domain in the corpus: its live hosts nothing was tested on, plus for each class in classes[] the hosts with no clean/finding cell).",
 		InputSchema: obj(map[string]any{
-			"action": strProp("record | list | summary | gaps"),
+			"action": strProp("record | list | summary | gaps | todo"),
 			"rows": map[string]any{"type": "array", "description": "cells to record (action=record)",
 				"items": obj(map[string]any{
 					"host":   strProp("host that was tested (a URL is reduced to its hostname)"),
 					"area":   strProp("endpoint or feature, e.g. /v2/invoices/{id} or \"password reset\"; omit for the host as a whole"),
 					"class":  strProp("what was tested, as a short slug: idor, sqli, xss, ssrf, auth-bypass, race, business-logic, recon, ..."),
-					"result": strProp("clean | finding | partial | blocked"),
+					"result": strProp("clean | finding | partial | blocked (retry is set by the operator)"),
 					"detail": strProp("one line: what was tried and what came back, or why it was blocked"),
 				}, "host", "class", "result")},
 			"defaults": obj(map[string]any{"host": strProp("host for rows that name none"), "program": strProp("program handle"), "platform": strProp("h1/bc/ywh/it/bizone/other"),
@@ -466,7 +466,7 @@ var mcpAliases = map[string]map[string]string{
 		"assets": "discovered_assets", "ports": "port_lookup", "filter": "corpus_filter",
 	},
 	"coverage": {
-		"record": "record_coverage", "list": "list_coverage", "summary": "coverage_summary", "gaps": "coverage_gaps",
+		"record": "record_coverage", "list": "list_coverage", "summary": "coverage_summary", "gaps": "coverage_gaps", "todo": "coverage_todo",
 	},
 	"found_secrets": {
 		"add": "add_found_secret", "list": "list_found_secrets", "reveal": "reveal_found_secret",
@@ -933,6 +933,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpCoverageSummary(args)
 	case "coverage_gaps":
 		return mcpCoverageGaps(args)
+	case "coverage_todo":
+		return mcpCoverageTodo(args)
 	case "add_found_secret":
 		return mcpAddFoundSecret(args)
 	case "list_found_secrets":
