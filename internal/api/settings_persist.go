@@ -52,6 +52,10 @@ var persistedEnvKeys = []string{
 	"BYBIT_API_KEY", "BYBIT_API_SECRET",
 	"CHAOS_API_KEY",
 	"SHODAN_API_KEY", "SHODAN_API_KEYS",
+	// Docker Hub account for the docker exposure scan (Settings ▸ Platforms &
+	// Keys). A read-only personal access token raises the registry pull limit
+	// from the anonymous per-IP one to the account's.
+	"DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN",
 	// ProjectDiscovery Cloud key — powers the nuclei template watch (falls back
 	// to CHAOS_API_KEY when unset).
 	"PDCP_API_KEY",

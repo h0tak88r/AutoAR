@@ -70,6 +70,7 @@ var scanRouteHandlers = map[string]gin.HandlerFunc{
 	"js-endpoints":  scanJSEndpoints,
 	"github":        scanGitHub,
 	"github_org":    scanGitHubOrg,
+	"docker":        scanDocker,    // Docker Hub images + exposed Docker infrastructure
 	"recon":         scanRecon,     // subdomains, livehosts, tech, cnames
 	"ffuf":          scanFFuf,      // content fuzzing
 	"backup":        scanBackup,    // backup file discovery

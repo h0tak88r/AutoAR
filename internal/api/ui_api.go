@@ -218,6 +218,10 @@ func buildConfigPayload() gin.H {
 		"sa_notion_db_set":    bbsa.DatabaseID() != "",
 		"sa_accounts":         accounts.Count("sa"),
 		"chaos_key_set":       len(chaos.Keys()) > 0,
+		// Docker Hub: the username is an identifier (safe to echo); the token
+		// only reports whether it is set.
+		"dockerhub_username":  apikeys.Get("DOCKERHUB_USERNAME"),
+		"dockerhub_token_set": apikeys.Get("DOCKERHUB_TOKEN") != "",
 		"binance_key_set":     strings.TrimSpace(os.Getenv("BINANCE_API_KEY")) != "",
 		"binance_secret_set":  strings.TrimSpace(os.Getenv("BINANCE_API_SECRET")) != "",
 		"bybit_key_set":       strings.TrimSpace(os.Getenv("BYBIT_API_KEY")) != "",
@@ -264,13 +268,17 @@ type UpdateSettingsBody struct {
 	HAIncludeNative *bool   `json:"ha_include_native,omitempty"`
 	// bugbounty.sa program source. The token follows the masked-edit rule
 	// ("" = keep); the database id is a *string so it can be cleared.
-	NotionToken   string  `json:"notion_token"`
-	BBSADatabase  *string `json:"bbsa_notion_database_id,omitempty"`
-	ChaosKey      string  `json:"chaos_key"`
-	BinanceKey    string  `json:"binance_key"`
-	BinanceSecret string  `json:"binance_secret"`
-	BybitKey      string  `json:"bybit_key"`
-	BybitSecret   string  `json:"bybit_secret"`
+	NotionToken  string  `json:"notion_token"`
+	BBSADatabase *string `json:"bbsa_notion_database_id,omitempty"`
+	ChaosKey     string  `json:"chaos_key"`
+	// Docker Hub account for the docker exposure scan. The username is a
+	// *string so it can be cleared; the token follows the "" = keep rule.
+	DockerHubUsername *string `json:"dockerhub_username,omitempty"`
+	DockerHubToken    string  `json:"dockerhub_token"`
+	BinanceKey        string  `json:"binance_key"`
+	BinanceSecret     string  `json:"binance_secret"`
+	BybitKey          string  `json:"bybit_key"`
+	BybitSecret       string  `json:"bybit_secret"`
 	// ShodanKeys is a *string so the dashboard can replace OR clear the whole list
 	// (empty string clears). Accepts comma/newline-separated keys.
 	ShodanKeys *string `json:"shodan_keys,omitempty"`
@@ -592,6 +600,12 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	if body.ChaosKey != "" {
 		saveSingleCred("CHAOS_API_KEY", body.ChaosKey)
+	}
+	if body.DockerHubUsername != nil {
+		saveEnvSetting("DOCKERHUB_USERNAME", strings.TrimSpace(*body.DockerHubUsername))
+	}
+	if body.DockerHubToken != "" {
+		saveSingleCred("DOCKERHUB_TOKEN", body.DockerHubToken)
 	}
 	if body.BinanceKey != "" {
 		saveSingleCred("BINANCE_API_KEY", body.BinanceKey)

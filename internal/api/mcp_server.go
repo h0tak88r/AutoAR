@@ -212,6 +212,8 @@ var mcpTools = []mcpTool{
 			"skip_ffuf":   map[string]any{"type": "boolean", "description": "domain_run / subdomain_run: skip the FFuf phase"},
 			"cves":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "zerodays: only these CVE checks"},
 			"region":      strProp("s3 / s3_bucket: AWS region, e.g. us-east-1"),
+			"no_verify":   map[string]any{"type": "boolean", "description": "docker: never let TruffleHog test found keys against their provider (use when the program forbids using leaked credentials; keys from namespaces not clearly the target's are never tested anyway)"},
+			"namespaces":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "docker: Docker Hub namespaces you know belong to the target (e.g. a company account named differently from its domain); scanned as confirmed"},
 			"name":        strProp("short human title shown on the dashboard, e.g. 'Smarty CVE-2026-82531 sweep' (always set one; nuclei defaults to the template's info.name)"),
 			"description": strProp("optional notes: why this scan was launched, what to look for"),
 		}, "type")},

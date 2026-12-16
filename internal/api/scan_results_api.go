@@ -414,6 +414,8 @@ func paginateFileEntries(entries []fileEntry, page, perPage int) (pageItems []fi
 func inferModuleFromFileName(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	switch {
+	case strings.HasPrefix(filepath.Base(n), "docker-"):
+		return "docker-exposure"
 	case strings.Contains(n, "cf1016") || strings.Contains(n, "cf-1016") || strings.Contains(n, "cloudflare-1016"):
 		return "cf1016"
 	case strings.Contains(n, "nuclei"):
@@ -1221,6 +1223,14 @@ func inferReconKind(fileName string) string {
 		return "other"
 	}
 	switch {
+	// Docker exposure: layer secrets are TruffleHog rows (secrets table); the
+	// build-history and infrastructure files are findings; the inventory is not.
+	case strings.HasPrefix(b, "docker-layer-secrets"):
+		return "github-scan"
+	case strings.HasPrefix(b, "docker-inventory"):
+		return "other"
+	case strings.HasPrefix(b, "docker-"):
+		return "vuln"
 	// GitHub secret findings (dashboard tabs + filters)
 	case strings.Contains(b, "github-secret") || strings.Contains(b, "github-secrets"):
 		return "github"
@@ -1389,6 +1399,26 @@ func trufflehogSourceParts(v map[string]interface{}) (link, file, line string) {
 		link = firstNonEmpty(link, thJSONStr(git["link"]), thJSONStr(git["Link"]))
 		file = firstNonEmpty(file, thJSONStr(git["file"]), thJSONStr(git["File"]), thJSONStr(git["path"]), thJSONStr(git["Path"]))
 		line = firstNonEmpty(line, thJSONStr(git["line"]), thJSONStr(git["Line"]))
+	}
+	if d := thGetMap(data, "Docker", "docker"); d != nil {
+		// Image layer: "ns/repo:tag  /path/in/layer  (layer sha256:…)".
+		img := firstNonEmpty(thJSONStr(d["image"]), thJSONStr(d["Image"]))
+		if tag := firstNonEmpty(thJSONStr(d["tag"]), thJSONStr(d["Tag"])); tag != "" && img != "" && !strings.Contains(img, ":") {
+			img += ":" + tag
+		}
+		path := firstNonEmpty(thJSONStr(d["file"]), thJSONStr(d["File"]))
+		layer := firstNonEmpty(thJSONStr(d["layer"]), thJSONStr(d["Layer"]))
+		file = firstNonEmpty(file, strings.TrimSpace(img+" "+path))
+		if layer != "" {
+			line = firstNonEmpty(line, "layer "+layer)
+		}
+		if img != "" {
+			repo, t, _ := strings.Cut(strings.TrimPrefix(img, "docker.io/"), ":")
+			if t == "" {
+				t = "latest"
+			}
+			link = firstNonEmpty(link, "https://hub.docker.com/r/"+repo+"/tags?name="+t)
+		}
 	}
 	if fs := thGetMap(data, "Filesystem", "filesystem"); fs != nil {
 		file = firstNonEmpty(file, thJSONStr(fs["file"]), thJSONStr(fs["File"]), thJSONStr(fs["path"]), thJSONStr(fs["Path"]))

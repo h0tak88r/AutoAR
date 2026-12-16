@@ -134,6 +134,7 @@ func scanTypeLabel(t string) string {
 		"backup":                 "Backup Detection",
 		"zerodays":               "ZeroDays",
 		"mcp-discovery":          "MCP Discovery",
+		"docker-exposure":        "Docker Exposure",
 	}
 	if l, ok := m[strings.ToLower(t)]; ok {
 		return l
@@ -145,7 +146,7 @@ func isScanFindingType(scanType string) bool {
 	for _, ft := range []string{"dns_cf1016", "dns-cf1016", "dns", "dns-takeover", "dns-dangling-ip",
 		"nuclei", "nuclei-full", "nuclei-cves", "nuclei-panels", "nuclei-vulnerabilities",
 		"nuclei-default-logins", "misconfig", "s3", "github", "reflection",
-		"zerodays", "jwt", "gf", "ffuf", "sqlmap", "backup", "mcp-discovery"} {
+		"zerodays", "jwt", "gf", "ffuf", "sqlmap", "backup", "mcp-discovery", "docker-exposure"} {
 		if strings.EqualFold(scanType, ft) {
 			return true
 		}
@@ -925,6 +926,8 @@ func listLocalResultFiles(scanID string) []struct {
 func inferModuleFromName(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	switch {
+	case strings.HasPrefix(n, "docker-"):
+		return "docker-exposure"
 	case strings.Contains(n, "cf1016") || strings.Contains(n, "cf-1016"):
 		return "cf1016"
 	case strings.Contains(n, "nuclei"):

@@ -71,6 +71,7 @@ var mcpScanTypes = map[string]mcpScanType{
 	"s3_bucket":       {handler: scanS3, field: "bucket", opts: []string{"region"}, takes: "bucket name or S3 URL", help: "one bucket"},
 	"github":          {handler: scanGitHub, field: "repo", takes: "owner/repo", help: "secrets in one repo"},
 	"github_org":      {handler: scanGitHubOrg, field: "domain", takes: "GitHub org", help: "secrets across an org"},
+	"docker":          {handler: scanDocker, field: "domain", opts: []string{"namespaces", "no_verify"}, takes: "root domain or Docker Hub namespace", help: "Docker exposure: the company's public Docker Hub images (namespace guesses + search, rated by link to the domain), risky build steps (COPY id_rsa, ENV *_TOKEN=…), TruffleHog over layers, and open registries / Docker Engine API / Harbor / Portainer on its hosts; namespaces=[...] adds Docker Hub namespaces you know are theirs"},
 	"ffuf":            {handler: scanFFuf, field: "target", takes: "URL", help: "content fuzzing"},
 	"nuclei_target":   {handler: scanNuclei, field: "url|domain", opts: []string{"mode"}, takes: "domain or URL", help: "nuclei on one target, mode full|cves|panels|default-logins|vulnerabilities"},
 }
@@ -112,6 +113,26 @@ func normalizeMCPScanType(typ string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(typ)), "-", "_")
 }
 
+// mcpNamespaces reads run_scan's namespaces arg: an array or a comma list.
+func mcpNamespaces(v any) ([]string, error) {
+	var raw []string
+	switch x := v.(type) {
+	case string:
+		raw = strings.Split(x, ",")
+	case []any:
+		for _, e := range x {
+			s, ok := e.(string)
+			if !ok {
+				return nil, fmt.Errorf("namespaces must be strings")
+			}
+			raw = append(raw, s)
+		}
+	default:
+		return nil, fmt.Errorf("namespaces must be an array of Docker Hub namespaces")
+	}
+	return parseDockerNamespaces(strings.Join(raw, ","))
+}
+
 var (
 	mcpRegionRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 	mcpCVERe    = regexp.MustCompile(`(?i)^CVE-\d{4}-\d{4,7}$`)
@@ -137,10 +158,10 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 			continue
 		}
 		switch k {
-		case "skip_ffuf":
+		case "skip_ffuf", "no_verify":
 			b, ok := v.(bool)
 			if !ok {
-				return nil, fmt.Errorf("skip_ffuf must be true or false")
+				return nil, fmt.Errorf("%s must be true or false", k)
 			}
 			body[k] = b
 		case "mode":
@@ -163,6 +184,14 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 				return nil, fmt.Errorf("region must look like us-east-1")
 			}
 			body[k] = s
+		case "namespaces":
+			list, err := mcpNamespaces(v)
+			if err != nil {
+				return nil, err
+			}
+			if len(list) > 0 {
+				body[k] = strings.Join(list, ",")
+			}
 		case "cves":
 			list, ok := v.([]any)
 			if !ok {

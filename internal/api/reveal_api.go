@@ -19,7 +19,7 @@ var revealDenyKeys = map[string]bool{
 	"OPENCODE_GO_MODEL": true, "COMMANDCODE_MODEL": true, "AI_FALLBACK": true,
 	"HACKADVISOR_INCLUDE_NATIVE": true, "USE_R2_STORAGE": true,
 	"R2_ACCOUNT_ID": true, "R2_BUCKET_NAME": true, "R2_PUBLIC_URL": true,
-	"H1_USERNAME": true,
+	"H1_USERNAME": true, "DOCKERHUB_USERNAME": true,
 }
 
 // revealableEnvKey is the allowlist the reveal endpoints serve: every persisted
