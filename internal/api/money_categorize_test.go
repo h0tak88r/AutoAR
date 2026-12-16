@@ -1,6 +1,7 @@
 package api
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +14,14 @@ import (
 func setupMoneyTestDB(t *testing.T) {
 	t.Helper()
 	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "money_categorize_test.db"))
+	// Not t.TempDir: a goroutine left over from another test can reopen this
+	// file through db's lazy Init while the cleanup runs (DB_HOST still points
+	// here) and recreate its -shm, which fails t.TempDir's strict RemoveAll.
+	dir, err := os.MkdirTemp("", "money-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DB_HOST", filepath.Join(dir, "money_categorize_test.db"))
 	t.Setenv("AUTOAR_SILENT", "true")
 	db.SetDB(nil)
 	if err := db.Init(); err != nil {
@@ -22,11 +30,10 @@ func setupMoneyTestDB(t *testing.T) {
 	if err := db.InitSchema(); err != nil {
 		t.Fatalf("db.InitSchema: %v", err)
 	}
-	// Close the file before t.TempDir removes it: an open SQLite handle can
-	// still write its journal there and fail the cleanup ("directory not empty").
 	t.Cleanup(func() {
 		db.Close()
 		db.SetDB(nil)
+		_ = os.RemoveAll(dir) // best effort, see above
 	})
 }
 
