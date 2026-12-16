@@ -13,17 +13,16 @@ import (
 func fillScanSlots(t *testing.T) (freeOne func()) {
 	t.Helper()
 	held := 0
-	for i := 0; i < cap(scanSemaphore); i++ {
-		scanSemaphore <- struct{}{}
+	for scanSlots.TryAcquire() {
 		held++
 	}
 	t.Cleanup(func() {
 		for ; held > 0; held-- {
-			<-scanSemaphore
+			scanSlots.Release()
 		}
 	})
 	return func() {
-		<-scanSemaphore
+		scanSlots.Release()
 		held--
 	}
 }
@@ -62,7 +61,7 @@ func TestQueuedScanIsVisibleAndStartsWhenASlotFrees(t *testing.T) {
 	if err := json.Unmarshal([]byte(resText(detail)), &view); err != nil {
 		t.Fatalf("scan_detail JSON: %v", err)
 	}
-	if view.Status != db.ScanStatusQueued || view.Queue == nil || view.Queue.Position != 1 || view.Queue.Slots != cap(scanSemaphore) {
+	if view.Status != db.ScanStatusQueued || view.Queue == nil || view.Queue.Position != 1 || view.Queue.Slots != scanSlots.Limit() {
 		t.Fatalf("scan_detail queue = %+v (status %q)", view.Queue, view.Status)
 	}
 

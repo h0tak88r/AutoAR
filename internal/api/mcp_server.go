@@ -286,7 +286,7 @@ var mcpTools = []mcpTool{
 			"description": strProp("new description (action=edit)"),
 		}, "action", "scan_id")},
 	{Name: "settings",
-		Description: "Dashboard settings and stored secrets. action=list (all keys, secret-shaped values masked) | get (one, masked) | set (write; the auth JWT secret and the MCP token can never be set) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited).",
+		Description: "Dashboard settings and stored secrets. action=list (all keys, secret-shaped values masked) | get (one, masked) | set (write; the auth JWT secret and the MCP token can never be set; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited).",
 		InputSchema: obj(map[string]any{
 			"action": strProp("list | get | set | reveal"),
 			"key":    strProp("setting key, e.g. GITHUB_TOKEN, CVE_RADAR"),

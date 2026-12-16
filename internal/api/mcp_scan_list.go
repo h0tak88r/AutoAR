@@ -91,7 +91,7 @@ func mcpListScans(role string, args map[string]any) map[string]any {
 		rows = rows[:limit]
 	}
 	head := fmt.Sprintf("%d scan(s) shown of %d — %d running, %d queued (%d scan slots; a queued scan starts on its own when a slot frees):",
-		len(rows), total, running, queued, cap(scanSemaphore))
+		len(rows), total, running, queued, scanSlots.Limit())
 	return mcpText(head + "\n" + mcpJSON(rows))
 }
 
@@ -129,7 +129,7 @@ func scanQueueState(rec *db.ScanRecord) *scanQueueInfo {
 	return &scanQueueInfo{
 		Position: pos,
 		Queued:   len(waiting),
-		Slots:    cap(scanSemaphore),
+		Slots:    scanSlots.Limit(),
 		Note:     "all scan slots are busy; this scan starts on its own when one frees (started_at is reset then). scan_control cancel removes it from the queue.",
 	}
 }

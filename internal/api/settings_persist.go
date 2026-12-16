@@ -68,6 +68,9 @@ var persistedEnvKeys = []string{
 	// Global wall-clock scan ceilings (Go duration strings, e.g. "72h").
 	// Managed from Settings ▸ Timeouts; 0 in the UI resets to the 24h default.
 	"AUTOAR_SCAN_TIMEOUT", "AUTOAR_PIPELINE_TIMEOUT",
+	// How many scans run at once — Settings ▸ Timeouts ▸ Parallel scans. A save
+	// resizes the running slot pool at once (applyScanSlotSetting).
+	"AUTOAR_MAX_CONCURRENT_SCANS",
 	// Purpose-routed Discord webhooks — Settings ▸ Notifications. Each falls
 	// back to MONITOR_WEBHOOK_URL when unset.
 	"WEBHOOK_SCANS", "WEBHOOK_NEW_SCOPES", "WEBHOOK_MONITORING", "WEBHOOK_FINDINGS", "WEBHOOK_CREDENTIALS",
@@ -164,6 +167,9 @@ func saveEnvSetting(key, value string) {
 		return
 	}
 	_ = envloader.UpdateEnv(key, value) // immediate: .env + os.Setenv
+	if key == maxConcurrentScansEnv {
+		applyScanSlotSetting(value) // takes effect without a restart
+	}
 	if persistedEnvSet[key] {
 		if err := db.SetSetting(key, value); err != nil {
 			log.Printf("[settings] failed to persist %s to DB: %v", key, err)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,8 +30,9 @@ const (
 	defaultMaxScanResults = 1000
 	// defaultMaxScanResultsBytes caps aggregate cached output bytes across scanResults.
 	defaultMaxScanResultsBytes int64 = 128 * 1024 * 1024
-	// defaultMaxConcurrentScans limits simultaneous child-process scans.
-	defaultMaxConcurrentScans = 15
+	// defaultMaxConcurrentScans is how many scans run at once until Settings ▸
+	// Timeouts ▸ Parallel scans (AUTOAR_MAX_CONCURRENT_SCANS) says otherwise.
+	defaultMaxConcurrentScans = 8
 	// defaultScanOutputCaptureBytes limits per-scan in-memory log capture.
 	defaultScanOutputCaptureBytes = 2 * 1024 * 1024
 )
@@ -46,8 +48,9 @@ var (
 	scanResultsTotalBytes int64
 	apiScansMutex         sync.RWMutex
 
-	// scanSemaphore limits concurrent child-process scans (#2 rate limiting).
-	scanSemaphore      = make(chan struct{}, maxConcurrentScans)
+	// scanSlots limits how many scans run at once (scan_slots.go); its size
+	// follows the Parallel scans setting without a restart.
+	scanSlots          = newScanSlotPool(maxConcurrentScans)
 	resourceLimitsOnce sync.Once
 )
 
@@ -160,22 +163,25 @@ func isTruthyEnv(name string) bool {
 func initRuntimeResourceLimits() {
 	resourceLimitsOnce.Do(func() {
 		// Small VPS profile: conservative defaults, still overridable by env vars below.
+		// The parallel-scan limit is not part of it: that is the Parallel
+		// scans setting (default 8), and the memory preflight still refuses a
+		// scan when the machine runs low.
 		if isTruthyEnv("AUTOAR_SMALL_VPS") {
-			maxConcurrentScans = 3
 			maxScanResults = 250
 			maxScanResultsBytes = 32 * 1024 * 1024
 			scanOutputCaptureBytes = 512 * 1024
 			minRuntimeFreeMemBytes = 256 * 1024 * 1024
 		}
 
-		maxConcurrentScans = envIntWithBounds("AUTOAR_MAX_CONCURRENT_SCANS", maxConcurrentScans, 1, 50)
+		maxConcurrentScans = envIntWithBounds(maxConcurrentScansEnv, maxConcurrentScans, minScanSlots, maxScanSlots)
 		maxScanResults = envIntWithBounds("AUTOAR_MAX_SCAN_RESULTS", maxScanResults, 50, 5000)
 		maxScanResultsBytes = envInt64WithBounds("AUTOAR_MAX_SCAN_RESULTS_BYTES", maxScanResultsBytes, 8*1024*1024, 512*1024*1024)
 		scanOutputCaptureBytes = envIntWithBounds("AUTOAR_SCAN_OUTPUT_CAPTURE_BYTES", scanOutputCaptureBytes, 128*1024, 8*1024*1024)
 		minRuntimeFreeMemBytes = envInt64WithBounds("AUTOAR_MIN_FREE_MEM_BYTES", minRuntimeFreeMemBytes, 0, 8*1024*1024*1024)
 
-		// Reinitialize semaphore with final configured capacity.
-		scanSemaphore = make(chan struct{}, maxConcurrentScans)
+		// Size the slot pool to the configured limit (scans already holding a
+		// slot keep it).
+		scanSlots.SetLimit(maxConcurrentScans)
 		utils.GetLogger().Infof("[resource-limits] concurrent=%d, max_results=%d, cache_bytes=%d, output_capture_bytes=%d, min_free_mem_bytes=%d",
 			maxConcurrentScans, maxScanResults, maxScanResultsBytes, scanOutputCaptureBytes, minRuntimeFreeMemBytes)
 	})
@@ -1302,8 +1308,8 @@ func executeScan(scanID string, command []string, scanType string) {
 	}
 
 	// #2: Acquire semaphore slot — blocks if maxConcurrentScans are already running.
-	scanSemaphore <- struct{}{}
-	defer func() { <-scanSemaphore }()
+	scanSlots.Acquire(context.Background())
+	defer scanSlots.Release()
 
 	ScansMutex.Lock()
 	ActiveScans[scanID] = &ScanInfo{
