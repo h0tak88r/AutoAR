@@ -692,6 +692,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/cves", apiListCVEs)
 		apiGroup.GET("/cves/:id", apiGetCVE)
 		apiGroup.PATCH("/cves/:id/label", apiSetCVELabel)
+		apiGroup.PATCH("/cves/:id/run", requireAdmin(), apiSetCVERunMark)
 		apiGroup.POST("/cve-radar/rereview", requireAdmin(), apiCVERereviewStart)
 		apiGroup.GET("/cve-radar/blocklist", apiPoCBlocklistList)
 		apiGroup.POST("/cve-radar/blocklist", requireAdmin(), apiPoCBlocklistAdd)

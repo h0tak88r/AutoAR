@@ -100,3 +100,29 @@ func apiSetCVELabel(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "labeled", "label": req.Label})
 }
+
+// PATCH /api/cves/:id/run {mark: "ran" | "never" | ""}: the operator says a
+// CVE was (or was not) run, overriding the state computed from PoC-day runs
+// and sweeps. "" (or "auto") clears the mark. A run in progress still shows
+// as active.
+func apiSetCVERunMark(c *gin.Context) {
+	var req struct {
+		Mark string `json:"mark"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "mark required (ran, never or auto)"})
+		return
+	}
+	mark := strings.ToLower(strings.TrimSpace(req.Mark))
+	if mark == "auto" {
+		mark = db.CVEMarkAuto
+	}
+	id := strings.ToUpper(strings.TrimSpace(c.Param("id")))
+	if err := db.SetCVERunMark(id, mark); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	rec, _ := db.GetCVE(id)
+	runs, _ := db.PocdayRunsFor([]string{id})
+	c.JSON(http.StatusOK, gin.H{"cve_id": id, "run_mark": mark, "run_state": db.CVERunState(rec, runs[id])})
+}
