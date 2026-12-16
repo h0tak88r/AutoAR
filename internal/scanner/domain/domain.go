@@ -282,8 +282,13 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 	}
 	wgPhase4.Wait()
 
-	// Cleanup
-	_ = os.RemoveAll(filepath.Join(resultsDir, "aem"))
+	// Cleanup: new-results/aem holds every target's URL-mode AEM output; leave
+	// it while any other scan is active (it may be writing there).
+	if other, busy := utils.OtherActiveScan(parentScanID, ""); busy {
+		logger.GetLogger().Infof("[INFO] Keeping %s: scan %s is still active", filepath.Join(resultsDir, "aem"), other)
+	} else {
+		_ = os.RemoveAll(filepath.Join(resultsDir, "aem"))
+	}
 	metrics.IncrementCompletedScans()
 	return &Result{Domain: domain}, workflowOutcome("domain_run", domain, int(phasesRun), int(phasesFailed), failedNames)
 }
