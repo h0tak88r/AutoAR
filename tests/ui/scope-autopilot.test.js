@@ -59,10 +59,10 @@ test('the panel groups runs per asset and keeps hostile text inert', async () =>
   assert.match(html, /data-ap-toggle="1" aria-pressed="true"/);
 });
 
-test('members see the state but no toggle', async () => {
+test('members flip the autopilot too', async () => {
   const { win, el } = load(DATA, 'member');
   await win.loadScopeAutopilot();
-  assert.doesNotMatch(el.innerHTML, /data-ap-toggle/);
+  assert.match(el.innerHTML, /data-ap-toggle="1"/);
 });
 
 test('an empty history explains what will appear', async () => {

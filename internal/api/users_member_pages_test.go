@@ -87,7 +87,7 @@ func TestMemberReadsOpenedPages(t *testing.T) {
 	}
 }
 
-// Stored secrets, money, deletes and admin actions stay the admin's.
+// Settings, money and the stored secrets stay the admin's.
 func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := SetupAPI()
@@ -103,15 +103,26 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 		{http.MethodPost, "/api/accounts"},
 		{http.MethodGet, "/api/accounts/1/reveal"},
 		{http.MethodGet, "/api/accounts/1/totp"},
-		{http.MethodGet, "/api/programs/accounts"},
 		{http.MethodGet, "/api/config/reveal"},
 		{http.MethodGet, "/api/mcp/status"},
 		{http.MethodGet, "/api/mcp/member-tokens"},
 		{http.MethodGet, "/api/users"},
 		{http.MethodGet, "/api/backup/status"},
 		{http.MethodGet, "/api/audit"},
-		{http.MethodGet, "/api/notifications"},
 		{http.MethodGet, "/api/health/detailed"},
+		{http.MethodGet, "/api/ai/usage"},
+		{http.MethodPost, "/api/notifications/test"},
+	} {
+		if w := req(t, r, rt.method, rt.path, env.member, map[string]string{}); w.Code != http.StatusForbidden {
+			t.Errorf("member %s %s = %d, want 403", rt.method, rt.path, w.Code)
+		}
+	}
+	// Every other feature is the member's too: the role gate lets these through
+	// (the handler may still answer 400/404 for the empty test body).
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPatch, "/api/cves/CVE-2026-1234/run"},
+		{http.MethodGet, "/api/programs/accounts"},
+		{http.MethodGet, "/api/notifications"},
 		{http.MethodPost, "/api/r2/delete"},
 		{http.MethodPost, "/api/tasks/abc/delete"},
 		{http.MethodPost, "/api/tasks/abc/notes/def/delete"},
@@ -129,8 +140,8 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 		{http.MethodPost, "/api/pocday/CVE-2026-1234/approve"},
 		{http.MethodPost, "/api/scans/bulk-delete"},
 	} {
-		if w := req(t, r, rt.method, rt.path, env.member, map[string]string{}); w.Code != http.StatusForbidden {
-			t.Errorf("member %s %s = %d, want 403", rt.method, rt.path, w.Code)
+		if w := req(t, r, rt.method, rt.path, env.member, map[string]string{}); w.Code == http.StatusForbidden {
+			t.Errorf("member %s %s = 403, want it open (%s)", rt.method, rt.path, strings.TrimSpace(w.Body.String()))
 		}
 	}
 	if w := req(t, r, http.MethodGet, "/api/money", env.admin, nil); w.Code == http.StatusForbidden {
@@ -157,8 +168,8 @@ func TestMemberTaskAndCoverageWrites(t *testing.T) {
 	if w := req(t, r, http.MethodPost, "/api/tasks/"+id+"/notes", env.member, map[string]any{"text": "checked the login flow"}); w.Code != http.StatusOK {
 		t.Errorf("member add note = %d %s", w.Code, w.Body.String())
 	}
-	if w := req(t, r, http.MethodPost, "/api/tasks/"+id+"/delete", env.member, nil); w.Code != http.StatusForbidden {
-		t.Errorf("member delete task = %d, want 403", w.Code)
+	if w := req(t, r, http.MethodPost, "/api/tasks/"+id+"/delete", env.member, nil); w.Code != http.StatusOK {
+		t.Errorf("member delete task = %d, want 200", w.Code)
 	}
 	w = req(t, r, http.MethodPost, "/api/coverage/cells", env.member,
 		map[string]any{"host": "app.example.com", "class": "idor", "result": db.CoverageBlocked, "detail": "WAF"})
@@ -409,23 +420,23 @@ func TestMemberSeesAllScansControlsOwn(t *testing.T) {
 		t.Errorf("member GET private scan = %d, want 404", w.Code)
 	}
 
-	// Control: another user's scan is refused; a private one is 404.
+	// Control: any shared scan, whoever started it; a private one is 404.
 	for _, id := range []string{"scan-by-admin", "scan-by-mbr2", "scan-by-system", "scan-legacy"} {
-		if w := req(t, r, http.MethodPost, "/api/scans/"+id+"/cancel", env.member, nil); w.Code != http.StatusForbidden {
-			t.Errorf("member stop %s = %d, want 403", id, w.Code)
+		if w := req(t, r, http.MethodPost, "/api/scans/"+id+"/cancel", env.member, nil); w.Code == http.StatusForbidden || w.Code == http.StatusNotFound {
+			t.Errorf("member stop %s = %d, want it allowed", id, w.Code)
 		}
-		if w := req(t, r, http.MethodDelete, "/api/scans/"+id, env.member, nil); w.Code != http.StatusForbidden {
-			t.Errorf("member delete %s = %d, want 403", id, w.Code)
-		}
-		if w := req(t, r, http.MethodPatch, "/api/scans/"+id, env.member, map[string]string{"name": "renamed"}); w.Code != http.StatusForbidden {
-			t.Errorf("member edit %s = %d, want 403", id, w.Code)
+		if w := req(t, r, http.MethodPatch, "/api/scans/"+id, env.member, map[string]string{"name": "renamed"}); w.Code == http.StatusForbidden {
+			t.Errorf("member edit %s = 403, want it allowed", id)
 		}
 	}
 	if w := req(t, r, http.MethodDelete, "/api/scans/scan-private", env.member, nil); w.Code != http.StatusNotFound {
 		t.Errorf("member delete private scan = %d, want 404", w.Code)
 	}
-	if _, err := db.GetScan("scan-by-admin"); err != nil {
-		t.Fatal("a refused delete must leave the scan")
+	if _, err := db.GetScan("scan-private"); err != nil {
+		t.Fatal("a member must not delete a private scan")
+	}
+	if w := req(t, r, http.MethodDelete, "/api/scans/scan-by-admin", env.member, nil); w.Code != http.StatusOK {
+		t.Errorf("member delete the admin's shared scan = %d %s", w.Code, w.Body.String())
 	}
 
 	// Their own scan: stop (it is running), edit and delete.
@@ -461,9 +472,9 @@ func TestMemberSeesAllScansControlsOwn(t *testing.T) {
 	}
 }
 
-// The MCP lets a member token control only the scans a member token started,
-// not an admin token's MCP launches.
-func TestMCPMemberScanControlOwnOnly(t *testing.T) {
+// A member token controls any shared scan, whoever started it, but never a
+// private one.
+func TestMCPMemberScanControlSharedNotPrivate(t *testing.T) {
 	newMemberPagesEnv(t)
 	now := time.Now().UTC()
 	for _, s := range []*db.ScanRecord{
@@ -476,12 +487,14 @@ func TestMCPMemberScanControlOwnOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res := mcpCallToolRole(mcpRoleMember, "scan_control", map[string]any{"action": "edit", "scan_id": "scan-by-admin", "name": "x"})
-	if res["isError"] != true {
-		t.Errorf("member token edited an admin's scan: %v", res)
+	if err := db.SetScanPrivate("scan-by-admin-mcp", "adm", true); err != nil {
+		t.Fatal(err)
+	}
+	if res := mcpCallToolRole(mcpRoleMember, "scan_control", map[string]any{"action": "edit", "scan_id": "scan-by-admin", "name": "x"}); res["isError"] == true {
+		t.Errorf("member token edit of the admin's shared scan: %v", res)
 	}
 	if res := mcpCallToolRole(mcpRoleMember, "scan_control", map[string]any{"action": "cancel", "scan_id": "scan-by-admin-mcp"}); res["isError"] != true {
-		t.Errorf("member token cancelled an admin token's MCP scan: %v", res)
+		t.Errorf("member token cancelled a private scan: %v", res)
 	}
 	if res := mcpCallToolRole(mcpRoleMember, "scan_control", map[string]any{"action": "edit", "scan_id": "scan-by-mcp", "name": "x"}); res["isError"] == true {
 		t.Errorf("member token edit of an MCP scan: %v", res)

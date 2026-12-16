@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -475,12 +476,12 @@ func registerTriageRoutes(g *gin.RouterGroup) {
 	g.GET("/triage", apiTriageList)
 	g.GET("/triage/status", apiTriageStatus)
 	g.GET("/triage/item/:id", apiTriageGet)
-	g.GET("/triage/config", requireAdmin(), apiTriageGetConfig)
-	g.POST("/triage/config", requireAdmin(), apiTriageSaveConfig)
-	g.POST("/triage/scans/:id", requireAdmin(), apiTriageScan)
-	g.POST("/triage/item/:id/notify", requireAdmin(), apiTriageNotify)
-	g.POST("/triage/item/:id/verdict", requireAdmin(), apiTriageVerdict)
-	g.POST("/triage/bulk-delete", requireAdmin(), apiTriageBulkDelete)
+	g.GET("/triage/config", apiTriageGetConfig)
+	g.POST("/triage/config", apiTriageSaveConfig)
+	g.POST("/triage/scans/:id", apiTriageScan)
+	g.POST("/triage/item/:id/notify", apiTriageNotify)
+	g.POST("/triage/item/:id/verdict", apiTriageVerdict)
+	g.POST("/triage/bulk-delete", apiTriageBulkDelete)
 	startTriage()
 }
 
@@ -677,7 +678,8 @@ func apiTriageVerdict(c *gin.Context) {
 }
 
 // POST /api/triage/bulk-delete {"ids":["..."]} — remove selected verdict rows.
-// Admin-only housekeeping for the triage table's bulk actions.
+// Housekeeping for the triage table's bulk actions (a member's skip private
+// scans' verdicts).
 func apiTriageBulkDelete(c *gin.Context) {
 	var body struct {
 		IDs []string `json:"ids"`
@@ -692,7 +694,11 @@ func apiTriageBulkDelete(c *gin.Context) {
 			return
 		}
 	}
-	n, err := db.DeleteTriage(body.IDs)
+	ids := body.IDs
+	if !requestIsAdmin(c) {
+		ids = slices.DeleteFunc(slices.Clone(ids), triageItemPrivate) // never a private scan's verdict
+	}
+	n, err := db.DeleteTriage(ids)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

@@ -132,9 +132,9 @@
  const a = f.ai || {};
  return !!a.human_verdict || (f.status && f.status !== 'discovered');
  }
- // The row pill doubles as the label control: for an admin it's a button that
+ // The row pill doubles as the label control: a button that
  // swaps in the stage <select> on click (see editStage), so one column both
- // shows and sets. The drawer and non-admins render the plain span.
+ // shows and sets. The drawer renders the plain span.
  function stagePill(f, asButton) {
  const s = stageOf(f);
  const you = stageByYou(f) && s !== 'not_reviewed';
@@ -144,14 +144,8 @@
  return `<span class="tri-pill" data-stage="${s}" title="${tip}">${inner}</span>`;
  }
 
- function isAdmin() {
- const me = window.state && window.state._me;
- return !me || me.role === 'admin';
- }
- // Findings are shared: members add, label, comment on, report and AI-review
- // them like the admin. isAdmin() keeps what stays the admin's: submitting
- // (their platform accounts), deleting, agent validation (that agent has a
- // shell) and syncing platform reports.
+ // Findings are shared: members do everything here the admin does (add,
+ // label, comment, report, AI-review, agent-validate, submit, sync, delete).
  function canEdit() { return true; }
  const num = (n) => Number(n) || 0;
  const pct = (n) => Math.max(0, Math.min(100, Math.round(num(n))));
@@ -260,7 +254,7 @@
  // account live instead of waiting on a full catalog sync.
  function acctChip(cls, label, tip, ref) {
  const c = ['fx-acct', cls].filter(Boolean).join(' ');
- if (!ref || !isAdmin()) return `<span class="${c}" title="${esc(tip)}">${window.uiIcon('user')} ${esc(label)}</span>`;
+ if (!ref) return `<span class="${c}" title="${esc(tip)}">${window.uiIcon('user')} ${esc(label)}</span>`;
  return `<button type="button" class="${c}" data-fx-acct="${esc(ref.platform)}" data-fx-acct-handle="${esc(ref.handle)}" title="${esc(tip + '\nClick to see who can submit here.')}">${window.uiIcon('user')} ${esc(label)}</button>`;
  }
  function accountsLine(accts, ref) {
@@ -355,7 +349,7 @@
  // 30-90 days after publication). remind_at is a future unix time.
  // The reminder is a TAG you add to any finding (most useful on a reportable
  // one you want to revisit — e.g. a CVE a program only accepts 30-90 days
- // after publication). Unset + admin shows a quiet "Remind" add-chip; set
+ // after publication). Unset shows a quiet "Remind" add-chip; set
  // shows the countdown (6d / due). Either opens the quick picker on click
  // (see editRemind) — same one-click feel as the stage pill, no drawer needed.
  const REMIND_DAYS = [[7, '1 week'], [30, '30 days'], [60, '60 days'], [90, '90 days']];
@@ -458,9 +452,8 @@
  const root = document.getElementById('fx-root');
  if (!root) return;
  if (!root.dataset.wired) wire(root);
- // Syncing reports uses the admin's platform accounts.
  const syncBtn = document.getElementById('fx-sync-reports-btn');
- if (syncBtn) syncBtn.style.display = isAdmin() ? '' : 'none';
+ if (syncBtn) syncBtn.style.display = '';
  await Promise.all([loadEngine(), loadItems()]);
  // Deep link: ?id=<finding id>, or the scan key that Discord alerts carry
  // (old /triage?id=<key> links land here too).
@@ -479,7 +472,6 @@
  }
 
  async function loadEngine() {
- if (!isAdmin()) return;
  try {
  state.engine = await window.apiFetch('/api/triage/status');
  renderEngine(state.engine);
@@ -730,7 +722,6 @@
  if (pagerTop) pagerTop.innerHTML = '';
  return;
  }
- const admin = isAdmin();
  const edit = canEdit();
  const allSel = state.items.every((f) => state.selected.has(num(f.id)));
  const rows = state.items.map((f) => {
@@ -753,7 +744,7 @@
  ${reviewable ? `<button class="btn btn-ghost" type="button" data-fx-review="${id}">AI review</button>` : ''}
  ${edit ? `<button class="btn btn-ghost" type="button" data-fx-report="${id}">${f.report_md ? 'Report' : 'Draft'}</button>` : ''}
  ${edit ? `<button class="btn btn-ghost" type="button" data-fx-reflink="${id}" title="${f.report_ref ? 'Edit the report link' : 'Add the platform report link'}">${f.report_ref ? 'Edit link' : 'Add link'}</button>` : ''}
- ${admin ? `<button class="btn btn-ghost fx-del" type="button" data-fx-del="${id}" title="Delete this finding row" aria-label="Delete finding">${window.uiIcon('trash')}</button>` : ''}
+ <button class="btn btn-ghost fx-del" type="button" data-fx-del="${id}" title="Delete this finding row" aria-label="Delete finding">${window.uiIcon('trash')}</button>
  </div></td>
  </tr>`;
  }).join('');
@@ -762,12 +753,12 @@
  <span><b>${state.selected.size}</b> selected</span>
  <button type="button" class="btn btn-secondary" data-fx-selall>${allSel ? 'Deselect all' : 'Select all'}</button>
  <span class="grow"></span>
- ${admin ? '<button type="button" class="btn btn-primary" data-fx-bulkagent title="The AI agent validates each one with real tools">Validate with agent</button>' : ''}
+ <button type="button" class="btn btn-primary" data-fx-bulkagent title="The AI agent validates each one with real tools">Validate with agent</button>
  <button type="button" class="btn btn-ghost" data-fx-bulkreview>AI review</button>
  <select class="fx-bulkstatus" data-fx-bulkstage aria-label="Set label"><option value="">Set label…</option>${STAGES.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>
  <select class="fx-bulkstatus" data-fx-bulkremind aria-label="Remind about selected"><option value="">Remind…</option>${REMIND_DAYS.map(([dd, l]) => `<option value="${dd}">${esc(l)}</option>`).join('')}<option value="0">Clear reminder</option></select>
- ${admin ? `<button type="button" class="btn btn-ghost" data-fx-bulkdel style="color:var(--accent-red)">Delete ${state.selected.size}</button>` : ''}
- ${admin && num(state.total) > state.selected.size ? `<button type="button" class="btn btn-ghost" data-fx-delfiltered style="color:var(--accent-red)" title="Delete every finding the current filter matches, across all pages">Delete all ${num(state.total).toLocaleString()} matching</button>` : ''}
+ <button type="button" class="btn btn-ghost" data-fx-bulkdel style="color:var(--accent-red)">Delete ${state.selected.size}</button>
+ ${num(state.total) > state.selected.size ? `<button type="button" class="btn btn-ghost" data-fx-delfiltered style="color:var(--accent-red)" title="Delete every finding the current filter matches, across all pages">Delete all ${num(state.total).toLocaleString()} matching</button>` : ''}
  </div>` : ''}
  <div class="tri-table-wrap">
  <table class="tri-table">
@@ -1077,25 +1068,24 @@
 
  // ── Comments ─────────────────────────────────────────────────────────────
  // A per-finding thread (author · time · text), separate from the single
- // notes field. Reads are open to anyone who can open the finding; adding and
- // deleting are admin-only (the server enforces it too).
- function commentHTML(cm, admin) {
+ // notes field. Anyone who can open the finding reads, adds and deletes.
+ function commentHTML(cm) {
  const who = cm.author ? esc(cm.author) : 'you';
- const del = admin ? `<button type="button" class="fx-comment-del" data-act="comment-del" data-cid="${num(cm.id)}" title="Delete comment" aria-label="Delete comment">×</button>` : '';
+ const del = `<button type="button" class="fx-comment-del" data-act="comment-del" data-cid="${num(cm.id)}" title="Delete comment" aria-label="Delete comment">×</button>`;
  return `<div class="fx-comment" data-cid="${num(cm.id)}">
  <div class="fx-comment-meta"><b>${who}</b><span title="${esc(fmtTime(cm.created_at))}">${esc(relTime(cm.created_at))}</span>${del}</div>
  <div class="fx-comment-body">${esc(cm.body)}</div>
  </div>`;
  }
- function renderComments(list, admin) {
- const items = (list || []).map((cm) => commentHTML(cm, admin)).join('');
+ function renderComments(list) {
+ const items = (list || []).map((cm) => commentHTML(cm)).join('');
  return items || '<p class="tri-why fx-muted">No comments yet.</p>';
  }
- async function loadComments(id, listEl, admin) {
+ async function loadComments(id, listEl) {
  if (!listEl) return;
  try {
  const data = await window.apiFetch(`/api/findings/${encodeURIComponent(id)}/comments`);
- listEl.innerHTML = renderComments(data.comments || [], admin);
+ listEl.innerHTML = renderComments(data.comments || []);
  } catch (e) {
  listEl.innerHTML = `<p class="tri-why" style="color:var(--verdict-error)">${esc(e.message || e)}</p>`;
  }
@@ -1111,7 +1101,6 @@
  return;
  }
  document.getElementById('finding-detail-modal')?.remove();
- const admin = isAdmin();
  const edit = canEdit();
  const opener = document.activeElement;
  const v = aiInfo(f);
@@ -1178,13 +1167,13 @@
  <details class="tri-details"><summary>Scanner evidence</summary><pre>${esc(evidence || '—')}</pre></details>
  </div>
  <div class="tri-dfoot">
-   ${admin ? `<button type="button" class="btn btn-ghost fx-del" data-act="delete">Delete</button>` : ''}
+   <button type="button" class="btn btn-ghost fx-del" data-act="delete">Delete</button>
    <span class="grow"></span>
  ${edit ? `<button type="button" class="btn btn-ghost" data-act="agent">Ask the agent</button>` : ''}
- ${admin ? `<button type="button" class="btn btn-secondary" data-act="validate"${agentBusy(f) ? ' disabled' : ''}>${f.validation && f.validation.status === 'done' ? 'Re-validate' : 'Validate with agent'}</button>` : ''}
+ <button type="button" class="btn btn-secondary" data-act="validate"${agentBusy(f) ? ' disabled' : ''}>${f.validation && f.validation.status === 'done' ? 'Re-validate' : 'Validate with agent'}</button>
  ${edit ? `<button type="button" class="btn btn-secondary" data-act="review">${f.ai && a.status !== 'human' ? 'Re-review' : 'AI review'}</button>
  <button type="button" class="btn btn-primary" data-act="notify">${a.notified_at ? 'Resend to Discord' : 'Send to Discord'}</button>` : ''}
- ${admin ? `<button type="button" class="btn btn-submit" data-act="submit" title="File this report to the program">Submit ${window.uiIcon('external')}</button>` : ''}
+ <button type="button" class="btn btn-submit" data-act="submit" title="File this report to the program">Submit ${window.uiIcon('external')}</button>
  </div>
  </div>`;
 
@@ -1263,7 +1252,7 @@
  try {
  await window.apiPost(`/api/findings/${f.id}/comments`, { body });
  if (inp) inp.value = '';
- await loadComments(f.id, overlay.querySelector('#fx-comment-list'), admin);
+ await loadComments(f.id, overlay.querySelector('#fx-comment-list'));
  } catch (err) { window.showToast('error', 'Comment failed', err.message || String(err)); }
  finally { btn.disabled = false; }
  }
@@ -1271,13 +1260,13 @@
  if (!await window.uiConfirm('Delete this comment?')) return;
  try {
  await window.apiDelete(`/api/findings/${f.id}/comments/${num(btn.dataset.cid)}`);
- await loadComments(f.id, overlay.querySelector('#fx-comment-list'), admin);
+ await loadComments(f.id, overlay.querySelector('#fx-comment-list'));
  } catch (err) { window.showToast('error', 'Delete failed', err.message || String(err)); }
  }
  });
  document.addEventListener('keydown', onKey, true);
  document.body.appendChild(overlay);
- loadComments(f.id, overlay.querySelector('#fx-comment-list'), admin);
+ loadComments(f.id, overlay.querySelector('#fx-comment-list'));
  overlay.querySelector('[data-act="close"]').focus();
  }
 

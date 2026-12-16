@@ -31,10 +31,10 @@ async function renderPage(role, reportDetail) {
   return view.innerHTML;
 }
 
-test('members get no payload or report write controls', async () => {
+test('members get the payload and report write controls too', async () => {
   const member = await renderPage('member');
   for (const cls of ['id="bxss-new-payload"', 'bxss-edit', 'bxss-toggle', 'bxss-delete-payload', 'bxss-delete-report']) {
-    assert.ok(!member.includes(cls), `member sees ${cls}`);
+    assert.ok(member.includes(cls), `member lacks ${cls}`);
   }
   assert.ok(member.includes('bxss-copy-script'), 'members still copy the payload tags');
   const admin = await renderPage('admin');

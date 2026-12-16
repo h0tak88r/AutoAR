@@ -141,8 +141,7 @@
  }
  if (apiA) apiA.style.display = 'none';
  const r2DetailBtn = document.getElementById('scan-detail-r2-btn');
- // Members read every shared scan (and its R2 files) but rescan, edit and
- // delete only the scans they started.
+ // Members read, rescan, edit and delete every shared scan.
  const detailControl = typeof window.canControlScan === 'function'
  ? window.canControlScan(scan)
  : (!window.isAdminUser || window.isAdminUser());
@@ -177,8 +176,8 @@
  rescanDetailBtn._rescan = null;
  }
  }
- // Title/description edit: admins, and a member on a scan they started
- // (the Private switch inside stays admin-only).
+ // Title/description edit: anyone who can see the scan (the Private switch
+ // inside stays admin-only).
  const editDetailBtn = document.getElementById('scan-detail-edit-btn');
  if (editDetailBtn) {
  editDetailBtn.style.display = detailControl && typeof window.editScanMeta === 'function' ? 'inline-flex' : 'none';
@@ -190,14 +189,12 @@
  if (descEl) { descEl.textContent = u.description || ''; descEl.hidden = !u.description; }
  });
  }
- // AI Triage: admin-only (the endpoint is requireAdmin) and only once the scan
- // has stopped, so the model never reviews a half-written result set.
+ // AI Triage: only once the scan has stopped, so the model never reviews a
+ // half-written result set.
  const triageDetailBtn = document.getElementById('scan-detail-triage-btn');
  if (triageDetailBtn) {
  const isActive = /running|starting|paused|cancelling/i.test(stat);
- const me = window.state && window.state._me;
- const admin = !me || me.role === 'admin';
- if (admin && !isActive && typeof window.triageScan === 'function') {
+ if (!isActive && typeof window.triageScan === 'function') {
  triageDetailBtn.style.display = 'inline-flex';
  triageDetailBtn.onclick = () => window.triageScan(scanId);
  } else {
@@ -1308,7 +1305,6 @@
  const exportJsonBtn = root.querySelector('#recon-export-all-json');
  const reportAiBtn = root.querySelector('#recon-report-selected-ai');
  // /api/findings/report-batch is refused for members.
- if (reportAiBtn && window.isAdminUser && !window.isAdminUser()) reportAiBtn.style.display = 'none';
  const exportCsvBtn = document.getElementById('scan-detail-export-csv-btn');
  if (copyTsvBtn) {
  copyTsvBtn.addEventListener('click', async () => {

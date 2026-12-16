@@ -43,18 +43,30 @@ const capFinalNudge = "You've reached the step limit — no more tools are avail
 // gets the member tool set only.
 type ToolFunc func(caller Caller, name string, args map[string]any) string
 
-// Caller is who started a turn. An admin's agent (and the validation agent,
-// which only admins start) has the full tool menu; a member's agent has the
-// platform tools a member may use and no shell or workspace files: the shell
-// runs inside the server container, where scan output and other users'
-// processes are readable.
+// Caller is who started a turn. An admin's agent has the full tool menu; a
+// member's agent has the platform tools a member may use and no shell or
+// workspace files: the shell runs inside the server container, where scan
+// output and other users' processes are readable. The validation agent
+// (Validator) has the member platform tools plus the sandboxed shell.
 type Caller struct {
 	Role string // "admin" or "member"; anything else counts as member
 	User string
+	// Shell gives a non-admin caller the sandboxed shell and workspace files
+	// (the validation agent: it must replay requests with curl) while its
+	// platform tools stay the member set.
+	Shell bool
 }
 
 // Admin is the caller for admin turns and internal runs.
 var Admin = Caller{Role: "admin"}
+
+// Validator is the finding-validation agent, which members start too: the
+// member platform tools (no settings, keys, credentials or money) plus the
+// sandboxed shell (no inherited environment, runs as nobody).
+var Validator = Caller{Role: "member", User: "validator", Shell: true}
+
+// hasShell reports whether the caller may use the shell and workspace files.
+func (c Caller) hasShell() bool { return c.IsAdmin() || c.Shell }
 
 // IsAdmin reports whether the caller has the full tool menu.
 func (c Caller) IsAdmin() bool { return c.Role == "admin" }
@@ -254,7 +266,7 @@ var agentTools = []brain.ToolDef{
 
 // toolsFor is the tool menu declared to the model for a caller.
 func toolsFor(caller Caller) []brain.ToolDef {
-	if caller.IsAdmin() {
+	if caller.hasShell() {
 		return agentTools
 	}
 	out := make([]brain.ToolDef, 0, len(agentTools))
@@ -412,7 +424,7 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 
 func execute(s *Session, caller Caller, tool string, args map[string]any) string {
 	str := func(k string) string { v, _ := args[k].(string); return v }
-	if !caller.IsAdmin() && memberBlockedTools[tool] {
+	if !caller.hasShell() && memberBlockedTools[tool] {
 		return "error: " + tool + " is not available in a member's chat (no shell or workspace files); use the platform tools"
 	}
 	switch tool {

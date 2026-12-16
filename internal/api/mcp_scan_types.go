@@ -21,8 +21,8 @@ import (
 )
 
 // mcpScanActor is the initiator recorded for scans an admin MCP token
-// launches; mcpMemberScanActor for a member token's, so a member token can
-// control its own launches and not the admin's.
+// launches; mcpMemberScanActor for a member token's (shown as who started
+// the scan).
 const (
 	mcpScanActor       = "mcp"
 	mcpMemberScanActor = "mcp-member"

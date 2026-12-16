@@ -126,7 +126,8 @@ func TestShortJWTSecretIgnored(t *testing.T) {
 	}
 }
 
-// A3: admin-only data routes 403 for viewers on the real route table.
+// A3: Settings, Money and secret routes 403 for viewers (members) on the real
+// route table; every other feature is open to them.
 func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 	setupUsersTestDB(t)
 	mustCreateUser(t, "adm", "adm-pass-12", roleAdmin)
@@ -135,16 +136,13 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 	viewerTok, _ := issueLocalJWTWithRole("vwr", roleViewer)
 	r := SetupAPI()
 
-	// Admin-only whatever the dashboard opens to members: stored secrets,
-	// money, deletes and admin actions.
+	// Admin-only: Settings, Money and stored secrets.
 	for _, rt := range []struct{ method, path string }{
-		{http.MethodPost, "/api/r2/delete"},
-		{http.MethodPost, "/api/report-templates"},
-		{http.MethodPost, "/api/report-templates/import"},
-		{http.MethodDelete, "/api/report-templates/some-name"},
 		{http.MethodGet, "/api/system/limits"},
-		{http.MethodGet, "/api/scope/debug"},
 		{http.MethodPost, "/api/settings"},
+		{http.MethodGet, "/api/users"},
+		{http.MethodGet, "/api/credentials"},
+		{http.MethodGet, "/api/accounts"},
 		{http.MethodGet, "/api/money"},
 		{http.MethodPost, "/api/money/sync-binance"},
 		{http.MethodPost, "/api/money/sync-bybit"},
@@ -153,16 +151,25 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodPost, "/api/money/sync-egx"},
 		{http.MethodPost, "/api/money/import-qnb"},
 		{http.MethodPost, "/api/money/import-csv"},
-		{http.MethodPost, "/api/tasks/abc/delete"},
-		{http.MethodPost, "/api/tasks/abc/notes/def/delete"},
 		{http.MethodPost, "/api/accounts/1/money-share"},
-		{http.MethodPost, "/api/pocday/CVE-2026-1234/run"},
-		{http.MethodPost, "/api/pocday/CVE-2026-1234/approve"},
-		{http.MethodPost, "/api/pocday/CVE-2026-1234/reject"},
-		{http.MethodPut, "/api/pocday/settings"},
 	} {
 		if w := req(t, r, rt.method, rt.path, viewerTok, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s = %d, want 403", rt.method, rt.path, w.Code)
+		}
+	}
+	// Open to members: these reach their handler (any status but 403).
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/api/report-templates"},
+		{http.MethodPost, "/api/report-templates/import"},
+		{http.MethodDelete, "/api/report-templates/some-name"},
+		{http.MethodGet, "/api/scope/debug"},
+		{http.MethodPost, "/api/tasks/abc/delete"},
+		{http.MethodPost, "/api/tasks/abc/notes/def/delete"},
+		{http.MethodPost, "/api/pocday/CVE-2026-1234/approve"},
+		{http.MethodPost, "/api/pocday/CVE-2026-1234/reject"},
+	} {
+		if w := req(t, r, rt.method, rt.path, viewerTok, map[string]string{}); w.Code == http.StatusForbidden {
+			t.Errorf("viewer %s %s = 403, want it open to members: %s", rt.method, rt.path, w.Body.String())
 		}
 	}
 	if w := req(t, r, http.MethodGet, "/api/system/limits", adminTok, nil); w.Code != http.StatusOK {
@@ -500,15 +507,16 @@ func TestLastAdminGuardSerialized(t *testing.T) {
 	}
 }
 
-// A13: only the exact "admin" role may mutate or pass requireAdmin.
+// A13: only the exact "admin" role passes requireAdmin; an unknown role is a
+// member (writes outside Settings/Money/secrets, never the admin routes).
 func TestRoleAllowlist(t *testing.T) {
 	setupUsersTestDB(t)
 	mustCreateUser(t, "adm", "adm-pass-12", roleAdmin)
 	mustCreateUser(t, "odd", "odd-pass-123", "Viewer") // mis-cased / unknown role
 	tok, _ := issueLocalJWTWithRole("odd", "")
 	r := buildAuthEngine()
-	if w := req(t, r, http.MethodPost, "/api/ping", tok, map[string]string{}); w.Code != http.StatusForbidden {
-		t.Errorf("unknown role POST = %d, want 403", w.Code)
+	if w := req(t, r, http.MethodPost, "/api/ping", tok, map[string]string{}); w.Code != http.StatusOK {
+		t.Errorf("unknown role POST = %d, want 200 (member)", w.Code)
 	}
 	if w := req(t, r, http.MethodGet, "/api/users", tok, nil); w.Code != http.StatusForbidden {
 		t.Errorf("unknown role GET /api/users = %d, want 403", w.Code)

@@ -282,9 +282,9 @@ func TestViewerReadOnlyAndAdminGate(t *testing.T) {
 	if w := req(t, r, http.MethodGet, "/api/ping", viewerTok, nil); w.Code != 200 {
 		t.Errorf("viewer GET /api/ping = %d, want 200", w.Code)
 	}
-	// Viewer cannot mutate (read-only enforcement in the auth middleware).
-	if w := req(t, r, http.MethodPost, "/api/ping", viewerTok, map[string]string{}); w.Code != http.StatusForbidden {
-		t.Errorf("viewer POST /api/ping = %d, want 403", w.Code)
+	// A legacy viewer row is a member: it writes outside Settings/Money/secrets.
+	if w := req(t, r, http.MethodPost, "/api/ping", viewerTok, map[string]string{}); w.Code != 200 {
+		t.Errorf("viewer POST /api/ping = %d, want 200", w.Code)
 	}
 	// Viewer cannot list users (admin-gated), even though it's a GET.
 	if w := req(t, r, http.MethodGet, "/api/users", viewerTok, nil); w.Code != http.StatusForbidden {
@@ -323,10 +323,10 @@ func TestMemberCanLaunchScans(t *testing.T) {
 			t.Errorf("member POST %s = %d, want 200", path, w.Code)
 		}
 	}
-	// But not destructive management or the admin's platform accounts.
+	// Bulk management and submitting are theirs too (not the role gate).
 	for _, path := range []string{"/api/scans/bulk-delete", "/api/findings/bulk-delete", "/api/findings/7/submit"} {
-		if w := req(t, r, http.MethodPost, path, memberTok, map[string]string{}); w.Code != http.StatusForbidden {
-			t.Errorf("member POST %s = %d, want 403", path, w.Code)
+		if w := req(t, r, http.MethodPost, path, memberTok, map[string]string{}); w.Code == http.StatusForbidden {
+			t.Errorf("member POST %s = 403, want it open", path)
 		}
 	}
 	// Port scans run, and the port listing (Port Surface page) is readable.

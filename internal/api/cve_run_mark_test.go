@@ -12,8 +12,8 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// The admin marks a CVE ran or not run from the CVE Radar or over MCP; members
-// cannot, and the mark changes the run state everything else reads.
+// Admins and members mark a CVE ran or not run from the CVE Radar or over MCP,
+// and the mark changes the run state everything else reads.
 func TestCVERunMark(t *testing.T) {
 	withTestSQLite(t)
 	if err := db.UpsertCVE(db.CVERecord{CVEID: "CVE-2026-8101", CVSSScore: 9, AttackVector: "Network"}); err != nil {
@@ -21,7 +21,7 @@ func TestCVERunMark(t *testing.T) {
 	}
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set("auth_role", c.GetHeader("X-Test-Role")); c.Next() })
-	r.PATCH("/api/cves/:id/run", requireAdmin(), apiSetCVERunMark)
+	r.PATCH("/api/cves/:id/run", apiSetCVERunMark) // as in api.go: open to members
 	patch := func(role, body string) (int, string) {
 		req := httptest.NewRequest(http.MethodPatch, "/api/cves/cve-2026-8101/run", bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -33,8 +33,8 @@ func TestCVERunMark(t *testing.T) {
 	if code, body := patch(roleAdmin, `{"mark":"ran"}`); code != http.StatusOK || !strings.Contains(body, `"run_state":"ran"`) {
 		t.Fatalf("admin mark ran: %d %s", code, body)
 	}
-	if code, _ := patch(roleMember, `{"mark":"never"}`); code != http.StatusForbidden {
-		t.Fatalf("member mark: %d", code)
+	if code, body := patch(roleMember, `{"mark":"never"}`); code != http.StatusOK || !strings.Contains(body, `"run_state":"never"`) {
+		t.Fatalf("member mark: %d %s", code, body)
 	}
 	if code, _ := patch(roleAdmin, `{"mark":"maybe"}`); code != http.StatusBadRequest {
 		t.Fatalf("bad mark: %d", code)
@@ -43,7 +43,7 @@ func TestCVERunMark(t *testing.T) {
 		t.Fatalf("admin clear: %d %s", code, body)
 	}
 
-	if text := resText(mcpCallToolRole(mcpRoleMember, "cves", map[string]any{"action": "mark", "cve": "CVE-2026-8101", "mark": "ran"})); !strings.Contains(text, "admin-only") {
+	if text := resText(mcpCallToolRole(mcpRoleMember, "cves", map[string]any{"action": "mark", "cve": "CVE-2026-8101", "mark": "never"})); !strings.Contains(text, "run state: never") {
 		t.Fatalf("member MCP mark: %s", text)
 	}
 	if text := resText(mcpCallToolRole(mcpRoleAdmin, "cves", map[string]any{"action": "mark", "cve": "CVE-2026-8101", "mark": "ran"})); !strings.Contains(text, "run state: ran") {

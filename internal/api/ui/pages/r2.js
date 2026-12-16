@@ -47,10 +47,9 @@
 
  const { prefix, dirs, files } = window.state.r2;
  if (pathEl) pathEl.textContent = '/' + (prefix || '');
- // Members browse and download; deleting is the admin's (POST /api/r2/delete
- // is requireAdmin), so members get no Del buttons or selection boxes.
- const admin = !window.isAdminUser || window.isAdminUser();
- const delPrefixBtn = (d) => (admin ? `<button type="button" class="r2-row-action" title="Delete folder" aria-label="Delete folder" data-r2-del-prefix="${escAttr(d)}">Del</button>` : '');
+ // Members delete too; the server never lets them reach private scans'
+ // objects or backups (they are not even listed for them).
+ const delPrefixBtn = (d) => (`<button type="button" class="r2-row-action" title="Delete folder" aria-label="Delete folder" data-r2-del-prefix="${escAttr(d)}">Del</button>`);
 
  // Tree — root always + current dirs. R2 keys/prefixes embed scan targets, so
  // they ride in data-* attributes and a delegated listener (wireR2Clicks) reads
@@ -92,7 +91,7 @@
  (dirs || []).forEach(d => {
  const name = d.replace(prefix, '').replace(/\/$/, '');
  html += `<div class="r2-file-row r2-file-row-dir" data-r2-prefix="${escAttr(d)}">
- ${admin ? `<input type="checkbox" class="r2-row-cb" data-r2-prefix="${escAttr(d)}" onclick="event.stopPropagation()" title="Select for bulk delete" />` : ''}
+ <input type="checkbox" class="r2-row-cb" data-r2-prefix="${escAttr(d)}" onclick="event.stopPropagation()" title="Select for bulk delete" />
  <span class="r2-file-icon r2-file-row-nav" data-r2-nav="${escAttr(d)}"></span>
  <span class="r2-file-name r2-file-row-nav" data-r2-nav="${escAttr(d)}">${esc(name || d)}/</span>
  <span class="r2-file-size">—</span>
@@ -105,12 +104,12 @@
  const name = f.key.replace(prefix, '');
  const ext = name.split('.').pop().toLowerCase();
  html += `<div class="r2-file-row" data-r2-key="${escAttr(f.key)}">
- ${admin ? `<input type="checkbox" class="r2-row-cb" data-r2-key="${escAttr(f.key)}" onclick="event.stopPropagation()" title="Select for bulk delete" />` : ''}
+ <input type="checkbox" class="r2-row-cb" data-r2-key="${escAttr(f.key)}" onclick="event.stopPropagation()" title="Select for bulk delete" />
  <span class="r2-file-icon">${fileIcon(ext)}</span>
  <span class="r2-file-name" title="${esc(f.key)}">${esc(name)}</span>
  <span class="r2-file-size">${fmtSize(f.size)}</span>
  <span class="r2-file-date">${fmtDate(f.last_modified)}</span>
- ${admin ? `<button type="button" class="r2-row-action" title="Delete file" aria-label="Delete file" data-r2-del-key="${escAttr(f.key)}">Del</button>` : ''}
+ <button type="button" class="r2-row-action" title="Delete file" aria-label="Delete file" data-r2-del-key="${escAttr(f.key)}">Del</button>
  <button type="button" class="r2-download-btn" title="Download" aria-label="Download" data-r2-dl-key="${escAttr(f.key)}"></button>
  </div>`;
  });
@@ -193,7 +192,6 @@
  });
 
  document.addEventListener('contextmenu', (e) => {
- if (window.isAdminUser && !window.isAdminUser()) return; // the menu only deletes
  const row = e.target.closest('.r2-file-row[data-r2-prefix], .r2-file-row[data-r2-key], .r2-tree-item[data-r2-prefix]');
  if (!row || !document.getElementById('view-r2')?.contains(row)) return;
  e.preventDefault();

@@ -45,7 +45,7 @@
   el.innerHTML = `
    <div class="view-header" style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap">
     <h2 style="margin:0;font-size:18px;font-weight:600">Blind XSS</h2>
-    ${isAdmin() ? '<button class="btn btn-primary btn-sm" id="bxss-new-payload">+ New Payload</button>' : ''}
+    <button class="btn btn-primary btn-sm" id="bxss-new-payload">+ New Payload</button>
    </div>
    <div style="display:grid;grid-template-columns:340px 1fr;gap:16px;min-height:400px">
     <div>
@@ -79,7 +79,7 @@
  }
 
  function renderPayloadsList() {
-  if (!payloads.length) return `<p style="color:var(--text-muted);font-size:13px">${isAdmin() ? 'No payloads yet. Create one to get started.' : 'No payloads yet. An admin creates them.'}</p>`;
+  if (!payloads.length) return `<p style="color:var(--text-muted);font-size:13px">No payloads yet. Create one to get started.</p>`;
   return payloads.map(p => {
    const baseURL = `${location.origin}/bxss/p/${encodeURIComponent(p.id)}`;
    return `<div class="bxss-payload-card" data-id="${esc(p.id)}" style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;cursor:pointer;transition:background .15s">
@@ -92,9 +92,9 @@
      <button class="btn btn-ghost btn-xs bxss-copy-script" data-url="${esc(baseURL)}" title="Copy script tag">Script</button>
      <button class="btn btn-ghost btn-xs bxss-copy-img" data-url="${esc(baseURL)}" title="Copy img tag">Img</button>
      <button class="btn btn-ghost btn-xs bxss-copy-url" data-url="${esc(baseURL)}" title="Copy URL">URL</button>
-     ${isAdmin() ? `<button class="btn btn-ghost btn-xs bxss-edit" data-id="${esc(p.id)}" title="Edit">Edit</button>
+     <button class="btn btn-ghost btn-xs bxss-edit" data-id="${esc(p.id)}" title="Edit">Edit</button>
      <button class="btn btn-ghost btn-xs bxss-toggle" data-id="${esc(p.id)}" title="${p.paused ? 'Resume' : 'Pause'}">${p.paused ? 'Resume' : 'Pause'}</button>
-     <button class="btn btn-ghost btn-xs bxss-delete-payload" data-id="${esc(p.id)}" title="Delete" style="color:var(--danger)">Del</button>` : ''}
+     <button class="btn btn-ghost btn-xs bxss-delete-payload" data-id="${esc(p.id)}" title="Delete" style="color:var(--danger)">Del</button>
     </div>
    </div>`;
   }).join('');
@@ -108,7 +108,7 @@
     <span style="color:var(--text-muted);white-space:nowrap">${esc(r.payload_name || r.payload_id)}</span>
     ${r.is_duplicate ? '<span class="badge badge-muted" style="font-size:10px">Dup</span>' : ''}
     <span style="color:var(--text-muted);white-space:nowrap;font-size:11px">${timeAgo(r.created_at)}</span>
-    ${isAdmin() ? `<button class="btn btn-ghost btn-xs bxss-delete-report" data-id="${esc(r.id)}" style="color:var(--danger)" title="Delete">x</button>` : ''}
+    <button class="btn btn-ghost btn-xs bxss-delete-report" data-id="${esc(r.id)}" style="color:var(--danger)" title="Delete">x</button>
    </div>`).join('')}</div>`;
  }
 
@@ -322,8 +322,8 @@
   return typeof v === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/.test(v);
  }
 
- // Members read payloads and reports (captured secrets masked server-side);
- // creating, editing, pausing and deleting are the admin's.
+ // Members create, edit, pause and delete payloads and reports like the
+ // admin; only the captured cookies and storage stay masked for them.
  function isAdmin() { return typeof window.isAdminUser !== 'function' || window.isAdminUser(); }
 
  window.loadBlindXSSPage = loadBlindXSSPage;

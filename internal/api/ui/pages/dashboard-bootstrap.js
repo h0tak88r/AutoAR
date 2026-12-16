@@ -5,7 +5,7 @@
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
  // Member-restricted views: only Money Management. Members see every other
-// page — scans (all of them; they stop, edit and delete only their own),
+// page and use every feature on it — scans (they stop, edit and delete any),
 // Findings, triage, Programs, Platforms, assets, CVE Radar, Monitor, R2,
 // Report Templates, Tasks, Coverage, Blind XSS (captured cookies and storage
 // masked) and the AI agent. An admin's private scans, and everything that
@@ -15,23 +15,18 @@ const MEMBER_HIDDEN_VIEWS = ['money'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not
-// loaded. Pages use it to drop controls the server refuses for members (bulk
-// scan delete, R2 delete, domain delete, admin actions), instead of showing a
-// button that always ends in a 403 toast.
+// loaded. Pages use it only for what stays the admin's: Settings, Money
+// Management and the stored secrets (platform logins, program credentials,
+// API keys), plus the Private switch on scans.
 window.isAdminUser = () => {
  const me = window.state && window.state._me;
  return !me || me.role === 'admin';
 };
 
 // canControlScan: may the signed-in user stop, pause, resume, rescan, edit or
-// delete this scan? Admins any scan; a member only the scans they started
-// (created_by is their username) — the server answers 403 otherwise.
-window.canControlScan = (s) => {
- if (window.isAdminUser()) return true;
- const me = window.state && window.state._me;
- const by = s && (s.created_by || s.CreatedBy);
- return !!(me && me.username && by && by === me.username);
-};
+// delete this scan? Everyone may, on every scan they can see (a member never
+// sees the admin's private scans).
+window.canControlScan = (s) => !!s;
 
 function applyRoleNav(me) {
  const isAdmin = !!(me && me.role === 'admin');
@@ -48,11 +43,10 @@ function applyRoleNav(me) {
  ['targets', 'cve-radar', 'ports', 'triage', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
 
- // Static controls on member-visible pages whose API refuses members: the
- // CNAME retry / subdomain import (POSTs fail the read-only check) and the
- // admin actions of Program lookup and Report Templates.
+ // Static controls that an earlier build hid from members: every one of
+ // them is the team's now.
  ['retry-cnames-btn', 'import-subs-btn', 'plookup-sync-btn',
- 'report-templates-import-btn', 'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => show(document.getElementById(id), isAdmin));
+ 'report-templates-import-btn', 'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => show(document.getElementById(id), true));
  }
 
  // Drop everything the previous session loaded that a different user must not

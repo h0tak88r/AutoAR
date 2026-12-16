@@ -141,8 +141,9 @@ test('plain tasks and engagements: kind filter, legacy cards, task chip', () => 
   assert.match(cardHTML(tasks[0]), /tk-plat-h1/);
 });
 
-test('members get no card or note Delete (the server refuses both)', () => {
+test('everyone gets the card and note Delete', () => {
   const src = read('pages/tasks.js');
-  assert.match(src, /\$\{isAdmin\(\) \? `<button type="button" class="btn btn-ghost tk-danger" data-tk="delete">/);
-  assert.match(src, /\$\{isAdmin\(\) \? `<button type="button" class="tk-icon-btn" data-tk-del-note=/);
+  assert.match(src, /<button type="button" class="btn btn-ghost tk-danger" data-tk="delete">/);
+  assert.match(src, /<button type="button" class="tk-icon-btn" data-tk-del-note=/);
+  assert.doesNotMatch(src, /isAdmin\(\)/);
 });
