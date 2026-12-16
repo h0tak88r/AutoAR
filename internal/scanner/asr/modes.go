@@ -44,8 +44,10 @@ func RunMode2(ctx context.Context, opts Options) error {
 
 	// 1. TLS Probing
 	opts.Progress("Starting TLS probing")
-	tlsClient, _ := tls.NewClient(opts.Threads)
-	tlsSubs, err := tlsClient.Probe(ctx, opts.Domain)
+	tlsSubs, err := probeTLS(ctx, opts)
+	if err != nil {
+		warn("[ASR] TLS probing failed for %s: %v", opts.Domain, err)
+	}
 	if err == nil {
 		opts.Progress(fmt.Sprintf("Found %d subdomains via TLS", len(tlsSubs)))
 		allSubdomains = append(allSubdomains, tlsSubs...)
@@ -55,7 +57,10 @@ func RunMode2(ctx context.Context, opts Options) error {
 	if opts.Wordlist != "" {
 		opts.Progress("Starting DNS bruteforce (using puredns)")
 		dnsClient, _ := dns_asr.NewClientWithResolverFile(opts.Resolvers, opts.Threads)
-		bruteSubs, _ := dnsClient.BruteforceWithWordlistFile(ctx, opts.Domain, opts.Wordlist, opts.Threads)
+		bruteSubs, bruteErr := dnsClient.BruteforceWithWordlistFile(ctx, opts.Domain, opts.Wordlist, opts.Threads)
+		if bruteErr != nil {
+			warn("[ASR] DNS brute force failed for %s: %v", opts.Domain, bruteErr)
+		}
 		opts.Progress(fmt.Sprintf("Found %d subdomains via DNS bruteforce", len(bruteSubs)))
 		allSubdomains = append(allSubdomains, bruteSubs...)
 	}
@@ -90,8 +95,10 @@ func RunMode3(ctx context.Context, opts Options) error {
 
 	// 2. TLS Probing
 	opts.Progress("Starting TLS probing")
-	tlsClient, _ := tls.NewClient(opts.Threads)
-	tlsSubs, _ := tlsClient.Probe(ctx, opts.Domain)
+	tlsSubs, err := probeTLS(ctx, opts)
+	if err != nil {
+		warn("[ASR] TLS probing failed for %s: %v", opts.Domain, err)
+	}
 	opts.Progress(fmt.Sprintf("Found %d subdomains via TLS certificate probing", len(tlsSubs)))
 	allSubdomains = append(allSubdomains, tlsSubs...)
 
@@ -99,7 +106,10 @@ func RunMode3(ctx context.Context, opts Options) error {
 	if opts.Wordlist != "" {
 		opts.Progress("Starting DNS bruteforce (using puredns)")
 		dnsClient, _ := dns_asr.NewClientWithResolverFile(opts.Resolvers, opts.Threads)
-		bruteSubs, _ := dnsClient.BruteforceWithWordlistFile(ctx, opts.Domain, opts.Wordlist, opts.Threads)
+		bruteSubs, bruteErr := dnsClient.BruteforceWithWordlistFile(ctx, opts.Domain, opts.Wordlist, opts.Threads)
+		if bruteErr != nil {
+			warn("[ASR] DNS brute force failed for %s: %v", opts.Domain, bruteErr)
+		}
 		opts.Progress(fmt.Sprintf("Found %d subdomains via DNS bruteforce", len(bruteSubs)))
 		allSubdomains = append(allSubdomains, bruteSubs...)
 	}
@@ -151,8 +161,10 @@ func RunMode4(ctx context.Context, opts Options) error {
 
 	// 2. TLS Probing
 	opts.Progress("Starting TLS probing")
-	tlsClient, _ := tls.NewClient(opts.Threads)
-	tlsSubs, _ := tlsClient.Probe(ctx, opts.Domain)
+	tlsSubs, err := probeTLS(ctx, opts)
+	if err != nil {
+		warn("[ASR] TLS probing failed for %s: %v", opts.Domain, err)
+	}
 	opts.Progress(fmt.Sprintf("Found %d subdomains via TLS certificate probing", len(tlsSubs)))
 	allSubdomains = append(allSubdomains, tlsSubs...)
 
@@ -201,8 +213,10 @@ func RunMode5(ctx context.Context, opts Options) error {
 
 	// 2. TLS Probing
 	opts.Progress("Starting TLS probing")
-	tlsClient, _ := tls.NewClient(opts.Threads)
-	tlsSubs, _ := tlsClient.Probe(ctx, opts.Domain)
+	tlsSubs, err := probeTLS(ctx, opts)
+	if err != nil {
+		warn("[ASR] TLS probing failed for %s: %v", opts.Domain, err)
+	}
 	opts.Progress(fmt.Sprintf("Found %d subdomains via TLS certificate probing", len(tlsSubs)))
 	allSubdomains = append(allSubdomains, tlsSubs...)
 
@@ -210,7 +224,10 @@ func RunMode5(ctx context.Context, opts Options) error {
 	if opts.Wordlist != "" {
 		opts.Progress("Starting DNS bruteforce (using puredns)")
 		dnsClient, _ := dns_asr.NewClientWithResolverFile(opts.Resolvers, opts.Threads)
-		bruteSubs, _ := dnsClient.BruteforceWithWordlistFile(ctx, opts.Domain, opts.Wordlist, opts.Threads)
+		bruteSubs, bruteErr := dnsClient.BruteforceWithWordlistFile(ctx, opts.Domain, opts.Wordlist, opts.Threads)
+		if bruteErr != nil {
+			warn("[ASR] DNS brute force failed for %s: %v", opts.Domain, bruteErr)
+		}
 		opts.Progress(fmt.Sprintf("Found %d subdomains via DNS bruteforce", len(bruteSubs)))
 		allSubdomains = append(allSubdomains, bruteSubs...)
 	}
@@ -253,4 +270,19 @@ func RunMode5(ctx context.Context, opts Options) error {
 	allSubdomains = deduplicate(allSubdomains)
 
 	return utils.WriteLines(filepath.Join(domainDir, "asr_results_mode5.txt"), allSubdomains)
+}
+
+// warn logs a problem in the scan's log and counts it as a scan warning.
+func warn(format string, args ...interface{}) {
+	utils.RecordScanWarning(utils.GetCurrentScanID(), format, args...)
+}
+
+// probeTLS runs the TLS certificate probe; a client that cannot be built is
+// an error, not a nil client to call.
+func probeTLS(ctx context.Context, opts Options) ([]string, error) {
+	c, err := tls.NewClient(opts.Threads)
+	if err != nil || c == nil {
+		return nil, fmt.Errorf("tls client: %v", err)
+	}
+	return c.Probe(ctx, opts.Domain)
 }

@@ -980,7 +980,7 @@ func runNSTakeover(domainDir, findingsDir, subsFile string) error {
 	for provider, fingerprint := range providers {
 		re, err := regexp.Compile("(?i)" + fingerprint)
 		if err != nil {
-			logger.GetLogger().Infof("[WARN] Skipping provider %q: bad fingerprint %q: %v", provider, fingerprint, err)
+			utils.RecordScanWarning(utils.GetCurrentScanID(), "[WARN] Skipping provider %q: bad fingerprint %q: %v", provider, fingerprint, err)
 			continue
 		}
 		providerFPs = append(providerFPs, providerFP{name: provider, re: re})
@@ -1496,21 +1496,20 @@ func loadVulnerableProviders() map[string]string {
 	// 1. Try to load from database first
 	dbProviders, err := db.ListVulnerableDNSProviders()
 	if err == nil && len(dbProviders) > 0 {
+		for name, fp := range dbProviders {
+			if fixed := repairFingerprint(name, fp); fixed != fp {
+				logger.GetLogger().Infof("[INFO] Repaired DNS provider fingerprint %q: %q -> %q", name, fp, fixed)
+				dbProviders[name] = fixed
+				if err := db.AddVulnerableDNSProvider(name, fixed); err != nil {
+					logger.GetLogger().Infof("[WARN] Failed to save repaired fingerprint for %s: %v", name, err)
+				}
+			}
+		}
 		return dbProviders
 	}
 
 	providers := make(map[string]string)
-
-	// Default hardcoded list as ultimate fallback
-	fallback := map[string]string{
-		"Azure DNS":    "azure-dns",
-		"AWS Route53":  "awsdns",
-		"DNSimple":     "dnsimple",
-		"DigitalOcean": "digitalocean",
-		"Linode":       "linode",
-		"Netlify":      "netlify",
-		"Vercel":       "vercel|zeit",
-	}
+	fallback := fallbackDNSProviders
 
 	path := filepath.Join(utils.GetRootDir(), "can-itake-over-dns.md")
 	file, err := os.Open(path)
@@ -1532,7 +1531,11 @@ func loadVulnerableProviders() map[string]string {
 			continue
 		}
 		if startParsing && strings.HasPrefix(line, "|") {
-			parts := strings.Split(line, "|")
+			// "\|" is a pipe inside a cell (regex alternation), not a column.
+			parts := strings.Split(strings.ReplaceAll(line, `\|`, "\x00"), "|")
+			for i := range parts {
+				parts[i] = strings.ReplaceAll(parts[i], "\x00", "|")
+			}
 			if len(parts) >= 4 {
 				provider := strings.TrimSpace(parts[1])
 				provider = strings.ReplaceAll(provider, "**", "")
@@ -1562,4 +1565,34 @@ func loadVulnerableProviders() map[string]string {
 	}
 
 	return providers
+}
+
+// fallbackDNSProviders is the built-in provider list, used when neither the
+// database nor the markdown grid is available.
+var fallbackDNSProviders = map[string]string{
+	"Azure DNS":    "azure-dns",
+	"AWS Route53":  "awsdns",
+	"DNSimple":     "dnsimple",
+	"DigitalOcean": "digitalocean",
+	"Linode":       "linode",
+	"Netlify":      "netlify",
+	"Vercel":       "vercel|zeit",
+}
+
+// repairFingerprint fixes rows seeded by the old grid parser, which split
+// cells on every "|" including the escaped "\|" used for alternation. That
+// left fingerprints such as `awsdns-.*\.com\` with a trailing backslash, which
+// does not compile, so the provider was skipped on every scan. The cut-off
+// alternatives are lost; the built-in pattern for the provider, when there is
+// one, is added back in their place.
+func repairFingerprint(name, fp string) string {
+	trailing := len(fp) - len(strings.TrimRight(fp, `\`))
+	if trailing%2 == 0 {
+		return fp
+	}
+	fixed := fp[:len(fp)-1]
+	if fb, ok := fallbackDNSProviders[name]; ok {
+		fixed += "|" + fb
+	}
+	return fixed
 }

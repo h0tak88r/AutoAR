@@ -394,7 +394,12 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 	// Track successful completion
 	metrics.IncrementCompletedScans()
 
-	// Cleanup: Remove local files after all phases complete and files are sent
+	// Cleanup: Remove local files after all phases complete and files are sent,
+	// unless another scan on the same root domain still uses them.
+	if other, busy := utils.OtherActiveScan(parentScanID, rootDomain); busy {
+		logger.GetLogger().Infof("[INFO] Keeping %s and the shared module directories: scan %s on %s is still active", domainDir, other, rootDomain)
+		return &Result{Subdomain: subdomain}, outcome
+	}
 	utils.Log.WithField("subdomain", subdomain).Info("Cleaning up subdomain directory")
 	// Wait a moment to ensure all file operations complete
 	time.Sleep(2 * time.Second)

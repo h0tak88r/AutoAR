@@ -147,6 +147,9 @@ func CollectURLs(domain string, threads int, skipSubdomainEnum bool) (*Result, e
 			allURLs, _ := readLines(allFile)
 			jsURLs, _ := readLines(jsFile)
 			logger.GetLogger().Infof("[INFO] Using existing URLs for %s (%d total URLs, %d JS URLs)", dirDomain, len(allURLs), len(jsURLs))
+			// The scan's own results are the JSON files a fresh run writes; a
+			// reuse wrote none, so the scan showed no URLs.
+			writeURLsJSON(dirDomain, allURLs, jsURLs, FilterInterestingURLs(allURLs))
 			return &Result{
 				Domain:    dirDomain,
 				Threads:   threads,
@@ -228,26 +231,7 @@ func CollectURLs(domain string, threads int, skipSubdomainEnum bool) (*Result, e
 	_ = utils.WriteLines(interestingFile, interesting)
 	logger.GetLogger().Infof("[OK] Interesting URLs: %d written to %s", len(interesting), interestingFile)
 
-	// Write JSON results to scan directory (local-first)
-	if scanID := utils.GetCurrentScanID(); scanID != "" {
-		if total > 0 {
-			if err := utils.WriteLinesAsJSON(scanID, dirDomain, "urls", "urls.json", allURLs); err != nil {
-				logger.GetLogger().Infof("[WARN] Failed to write URLs JSON: %v", err)
-			}
-			if len(jsURLs) > 0 {
-				if err := utils.WriteLinesAsJSON(scanID, dirDomain, "js-urls", "js-urls.json", jsURLs); err != nil {
-					logger.GetLogger().Infof("[WARN] Failed to write JS URLs JSON: %v", err)
-				}
-			}
-			if len(interesting) > 0 {
-				if err := utils.WriteLinesAsJSON(scanID, dirDomain, "interesting-urls", "interesting-urls.json", interesting); err != nil {
-					logger.GetLogger().Infof("[WARN] Failed to write interesting URLs JSON: %v", err)
-				}
-			}
-		} else {
-			_ = utils.WriteNoFindingsJSON(scanID, dirDomain, "urls", "urls.json")
-		}
-	}
+	writeURLsJSON(dirDomain, allURLs, jsURLs, interesting)
 
 	return &Result{
 		Domain:          dirDomain,
@@ -764,4 +748,30 @@ func runKatana(liveFile, domain string) []string {
 	results := uniqueStrings(crawledURLs)
 	logger.GetLogger().Infof("[OK] Katana: found %d URLs for %s", len(results), domain)
 	return results
+}
+
+// writeURLsJSON writes the scan's URL results (local-first JSON in the
+// current scan's folder).
+func writeURLsJSON(dirDomain string, allURLs, jsURLs, interesting []string) {
+	scanID := utils.GetCurrentScanID()
+	if scanID == "" {
+		return
+	}
+	if len(allURLs) == 0 {
+		_ = utils.WriteNoFindingsJSON(scanID, dirDomain, "urls", "urls.json")
+		return
+	}
+	if err := utils.WriteLinesAsJSON(scanID, dirDomain, "urls", "urls.json", allURLs); err != nil {
+		logger.GetLogger().Infof("[WARN] Failed to write URLs JSON: %v", err)
+	}
+	if len(jsURLs) > 0 {
+		if err := utils.WriteLinesAsJSON(scanID, dirDomain, "js-urls", "js-urls.json", jsURLs); err != nil {
+			logger.GetLogger().Infof("[WARN] Failed to write JS URLs JSON: %v", err)
+		}
+	}
+	if len(interesting) > 0 {
+		if err := utils.WriteLinesAsJSON(scanID, dirDomain, "interesting-urls", "interesting-urls.json", interesting); err != nil {
+			logger.GetLogger().Infof("[WARN] Failed to write interesting URLs JSON: %v", err)
+		}
+	}
 }

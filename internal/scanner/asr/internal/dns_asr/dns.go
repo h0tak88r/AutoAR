@@ -54,7 +54,7 @@ func (c *Client) Resolve(ctx context.Context, domains []string, threads int) ([]
 	}
 
 	// Try puredns first (much faster for large lists)
-	if _, err := exec.LookPath("puredns"); err == nil {
+	if havePuredns() {
 		return c.resolveWithPuredns(ctx, domains, threads)
 	}
 
@@ -65,8 +65,14 @@ func (c *Client) Resolve(ctx context.Context, domains []string, threads int) ([]
 // BruteforceWithWordlistFile performs DNS bruteforcing using a wordlist file path directly
 // This avoids loading the entire wordlist into memory
 func (c *Client) BruteforceWithWordlistFile(ctx context.Context, domain, wordlistPath string, threads int) ([]string, error) {
-	if _, err := exec.LookPath("puredns"); err == nil {
-		return c.bruteforceFileWithPuredns(ctx, domain, wordlistPath, threads)
+	// puredns drives massdns; without it puredns exits 1 on every run, which
+	// left the brute-force step with no results and no fallback.
+	if havePuredns() {
+		subs, err := c.bruteforceFileWithPuredns(ctx, domain, wordlistPath, threads)
+		if err == nil {
+			return subs, nil
+		}
+		logger.GetLogger().Infof("[WARN] puredns bruteforce failed (%v); falling back to dnsx", err)
 	}
 
 	// Fallback: load file and use dnsx
@@ -268,4 +274,14 @@ func readLines(path string) ([]string, error) {
 		}
 	}
 	return lines, scanner.Err()
+}
+
+// havePuredns reports whether puredns and the massdns binary it drives are
+// both installed.
+func havePuredns() bool {
+	if _, err := exec.LookPath("puredns"); err != nil {
+		return false
+	}
+	_, err := exec.LookPath("massdns")
+	return err == nil
 }

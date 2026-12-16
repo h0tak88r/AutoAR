@@ -1487,6 +1487,7 @@ func executeScan(scanID string, command []string, scanType string) {
 	}
 	// Always save full console log for the dashboard
 	logPath := filepath.Join(utils.GetScanResultsDir(scanID), "scan.log")
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
 	_ = os.WriteFile(logPath, output, 0644)
 	if _, statErr := os.Stat(logPath); statErr == nil {
 		if _, err := utils.IndexExistingResultFile(scanID, logPath); err != nil {
@@ -1497,7 +1498,7 @@ func executeScan(scanID string, command []string, scanType string) {
 	}
 
 	// Index any final tool-generated artifacts (nuclei/ffuf/gf/tech/etc) that bypass wrappers.
-	indexScanArtifacts(scanID, scanType, target)
+	indexScanArtifacts(scanID, scanType, target, startedAt)
 	// domain_run / subdomain_run delete local results after upload — backfill from R2 for the UI table.
 	IndexWorkflowArtifactsFromR2(scanID, scanType, target)
 	outputFiles := collectScanOutputFiles(scanID)
@@ -1540,7 +1541,11 @@ func executeScan(scanID string, command []string, scanType string) {
 	storeScanResultLocked(scanID, result)
 }
 
-func indexScanArtifacts(scanID, scanType, target string) {
+// indexScanArtifacts copies into the scan's folder, and indexes, the files its
+// module wrote under the shared per-target trees. Only files written since the
+// scan started count: the trees hold every earlier scan's output, which used
+// to be copied into each new scan (a URLs scan listed ASR and ffuf files).
+func indexScanArtifacts(scanID, scanType, target string, since time.Time) {
 	resultsDir := utils.GetResultsDir()
 	if scanID == "" || resultsDir == "" {
 		return
@@ -1563,6 +1568,9 @@ func indexScanArtifacts(scanID, scanType, target string) {
 				return nil
 			}
 			if shouldSkipArtifact(path) {
+				return nil
+			}
+			if !since.IsZero() && info.ModTime().Before(since.Add(-2*time.Second)) {
 				return nil
 			}
 			// Raw nuclei templates persisted for rescan
