@@ -5974,3 +5974,15 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .cv-hostpanel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cv-form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .cv-form input[name="detail"] { flex: 1 1 220px; }
+
+/* Scan detail: the scan's own log (scan-log.js) */
+.scan-log-body { max-height: 420px; overflow: auto; padding: 8px 16px 12px; font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+.scan-log-line { display: flex; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--border); align-items: baseline; }
+.scan-log-ts { color: var(--text-muted); font-size: 11px; flex: 0 0 auto; }
+.scan-log-lv { font-weight: 600; flex: 0 0 52px; color: #22c55e; }
+.scan-log-warn .scan-log-lv { color: #f59e0b; }
+.scan-log-error .scan-log-lv { color: #ef4444; }
+.scan-log-debug .scan-log-lv { color: #a3a3a3; }
+.scan-log-msg { color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
+.scan-log-empty { padding: 14px 16px; color: var(--text-muted); font-size: 13px; }
+.scan-log-badge-warn { background: rgba(245, 158, 11, 0.15); color: #f59e0b; }

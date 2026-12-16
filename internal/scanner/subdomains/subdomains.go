@@ -23,8 +23,23 @@ import (
 // EnumerateSubdomains enumerates subdomains for a given domain using subfinder and API sources
 // First checks the database for existing subdomains before enumerating
 func EnumerateSubdomains(domain string, threads int) ([]string, error) {
+	return enumerateSubdomains(domain, threads, true)
+}
+
+// EnumerateSubdomainsRefresh always enumerates from the sources, then saves the
+// result like EnumerateSubdomains. The subdomain scan, discovery and the domain
+// workflow use it: with the DB cache they never looked again once a root had
+// rows, so new subdomains were never found and the scan wrote no results.
+func EnumerateSubdomainsRefresh(domain string, threads int) ([]string, error) {
+	return enumerateSubdomains(domain, threads, false)
+}
+
+func enumerateSubdomains(domain string, threads int, useCache bool) ([]string, error) {
+	if threads <= 0 {
+		threads = 50
+	}
 	// Step 1: Check database first
-	if os.Getenv("DB_HOST") != "" || os.Getenv("SAVE_TO_DB") == "true" {
+	if useCache && (os.Getenv("DB_HOST") != "" || os.Getenv("SAVE_TO_DB") == "true") {
 		if err := db.Init(); err == nil {
 			_ = db.InitSchema()
 			count, err := db.CountSubdomains(domain)
@@ -69,7 +84,7 @@ func EnumerateSubdomains(domain string, threads int) ([]string, error) {
 	logger.GetLogger().Infof("[INFO] Collecting subdomains using subfinder library for %s", domain)
 	subfinderResults, err := getSubdomainsFromSubfinder(domain, threads)
 	if err != nil {
-		logger.GetLogger().Infof("[WARN] Subfinder enumeration failed: %v", err)
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "subfinder enumeration failed for %s: %v (passive API results kept)", domain, err)
 	} else {
 		for _, subdomain := range subfinderResults {
 			addSubdomain(subdomain)
@@ -175,13 +190,32 @@ var passiveSourceClient = &http.Client{Timeout: 30 * time.Second}
 // broken source (or a huge crt.sh dump) must not be read unbounded into memory.
 const maxPassiveSourceBytes = 32 << 20
 
+// subdomainMatcher matches hostnames under domain, case-insensitively, and only
+// when the name ends there: "x.example.com" in "x.example.community" or
+// "x.example.com.evil.net" is not a subdomain of example.com. Group 1 is the
+// name.
+func subdomainMatcher(domain string) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`(?i)([a-z0-9_-][a-z0-9._-]*\.%s)\.?(?:[^a-z0-9.-]|$)`, regexp.QuoteMeta(strings.ToLower(domain))))
+}
+
+// findSubdomains returns the lower-cased subdomains re finds in text.
+func findSubdomains(re *regexp.Regexp, text string, _ int) []string {
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(text, -1) {
+		if len(m) > 1 {
+			out = append(out, strings.ToLower(strings.TrimLeft(m[1], ".-_")))
+		}
+	}
+	return out
+}
+
 // getSubdomainsFromAPIs collects subdomains from multiple passive DNS and CT sources in parallel
 func getSubdomainsFromAPIs(domain string) []string {
 	var results []string
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 
-	subdomainRe := regexp.MustCompile(fmt.Sprintf(`[a-zA-Z0-9._-]+\.%s`, regexp.QuoteMeta(domain)))
+	subdomainRe := subdomainMatcher(domain)
 
 	addMatches := func(matches []string) {
 		mu.Lock()
@@ -200,7 +234,7 @@ func getSubdomainsFromAPIs(domain string) []string {
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxPassiveSourceBytes))
-		addMatches(subdomainRe.FindAllString(string(body), -1))
+		addMatches(findSubdomains(subdomainRe, string(body), -1))
 	}()
 
 	// 2. crt.sh — Certificate Transparency logs, JSON
@@ -218,12 +252,12 @@ func getSubdomainsFromAPIs(domain string) []string {
 		if json.Unmarshal(body, &crtData) == nil {
 			for _, entry := range crtData {
 				if nameValue, ok := entry["name_value"].(string); ok {
-					addMatches(subdomainRe.FindAllString(nameValue, -1))
+					addMatches(findSubdomains(subdomainRe, nameValue, -1))
 				}
 			}
 		} else {
 			// Fallback regex if JSON is malformed
-			addMatches(subdomainRe.FindAllString(string(body), -1))
+			addMatches(findSubdomains(subdomainRe, string(body), -1))
 		}
 	}()
 
@@ -259,13 +293,13 @@ func getSubdomainsFromAPIs(domain string) []string {
 			// Parse page.domain field
 			if page, ok := entry["page"].(map[string]interface{}); ok {
 				if d, ok := page["domain"].(string); ok {
-					addMatches(subdomainRe.FindAllString(d, -1))
+					addMatches(findSubdomains(subdomainRe, d, -1))
 				}
 			}
 			// Also parse task.url which contains the full URL
 			if task, ok := entry["task"].(map[string]interface{}); ok {
 				if u, ok := task["url"].(string); ok {
-					addMatches(subdomainRe.FindAllString(u, -1))
+					addMatches(findSubdomains(subdomainRe, u, -1))
 				}
 			}
 		}
@@ -298,7 +332,7 @@ func getSubdomainsFromAPIs(domain string) []string {
 			dnsNames, _ := entry["dns_names"].([]interface{})
 			for _, name := range dnsNames {
 				if s, ok := name.(string); ok {
-					addMatches(subdomainRe.FindAllString(s, -1))
+					addMatches(findSubdomains(subdomainRe, s, -1))
 				}
 			}
 		}
@@ -334,7 +368,7 @@ func getSubdomainsFromAPIs(domain string) []string {
 				continue
 			}
 			if hostname, ok := entry["hostname"].(string); ok {
-				addMatches(subdomainRe.FindAllString(hostname, -1))
+				addMatches(findSubdomains(subdomainRe, hostname, -1))
 			}
 		}
 	}()
@@ -356,7 +390,7 @@ func getSubdomainsFromAPIs(domain string) []string {
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxPassiveSourceBytes))
-		addMatches(subdomainRe.FindAllString(string(body), -1))
+		addMatches(findSubdomains(subdomainRe, string(body), -1))
 	}()
 
 	// 7. DNSRepo — HTML scrape, best-effort
@@ -376,7 +410,7 @@ func getSubdomainsFromAPIs(domain string) []string {
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxPassiveSourceBytes))
-		addMatches(subdomainRe.FindAllString(string(body), -1))
+		addMatches(findSubdomains(subdomainRe, string(body), -1))
 	}()
 
 	wg.Wait()

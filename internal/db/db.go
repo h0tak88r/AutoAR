@@ -895,6 +895,26 @@ func ListScanTargetsContaining(excludeScanID, needle string) ([]string, error) {
 }
 
 // UpdateScanStats updates the counts for findings/files and errors.
+// IncrementScanResultCount adds n to a scan's result count (files_uploaded).
+func IncrementScanResultCount(scanID string, n int) error {
+	if dbInstance == nil {
+		if err := Init(); err != nil {
+			return err
+		}
+	}
+	return dbInstance.IncrementScanResultCount(scanID, n)
+}
+
+// IncrementScanErrorCount adds n to a scan's error_count (see RecordScanWarning).
+func IncrementScanErrorCount(scanID string, n int) error {
+	if dbInstance == nil {
+		if err := Init(); err != nil {
+			return err
+		}
+	}
+	return dbInstance.IncrementScanErrorCount(scanID, n)
+}
+
 func UpdateScanStats(scanID string, filesUploaded, errorCount int) error {
 	if dbInstance == nil {
 		if err := Init(); err != nil {

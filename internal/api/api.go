@@ -181,7 +181,7 @@ func initRuntimeResourceLimits() {
 
 		// Size the slot pool to the configured limit (scans already holding a
 		// slot keep it).
-		scanSlots.SetLimit(maxConcurrentScans)
+		setScanParallelism(maxConcurrentScans)
 		utils.GetLogger().Infof("[resource-limits] concurrent=%d, max_results=%d, cache_bytes=%d, output_capture_bytes=%d, min_free_mem_bytes=%d",
 			maxConcurrentScans, maxScanResults, maxScanResultsBytes, scanOutputCaptureBytes, minRuntimeFreeMemBytes)
 	})

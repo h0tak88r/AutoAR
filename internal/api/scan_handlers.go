@@ -7,7 +7,6 @@ package api
 // double-memory fork that was causing Docker OOM container restarts.
 
 import (
-	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -47,6 +46,7 @@ import (
 	techmod "github.com/h0tak88r/AutoAR/internal/scanner/tech"
 	urlsmod "github.com/h0tak88r/AutoAR/internal/scanner/urls"
 	zerodaysmod "github.com/h0tak88r/AutoAR/internal/scanner/zerodays"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -161,16 +161,12 @@ func commandIntFlag(command, key string) int {
 // extractRootDomain strips subdomains to return the root domain.
 // Returns empty string if the input is itself a root domain.
 func extractRootDomain(host string) string {
-	host = strings.TrimSpace(host)
-	host = strings.TrimPrefix(strings.TrimPrefix(host, "http://"), "https://")
-	if i := strings.Index(host, "/"); i >= 0 {
-		host = host[:i]
-	}
-	parts := strings.Split(host, ".")
-	if len(parts) <= 2 {
+	h := utils.HostOf(host)
+	root := utils.RootDomain(h)
+	if root == h {
 		return ""
 	}
-	return strings.Join(parts[len(parts)-2:], ".")
+	return root
 }
 
 // ── Subdomains ────────────────────────────────────────────────────────────────
@@ -189,7 +185,7 @@ func scanSubdomains(c *gin.Context) {
 	}
 	scanID := generateScanID(c)
 	go RunScanInProcess(scanID, "subdomains", domain, func() error {
-		_, err := subdomainsmod.EnumerateSubdomains(domain, 0)
+		_, err := subdomainsmod.EnumerateSubdomainsRefresh(domain, 0)
 		return err
 	})
 	okStarted(c, scanID, fmt.Sprintf("Subdomain enumeration started for %s", domain))
@@ -732,12 +728,16 @@ func scanFFuf(c *gin.Context) {
 	if badTarget(c, target) {
 		return
 	}
+	// A plain URL is the common case: fuzz the path under it. ffuf itself only
+	// takes a URL with the FUZZ keyword, and a plain one used to be accepted,
+	// queued, and then fail.
+	target = ffufTargetURL(target)
 	opts := ffufmod.Options{Target: target}
 	if req.Wordlist != nil {
 		opts.Wordlist = *req.Wordlist
 	}
 	if req.Threads != nil && *req.Threads > 0 {
-		opts.Threads = *req.Threads
+		opts.Threads = min(*req.Threads, maxFFufThreads)
 	}
 	if req.Recursion != nil {
 		opts.Recursion = *req.Recursion
@@ -760,6 +760,68 @@ func scanFFuf(c *gin.Context) {
 		return err
 	})
 	okStarted(c, scanID, fmt.Sprintf("FFuf fuzzing started for %s", target))
+}
+
+// maxFFufThreads caps a request's ffuf concurrency against one host.
+const maxFFufThreads = 100
+
+// ffufTargetURL turns a plain URL into an ffuf target by fuzzing the path under
+// it (https:// assumed without a scheme); a URL that already has FUZZ is kept.
+func ffufTargetURL(target string) string {
+	t := strings.TrimSpace(target)
+	if strings.Contains(t, "FUZZ") {
+		return t
+	}
+	if !strings.Contains(t, "://") {
+		t = "https://" + t
+	}
+	return strings.TrimRight(t, "/") + "/FUZZ"
+}
+
+// zerodaysScopedHosts returns the live hosts on record for domain, or the domain
+// itself when none are: a scoped verifier run never widens to the corpus.
+func zerodaysScopedHosts(domain string) []string {
+	var hosts []string
+	subs, err := db.ListSubdomainsWithStatus(domain)
+	if err != nil {
+		log.Printf("[ZERODAYS] live hosts of %s unavailable (%v); verifying the domain itself", domain, err)
+	}
+	for _, s := range subs {
+		if s.IsLive {
+			if u := s.BestURL(); u != "" {
+				hosts = append(hosts, u)
+			}
+		}
+	}
+	if len(hosts) == 0 {
+		hosts = []string{"https://" + strings.TrimSpace(domain)}
+	}
+	return hosts
+}
+
+// hostsFromDomainsFile reads a domains file as verifier hosts (https:// added
+// to bare names), at most 50k; nil when it cannot be read.
+func hostsFromDomainsFile(path string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("[ZERODAYS] domains file %s unreadable for the verifiers: %v", path, err)
+		return nil
+	}
+	var hosts []string
+	for _, l := range strings.Split(string(data), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		if !strings.Contains(l, "://") {
+			l = "https://" + l
+		}
+		hosts = append(hosts, l)
+		if len(hosts) >= 50000 {
+			break
+		}
+	}
+	return hosts
 }
 
 // ── Backup ────────────────────────────────────────────────────────────────────
@@ -877,6 +939,12 @@ func scanZerodays(c *gin.Context) {
 	opts := zerodaysmod.Options{}
 	var target, php2Target string
 	var scopedHosts []string
+	// corpusVerifiers: the folded verifiers may sweep every live host. Only a
+	// verifier-only run with no target asks for that. A domain or domains-file
+	// run keeps them on its own hosts, and runs them on none rather than on the
+	// whole corpus when it has none (a domain with no live rows used to fall
+	// through to a corpus-wide sweep, including smarty's cache write).
+	corpusVerifiers := false
 	switch {
 	case !noDomain:
 		target = *req.Domain
@@ -885,26 +953,21 @@ func scanZerodays(c *gin.Context) {
 		if badTarget(c, target) {
 			return
 		}
-		// Scope the folded verifiers to this domain's live hosts.
 		if anyVerifier {
-			if subs, err := db.ListSubdomainsWithStatus(target); err == nil {
-				for _, s := range subs {
-					if s.IsLive {
-						if u := s.BestURL(); u != "" {
-							scopedHosts = append(scopedHosts, u)
-						}
-					}
-				}
-			}
+			scopedHosts = zerodaysScopedHosts(target)
 		}
 	case !noFile:
 		target = *req.DomainsFile
 		opts.DomainsFile = target
-		php2Target = "global-subdomains" // verifiers sweep the corpus for a domains-file run
+		if anyVerifier {
+			scopedHosts = hostsFromDomainsFile(target)
+		}
+		php2Target = "" // php2shell takes one domain or the corpus: not run on a file
 	default:
 		// verifier-only corpus run (no target)
 		target = "global-subdomains"
 		php2Target = "global-subdomains"
+		corpusVerifiers = true
 	}
 
 	if req.Threads != nil && *req.Threads > 0 {
@@ -937,30 +1000,38 @@ func scanZerodays(c *gin.Context) {
 		total := 0
 		if hasCore {
 			if res, err := zerodaysmod.Run(opts); err != nil {
-				log.Printf("[ZERODAYS] %s: core checks failed: %v", scanID, err)
+				utils.RecordScanWarning(scanID, "[ZERODAYS] core checks failed: %v", err)
 			} else if res != nil {
 				total += res.TotalVulnerable
 			}
 		}
 		// Folded verifiers run as checks under this same scan_id. aggregated=true
 		// so each skips its own scan-stat update; a failure logs and continues.
+		if anyVerifier && !corpusVerifiers && len(scopedHosts) == 0 {
+			utils.RecordScanWarning(scanID, "[ZERODAYS] no hosts in scope for the CVE verifiers (%s has no live hosts on record) — verifiers skipped, never run on the whole corpus for a scoped scan", target)
+			wantSmarty, wantZammad = false, false
+		}
+		if wantPhp2 && php2Target == "" {
+			utils.RecordScanWarning(scanID, "[ZERODAYS] php2shell verifier needs one domain or a target-less corpus run; skipped for a domains-file run")
+			wantPhp2 = false
+		}
 		if wantSmarty {
 			if n, err := runSmartyScan(scanID, smartyRunReq{Hosts: scopedHosts}, true); err != nil {
-				log.Printf("[ZERODAYS] %s: smarty verifier failed: %v", scanID, err)
+				utils.RecordScanWarning(scanID, "[ZERODAYS] smarty verifier failed: %v", err)
 			} else {
 				total += n
 			}
 		}
 		if wantZammad {
 			if n, err := runZammadScan(scanID, zammadRunReq{Hosts: scopedHosts}, true); err != nil {
-				log.Printf("[ZERODAYS] %s: zammad verifier failed: %v", scanID, err)
+				utils.RecordScanWarning(scanID, "[ZERODAYS] zammad verifier failed: %v", err)
 			} else {
 				total += n
 			}
 		}
 		if wantPhp2 {
 			if n, err := runPhp2ShellSweep(scanID, php2Target, false, 0, true); err != nil {
-				log.Printf("[ZERODAYS] %s: php2shell verifier failed: %v", scanID, err)
+				utils.RecordScanWarning(scanID, "[ZERODAYS] php2shell verifier failed: %v", err)
 			} else {
 				total += n
 			}
@@ -1009,7 +1080,7 @@ func scanASR(c *gin.Context) {
 
 	scanID := generateScanID(c)
 	go RunScanInProcess(scanID, "asr", domain, func() error {
-		return asrmod.Run(context.Background(), opts)
+		return asrmod.Run(utils.CurrentScanContext(), opts)
 	})
 	okStarted(c, scanID, fmt.Sprintf("ASR scan started for %s", domain))
 }

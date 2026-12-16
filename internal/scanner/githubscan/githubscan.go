@@ -100,9 +100,9 @@ func Run(opts Options) (*Result, error) {
 	// Capture ALL output in one buffer. TruffleHog mixes JSON finding lines
 	// and structured log lines (also JSON) on stdout; stderr is typically empty.
 	rawOutput, runErr := cmd.CombinedOutput()
-	if ctx.Err() == context.DeadlineExceeded {
-		return nil, fmt.Errorf("trufflehog scan timed out after %s", trufflehogTimeout)
-	}
+	// On a timeout keep what trufflehog printed before it was stopped: an org
+	// scan's partial results used to be thrown away with the error.
+	timedOut := ctx.Err() == context.DeadlineExceeded
 
 	// Split into JSON findings vs log/error lines.
 	// A finding line starts with '{"SourceMetadata"' or just '{', while log
@@ -139,6 +139,18 @@ func Run(opts Options) (*Result, error) {
 	if err := utils.WriteFile(logPath, []byte(logContent+"\n")); err != nil {
 		return nil, fmt.Errorf("failed to write trufflehog.log: %w", err)
 	}
+	scanID := utils.GetCurrentScanID()
+	switch {
+	case timedOut:
+		utils.RecordScanWarning(scanID, "trufflehog stopped at its %s limit; %d finding line(s) kept from before that", trufflehogTimeout, len(jsonLines))
+	case runErr != nil && len(jsonLines) == 0:
+		// A private or missing repo, a bad token or a rate limit: the scan did
+		// not look at anything, so it must not end "completed, 0 secrets".
+		return nil, fmt.Errorf("trufflehog failed: %v — %s", runErr, lastLines(logLines, 3))
+	case runErr != nil:
+		utils.RecordScanWarning(scanID, "trufflehog exited with %v after %d finding line(s): %s", runErr, len(jsonLines), lastLines(logLines, 2))
+	}
+	utils.GetLogger().Infof("[SUMMARY] trufflehog (%s %s%s): %d finding line(s), %d log line(s)", opts.Mode, opts.Repo, opts.Org, len(jsonLines), len(logLines))
 
 	result := &Result{
 		BaseDir:    baseDir,
@@ -199,10 +211,7 @@ func Run(opts Options) (*Result, error) {
 				if template == "" {
 					template = "GitHub Secret"
 				}
-				matchedAt := strings.TrimSpace(secret.SourceMetadata.Data.Link)
-				if matchedAt == "" {
-					matchedAt = strings.TrimSpace(secret.SourceMetadata.Data.File)
-				}
+				matchedAt := secret.Location()
 				if matchedAt == "" {
 					matchedAt = target
 				}
@@ -386,6 +395,17 @@ func ensureRepoURL(repo string) string {
 	return "https://github.com/" + repo
 }
 
+// truffleHogSource is where trufflehog saw a secret. It nests the location
+// under the source kind (Git for a cloned repo, Github for an org scan); the
+// flat File/Line/Link are kept for other sources.
+type truffleHogSource struct {
+	File       string `json:"file"`
+	Line       int    `json:"line"`
+	Link       string `json:"link"`
+	Commit     string `json:"commit"`
+	Repository string `json:"repository"`
+}
+
 // TruffleHogSecret represents a secret found by TruffleHog
 type TruffleHogSecret struct {
 	DetectorName   string `json:"DetectorName"`
@@ -394,9 +414,49 @@ type TruffleHogSecret struct {
 	Verified       bool   `json:"Verified"`
 	SourceMetadata struct {
 		Data struct {
-			File string `json:"File"`
-			Line int    `json:"Line"`
-			Link string `json:"Link"`
+			File   string           `json:"File"`
+			Line   int              `json:"Line"`
+			Link   string           `json:"Link"`
+			Git    truffleHogSource `json:"Git"`
+			Github truffleHogSource `json:"Github"`
 		} `json:"Data"`
 	} `json:"SourceMetadata"`
+}
+
+// Location is where the secret is: a link to the exact line when trufflehog
+// gave one or it can be built (GitHub repo + commit + file), else file:line.
+// Every secret used to fall back to the scan target, and the per-target dedup
+// then folded all secrets of one detector into a single finding.
+func (s TruffleHogSecret) Location() string {
+	d := s.SourceMetadata.Data
+	for _, src := range []truffleHogSource{d.Github, d.Git, {File: d.File, Line: d.Line, Link: d.Link}} {
+		if l := strings.TrimSpace(src.Link); l != "" {
+			return l
+		}
+		file := strings.TrimSpace(src.File)
+		if file == "" {
+			continue
+		}
+		repo := strings.TrimSuffix(strings.TrimSpace(src.Repository), ".git")
+		if strings.HasPrefix(repo, "https://github.com/") && src.Commit != "" {
+			link := repo + "/blob/" + src.Commit + "/" + file
+			if src.Line > 0 {
+				link += fmt.Sprintf("#L%d", src.Line)
+			}
+			return link
+		}
+		if src.Line > 0 {
+			return fmt.Sprintf("%s:%d", file, src.Line)
+		}
+		return file
+	}
+	return ""
+}
+
+// lastLines joins the last n non-empty lines, for an error message.
+func lastLines(lines []string, n int) string {
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, " | ")
 }

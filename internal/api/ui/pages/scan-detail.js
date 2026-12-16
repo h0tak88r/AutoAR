@@ -293,6 +293,8 @@
  }
  // The nuclei template the scan ran (sweeps, race passes, watcher runs).
  if (window.ScanTemplate) window.ScanTemplate.mount(scanId, scan, container);
+ // The scan's own log: what it probed, what it found, what went wrong.
+ if (window.ScanLog) window.ScanLog.mount(scanId, scan, container);
 
  window.wireScanFileRows(container, scanId);
  window.wireScanDetailFilters(scanId, files);

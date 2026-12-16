@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
@@ -161,13 +160,9 @@ func Run(opts Options) (*Result, error) {
 		}
 	}
 
-	// Update files_uploaded count using cumulative findings count
-	if scanID := utils.GetCurrentScanID(); scanID != "" {
-		rec, _ := db.GetScan(scanID)
-		if rec != nil {
-			_ = db.UpdateScanStats(scanID, rec.FilesUploaded+len(findings), rec.ErrorCount)
-		}
-	}
+	// WriteJSONToScanDir above already added these findings to the scan's
+	// count; adding them here again showed every finding twice.
+	logger.GetLogger().Infof("[SUMMARY] MCP discovery: %d exposed MCP server(s)", len(findings))
 
 	return &Result{Findings: findings}, nil
 }

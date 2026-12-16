@@ -1900,8 +1900,8 @@ func (s *SQLiteDB) UpdateScanProgress(scanID string, progress *ScanProgress) err
 			phase_start_time = ?,
 			completed_phases = CASE WHEN ? = '[]' THEN completed_phases ELSE ? END,
 			failed_phases = CASE WHEN ? = '[]' THEN failed_phases ELSE ? END,
-			files_uploaded = ?,
-			error_count = ?,
+			files_uploaded = MAX(COALESCE(files_uploaded, 0), ?),
+			error_count = MAX(COALESCE(error_count, 0), ?),
 			last_update = ?,
 			updated_at = datetime('now')
 		WHERE scan_id = ?;
@@ -2909,11 +2909,37 @@ func (s *SQLiteDB) UpdateScanStats(scanID string, filesUploaded, errorCount int)
 	_, err := s.db.Exec(`
 		UPDATE scans SET
 			files_uploaded = ?,
-			error_count = ?,
+			error_count = MAX(COALESCE(error_count, 0), ?),
 			last_update = datetime('now'),
 			updated_at = datetime('now')
 		WHERE scan_id = ?
 	`, filesUploaded, errorCount, scanID)
+	return err
+}
+
+// IncrementScanResultCount adds n to a scan's result count (files_uploaded) in
+// one statement, so modules finishing in parallel never overwrite each other.
+func (s *SQLiteDB) IncrementScanResultCount(scanID string, n int) error {
+	_, err := s.db.Exec(`
+		UPDATE scans SET
+			files_uploaded = COALESCE(files_uploaded, 0) + ?,
+			last_update = datetime('now'),
+			updated_at = datetime('now')
+		WHERE scan_id = ?
+	`, n, scanID)
+	return err
+}
+
+// IncrementScanErrorCount adds n to a scan's error_count in one statement, so
+// parallel phases recording warnings never overwrite each other.
+func (s *SQLiteDB) IncrementScanErrorCount(scanID string, n int) error {
+	_, err := s.db.Exec(`
+		UPDATE scans SET
+			error_count = COALESCE(error_count, 0) + ?,
+			last_update = datetime('now'),
+			updated_at = datetime('now')
+		WHERE scan_id = ?
+	`, n, scanID)
 	return err
 }
 

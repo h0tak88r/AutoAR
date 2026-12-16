@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/apidocs"
 	"github.com/h0tak88r/AutoAR/internal/scanner/livehosts"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
@@ -129,6 +130,7 @@ func RunNuclei(opts Options) (*Result, error) {
 					}
 				}
 			}
+			countAndReportHits(scanID, targetName, string(opts.Mode), 1, resultFiles)
 			if !foundVulnerabilities {
 				_ = utils.WriteNoFindingsJSON(scanID, targetName, "nuclei", "nuclei-results.json")
 			}
@@ -221,6 +223,7 @@ func RunNuclei(opts Options) (*Result, error) {
 			}
 		}
 
+		countAndReportHits(scanID, targetName, string(opts.Mode), targetCount, resultFiles)
 		if !foundVulnerabilities {
 			_ = utils.WriteNoFindingsJSON(scanID, targetName, "nuclei", "nuclei-results.json")
 		}
@@ -294,7 +297,7 @@ func runFullScan(targetFile, outputDir string, threads int, targetName, root str
 
 	// 1. Custom templates (nuclei_templates/vulns)
 	customDir := filepath.Join(root, "nuclei_templates", "vulns")
-	if dirExists(customDir) {
+	if templatesPresent(customDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with custom templates (nuclei_templates/vulns)...")
 		customOut := filepath.Join(outputDir, "nuclei-custom-others.json")
 		if err := runNucleiCommand(targetFile, customDir, threads, customOut); err != nil {
@@ -306,9 +309,14 @@ func runFullScan(targetFile, outputDir string, threads int, targetName, root str
 		}
 	}
 
-	// 2. Public HTTP templates
+	// 2. Public HTTP templates. This tree already holds http/cves,
+	// http/exposed-panels, http/technologies and http/default-logins, so when it
+	// ran, the passes below skip those public folders instead of sending every
+	// request (and reporting every hit) twice.
 	publicDir := filepath.Join(root, "nuclei-templates", "http")
-	if dirExists(publicDir) {
+	publicHTTPRan := false
+	if templatesPresent(publicDir) {
+		publicHTTPRan = true
 		logger.GetLogger().Infof("[INFO] Scanning with public HTTP templates (nuclei-templates/http)...")
 		publicOut := filepath.Join(outputDir, "nuclei-public-http.json")
 		if err := runNucleiCommand(targetFile, publicDir, threads, publicOut); err != nil {
@@ -320,9 +328,9 @@ func runFullScan(targetFile, outputDir string, threads int, targetName, root str
 		}
 	}
 
-	// 3. Technologies Discovery
+	// 3. Technologies Discovery (inside http/ above when that ran)
 	techDir := filepath.Join(root, "nuclei-templates", "http", "technologies")
-	if dirExists(techDir) {
+	if !publicHTTPRan && templatesPresent(techDir) {
 		logger.GetLogger().Infof("[INFO] Scanning for technologies...")
 		techOut := filepath.Join(outputDir, "nuclei-technologies.json")
 		if err := runNucleiCommand(targetFile, techDir, threads, techOut); err == nil {
@@ -336,7 +344,7 @@ func runFullScan(targetFile, outputDir string, threads int, targetName, root str
 	// 4. Network and SSL
 	for _, cat := range []string{"network", "ssl", "dns"} {
 		catDir := filepath.Join(root, "nuclei-templates", cat)
-		if dirExists(catDir) {
+		if templatesPresent(catDir) {
 			logger.GetLogger().Infof("[INFO] Scanning with public %s templates...", cat)
 			catOut := filepath.Join(outputDir, "nuclei-public-"+cat+".json")
 			if err := runNucleiCommand(targetFile, catDir, threads, catOut); err == nil {
@@ -348,11 +356,12 @@ func runFullScan(targetFile, outputDir string, threads int, targetName, root str
 		}
 	}
 
-	// 5. Also run CVEs and Panels scans in full mode
-	if cveFiles, err := runCVEsScan(targetFile, outputDir, threads, targetName, root); err == nil {
+	// 5. The custom CVE and panel templates (and the public ones when http/
+	// did not run).
+	if cveFiles, err := runCVEsScanWith(targetFile, outputDir, threads, targetName, root, publicHTTPRan); err == nil {
 		resultFiles = append(resultFiles, cveFiles...)
 	}
-	if panelFiles, err := runPanelsScan(targetFile, outputDir, threads, targetName, root); err == nil {
+	if panelFiles, err := runPanelsScanWith(targetFile, outputDir, threads, targetName, root, publicHTTPRan); err == nil {
 		resultFiles = append(resultFiles, panelFiles...)
 	}
 
@@ -360,12 +369,18 @@ func runFullScan(targetFile, outputDir string, threads int, targetName, root str
 }
 
 func runCVEsScan(targetFile, outputDir string, threads int, targetName, root string) ([]string, error) {
+	return runCVEsScanWith(targetFile, outputDir, threads, targetName, root, false)
+}
+
+// runCVEsScanWith runs the custom CVE templates and, unless customOnly, the
+// public http/cves folder.
+func runCVEsScanWith(targetFile, outputDir string, threads int, targetName, root string, customOnly bool) ([]string, error) {
 	logger.GetLogger().Infof("[INFO] === Running CVEs scan mode ===")
 	var resultFiles []string
 
 	// Custom CVE templates
 	customDir := filepath.Join(root, "nuclei_templates", "cves")
-	if dirExists(customDir) {
+	if templatesPresent(customDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with custom CVE templates...")
 		customOut := filepath.Join(outputDir, "nuclei-custom-cves.json")
 		if err := runNucleiCommand(targetFile, customDir, threads, customOut); err != nil {
@@ -379,7 +394,7 @@ func runCVEsScan(targetFile, outputDir string, threads int, targetName, root str
 
 	// Public CVE templates
 	publicDir := filepath.Join(root, "nuclei-templates", "http", "cves")
-	if dirExists(publicDir) {
+	if !customOnly && templatesPresent(publicDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with public CVE templates...")
 		publicOut := filepath.Join(outputDir, "nuclei-public-cves.json")
 		if err := runNucleiCommand(targetFile, publicDir, threads, publicOut); err != nil {
@@ -395,12 +410,18 @@ func runCVEsScan(targetFile, outputDir string, threads int, targetName, root str
 }
 
 func runPanelsScan(targetFile, outputDir string, threads int, targetName, root string) ([]string, error) {
+	return runPanelsScanWith(targetFile, outputDir, threads, targetName, root, false)
+}
+
+// runPanelsScanWith runs the custom panel templates and, unless customOnly, the
+// public http/exposed-panels folder.
+func runPanelsScanWith(targetFile, outputDir string, threads int, targetName, root string, customOnly bool) ([]string, error) {
 	logger.GetLogger().Infof("[INFO] === Running Panels Discovery scan mode ===")
 	var resultFiles []string
 
 	// Custom panels templates
 	customDir := filepath.Join(root, "nuclei_templates", "panels")
-	if dirExists(customDir) {
+	if templatesPresent(customDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with custom panel templates...")
 		customOut := filepath.Join(outputDir, "nuclei-custom-panels.json")
 		if err := runNucleiCommand(targetFile, customDir, threads, customOut); err != nil {
@@ -414,7 +435,7 @@ func runPanelsScan(targetFile, outputDir string, threads int, targetName, root s
 
 	// Public exposed-panels templates
 	publicDir := filepath.Join(root, "nuclei-templates", "http", "exposed-panels")
-	if dirExists(publicDir) {
+	if !customOnly && templatesPresent(publicDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with public exposed panels templates...")
 		publicOut := filepath.Join(outputDir, "nuclei-public-panels.json")
 		if err := runNucleiCommand(targetFile, publicDir, threads, publicOut); err != nil {
@@ -435,7 +456,7 @@ func runDefaultLoginsScan(targetFile, outputDir string, threads int, targetName,
 
 	// Custom default logins templates
 	customDir := filepath.Join(root, "nuclei_templates", "default-logins")
-	if dirExists(customDir) {
+	if templatesPresent(customDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with custom default logins templates...")
 		customOut := filepath.Join(outputDir, "nuclei-custom-default-logins.json")
 		if err := runNucleiCommand(targetFile, customDir, threads, customOut); err != nil {
@@ -449,7 +470,7 @@ func runDefaultLoginsScan(targetFile, outputDir string, threads int, targetName,
 
 	// Public default logins templates
 	publicDir := filepath.Join(root, "nuclei-templates", "http", "default-logins")
-	if dirExists(publicDir) {
+	if templatesPresent(publicDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with public default logins templates...")
 		publicOut := filepath.Join(outputDir, "nuclei-public-default-logins.json")
 		if err := runNucleiCommand(targetFile, publicDir, threads, publicOut); err != nil {
@@ -470,7 +491,7 @@ func runVulnerabilitiesScan(targetFile, outputDir string, threads int, targetNam
 
 	// Custom vulnerability templates
 	customDir := filepath.Join(root, "nuclei_templates", "vulns")
-	if dirExists(customDir) {
+	if templatesPresent(customDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with custom vulnerability templates...")
 		customOut := filepath.Join(outputDir, "nuclei-custom-vulnerabilities.json")
 		if err := runNucleiCommand(targetFile, customDir, threads, customOut); err != nil {
@@ -484,7 +505,7 @@ func runVulnerabilitiesScan(targetFile, outputDir string, threads int, targetNam
 
 	// Public vulnerability templates
 	publicDir := filepath.Join(root, "nuclei-templates", "http", "vulnerabilities")
-	if dirExists(publicDir) {
+	if templatesPresent(publicDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with public vulnerability templates...")
 		publicOut := filepath.Join(outputDir, "nuclei-public-vulnerabilities.json")
 		if err := runNucleiCommand(targetFile, publicDir, threads, publicOut); err != nil {
@@ -498,7 +519,7 @@ func runVulnerabilitiesScan(targetFile, outputDir string, threads int, targetNam
 
 	// DAST vulnerability templates
 	dastDir := filepath.Join(root, "nuclei-templates", "dast", "vulnerabilities")
-	if dirExists(dastDir) {
+	if templatesPresent(dastDir) {
 		logger.GetLogger().Infof("[INFO] Scanning with DAST vulnerability templates...")
 		dastOut := filepath.Join(outputDir, "nuclei-dast-vulnerabilities.json")
 		if err := runNucleiCommand(targetFile, dastDir, threads, dastOut); err != nil {
@@ -578,6 +599,9 @@ func runNucleiCommand(targetFile, templateDir string, threads int, outputFile st
 	engine, err := buildEngine(ctx, templateDir,
 		nucleiSDK.DisableUpdateCheck(),
 		nucleiSDK.WithVerbosity(nucleiSDK.VerbosityOptions{Silent: true}),
+		// Same browser User-Agent as the corpus sweeps: nuclei's own names a
+		// scanner, and WAFs block it, which hid real hits on one-target scans.
+		nucleiSDK.WithHeaders(scanRequestHeaders()),
 		nucleiSDK.WithTemplatesOrWorkflows(nucleiSDK.TemplateSources{
 			Templates: []string{templateDir},
 		}),
@@ -793,6 +817,37 @@ func extractDomainFromURL(url string) string {
 		url = url[:idx]
 	}
 	return url
+}
+
+// templatesPresent reports whether a template directory exists, and when it
+// does not, says so in the scan's log and counts it as a warning: a missing
+// template library used to be skipped silently, so a "full" scan that ran only
+// the custom templates looked complete.
+func templatesPresent(dir string) bool {
+	if dirExists(dir) {
+		return true
+	}
+	utils.RecordScanWarning(utils.GetCurrentScanID(), "nuclei templates not found at %s — that part of the scan did not run", dir)
+	return false
+}
+
+// countAndReportHits adds the hits in resultFiles to the scan's result count
+// and logs one summary line; nuclei's files are copied in without going
+// through WriteJSONToScanDir, so nothing else counts them.
+func countAndReportHits(scanID, targetName, mode string, targets int, resultFiles []string) {
+	total, files := 0, 0
+	for _, rf := range resultFiles {
+		if n, err := countLines(rf); err == nil && n > 0 {
+			total += n
+			files++
+		}
+	}
+	logger.GetLogger().Infof("[SUMMARY] nuclei %s mode on %s (%d target(s)): %d hit(s) in %d file(s)", mode, targetName, targets, total, files)
+	if scanID != "" && total > 0 {
+		if err := db.IncrementScanResultCount(scanID, total); err != nil {
+			logger.GetLogger().Debugf("result count update failed for %s: %v", scanID, err)
+		}
+	}
 }
 
 func dirExists(path string) bool {

@@ -244,10 +244,16 @@ func runHTTPX(domain string, threads int, subsFile, liveFile string) (int, []Liv
 
 	// Configure httpx options with callback
 	options := runner.Options{
-		InputTargetHost:     targets,
-		Threads:             threads,
-		Silent:              true,
-		NoColor:             true,
+		InputTargetHost: targets,
+		Threads:         threads,
+		Silent:          true,
+		NoColor:         true,
+		// httpx as a library has no defaults: Timeout 0 is no timeout (one
+		// stalled host holds a worker for good) and MaxRedirects 0 follows none,
+		// so a host that redirects to its login page was probed on the 30x only.
+		Timeout:             10,
+		MaxRedirects:        10,
+		RateLimit:           150,
 		FollowRedirects:     true,
 		FollowHostRedirects: true,
 		HTTPProxy:           os.Getenv("HTTP_PROXY"),

@@ -272,7 +272,9 @@ func handleDomainEnumAndScan(opts Options, resultsDir string) error {
 					"finding":  fmt.Sprintf("S3 bucket discovered via domain enumeration (%s)", domain),
 				})
 			}
-			_ = utils.WriteJSONToScanDir(scanID, "s3-buckets.json", discoveries)
+			// Named as a recon list: each bucket is already one finding in
+			// s3-vulnerabilities.json, and counting this file too doubled it.
+			_ = utils.WriteJSONToScanDir(scanID, "s3-discovered-buckets.json", discoveries)
 		} else {
 			_ = utils.WriteNoFindingsJSON(scanID, domain, "s3-scan", "s3-vulnerabilities.json")
 		}

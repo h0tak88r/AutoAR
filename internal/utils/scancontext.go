@@ -44,12 +44,16 @@ func goroutineID() int64 {
 // SetGoroutineScanID registers scanID for the calling goroutine.
 // Call ClearGoroutineScanID (via defer) when the scan function returns.
 func SetGoroutineScanID(scanID string) {
-	goroutineScanIDs.Store(goroutineID(), scanID)
+	if _, loaded := goroutineScanIDs.Swap(goroutineID(), scanID); !loaded {
+		activeScanGoroutines.Add(1)
+	}
 }
 
 // ClearGoroutineScanID removes the scan ID for the calling goroutine.
 func ClearGoroutineScanID() {
-	goroutineScanIDs.Delete(goroutineID())
+	if _, loaded := goroutineScanIDs.LoadAndDelete(goroutineID()); loaded {
+		activeScanGoroutines.Add(-1)
+	}
 }
 
 // GetCurrentScanID returns the scan ID for the current goroutine.

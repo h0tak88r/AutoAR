@@ -269,6 +269,10 @@ type DB interface {
 
 	// UpdateScanStats updates the counts for findings/files and errors.
 	UpdateScanStats(scanID string, filesUploaded, errorCount int) error
+	// IncrementScanResultCount adds n to a scan's files_uploaded atomically.
+	IncrementScanResultCount(scanID string, n int) error
+	// IncrementScanErrorCount adds n to a scan's error_count atomically.
+	IncrementScanErrorCount(scanID string, n int) error
 
 	// Close closes the database connection
 	Close()

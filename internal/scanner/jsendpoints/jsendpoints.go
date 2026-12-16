@@ -216,13 +216,18 @@ func Run(opts Options) (*Result, error) {
 		jsFile = filepath.Join(domainDir, "urls", "js-urls.txt")
 	}
 	if _, err := os.Stat(jsFile); os.IsNotExist(err) {
-		logger.GetLogger().Infof("[WARN] jsendpoints: JS URLs file not found: %s", jsFile)
+		// This scan reads the JS list the URLs scan writes; on its own it has
+		// nothing to read, and used to end "completed" in 0 s with no sign why.
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "jsendpoints: no JS URL list for %s (%s) — run the URLs scan first; nothing was probed", opts.Domain, jsFile)
 		return &Result{Domain: opts.Domain}, nil
 	}
 
 	jsURLs, err := readLines(jsFile)
-	if err != nil || len(jsURLs) == 0 {
-		logger.GetLogger().Infof("[INFO] jsendpoints: No JS URLs to process for %s", opts.Domain)
+	if err != nil {
+		return nil, fmt.Errorf("read JS URL list %s: %w", jsFile, err)
+	}
+	if len(jsURLs) == 0 {
+		logger.GetLogger().Infof("[INFO] jsendpoints: the JS URL list for %s is empty — nothing to probe", opts.Domain)
 		return &Result{Domain: opts.Domain}, nil
 	}
 
@@ -338,22 +343,29 @@ func extractEndpoints(content, sourceURL string) []string {
 	return out
 }
 
-// isNoise filters out common false positives.
+// isNoise filters out common false positives: static assets (judged by the
+// path's extension, so /api/config.json and /js/v1/users stay), third-party
+// and local hosts, library names and template strings. Absolute URLs stay:
+// the old filter dropped anything containing "//" or ".js", which threw away
+// every https://api.… endpoint and every .json path.
 func isNoise(ep string) bool {
-	noisePatterns := []string{
-		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".woff",
-		".woff2", ".ttf", ".eot", ".map", ".min.", "//", "localhost", "127.0.0.1",
-		"example.com", "schema.org", "w3.org", "mozilla.org", "jquery",
+	if strings.Contains(ep, "${") || strings.ContainsAny(ep, " \t\n<>") {
+		return true
 	}
 	lower := strings.ToLower(ep)
-	for _, p := range noisePatterns {
-		if strings.Contains(lower, p) {
+	for _, h := range []string{"localhost", "127.0.0.1", "example.com", "schema.org", "w3.org", "mozilla.org", "jquery", ".min."} {
+		if strings.Contains(lower, h) {
 			return true
 		}
 	}
-	// Skip template strings like ${variable}
-	if strings.Contains(ep, "${") {
-		return true
+	path := lower
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	for _, ext := range []string{".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".map", ".mp4", ".mp3"} {
+		if strings.HasSuffix(path, ext) {
+			return true
+		}
 	}
 	return false
 }
