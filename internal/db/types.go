@@ -194,6 +194,10 @@ type DB interface {
 	// ReactivateScan re-opens an existing scan row for a phase-level resume:
 	// status→running, clears failed_phases, keeps completed_phases.
 	ReactivateScan(scanID string) error
+	// StartQueuedScan moves a queued scan row to running once it has a scan
+	// slot (started_at = now). false: the row is no longer queued (cancelled
+	// or deleted while it waited) and must not run.
+	StartQueuedScan(scanID string) (bool, error)
 	UpdateScanProgress(scanID string, progress *ScanProgress) error
 	UpdateScanStatus(scanID string, status string) error
 	UpdateScanResult(scanID, status, resultURL string) error

@@ -101,7 +101,7 @@ AutoAR provides two MCP interfaces for different use cases.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_scans` | List recent scans and their status |
+| `list_scans` | Scans, active first: queued (waiting for a free scan slot, starts on its own), running, paused; then finished ones. Filter with `status` |
 | `get_scan` | Read one scan |
 | `list_scan_files` | List result files for a scan |
 | `get_file_content` | Read a paginated text or JSON result file |

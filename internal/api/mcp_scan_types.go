@@ -39,7 +39,7 @@ type mcpScanType struct {
 var mcpSweepTypes = map[string]string{
 	"discover": "root domain: subdomains, live hosts, tech",
 	"ports":    "root domain, or blank for the whole live corpus",
-	"nuclei":   "template on hosts=<product,…> fingerprint matches (minutes), or on every live host (needs template)",
+	"nuclei":   "needs template: runs it on hosts=<product,…> fingerprint matches (minutes) or on every live host; for ONE host or domain with the built-in templates use nuclei_target",
 }
 
 var mcpScanTypes = map[string]mcpScanType{
@@ -251,10 +251,23 @@ func launchScanByType(actor, typ, target, template, name string, args map[string
 	case "ports":
 		return launchPortSurface(target, name, actor)
 	case "nuclei":
+		hosts, _ := args["hosts"].(string)
+		targeted, _ := args["targeted"].(bool)
 		if strings.TrimSpace(template) == "" {
-			return "", "", fmt.Errorf("nuclei needs a template (for one target use nuclei_target)")
+			if target != "" {
+				// One host or domain with the built-in templates is nuclei_target.
+				return launchScanByType(actor, "nuclei_target", target, "", name, args)
+			}
+			return "", "", fmt.Errorf("nuclei needs a template (path/ID or raw YAML) to run on hosts=<product,…> or the whole corpus; " +
+				"for one host or domain with the built-in templates use type=nuclei_target with target and mode full|cves|panels|default-logins|vulnerabilities")
 		}
-		if hosts, _ := args["hosts"].(string); strings.TrimSpace(hosts) != "" {
+		if target != "" && strings.TrimSpace(hosts) == "" && !targeted {
+			// target used to be ignored here, turning a one-host request into a
+			// corpus-wide sweep.
+			return "", "", fmt.Errorf("type=nuclei with a template runs on fingerprint-matched hosts (hosts=<product,…> or targeted=true) or the whole corpus, not on one target; " +
+				"drop target for a corpus sweep, or use type=nuclei_target (built-in templates, mode full|cves|panels|default-logins|vulnerabilities) for one host")
+		}
+		if strings.TrimSpace(hosts) != "" {
 			maxHosts := 0
 			if f, ok := args["max_hosts"].(float64); ok {
 				maxHosts = int(f)
@@ -263,7 +276,7 @@ func launchScanByType(actor, typ, target, template, name string, args map[string
 		}
 		// Auto-target by the template's own tech tags — runs alongside a full
 		// sweep (not queued behind it), so check it before the busy gate.
-		if targeted, _ := args["targeted"].(bool); targeted {
+		if targeted {
 			return launchGlobalNuclei(template, name, actor, true)
 		}
 		if busy := globalNucleiSweepBusy(); busy != "" {

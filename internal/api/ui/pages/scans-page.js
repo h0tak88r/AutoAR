@@ -100,18 +100,19 @@
 
  const pct = totalPhases > 0 ? Math.round((currentPhase / totalPhases) * 100) : 0;
  const elapsed = elapsedStr(startedAt);
- const isActive = ['running', 'starting', 'paused', 'cancelling'].includes(statusRaw);
+ const isActive = ['queued', 'running', 'starting', 'paused', 'cancelling'].includes(statusRaw);
  const showProgress = ['running', 'starting'].includes(statusRaw);
  const noPhaseYet = showProgress && currentPhase === 0 && !phaseName;
 
  let badge = '';
- if (statusRaw === 'paused') badge = '<span class="badge badge-starting"> paused</span>';
+ if (statusRaw === 'queued') badge = '<span class="badge badge-starting" title="Waiting for a free scan slot — starts automatically">queued</span>';
+ else if (statusRaw === 'paused') badge = '<span class="badge badge-starting"> paused</span>';
  else if (statusRaw === 'cancelling') badge = '<span class="badge badge-starting">⋯ stopping</span>';
  else if (isActive) badge = '<span class="badge badge-running" style="animation:pulse 1.4s ease-in-out infinite">* live</span>';
 
  const actions = isActive ? `
  <div class="scan-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-scan-stop="1">
- ${statusRaw !== 'paused' && statusRaw !== 'cancelling'
+ ${statusRaw !== 'paused' && statusRaw !== 'cancelling' && statusRaw !== 'queued'
  ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="pause" data-scan-id="${window.esc(scanID)}"> Pause</button>` : ''}
  ${statusRaw === 'paused'
  ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="resume-paused" data-scan-id="${window.esc(scanID)}"> Resume</button>` : ''}
@@ -235,7 +236,7 @@
  const resultsCell = resultURL
  ? `${badgeHtml}<a href="${window.esc(resultURL)}" target="_blank" onclick="event.stopPropagation()" class="scan-result-link">Download</a>`
  : `${badgeHtml}${admin ? `<button type="button" class="scan-control-btn-r2" data-scan-action="browse-r2" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}" data-scan-type="${window.esc(scanType)}">Browse R2</button>` : ''}`;
- const running = ['running', 'starting', 'paused'].includes(statusLc);
+ const running = ['queued', 'running', 'starting', 'paused'].includes(statusLc);
  const rescanBtn = !running
  ? `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(52,211,153,.35);color:var(--accent-emerald)" data-scan-action="rescan" data-scan-id="${window.esc(scanID)}" title="Re-run with same command"> Rescan</button>`
  : '';

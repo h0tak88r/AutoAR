@@ -1896,6 +1896,16 @@ func (p *PostgresDB) CreateScan(scan *ScanRecord) error {
 	return nil
 }
 
+// StartQueuedScan moves a queued scan to running (see the SQLite twin).
+func (p *PostgresDB) StartQueuedScan(scanID string) (bool, error) {
+	now := time.Now()
+	tag, err := p.pool.Exec(p.ctx, `UPDATE scans SET status = 'running', started_at = $2, last_update = $2, updated_at = NOW() WHERE scan_id = $1 AND status = 'queued'`, scanID, now)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // ReactivateScan re-opens an existing scan for a phase-resume (see the SQLite twin).
 func (p *PostgresDB) ReactivateScan(scanID string) error {
 	tag, err := p.pool.Exec(p.ctx, `UPDATE scans SET status = 'running', failed_phases = '[]'::jsonb, completed_at = NULL, last_update = $2, updated_at = NOW() WHERE scan_id = $1 AND LOWER(status) IN (`+resumableScanStatusesSQL+`)`, scanID, time.Now())
@@ -2075,7 +2085,7 @@ func (p *PostgresDB) ListActiveScans() ([]*ScanRecord, error) {
 			files_uploaded, error_count, started_at, completed_at, last_update, COALESCE(command, ''), COALESCE(result_url, ''), COALESCE(created_by, ''), COALESCE(name, ''), COALESCE(description, ''),
 			created_at
 		FROM scans
-		WHERE status IN ('running', 'starting', 'paused')
+		WHERE status IN ('queued', 'running', 'starting', 'paused')
 		ORDER BY started_at DESC;
 	`)
 	if err != nil {
@@ -2129,7 +2139,7 @@ func (p *PostgresDB) FailStaleActiveScans() (int64, error) {
 			completed_at = $1,
 			last_update = $1,
 			updated_at = NOW()
-		WHERE status IN ('running', 'starting', 'paused', 'cancelling');
+		WHERE status IN ('queued', 'running', 'starting', 'paused', 'cancelling');
 	`, now)
 	if err != nil {
 		return 0, fmt.Errorf("failed to fail stale scans: %v", err)
@@ -2147,7 +2157,7 @@ func (p *PostgresDB) ListRecentScans(limit int) ([]*ScanRecord, error) {
 			files_uploaded, error_count, started_at, completed_at, last_update, COALESCE(command, ''), COALESCE(result_url, ''), COALESCE(created_by, ''), COALESCE(name, ''), COALESCE(description, '')
 		FROM scans
 		WHERE status IN ('completed', 'failed', 'cancelled', 'timed_out')
-		ORDER BY started_at DESC
+		ORDER BY started_at DESC NULLS LAST
 		LIMIT $1;
 	`, limit)
 	if err != nil {

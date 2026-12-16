@@ -108,6 +108,8 @@ var resumeFuncFor = interruptedScanResume
 func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 	switch strings.ToLower(rec.Status) {
 	case "running", "starting":
+	case db.ScanStatusQueued:
+		return nil, "it was still queued for a scan slot and never started"
 	default:
 		return nil, "it was " + rec.Status + " when AutoAR stopped"
 	}

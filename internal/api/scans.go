@@ -135,6 +135,11 @@ func CancelScanByID(id string) error {
 	scan, ok := ActiveScans[id]
 	if !ok {
 		ScansMutex.Unlock()
+		// Still waiting for a scan slot: it never started, so it just leaves
+		// the queue (its row becomes cancelled).
+		if cancelQueuedScan(id) {
+			return nil
+		}
 		return fmt.Errorf("scan %s not found or not active", id)
 	}
 	scan.CancelRequested = true
@@ -215,8 +220,12 @@ func ResumeScanByID(id string) error {
 	return scan.ExecCmd.Process.Signal(syscall.SIGCONT)
 }
 
-// ScanIsActiveInMemory checks if a scan ID is currently tracked as running/paused
+// ScanIsActiveInMemory checks if a scan ID is currently tracked as running/paused,
+// or queued for a scan slot (deletes refuse it until it is cancelled).
 func ScanIsActiveInMemory(id string) bool {
+	if scanQueued(id) {
+		return true
+	}
 	ScansMutex.RLock()
 	defer ScansMutex.RUnlock()
 	scan, ok := ActiveScans[id]
