@@ -41,7 +41,17 @@ func runSmartyScan(scanID string, req smartyRunReq, aggregated bool) (int, error
 	var mu = make(chan struct{}, 1)
 	mu <- struct{}{}
 
+	// Read-only (Active false): the confirm chain writes a PHP payload into
+	// the target's template cache, so scans only fingerprint and list
+	// candidates. See smarty.Options.Active.
+	var candidates []smarty.Result
 	opts := smarty.Options{Params: req.Params, Paths: req.Paths}
+	opts.OnCandidate = func(r smarty.Result) {
+		<-mu
+		candidates = append(candidates, r)
+		mu <- struct{}{}
+		logger.GetLogger().Infof("[SMARTY] candidate (read-only): %s — %s app", r.Host, r.App)
+	}
 	onHit := func(r smarty.Result) {
 		<-mu
 		hits = append(hits, r)
@@ -108,10 +118,19 @@ func runSmartyScan(scanID string, req smartyRunReq, aggregated bool) (int, error
 
 	<-mu
 	n := len(hits)
+	cands := append([]smarty.Result(nil), candidates...)
 	mu <- struct{}{}
-	if err := utils.WriteJSONToScanDir(scanID, "smarty-cve-2026-82531.json", hits); err != nil {
-		logger.GetLogger().Errorf("[SMARTY] results write failed: %v", err)
+	if n > 0 {
+		if err := utils.WriteJSONToScanDir(scanID, "smarty-cve-2026-82531.json", hits); err != nil {
+			logger.GetLogger().Errorf("[SMARTY] results write failed: %v", err)
+		}
 	}
+	if len(cands) > 0 {
+		if err := utils.WriteJSONToScanDir(scanID, "smarty-cve-2026-82531-candidates.json", cands); err != nil {
+			logger.GetLogger().Errorf("[SMARTY] candidates write failed: %v", err)
+		}
+	}
+	logger.GetLogger().Infof("[SUMMARY] smarty CVE-2026-82531 (read-only): %d Smarty app candidate(s) to confirm by hand", len(cands))
 	if !aggregated {
 		_ = db.UpdateScanStats(scanID, n, 0)
 	}

@@ -526,3 +526,62 @@ func DeleteObjects(keys []string) error {
 	}
 	return firstErr
 }
+
+// OpenObject opens an object for streaming. The caller closes the body.
+// Downloads go through the API with it (or a signed link), so the bucket
+// itself never needs public access.
+func OpenObject(objectKey string) (io.ReadCloser, int64, error) {
+	if !IsEnabled() {
+		return nil, 0, fmt.Errorf("R2 not available")
+	}
+	client, cfg := r2Snapshot()
+	if client == nil || cfg == nil {
+		return nil, 0, fmt.Errorf("R2 not available")
+	}
+	key := strings.TrimPrefix(strings.TrimSpace(objectKey), "/")
+	if key == "" {
+		return nil, 0, fmt.Errorf("empty object key")
+	}
+	out, err := client.GetObject(r2ctxBg(), &s3.GetObjectInput{
+		Bucket: aws.String(cfg.BucketName),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	var size int64 = -1
+	if out.ContentLength != nil {
+		size = *out.ContentLength
+	}
+	return out.Body, size, nil
+}
+
+// MaxPresignTTL bounds how long a signed download link stays valid.
+const MaxPresignTTL = time.Hour
+
+// PresignGetURL returns a signed, time-limited GET link to one object (at most
+// MaxPresignTTL). It works on a private bucket, unlike the old public URL.
+func PresignGetURL(objectKey string, ttl time.Duration) (string, error) {
+	if !IsEnabled() {
+		return "", fmt.Errorf("R2 not available")
+	}
+	client, cfg := r2Snapshot()
+	if client == nil || cfg == nil {
+		return "", fmt.Errorf("R2 not available")
+	}
+	key := strings.TrimPrefix(strings.TrimSpace(objectKey), "/")
+	if key == "" {
+		return "", fmt.Errorf("empty object key")
+	}
+	if ttl <= 0 || ttl > MaxPresignTTL {
+		ttl = MaxPresignTTL
+	}
+	req, err := s3.NewPresignClient(client).PresignGetObject(r2ctxBg(), &s3.GetObjectInput{
+		Bucket: aws.String(cfg.BucketName),
+		Key:    aws.String(key),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
+}

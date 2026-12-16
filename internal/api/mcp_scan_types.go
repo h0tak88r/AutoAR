@@ -40,7 +40,7 @@ type mcpScanType struct {
 // mcpSweepTypes are launched by their own launchers (see mcpLaunchScan).
 var mcpSweepTypes = map[string]string{
 	"discover": "root domain: subdomains, live hosts, tech",
-	"ports":    "root domain, or blank for the whole live corpus",
+	"ports":    "root domain (blank + corpus=true: every live host of every program)",
 	"nuclei":   "needs template: runs it on hosts=<product,…> fingerprint matches (minutes) or on every live host; for ONE host or domain with the built-in templates use nuclei_target",
 }
 
@@ -228,6 +228,16 @@ func launchScanByType(actor, typ, target, template, name string, args map[string
 		}
 		return launchAssetDiscovery(target, name, actor)
 	case "ports":
+		// A blank target scans every live host of every program. An agent once
+		// launched that with a description saying "one program only" and it
+		// port-scanned other programs' hosts, so the whole-corpus run needs an
+		// explicit corpus=true; a root domain in target stays in scope.
+		if strings.TrimSpace(target) == "" {
+			if c, _ := args["corpus"].(bool); !c {
+				return "", "", fmt.Errorf("ports with a blank target scans EVERY live host of EVERY program (no scope filter); " +
+					"give one in-scope root domain in target, or set corpus=true to confirm a whole-corpus scan")
+			}
+		}
 		return launchPortSurface(target, name, actor)
 	case "nuclei":
 		hosts, _ := args["hosts"].(string)

@@ -2783,6 +2783,39 @@ type R2FileInfo struct {
 	PublicURL    string    `json:"public_url"`
 }
 
+// apiR2Link returns a signed, short-lived download link for one object
+// (GET /api/r2/link?key=). A member gets none for a private scan's object or a
+// database backup, the same objects their listing leaves out.
+func apiR2Link(c *gin.Context) {
+	key := strings.TrimPrefix(strings.TrimSpace(c.Query("key")), "/")
+	if key == "" || strings.Contains(key, "..") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "key required"})
+		return
+	}
+	if !r2storage.IsEnabled() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 storage is not enabled"})
+		return
+	}
+	if !requestIsAdmin(c) {
+		hidden, err := r2MemberHidden()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check private scans"})
+			return
+		}
+		if hidden(key) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
+	}
+	const ttl = 5 * time.Minute
+	u, err := r2storage.PresignGetURL(key, ttl)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not sign the link"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"url": u, "expires_in": int(ttl.Seconds())})
+}
+
 func apiR2Files(c *gin.Context) {
 	if !r2storage.IsEnabled() {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 storage is not enabled"})
@@ -2790,7 +2823,6 @@ func apiR2Files(c *gin.Context) {
 	}
 
 	prefix := strings.TrimPrefix(c.Query("prefix"), "/")
-	publicBaseURL := strings.TrimSuffix(os.Getenv("R2_PUBLIC_URL"), "/")
 	bucketName := os.Getenv("R2_BUCKET_NAME")
 	accountID := os.Getenv("R2_ACCOUNT_ID")
 	accessKey := os.Getenv("R2_ACCESS_KEY_ID")
@@ -2870,7 +2902,8 @@ func apiR2Files(c *gin.Context) {
 				Key:          key,
 				Size:         size,
 				LastModified: lastMod,
-				PublicURL:    publicBaseURL + "/" + key,
+				// No public link: the browser asks /api/r2/link for a signed one.
+				PublicURL: "",
 			})
 		}
 	}
