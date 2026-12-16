@@ -22,7 +22,12 @@ func setupMoneyTestDB(t *testing.T) {
 	if err := db.InitSchema(); err != nil {
 		t.Fatalf("db.InitSchema: %v", err)
 	}
-	t.Cleanup(func() { db.SetDB(nil) })
+	// Close the file before t.TempDir removes it: an open SQLite handle can
+	// still write its journal there and fail the cleanup ("directory not empty").
+	t.Cleanup(func() {
+		db.Close()
+		db.SetDB(nil)
+	})
 }
 
 // TestMoneyCategorizeTransaction locks in the nsave heuristics: HackerOne
