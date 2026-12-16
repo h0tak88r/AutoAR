@@ -66,6 +66,14 @@ func launchReplayTest(t *testing.T, actor string, body map[string]any) string {
 	return resp.ScanID
 }
 
+// scanRunIdle reports whether no worker holds the scan's run claim.
+func scanRunIdle(id string) bool {
+	scanRunClaimsMu.Lock()
+	defer scanRunClaimsMu.Unlock()
+	_, busy := scanRunClaims[id]
+	return !busy
+}
+
 func nextRun(t *testing.T, runs chan string) string {
 	t.Helper()
 	select {
@@ -102,7 +110,9 @@ func TestScanRestartsFromTheBeginningAfterARestart(t *testing.T) {
 	if got := nextRun(t, runs); got != id+" deep=true" {
 		t.Fatalf("first run: %s", got)
 	}
-	waitFor(t, "first run completes", func() bool { return scanStatus(id) == "completed" })
+	// The worker writes "completed" before it lets go of the scan's run claim;
+	// a restart that beat the release was refused as "already running".
+	waitFor(t, "first run completes", func() bool { return scanStatus(id) == "completed" && scanRunIdle(id) })
 	spec, err := db.GetScanLaunchSpec(id)
 	if err != nil || spec == nil || spec.Kind != scanLaunchKindRoute || spec.Name != "replay-test" || !strings.Contains(spec.Body, `"deep":true`) {
 		t.Fatalf("launch spec: %+v %v", spec, err)
