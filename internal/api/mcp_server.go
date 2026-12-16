@@ -207,6 +207,7 @@ var mcpTools = []mcpTool{
 			"private":     map[string]any{"type": "boolean", "description": "admin token only: make the scan private — it and its findings are hidden from members"},
 			"targeted":    map[string]any{"type": "boolean", "description": "type=nuclei: auto-target by the template's own technology tags — run only on live hosts whose fingerprint matches (minutes, outside the full-sweep queue). Use when you don't want to name the product yourself."},
 			"queue":       map[string]any{"type": "boolean", "description": "type=nuclei without hosts: wait behind a running full-corpus sweep instead of failing"},
+			"corpus":      map[string]any{"type": "boolean", "description": "type=ports with a blank target: confirm a scan of EVERY live host of EVERY program in the database (it has no scope filter). Omit it and give a root domain in target to stay in one program's scope"},
 			"mode":        strProp("nuclei_target: full | cves | panels | default-logins | vulnerabilities; asr: 1-5"),
 			"skip_ffuf":   map[string]any{"type": "boolean", "description": "domain_run / subdomain_run: skip the FFuf phase"},
 			"cves":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "zerodays: only these CVE checks"},

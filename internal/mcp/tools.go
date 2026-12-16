@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -395,8 +396,18 @@ func (s *Server) getFileContent(args map[string]interface{}) (string, error) {
 			if a == nil {
 				continue
 			}
-			if filepath.Base(a.FileName) == fileName && a.PublicURL != "" {
-				return fmt.Sprintf("File available in R2:\n%s", a.PublicURL), nil
+			if filepath.Base(a.FileName) != fileName {
+				continue
+			}
+			key := a.R2Key
+			if key == "" {
+				key = r2storage.ExtractObjectKeyFromPublicURL(a.PublicURL)
+			}
+			if key != "" {
+				// A signed link: the bucket is not public.
+				if u, err := r2storage.PresignGetURL(key, time.Hour); err == nil {
+					return fmt.Sprintf("File is in R2 (signed link, valid 1 hour):\n%s", u), nil
+				}
 			}
 		}
 		return "", fmt.Errorf("file not found: %s", fileName)

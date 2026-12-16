@@ -102,6 +102,15 @@ type Options struct {
 	Concurrency    int           // default 20
 	Timeout        time.Duration // per request, default 15s
 	TriggerRetries int           // extra trigger attempts for cache TTL, default 3
+
+	// Active runs the confirm chain, which WRITES to the target: it flushes
+	// the lab cache and plants a PHP payload in the app's template cache, where
+	// it runs for every visitor until the cache is rebuilt. Off by default and
+	// never set by the API: scans are read-only and report fingerprinted
+	// Smarty apps as candidates to confirm by hand on an in-scope target.
+	Active bool
+	// OnCandidate receives each read-only candidate (Active false).
+	OnCandidate func(Result)
 }
 
 func (o *Options) normalize() {
@@ -244,8 +253,8 @@ func FingerprintCheck(ctx context.Context, c *http.Client, base string) (string,
 	return Fingerprint(body), code
 }
 
-// Run walks hosts: fingerprint gate first, then the poison chain over the
-// path×param dictionary. onHit fires for every VULNERABLE result only —
+// Run walks hosts: fingerprint gate first, then (Active only) the poison chain
+// over the path×param dictionary. onHit fires for every VULNERABLE result only —
 // negative outcomes are cheap to re-derive and stay out of the results file.
 func Run(ctx context.Context, hosts []string, opts Options, onHit func(Result)) {
 	opts.normalize()
@@ -266,6 +275,15 @@ func Run(ctx context.Context, hosts []string, opts Options, onHit func(Result)) 
 
 			app, code := FingerprintCheck(ctx, client, h)
 			if app == "" || code >= 500 {
+				return
+			}
+			if !opts.Active {
+				// Read-only: report the fingerprint, send nothing that writes.
+				// The bundled lab's "Hello world" page is too generic to list.
+				if app != "Smarty-lab" && opts.OnCandidate != nil {
+					opts.OnCandidate(Result{Host: h, App: app, Path: "/", Phase: "candidate",
+						Detail: "Smarty-based app fingerprinted (read-only check); the cache-poison confirm writes to the target and is off — confirm by hand on an in-scope target"})
+				}
 				return
 			}
 			for _, p := range opts.Paths {

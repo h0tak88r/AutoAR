@@ -111,11 +111,27 @@
  <span class="r2-file-size">${fmtSize(f.size)}</span>
  <span class="r2-file-date">${fmtDate(f.last_modified)}</span>
  ${admin ? `<button type="button" class="r2-row-action" title="Delete file" aria-label="Delete file" data-r2-del-key="${escAttr(f.key)}">Del</button>` : ''}
- <a href="${esc(f.public_url)}" target="_blank" class="r2-download-btn" title="Download" onclick="event.stopPropagation()"></a>
+ <button type="button" class="r2-download-btn" title="Download" aria-label="Download" data-r2-dl-key="${escAttr(f.key)}"></button>
  </div>`;
  });
  filesEl.innerHTML = html;
  r2UpdateDeleteSelectedVisibility();
+ }
+
+ // r2Download asks the API for a signed, short-lived link to the object and
+ // opens it: the bucket is private, so there is no public URL to link to.
+ // The tab opens first, inside the click, so popup blockers allow it.
+ async function r2Download(key) {
+ if (!key) return;
+ const tab = window.open('', '_blank');
+ try {
+ const resp = await window.apiFetch(`/api/r2/link?key=${encodeURIComponent(key)}`);
+ if (!resp || !resp.url) throw new Error('no link returned');
+ if (tab) tab.location = resp.url; else window.location.href = resp.url;
+ } catch (err) {
+ if (tab) tab.close();
+ window.showToast?.('error', 'Download failed', err.message || String(err));
+ }
  }
 
  // wireR2Clicks installs (by assignment, so re-renders don't stack handlers) the
@@ -123,6 +139,12 @@
  function wireR2Clicks(el) {
  if (!el) return;
  el.onclick = (e) => {
+ const dl = e.target.closest('[data-r2-dl-key]');
+ if (dl && el.contains(dl)) {
+ e.stopPropagation();
+ r2Download(dl.getAttribute('data-r2-dl-key'));
+ return;
+ }
  const del = e.target.closest('[data-r2-del-prefix], [data-r2-del-key]');
  if (del && el.contains(del)) {
  e.stopPropagation();

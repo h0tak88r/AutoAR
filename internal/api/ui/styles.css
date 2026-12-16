@@ -5986,3 +5986,5 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .scan-log-msg { color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
 .scan-log-empty { padding: 14px 16px; color: var(--text-muted); font-size: 13px; }
 .scan-log-badge-warn { background: rgba(245, 158, 11, 0.15); color: #f59e0b; }
+/* The R2 download control is a button: it fetches a signed link first */
+button.r2-download-btn { cursor: pointer; padding: 0; font: inherit; }

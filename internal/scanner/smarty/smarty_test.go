@@ -1,9 +1,11 @@
 package smarty
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -83,5 +85,38 @@ func TestProbePatchedApp(t *testing.T) {
 	res := Probe(t.Context(), NewClient(5e9), Target{BaseURL: srv.URL, Path: "/", Param: "name"}, "FakeSmarty", 0)
 	if res.Vulnerable {
 		t.Fatalf("patched app must not validate: %+v", res)
+	}
+}
+
+// TestRunIsReadOnlyByDefault: without Active, a fingerprinted Smarty app is
+// only listed as a candidate; nothing that writes (POST, cache flush, payload)
+// reaches the target.
+func TestRunIsReadOnlyByDefault(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		mu.Unlock()
+		_, _ = w.Write([]byte(`<html><meta name="generator" content="PrestaShop"></html>`))
+	}))
+	defer srv.Close()
+
+	var cands []Result
+	hits := 0
+	Run(context.Background(), []string{srv.URL}, Options{OnCandidate: func(r Result) { cands = append(cands, r) }}, func(Result) { hits++ })
+
+	if hits != 0 || len(cands) != 1 || cands[0].App != "PrestaShop" {
+		t.Fatalf("hits=%d candidates=%v", hits, cands)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, req := range seen {
+		if !strings.HasPrefix(req, "GET ") || strings.Contains(req, "lab_clear_cache") || strings.Contains(req, "Smarty") {
+			t.Fatalf("read-only run sent %q", req)
+		}
+	}
+	if len(seen) != 1 {
+		t.Fatalf("read-only run sent %d requests, want the one fingerprint GET: %v", len(seen), seen)
 	}
 }

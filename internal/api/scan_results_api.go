@@ -1017,6 +1017,26 @@ func apiScanResultFileContent(c *gin.Context) {
 	})
 }
 
+// scanArtifactR2Key returns the R2 key of a scan's indexed file, or "".
+func scanArtifactR2Key(scanID, fileName string) string {
+	if !r2storage.IsEnabled() {
+		return ""
+	}
+	artifacts, _ := db.ListScanArtifacts(scanID)
+	for _, a := range artifacts {
+		if a == nil || filepath.Base(a.FileName) != filepath.Base(fileName) {
+			continue
+		}
+		if a.R2Key != "" {
+			return a.R2Key
+		}
+		if k := r2storage.ExtractObjectKeyFromPublicURL(a.PublicURL); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
 // GET /api/scans/:id/results/download — raw binary download
 func apiScanResultFileDownload(c *gin.Context) {
 	_ = db.Init()
@@ -1039,25 +1059,24 @@ func apiScanResultFileDownload(c *gin.Context) {
 		return
 	}
 
-	// Check DB for R2 public URL first — avoid loading large files into RAM
-	artifacts, _ := db.ListScanArtifacts(scanID)
-	for _, a := range artifacts {
-		if a == nil {
-			continue
-		}
-		if filepath.Base(a.FileName) == filepath.Base(fileName) && a.PublicURL != "" {
-			// Redirect directly to R2 — fast, no memory overhead
-			c.Redirect(http.StatusFound, a.PublicURL)
-			return
-		}
-	}
-
-	// Fallback: serve file from local disk, streamed (never buffered whole).
+	// Local disk first, streamed (never buffered whole).
 	if path, _, ok := localScanResultFile(scanID, fileName); ok {
 		// Pre-set the type so ServeFile doesn't sniff (e.g. text/html).
 		c.Header("Content-Type", "application/octet-stream")
 		c.FileAttachment(path, filepath.Base(fileName))
 		return
+	}
+
+	// Then R2, streamed through this authenticated handler. It used to
+	// redirect to the object's public bucket URL, which only works while the
+	// bucket is public to everyone.
+	if key := scanArtifactR2Key(scanID, fileName); key != "" {
+		if body, size, err := r2storage.OpenObject(key); err == nil {
+			defer body.Close()
+			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(fileName)))
+			c.DataFromReader(http.StatusOK, size, "application/octet-stream", body, nil)
+			return
+		}
 	}
 	// R2 object without a public URL: bounded read.
 	raw, _, err := loadFileContentMax(scanID, fileName, r2storage.MaxGetObjectBytes)

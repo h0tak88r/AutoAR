@@ -141,3 +141,11 @@ func TestMCPRunScanLaunchesThroughHandler(t *testing.T) {
 		t.Fatalf("meta: %+v", m)
 	}
 }
+
+// A blank-target ports run scans every program's hosts: it must be confirmed.
+func TestPortsCorpusNeedsConfirmation(t *testing.T) {
+	_, _, err := launchScanByType("mcp", "ports", "", "", "x", map[string]any{})
+	if err == nil || !strings.Contains(err.Error(), "corpus=true") {
+		t.Fatalf("blank-target ports without corpus=true: err = %v", err)
+	}
+}

@@ -776,6 +776,7 @@ func SetupAPI() *gin.Engine {
 		// objects and anything that looks like a database backup (r2_member.go);
 		// deleting stays the admin's.
 		apiGroup.GET("/r2/files", apiR2Files)
+		apiGroup.GET("/r2/link", apiR2Link)
 		apiGroup.POST("/r2/delete", requireAdmin(), apiR2Delete)
 		// Bug bounty scope / target fetch endpoints
 		apiGroup.POST("/scope/fetch", apiFetchScope)
