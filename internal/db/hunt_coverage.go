@@ -12,28 +12,34 @@ package db
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 // Coverage results. clean and finding are conclusions; partial (started, not
-// finished) and blocked (WAF, no account, out of time) are not.
+// finished) and blocked (WAF, no account, out of time) are not. retry is a
+// blocked cell the operator cleared (added an account, lifted the WAF): it is
+// to be tested again.
 const (
 	CoverageClean   = "clean"
 	CoverageFinding = "finding"
 	CoveragePartial = "partial"
 	CoverageBlocked = "blocked"
+	CoverageRetry   = "retry"
 )
 
 // CoverageResults lists the valid results, in display order.
-var CoverageResults = []string{CoverageClean, CoverageFinding, CoveragePartial, CoverageBlocked}
+var CoverageResults = []string{CoverageClean, CoverageFinding, CoveragePartial, CoverageBlocked, CoverageRetry}
 
 // coverageRank orders results by how much they say. A weaker result never
 // replaces a stronger one: "blocked" from a later agent must not erase the
 // "clean" an earlier agent earned. clean and finding rank the same, so a
 // retest replaces either with the other.
-var coverageRank = map[string]int{CoverageBlocked: 0, CoveragePartial: 1, CoverageClean: 2, CoverageFinding: 2}
+// blocked and retry rank the same, so clearing a blocker replaces it and a
+// new block replaces the retry.
+var coverageRank = map[string]int{CoverageBlocked: 0, CoverageRetry: 0, CoveragePartial: 1, CoverageClean: 2, CoverageFinding: 2}
 
 // ValidCoverageResult reports whether s is one of CoverageResults.
 func ValidCoverageResult(s string) bool {
@@ -317,4 +323,76 @@ func ListHuntCoverage(f HuntCoverageFilter) ([]*HuntCoverage, int, error) {
 		return nil, 0, err
 	}
 	return out, total, nil
+}
+
+// GetHuntCoverage returns one cell, or nil.
+func GetHuntCoverage(id int64) (*HuntCoverage, error) {
+	c, err := huntCoverageDB()
+	if err != nil {
+		return nil, err
+	}
+	var out *HuntCoverage
+	err = c.query(`SELECT `+huntCoverageCols+` FROM hunt_coverage WHERE id = ?`, func(r rowScanner) error {
+		var h HuntCoverage
+		if err := scanHuntCoverage(r, &h); err != nil {
+			return err
+		}
+		out = &h
+		return nil
+	}, id)
+	return out, err
+}
+
+// CoverageProgramStat counts one program's cells.
+type CoverageProgramStat struct {
+	Platform  string         `json:"platform"`
+	Program   string         `json:"program"`
+	Cells     int            `json:"cells"`
+	Hosts     int            `json:"hosts"`
+	ByResult  map[string]int `json:"by_result"`
+	UpdatedAt int64          `json:"updated_at"`
+}
+
+// CoveragePrograms lists the programs that have coverage, most recently
+// tested first. Cells recorded without a program are left out.
+func CoveragePrograms() ([]CoverageProgramStat, error) {
+	c, err := huntCoverageDB()
+	if err != nil {
+		return nil, err
+	}
+	idx := map[string]*CoverageProgramStat{}
+	var order []string
+	err = c.query(`SELECT platform, program, result, COUNT(*), COUNT(DISTINCT host), MAX(updated_at) FROM hunt_coverage
+		WHERE program <> '' GROUP BY platform, program, result`, func(r rowScanner) error {
+		var platform, program, result string
+		var n, hosts, at int64
+		if err := r.Scan(&platform, &program, &result, &n, &hosts, &at); err != nil {
+			return err
+		}
+		key := strings.ToLower(platform) + "|" + strings.ToLower(program)
+		st := idx[key]
+		if st == nil {
+			st = &CoverageProgramStat{Platform: platform, Program: program, ByResult: map[string]int{}}
+			idx[key] = st
+			order = append(order, key)
+		}
+		st.Cells += int(n)
+		st.ByResult[result] += int(n)
+		if int(hosts) > st.Hosts { // a lower bound: hosts are counted per result
+			st.Hosts = int(hosts)
+		}
+		if at > st.UpdatedAt {
+			st.UpdatedAt = at
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CoverageProgramStat, 0, len(order))
+	for _, k := range order {
+		out = append(out, *idx[k])
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+	return out, nil
 }

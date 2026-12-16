@@ -12,6 +12,7 @@
     'report-templates': 'Report Templates',
     money: 'Money Management',
     tasks: 'Tasks',
+    coverage: 'Coverage Map',
  apkauditor: ' APK Auditor',
  ipaauditor: ' IPA Auditor',
  adbauditor: ' ADB Auditor',

@@ -75,6 +75,20 @@
       + `log progress with action=note, tick steps with action=check, link findings with action=link.`;
   }
 
+  // coverageRef names the program an engagement card is for, so the card can
+  // open its Coverage map: the program a new-program alert added it for, else
+  // the last segment of its program URL.
+  function coverageRef(t) {
+    if (!t || kindOf(t) !== 'engagement') return null;
+    const m = /^program:([^|]+)\|(.+)$/.exec(String(t.source || ''));
+    if (m) return { platform: m[1], program: m[2] };
+    try {
+      const seg = new URL(t.program_url).pathname.split('/').filter(Boolean);
+      if (!seg.length) return null;
+      return { platform: t.platform || 'other', program: decodeURIComponent(seg[seg.length - 1]) };
+    } catch (e) { return null; }
+  }
+
   function filterTasks(tasks, q, platform, kind) {
     const needle = String(q || '').trim().toLowerCase();
     return (tasks || []).filter((t) => {
@@ -291,6 +305,7 @@
           <code class="tk-id" title="Task id: agents use it with the ASM MCP tasks tool">${esc(t.id)}</code>
           <button type="button" class="btn btn-ghost tk-copy" data-tk="copy-id">${icon('copy', 13)} <span>Copy ID</span></button>
           <button type="button" class="btn btn-ghost tk-copy" data-tk="copy-prompt" title="Copies a line for an agent chat: the task id and how to read and update it through the ASM MCP">${icon('copy', 13)} <span>Copy for agent</span></button>
+          ${coverageRef(t) ? '<button type="button" class="btn btn-ghost tk-copy" data-tk="coverage" title="What the agents tested on this program, what they missed and what blocked them">Coverage map</button>' : ''}
         </div>
         <div class="tk-seg" role="group" aria-label="Status" id="tk-d-status"></div>
         <div class="tk-fields">
@@ -589,6 +604,11 @@
       if (a === 'new') { openNewDialog('task'); return; }
       if (a === 'new-engagement') { openNewDialog('engagement'); return; }
       if (a === 'close') { closeDrawer(); return; }
+      if (a === 'coverage') {
+        const r = coverageRef(current());
+        if (r && window.CoveragePage) { closeDrawer(); window.CoveragePage.open(r.platform, r.program); }
+        return;
+      }
       if (a === 'copy-id' || a === 'copy-prompt') {
         const t = current();
         if (!t) return;
@@ -727,5 +747,5 @@
   }
 
   window.loadTasksPage = loadTasksPage;
-  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, kindOf, STATUSES };
+  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, kindOf, coverageRef, STATUSES };
 })();

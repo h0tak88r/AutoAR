@@ -11,7 +11,7 @@
 // never reach them. Money, Settings (beyond their password) and stored keys
 // stay the admin's.
 const MEMBER_HIDDEN_VIEWS = ['targets', 'cve-radar', 'ports',
- 'r2', 'report-templates', 'monitor', 'triage', 'tasks', 'blind-xss'];
+ 'r2', 'report-templates', 'monitor', 'triage', 'tasks', 'coverage', 'blind-xss'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not

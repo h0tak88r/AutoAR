@@ -529,7 +529,7 @@ func SetupAPI() *gin.Engine {
 	// section is bookmarkable/shareable with working back/forward (the client
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "blind-xss"} {
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 
@@ -650,6 +650,13 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/tasks/:id/delete", requireAdmin(), apiDeleteTask)
 		apiGroup.POST("/tasks/:id/notes", requireAdmin(), apiAddTaskNote)
 		apiGroup.POST("/tasks/:id/notes/:entry/delete", requireAdmin(), apiDeleteTaskNote)
+
+		// Coverage map (coverage_map_api.go): what the agents tested, missed and were blocked on.
+		apiGroup.GET("/coverage/map", requireAdmin(), apiCoverageMap)
+		apiGroup.GET("/coverage/programs", requireAdmin(), apiCoveragePrograms)
+		apiGroup.POST("/coverage/cells", requireAdmin(), apiCoverageRecord)
+		apiGroup.POST("/coverage/cells/:id/resolve", requireAdmin(), apiCoverageResolve)
+		apiGroup.POST("/coverage/todo", requireAdmin(), apiCoverageTodo)
 		apiGroup.POST("/money/import-csv", requireAdmin(), apiMoneyImportCSV)
 		apiGroup.POST("/money/recategorize", requireAdmin(), apiMoneyRecategorize)
 		apiGroup.POST("/money/account", requireAdmin(), apiMoneyUpsertAccount)
