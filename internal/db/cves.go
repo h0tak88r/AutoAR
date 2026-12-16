@@ -32,6 +32,7 @@ type CVERecord struct {
 	Label          string  `json:"label"`           // operator label: done | skip | in-progress | ...
 	Scanned        bool    `json:"scanned"`
 	ScanID         string  `json:"scan_id"`
+	RunMark        string  `json:"run_mark"` // operator override of the run state: "" (auto) | ran | never
 	UpdatedAt      int64   `json:"updated_at"`
 	RunState       string  `json:"run_state,omitempty"` // never | active | tried | ran (set by the API, not a column)
 }
@@ -58,7 +59,7 @@ type CVEFilter struct {
 
 const cveCols = `cve_id, description, cvss_score, cvss_vector, attack_vector, severity, cwe,
 	published_at, first_seen_at, last_seen_at, poc_published, first_poc_at, poc_links,
-	template_status, label, scanned, scan_id, updated_at`
+	template_status, label, scanned, scan_id, updated_at, run_mark`
 
 var cveSchema = []string{
 	`CREATE TABLE IF NOT EXISTS cves (
@@ -79,7 +80,8 @@ var cveSchema = []string{
 		label TEXT NOT NULL DEFAULT '',
 		scanned INTEGER NOT NULL DEFAULT 0,
 		scan_id TEXT NOT NULL DEFAULT '',
-		updated_at BIGINT NOT NULL DEFAULT 0
+		updated_at BIGINT NOT NULL DEFAULT 0,
+		run_mark TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_cves_last_seen ON cves(last_seen_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_cves_poc ON cves(poc_published)`,
@@ -113,10 +115,12 @@ func cveDB() (triageConn, error) {
 		// errors on new installs are expected. SQLite says "duplicate column",
 		// Postgres says "already exists" — both wordings mean the column is
 		// there, so neither may fail the boot.
-		if err := c.exec(`ALTER TABLE cves ADD COLUMN label TEXT NOT NULL DEFAULT ''`); err != nil {
-			low := strings.ToLower(err.Error())
-			if !strings.Contains(low, "duplicate column") && !strings.Contains(low, "already exists") {
-				return nil, errors.New("cves label migration: " + err.Error())
+		for _, col := range []string{"label", "run_mark"} {
+			if err := c.exec(`ALTER TABLE cves ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				low := strings.ToLower(err.Error())
+				if !strings.Contains(low, "duplicate column") && !strings.Contains(low, "already exists") {
+					return nil, errors.New("cves " + col + " migration: " + err.Error())
+				}
 			}
 		}
 		cveReadyOn, cveReadyOnce = dbInstance, true
@@ -156,7 +160,7 @@ func UpsertCVE(r CVERecord) error {
 		r.TemplateStatus = "none"
 	}
 	return c.exec(`INSERT INTO cves (`+cveCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (cve_id) DO UPDATE SET
 			description = CASE WHEN excluded.description <> '' THEN excluded.description ELSE cves.description END,
 			cvss_score = CASE WHEN excluded.cvss_score > 0 THEN excluded.cvss_score ELSE cves.cvss_score END,
@@ -170,7 +174,7 @@ func UpsertCVE(r CVERecord) error {
 			updated_at = excluded.updated_at`,
 		r.CVEID, r.Description, r.CVSSScore, r.CVSSVector, r.AttackVector, r.Severity, r.CWE,
 		r.PublishedAt, r.FirstSeenAt, r.LastSeenAt, boolInt(r.PoCPublished), r.FirstPoCAt,
-		nonEmptyJSON(r.PoCLinks), r.TemplateStatus, r.Label, boolInt(r.Scanned), r.ScanID, r.UpdatedAt)
+		nonEmptyJSON(r.PoCLinks), r.TemplateStatus, r.Label, boolInt(r.Scanned), r.ScanID, r.UpdatedAt, r.RunMark)
 }
 
 func nonEmptyJSON(s string) string {
@@ -345,7 +349,7 @@ func scanCVE(r rowScanner) (*CVERecord, error) {
 	var poc, scanned int
 	if err := r.Scan(&rec.CVEID, &rec.Description, &rec.CVSSScore, &rec.CVSSVector, &rec.AttackVector,
 		&rec.Severity, &rec.CWE, &rec.PublishedAt, &rec.FirstSeenAt, &rec.LastSeenAt,
-		&poc, &rec.FirstPoCAt, &rec.PoCLinks, &rec.TemplateStatus, &rec.Label, &scanned, &rec.ScanID, &rec.UpdatedAt); err != nil {
+		&poc, &rec.FirstPoCAt, &rec.PoCLinks, &rec.TemplateStatus, &rec.Label, &scanned, &rec.ScanID, &rec.UpdatedAt, &rec.RunMark); err != nil {
 		return nil, err
 	}
 	rec.PoCPublished = poc != 0
@@ -533,14 +537,26 @@ const (
 
 const pocdayActiveStatuses = `'queued','resolving','targeting','running'`
 
+// Operator marks (run_mark) override the computed run state; a run in
+// progress still shows as active whatever the mark says.
+const (
+	CVEMarkAuto  = ""
+	CVEMarkRan   = "ran"
+	CVEMarkNever = "never"
+)
+
+const cveNotActive = `cve_id NOT IN (SELECT cve_id FROM pocday_runs WHERE status IN (` + pocdayActiveStatuses + `))`
+
 // cveRunStateWhere mirrors CVERunState in SQL over the cves table.
 var cveRunStateWhere = map[string]string{
-	CVERunNever:  `scanned = 0 AND cve_id NOT IN (SELECT cve_id FROM pocday_runs)`,
+	CVERunNever: `((run_mark = 'never' AND ` + cveNotActive + `)
+		OR (run_mark = '' AND scanned = 0 AND cve_id NOT IN (SELECT cve_id FROM pocday_runs)))`,
 	CVERunActive: `cve_id IN (SELECT cve_id FROM pocday_runs WHERE status IN (` + pocdayActiveStatuses + `))`,
-	CVERunTried: `scanned = 0 AND cve_id IN (SELECT cve_id FROM pocday_runs WHERE status NOT IN ('done',` +
+	CVERunTried: `run_mark = '' AND scanned = 0 AND cve_id IN (SELECT cve_id FROM pocday_runs WHERE status NOT IN ('done',` +
 		pocdayActiveStatuses + `) AND sweep_scan_id = '')`,
-	CVERunRan: `cve_id NOT IN (SELECT cve_id FROM pocday_runs WHERE status IN (` + pocdayActiveStatuses + `))
-		AND (scanned = 1 OR cve_id IN (SELECT cve_id FROM pocday_runs WHERE status = 'done' OR sweep_scan_id <> ''))`,
+	CVERunRan: cveNotActive + `
+		AND (run_mark = 'ran' OR (run_mark = '' AND (scanned = 1
+			OR cve_id IN (SELECT cve_id FROM pocday_runs WHERE status = 'done' OR sweep_scan_id <> ''))))`,
 }
 
 // CVERunState classifies one CVE from its row and PoC-day run (nil = none).
@@ -549,6 +565,14 @@ func CVERunState(rec *CVERecord, run *PocdayRun) string {
 		switch run.Status {
 		case "queued", "resolving", "targeting", "running":
 			return CVERunActive
+		}
+	}
+	if rec != nil {
+		switch rec.RunMark {
+		case CVEMarkRan:
+			return CVERunRan
+		case CVEMarkNever:
+			return CVERunNever
 		}
 	}
 	switch {
@@ -562,8 +586,8 @@ func CVERunState(rec *CVERecord, run *PocdayRun) string {
 
 // unracedPoCWhere selects PoC-published CVEs nothing has run against yet that
 // PoC-day would accept: network-reachable (or unknown vector), not labeled
-// skip/done/ignore, CVSS unknown or at least the floor.
-const unracedPoCWhere = `poc_published = 1 AND scanned = 0
+// skip/done/ignore, not marked ran by hand, CVSS unknown or at least the floor.
+const unracedPoCWhere = `poc_published = 1 AND scanned = 0 AND run_mark <> 'ran'
 	AND cve_id NOT IN (SELECT cve_id FROM pocday_runs)
 	AND LOWER(label) NOT IN ('skip','done','ignore')
 	AND (attack_vector = '' OR LOWER(attack_vector) = 'network')
@@ -634,4 +658,25 @@ func SetCVELabel(cveID, label string) error {
 	return c.exec(`INSERT INTO cves (cve_id, label, updated_at) VALUES (?,?,?)
 		ON CONFLICT (cve_id) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at`,
 		cveID, label, time.Now().UTC().Unix())
+}
+
+// SetCVERunMark records the operator's "ran" / "never" override for a CVE's
+// run state, or clears it (mark "") so the state is computed again.
+func SetCVERunMark(cveID, mark string) error {
+	cveID = strings.ToUpper(strings.TrimSpace(cveID))
+	if cveID == "" {
+		return errors.New("cve id is required")
+	}
+	switch mark {
+	case CVEMarkAuto, CVEMarkRan, CVEMarkNever:
+	default:
+		return fmt.Errorf("unknown run mark %q (ran, never, or empty for auto)", mark)
+	}
+	c, err := cveDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`INSERT INTO cves (cve_id, run_mark, updated_at) VALUES (?,?,?)
+		ON CONFLICT (cve_id) DO UPDATE SET run_mark = excluded.run_mark, updated_at = excluded.updated_at`,
+		cveID, mark, time.Now().UTC().Unix())
 }

@@ -1119,8 +1119,10 @@
  }
 
  const assets = Array.isArray(d.assets) ? d.assets : [];
+ // Rows keep flex-shrink:0: in a height-capped column flex box, an overflow:hidden
+ // row's min-height is 0, so a long list (78 assets) shrank every row to nothing.
  const assetsHTML = assets.length
- ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${assets.map((a) => `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(a)}">${esc(a)}</div>`).join('')}</div>`
+ ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${assets.map((a) => `<div style="flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(a)}">${esc(a)}</div>`).join('')}</div>`
  : '<p class="tri-why fx-muted">No stored scope assets yet — run a scope sync to populate them.</p>';
 
  const disc = d.discovered || {};
@@ -1130,7 +1132,7 @@
  const discoveredHTML = discTotal
  ? `<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;">${discTotal.toLocaleString()} subdomain${discTotal === 1 ? '' : 's'} in your corpus across ${discRoots.length} root${discRoots.length === 1 ? '' : 's'}:</div>
  <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;">${discRoots.map((r) => `<span style="font-size:11px;padding:2px 7px;border-radius:4px;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);" title="${esc(r.domain)}">${esc(r.domain)} · ${(Number(r.count) || 0).toLocaleString()}</span>`).join('')}</div>
- ${discSample.length ? `<div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${discSample.map((s) => `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(s)}">${esc(s)}</div>`).join('')}</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;">Sample of ${discSample.length}${discTotal > discSample.length ? ' of ' + discTotal.toLocaleString() : ''} — open the Subdomains tab for the full list.</div>` : ''}`
+ ${discSample.length ? `<div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${discSample.map((s) => `<div style="flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(s)}">${esc(s)}</div>`).join('')}</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;">Sample of ${discSample.length}${discTotal > discSample.length ? ' of ' + discTotal.toLocaleString() : ''} — open the Subdomains tab for the full list.</div>` : ''}`
  : '<p class="tri-why fx-muted">No discovered subdomains in your corpus for this scope yet.</p>';
 
  const fd = d.findings || {};

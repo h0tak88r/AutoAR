@@ -349,10 +349,11 @@ var mcpTools = []mcpTool{
 			"check":         boolProp("probe each account live and persist (action=accounts; h1/ywh only)"),
 		}, "action")},
 	{Name: "cves",
-		Description: "The CVE radar. action=lookup (one tracked CVE: CVSS, vector, CWE, PoC links, template/sweep state — cve) | list (tracked CVEs newest-first; filters q, poc, run=never|active|tried|ran, min_cvss, limit, offset) | actionable (PoC-confirmed web-reachable CVEs with no template and no sweep yet — the PoC-runner worklist; limit).",
+		Description: "The CVE radar. action=lookup (one tracked CVE: CVSS, vector, CWE, PoC links, template/sweep state — cve) | list (tracked CVEs newest-first; filters q, poc, run=never|active|tried|ran, min_cvss, limit, offset) | actionable (PoC-confirmed web-reachable CVEs with no template and no sweep yet — the PoC-runner worklist; limit) | mark (admin: set a CVE's run state by hand — cve, mark=ran after you tested it yourself, never to put it back on the worklist, auto to go back to what the runs say).",
 		InputSchema: obj(map[string]any{
-			"action":   strProp("lookup | list | actionable"),
-			"cve":      strProp("CVE id (action=lookup)"),
+			"action":   strProp("lookup | list | actionable | mark"),
+			"cve":      strProp("CVE id (action=lookup | mark)"),
+			"mark":     map[string]any{"type": "string", "enum": []string{"ran", "never", "auto"}, "description": "run state to set by hand (action=mark)"},
 			"q":        strProp("substring of CVE id/description (action=list)"),
 			"poc":      boolProp("true = public PoC only, false = none (action=list)"),
 			"run":      map[string]any{"type": "string", "enum": []string{"never", "active", "tried", "ran"}, "description": "run-history filter (action=list)"},
@@ -460,7 +461,7 @@ var mcpAliases = map[string]map[string]string{
 		"info": "program_info", "add": "add_program", "accounts": "program_accounts", "refresh_sa": "sa_refresh_programs",
 	},
 	"cves": {
-		"lookup": "cve_lookup", "list": "list_cves", "actionable": "actionable_cves",
+		"lookup": "cve_lookup", "list": "list_cves", "actionable": "actionable_cves", "mark": "mark_cve",
 	},
 	"corpus": {
 		"assets": "discovered_assets", "ports": "port_lookup", "filter": "corpus_filter",
@@ -1417,6 +1418,22 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			fmt.Fprintf(&b, "%s | %s\n", line, clipText(r.Description, 140))
 		}
 		return mcpText(b.String())
+	case "mark_cve":
+		if role != mcpRoleAdmin {
+			return mcpErr(fmt.Errorf("marking a CVE's run state is admin-only"))
+		}
+		cve := strings.ToUpper(getStr("cve"))
+		mark := strings.ToLower(getStr("mark"))
+		if mark == "auto" {
+			mark = db.CVEMarkAuto
+		}
+		if cve == "" || (mark != db.CVEMarkAuto && mark != db.CVEMarkRan && mark != db.CVEMarkNever) {
+			return mcpErr(fmt.Errorf("cve and mark (ran | never | auto) are required"))
+		}
+		if err := db.SetCVERunMark(cve, mark); err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(fmt.Sprintf("%s run state: %s", cve, firstNonEmptyStr(mark, "auto (from runs)")))
 	case "pocday_status":
 		return mcpText(mcpJSON(pocdayStatusPayload(getInt("limit", 20))))
 	case "pocday_run":
