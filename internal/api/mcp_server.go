@@ -513,6 +513,7 @@ var mcpAliases = map[string]map[string]string{
 	"tasks": {
 		"list": "tasks_list", "get": "tasks_get", "add": "tasks_add",
 		"update": "tasks_update", "note": "tasks_note", "link": "tasks_link_findings", "check": "tasks_check",
+		"add_step": "tasks_add_step",
 	},
 }
 
@@ -1179,7 +1180,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(res))
 	case "money_statement_status":
 		return mcpText(mcpJSON(map[string]any{"qnb": moneyQNBStatus(time.Now().UTC())}))
-	case "tasks_list", "tasks_get", "tasks_add", "tasks_update", "tasks_note", "tasks_link_findings", "tasks_check":
+	case "tasks_list", "tasks_get", "tasks_add", "tasks_update", "tasks_note", "tasks_link_findings", "tasks_check", "tasks_add_step":
 		return mcpTasksCallRole(role, name, args)
 	case "money_overview":
 		accts, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey)

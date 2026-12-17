@@ -1,0 +1,388 @@
+package api
+
+// Engagements: the Coverage page's list, one row per program you work or that
+// agents tested — its Tasks card (details, checklist, notes, findings) joined
+// with what the coverage map holds for it. A program agents tested but nobody
+// made a card for still gets a row; the card is made the first time you add a
+// step or a note to it (engagementEnsureCard), tied to the program so the
+// coverage map and the agents find it again.
+//
+// An agent in another session continues an engagement from its id (the card
+// id, or "platform|program" before there is a card): MCP tasks action=get
+// returns the card, its checklist and the coverage that is still open.
+
+import (
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+type engagementRow struct {
+	Key        string         `json:"key"` // card id, or "platform|program" when the program has no card yet
+	Platform   string         `json:"platform"`
+	Program    string         `json:"program,omitempty"` // handle the coverage map is keyed by
+	Name       string         `json:"name"`
+	Card       *taskView      `json:"card,omitempty"`
+	Cells      int            `json:"cells"`
+	Hosts      int            `json:"hosts"` // hosts with at least one cell
+	ByResult   map[string]int `json:"by_result"`
+	CoverageAt int64          `json:"coverage_at,omitempty"`
+	ActivityAt int64          `json:"activity_at"`
+}
+
+// engagementProgramOf names the program a card is for: the program a
+// new-program alert or the coverage map tied it to, else the last segment of
+// its program URL.
+func engagementProgramOf(e TaskEngagement) (platform, program string) {
+	if rest, ok := strings.CutPrefix(e.Source, "program:"); ok {
+		if p, h, ok := strings.Cut(rest, "|"); ok && h != "" {
+			return p, h
+		}
+	}
+	if e.ProgramURL == "" {
+		return e.Platform, ""
+	}
+	u, err := url.Parse(e.ProgramURL)
+	if err != nil {
+		return e.Platform, ""
+	}
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if seg := segs[len(segs)-1]; seg != "" {
+		if s, err := url.PathUnescape(seg); err == nil {
+			seg = s
+		}
+		return e.Platform, strings.ToLower(seg)
+	}
+	return e.Platform, ""
+}
+
+func taskUnix(s string) int64 {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.Unix()
+	}
+	return 0
+}
+
+// engagementRows joins the board's engagement cards with the coverage stats.
+func engagementRows(list []TaskEngagement, views []taskView, stats []db.CoverageProgramStat) []engagementRow {
+	viewByID := map[string]*taskView{}
+	for i := range views {
+		viewByID[views[i].ID] = &views[i]
+	}
+	used := map[string]bool{}
+	seen := map[string]int{} // platform|program -> row index
+	rows := []engagementRow{}
+	for _, st := range stats {
+		if strings.TrimSpace(st.Program) == "" {
+			continue // cells recorded without a program live on the target view only
+		}
+		plat := canonicalWatchPlatform(st.Platform)
+		k := plat + "|" + strings.ToLower(st.Program)
+		if i, ok := seen[k]; ok { // the same program under two platform spellings
+			r := &rows[i]
+			r.Cells += st.Cells
+			r.Hosts += st.Hosts
+			for res, n := range st.ByResult {
+				r.ByResult[res] += n
+			}
+			if st.UpdatedAt > r.CoverageAt {
+				r.CoverageAt = st.UpdatedAt
+			}
+			continue
+		}
+		r := engagementRow{Key: k, Platform: plat, Program: st.Program, Name: st.Program, Cells: st.Cells, Hosts: st.Hosts,
+			ByResult: map[string]int{}, CoverageAt: st.UpdatedAt}
+		for res, n := range st.ByResult {
+			r.ByResult[res] = n
+		}
+		if e := coverageTaskFor(list, plat, st.Program); e != nil && viewByID[e.ID] != nil {
+			r.Key, r.Name, r.Card = e.ID, e.Name, viewByID[e.ID]
+			used[e.ID] = true
+		}
+		seen[k] = len(rows)
+		rows = append(rows, r)
+	}
+	for _, e := range list {
+		if e.Kind == "task" || used[e.ID] || viewByID[e.ID] == nil {
+			continue
+		}
+		plat, prog := engagementProgramOf(e)
+		rows = append(rows, engagementRow{Key: e.ID, Platform: plat, Program: prog, Name: e.Name, Card: viewByID[e.ID], ByResult: map[string]int{}})
+	}
+	for i := range rows {
+		r := &rows[i]
+		r.ActivityAt = r.CoverageAt
+		if r.Card != nil {
+			if t := taskUnix(r.Card.UpdatedAt); t > r.ActivityAt {
+				r.ActivityAt = t
+			}
+		}
+	}
+	done := func(r engagementRow) bool { return r.Card != nil && r.Card.Status == "done" }
+	sort.SliceStable(rows, func(i, j int) bool {
+		if done(rows[i]) != done(rows[j]) {
+			return !done(rows[i])
+		}
+		return rows[i].ActivityAt > rows[j].ActivityAt
+	})
+	return rows
+}
+
+// GET /api/engagements — every engagement card and every program with
+// coverage, as one list (admins and members; a member's cards leave out
+// findings from private scans, as on the board).
+func apiListEngagements(c *gin.Context) {
+	stats, err := db.CoveragePrograms()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	tasksMu.Lock()
+	list, err := loadTasks()
+	tasksMu.Unlock()
+	if err != nil {
+		taskRespondErr(c, err)
+		return
+	}
+	views, _ := taskViews(taskListHidePrivate(list, !requestIsAdmin(c)), taskNow())
+	c.JSON(http.StatusOK, gin.H{
+		"engagements": engagementRows(list, views, stats),
+		"statuses":    taskStatuses, "platforms": taskPlatforms,
+	})
+}
+
+// engagementEnsureCard returns the program's Tasks card, making one (with the
+// default checklist, tied to the program) if it has none.
+func engagementEnsureCard(platform, program string) (TaskEngagement, bool, error) {
+	program = strings.TrimSpace(program)
+	if program == "" {
+		return TaskEngagement{}, false, taskBad("program is required")
+	}
+	tasksMu.Lock()
+	list, err := loadTasks()
+	tasksMu.Unlock()
+	if err != nil {
+		return TaskEngagement{}, false, err
+	}
+	if e := coverageTaskFor(list, platform, program); e != nil {
+		return *e, false, nil
+	}
+	plat := canonicalWatchPlatform(platform)
+	name := program
+	if plat != "" {
+		name += " (" + strings.ToUpper(plat) + ")"
+	}
+	cardPlat := plat
+	if !taskOneOf(cardPlat, taskPlatforms) {
+		cardPlat = "other"
+	}
+	created, err := taskCreate(taskPatch{Name: &name, Platform: &cardPlat})
+	if err != nil {
+		return TaskEngagement{}, false, err
+	}
+	// Tie the new card to the program, so the map and the agents find it.
+	source := "program:" + plat + "|" + strings.ToLower(program)
+	e, err := taskMutate(created.ID, func(e *TaskEngagement, _ time.Time) error {
+		e.Source = source
+		return nil
+	})
+	return e, true, err
+}
+
+// POST /api/engagements/card {platform, program} — the program's card, made
+// if it has none (adding a step or a note to a program with no card yet).
+func apiEnsureEngagementCard(c *gin.Context) {
+	var req struct {
+		Platform string `json:"platform"`
+		Program  string `json:"program"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON"})
+		return
+	}
+	e, created, err := engagementEnsureCard(req.Platform, req.Program)
+	if err != nil {
+		taskRespondErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"id": e.ID, "created": created, "card": taskViewOf(taskHidePrivate(e, !requestIsAdmin(c)))})
+}
+
+// engagementRef resolves what an agent was handed — a card id, or
+// "platform|program" — to the card (nil when the program has none yet) and
+// the program its coverage is keyed by.
+func engagementRef(list []TaskEngagement, ref string) (card *TaskEngagement, platform, program string, err error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, "", "", taskBad("id is required: the engagement id, or platform|program")
+	}
+	if i := taskFind(list, ref); i >= 0 {
+		p, h := engagementProgramOf(list[i])
+		return &list[i], p, h, nil
+	}
+	if p, h, ok := strings.Cut(ref, "|"); ok && strings.TrimSpace(h) != "" {
+		p, h = canonicalWatchPlatform(strings.TrimSpace(p)), strings.ToLower(strings.TrimSpace(h))
+		return coverageTaskFor(list, p, h), p, h, nil
+	}
+	return nil, "", "", errTaskNotFound
+}
+
+// engagementCoverageBrief is what an agent continuing an engagement needs from
+// the coverage map: the counts, the cells still open (retry first, then
+// blocked, then in progress) and the live hosts nobody tested.
+func engagementCoverageBrief(platform, program string, hidePrivate bool) map[string]any {
+	if program == "" {
+		return nil
+	}
+	view, err := buildCoverageMap(platform, program, "", hidePrivate)
+	if err != nil || view == nil || len(view.Hosts) == 0 {
+		return nil // nothing recorded and no known host: no coverage to show
+	}
+	rank := map[string]int{"retry": 0, "blocked": 1, "partial": 2}
+	type openCell struct {
+		ID     int64  `json:"id"`
+		Host   string `json:"host"`
+		Area   string `json:"area,omitempty"`
+		Class  string `json:"class"`
+		Result string `json:"result"`
+		Detail string `json:"detail,omitempty"`
+	}
+	var open []openCell
+	var untested []string
+	done := 0
+	for _, h := range view.Hosts {
+		if len(h.Cells) == 0 {
+			if h.Live {
+				untested = append(untested, h.Host)
+			}
+			continue
+		}
+		for _, cell := range h.Cells {
+			if _, ok := rank[cell.Result]; ok {
+				open = append(open, openCell{ID: cell.ID, Host: h.Host, Area: cell.Area, Class: cell.Class, Result: cell.Result, Detail: taskClip(cell.Detail, 300)})
+			} else {
+				done++
+			}
+		}
+	}
+	sort.SliceStable(open, func(i, j int) bool { return rank[open[i].Result] < rank[open[j].Result] })
+	more := 0
+	if len(open) > 60 {
+		more, open = len(open)-60, open[:60]
+	}
+	moreHosts := 0
+	if len(untested) > 50 {
+		moreHosts, untested = len(untested)-50, untested[:50]
+	}
+	return map[string]any{
+		"platform": platform, "program": program, "summary": view.Summary,
+		"done_cells": done, "open_cells": open, "open_cells_more": more,
+		"untested_hosts": untested, "untested_hosts_more": moreHosts,
+	}
+}
+
+// One checklist step at a time, so ticking a box in the browser never
+// overwrites a step an agent added in the meantime (the board's update sends
+// the whole list).
+
+type engagementStepReq struct {
+	ID   string `json:"id"`   // card id
+	Item string `json:"item"` // step id
+	Text string `json:"text"`
+	Done *bool  `json:"done"`
+}
+
+func engagementStepBind(c *gin.Context) (engagementStepReq, bool) {
+	var req engagementStepReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON"})
+		return req, false
+	}
+	req.ID, req.Item = strings.TrimSpace(req.ID), strings.TrimSpace(req.Item)
+	return req, true
+}
+
+func engagementStepIndex(e *TaskEngagement, item string) (int, error) {
+	for i, it := range e.Checklist {
+		if it.ID == item {
+			return i, nil
+		}
+	}
+	return -1, taskBad("no such step on this card")
+}
+
+func engagementStepReply(c *gin.Context, e TaskEngagement, err error) {
+	if err != nil {
+		taskRespondErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"card": taskViewOf(taskHidePrivate(e, !requestIsAdmin(c)))})
+}
+
+// POST /api/engagements/step {id, text} — append a step (a step with the
+// same text is not added twice).
+func apiAddEngagementStep(c *gin.Context) {
+	req, ok := engagementStepBind(c)
+	if !ok {
+		return
+	}
+	text := taskClip(req.Text, 300)
+	if text == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "text is required"})
+		return
+	}
+	e, err := taskMutate(req.ID, func(e *TaskEngagement, _ time.Time) error {
+		for _, it := range e.Checklist {
+			if strings.EqualFold(it.Text, text) {
+				return nil
+			}
+		}
+		if len(e.Checklist) >= tasksMaxChecklist {
+			return taskBad("the checklist is full (%d steps)", tasksMaxChecklist)
+		}
+		e.Checklist = append(e.Checklist, TaskCheckItem{ID: taskNewID(), Text: text})
+		return nil
+	})
+	engagementStepReply(c, e, err)
+}
+
+// POST /api/engagements/step/check {id, item, done} — tick or untick one step.
+func apiCheckEngagementStep(c *gin.Context) {
+	req, ok := engagementStepBind(c)
+	if !ok {
+		return
+	}
+	done := req.Done == nil || *req.Done
+	e, err := taskMutate(req.ID, func(e *TaskEngagement, _ time.Time) error {
+		i, err := engagementStepIndex(e, req.Item)
+		if err != nil {
+			return err
+		}
+		e.Checklist[i].Done = done
+		return nil
+	})
+	engagementStepReply(c, e, err)
+}
+
+// POST /api/engagements/step/delete {id, item} — remove one step.
+func apiDeleteEngagementStep(c *gin.Context) {
+	req, ok := engagementStepBind(c)
+	if !ok {
+		return
+	}
+	e, err := taskMutate(req.ID, func(e *TaskEngagement, _ time.Time) error {
+		i, err := engagementStepIndex(e, req.Item)
+		if err != nil {
+			return err
+		}
+		e.Checklist = append(e.Checklist[:i], e.Checklist[i+1:]...)
+		return nil
+	})
+	engagementStepReply(c, e, err)
+}

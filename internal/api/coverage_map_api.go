@@ -474,37 +474,13 @@ func apiCoverageTodo(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "program and host are required"})
 		return
 	}
-	list, err := loadTasks()
+	ensured, _, err := engagementEnsureCard(req.Platform, req.Program)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		taskRespondErr(c, err)
 		return
 	}
-	var id, source string
-	if e := coverageTaskFor(list, req.Platform, req.Program); e != nil {
-		id = e.ID
-	} else {
-		platform := canonicalWatchPlatform(req.Platform)
-		name := req.Program
-		if platform != "" {
-			name += " (" + strings.ToUpper(platform) + ")"
-		}
-		if !taskOneOf(platform, taskPlatforms) {
-			platform = "other"
-		}
-		created, err := taskCreate(taskPatch{Name: &name, Platform: &platform})
-		if err != nil {
-			taskRespondErr(c, err)
-			return
-		}
-		id = created.ID
-		// Tie the new card to the program, so the map finds it next time.
-		source = "program:" + canonicalWatchPlatform(req.Platform) + "|" + strings.ToLower(req.Program)
-	}
 	text := coverageTodoText(req)
-	card, err := taskMutate(id, func(e *TaskEngagement, now time.Time) error {
-		if source != "" {
-			e.Source = source
-		}
+	card, err := taskMutate(ensured.ID, func(e *TaskEngagement, now time.Time) error {
 		for _, it := range e.Checklist {
 			if it.Text == text && !it.Done {
 				return nil // already on the card

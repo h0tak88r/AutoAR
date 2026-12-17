@@ -1,7 +1,7 @@
-// Coverage map: hosts take the most useful state of their cells, the work
-// splits into blocked / in progress / done / not tested (plus class gaps), the
-// graph escapes everything it draws, and the view is an admin-only Workspace
-// page that Tasks cards link to.
+// Coverage Map: every engagement as one compact row (its Tasks card joined
+// with what the agents tested), toggles for details, checklist, notes, hosts
+// and findings, a hand-off line for an agent in another session, and the
+// page escapes everything it draws.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,110 +14,109 @@ const read = (rel) => fs.readFileSync(path.join(uiDir, rel), 'utf8');
 function load(file, name) {
   const window = {};
   const document = { getElementById: () => null };
-  const ctx = { window, document, console, setTimeout, clearTimeout, URL, Map, Set };
+  const ctx = { window, document, console, setTimeout, clearTimeout, URL, URLSearchParams, Map, Set };
   vm.runInNewContext(read('pages/html-escape.js'), ctx);
   window.esc = window.HtmlEscapePage.esc;
   vm.runInNewContext(read(file), ctx);
   return window[name];
 }
 
-const cell = (cls, result, extra) => ({ id: Math.floor(Math.random() * 1e6), class: cls, result, updated_at: 1, ...(extra || {}) });
+const plain = (v) => JSON.parse(JSON.stringify(v)); // values from the page's realm
 
-const data = {
-  program: { platform: 'h1', handle: 'acme' },
-  classes: ['idor', 'xss'],
-  hosts: [
-    { host: 'api.acme.com', live: true, findings: 2, cells: [cell('idor', 'finding'), cell('xss', 'clean')] },
-    { host: 'pay.acme.com', live: true, findings: 0, cells: [cell('idor', 'blocked', { detail: 'needs a second account' })] },
-    { host: 'app.acme.com', live: true, findings: 0, cells: [cell('xss', 'partial'), cell('sqli', 'retry')] },
-    { host: 'old.acme.com', live: true, findings: 0, cells: [] },
-  ],
-};
-
-test('a host shows its most useful state', () => {
-  const { hostState } = load('pages/coverage.js', 'CoveragePage');
-  assert.equal(hostState(data.hosts[0]), 'finding');
-  assert.equal(hostState(data.hosts[1]), 'blocked');
-  assert.equal(hostState(data.hosts[2]), 'retry');
-  assert.equal(hostState(data.hosts[3]), 'untested');
+const card = (extra) => ({
+  id: 'k1', kind: 'engagement', name: 'Acme', platform: 'h1', status: 'in_progress', priority: 'normal',
+  checklist: [{ id: 's1', text: 'Map the app', done: true }, { id: 's2', text: 'IDOR on /api/orders', done: false }],
+  entries: [], findings: [], tags: [], ...(extra || {}),
 });
 
-test('the work splits into blocked, in progress, done, not tested and class gaps', () => {
-  const { buckets } = load('pages/coverage.js', 'CoveragePage');
-  const b = JSON.parse(JSON.stringify(buckets(data, ['idor']))); // plain arrays: buckets runs in another realm
-  assert.deepEqual(b.blocked.map((c) => c.host), ['pay.acme.com']);
-  assert.equal(b.blocked[0].detail, 'needs a second account');
-  assert.deepEqual(b.working.map((c) => c.result).sort(), ['partial', 'retry']);
-  assert.deepEqual(b.done.map((c) => c.result).sort(), ['clean', 'finding']);
-  assert.deepEqual(b.untested.map((h) => h.host), ['old.acme.com']);
-  // idor: api has a finding; pay is only blocked; app and old never got a result.
-  assert.deepEqual(b.gaps.map((g) => g.host), ['pay.acme.com', 'app.acme.com', 'old.acme.com']);
+const rows = [
+  { key: 'k1', platform: 'h1', program: 'acme', name: 'Acme', card: card(), cells: 5, hosts: 2,
+    by_result: { clean: 2, finding: 1, partial: 1, blocked: 1 }, activity_at: 30 },
+  { key: 'ywh|beta', platform: 'ywh', program: 'beta', name: 'beta', card: null, cells: 1, hosts: 1,
+    by_result: { retry: 1 }, activity_at: 20 },
+  { key: 'k3', platform: 'bc', program: 'gamma', name: 'Gamma corp', card: card({ id: 'k3', name: 'Gamma corp', status: 'done', tags: ['web'] }),
+    cells: 0, hosts: 0, by_result: {}, activity_at: 10 },
+];
+
+test('a row counts its checklist and what the agents tested', () => {
+  const { testedCounts, checklistCounts, statusOf } = load('pages/coverage.js', 'CoveragePage');
+  assert.deepEqual(plain(testedCounts(rows[0])), { done: 3, open: 1, blocked: 1, total: 5 });
+  assert.deepEqual(plain(checklistCounts(rows[0].card)), { done: 1, total: 2 });
+  assert.deepEqual(plain(checklistCounts(null)), { done: 0, total: 0 });
+  assert.equal(statusOf(rows[0]), 'in_progress');
+  assert.equal(statusOf(rows[1]), 'nocard');
 });
 
-test('filters pick hosts by the results of their cells', () => {
-  const { matchesFilter } = load('pages/coverage.js', 'CoveragePage');
-  const pick = (f) => data.hosts.filter((h) => matchesFilter(h, f)).map((h) => h.host);
-  assert.deepEqual(pick('blocked'), ['pay.acme.com']);
-  assert.deepEqual(pick('working'), ['app.acme.com']);
-  assert.deepEqual(pick('untested'), ['old.acme.com']);
-  assert.equal(pick('all').length, 4);
+test('rows filter by status, platform and search', () => {
+  const { filterRows } = load('pages/coverage.js', 'CoveragePage');
+  const keys = (f) => filterRows(rows, f).map((r) => r.key);
+  assert.deepEqual(keys({}), ['k1', 'ywh|beta'], 'not done by default');
+  assert.deepEqual(keys({ status: 'all' }), ['k1', 'ywh|beta', 'k3']);
+  assert.deepEqual(keys({ status: 'done' }), ['k3']);
+  assert.deepEqual(keys({ status: 'nocard' }), ['ywh|beta']);
+  assert.deepEqual(keys({ status: 'all', platform: 'ywh' }), ['ywh|beta']);
+  assert.deepEqual(keys({ status: 'all', q: 'WEB' }), ['k3'], 'tags are searched');
+  assert.deepEqual(keys({ status: 'all', q: 'yeswehack' }), ['ywh|beta'], 'platform names are searched');
 });
 
-test('the matrix draws hosts x classes, folds untested hosts, and escapes', () => {
-  const { matrixHTML, matrixModel } = load('pages/coverage.js', 'CoveragePage');
-  const html = matrixHTML(data, {});
-  assert.match(html, /<table class="cv-matrix">/);
-  assert.match(html, /data-cv-host="api\.acme\.com"/);
-  // One square per host x class: api's idor is a finding, its xss clean.
-  assert.match(html, /class="cv-cell cv-r-finding" data-cv-cell="1" data-host="api\.acme\.com" data-class="idor"/);
-  assert.match(html, /class="cv-cell cv-r-clean" data-cv-cell="1" data-host="api\.acme\.com" data-class="xss"/);
-  // An untested pair is an empty square that records a test.
-  assert.match(html, /class="cv-cell cv-r-untested" data-cv-cell="1" data-host="pay\.acme\.com" data-class="xss" aria-label="xss on pay\.acme\.com: not tested, record a test"/);
-  // Status is never color alone: each filled square carries a glyph and an aria label.
-  assert.match(html, /aria-label="idor on api\.acme\.com: Finding"><span class="cv-glyph" aria-hidden="true">!<\/span>/);
-  assert.match(html, /Show 1 host nobody tested/);
-  assert.doesNotMatch(html, /data-cv-host="old\.acme\.com"/);
-  assert.match(matrixHTML(data, { showUntested: true }), /data-cv-host="old\.acme\.com"/);
-  assert.match(matrixHTML(data, { filter: 'untested' }), /data-cv-host="old\.acme\.com"/);
-  assert.doesNotMatch(matrixHTML(data, { filter: 'blocked' }), /data-cv-host="api\.acme\.com"/);
-
-  // Columns: every tested class (filtering never moves them), then untested common classes.
-  const cols = matrixModel(data, { filter: 'blocked' }).cols.map((c) => `${c.name}${c.tested ? '' : '?'}`);
-  assert.equal(JSON.stringify(cols.slice(0, 3)), JSON.stringify(['idor', 'sqli', 'xss']));
-  assert.ok(cols.includes('ssrf?') && !cols.includes('idor?'));
-
-  // Two cells on one pair: the square shows the most useful result and the count.
-  const two = { hosts: [{ host: 'a.acme.com', cells: [cell('idor', 'clean', { area: '/a' }), cell('idor', 'blocked', { area: '/b' })] }] };
-  assert.match(matrixHTML(two, {}), /class="cv-cell cv-r-blocked"[^>]*aria-label="idor on a\.acme\.com: Blocked, 2 areas"/);
-
-  const evil = { target: 'x.com', hosts: [{ host: '<img src=x onerror=alert(1)>', cells: [cell('<b>x</b>', 'clean', { area: '"><svg onload=1>', detail: '</title><script>' })] }] };
-  const out = matrixHTML(evil, {});
-  assert.doesNotMatch(out, /<img|<b>|<script>|"><svg onload/);
-  assert.equal(matrixHTML({ hosts: [] }, {}), '');
+test('the checklist lists the agents\' tests open work first', () => {
+  const { cellsOf } = load('pages/coverage.js', 'CoveragePage');
+  const map = { hosts: [
+    { host: 'a.acme.com', cells: [{ id: 1, class: 'xss', result: 'clean', updated_at: 5 }, { id: 2, class: 'idor', result: 'blocked', updated_at: 1 }] },
+    { host: 'b.acme.com', cells: [{ id: 3, class: 'sqli', result: 'retry', updated_at: 2 }, { id: 4, class: 'ssrf', result: 'partial', updated_at: 3 }] },
+  ] };
+  const out = plain(cellsOf(map));
+  assert.deepEqual(out.map((c) => c.result), ['blocked', 'retry', 'partial', 'clean']);
+  assert.equal(out[0].host, 'a.acme.com');
 });
 
-test('the host filter chips count hosts after the search', () => {
-  const { filterCounts } = load('pages/coverage.js', 'CoveragePage');
-  assert.deepEqual({ ...filterCounts(data, '') }, { all: 4, finding: 1, blocked: 1, working: 1, clean: 1, untested: 1 });
-  assert.deepEqual({ ...filterCounts(data, 'pay.') }, { all: 1, finding: 0, blocked: 1, working: 0, clean: 0, untested: 0 });
-  assert.equal(filterCounts(data, 'SECOND ACCOUNT').blocked, 1, 'the search reads cell notes, any case');
+test('the hand-off tells an agent how to continue from the checklist', () => {
+  const { agentHandoff } = load('pages/coverage.js', 'CoveragePage');
+  const text = agentHandoff(rows[0], 'https://asm.example.com');
+  assert.match(text, /Engagement id: k1/);
+  assert.match(text, /tasks action=get id=k1/);
+  assert.match(text, /coverage action=record \(platform=h1, program=acme\)/);
+  assert.match(text, /tasks action=check id=k1/);
+  assert.match(text, /tasks action=add_step id=k1/);
+  assert.match(text, /https:\/\/asm\.example\.com\/coverage\?e=k1/);
+  // A program with no card yet is handed off by platform|program.
+  assert.match(agentHandoff(rows[1], ''), /tasks action=get id=ywh\|beta/);
 });
 
-test('the page has no card without padding and keeps the work lists in tabs', () => {
-  const css = read('styles.css');
-  assert.match(css, /\.cv-card \{[^}]*padding: 16px 18px/);
+test('a row is one compact line that escapes what it shows', () => {
+  const { rowHTML } = load('pages/coverage.js', 'CoveragePage');
+  const evil = { ...rows[0], name: '<img src=x onerror=alert(1)>', program: '"><svg onload=alert(1)>' };
+  const html = rowHTML(evil);
+  assert.doesNotMatch(html, /<img|<svg/);
+  assert.match(html, /&lt;img/);
+  assert.match(html, /data-eg="toggle"/);
+  assert.match(html, /aria-expanded="false"/);
+  assert.match(html, />1\/2</, 'checklist progress');
+  assert.match(html, /HackerOne/);
+  assert.match(rowHTML(rows[1]), /No card/);
+});
+
+test('an opened row shows its toggles: details, checklist, notes, hosts, findings', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  page._state.expanded.add('k1');
+  ['details', 'checklist'].forEach((s) => page._state.sections.add(`k1:${s}`));
+  const html = page.rowHTML({ ...rows[0], card: card({ entries: [{ id: 'n1', kind: 'note', text: '<b>hi</b>', at: '2026-12-01T00:00:00Z' }] }) });
+  for (const t of ['Details', 'Checklist', 'Notes', 'Hosts', 'Findings']) assert.match(html, new RegExp(`eg-sec-title">${t}<`));
+  assert.match(html, /data-eg="tick" data-id="k1" data-item="s1" checked/);
+  assert.match(html, /data-eg-form="step"/);
+  assert.match(html, /data-eg="handoff"/);
+  assert.match(html, /<code class="eg-id">k1<\/code>/);
+  assert.doesNotMatch(html, /<b>hi<\/b>/);
+});
+
+test('the page has no program picker or matrix, and its rows are a compact grid', () => {
   const js = read('pages/coverage.js');
-  assert.doesNotMatch(js, /class="card cv-/, 'cv sections use .cv-card (the shared .card has no padding)');
-  for (const t of ['blocked', 'untested', 'working', 'done']) assert.match(js, new RegExp(`\\['${t}', '`));
-  // Tooltips build their text with textContent: cell text is written by agents.
-  const tip = js.slice(js.indexOf('function showTip'), js.indexOf('// ── data'));
-  assert.doesNotMatch(tip, /innerHTML/);
-});
-
-test('the map query names a program or a target', () => {
-  const { mapQuery } = load('pages/coverage.js', 'CoveragePage');
-  assert.equal(mapQuery('h1|acme', ''), 'platform=h1&program=acme');
-  assert.equal(mapQuery('', 'acme.com'), 'target=acme.com');
+  assert.doesNotMatch(js, /cv-program|matrixHTML|cv-matrix/);
+  assert.match(js, /\/api\/engagements/);
+  assert.match(js, /\/api\/engagements\/step\/check/, 'one step at a time, not the whole list');
+  const css = read('styles.css');
+  assert.match(css, /\.eg-head, \.eg-row \{[^}]*grid-template-columns/);
+  assert.match(css, /\.eg-sec > summary/);
 });
 
 test('Coverage Map is a member-visible Workspace page with its own route', () => {

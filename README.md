@@ -91,23 +91,34 @@ Every **New program** alert the program watch posts to Discord also adds an enga
 
 ### Coverage Map
 
-**Workspace → Coverage Map** shows a program's hunt coverage as a graph, from the program to its
-hosts to the bug classes tested on each. Agents fill it in through the MCP `coverage` tool:
-AutoAR hunt mode, or any agent connected to the ASM MCP (OpenCode, Claude Code). Every live
-in-scope host from the recon corpus appears, so hosts nobody tested stand out. The page splits
-the work into four lists and refreshes itself while it's open:
+**Workspace → Coverage Map** lists every engagement as one compact row, like a database view:
+each program you have a Tasks card for, and each program the agents recorded coverage on. A row
+shows the platform, status, checklist progress, what the agents tested (done, open, blocked),
+findings and the last activity. Search and filter by platform or status; the page refreshes
+itself while it's open. Agents fill in the coverage through the MCP `coverage` tool: AutoAR hunt
+mode, or any agent connected to the ASM MCP (OpenCode, Claude Code).
 
-- **Blocked, needs you**: what stopped the agents, with their reason. Fix it (an account, a WAF
-  allowance), press **Cleared it**, and the cell becomes *retry*; agents find it first in
-  `coverage action=todo`.
-- **Not tested**: hosts with no tests yet, plus tested hosts missing a result for the classes you pick.
-- **In progress**: started and not finished, or waiting for an agent to retry.
-- **Done**: tested to a conclusion, clean or a finding.
+Open a row for its toggles:
 
-Click a host to see its cells, open its Findings, or record a test you did by hand. **Add to my
-task** puts a manual test on the program's Tasks card (it makes the card if there isn't one), and
-every engagement card has a **Coverage map** button. Members use the page like admins, and also
+- **Details**: platform, program link, status, priority, dates and the engagement id.
+- **Checklist**: the card's steps with checkboxes (the methodology, yours, the agents'), a box to
+  add a step, and every test the agents recorded, open work first. A blocked test shows the
+  agent's reason: fix it (an account, a WAF allowance), press **Cleared it**, and it becomes
+  *retry*, which agents pick up first in `coverage action=todo`.
+- **Notes**: the card's timeline and a box to add a note.
+- **Hosts**: each host with the classes tested on it, the hosts nobody tested yet, and a form to
+  record a test you did by hand.
+- **Findings**: the findings linked to the card.
+
+A program the agents tested but that has no card yet gets one the first time you add a step or a
+note. **Copy for an agent** copies a few lines to paste to an agent in another session: it reads
+the engagement with `tasks action=get id=<engagement id>` (the card, its checklist and notes, the
+coverage still open and the live hosts nobody tested), works the unticked steps, records each test
+with `coverage action=record`, ticks steps with `tasks action=check`, adds the steps it plans with
+`tasks action=add_step` and logs progress with `tasks action=note`. Before a program has a card,
+`platform|program` (e.g. `h1|acme`) works as the id. Members use the page like admins, and also
 read and record coverage through the MCP.
+
 ### Money Management
 
 Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.

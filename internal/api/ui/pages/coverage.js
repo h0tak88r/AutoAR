@@ -1,43 +1,44 @@
-// Coverage map: what the agents tested on a program, what they never reached
-// and what stopped them. Agents record cells through the MCP coverage tool
-// (hunt mode, or any agent on the ASM MCP); this page draws them as a matrix
-// (hosts x bug classes, one square per pair) and splits the work into what
-// needs you (blocked), what nobody tested, what is in progress and what is
-// done. From here you clear a blocker (the agents retry it), record a test you
-// did by hand, put a manual test on the program's Tasks card, or jump to the
-// host's findings. The page refreshes itself while it is open.
-//
-// Every result is a status: it wears its color AND a glyph AND a label (the
-// legend chips, the tooltip, the lists), so it never rests on color alone.
+// Coverage: every engagement as one compact row, like a database view. A row
+// is a program you work or that agents tested — its Tasks card (status,
+// checklist, notes, findings) joined with what the coverage map holds for it
+// (GET /api/engagements). Open a row and its toggles show:
+//   Details    platform, program, status, the engagement id and a hand-off
+//              line to paste to an agent in another session
+//   Checklist  the steps (yours, the methodology, the agents') with
+//              checkboxes, plus every test the agents recorded, done or open
+//   Notes      the card's timeline, and a box to add one
+//   Hosts      the program's hosts, what each had tested, and a form to
+//              record a test you did by hand
+//   Findings   the findings linked to the card
+// An agent continues an engagement from its id: MCP tasks action=get returns
+// the card, the checklist and the coverage still open. The page refreshes
+// itself while it is open.
 (() => {
   const RESULT_LABELS = {
     finding: 'Finding', clean: 'Clean', partial: 'In progress', retry: 'Retry', blocked: 'Blocked', untested: 'Not tested',
   };
   const GLYPHS = { finding: '!', blocked: '⊘', retry: '↻', partial: '◐', clean: '✓', untested: '' };
-  // Which result a host (or a host x class square) shows when its cells
-  // disagree: the most useful to you.
+  // Open work first: what needs you, what to retry, what is half done; then
+  // what is finished.
+  const CELL_ORDER = { blocked: 0, retry: 1, partial: 2, finding: 3, clean: 4 };
   const HOST_ORDER = ['finding', 'blocked', 'retry', 'partial', 'clean'];
+  const PLATFORMS = {
+    h1: 'HackerOne', ywh: 'YesWeHack', bc: 'Bugcrowd', it: 'Intigriti', sa: 'bugbounty.sa', bizone: 'BI.ZONE',
+    ha: 'HackAdvisor', private: 'Private', other: 'Other', manual: 'Imported',
+  };
+  const STATUSES = { not_started: 'Not started', in_progress: 'In progress', on_hold: 'On hold', done: 'Done' };
+  const PRIORITIES = { high: 'High', normal: 'Normal', low: 'Low' };
   const COMMON_CLASSES = ['idor', 'auth-bypass', 'xss', 'sqli', 'ssrf', 'business-logic', 'race', 'file-upload'];
-  const FILTERS = [
-    ['all', 'All', ''], ['finding', 'Findings', 'finding'], ['blocked', 'Blocked', 'blocked'], ['working', 'In progress', 'partial'],
-    ['clean', 'Clean', 'clean'], ['untested', 'Not tested', 'untested'],
-  ];
-  const TABS = [
-    ['blocked', 'Needs you', 'What stopped the agents. Fix it (an account, a WAF allowance, more time), press Cleared it, and the agents test it again.'],
-    ['untested', 'Not tested', 'Live in-scope hosts nobody recorded a test on.'],
-    ['working', 'In progress', 'Started and not finished, or cleared by you and waiting for an agent to retry.'],
-    ['done', 'Done', 'Tested to a conclusion: clean, or a finding.'],
-  ];
-  const MATRIX_ROWS = 200;
   const LIST_ROWS = 150;
-  const DETAIL_CLAMP = 240; // longer details fold behind "More"
+  const DETAIL_CLAMP = 240;
   const LIVE_MS = 20000;
+  const DEFAULT_SECTIONS = ['details', 'checklist'];
 
   const state = {
-    programs: [], pick: '', target: '', data: null, filter: 'all', q: '', gaps: [], host: '', formClass: '',
-    tab: '', open: new Set(), showUntested: false, live: true, timer: null, seq: 0, loading: false, error: '',
+    rows: [], loaded: false, loading: false, error: '', q: '', platform: 'all', status: 'open',
+    expanded: new Set(), sections: new Set(), maps: {}, mapErr: {}, more: new Set(),
+    live: true, timer: null, seq: 0, focusKey: '',
   };
-  let index = new Map(); // host \0 class -> cells, rebuilt on every render (tooltips read it)
 
   function esc(v) {
     if (typeof window.esc === 'function') return window.esc(v);
@@ -46,563 +47,517 @@
   }
   const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 13) : '');
   const root = () => document.getElementById('view-coverage');
+  const toast = (msg, kind) => { if (window.showToast) window.showToast(msg, kind || 'success'); };
 
   // ── pure helpers (exported for tests) ───────────────────────────────────
 
-  function programKey(p) { return `${p.platform || ''}|${p.program || ''}`; }
-
-  // stateOf picks the most useful result among cells (a host, or one square).
   function stateOf(cells) {
     if (!cells || !cells.length) return 'untested';
     for (const r of HOST_ORDER) if (cells.some((c) => c.result === r)) return r;
     return 'clean';
   }
 
-  function hostState(h) { return stateOf((h && h.cells) || []); }
-
-  function matchesFilter(h, filter) {
-    const st = hostState(h);
-    switch (filter) {
-      case 'all': return true;
-      case 'untested': return st === 'untested';
-      case 'working': return (h.cells || []).some((c) => c.result === 'partial' || c.result === 'retry');
-      default: return (h.cells || []).some((c) => c.result === filter);
-    }
+  // testedCounts reads a row's coverage: done (clean or finding), open (in
+  // progress or retry) and blocked cells.
+  function testedCounts(row) {
+    const b = (row && row.by_result) || {};
+    return { done: (b.clean || 0) + (b.finding || 0), open: (b.partial || 0) + (b.retry || 0), blocked: b.blocked || 0, total: row ? row.cells || 0 : 0 };
   }
 
-  function matchesQuery(h, q) {
-    const needle = String(q || '').trim().toLowerCase();
-    if (!needle) return true;
-    if (String(h.host).toLowerCase().includes(needle)) return true;
-    return (h.cells || []).some((c) => `${c.class} ${c.area || ''} ${c.detail || ''}`.toLowerCase().includes(needle));
+  function checklistCounts(card) {
+    const list = (card && card.checklist) || [];
+    return { done: list.filter((i) => i.done).length, total: list.length };
   }
 
-  // filterCounts is how many hosts each filter chip would show (after the query).
-  function filterCounts(data, q) {
-    const hosts = ((data && data.hosts) || []).filter((h) => matchesQuery(h, q));
-    const out = {};
-    for (const [k] of FILTERS) out[k] = hosts.filter((h) => matchesFilter(h, k)).length;
+  function statusOf(row) { return row.card ? (row.card.status || 'not_started') : 'nocard'; }
+
+  function filterRows(rows, f) {
+    const o = { q: '', platform: 'all', status: 'open', ...(f || {}) };
+    const needle = String(o.q || '').trim().toLowerCase();
+    return (rows || []).filter((r) => {
+      const st = statusOf(r);
+      if (o.status === 'open' && st === 'done') return false;
+      if (o.status !== 'open' && o.status !== 'all' && st !== o.status) return false;
+      if (o.platform !== 'all' && r.platform !== o.platform) return false;
+      if (!needle) return true;
+      const c = r.card || {};
+      return [r.name, r.program, r.platform, PLATFORMS[r.platform], c.program_url, (c.tags || []).join(' '), r.key]
+        .join(' ').toLowerCase().includes(needle);
+    });
+  }
+
+  // cellsOf flattens a coverage map into checklist lines, open work first.
+  function cellsOf(map) {
+    const out = [];
+    for (const h of (map && map.hosts) || []) for (const c of h.cells || []) out.push({ ...c, host: h.host });
+    out.sort((a, b) => ((CELL_ORDER[a.result] ?? 9) - (CELL_ORDER[b.result] ?? 9)) || ((b.updated_at || 0) - (a.updated_at || 0)));
     return out;
   }
 
-  // buckets splits the map into the four work lists, and, for each class in
-  // gapClasses, the tested hosts with no conclusive (clean/finding) cell for it.
-  function buckets(data, gapClasses) {
-    const out = { blocked: [], working: [], done: [], untested: [], gaps: [] };
-    const classes = (gapClasses || []).filter(Boolean);
-    for (const h of (data && data.hosts) || []) {
-      if (!h.cells || !h.cells.length) { out.untested.push(h); }
-      for (const c of h.cells || []) {
-        const row = { ...c, host: h.host };
-        if (c.result === 'blocked') out.blocked.push(row);
-        else if (c.result === 'partial' || c.result === 'retry') out.working.push(row);
-        else out.done.push(row);
-      }
-      if (classes.length) {
-        const missing = classes.filter((cl) => !(h.cells || []).some((c) => c.class === cl && (c.result === 'clean' || c.result === 'finding')));
-        if (missing.length) out.gaps.push({ host: h.host, missing });
-      }
-    }
-    const recent = (a, b) => (b.updated_at || 0) - (a.updated_at || 0);
-    out.blocked.sort(recent); out.working.sort(recent); out.done.sort(recent);
-    return out;
+  // agentHandoff is what you paste to an agent in another session so it picks
+  // the engagement up where it stands.
+  function agentHandoff(row, origin) {
+    const ref = row.card ? row.card.id : row.key;
+    const where = [PLATFORMS[row.platform] || row.platform, row.program].filter(Boolean).join(' ');
+    const lines = [
+      `Continue the AutoAR engagement "${row.name}"${where ? ` (${where})` : ''}. Engagement id: ${ref}`,
+      `1. Read it over the AutoAR MCP: tasks action=get id=${ref} (details, notes, the checklist, and the coverage still open: retry, blocked, in progress, and the live hosts nobody tested).`,
+      `2. Work the unticked checklist steps and the open coverage first. Record every test with coverage action=record${row.program ? ` (platform=${row.platform}, program=${row.program})` : ''}: partial when you start, then clean, finding or blocked (say why).`,
+      `3. Tick steps with tasks action=check id=${ref} item=<number>, add the steps you plan with tasks action=add_step id=${ref}, and log progress with tasks action=note id=${ref}.`,
+    ];
+    if (origin) lines.push(`Dashboard: ${origin}/coverage?e=${encodeURIComponent(ref)}`);
+    return lines.join('\n');
   }
-
-  // matrixModel lays out the matrix: columns are every class a cell names
-  // (from all hosts, so filtering never moves a column), then the common
-  // classes nobody tested yet; rows are the tested hosts that pass the filter,
-  // then the hosts nobody tested (folded unless asked for).
-  function matrixModel(data, opts) {
-    const o = { filter: 'all', q: '', showUntested: false, ...(opts || {}) };
-    const hosts = (data && data.hosts) || [];
-    const tested = new Set();
-    for (const h of hosts) for (const c of h.cells || []) if (c.class) tested.add(c.class);
-    const cols = [...tested].sort().map((name) => ({ name, tested: true }))
-      .concat(COMMON_CLASSES.filter((c) => !tested.has(c)).sort().map((name) => ({ name, tested: false })));
-    const all = hosts.filter((h) => matchesQuery(h, o.q));
-    const rows = o.filter === 'untested' ? [] : all.filter((h) => h.cells && h.cells.length && matchesFilter(h, o.filter)).slice(0, MATRIX_ROWS);
-    const untested = (o.filter === 'all' || o.filter === 'untested') ? all.filter((h) => !h.cells || !h.cells.length) : [];
-    const open = o.filter === 'untested' || o.showUntested;
-    return { cols, rows, untested, open };
-  }
-
-  const key = (host, cls) => `${host}\u0000${cls}`;
-
-  function cellButton(host, col, cells) {
-    const st = stateOf(cells);
-    const n = cells.length;
-    const label = n
-      ? `${col.name} on ${host}: ${RESULT_LABELS[st]}${n > 1 ? `, ${n} areas` : ''}`
-      : `${col.name} on ${host}: not tested, record a test`;
-    return `<td><button type="button" class="cv-cell cv-r-${st}" data-cv-cell="1" data-host="${esc(host)}" data-class="${esc(col.name)}" aria-label="${esc(label)}">`
-      + `${n ? `<span class="cv-glyph" aria-hidden="true">${GLYPHS[st]}</span>${n > 1 ? `<span class="cv-n" aria-hidden="true">${n}</span>` : ''}` : ''}</button></td>`;
-  }
-
-  function hostHead(h, selected) {
-    const st = hostState(h);
-    const fx = h.findings ? `<span class="cv-fx" title="${esc(`${h.findings} finding(s) on this host`)}">${h.findings}</span>` : '';
-    const dead = h.live === false ? '<span class="cv-tag">not live</span>' : '';
-    return `<th scope="row" class="cv-rowh cv-r-${st}${selected === h.host ? ' cv-sel' : ''}">`
-      + `<button type="button" class="cv-hostbtn" data-cv-host="${esc(h.host)}" title="${esc(`${h.host}: ${RESULT_LABELS[st]}`)}">`
-      + `<span class="cv-hostname">${esc(h.host)}</span>${fx}${dead}</button></th>`;
-  }
-
-  // matrixHTML draws the matrix as a table: sticky class headers on top,
-  // sticky host names on the left, one square per host x class.
-  function matrixHTML(data, opts) {
-    const m = matrixModel(data, opts);
-    const selected = (opts && opts.selected) || '';
-    if (!m.rows.length && !m.untested.length) return '';
-    const head = m.cols.map((c) => `<th scope="col" class="cv-colh${c.tested ? '' : ' cv-colh-none'}" title="${esc(c.tested ? c.name : `${c.name}: nobody tested it yet`)}"><span>${esc(c.name)}</span></th>`).join('');
-    const row = (h) => {
-      const byClass = new Map();
-      for (const c of h.cells || []) {
-        if (!byClass.has(c.class)) byClass.set(c.class, []);
-        byClass.get(c.class).push(c);
-      }
-      return `<tr>${hostHead(h, selected)}${m.cols.map((col) => cellButton(h.host, col, byClass.get(col.name) || [])).join('')}</tr>`;
-    };
-    const span = m.cols.length + 1;
-    let body = m.rows.map(row).join('');
-    if (m.untested.length) {
-      const showFold = opts && opts.filter !== 'untested';
-      if (showFold) {
-        body += `<tr class="cv-foldrow"><td colspan="${span}"><button type="button" class="cv-fold" data-cv="fold" aria-expanded="${m.open}">`
-          + `${m.open ? 'Hide' : 'Show'} ${m.untested.length} host${m.untested.length === 1 ? '' : 's'} nobody tested</button></td></tr>`;
-      }
-      if (m.open) body += m.untested.slice(0, MATRIX_ROWS).map(row).join('');
-    }
-    return `<div class="cv-matrix-scroll"><table class="cv-matrix"><caption class="cv-sr">Coverage: hosts by bug class</caption>`
-      + `<thead><tr><th scope="col" class="cv-corner">Host <span class="cv-meta">${m.rows.length + m.untested.length}</span></th>${head}</tr></thead>`
-      + `<tbody>${body}</tbody></table></div>`;
-  }
-
-  function mapQuery(pick, target) {
-    if (pick) {
-      const [platform, program] = pick.split('|');
-      return `platform=${encodeURIComponent(platform || '')}&program=${encodeURIComponent(program || '')}`;
-    }
-    return `target=${encodeURIComponent(target || '')}`;
-  }
-
-  // ── rendering ───────────────────────────────────────────────────────────
 
   function ago(sec) {
     if (!sec) return '';
     const iso = new Date(sec * 1000).toISOString();
-    return typeof window.timeAgo === 'function' ? window.timeAgo(iso) : iso.slice(0, 16).replace('T', ' ');
+    return typeof window.timeAgo === 'function' ? window.timeAgo(iso) : iso.slice(0, 10);
   }
+  const agoISO = (iso) => (iso ? (typeof window.timeAgo === 'function' ? window.timeAgo(iso) : String(iso).slice(0, 10)) : '');
+
+  // ── rendering ───────────────────────────────────────────────────────────
 
   function badge(result) {
     return `<span class="cv-badge cv-r-${esc(result)}"><span class="cv-glyph" aria-hidden="true">${GLYPHS[result] || ''}</span>${esc(RESULT_LABELS[result] || result)}</span>`;
   }
 
-  function cellLine(c, actions) {
+  function bar(done, total) {
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    return `<span class="eg-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>`;
+  }
+
+  function rowHTML(r) {
+    const open = state.expanded.has(r.key);
+    const st = statusOf(r);
+    const ck = checklistCounts(r.card);
+    const t = testedCounts(r);
+    const fx = r.card ? (r.card.findings || []).length : 0;
+    const tested = t.total
+      ? `<span class="eg-t cv-r-clean" title="${t.done} done: clean or finding"><span class="eg-g" aria-hidden="true">${GLYPHS.clean}</span>${t.done}<span class="cv-sr"> done</span></span>`
+        + `${t.open ? `<span class="eg-t cv-r-partial" title="${t.open} in progress or to retry"><span class="eg-g" aria-hidden="true">${GLYPHS.partial}</span>${t.open}<span class="cv-sr"> open</span></span>` : ''}`
+        + `${t.blocked ? `<span class="eg-t cv-r-blocked" title="${t.blocked} blocked: needs you"><span class="eg-g" aria-hidden="true">${GLYPHS.blocked}</span>${t.blocked}<span class="cv-sr"> blocked</span></span>` : ''}`
+      : '<span class="eg-dim">—</span>';
+    return `<div class="eg-item${open ? ' open' : ''}" data-key="${esc(r.key)}">
+      <button type="button" class="eg-row" data-eg="toggle" data-key="${esc(r.key)}" aria-expanded="${open}">
+        <span class="eg-caret" aria-hidden="true">▸</span>
+        <span class="eg-name"><span class="eg-title">${esc(r.name || r.program || r.key)}</span>${r.program && r.program !== r.name ? `<span class="eg-handle">${esc(r.program)}</span>` : ''}</span>
+        <span class="eg-col eg-plat"><span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span></span>
+        <span class="eg-col eg-status"><span class="eg-schip" data-s="${esc(st)}">${esc(STATUSES[st] || 'No card')}</span></span>
+        <span class="eg-col eg-check">${ck.total ? `${bar(ck.done, ck.total)}<span class="eg-num">${ck.done}/${ck.total}</span>` : '<span class="eg-dim">—</span>'}</span>
+        <span class="eg-col eg-tested">${tested}</span>
+        <span class="eg-col eg-fx">${fx ? `<span class="eg-fxn">${fx}</span>` : '<span class="eg-dim">0</span>'}</span>
+        <span class="eg-col eg-when">${esc(ago(r.activity_at))}</span>
+      </button>
+      ${open ? `<div class="eg-body">${bodyHTML(r)}</div>` : ''}
+    </div>`;
+  }
+
+  function section(r, key, title, meta, inner) {
+    const id = `${r.key}:${key}`;
+    const open = state.sections.has(id);
+    return `<details class="eg-sec" data-sec="${esc(id)}"${open ? ' open' : ''}>
+      <summary><span class="eg-sec-caret" aria-hidden="true">▸</span><span class="eg-sec-title">${esc(title)}</span>${meta ? `<span class="eg-sec-meta">${meta}</span>` : ''}</summary>
+      <div class="eg-sec-body">${open ? inner() : ''}</div></details>`;
+  }
+
+  function bodyHTML(r) {
+    const map = r.program ? state.maps[r.key] : null;
+    const ck = checklistCounts(r.card);
+    const t = testedCounts(r);
+    const notes = r.card ? (r.card.entries || []).filter((e) => e.kind === 'note').length : 0;
+    const fx = r.card ? (r.card.findings || []).length : 0;
+    const hostsMeta = map ? `${(map.summary || {}).tested_hosts || 0} of ${(map.summary || {}).hosts || 0} worked on` : (r.hosts ? `${r.hosts} worked on` : '');
+    return section(r, 'details', 'Details', '', () => detailsHTML(r))
+      + section(r, 'checklist', 'Checklist', `${ck.total ? `${ck.done}/${ck.total} steps` : 'no steps'}${t.total ? ` · ${t.done}/${t.total} tests done` : ''}`, () => checklistHTML(r, map))
+      + section(r, 'notes', 'Notes', notes ? String(notes) : '', () => notesHTML(r))
+      + (r.program ? section(r, 'hosts', 'Hosts', esc(hostsMeta), () => hostsHTML(r, map)) : '')
+      + section(r, 'findings', 'Findings', fx ? String(fx) : '', () => findingsHTML(r));
+  }
+
+  function prop(label, value) {
+    return `<div class="eg-prop"><div class="eg-prop-k">${esc(label)}</div><div class="eg-prop-v">${value}</div></div>`;
+  }
+
+  function opts(map, cur) {
+    return Object.entries(map).map(([k, l]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  }
+
+  function detailsHTML(r) {
+    const c = r.card;
+    const link = c && c.program_url ? `<a href="${esc(c.program_url)}" target="_blank" rel="noopener noreferrer">${esc(c.program_url)} ${icon('external', 12)}</a>` : '';
+    const ref = c ? c.id : r.key;
+    const props = [
+      prop('Platform', `<span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span>`),
+      prop('Program', `${r.program ? `<code>${esc(r.program)}</code> ` : ''}${link}${!r.program && !link ? '<span class="eg-dim">—</span>' : ''}`),
+      c ? prop('Status', `<select data-eg-field="status" data-id="${esc(c.id)}" aria-label="Status">${opts(STATUSES, c.status)}</select>`)
+        : prop('Status', '<span class="eg-dim">No Tasks card yet. Adding a step or a note makes one.</span>'),
+      c ? prop('Priority', `<select data-eg-field="priority" data-id="${esc(c.id)}" aria-label="Priority">${opts(PRIORITIES, c.priority || 'normal')}</select>`) : '',
+      c && (c.start_date || c.due_date) ? prop('Dates', esc([c.start_date ? `started ${c.start_date}` : '', c.due_date ? `due ${c.due_date}` : ''].filter(Boolean).join(' · '))) : '',
+      c && (c.tags || []).length ? prop('Tags', (c.tags || []).map((tg) => `<span class="eg-tag">${esc(tg)}</span>`).join(' ')) : '',
+      prop('Engagement id', `<code class="eg-id">${esc(ref)}</code>`),
+    ].join('');
+    return `<div class="eg-props">${props}</div>
+      <div class="eg-acts">
+        <button type="button" class="btn btn-primary btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this engagement over MCP and continues from the checklist">${icon('copy', 13)} Copy for an agent</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-id" data-ref="${esc(ref)}">Copy id</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(ref)}">Copy link</button>
+        ${c ? '<button type="button" class="btn btn-ghost btn-sm" data-eg="board">Open on the Tasks board</button>' : ''}
+      </div>`;
+  }
+
+  function cellLine(c, withActs) {
     const who = [c.agent, c.source].filter(Boolean).join(' via ');
     const meta = [who, ago(c.updated_at), c.runs > 1 ? `${c.runs} runs` : ''].filter(Boolean).join(' · ');
     const detail = String(c.detail || '');
     const long = detail.length > DETAIL_CLAMP;
-    const open = state.open.has(String(c.id));
-    return `<li class="cv-item cv-r-${esc(c.result)}">`
-      + `<div class="cv-item-top">${badge(c.result)} <strong class="cv-cls">${esc(c.class)}</strong>`
-      + `<span class="cv-on">on</span> <button type="button" class="cv-link" data-cv-host="${esc(c.host)}">${esc(c.host)}</button>`
-      + `${c.area ? ` <code class="cv-area">${esc(c.area)}</code>` : ''}</div>`
-      + `<div class="cv-item-acts">${actions || ''}</div>`
-      + `${detail ? `<p class="cv-detail${long && !open ? ' cv-clamp' : ''}">${esc(detail)}</p>` : ''}`
-      + `${long ? `<button type="button" class="cv-more" data-cv="more" data-id="${esc(String(c.id))}">${open ? 'Less' : 'More'}</button>` : ''}`
-      + `${meta ? `<div class="cv-meta">${esc(meta)}</div>` : ''}</li>`;
-  }
-
-  function todoBtn(host, cls, area, label) {
-    return `<button type="button" class="btn btn-ghost btn-sm" data-cv="todo" data-host="${esc(host)}" data-class="${esc(cls || '')}" data-area="${esc(area || '')}" title="Put this on the program's Tasks card to test by hand">${esc(label || 'Add to my task')}</button>`;
-  }
-
-  function hostLine(h, extra, actions) {
-    return `<li class="cv-item cv-r-untested"><div class="cv-item-top">`
-      + `<button type="button" class="cv-link" data-cv-host="${esc(h.host)}">${esc(h.host)}</button>${h.live === false ? ' <span class="cv-tag">not live</span>' : ''}${extra || ''}</div>`
-      + `<div class="cv-item-acts">${actions}</div></li>`;
-  }
-
-  function defaultTab(b) {
-    if (b.blocked.length) return 'blocked';
-    if (b.working.length) return 'working';
-    if (b.untested.length) return 'untested';
-    return 'done';
-  }
-
-  function queueHTML(data) {
-    const b = buckets(data, state.gaps);
-    const tab = state.tab || defaultTab(b);
-    const more = (list) => (list.length > LIST_ROWS ? `<li class="cv-more-row">and ${list.length - LIST_ROWS} more</li>` : '');
-    const empty = (t) => `<li class="cv-empty">${esc(t)}</li>`;
-    const counts = { blocked: b.blocked.length, untested: b.untested.length, working: b.working.length, done: b.done.length };
-    const tabs = TABS.map(([k, label]) => `<button type="button" role="tab" class="cv-tab${k === tab ? ' on' : ''}${k === 'blocked' && counts.blocked ? ' cv-tab-alert' : ''}" aria-selected="${k === tab}" data-cv-tab="${k}">`
-      + `${esc(label)} <span class="cv-tab-n">${counts[k]}</span></button>`).join('');
-    const hint = (TABS.find(([k]) => k === tab) || [])[2] || '';
-    let body = '';
-    let extra = '';
-    if (tab === 'blocked') {
-      body = b.blocked.slice(0, LIST_ROWS).map((c) => cellLine(c,
-        `<button type="button" class="btn btn-primary btn-sm" data-cv="resolve" data-id="${esc(String(c.id))}" title="You fixed what blocked it: the agents test it again">Cleared it</button>`
-        + todoBtn(c.host, c.class, c.area, 'Do it by hand'))).join('') || empty('Nothing is blocked.');
-      body += more(b.blocked);
-    } else if (tab === 'working') {
-      body = b.working.slice(0, LIST_ROWS).map((c) => cellLine(c, '')).join('') || empty('Nothing in progress.');
-      body += more(b.working);
-    } else if (tab === 'done') {
-      body = b.done.slice(0, LIST_ROWS).map((c) => cellLine(c, c.result === 'finding'
-        ? `<button type="button" class="btn btn-ghost btn-sm" data-cv="findings" data-host="${esc(c.host)}">Findings</button>` : '')).join('') || empty('Nothing finished yet.');
-      body += more(b.done);
-    } else {
-      const known = Array.from(new Set([...(data.classes || []), ...COMMON_CLASSES])).sort();
-      extra = `<div class="cv-gapbar"><span class="cv-meta">Also list tested hosts with no clean or finding result for:</span>`
-        + `<div class="cv-chips">${known.map((cl) => `<button type="button" class="cv-chip${state.gaps.includes(cl) ? ' on' : ''}" aria-pressed="${state.gaps.includes(cl)}" data-cv="gap" data-class="${esc(cl)}">${esc(cl)}</button>`).join('')}</div></div>`;
-      const record = (h) => `<button type="button" class="btn btn-ghost btn-sm" data-cv-host="${esc(h.host)}">Record a test</button>${todoBtn(h.host, '', '')}`;
-      const gaps = state.gaps.length
-        ? (b.gaps.slice(0, LIST_ROWS).map((g) => hostLine(g, ` <span class="cv-meta">no result for ${esc(g.missing.join(', '))}</span>`, todoBtn(g.host, g.missing.length === 1 ? g.missing[0] : '', ''))).join('')
-          || empty('Every host has a result for those classes.')) + more(b.gaps)
-        : '';
-      const untested = b.untested.slice(0, LIST_ROWS).map((h) => hostLine(h, '', record(h))).join('');
-      body = gaps + (untested || (state.gaps.length ? '' : empty('Every host has at least one test.'))) + more(b.untested);
-    }
-    return `<section class="cv-card cv-queue">
-      <div class="cv-tabs" role="tablist" aria-label="Work lists">${tabs}</div>
-      <p class="cv-hint">${esc(hint)}</p>${extra}
-      <ul class="cv-list">${body}</ul></section>`;
-  }
-
-  function hostPanelHTML(data) {
-    const h = ((data && data.hosts) || []).find((x) => x.host === state.host);
-    if (!h) return '';
-    const known = Array.from(new Set([...(data.classes || []), ...COMMON_CLASSES])).sort();
-    const cells = (h.cells || []).map((c) => cellLine({ ...c, host: h.host }, c.result === 'blocked'
-      ? `<button type="button" class="btn btn-primary btn-sm" data-cv="resolve" data-id="${esc(String(c.id))}">Cleared it</button>` : '')).join('');
-    const url = h.url || `https://${h.host}`;
-    const st = hostState(h);
-    return `<section class="cv-card cv-hostpanel">
-      <div class="cv-hostpanel-head">
-        <div><h3>${esc(h.host)}</h3><div class="cv-meta">${badge(st)} ${(h.cells || []).length} cell${(h.cells || []).length === 1 ? '' : 's'}${h.live === false ? ' · not live' : ''}</div></div>
-        <div class="cv-item-acts">
-          <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external', 13)} Open</a>
-          <button type="button" class="btn btn-ghost btn-sm" data-cv="findings" data-host="${esc(h.host)}">Findings (${h.findings || 0})</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-cv="close-host" aria-label="Close">${icon('close', 13)}</button>
-        </div></div>
-      <ul class="cv-list">${cells || '<li class="cv-empty">Nothing recorded on this host yet.</li>'}</ul>
-      <form class="cv-form" data-cv-form="record" data-host="${esc(h.host)}">
-        <div class="cv-form-title">Record a test you did by hand</div>
-        <datalist id="cv-classes">${known.map((cl) => `<option value="${esc(cl)}"></option>`).join('')}</datalist>
-        <input name="class" list="cv-classes" placeholder="class (idor, xss...)" required maxlength="60" value="${esc(state.formClass)}">
-        <input name="area" placeholder="endpoint or feature (optional)" maxlength="300">
-        <select name="result"><option value="clean">Clean</option><option value="finding">Finding</option><option value="partial">In progress</option><option value="blocked">Blocked</option></select>
-        <input name="detail" placeholder="what you tried / why blocked" maxlength="2000">
-        <div class="cv-form-acts">
-          <button type="submit" class="btn btn-primary btn-sm">Record my test</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-cv="todo-form">Add to my task</button>
-        </div>
-      </form></section>`;
-  }
-
-  function summaryHTML(d) {
-    const s = d.summary || {};
-    const total = s.hosts || (d.hosts || []).length || 0;
-    const worked = s.tested_hosts != null ? s.tested_hosts : (d.hosts || []).filter((h) => h.cells && h.cells.length).length;
-    const pct = total ? Math.round((worked / total) * 100) : 0;
-    const counts = filterCounts(d, state.q);
-    const chips = FILTERS.map(([k, label, r]) => `<button type="button" class="cv-fchip${state.filter === k ? ' on' : ''}" aria-pressed="${state.filter === k}" data-cv-filter="${k}">`
-      + `${r ? `<span class="cv-sw cv-r-${r}" aria-hidden="true">${GLYPHS[r]}</span>` : ''}${esc(label)} <span class="cv-fchip-n">${counts[k]}</span></button>`).join('');
-    return `<section class="cv-card cv-summary">
-      <div class="cv-cover">
-        <div class="cv-cover-num">${pct}<span>%</span></div>
-        <div class="cv-cover-body">
-          <div class="cv-cover-text"><strong>${worked}</strong> of <strong>${total}</strong> in-scope hosts worked on${s.findings ? ` · <strong>${s.findings}</strong> finding${s.findings === 1 ? '' : 's'}` : ''}</div>
-          <div class="cv-meter" role="meter" aria-label="Hosts worked on" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${worked}"><span style="width:${pct}%"></span></div>
-        </div>
+    const opened = state.more.has(String(c.id));
+    const acts = withActs && c.result === 'blocked'
+      ? `<button type="button" class="btn btn-primary btn-sm" data-eg="resolve" data-id="${esc(String(c.id))}" title="You fixed what blocked it: the agents test it again">Cleared it</button>`
+      : '';
+    return `<li class="eg-cell cv-r-${esc(c.result)}">
+      <span class="eg-cbox cv-r-${esc(c.result)}" title="${esc(RESULT_LABELS[c.result] || c.result)}" aria-hidden="true">${GLYPHS[c.result] || ''}</span>
+      <div class="eg-cell-main">
+        <div class="eg-cell-top"><strong>${esc(c.class)}</strong> <span class="eg-dim">on</span> <span class="eg-host">${esc(c.host)}</span>${c.area ? ` <code class="cv-area">${esc(c.area)}</code>` : ''}
+          <span class="cv-sr">${esc(RESULT_LABELS[c.result] || c.result)}</span></div>
+        ${detail ? `<p class="eg-detail${long && !opened ? ' cv-clamp' : ''}">${esc(detail)}</p>` : ''}
+        ${long ? `<button type="button" class="cv-more" data-eg="more" data-id="${esc(String(c.id))}">${opened ? 'Less' : 'More'}</button>` : ''}
+        ${meta ? `<div class="cv-meta">${esc(meta)}</div>` : ''}
       </div>
-      <div class="cv-toolbar">
-        <div class="cv-fchips" role="group" aria-label="Show hosts"><span class="cv-fchips-label">Hosts</span>${chips}</div>
-        <input id="cv-q" type="search" placeholder="Filter hosts, classes or notes" value="${esc(state.q)}" aria-label="Filter">
-      </div>
-      ${d.truncated ? '<div class="cv-meta">Large program: the map shows the first hosts and cells only.</div>' : ''}
-    </section>`;
+      ${acts ? `<div class="eg-cell-acts">${acts}</div>` : ''}
+    </li>`;
   }
 
-  function buildIndex(d) {
-    index = new Map();
-    for (const h of (d && d.hosts) || []) {
-      for (const c of h.cells || []) {
-        const k = key(h.host, c.class);
-        if (!index.has(k)) index.set(k, []);
-        index.get(k).push(c);
+  function checklistHTML(r, map) {
+    const c = r.card;
+    const items = (c && c.checklist) || [];
+    const ck = checklistCounts(c);
+    const steps = items.map((it) => `<li class="eg-step${it.done ? ' done' : ''}">
+        <label><input type="checkbox" data-eg="tick" data-id="${esc(c.id)}" data-item="${esc(it.id)}"${it.done ? ' checked' : ''}><span>${esc(it.text)}</span></label>
+        <button type="button" class="eg-x" data-eg="del-step" data-id="${esc(c.id)}" data-item="${esc(it.id)}" aria-label="Remove this step" title="Remove this step">${icon('close', 12)}</button>
+      </li>`).join('');
+    const add = `<form class="eg-add" data-eg-form="step" data-key="${esc(r.key)}">
+        <input name="text" placeholder="Add a step, e.g. IDOR on /api/v2/orders with two accounts" maxlength="300" aria-label="New step">
+        <button type="submit" class="btn btn-ghost btn-sm">Add</button></form>`;
+    let tested = '';
+    if (r.program) {
+      if (!map) {
+        tested = state.mapErr[r.key] ? `<div class="cv-error">${esc(state.mapErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading what the agents tested…</div>';
+      } else {
+        const cells = cellsOf(map);
+        const t = { done: 0, open: 0, blocked: 0 };
+        for (const x of cells) { if (x.result === 'blocked') t.blocked++; else if (x.result === 'partial' || x.result === 'retry') t.open++; else t.done++; }
+        tested = cells.length
+          ? `<ul class="eg-cells">${cells.slice(0, LIST_ROWS).map((x) => cellLine(x, true)).join('')}${cells.length > LIST_ROWS ? `<li class="eg-dim eg-pad">and ${cells.length - LIST_ROWS} more</li>` : ''}</ul>`
+          : '<div class="eg-dim eg-pad">The agents have not recorded a test on this program yet.</div>';
+        tested = `<div class="eg-subhead"><span>Tested by the agents</span><span class="eg-sec-meta">${GLYPHS.clean} ${t.done} done · ${GLYPHS.partial} ${t.open} open · ${GLYPHS.blocked} ${t.blocked} blocked</span></div>${tested}`;
       }
     }
+    return `<div class="eg-subhead"><span>Steps</span>${ck.total ? `<span class="eg-sec-meta">${bar(ck.done, ck.total)} ${ck.done}/${ck.total}</span>` : ''}</div>
+      ${steps ? `<ul class="eg-steps">${steps}</ul>` : '<div class="eg-dim eg-pad">No steps yet.</div>'}
+      ${add}${tested}`;
+  }
+
+  function notesHTML(r) {
+    const entries = ((r.card && r.card.entries) || []).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))); // newest first
+    const list = entries.slice(0, 40).map((e) => `<li class="eg-note${e.kind === 'event' ? ' event' : ''}">
+        <div class="eg-note-text">${esc(e.text)}</div><div class="cv-meta">${esc(e.kind === 'event' ? 'AutoAR' : 'Note')} · ${esc(agoISO(e.at))}</div></li>`).join('');
+    return `<form class="eg-add eg-add-note" data-eg-form="note" data-key="${esc(r.key)}">
+        <textarea name="text" rows="2" maxlength="5000" placeholder="Add a note: what you tried, what to try next, who has which account…" aria-label="New note"></textarea>
+        <button type="submit" class="btn btn-ghost btn-sm">Add note</button></form>
+      ${list ? `<ul class="eg-notes">${list}</ul>${entries.length > 40 ? `<div class="eg-dim eg-pad">and ${entries.length - 40} older on the Tasks board</div>` : ''}` : '<div class="eg-dim eg-pad">No notes yet.</div>'}`;
+  }
+
+  function hostsHTML(r, map) {
+    if (!map) return state.mapErr[r.key] ? `<div class="cv-error">${esc(state.mapErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading hosts…</div>';
+    const hosts = map.hosts || [];
+    const tested = hosts.filter((h) => h.cells && h.cells.length);
+    const untested = hosts.filter((h) => !h.cells || !h.cells.length);
+    const lines = tested.slice(0, LIST_ROWS).map((h) => {
+      const byClass = new Map();
+      for (const c of h.cells) { if (!byClass.has(c.class)) byClass.set(c.class, []); byClass.get(c.class).push(c); }
+      const chips = [...byClass.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([cl, cs]) => {
+        const st = stateOf(cs);
+        return `<span class="eg-cchip cv-r-${st}" title="${esc(`${cl}: ${RESULT_LABELS[st]}${cs.length > 1 ? `, ${cs.length} areas` : ''}`)}"><span aria-hidden="true">${GLYPHS[st]}</span>${esc(cl)}${cs.length > 1 ? `<span class="eg-dim"> ${cs.length}</span>` : ''}</span>`;
+      }).join('');
+      const st = stateOf(h.cells);
+      return `<li class="eg-hostline"><span class="eg-hstate cv-r-${st}" title="${esc(RESULT_LABELS[st])}" aria-hidden="true"></span>
+        <span class="eg-host">${esc(h.host)}</span>${h.findings ? `<span class="eg-fxn" title="findings on this host">${h.findings}</span>` : ''}${h.live === false ? '<span class="cv-tag">not live</span>' : ''}
+        <span class="eg-cchips">${chips}</span></li>`;
+    }).join('');
+    const known = Array.from(new Set([...(map.classes || []), ...COMMON_CLASSES])).sort();
+    const listId = `eg-hosts-${String(r.key).replace(/[^a-z0-9]/gi, '')}`;
+    return `${lines ? `<ul class="eg-hosts">${lines}</ul>` : '<div class="eg-dim eg-pad">No host has a test yet.</div>'}
+      ${untested.length ? `<div class="eg-untested"><span class="eg-dim">Not tested (${untested.length}):</span> ${untested.slice(0, 60).map((h) => `<span class="eg-uhost">${esc(h.host)}${h.live === false ? ' <span class="eg-dim">(not live)</span>' : ''}</span>`).join('')}${untested.length > 60 ? ` <span class="eg-dim">and ${untested.length - 60} more</span>` : ''}</div>` : ''}
+      <form class="eg-record" data-eg-form="record" data-key="${esc(r.key)}">
+        <div class="eg-record-title">Record a test you did by hand</div>
+        <datalist id="${listId}">${hosts.slice(0, 500).map((h) => `<option value="${esc(h.host)}"></option>`).join('')}</datalist>
+        <datalist id="${listId}-c">${known.map((cl) => `<option value="${esc(cl)}"></option>`).join('')}</datalist>
+        <input name="host" list="${listId}" placeholder="host" required maxlength="253" aria-label="Host">
+        <input name="class" list="${listId}-c" placeholder="class (idor, xss…)" required maxlength="60" aria-label="Class">
+        <input name="area" placeholder="endpoint or feature (optional)" maxlength="300" aria-label="Area">
+        <select name="result" aria-label="Result"><option value="clean">Clean</option><option value="finding">Finding</option><option value="partial">In progress</option><option value="blocked">Blocked</option></select>
+        <input name="detail" placeholder="what you tried / why blocked" maxlength="2000" aria-label="Detail">
+        <button type="submit" class="btn btn-ghost btn-sm">Record</button>
+      </form>`;
+  }
+
+  function findingsHTML(r) {
+    const list = (r.card && r.card.findings) || [];
+    if (!list.length) {
+      return `<div class="eg-dim eg-pad">No findings linked to this engagement${(r.by_result || {}).finding ? `, though the agents marked ${(r.by_result || {}).finding} test(s) as a finding` : ''}.</div>${r.program ? `<div class="eg-acts"><button type="button" class="btn btn-ghost btn-sm" data-eg="findings" data-q="${esc(r.program)}">Search Findings for ${esc(r.program)}</button></div>` : ''}`;
+    }
+    return `<ul class="eg-fx-list">${list.map((f) => `<li><span class="eg-sev" data-sev="${esc(String(f.severity || '').toLowerCase())}">${esc(f.severity || '—')}</span>
+      <span class="eg-fx-title">${esc(f.title || `#${f.id}`)}</span><span class="eg-host">${esc(f.host || '')}</span>${f.missing ? '<span class="eg-dim">(deleted)</span>' : `<span class="cv-meta">${esc(f.stage || '')}</span>`}</li>`).join('')}</ul>`;
+  }
+
+  function toolbarHTML(rows) {
+    const plats = Array.from(new Set(state.rows.map((r) => r.platform).filter(Boolean))).sort();
+    const counts = { open: 0, all: state.rows.length, nocard: 0 };
+    for (const r of state.rows) { const s = statusOf(r); counts[s] = (counts[s] || 0) + 1; if (s !== 'done') counts.open++; }
+    const stOpts = [['open', 'Not done'], ['all', 'All'], ['in_progress', 'In progress'], ['not_started', 'Not started'], ['on_hold', 'On hold'], ['done', 'Done'], ['nocard', 'No card yet']]
+      .map(([k, l]) => `<option value="${k}"${state.status === k ? ' selected' : ''}>${esc(l)} (${counts[k] || 0})</option>`).join('');
+    return `<div class="eg-toolbar">
+      <input id="eg-q" type="search" placeholder="Search engagements" value="${esc(state.q)}" aria-label="Search engagements">
+      <select id="eg-platform" aria-label="Platform"><option value="all">All platforms</option>${plats.map((p) => `<option value="${esc(p)}"${state.platform === p ? ' selected' : ''}>${esc(PLATFORMS[p] || p)}</option>`).join('')}</select>
+      <select id="eg-status" aria-label="Status">${stOpts}</select>
+      <span class="eg-count">${rows.length} of ${state.rows.length}</span>
+      <span class="eg-spacer"></span>
+      <label class="cv-live"><input type="checkbox" id="eg-live"${state.live ? ' checked' : ''}> Live</label>
+      <button type="button" class="btn btn-ghost btn-sm" data-eg="refresh">Refresh</button>
+    </div>`;
   }
 
   function render() {
     const el = root();
     if (!el) return;
-    hideTip();
-    const d = state.data;
-    buildIndex(d);
-    const opts = state.programs.map((p) => {
-      const k = programKey(p);
-      const name = p.name || `${String(p.platform || '').toUpperCase()} ${p.program}`;
-      const n = p.cells ? ` - ${p.cells} cells` : '';
-      return `<option value="${esc(k)}"${k === state.pick ? ' selected' : ''}>${esc(name + n)}</option>`;
-    }).join('');
-    const taskBtn = d && d.program
-      ? (d.task ? `<button type="button" class="btn btn-ghost btn-sm" data-cv="task" title="${esc(d.task.name)}">Task: ${esc(d.task.name)}</button>`
-        : '<span class="cv-meta">No Tasks card yet (Add to my task makes one)</span>') : '';
-    const matrix = d ? matrixHTML(d, { filter: state.filter, q: state.q, showUntested: state.showUntested, selected: state.host }) : '';
+    const rows = filterRows(state.rows, { q: state.q, platform: state.platform, status: state.status });
+    let body;
+    if (!state.loaded) body = `<div class="empty-state"><div class="empty-title">${state.loading ? 'Loading…' : ''}</div></div>`;
+    else if (!state.rows.length) {
+      body = `<div class="empty-state"><div class="empty-title">No engagements yet</div>
+        <div class="empty-sub">An engagement shows up here when you add a program card on the Tasks board, or when an agent records coverage on a program through MCP.</div></div>`;
+    } else {
+      body = `<div class="eg-table" role="list">
+        <div class="eg-head" aria-hidden="true"><span></span><span>Engagement</span><span class="eg-col">Platform</span><span class="eg-col">Status</span><span class="eg-col">Checklist</span><span class="eg-col">Tested</span><span class="eg-col">Findings</span><span class="eg-col">Updated</span></div>
+        ${rows.map(rowHTML).join('') || '<div class="eg-dim eg-pad">Nothing matches these filters.</div>'}
+      </div>`;
+    }
     el.innerHTML = `<div class="cv-page">
-      <div class="cv-head">
-        <div class="cv-pick">
-          <select id="cv-program" aria-label="Program"><option value="">Pick a program...</option>${opts}</select>
-          <span class="cv-meta">or</span>
-          <input id="cv-target" placeholder="root domain (example.com)" value="${esc(state.target)}" aria-label="Root domain">
-          <button type="button" class="btn btn-ghost btn-sm" data-cv="go-target">Map it</button>
-        </div>
-        <div class="cv-pick">
-          ${taskBtn}
-          <label class="cv-live"><input type="checkbox" id="cv-live"${state.live ? ' checked' : ''}> Live</label>
-          <button type="button" class="btn btn-ghost btn-sm" data-cv="refresh">Refresh</button>
-        </div>
-      </div>
+      <div class="eg-pagehead"><div><h2>Coverage Map</h2><div class="cv-meta">Every engagement: the programs you work and the ones the agents tested. Open a row for its details, checklist, notes, hosts and findings.</div></div></div>
       ${state.error ? `<div class="cv-error">${esc(state.error)}</div>` : ''}
-      ${!d ? `<div class="empty-state"><div class="empty-title">${state.loading ? 'Loading...' : 'Pick a program or a root domain'}</div>
-        <div class="empty-sub">Agents fill this in through the MCP coverage tool: one cell per host, area and bug class, with clean, finding, in progress or blocked.</div></div>` : `
-      ${summaryHTML(d)}
-      <section class="cv-card cv-map">
-        <div class="cv-card-head"><h3>Hosts × bug classes</h3><span class="cv-meta">Hover a square for what was tried · click it to open the host · an empty square records a test</span></div>
-        ${matrix || '<div class="cv-empty">Nothing matches this filter.</div>'}
-      </section>
-      ${hostPanelHTML(d)}
-      ${queueHTML(d)}`}
-      <div class="cv-tip" role="tooltip" hidden></div>
+      ${state.loaded && state.rows.length ? toolbarHTML(rows) : ''}
+      ${body}
     </div>`;
-    // "More" only where the clamp actually hides text at this width.
     el.querySelectorAll('.cv-clamp').forEach((p) => {
       if (p.scrollHeight <= p.clientHeight + 1) {
         const btn = p.nextElementSibling;
         p.classList.remove('cv-clamp');
-        if (btn && btn.dataset.cv === 'more') btn.remove();
+        if (btn && btn.dataset.eg === 'more') btn.remove();
       }
     });
   }
 
-  // ── tooltip (built with textContent: cell text is agent-written data) ──
-
-  function tipEl() { const el = root(); return el && el.querySelector('.cv-tip'); }
-  function hideTip() { const t = tipEl(); if (t) t.hidden = true; }
-
-  function showTip(btn) {
-    const t = tipEl();
-    if (!t || !btn) return;
-    const host = btn.dataset.host; const cls = btn.dataset.class;
-    const cells = index.get(key(host, cls)) || [];
-    t.textContent = '';
-    const head = document.createElement('div');
-    head.className = 'cv-tip-head';
-    head.textContent = `${cls} · ${host}`;
-    t.appendChild(head);
-    if (!cells.length) {
-      const p = document.createElement('div');
-      p.className = 'cv-tip-row';
-      p.textContent = 'Not tested. Click to record a test.';
-      t.appendChild(p);
-    }
-    for (const c of cells.slice(0, 6)) {
-      const row = document.createElement('div');
-      row.className = `cv-tip-row cv-r-${c.result}`;
-      const k = document.createElement('span'); k.className = 'cv-tip-key'; row.appendChild(k);
-      const v = document.createElement('strong'); v.textContent = RESULT_LABELS[c.result] || c.result; row.appendChild(v);
-      if (c.area) { const a = document.createElement('code'); a.textContent = c.area; row.appendChild(a); }
-      if (c.detail) {
-        const dd = document.createElement('div'); dd.className = 'cv-tip-detail';
-        dd.textContent = c.detail.length > 180 ? `${c.detail.slice(0, 179)}…` : c.detail;
-        row.appendChild(dd);
-      }
-      t.appendChild(row);
-    }
-    if (cells.length > 6) { const m = document.createElement('div'); m.className = 'cv-tip-detail'; m.textContent = `and ${cells.length - 6} more`; t.appendChild(m); }
-    t.hidden = false;
-    const r = btn.getBoundingClientRect();
-    const w = t.offsetWidth; const h = t.offsetHeight;
-    let x = r.right + 8; let y = r.top - 4;
-    if (x + w > window.innerWidth - 8) x = Math.max(8, r.left - w - 8);
-    if (y + h > window.innerHeight - 8) y = Math.max(8, window.innerHeight - h - 8);
-    t.style.left = `${x}px`; t.style.top = `${y}px`;
-  }
-
   // ── data ────────────────────────────────────────────────────────────────
 
-  async function loadPrograms() {
-    try {
-      const d = await window.apiFetch('/api/coverage/programs');
-      state.programs = (d && d.programs) || [];
-    } catch (e) { state.programs = []; }
-  }
-
-  async function loadMap(quiet) {
-    if (!state.pick && !state.target) { render(); return; }
+  async function loadRows(quiet) {
     const seq = ++state.seq;
     if (!quiet) { state.loading = true; render(); }
     try {
-      const d = await window.apiFetch(`/api/coverage/map?${mapQuery(state.pick, state.target)}`);
+      const d = await window.apiFetch('/api/engagements');
       if (seq !== state.seq) return;
-      state.data = d; state.error = '';
+      state.rows = (d && d.engagements) || [];
+      state.error = '';
+      state.loaded = true;
     } catch (e) {
       if (seq !== state.seq) return;
-      state.error = (e && e.message) || 'Could not load the coverage map';
+      state.error = (e && e.message) || 'Could not load the engagements';
+      state.loaded = true;
     }
     state.loading = false;
+    if (state.focusKey) {
+      const k = state.focusKey; state.focusKey = '';
+      const hit = state.rows.find((r) => r.key === k || (r.card && r.card.id === k) || `${r.platform}|${String(r.program || '').toLowerCase()}` === k);
+      if (hit) { expand(hit.key); return; }
+    }
     render();
+    await Promise.all([...state.expanded].map((k) => loadMap(k, true)));
+  }
+
+  async function loadMap(key, quiet) {
+    const r = state.rows.find((x) => x.key === key);
+    if (!r || !r.program) return;
+    try {
+      const d = await window.apiFetch(`/api/coverage/map?platform=${encodeURIComponent(r.platform || '')}&program=${encodeURIComponent(r.program)}`);
+      state.maps[key] = d; delete state.mapErr[key];
+    } catch (e) {
+      state.mapErr[key] = (e && e.message) || 'Could not load the coverage';
+    }
+    if (!quiet || state.expanded.has(key)) render();
+  }
+
+  function expand(key) {
+    state.expanded.add(key);
+    for (const s of DEFAULT_SECTIONS) state.sections.add(`${key}:${s}`);
+    render();
+    const el = root();
+    const item = el && el.querySelector(`.eg-item[data-key="${CSS && CSS.escape ? CSS.escape(key) : key}"]`);
+    if (item && item.scrollIntoView) item.scrollIntoView({ block: 'nearest' });
+    if (!state.maps[key]) loadMap(key);
   }
 
   function schedule() {
     clearTimeout(state.timer);
     state.timer = setTimeout(async () => {
       if (window.state && window.state.view !== 'coverage') return; // left the page: stop
-      if (state.live && !document.hidden && (state.pick || state.target)) {
+      if (state.live && !document.hidden) {
         const el = document.activeElement;
         const typing = el && root() && root().contains(el) && /INPUT|SELECT|TEXTAREA/.test(el.tagName);
-        const hovering = root() && root().querySelector('.cv-tip:not([hidden])');
-        if (!typing && !hovering) await loadMap(true);
+        if (!typing) await loadRows(true);
       }
       schedule();
     }, LIVE_MS);
   }
 
-  function programOf() {
-    const d = state.data;
-    return d && d.program ? d.program : { platform: '', handle: '' };
-  }
-
   async function post(path, body, okMsg) {
     try {
-      await window.apiPost(path, body);
-      if (okMsg && window.showToast) window.showToast(okMsg, 'success');
-      await loadMap(true);
-      return true;
+      const res = await window.apiPost(path, body);
+      if (okMsg) toast(okMsg);
+      return res || {};
     } catch (e) {
-      if (window.showToast) window.showToast((e && e.message) || 'Failed', 'error');
-      return false;
+      toast((e && e.message) || 'Failed', 'error');
+      return null;
     }
   }
 
-  async function addTodo(host, cls, area) {
-    const p = programOf();
-    if (!p.handle) { if (window.showToast) window.showToast('Pick a program to add tasks to its card', 'error'); return; }
-    const note = typeof window.uiPrompt === 'function'
-      ? await window.uiPrompt(`Add a manual test to the ${p.handle} card`, { label: 'Note (optional)', placeholder: 'what to try', okLabel: 'Add' })
-      : '';
-    if (note === null) return;
-    await post('/api/coverage/todo', { platform: p.platform, program: p.handle, host, class: cls, area, note }, 'Added to the Tasks card');
+  // cardFor returns the row's card id, making the program's card when it has none.
+  async function cardFor(r) {
+    if (r.card) return r.card.id;
+    const res = await post('/api/engagements/card', { platform: r.platform, program: r.program });
+    if (!res || !res.id) return '';
+    const newKey = res.id;
+    state.expanded.delete(r.key); state.expanded.add(newKey);
+    for (const s of ['details', 'checklist', 'notes', 'hosts', 'findings']) {
+      if (state.sections.has(`${r.key}:${s}`)) state.sections.add(`${newKey}:${s}`);
+    }
+    if (state.maps[r.key]) state.maps[newKey] = state.maps[r.key];
+    return res.id;
   }
 
-  function openHost(host, cls) {
-    state.host = host; state.formClass = cls || '';
-    render();
-    const el = root();
-    const p = el && el.querySelector('.cv-hostpanel');
-    if (p && p.scrollIntoView) p.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  function applyCard(card) {
+    if (!card) return;
+    const r = state.rows.find((x) => x.card && x.card.id === card.id);
+    if (r) r.card = card;
+  }
+
+  async function copy(text, okMsg) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(okMsg);
+    } catch (e) {
+      if (typeof window.uiPrompt === 'function') await window.uiPrompt('Copy this', { label: '', placeholder: '', okLabel: 'Done', value: text });
+    }
   }
 
   // ── events ──────────────────────────────────────────────────────────────
 
   function wire(el) {
-    if (el.dataset.cvWired) return;
-    el.dataset.cvWired = '1';
-    el.addEventListener('change', (e) => {
-      if (e.target.id === 'cv-program') {
-        state.pick = e.target.value; state.target = ''; state.data = null; state.host = ''; state.showUntested = false; state.tab = '';
-        loadMap();
-      } else if (e.target.id === 'cv-live') {
-        state.live = e.target.checked;
-      }
-    });
+    if (el.dataset.egWired) return;
+    el.dataset.egWired = '1';
+    el.addEventListener('toggle', (e) => {
+      const d = e.target;
+      if (!d.matches || !d.matches('details[data-sec]')) return;
+      const id = d.dataset.sec;
+      const was = state.sections.has(id);
+      if (d.open === was) return;
+      if (d.open) state.sections.add(id); else state.sections.delete(id);
+      render();
+    }, true);
     el.addEventListener('input', (e) => {
-      if (e.target.id !== 'cv-q') return;
+      if (e.target.id !== 'eg-q') return;
       state.q = e.target.value;
       const pos = e.target.selectionStart;
       render();
-      const q = document.getElementById('cv-q');
+      const q = document.getElementById('eg-q');
       if (q) { q.focus(); try { q.setSelectionRange(pos, pos); } catch (_) { /* ignore */ } }
     });
-    el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && e.target.id === 'cv-target') { e.preventDefault(); el.querySelector('[data-cv="go-target"]').click(); }
-      if (e.key === 'Escape') hideTip();
+    el.addEventListener('change', async (e) => {
+      const t = e.target;
+      if (t.id === 'eg-platform') { state.platform = t.value; render(); return; }
+      if (t.id === 'eg-status') { state.status = t.value; render(); return; }
+      if (t.id === 'eg-live') { state.live = t.checked; return; }
+      if (t.dataset.eg === 'tick') {
+        const res = await post('/api/engagements/step/check', { id: t.dataset.id, item: t.dataset.item, done: t.checked });
+        if (res) applyCard(res.card); else t.checked = !t.checked;
+        render();
+        return;
+      }
+      if (t.dataset.egField) {
+        const res = await post(`/api/tasks/${encodeURIComponent(t.dataset.id)}`, { [t.dataset.egField]: t.value }, 'Saved');
+        if (res && res.task) applyCard(res.task);
+        render();
+      }
     });
-    el.addEventListener('pointerover', (e) => { const b = e.target.closest && e.target.closest('[data-cv-cell]'); if (b) showTip(b); });
-    el.addEventListener('pointerout', (e) => { const b = e.target.closest && e.target.closest('[data-cv-cell]'); if (b && !b.contains(e.relatedTarget)) hideTip(); });
-    el.addEventListener('focusin', (e) => { const b = e.target.closest && e.target.closest('[data-cv-cell]'); if (b) showTip(b); else hideTip(); });
-    el.addEventListener('focusout', (e) => { if (e.target.closest && e.target.closest('[data-cv-cell]')) hideTip(); });
-    el.addEventListener('scroll', hideTip, true);
     el.addEventListener('submit', async (e) => {
-      const form = e.target.closest('[data-cv-form="record"]');
+      const form = e.target.closest('[data-eg-form]');
       if (!form) return;
       e.preventDefault();
+      const r = state.rows.find((x) => x.key === form.dataset.key);
+      if (!r) return;
       const f = new FormData(form);
-      const p = programOf();
-      const ok = await post('/api/coverage/cells', {
-        host: form.dataset.host, class: f.get('class'), area: f.get('area'), result: f.get('result'), detail: f.get('detail'),
-        platform: p.platform, program: p.handle,
-      }, 'Recorded');
-      if (ok) state.formClass = '';
+      const kind = form.dataset.egForm;
+      if (kind === 'record') {
+        const ok = await post('/api/coverage/cells', {
+          host: f.get('host'), class: f.get('class'), area: f.get('area'), result: f.get('result'), detail: f.get('detail'),
+          platform: r.platform, program: r.program,
+        }, 'Recorded');
+        if (ok) await loadRows(true);
+        return;
+      }
+      const text = String(f.get('text') || '').trim();
+      if (!text) return;
+      const id = await cardFor(r);
+      if (!id) return;
+      const res = kind === 'step'
+        ? await post('/api/engagements/step', { id, text })
+        : await post(`/api/tasks/${encodeURIComponent(id)}/notes`, { text }, 'Note added');
+      if (res) await loadRows(true);
     });
     el.addEventListener('click', async (e) => {
-      const t = e.target;
-      const cell = t.closest('[data-cv-cell]');
-      if (cell) { hideTip(); openHost(cell.dataset.host, (index.get(key(cell.dataset.host, cell.dataset.class)) || []).length ? '' : cell.dataset.class); return; }
-      const filt = t.closest('[data-cv-filter]');
-      if (filt) { state.filter = filt.dataset.cvFilter; if (state.filter === 'untested') state.showUntested = true; render(); return; }
-      const tab = t.closest('[data-cv-tab]');
-      if (tab) { state.tab = tab.dataset.cvTab; render(); return; }
-      const hostEl = t.closest('[data-cv-host]');
-      if (hostEl && !t.closest('[data-cv]')) { openHost(hostEl.dataset.cvHost, ''); return; }
-      const a = t.closest('[data-cv]');
-      if (!a) return;
-      switch (a.dataset.cv) {
-        case 'fold': state.showUntested = !state.showUntested; render(); break;
-        case 'refresh': await loadPrograms(); await loadMap(); break;
-        case 'go-target': {
-          const v = String((document.getElementById('cv-target') || {}).value || '').trim();
-          if (!v) return;
-          state.target = v; state.pick = ''; state.data = null; state.host = ''; state.showUntested = false; state.tab = '';
-          await loadMap();
+      const a = e.target.closest('[data-eg]');
+      if (!a || a.tagName === 'INPUT') return;
+      const r = state.rows.find((x) => x.key === a.dataset.key);
+      switch (a.dataset.eg) {
+        case 'toggle':
+          if (state.expanded.has(a.dataset.key)) { state.expanded.delete(a.dataset.key); render(); } else expand(a.dataset.key);
           break;
-        }
-        case 'close-host': state.host = ''; state.formClass = ''; render(); break;
+        case 'refresh': state.maps = {}; await loadRows(); break;
         case 'more': {
           const id = a.dataset.id;
-          if (state.open.has(id)) state.open.delete(id); else state.open.add(id);
+          if (state.more.has(id)) state.more.delete(id); else state.more.add(id);
           render();
           break;
         }
-        case 'gap': {
-          const cl = a.dataset.class;
-          state.gaps = state.gaps.includes(cl) ? state.gaps.filter((x) => x !== cl) : [...state.gaps, cl];
-          render();
-          break;
-        }
+        case 'handoff': if (r) await copy(agentHandoff(r, location.origin), 'Copied: paste it to the agent'); break;
+        case 'copy-id': await copy(a.dataset.ref, 'Engagement id copied'); break;
+        case 'copy-link': await copy(`${location.origin}/coverage?e=${encodeURIComponent(a.dataset.ref)}`, 'Link copied'); break;
+        case 'board': if (window.navigateTo) window.navigateTo('tasks'); break;
         case 'findings':
-          if (window.FindingsPage && window.FindingsPage.focusTarget) window.FindingsPage.focusTarget(a.dataset.host);
+          if (window.FindingsPage && window.FindingsPage.focusTarget) window.FindingsPage.focusTarget(a.dataset.q);
           break;
-        case 'task':
-          if (window.navigateTo) window.navigateTo('tasks');
+        case 'del-step': {
+          const ok = typeof window.uiConfirm === 'function' ? await window.uiConfirm('Remove this step from the checklist?') : true;
+          if (!ok) return;
+          const res = await post('/api/engagements/step/delete', { id: a.dataset.id, item: a.dataset.item });
+          if (res) { applyCard(res.card); render(); }
           break;
+        }
         case 'resolve': {
           const note = typeof window.uiPrompt === 'function'
-            ? await window.uiPrompt('What did you change?', { label: 'Note for the agents (optional)', placeholder: 'e.g. second test account added in Settings', okLabel: 'Cleared it' })
+            ? await window.uiPrompt('What did you change?', { label: 'Note for the agents (optional)', placeholder: 'e.g. second test account added', okLabel: 'Cleared it' })
             : '';
           if (note === null) return;
-          await post(`/api/coverage/cells/${encodeURIComponent(a.dataset.id)}/resolve`, { note }, 'Marked for retry');
-          break;
-        }
-        case 'todo': await addTodo(a.dataset.host, a.dataset.class, a.dataset.area); break;
-        case 'todo-form': {
-          const form = a.closest('form');
-          const f = new FormData(form);
-          await addTodo(form.dataset.host, f.get('class'), f.get('area'));
+          if (await post(`/api/coverage/cells/${encodeURIComponent(a.dataset.id)}/resolve`, { note }, 'Marked for retry')) await loadRows(true);
           break;
         }
         default: break;
@@ -610,9 +565,11 @@
     });
   }
 
-  // open(platform, program) shows one program, e.g. from a Tasks card.
+  // open(platform, program) shows one program's engagement, e.g. from a Tasks card.
   async function open(platform, program) {
-    state.pick = `${platform || ''}|${program || ''}`; state.target = ''; state.data = null; state.host = ''; state.tab = '';
+    state.focusKey = `${platform || ''}|${String(program || '').toLowerCase()}`;
+    const hit = state.rows.find((r) => r.platform === platform && String(r.program || '').toLowerCase() === String(program || '').toLowerCase());
+    if (hit) state.focusKey = hit.key;
     if (window.navigateTo) window.navigateTo('coverage');
   }
 
@@ -620,18 +577,20 @@
     const el = root();
     if (!el) return;
     wire(el);
-    if (!state.programs.length) await loadPrograms();
-    if (!state.pick && !state.target && state.programs.length) state.pick = programKey(state.programs[0]);
-    if (state.pick && !state.programs.some((p) => programKey(p) === state.pick)) {
-      const [platform, program] = state.pick.split('|');
-      state.programs.unshift({ platform, program });
-    }
-    await loadMap(!!state.data);
+    try {
+      const k = new URLSearchParams(location.search).get('e');
+      if (k) {
+        state.focusKey = k;
+        history.replaceState(history.state, '', location.pathname); // open it once, not on every visit
+      }
+    } catch (_) { /* ignore */ }
+    await loadRows(state.loaded);
     schedule();
   }
 
   window.loadCoveragePage = loadCoveragePage;
   window.CoveragePage = {
-    loadCoveragePage, open, hostState, stateOf, matchesFilter, matchesQuery, filterCounts, buckets, matrixModel, matrixHTML, mapQuery, programKey,
+    loadCoveragePage, open, stateOf, testedCounts, checklistCounts, statusOf, filterRows, cellsOf, agentHandoff, rowHTML,
+    _state: state,
   };
 })();

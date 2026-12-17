@@ -5,17 +5,18 @@ package api
 // the findings it files.
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
 )
 
 var mcpTasksTool = mcpTool{Name: "tasks",
-	Description: "Tasks board: plain to-do tasks (kind=task) and hunting engagements (kind=engagement: a program you work, with platform, program URL and a methodology checklist). Both have status, notes and linked findings. action=list (compact board; optional kind=task|engagement, status=not_started|in_progress|on_hold|done, q=text) | get (one card with its notes timeline and resolved findings: id) | add (name required; kind defaults to engagement — pass kind=task for a to-do, which starts with no checklist; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (id + any of name, platform, program_url, status, priority, start_date, due_date, tags, finding_ids, checklist — finding_ids and checklist replace the list; steps kept by text stay ticked) | note (id, text: append a note) | link (id, ids: link more findings, keeping existing links) | check (id, item = step number, id or text; done=false unticks).",
+	Description: "Tasks board: plain to-do tasks (kind=task) and hunting engagements (kind=engagement: a program you work, with platform, program URL and a methodology checklist). Both have status, notes and linked findings. action=list (compact board; optional kind=task|engagement, status=not_started|in_progress|on_hold|done, q=text) | get (one engagement to continue: id = the engagement id, or platform|program such as h1|acme; returns the card with its notes timeline, checklist and resolved findings, plus coverage: the cells still open — retry, blocked, in progress — and the live hosts nobody tested) | add_step (id or platform|program + text, or checklist[] for several: append steps to the checklist, keeping the rest; makes the program's card if it has none) | add (name required; kind defaults to engagement — pass kind=task for a to-do, which starts with no checklist; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (id + any of name, platform, program_url, status, priority, start_date, due_date, tags, finding_ids, checklist — finding_ids and checklist replace the list; steps kept by text stay ticked) | note (id or platform|program, text: append a note; makes the program's card if it has none) | link (id, ids: link more findings, keeping existing links) | check (id or platform|program, item = step number, id or text; done=false unticks). Continuing an engagement from another session: get it, work the unticked steps and the open cells, record each test with coverage action=record, tick steps with check, add what you plan with add_step and log progress with note.",
 	InputSchema: obj(map[string]any{
-		"action":      strProp("list | get | add | update | note | link | check"),
+		"action":      strProp("list | get | add | update | note | link | check | add_step"),
 		"kind":        strProp("task | engagement (add, update; filter for list)"),
-		"id":          strProp("engagement id (get, update, note, link)"),
+		"id":          strProp("engagement id (get, update, note, link, check, add_step); get, note, check and add_step also take platform|program, e.g. h1|acme"),
 		"q":           strProp("text filter on name, platform, URL and tags (action=list)"),
 		"name":        strProp("engagement name, usually the program (add, update)"),
 		"platform":    strProp("h1 | ywh | bc | it | sa | bizone | private | other (add, update)"),
@@ -27,11 +28,37 @@ var mcpTasksTool = mcpTool{Name: "tasks",
 		"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "tags, at most 8 (add, update)"},
 		"finding_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids; must exist (add, update)"},
 		"ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids to link (action=link)"},
-		"text":        strProp("note text, at most 5000 characters (action=note)"),
-		"checklist":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "checklist steps in order, at most 50 (add, update: replaces the checklist; a step whose text is kept stays ticked)"},
+		"text":        strProp("note text, at most 5000 characters (action=note); the step to add (action=add_step)"),
+		"checklist":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "checklist steps in order, at most 200 (add, update: replaces the checklist; a step whose text is kept stays ticked; add_step: appended)"},
 		"item":        strProp("checklist step to tick: 1-based number, step id, or text (exact, or a unique part of it) (action=check)"),
 		"done":        map[string]any{"type": "boolean", "description": "tick (default true) or untick the step (action=check)"},
 	}, "action")}
+
+// mcpEngagementCardID resolves a card id or "platform|program" to a card id,
+// making the program's card when create is set and it has none.
+func mcpEngagementCardID(ref string, create bool) (string, error) {
+	tasksMu.Lock()
+	list, err := loadTasks()
+	tasksMu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	card, plat, prog, err := engagementRef(list, ref)
+	if err != nil {
+		return "", err
+	}
+	if card != nil {
+		return card.ID, nil
+	}
+	if !create {
+		return "", taskBad("%s|%s has no card yet: add a step or a note first", plat, prog)
+	}
+	e, _, err := engagementEnsureCard(plat, prog)
+	if err != nil {
+		return "", err
+	}
+	return e.ID, nil
+}
 
 // mcpChecklistArg reads checklist steps given as an array of strings (or of
 // {text} objects) or as one newline-separated string.
@@ -205,11 +232,64 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		i := taskFind(list, getStr("id"))
-		if i < 0 {
-			return mcpErr(errTaskNotFound)
+		card, plat, prog, err := engagementRef(list, getStr("id"))
+		if err != nil {
+			return mcpErr(err)
 		}
-		return mcpText(mcpJSON(view(list[i])))
+		cov := engagementCoverageBrief(plat, prog, hide)
+		if card == nil {
+			if cov == nil {
+				return mcpErr(errTaskNotFound)
+			}
+			return mcpText(mcpJSON(map[string]any{"id": plat + "|" + prog, "card": nil, "coverage": cov,
+				"hint": "this program has no card yet: tasks action=add_step id=" + plat + "|" + prog + " (or note) makes one"}))
+		}
+		// The card's own fields stay at the top level, as before; coverage is
+		// added beside them.
+		out := map[string]any{}
+		if b, err := json.Marshal(view(*card)); err == nil {
+			_ = json.Unmarshal(b, &out)
+		}
+		out["coverage"] = cov
+		return mcpText(mcpJSON(out))
+	case "tasks_add_step":
+		steps, _ := mcpChecklistArg(args["checklist"])
+		if t := getStr("text"); t != "" {
+			steps = append(steps, t)
+		}
+		if len(steps) == 0 {
+			return mcpErr(taskBad("text (or checklist[]) is required: the step to add"))
+		}
+		id, err := mcpEngagementCardID(getStr("id"), true)
+		if err != nil {
+			return mcpErr(err)
+		}
+		added := 0
+		e, err := taskMutate(id, func(e *TaskEngagement, _ time.Time) error {
+			have := map[string]bool{}
+			for _, it := range e.Checklist {
+				have[strings.ToLower(it.Text)] = true
+			}
+			for _, st := range steps {
+				st = taskClip(st, 300)
+				if st == "" || have[strings.ToLower(st)] {
+					continue
+				}
+				if len(e.Checklist) >= tasksMaxChecklist {
+					return taskBad("the checklist is full (%d steps)", tasksMaxChecklist)
+				}
+				have[strings.ToLower(st)] = true
+				e.Checklist = append(e.Checklist, TaskCheckItem{ID: taskNewID(), Text: st})
+				added++
+			}
+			return nil
+		})
+		if err != nil {
+			return mcpErr(err)
+		}
+		v := view(e)
+		return mcpText(mcpJSON(map[string]any{"ok": true, "id": e.ID, "added": added, "checklist": e.Checklist,
+			"progress": strconv.Itoa(v.ChecklistDone) + "/" + strconv.Itoa(len(e.Checklist))}))
 	case "tasks_add":
 		p := mcpTaskPatch(args)
 		if steps, ok := mcpChecklistArg(args["checklist"]); ok {
@@ -250,7 +330,11 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 		}
 		return mcpText(mcpJSON(view(e)))
 	case "tasks_note":
-		e, err := taskAddNote(getStr("id"), getStr("text"))
+		id, err := mcpEngagementCardID(getStr("id"), true)
+		if err != nil {
+			return mcpErr(err)
+		}
+		e, err := taskAddNote(id, getStr("text"))
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -264,7 +348,11 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 		if n, ok := args["item"].(float64); ok {
 			item = strconv.Itoa(int(n))
 		}
-		e, err := taskMutate(getStr("id"), func(e *TaskEngagement, _ time.Time) error {
+		id, err := mcpEngagementCardID(getStr("id"), false)
+		if err != nil {
+			return mcpErr(err)
+		}
+		e, err := taskMutate(id, func(e *TaskEngagement, _ time.Time) error {
 			i, err := mcpFindStep(e.Checklist, item)
 			if err != nil {
 				return err
