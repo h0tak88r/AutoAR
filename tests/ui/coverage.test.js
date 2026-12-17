@@ -14,7 +14,7 @@ const read = (rel) => fs.readFileSync(path.join(uiDir, rel), 'utf8');
 function load(file, name) {
   const window = {};
   const document = { getElementById: () => null };
-  const ctx = { window, document, console, setTimeout, clearTimeout, URL };
+  const ctx = { window, document, console, setTimeout, clearTimeout, URL, Map, Set };
   vm.runInNewContext(read('pages/html-escape.js'), ctx);
   window.esc = window.HtmlEscapePage.esc;
   vm.runInNewContext(read(file), ctx);
@@ -63,20 +63,55 @@ test('filters pick hosts by the results of their cells', () => {
   assert.equal(pick('all').length, 4);
 });
 
-test('the graph draws hosts and pills, folds untested hosts, and escapes', () => {
-  const { graphSVG } = load('pages/coverage.js', 'CoveragePage');
-  const svg = graphSVG(data, {});
-  assert.match(svg, /^<svg class="cv-svg"/);
-  assert.match(svg, /data-cv-host="api\.acme\.com"/);
-  assert.match(svg, /class="cv-pill cv-r-finding"/);
-  assert.match(svg, /Show 1 not tested/);
-  assert.doesNotMatch(svg, /data-cv-host="old\.acme\.com"/);
-  assert.match(graphSVG(data, { showUntested: true }), /data-cv-host="old\.acme\.com"/);
+test('the matrix draws hosts x classes, folds untested hosts, and escapes', () => {
+  const { matrixHTML, matrixModel } = load('pages/coverage.js', 'CoveragePage');
+  const html = matrixHTML(data, {});
+  assert.match(html, /<table class="cv-matrix">/);
+  assert.match(html, /data-cv-host="api\.acme\.com"/);
+  // One square per host x class: api's idor is a finding, its xss clean.
+  assert.match(html, /class="cv-cell cv-r-finding" data-cv-cell="1" data-host="api\.acme\.com" data-class="idor"/);
+  assert.match(html, /class="cv-cell cv-r-clean" data-cv-cell="1" data-host="api\.acme\.com" data-class="xss"/);
+  // An untested pair is an empty square that records a test.
+  assert.match(html, /class="cv-cell cv-r-untested" data-cv-cell="1" data-host="pay\.acme\.com" data-class="xss" aria-label="xss on pay\.acme\.com: not tested, record a test"/);
+  // Status is never color alone: each filled square carries a glyph and an aria label.
+  assert.match(html, /aria-label="idor on api\.acme\.com: Finding"><span class="cv-glyph" aria-hidden="true">!<\/span>/);
+  assert.match(html, /Show 1 host nobody tested/);
+  assert.doesNotMatch(html, /data-cv-host="old\.acme\.com"/);
+  assert.match(matrixHTML(data, { showUntested: true }), /data-cv-host="old\.acme\.com"/);
+  assert.match(matrixHTML(data, { filter: 'untested' }), /data-cv-host="old\.acme\.com"/);
+  assert.doesNotMatch(matrixHTML(data, { filter: 'blocked' }), /data-cv-host="api\.acme\.com"/);
+
+  // Columns: every tested class (filtering never moves them), then untested common classes.
+  const cols = matrixModel(data, { filter: 'blocked' }).cols.map((c) => `${c.name}${c.tested ? '' : '?'}`);
+  assert.equal(JSON.stringify(cols.slice(0, 3)), JSON.stringify(['idor', 'sqli', 'xss']));
+  assert.ok(cols.includes('ssrf?') && !cols.includes('idor?'));
+
+  // Two cells on one pair: the square shows the most useful result and the count.
+  const two = { hosts: [{ host: 'a.acme.com', cells: [cell('idor', 'clean', { area: '/a' }), cell('idor', 'blocked', { area: '/b' })] }] };
+  assert.match(matrixHTML(two, {}), /class="cv-cell cv-r-blocked"[^>]*aria-label="idor on a\.acme\.com: Blocked, 2 areas"/);
 
   const evil = { target: 'x.com', hosts: [{ host: '<img src=x onerror=alert(1)>', cells: [cell('<b>x</b>', 'clean', { area: '"><svg onload=1>', detail: '</title><script>' })] }] };
-  const out = graphSVG(evil, {});
+  const out = matrixHTML(evil, {});
   assert.doesNotMatch(out, /<img|<b>|<script>|"><svg onload/);
-  assert.equal(graphSVG({ hosts: [] }, {}), '');
+  assert.equal(matrixHTML({ hosts: [] }, {}), '');
+});
+
+test('the host filter chips count hosts after the search', () => {
+  const { filterCounts } = load('pages/coverage.js', 'CoveragePage');
+  assert.deepEqual({ ...filterCounts(data, '') }, { all: 4, finding: 1, blocked: 1, working: 1, clean: 1, untested: 1 });
+  assert.deepEqual({ ...filterCounts(data, 'pay.') }, { all: 1, finding: 0, blocked: 1, working: 0, clean: 0, untested: 0 });
+  assert.equal(filterCounts(data, 'SECOND ACCOUNT').blocked, 1, 'the search reads cell notes, any case');
+});
+
+test('the page has no card without padding and keeps the work lists in tabs', () => {
+  const css = read('styles.css');
+  assert.match(css, /\.cv-card \{[^}]*padding: 16px 18px/);
+  const js = read('pages/coverage.js');
+  assert.doesNotMatch(js, /class="card cv-/, 'cv sections use .cv-card (the shared .card has no padding)');
+  for (const t of ['blocked', 'untested', 'working', 'done']) assert.match(js, new RegExp(`\\['${t}', '`));
+  // Tooltips build their text with textContent: cell text is written by agents.
+  const tip = js.slice(js.indexOf('function showTip'), js.indexOf('// ── data'));
+  assert.doesNotMatch(tip, /innerHTML/);
 });
 
 test('the map query names a program or a target', () => {
