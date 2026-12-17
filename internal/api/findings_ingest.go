@@ -8,7 +8,8 @@ package api
 // misconfig, DNS takeover/dangling, secrets/exposure, dalfox/sqlmap,
 // dependency confusion, backups, AEM, exposed MCP servers, open buckets and
 // Firebase. Candidate lists (GF patterns, kxss/reflection, client-side sinks,
-// ffuf) are URLs to test, not vulnerabilities, and stay on the scan page.
+// ffuf, CSP gadget-chain hosts) are leads to test, not vulnerabilities, and
+// stay on the scan page.
 
 import (
 	"encoding/json"
@@ -28,7 +29,7 @@ const maxNewFindingsPerScan = 2000
 // confirmed findings (as opposed to candidates to test).
 func ingestableVulnFile(name string) bool {
 	n := strings.ToLower(filepath.Base(name))
-	for _, skip := range []string{"nuclei", "gf-", "kxss", "reflection", "js-clientside", "ffuf", "fuzz"} {
+	for _, skip := range []string{"nuclei", "gf-", "kxss", "reflection", "js-clientside", "ffuf", "fuzz", "csp-gadget"} {
 		if strings.Contains(n, skip) {
 			return false
 		}

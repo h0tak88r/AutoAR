@@ -69,6 +69,7 @@
  case 'jsscan':
  case 'js': return `[ -- ] Client-side scan — no JS secrets or client-side sink candidates for ${t}`;
  case 'reflection': return `[ -- ] Reflection — 0 findings for ${t}`;
+ case 'csp-gadget': return `[ -- ] CSP Gadget Chain — no candidate hosts for ${t}`;
  case 'nuclei': return `[ -- ] Nuclei — No vulnerabilities found for ${t}`;
  case 'gf': return `[ -- ] GF Patterns — No vulnerable parameters found for ${t}`;
  case 's3': return `[ -- ] S3 Scan — No exposed buckets found for ${t}`;
@@ -89,6 +90,7 @@
  if (existingModule) return existingModule;
  const n = String(fileName || '').toLowerCase();
  if (!n) return 'unknown';
+ if (n.startsWith('csp-gadget')) return 'csp-gadget';
  // JS secret artifacts (check this before generic github/secret checks)
  if (n.includes('js-endpoint')) return 'js-endpoints';
  if (n.includes('katana')) return 'katana-crawler';
@@ -155,6 +157,7 @@
  'js-analysis': { icon: '', name: 'JS Secrets', color: '#eab308' },
  'js-clientside': { icon: '', name: 'JS Client-Side', color: '#a78bfa' },
  'js-endpoints': { icon: '', name: 'JS Endpoints', color: '#10b981' },
+ 'csp-gadget': { icon: '', name: 'CSP Gadget Chain', color: '#f472b6' },
  'katana-crawler': { icon: '', name: 'Katana Crawler', color: '#8b5cf6' },
  'xss-detection': { icon: '', name: 'XSS Detection', color: '#f97316' },
  'sql-detection': { icon: '', name: 'SQLi', color: '#dc2626' },

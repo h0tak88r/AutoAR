@@ -415,6 +415,8 @@ func paginateFileEntries(entries []fileEntry, page, perPage int) (pageItems []fi
 func inferModuleFromFileName(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	switch {
+	case strings.HasPrefix(filepath.Base(n), "csp-gadget"):
+		return "csp-gadget"
 	case strings.HasPrefix(filepath.Base(n), "docker-"):
 		return "docker-exposure"
 	case strings.Contains(n, "cf1016") || strings.Contains(n, "cf-1016") || strings.Contains(n, "cloudflare-1016"):
@@ -1224,6 +1226,9 @@ func inferReconKind(fileName string) string {
 		return "other"
 	}
 	switch {
+	// CSP gadget-chain candidates: their own view, ranked hosts.
+	case strings.HasPrefix(b, "csp-gadget"):
+		return "csp-gadget"
 	// Docker exposure: layer secrets are TruffleHog rows (secrets table); the
 	// build-history and infrastructure files are findings; the inventory is not.
 	case strings.HasPrefix(b, "docker-layer-secrets"):
@@ -1487,6 +1492,32 @@ func parseFindingFromObject(v map[string]interface{}, fallback string) parsedFin
 			Severity: sev,
 			Target:   target,
 			Finding:  findingText,
+			Raw:      normRaw,
+		}
+	}
+
+	// CSP gadget-chain candidate (internal/scanner/cspgadget): a ranked host
+	// with its evidence; the dashboard's csp-gadget view reads Raw.
+	if mod, _ := v["module"].(string); mod == "csp-gadget" && v["host"] != nil {
+		normRaw := make(map[string]interface{}, len(v))
+		for k, val := range v {
+			normRaw[strings.ReplaceAll(k, "-", "_")] = val
+		}
+		tier := strings.TrimSpace(fmt.Sprint(v["tier"]))
+		label := "CSP gadget chain candidate (" + tier + ")"
+		if sigs, ok := v["signals"].([]interface{}); ok && len(sigs) > 0 {
+			parts := make([]string, 0, len(sigs))
+			for _, s := range sigs {
+				parts = append(parts, fmt.Sprint(s))
+			}
+			label += ": " + strings.Join(parts, ", ")
+		}
+		return parsedFinding{
+			Severity: "info",
+			Target:   firstNonEmpty(fmt.Sprint(v["matched-at"]), fmt.Sprint(v["host"])),
+			Finding:  label,
+			Module:   "csp-gadget",
+			Kind:     "csp-gadget",
 			Raw:      normRaw,
 		}
 	}

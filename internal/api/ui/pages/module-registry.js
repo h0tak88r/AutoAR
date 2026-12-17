@@ -38,6 +38,9 @@
 
  function s(v) { return String(v ?? '').trim(); }
 
+ // csp-gadget tiers, best first.
+ const CSP_TIER_COLORS = { top: '#ef4444', high: '#fb923c', medium: '#fbbf24', low: '#22d3ee' };
+
  function arr(v) {
  if (Array.isArray(v)) return v.join(', ');
  if (typeof v === 'object' && v) return Object.values(v).join(', ');
@@ -69,6 +72,7 @@
  'js-analysis': 'js', 'mod:js': 'js', 'js': 'js', // secrets/vuln findings
  'js-clientside': 'jsclient', 'mod:js-clientside': 'jsclient', // client-side bug candidates (DOM XSS sinks etc.)
  'js-endpoints': 'js-endpoints', 'mod:js-endpoints': 'js-endpoints', // API paths extracted from JS
+ 'csp-gadget': 'cspgadget', 'mod:csp-gadget': 'cspgadget', // ranked hosts for the Mermaid + jquery-ujs + CSP-JSONP chain
  'katana-crawler': 'katana', 'mod:katana': 'katana',
  'reflection': 'reflection', 'mod:reflection': 'reflection',
  'xss-detection': 'xss-detection', 'mod:xss-detection': 'xss-detection',
@@ -628,6 +632,62 @@
  fields.push([k, val, { full: val.length > 60, code: typeof v === 'object' }]);
  });
  return buildFields(fields);
+ },
+ },
+
+ /* ── CSP gadget chain (csp-gadget scan) ─────────────────────────────── */
+ // Hosts ranked for the Mermaid + jquery-ujs + CSP-JSONP stored XSS chain.
+ // Candidates for a manual test, never findings: the detail panel carries
+ // the evidence (CSP line, matched scripts, gadget probe responses).
+ cspgadget: {
+ columns: [
+ { id: 'target', label: 'HOST', flex: '2', type: 'link' },
+ { id: 'tier', label: 'TIER', w: '90px', type: 'badge-pill', align: 'center' },
+ { id: 'score', label: 'SCORE', w: '64px', type: 'mono-muted', align: 'center' },
+ { id: 'signals', label: 'SIGNALS', flex: '3', type: 'mono-trunc' },
+ ],
+ extract(r) {
+ const raw = r.raw || {};
+ const url = s(raw.matched_at || r.target || raw.host || '-');
+ const tier = s(raw.tier);
+ const signals = Array.isArray(raw.signals) ? raw.signals.join(', ') : '';
+ return {
+ target: { href: toHref(url), label: s(raw.host || url) },
+ tier: { label: tier || '-', color: CSP_TIER_COLORS[tier] || 'var(--text-muted)' },
+ score: s(raw.score),
+ signals: signals || s(r.finding || '-'),
+ };
+ },
+ detail(r) {
+ const raw = r.raw || {};
+ const lines = (v) => (Array.isArray(v) ? v.map(s).join('\n') : s(v));
+ const click = raw.click_libs && typeof raw.click_libs === 'object'
+ ? Object.entries(raw.click_libs).map(([k, v]) => `${k}:\n  ${lines(v).replace(/\n/g, '\n  ')}`).join('\n')
+ : '';
+ const frameworks = (Array.isArray(raw.framework_gadgets) ? raw.framework_gadgets : [])
+ .map((f) => `${s(f.name)} (bypasses ${lines(f.applies).replace(/\n/g, ', ')}; research tested ${s(f.tested_version)})\n  ${lines(f.evidence).replace(/\n/g, '\n  ')}`)
+ .join('\n');
+ const gadgets = (Array.isArray(raw.gadgets) ? raw.gadgets : []).map((g) => {
+ const c = g.check || {};
+ const state = c.verified ? 'VERIFIED' : (c.reflected ? 'reflects, not a JS type' : 'not reflecting');
+ const extra = [c.nosniff ? 'nosniff' : '', c.location ? `location=${s(c.location)}` : '', c.error ? `error=${s(c.error)}` : ''].filter(Boolean).join(' ');
+ return `${s(g.label)} [${state}] allowed by ${s(g.allowed_by)}\n  GET ${s(c.url)}\n  HTTP ${s(c.status) || '-'} ${s(c.content_type)} ${extra}\n  ${s(c.snippet)}`;
+ }).join('\n');
+ return buildFields([
+ ['Host', s(raw.matched_at || r.target), { isLink: true }],
+ ['Tier / score', `${s(raw.tier)} / ${s(raw.score)}`],
+ ['Script path', s(raw.script_path) || 'none verified'],
+ [`CSP script directive (${s(raw.csp_origin) || 'none'})`, s(raw.csp_line), { full: true, code: true }],
+ ['CSP flags', lines(raw.csp_flags), { full: true, code: true }],
+ ['Mermaid', lines(raw.mermaid), { full: true, code: true }],
+ ['Click-to-script', click, { full: true, code: true }],
+ ['Framework script gadgets', frameworks, { full: true, code: true }],
+ ['Gadget probes', gadgets, { full: true, code: true }],
+ ['Matched script URLs', lines(raw.script_urls), { full: true, code: true }],
+ ['Pages read', lines(raw.pages), { full: true, code: true }],
+ ['Hunt hint', s(raw.hunt_hint), { full: true }],
+ ['Note', `Candidate for a manual test, not a finding. Gadget list ${s(raw.gadget_list_version)}.`, { full: true }],
+ ]);
  },
  },
 
