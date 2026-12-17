@@ -60,6 +60,8 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 		module = "katana-crawler"
 	} else if strings.HasPrefix(lf, "docker-") {
 		module = "docker-exposure"
+	} else if strings.HasPrefix(lf, "csp-gadget") {
+		module = "csp-gadget"
 	} else if strings.Contains(lf, "github-secret") || strings.Contains(lf, "trufflehog") {
 		module = "github-scan"
 	} else if strings.Contains(lf, "js-endpoint") {

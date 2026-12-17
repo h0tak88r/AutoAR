@@ -67,6 +67,7 @@ var mcpScanTypes = map[string]mcpScanType{
 	"dns_cf1016":      {handler: scanDNSCF1016, field: "domain", help: "Cloudflare 1016 dangling DNS"},
 	"firebase":        {handler: scanFirebase, field: "domain", help: "Firebase exposure, read-only"},
 	"mcp_discovery":   {handler: scanMCPDiscovery, field: "domain", help: "exposed MCP servers"},
+	"csp_gadget":      {handler: scanCSPGadget, field: "domain", opts: []string{"corpus"}, takes: "root domain, host or URL (blank + corpus=true: every live host of every program)", help: "read-only sweep for the Mermaid + jquery-ujs + CSP-JSONP stored-XSS chain: CSP script-src parsing, JSONP gadget hosts the CSP allows (each probed once with a benign callback), Mermaid / jquery-ujs / script-gadget framework detection; hosts ranked top/high/medium/low with evidence and a hunt_hint — candidates for manual testing with your test_accounts, not findings; read them with scan_results"},
 	"s3":              {handler: scanS3, field: "domain", opts: []string{"region"}, help: "S3 bucket enum + scan"},
 	"s3_bucket":       {handler: scanS3, field: "bucket", opts: []string{"region"}, takes: "bucket name or S3 URL", help: "one bucket"},
 	"github":          {handler: scanGitHub, field: "repo", takes: "owner/repo", help: "secrets in one repo"},
@@ -158,6 +159,17 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 			continue
 		}
 		switch k {
+		case "corpus":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, fmt.Errorf("corpus must be true or false")
+			}
+			if b {
+				if strings.TrimSpace(target) != "" {
+					return nil, fmt.Errorf("give a target or corpus=true, not both")
+				}
+				body["all"] = true
+			}
 		case "skip_ffuf", "no_verify":
 			b, ok := v.(bool)
 			if !ok {
@@ -311,8 +323,10 @@ func launchScanByType(actor, typ, target, template, name string, args map[string
 	}
 	if target == "" {
 		// zerodays may run its folded verifiers (smarty/zammad/php2shell)
-		// corpus-wide with no target; every other handler type needs one.
-		if !(typ == "zerodays" && mcpCVEsVerifierOnly(args)) {
+		// corpus-wide with no target, and csp_gadget sweeps every live host
+		// with an explicit corpus=true; every other handler type needs one.
+		corpus, _ := args["corpus"].(bool)
+		if !(typ == "zerodays" && mcpCVEsVerifierOnly(args)) && !(typ == "csp_gadget" && corpus) {
 			return "", "", fmt.Errorf("%s needs a target (%s)", typ, t.target())
 		}
 	}

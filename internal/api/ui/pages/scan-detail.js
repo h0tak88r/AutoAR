@@ -565,6 +565,7 @@
  'js-analysis': ' JS Secrets',
  'js-clientside': ' JS Client-Side',
  'js-endpoints': ' JS Endpoints',
+ 'csp-gadget': ' CSP Gadget Chain',
  'katana-crawler': ' Katana',
  'gf-patterns': ' GF Patterns',
  nuclei: ' Nuclei',
