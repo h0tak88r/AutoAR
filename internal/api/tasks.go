@@ -35,7 +35,7 @@ const (
 	tasksMaxEngagement = 500
 	tasksMaxEntries    = 500 // notes + events per engagement
 	tasksMaxNoteLen    = 5000
-	tasksMaxChecklist  = 50
+	tasksMaxChecklist  = 200 // the methodology steps plus every test added from the coverage map or by an agent
 	tasksMaxFindings   = 200
 	tasksMaxTags       = 8
 	tasksStaleAfter    = 7 * 24 * time.Hour
@@ -350,7 +350,7 @@ func taskApply(e *TaskEngagement, p taskPatch, now time.Time) error {
 	if p.Checklist != nil {
 		items := []TaskCheckItem{}
 		for _, it := range *p.Checklist {
-			text := taskClip(it.Text, 200)
+			text := taskClip(it.Text, 300) // as long as a step the coverage map or an agent adds
 			if text == "" {
 				continue
 			}
