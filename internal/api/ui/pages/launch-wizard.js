@@ -59,6 +59,8 @@
  blurb: 'Attack Surface Reduction sweep (mode 0/1/2) for a domain.' },
  { id: 'mcp-discovery', cat: 'Vulnerabilities', title: 'MCP Discovery', accent: '#4ade80', badge: 'per-domain',
  blurb: 'Find exposed MCP (Model Context Protocol) endpoints on a domain.' },
+ { id: 'csp-gadget', cat: 'Vulnerabilities', title: 'CSP Gadget Chain', accent: '#f472b6', badge: 'domain or corpus',
+ blurb: 'Read-only sweep for the Mermaid + jquery-ujs + CSP-JSONP stored XSS chain: parses script-src, probes the JSONP gadget hosts a CSP allows (once, harmless callback), finds Mermaid and click-to-script libraries, and ranks hosts for a manual test. Candidates, not findings.' },
  // ── Cloud & code ──
  { id: 'firebase', cat: 'Cloud & code', title: 'Firebase', accent: '#fbbf24', badge: 'per-domain',
  blurb: 'Firebase misconfiguration exposure (open DB/rules) for a domain.' },
@@ -117,6 +119,8 @@
  tech: domainForm,
  backup: domainForm,
  'mcp-discovery': domainForm,
+ 'csp-gadget': () => input('wiz-domain', 'Root domain, host or URL (leave blank with the box below ticked)') +
+ check('wiz-csp-all', 'Sweep every live host of every program (out-of-scope and paused programs are skipped)'),
  misconfig: domainForm,
  firebase: domainForm,
  zerodays: () => input('wiz-domain', 'Domain (blank = corpus, only with a verifier below)') +
@@ -301,6 +305,16 @@
  payload = { domain };
  if (val('wiz-namespaces')) payload.namespaces = val('wiz-namespaces');
  if (chk('wiz-noverify')) payload.no_verify = true;
+ break;
+ case 'csp-gadget':
+ endpoint = '/scan/csp-gadget';
+ if (chk('wiz-csp-all')) {
+ if (domain) throw new Error('Leave the domain blank to sweep every live host');
+ payload = { all: true };
+ } else {
+ if (!domain) throw new Error('Domain is required (or tick the every-live-host box)');
+ payload = { domain };
+ }
  break;
  case 'ffuf':
  if (!val('wiz-target')) throw new Error('Target URL is required');

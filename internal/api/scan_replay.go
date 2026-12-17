@@ -66,6 +66,7 @@ var scanRouteHandlers = map[string]gin.HandlerFunc{
 	"dns-cf1016":    scanDNSCF1016, // Cloudflare 1016 dangling DNS
 	"firebase":      scanFirebase,  // Firebase misconfiguration exposure
 	"mcp-discovery": scanMCPDiscovery,
+	"csp-gadget":    scanCSPGadget, // Mermaid + jquery-ujs + CSP-JSONP chain candidates
 	"s3":            scanS3,
 	"js-endpoints":  scanJSEndpoints,
 	"github":        scanGitHub,

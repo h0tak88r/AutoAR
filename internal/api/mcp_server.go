@@ -22,6 +22,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/scanner/cspgadget"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -169,7 +170,7 @@ var mcpTools = []mcpTool{
 		Description: "One scan row by scan_id (status, command, timestamps). A queued scan carries `queue` (its position and the slot count). Nuclei scans also carry the template(s) they ran: id, name, severity and the YAML source.",
 		InputSchema: obj(map[string]any{"scan_id": strProp("scan id")}, "scan_id")},
 	{Name: "scan_results",
-		Description: "Raw scan hits straight from the on-disk result JSONL (disk-truth: never the parsed API). Optional template substring filter; returns host, matched-at, template id/name, capped rows + total count.",
+		Description: "Raw scan hits straight from the on-disk result JSONL (disk-truth: never the parsed API). Optional template substring filter; returns host, matched-at, template id/name, capped rows + total count. For a csp_gadget scan: hosts ranked top/high/medium/low with the CSP line, matched script URLs, gadget probe responses and a hunt_hint (template filters on tier, host or signal) — candidates, not findings.",
 		InputSchema: obj(map[string]any{
 			"scan_id":  strProp("scan id"),
 			"template": strProp("optional substring filter on template id/name"),
@@ -1760,6 +1761,10 @@ func mcpScanResults(args map[string]any) map[string]any {
 		limit = 100
 	}
 	root := utils.GetResultsDir()
+	// A csp-gadget scan stores ranked hosts with evidence, not hit lines.
+	if p := filepath.Join(root, scanID, cspgadget.ResultsFile); isRegularFile(p) {
+		return mcpCSPGadgetResults(scanID, p, tpl, limit)
+	}
 	candidates := []string{
 		filepath.Join(root, scanID),
 		filepath.Join(root, "global-subdomains", "vulnerabilities", "nuclei-"+scanID+".json"),

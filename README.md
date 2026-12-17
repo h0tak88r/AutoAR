@@ -272,6 +272,26 @@ POST /scan/clientside  {"domain": "app.example.com"}   that host's JS only
 MCP  run_scan {type: "clientside", target: ...}  →  clientside_results {scan_id}
 ```
 
+### CSP Gadget Chain
+
+A read-only sweep for the preconditions of a stored one-click XSS chain that needs three things on
+one page: Mermaid rendering user diagrams, a library that turns a clicked element's `data-*`
+attributes into a script load (jquery-ujs `data-remote` / `data-url` / `data-type="script"`), and a
+CSP that lets that script run. For each live host it reads the root page and a few same-host pages,
+the CSP header and `<meta>`, and the first-party JavaScript; parses `script-src` (falling back to
+`default-src`); flags wildcard and scheme sources, `unsafe-inline`, `unsafe-eval` and
+`strict-dynamic`; and probes each JSONP gadget host a CSP allows once per run, with a harmless
+callback name, to see whether it reflects it as JavaScript. The gadget list is curated from public
+sources cited in `internal/scanner/cspgadget/gadgets.go`. Hosts are ranked top / high / medium / low.
+The results are candidates to test by hand with your own test accounts, never findings, and
+`import_scan_findings` skips them. Hosts marked out of scope, or in a paused program, are never requested.
+
+```
+POST /scan/csp-gadget  {"domain": "example.com"}   every live host of the domain
+POST /scan/csp-gadget  {"all": true}               every live host of every program
+MCP  run_scan {type: "csp_gadget", target: ...}  (or corpus=true)  →  scan_results {scan_id}
+```
+
 ### Dashboard & API-only features
 
 These exist and are maintained, but they are driven from the web dashboard and the REST
