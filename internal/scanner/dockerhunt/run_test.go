@@ -81,6 +81,15 @@ func fakeHub(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// pointRegistriesAt sends every registry and API call of a test to url, so no
+// test reaches the real Docker Hub, GitHub, GHCR or Quay.
+func pointRegistriesAt(t *testing.T, url string) {
+	t.Helper()
+	oldHub, oldGH, oldGHCR, oldQuay := hubBase, githubAPI, ghcrBase, quayBase
+	hubBase, githubAPI, ghcrBase, quayBase = url, url, url, url
+	t.Cleanup(func() { hubBase, githubAPI, ghcrBase, quayBase = oldHub, oldGH, oldGHCR, oldQuay })
+}
+
 func TestRunFindsLinkedNamespaceAndRiskyHistory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -91,9 +100,7 @@ func TestRunFindsLinkedNamespaceAndRiskyHistory(t *testing.T) {
 	db.SetDB(nil)
 	t.Cleanup(func() { db.SetDB(nil) })
 	srv := fakeHub(t)
-	old := hubBase
-	hubBase = srv.URL
-	t.Cleanup(func() { hubBase = old })
+	pointRegistriesAt(t, srv.URL)
 
 	utils.SetGoroutineScanID("docker-test")
 	defer utils.ClearGoroutineScanID()
