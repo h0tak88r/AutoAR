@@ -630,6 +630,12 @@ func SetupAPI() *gin.Engine {
 		// Hand-entered credentials, for platforms with no claim API
 		// (bugbounty.sa) and programs that grant them out of band.
 		apiGroup.POST("/credentials/manual", requireAdmin(), apiUpsertManualCredential)
+		// Test accounts the hunter (or an agent over MCP test_accounts) holds on a
+		// host — separate from the platform-issued credentials above.
+		apiGroup.GET("/test-accounts", requireAdmin(), apiListHuntAccounts)
+		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
+		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
+		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
 		// HackerOne per-account web sessions (needed for H1 GraphQL claiming).
 		apiGroup.GET("/credentials/h1-sessions", requireAdmin(), apiListH1Sessions)
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)

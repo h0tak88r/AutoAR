@@ -76,8 +76,14 @@ func mcpAddTestAccount(args map[string]any) map[string]any {
 	if a.Secret != "" {
 		password = "saved"
 	}
-	return mcpText(fmt.Sprintf("%s test account #%d: %s on %s (role %s, password %s). Read it back with test_accounts action=reveal id=%d",
-		verb, id, a.Login, a.Host, a.Role, password, id))
+	msg := fmt.Sprintf("%s test account #%d: %s on %s (role %s, password %s). Read it back with test_accounts action=reveal id=%d",
+		verb, id, a.Login, a.Host, a.Role, password, id)
+	if a.Program == "" {
+		msg += ". No program matched this host, so it shows in no Programs drawer: save it again with program=<handle> to link it"
+	} else {
+		msg += fmt.Sprintf(" (program %s: listed in its Programs drawer)", a.Program)
+	}
+	return mcpText(msg)
 }
 
 func mcpListTestAccounts(args map[string]any) map[string]any {
