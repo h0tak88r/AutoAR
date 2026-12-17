@@ -217,8 +217,9 @@ func apiFindingsAgentValidate(c *gin.Context) {
 		return
 	}
 	queued, missing := 0, 0
+	member := !requestIsAdmin(c)
 	for _, id := range body.IDs {
-		if f, err := db.GetFinding(id); err != nil || f == nil {
+		if f, err := db.GetFinding(id); err != nil || f == nil || (member && db.FindingIsPrivate(id)) {
 			missing++
 			continue
 		}

@@ -98,7 +98,6 @@ func TestMCPMemberTokenAccess(t *testing.T) {
 		{"accounts", map[string]any{"action": "list"}}, {"list_accounts", nil}, {"reveal_account", map[string]any{"id": 1.0}},
 		{"credentials", map[string]any{"action": "list"}}, {"reveal_credential", map[string]any{"id": 1.0}},
 		{"found_secrets", map[string]any{"action": "list"}}, {"reveal_found_secret", map[string]any{"id": 1.0}},
-		{"delete_findings", map[string]any{"ids": []any{1.0}}},
 	}
 	for i, d := range denied {
 		args := d.args

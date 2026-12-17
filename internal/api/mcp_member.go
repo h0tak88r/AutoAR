@@ -47,8 +47,9 @@ const (
 // (findings, scans, programs, recon corpus, CVEs, coverage, reference
 // libraries) — nothing that holds or reveals secrets, settings or money.
 var mcpMemberTools = map[string]bool{
-	// findings (no bulk delete)
-	"list_findings": true, "get_finding": true, "create_finding": true, "update_finding": true,
+	// findings (a member's deletes skip private scans' findings)
+	"delete_findings": true,
+	"list_findings":   true, "get_finding": true, "create_finding": true, "update_finding": true,
 	"bulk_add_findings": true, "set_finding_label": true, "set_finding_reminder": true,
 	"import_scan_findings": true, "send_finding_to_discord": true, "write_finding_report": true,
 	"review_findings": true,
@@ -64,12 +65,11 @@ var mcpMemberTools = map[string]bool{
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
 // advertised tool to be in exactly one of the two sets).
 var mcpAdminOnlyTools = map[string]string{
-	"settings":        "dashboard settings and stored API keys",
-	"accounts":        "bug-bounty platform logins (reveal returns passwords/TOTP)",
-	"credentials":     "program test credentials (reveal returns secrets)",
-	"found_secrets":   "keys and tokens leaked by targets (reveal returns the value)",
-	"money":           "money management: balances, accounts, transactions",
-	"delete_findings": "permanent bulk deletion",
+	"settings":      "dashboard settings and stored API keys",
+	"accounts":      "bug-bounty platform logins (reveal returns passwords/TOTP)",
+	"credentials":   "program test credentials (reveal returns secrets)",
+	"found_secrets": "keys and tokens leaked by targets (reveal returns the value)",
+	"money":         "money management: balances, accounts, transactions",
 }
 
 type mcpMemberToken struct {

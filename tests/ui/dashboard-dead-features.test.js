@@ -46,7 +46,7 @@ function loadScansPage(role, username) {
   }, ['dashboard-bootstrap.js', 'scan-meta.js', 'scans-page.js']);
 }
 
-test('members see every scan and its R2 files but stop, edit and delete only their own', () => {
+test('members see and control every shared scan like the admin', () => {
   const done = { scan_id: 's1', scan_type: 'github', target: 'octo/repo', status: 'completed', started_at: new Date().toISOString(), created_by: 'alice' };
   const running = { ...done, scan_id: 's2', status: 'running' };
   const othersDone = { ...done, scan_id: 's3', created_by: 'bob' };
@@ -57,7 +57,7 @@ test('members see every scan and its R2 files but stop, edit and delete only the
   for (const s of [done, othersDone, systemDone]) {
     const row = admin.ScansPage.scanRowHtml(s);
     assert.match(row, /data-scan-action="delete"/);
-    assert.match(row, /class="scan-row-select"/, 'bulk selection is the admin\'s');
+    assert.match(row, /class="scan-row-select"/, 'bulk selection');
   }
   assert.match(admin.ScansPage.scanRowHtml(done), /data-scan-action="browse-r2" data-scan-id="s1"/, 'Browse R2 carries the scan id');
   assert.match(admin.ScansPage.scanItemHtml(othersRunning), /data-scan-action="edit"/);
@@ -68,20 +68,19 @@ test('members see every scan and its R2 files but stop, edit and delete only the
   assert.match(own, /data-scan-action="delete"/, 'a member deletes their own scan');
   assert.match(own, /data-scan-action="rescan"/, 'members rescan their own scans');
   assert.match(own, /browse-r2/, 'members browse R2');
-  assert.doesNotMatch(own, /class="scan-row-select"/, 'no bulk selection for members');
+  assert.match(own, /class="scan-row-select"/, 'members bulk-select too');
   assert.match(member.ScansPage.scanItemHtml(running), /data-scan-action="cancel"/);
   assert.match(member.ScansPage.scanItemHtml(running), /data-scan-action="edit"/);
   for (const s of [othersDone, systemDone]) {
     const row = member.ScansPage.scanRowHtml(s);
-    assert.doesNotMatch(row, /data-scan-action="delete"/);
-    assert.doesNotMatch(row, /data-scan-action="rescan"/);
+    assert.match(row, /data-scan-action="delete"/);
+    assert.match(row, /data-scan-action="rescan"/);
     assert.match(row, /browse-r2/);
     assert.match(row, /data-scan-action="open"/, 'every shared scan opens');
   }
   const theirs = member.ScansPage.scanItemHtml(othersRunning);
-  assert.doesNotMatch(theirs, /data-scan-action="cancel"/);
-  assert.doesNotMatch(theirs, /data-scan-action="pause"/);
-  assert.doesNotMatch(theirs, /data-scan-action="edit"/);
+  assert.match(theirs, /data-scan-action="cancel"/);
+  assert.match(theirs, /data-scan-action="edit"/);
   assert.match(theirs, /data-scan-action="open"/);
 });
 

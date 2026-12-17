@@ -17,10 +17,6 @@
  // re-apply it rather than let each render reset it.
  let cardOpen = false;
 
- function isAdmin() {
- const me = window.state && window.state._me;
- return !me || me.role === 'admin';
- }
  function ago(ts) {
  if (!ts) return '—';
  const d = Date.now() / 1000 - ts;
@@ -69,16 +65,13 @@
  const el = document.getElementById('programs-autopilot');
  if (!el || !data) return;
  const cfg = data.config || {};
- const admin = isAdmin();
  const events = groupEvents(data.runs).slice(0, 25);
  const plats = (cfg.platforms || []).map((p) => PLAT[p] || p).join(', ');
  el.innerHTML = `<details class="ap-card"${cardOpen ? ' open' : ''}>
  <summary class="ap-head">
  <span class="ap-chevron" aria-hidden="true">▸</span>
  <span class="ap-title">Scope autopilot</span>
- ${admin
- ? `<button type="button" class="tri-chip fx-toggle" data-state="${cfg.enabled ? 'ok' : 'warn'}" data-ap-toggle="${cfg.enabled ? '1' : '0'}" aria-pressed="${cfg.enabled ? 'true' : 'false'}"><span class="dot"></span>${cfg.enabled ? 'On' : 'Off'}</button>`
- : `<span class="tri-chip" data-state="${cfg.enabled ? 'ok' : 'warn'}"><span class="dot"></span>${cfg.enabled ? 'On' : 'Off'}</span>`}
+ ${`<button type="button" class="tri-chip fx-toggle" data-state="${cfg.enabled ? 'ok' : 'warn'}" data-ap-toggle="${cfg.enabled ? '1' : '0'}" aria-pressed="${cfg.enabled ? 'true' : 'false'}"><span class="dot"></span>${cfg.enabled ? 'On' : 'Off'}</button>`}
  <span class="ap-sub">New assets on ${esc(plats || '—')} → ${data.ai ? 'AI-planned' : 'rule-planned'} scans → AI insights on Discord · ${num(data.launched_today)}/${num(cfg.daily_max)} scans today · max ${num(cfg.max_assets_per_update)} assets per update${cfg.bounty_only ? ' · bounty programs only' : ''} · ${num(data.programs_tracked)} programs tracked</span>
  </summary>
  ${events.length ? `<div class="table-wrap"><table class="table ap-table"><colgroup><col class="apc-when"><col class="apc-prog"><col class="apc-asset"><col class="apc-scans"><col class="apc-find"><col class="apc-ins"></colgroup><thead><tr><th>When</th><th>Program</th><th>New asset</th><th>Scans</th><th style="text-align:right">Findings</th><th></th></tr></thead><tbody>${events.map(eventRow).join('')}</tbody></table></div>`

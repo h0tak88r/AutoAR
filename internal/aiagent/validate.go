@@ -89,7 +89,7 @@ func (v Validation) normalize() Validation {
 // Validate runs one validation session and returns the verdict and tool log.
 // The transcript is stored like any agent conversation (sessionID).
 func Validate(sessionID, brief string) (Validation, []LogEntry, error) {
-	final, log, err := run(context.Background(), sessionID, validatePrompt, brief, validateMaxIterations, "agent-validate", Admin)
+	final, log, err := run(context.Background(), sessionID, validatePrompt, brief, validateMaxIterations, "agent-validate", Validator)
 	if err != nil {
 		return Validation{}, log, err
 	}

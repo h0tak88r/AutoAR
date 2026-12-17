@@ -27,14 +27,14 @@ test('role navigation is restored when an admin signs in after a member', () => 
   nav({ role: 'member' });
   memberPages.forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));
   assert.equal(document.getElementById('nav-money').style.display, 'none');
-  // Admin actions on member-visible pages stay hidden for members.
+  // The actions on those pages are the member's too.
   ['retry-cnames-btn', 'import-subs-btn', 'plookup-sync-btn', 'report-templates-import-btn',
-    'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => assert.equal(document.getElementById(id).style.display, 'none', id));
+    'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));
   nav({ role: 'admin' });
   memberPages.concat(['nav-money', 'retry-cnames-btn', 'report-templates-add-btn']).forEach((id) => assert.ok(shown(id), `${id} hidden from an admin`));
   nav({ role: 'member' });
   assert.equal(document.getElementById('nav-money').style.display, 'none');
-  assert.equal(document.getElementById('report-templates-add-btn').style.display, 'none');
+  assert.ok(shown('report-templates-add-btn'));
   assert.ok(shown('nav-targets'));
 });
 
@@ -49,16 +49,11 @@ test('the member-hidden view list is exactly Money Management', () => {
   assert.doesNotMatch(router, /\['r2', 'report-templates', 'monitor', 'money'\]/);
 });
 
-test('canControlScan: admins any scan, a member only the scans they started', () => {
+test('canControlScan: everyone controls every scan they can see', () => {
   const window = { state: { _me: { role: 'member', username: 'alice' } } };
   vm.runInNewContext(load('dashboard-bootstrap.js'), { window, document: { getElementById: () => null }, console });
-  assert.equal(window.canControlScan({ created_by: 'alice' }), true);
-  assert.equal(window.canControlScan({ CreatedBy: 'alice' }), true);
-  assert.equal(window.canControlScan({ created_by: 'bob' }), false);
-  assert.equal(window.canControlScan({ created_by: '' }), false);
-  assert.equal(window.canControlScan({ created_by: 'system' }), false);
-  window.state._me = { role: 'member', username: '' };
-  assert.equal(window.canControlScan({ created_by: '' }), false, 'no username controls nothing');
+  for (const by of ['alice', 'bob', '', 'system']) assert.equal(window.canControlScan({ created_by: by }), true, by);
+  assert.equal(window.canControlScan(null), false, 'no scan, nothing to control');
   window.state._me = { role: 'admin', username: 'root' };
   assert.equal(window.canControlScan({ created_by: 'bob' }), true);
 });

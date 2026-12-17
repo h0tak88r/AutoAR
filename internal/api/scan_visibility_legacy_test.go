@@ -10,7 +10,7 @@ import (
 )
 
 // The legacy /scan/:scan_id routes go through the same gate: any member reads
-// a shared scan; only its starter (or an admin) changes it.
+// a shared scan and changes it, whoever started it.
 func TestScanGateCoversLegacyParam(t *testing.T) {
 	setupCredsTestDB(t)
 	if err := db.CreateScan(&db.ScanRecord{ScanID: "legacy-own", Target: "example.com", ScanType: "domain", CreatedBy: "alice"}); err != nil {
@@ -28,7 +28,7 @@ func TestScanGateCoversLegacyParam(t *testing.T) {
 		want   int
 	}{
 		{"bob", "member", http.MethodGet, http.StatusNoContent},
-		{"bob", "member", http.MethodPost, http.StatusForbidden},
+		{"bob", "member", http.MethodPost, http.StatusNoContent},
 		{"alice", "member", http.MethodGet, http.StatusNoContent},
 		{"alice", "member", http.MethodPost, http.StatusNoContent},
 		{"root", "admin", http.MethodPost, http.StatusNoContent},

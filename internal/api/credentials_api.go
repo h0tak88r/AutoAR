@@ -1,7 +1,7 @@
 package api
 
 // HTTP surface for the Credentials manager. Admin-only (secrets); members are
-// blocked from the whole /api/credentials prefix by memberBlockedPath. The list
+// blocked from the whole /api/credentials prefix by memberAdminOnlyPath. The list
 // endpoint never returns login/secret — only has_secret — and the actual values
 // come solely from the explicit, audited reveal endpoint.
 

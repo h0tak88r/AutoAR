@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2101,6 +2102,10 @@ func apiBulkDeleteScans(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no scan_ids provided"})
 		return
 	}
+	ids, ok := memberDropPrivateScans(c, ids)
+	if !ok {
+		return
+	}
 
 	respondScanDeleteJob(c, "bulk_delete", ids)
 }
@@ -2114,6 +2119,10 @@ func apiClearAllScans(c *gin.Context) {
 	allIDs, err := db.ListAllScanIDs()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	allIDs, ok := memberDropPrivateScans(c, allIDs)
+	if !ok {
 		return
 	}
 
@@ -3060,6 +3069,17 @@ func apiR2Delete(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	// A member never deletes what their listing hides: private scans' objects
+	// and database backups (r2_member.go). Fails closed.
+	hidden := func(string) bool { return false }
+	if !requestIsAdmin(c) {
+		h, err := r2MemberHidden()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check private scans"})
+			return
+		}
+		hidden = h
+	}
 
 	var body struct {
 		Prefix string `json:"prefix"`
@@ -3088,6 +3108,10 @@ func apiR2Delete(c *gin.Context) {
 			return
 		}
 		objKey := strings.TrimPrefix(strings.TrimSpace(key), "/")
+		if hidden(objKey) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
 		_, delErr := client.DeleteObject(ctx, &s3.DeleteObjectInput{
 			Bucket: aws.String(bucketName),
 			Key:    aws.String(objKey),
@@ -3114,6 +3138,7 @@ func apiR2Delete(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	keys = slices.DeleteFunc(keys, hidden)
 	if len(keys) == 0 {
 		log.Printf("[API] R2 delete prefix %q: listed 0 objects (bucket=%s)", prefix, bucketName)
 		audit(c, "r2.delete_prefix", prefix, "0 object(s)")

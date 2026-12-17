@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 
@@ -29,8 +30,22 @@ func scanControllable(c *gin.Context, rec *db.ScanRecord) bool {
 	if requestIsAdmin(c) {
 		return true
 	}
-	u := currentUsername(c)
-	return u != "" && rec != nil && rec.CreatedBy == u && !db.IsScanPrivate(rec.ScanID)
+	return rec != nil && !db.IsScanPrivate(rec.ScanID)
+}
+
+// memberDropPrivateScans removes private scans from ids for a non-admin: a
+// member's bulk delete or clear-all never reaches the admin's private scans.
+// On a lookup error it answers 500 and returns ok=false (fail closed).
+func memberDropPrivateScans(c *gin.Context, ids []string) ([]string, bool) {
+	if requestIsAdmin(c) {
+		return ids, true
+	}
+	priv, err := db.PrivateScanIDs()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check private scans"})
+		return nil, false
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return priv[id] }), true
 }
 
 // scanGate wraps scan handlers with the visibility rule. It accepts both

@@ -124,8 +124,8 @@ func programScopeRoots(assets []string) []string {
 }
 
 // Program detail for the Programs-tab drawer. Member-safe: the program's stored
-// in-scope assets, a count + sample of its findings, and (admins only) its
-// test-credential STATUS — never a credential login/secret/raw payload.
+// in-scope assets, a count + sample of its findings (members: no private
+// scans'), and (admins only: stored secrets) its test-credential STATUS — never a credential login/secret/raw payload.
 
 type programDetailFinding struct {
 	ID       int64  `json:"id"`
@@ -160,22 +160,20 @@ func apiProgramDetail(c *gin.Context) {
 	// Findings for this program. f.program may hold the catalog name or the
 	// handle depending on how it was resolved, so try the name then the handle
 	// and report whichever matches (the drawer jumps to Findings with that value).
-	// Admins only: members can read this drawer but not /api/findings, so the
-	// block used to hand them finding titles plus a "View all" button the
-	// router then refused.
+	// Members get it too (Findings is shared), without private scans' findings.
 	isAdmin := requestIsAdmin(c)
 	recent := []programDetailFinding{}
 	findingsCount := 0
 	matchedProg := name
 	tryVals := []string{}
-	if isAdmin && name != "" {
+	if name != "" {
 		tryVals = append(tryVals, name)
 	}
-	if isAdmin && handle != "" && !strings.EqualFold(handle, name) {
+	if handle != "" && !strings.EqualFold(handle, name) {
 		tryVals = append(tryVals, handle)
 	}
 	for _, pv := range tryVals {
-		list, total, err := db.ListFindings(db.FindingFilter{Program: pv, Limit: 8})
+		list, total, err := db.ListFindings(db.FindingFilter{Program: pv, Limit: 8, ExcludePrivate: !isAdmin})
 		if err != nil || total == 0 {
 			continue
 		}

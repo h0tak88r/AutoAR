@@ -752,7 +752,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			// paging the ids out first. db refuses an empty filter.
 			fl := db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), Severity: getStr("severity"),
 				Module: getStr("module"), Program: getStr("program"), ScanID: getStr("scan_id"),
-				Target: getStr("target"), Q: getStr("q")}
+				Target: getStr("target"), Q: getStr("q"), ExcludePrivate: role != mcpRoleAdmin}
 			n, err := db.DeleteFindingsByFilter(fl)
 			if err != nil {
 				return mcpErr(err)
@@ -1422,9 +1422,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		return mcpText(b.String())
 	case "mark_cve":
-		if role != mcpRoleAdmin {
-			return mcpErr(fmt.Errorf("marking a CVE's run state is admin-only"))
-		}
 		cve := strings.ToUpper(getStr("cve"))
 		mark := strings.ToLower(getStr("mark"))
 		if mark == "auto" {

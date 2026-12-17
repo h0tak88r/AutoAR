@@ -429,19 +429,16 @@
  const feedContainer = document.getElementById('monitor-changes-feed');
  if (!urlContainer || !subContainer || !hunterContainer || !feedContainer) return;
 
- // Members read the monitors and their change history; adding, pausing,
- // resuming, deleting and clearing are the admin's (the server refuses them).
- const admin = !window.isAdminUser || window.isAdminUser();
  if (typeof document.querySelectorAll === 'function') {
  document.querySelectorAll('#view-monitor .monitor-quick-launch, #view-monitor .monitor-ai-suggest, #monitor-clear-history-btn')
- .forEach((el) => { el.style.display = admin ? '' : 'none'; });
+ .forEach((el) => { el.style.display = ''; });
  }
- const rowActions = (pauseResume, del) => (admin ? `${pauseResume}\n ${del}` : '<span style="font-size:11px;color:var(--text-muted)">—</span>');
+ const rowActions = (pauseResume, del) => (`${pauseResume}\n ${del}`);
 
  const targets = window.state.monitorTargets;
  { const c = targetsChip(targets); setAccChip('monitor-url-chip', c.text, c.on); }
  if (!targets.length) {
- urlContainer.innerHTML = window.emptyState('', 'No URL monitors yet', admin ? 'Use Quick launch above, or CLI: autoar monitor updates add -u <url>' : 'An admin adds URL monitors.');
+ urlContainer.innerHTML = window.emptyState('', 'No URL monitors yet', 'Use Quick launch above, or CLI: autoar monitor updates add -u <url>');
  } else {
  urlContainer.innerHTML = `<table class="data-table">
  <thead><tr><th>URL</th><th>Strategy</th><th>Status</th><th>Changes</th><th>Last Run</th><th>Actions</th></tr></thead>
@@ -468,7 +465,7 @@
  const subTargets = window.state.subMonitorTargets;
  { const c = targetsChip(subTargets); setAccChip('monitor-sub-chip', c.text, c.on); }
  if (!subTargets.length) {
- subContainer.innerHTML = window.emptyState('', 'No subdomain monitors yet', admin ? 'Use Quick launch above, or CLI: autoar monitor subdomains manage add -d <domain>' : 'An admin adds subdomain monitors.');
+ subContainer.innerHTML = window.emptyState('', 'No subdomain monitors yet', 'Use Quick launch above, or CLI: autoar monitor subdomains manage add -d <domain>');
  } else {
  subContainer.innerHTML = `<table class="data-table">
  <thead><tr><th>Domain</th><th>Interval</th><th>Status</th><th>Last Run</th><th>Actions</th></tr></thead>

@@ -24,8 +24,8 @@ var mcpBlindXSSTool = mcpTool{
 	Name: "blind_xss",
 	Description: "Blind XSS (the Blind XSS page), one tool by `action`: " +
 		"list_payloads | create_payload (name, optional collect_dom/collect_cookies/collect_storage/collect_screenshot, allow_origins, deny_origins, dedup_on, custom_js) — returns the script URL and ready-to-inject snippets | " +
-		"toggle_payload (id: pause/resume) | delete_payload (id; admin only, also deletes its reports) | " +
-		"list_reports (optional payload_id, limit, offset) | get_report (id: uri, origin, referer, user agent, IP, cookies, storage, DOM excerpt) | delete_report (id; admin only). " +
+		"toggle_payload (id: pause/resume) | delete_payload (id; also deletes its reports) | " +
+		"list_reports (optional payload_id, limit, offset) | get_report (id: uri, origin, referer, user agent, IP, cookies, storage, DOM excerpt) | delete_report (id). " +
 		"Member tokens see cookies, storage and custom-JS output masked.",
 	InputSchema: obj(map[string]any{
 		"action":             strProp("list_payloads | create_payload | toggle_payload | delete_payload | list_reports | get_report | delete_report"),
@@ -165,9 +165,6 @@ func mcpBlindXSS(role, actor, base string, args map[string]any) map[string]any {
 		}
 		return nil
 	}
-	adminOnly := func(act string) map[string]any {
-		return mcpErr(fmt.Errorf("blind_xss action=%s is not available to this MCP token (member access)", act))
-	}
 
 	switch act := strings.ToLower(getStr("action")); act {
 	case "list_payloads":
@@ -226,9 +223,6 @@ func mcpBlindXSS(role, actor, base string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(map[string]any{"payload": mcpBXSSPayloadView(p, base)}))
 
 	case "delete_payload":
-		if role != mcpRoleAdmin {
-			return adminOnly(act)
-		}
 		if err := needID(); err != nil {
 			return mcpErr(err)
 		}
@@ -276,9 +270,6 @@ func mcpBlindXSS(role, actor, base string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(mcpBXSSReportView(r, role, true)))
 
 	case "delete_report":
-		if role != mcpRoleAdmin {
-			return adminOnly(act)
-		}
 		if err := needID(); err != nil {
 			return mcpErr(err)
 		}

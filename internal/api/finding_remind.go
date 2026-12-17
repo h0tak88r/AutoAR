@@ -20,7 +20,7 @@ import (
 const remindMaxDays = 365
 
 // POST /api/findings/:id/remind {days:int} — set a reminder N days out, or
-// clear it with days<=0. Admin only.
+// clear it with days<=0.
 func apiFindingRemind(c *gin.Context) {
 	f, ok := findingFromParam(c)
 	if !ok {

@@ -90,19 +90,6 @@ func TestMCPBlindXSSRoles(t *testing.T) {
 		t.Errorf("member get_report should show uri and masked fields: %s", text)
 	}
 
-	// Member cannot delete.
-	for i, args := range []map[string]any{
-		{"action": "delete_report", "id": rep.ID},
-		{"action": "delete_payload", "id": pid},
-	} {
-		if text, isErr := call(memberTok, args, 30+i); !isErr {
-			t.Errorf("member %v allowed: %s", args, text)
-		}
-	}
-	if _, found, _ := db.GetBlindXSSReport(rep.ID); !found {
-		t.Fatal("report deleted by member")
-	}
-
 	// Arguments cannot raise the role.
 	text, _ = call(memberTok, map[string]any{"action": "get_report", "id": rep.ID, "role": "admin"}, 40)
 	if strings.Contains(text, "SECRET_COOKIE_VALUE_7f2c91") {
@@ -114,7 +101,7 @@ func TestMCPBlindXSSRoles(t *testing.T) {
 		t.Error("in-process blind_xss returned unmasked cookies")
 	}
 
-	// Admin sees everything and can delete.
+	// Admin sees everything.
 	text, isErr = call(adminTok, map[string]any{"action": "get_report", "id": rep.ID}, 50)
 	if isErr {
 		t.Fatalf("admin get_report: %s", text)
@@ -124,8 +111,9 @@ func TestMCPBlindXSSRoles(t *testing.T) {
 			t.Errorf("admin get_report missing %q", s)
 		}
 	}
-	if text, isErr := call(adminTok, map[string]any{"action": "delete_payload", "id": pid}, 51); isErr {
-		t.Fatalf("admin delete_payload: %s", text)
+	// Members delete payloads and reports like the admin.
+	if text, isErr := call(memberTok, map[string]any{"action": "delete_payload", "id": pid}, 51); isErr {
+		t.Fatalf("member delete_payload: %s", text)
 	}
 	if _, found, _ := db.GetBlindXSSReport(rep.ID); found {
 		t.Error("delete_payload left its reports")

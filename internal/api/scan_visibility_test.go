@@ -19,8 +19,8 @@ func visCtx(t *testing.T, role, user string) *gin.Context {
 	return c
 }
 
-// Every signed-in user reads every scan that is not private; only the member
-// who started a scan (or an admin) controls it.
+// Every signed-in user reads and controls every scan that is not private,
+// whoever started it; a private scan is the admin's alone.
 func TestScanVisibleAndControllable(t *testing.T) {
 	setupUsersTestDB(t)
 	mine := &db.ScanRecord{ScanID: "s1", CreatedBy: "alice"}
@@ -42,16 +42,22 @@ func TestScanVisibleAndControllable(t *testing.T) {
 	if scanVisible(member, nil) {
 		t.Error("a missing scan is not visible")
 	}
-	if !scanControllable(member, mine) {
-		t.Error("member must control their own scan")
-	}
-	for _, rec := range []*db.ScanRecord{other, sys, legacy} {
-		if scanControllable(member, rec) {
-			t.Errorf("member must NOT control the scan started by %q", rec.CreatedBy)
+	for _, rec := range []*db.ScanRecord{mine, other, sys, legacy} {
+		if !scanControllable(member, rec) {
+			t.Errorf("member must control the shared scan started by %q", rec.CreatedBy)
 		}
 	}
-	if scanControllable(visCtx(t, "member", ""), legacy) {
-		t.Error("a member with no username controls nothing")
+	if scanControllable(member, nil) {
+		t.Error("a missing scan is not controllable")
+	}
+	if err := db.SetScanPrivate("s2", "root", true); err != nil {
+		t.Fatal(err)
+	}
+	if scanVisible(member, other) || scanControllable(member, other) {
+		t.Error("a private scan must stay the admin's")
+	}
+	if !scanControllable(visCtx(t, "admin", "root"), other) {
+		t.Error("admin controls a private scan")
 	}
 }
 

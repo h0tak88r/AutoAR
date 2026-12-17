@@ -84,21 +84,13 @@ func supabaseJWTAuth() gin.HandlerFunc {
 			c.Request = c.Request.WithContext(brain.WithAdmin(c.Request.Context()))
 		}
 
-		// Allowlist: only the exact "admin" role may mutate. Every other role
-		// Members (the renamed viewer role) are read-only, except for the
-		// handful of self-service endpoints (logout, change own password).
 		if role != roleAdmin && role != roleMember {
 			role = roleMember // unknown/mis-cased legacy values degrade to member
 		}
-		if role != roleAdmin && isMutatingMethod(c.Request.Method) && !viewerSelfServicePath(c.FullPath()) && !memberScanAllowed(c.FullPath()) && !memberProgramsSummaryAllowed(c.FullPath()) && !memberFindingWriteAllowed(c.FullPath()) && !memberAgentAllowed(c.FullPath()) && !memberTeamWorkAllowed(c.FullPath()) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "read-only: the member role cannot modify data"})
-			return
-		}
-		// Members see every dashboard page except Money Management (and get
-		// only the Users tab of Settings). The stored platform credentials stay
-		// the admin's whatever the method; the other admin-only reads carry
-		// requireAdmin on their route.
-		if role != roleAdmin && memberBlockedPath(c.FullPath()) {
+		// Members use every AutoAR feature like the admin, except Settings,
+		// Money Management and the stored secrets (memberAdminOnlyPath). Each
+		// of those routes is also requireAdmin; this is the second lock.
+		if role != roleAdmin && memberAdminOnlyPath(c.Request.Method, c.FullPath()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "not available to the member role"})
 			return
 		}
@@ -123,100 +115,41 @@ func isMutatingMethod(m string) bool {
 	}
 }
 
-// memberBlockedPath reports whether an authenticated route is closed to
-// members whatever the method: the stored platform credentials. Each of those
-// routes is also requireAdmin; this is the second lock.
-func memberBlockedPath(fullPath string) bool {
-	return strings.HasPrefix(fullPath, "/api/credentials")
+// memberAdminOnlyPrefixes are the routes that stay the admin's for a member,
+// whatever the method: Settings (and what only its tabs use: users, audit,
+// backups, MCP tokens, AI providers and spend, system health and limits,
+// notification tests), Money Management, and the stored secrets (platform
+// logins, program test credentials, revealed keys). Every other AutoAR
+// feature is open to members.
+var memberAdminOnlyPrefixes = []string{
+	"/api/settings/",
+	"/api/users",
+	"/api/audit",
+	"/api/backup/",
+	"/api/mcp/",
+	"/api/ai/providers",
+	"/api/ai/models",
+	"/api/ai/test",
+	"/api/ai/usage",
+	"/api/health/detailed",
+	"/api/system/limits",
+	"/api/notifications/test",
+	"/api/money",
+	"/api/credentials",
+	"/api/accounts",
+	"/api/config/reveal",
 }
 
-// viewerSelfServicePath lists the few mutating endpoints a read-only viewer may
-// still call to manage their own session/account.
-func viewerSelfServicePath(fullPath string) bool {
-	switch fullPath {
-	case "/api/auth/logout", "/api/auth/change-password":
-		return true
+// memberAdminOnlyPath reports whether a member is refused this route. Members
+// read GET /api/settings (it redacts for them) but cannot change it.
+func memberAdminOnlyPath(method, fullPath string) bool {
+	if fullPath == "/api/settings" {
+		return isMutatingMethod(method)
 	}
-	return false
-}
-
-// memberScanAllowed lists the scan launch/control endpoints the member role may
-// call — members run scans and stop, pause, resume, rescan, edit and delete
-// their own (scanGate checks the scan is theirs), but cannot delete scans in
-// bulk. The `/scan/*` group is the core per-target scans; the rest are the
-// corpus-wide launchers and single-scan control (/api/scans/:id is the DELETE
-// and PATCH route).
-func memberScanAllowed(fullPath string) bool {
-	if strings.HasPrefix(fullPath, "/scan/") {
-		return true
-	}
-	switch fullPath {
-	case "/api/subdomains/nuclei/run",
-		"/api/subdomains/discover",
-		"/api/ports/run",
-		"/api/pipeline/root-scan",
-		"/api/scans/:id",
-		"/api/scans/:id/cancel",
-		"/api/scans/:id/pause",
-		"/api/scans/:id/resume",
-		"/api/scans/:id/resume-run",
-		"/api/scans/:id/rescan":
-		return true
-	}
-	return false
-}
-
-// memberFindingWriteAllowed lists the Findings work a member may do: the tab
-// is shared, so members add, edit, label, comment on, report and AI-review
-// findings like the admin. Admin-only stays: submitting to a platform (the
-// admin's accounts), syncing platform reports, bulk delete, deleting comments,
-// and agent validation (that agent has a shell, and a finding's text reaches
-// its prompt).
-func memberFindingWriteAllowed(fullPath string) bool {
-	switch fullPath {
-	case "/api/findings",
-		"/api/findings/:id",
-		"/api/findings/:id/report",
-		"/api/findings/:id/ai-review",
-		"/api/findings/:id/verdict",
-		"/api/findings/:id/notify",
-		"/api/findings/:id/remind",
-		"/api/findings/:id/stage",
-		"/api/findings/:id/comments",
-		"/api/findings/import-scan",
-		"/api/findings/bulk-add",
-		"/api/findings/validate",
-		"/api/findings/report",
-		"/api/findings/report-batch":
-		return true
-	}
-	return false
-}
-
-// memberAgentAllowed: a member chats with the AI agent and deletes their own
-// chats. Each chat belongs to the user who started it (ai_agent_api.go), and a
-// member's agent has the member tool set and no shell.
-func memberAgentAllowed(fullPath string) bool {
-	switch fullPath {
-	case "/api/ai/agent/chat", "/api/ai/agent/sessions", "/api/ai/agent/session/:id":
-		return true
-	}
-	return false
-}
-
-// memberTeamWorkAllowed lists the team-work writes a member may send: the
-// Tasks board (add a card, edit it, add a note) and the Coverage Map (record a
-// test, clear a blocked cell, put a manual test on the program's card).
-// Deleting a card or a note stays the admin's.
-func memberTeamWorkAllowed(fullPath string) bool {
-	switch fullPath {
-	case "/api/tasks",
-		"/api/tasks/:id",
-		"/api/tasks/:id/notes",
-		"/api/coverage/cells",
-		"/api/coverage/cells/:id/resolve",
-		"/api/coverage/todo":
-		return true
+	for _, p := range memberAdminOnlyPrefixes {
+		if strings.HasPrefix(fullPath, p) {
+			return true
+		}
 	}
 	return false
 }
@@ -229,20 +162,14 @@ func memberPrivateTarget(c *gin.Context) bool {
 	case strings.HasPrefix(p, "/api/findings/:id"):
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		return err == nil && id > 0 && db.FindingIsPrivate(id)
-	case strings.HasPrefix(p, "/api/scans/:id"):
+	case strings.HasPrefix(p, "/api/scans/:id"), p == "/api/triage/scans/:id":
 		return db.IsScanPrivate(c.Param("id"))
+	case strings.HasPrefix(p, "/api/triage/item/:id"):
+		return triageItemPrivate(c.Param("id"))
 	case strings.Contains(p, ":scan_id"):
 		return db.IsScanPrivate(c.Param("scan_id"))
 	}
 	return false
-}
-
-// memberProgramsSummaryAllowed is the one Programs-tab POST a read-only member
-// may send: /api/scope/program-summaries fetches and caches upstream program
-// scope to render the page (with the owner's private stats redacted in the
-// handler) and changes no stored user data.
-func memberProgramsSummaryAllowed(fullPath string) bool {
-	return fullPath == "/api/scope/program-summaries"
 }
 
 // requireAdmin gates a route to admin users: only the exact "admin" role passes
@@ -256,4 +183,10 @@ func requireAdmin() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// triageItemPrivate reports whether a triage verdict belongs to a private scan.
+func triageItemPrivate(id string) bool {
+	r, err := db.GetTriage(id)
+	return err == nil && r != nil && db.IsScanPrivate(r.ScanID)
 }

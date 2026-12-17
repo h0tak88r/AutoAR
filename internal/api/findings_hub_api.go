@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -215,6 +216,7 @@ func apiFindingsBulkDelete(c *gin.Context) {
 			Program: strings.TrimSpace(body.Filter.Program), Report: strings.TrimSpace(body.Filter.Report),
 			ScanID: strings.TrimSpace(body.Filter.ScanID), Target: strings.TrimSpace(body.Filter.Target),
 			Q: strings.TrimSpace(body.Filter.Q), HideClosed: body.Filter.Closed == "0",
+			ExcludePrivate: !requestIsAdmin(c),
 		}
 		if body.Filter.Remind == "due" {
 			fl.RemindDueBefore = time.Now().UTC().Unix()
@@ -232,7 +234,11 @@ func apiFindingsBulkDelete(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ids required (max 1000), or a filter"})
 		return
 	}
-	n, err := db.DeleteFindings(body.IDs)
+	ids := body.IDs
+	if !requestIsAdmin(c) {
+		ids = slices.DeleteFunc(slices.Clone(ids), db.FindingIsPrivate) // a member never deletes a private scan's finding
+	}
+	n, err := db.DeleteFindings(ids)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

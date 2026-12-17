@@ -564,9 +564,8 @@ func SetupAPI() *gin.Engine {
 	apiGroup := r.Group("/api")
 	apiGroup.Use(auth)
 	{
-		// User management (admin only). Viewer mutations are already rejected by the
-		// auth middleware's read-only check; requireAdmin also hides the list/CRUD
-		// from non-admins.
+		// User management (Settings ▸ Users, admin only): the auth middleware
+		// refuses /api/users for members and requireAdmin is the second lock.
 		users := apiGroup.Group("/users")
 		users.Use(requireAdmin())
 		{
@@ -608,16 +607,16 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/ai-review", apiFindingAIReview)
 		apiGroup.POST("/findings/:id/verdict", apiFindingVerdict)
 		apiGroup.POST("/findings/:id/notify", apiFindingNotify)
-		apiGroup.GET("/findings/:id/submit", requireAdmin(), apiFindingSubmitPreview)
-		apiGroup.POST("/findings/:id/submit", requireAdmin(), apiFindingSubmit)
+		apiGroup.GET("/findings/:id/submit", apiFindingSubmitPreview)
+		apiGroup.POST("/findings/:id/submit", apiFindingSubmit)
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
-		apiGroup.POST("/findings/sync-reports", requireAdmin(), apiSyncPlatformReports)
+		apiGroup.POST("/findings/sync-reports", apiSyncPlatformReports)
 		apiGroup.GET("/findings/:id/comments", apiListFindingComments)
 		apiGroup.POST("/findings/:id/comments", apiAddFindingComment)
-		apiGroup.DELETE("/findings/:id/comments/:cid", requireAdmin(), apiDeleteFindingComment)
-		apiGroup.GET("/notifications", requireAdmin(), apiListNotifications)
-		apiGroup.POST("/notifications/read", requireAdmin(), apiReadNotifications)
+		apiGroup.DELETE("/findings/:id/comments/:cid", apiDeleteFindingComment)
+		apiGroup.GET("/notifications", apiListNotifications)
+		apiGroup.POST("/notifications/read", apiReadNotifications)
 		apiGroup.POST("/notifications/test", requireAdmin(), apiNotificationsTest)
 		// Credentials manager — admin-only (test-credential secrets). All-static
 		// segments (id travels in body/query) so there's no httprouter wildcard
@@ -636,8 +635,8 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)
 		apiGroup.POST("/credentials/h1-session/delete", requireAdmin(), apiDeleteH1Session)
 		apiGroup.POST("/findings/import-scan", apiFindingsImportScan)
-		apiGroup.POST("/findings/agent-validate", requireAdmin(), apiFindingsAgentValidate)
-		apiGroup.POST("/findings/bulk-delete", requireAdmin(), apiFindingsBulkDelete)
+		apiGroup.POST("/findings/agent-validate", apiFindingsAgentValidate)
+		apiGroup.POST("/findings/bulk-delete", apiFindingsBulkDelete)
 		apiGroup.POST("/findings/bulk-add", apiFindingsBulkAdd)
 		// ── Money Management ──────────────────────────────────────────
 		apiGroup.GET("/money", requireAdmin(), apiMoneyGet)
@@ -650,16 +649,14 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/money/transaction", requireAdmin(), apiMoneyAddTransaction)
 		apiGroup.POST("/money/import-statement", requireAdmin(), apiMoneyImportStatement)
 		apiGroup.POST("/money/import-qnb", requireAdmin(), apiMoneyImportQNB)
-		// Tasks board (hunting engagements): shared team work. Members read the
-		// board, add and edit cards and add notes (memberTeamWorkAllowed);
-		// deleting a card or a note stays the admin's.
+		// Tasks board (hunting engagements): shared team work, members included.
 		apiGroup.GET("/tasks", apiListTasks)
 		apiGroup.POST("/tasks", apiCreateTask)
 		apiGroup.GET("/tasks/programs", apiTaskProgramSuggest)
 		apiGroup.POST("/tasks/:id", apiUpdateTask)
-		apiGroup.POST("/tasks/:id/delete", requireAdmin(), apiDeleteTask)
+		apiGroup.POST("/tasks/:id/delete", apiDeleteTask)
 		apiGroup.POST("/tasks/:id/notes", apiAddTaskNote)
-		apiGroup.POST("/tasks/:id/notes/:entry/delete", requireAdmin(), apiDeleteTaskNote)
+		apiGroup.POST("/tasks/:id/notes/:entry/delete", apiDeleteTaskNote)
 
 		// Coverage map (coverage_map_api.go): what the agents tested, missed and
 		// were blocked on. Shared team work: members read it and record tests.
@@ -683,7 +680,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/health/detailed", requireAdmin(), apiHealthDetailed)
 
 		apiGroup.GET("/digest/preview", apiDigestPreview)
-		apiGroup.POST("/digest/send", requireAdmin(), apiDigestSend)
+		apiGroup.POST("/digest/send", apiDigestSend)
 		apiGroup.POST("/ports/run", apiRunPortSurface)
 		apiGroup.GET("/ports", apiListHostPorts)
 		apiGroup.POST("/mcp/rotate-token", requireAdmin(), apiMCPRotateToken)
@@ -703,19 +700,19 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/cves", apiListCVEs)
 		apiGroup.GET("/cves/:id", apiGetCVE)
 		apiGroup.PATCH("/cves/:id/label", apiSetCVELabel)
-		apiGroup.PATCH("/cves/:id/run", requireAdmin(), apiSetCVERunMark)
-		apiGroup.POST("/cve-radar/rereview", requireAdmin(), apiCVERereviewStart)
+		apiGroup.PATCH("/cves/:id/run", apiSetCVERunMark)
+		apiGroup.POST("/cve-radar/rereview", apiCVERereviewStart)
 		apiGroup.GET("/cve-radar/blocklist", apiPoCBlocklistList)
-		apiGroup.POST("/cve-radar/blocklist", requireAdmin(), apiPoCBlocklistAdd)
-		apiGroup.DELETE("/cve-radar/blocklist", requireAdmin(), apiPoCBlocklistRemove)
+		apiGroup.POST("/cve-radar/blocklist", apiPoCBlocklistAdd)
+		apiGroup.DELETE("/cve-radar/blocklist", apiPoCBlocklistRemove)
 		apiGroup.GET("/cve-radar/rereview", apiCVERereviewStatus)
 		// PoC-day pipeline (radar PoC → template → targeted pass)
 		apiGroup.GET("/pocday", apiPocdayStatus)
 		apiGroup.GET("/pocday/:cve", apiPocdayRun)
-		apiGroup.POST("/pocday/:cve/run", requireAdmin(), apiPocdayRunNow)
-		apiGroup.POST("/pocday/:cve/approve", requireAdmin(), apiPocdayApprove)
-		apiGroup.POST("/pocday/:cve/reject", requireAdmin(), apiPocdayReject)
-		apiGroup.PUT("/pocday/settings", requireAdmin(), apiPocdaySettings)
+		apiGroup.POST("/pocday/:cve/run", apiPocdayRunNow)
+		apiGroup.POST("/pocday/:cve/approve", apiPocdayApprove)
+		apiGroup.POST("/pocday/:cve/reject", apiPocdayReject)
+		apiGroup.PUT("/pocday/settings", apiPocdaySettings)
 		apiGroup.GET("/scans", apiListScans)
 		apiGroup.GET("/scans/:id/results/summary", scanGate(apiScanResultsSummary))
 		apiGroup.GET("/scans/:id/results/files", scanGate(apiScanResultFiles))
@@ -734,9 +731,9 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/scans/bulk-delete", apiBulkDeleteScans)
 		apiGroup.POST("/scans/clear-all", apiClearAllScans)
 		apiGroup.GET("/scans/delete-job", apiScanDeleteJob)
-		// Single-scan delete and edit: an admin any scan, a member only a
-		// non-private scan they started (scanGate). Bulk delete and clear-all
-		// stay the admin's (the read-only check refuses them for members).
+		// Single-scan control: anyone, on any scan they can see (scanGate: a
+		// private scan is the admin's). A member's bulk delete and clear-all
+		// skip private scans.
 		apiGroup.DELETE("/scans/:id", scanGate(apiDeleteScan))
 		apiGroup.PATCH("/scans/:id", scanGate(apiUpdateScanMeta))
 		apiGroup.POST("/scans/:id/cancel", scanGate(apiCancelScan))
@@ -748,38 +745,36 @@ func SetupAPI() *gin.Engine {
 			go utils.BackfillFindingsCounts()
 			c.JSON(http.StatusOK, gin.H{"status": "backfill started"})
 		})
-		// Monitor: members read the targets and the change history; every
-		// change (add, pause, resume, delete, clear) is the admin's (requireAdmin,
-		// and the read-only check in the auth middleware refuses it too).
+		// Monitor: members read and change the monitors like the admin.
 		apiGroup.GET("/monitor/targets", apiMonitorTargets)
 		apiGroup.GET("/monitor/subdomain-targets", apiSubdomainMonitorTargets)
 		apiGroup.GET("/monitor/changes", apiMonitorChanges)
-		apiGroup.DELETE("/monitor/changes", requireAdmin(), apiClearMonitorChanges)
-		apiGroup.POST("/jsmonitor/targets", requireAdmin(), apiPostJSMonitorTarget)
+		apiGroup.DELETE("/monitor/changes", apiClearMonitorChanges)
+		apiGroup.POST("/jsmonitor/targets", apiPostJSMonitorTarget)
 		apiGroup.GET("/jsmonitor/targets", apiGetJSMonitorTargets)
-		apiGroup.DELETE("/jsmonitor/targets/:id", requireAdmin(), apiDeleteJSMonitorTarget)
-		apiGroup.POST("/jsmonitor/targets/:id/run", requireAdmin(), apiRunJSMonitorTarget)
+		apiGroup.DELETE("/jsmonitor/targets/:id", apiDeleteJSMonitorTarget)
+		apiGroup.POST("/jsmonitor/targets/:id/run", apiRunJSMonitorTarget)
 		apiGroup.GET("/jsmonitor/targets/:id/files", apiGetJSMonitorFiles)
-		apiGroup.POST("/monitor/url-targets", requireAdmin(), apiPostMonitorURLTarget)
-		apiGroup.POST("/monitor/suggest-from-domain", requireAdmin(), apiPostMonitorSuggestFromDomain)
-		apiGroup.DELETE("/monitor/url-targets/:id", requireAdmin(), apiDeleteMonitorURLTarget)
-		apiGroup.POST("/monitor/url-targets/:id/pause", requireAdmin(), apiPauseMonitorURLTarget)
-		apiGroup.POST("/monitor/url-targets/:id/resume", requireAdmin(), apiResumeMonitorURLTarget)
-		apiGroup.POST("/monitor/subdomain-targets", requireAdmin(), apiPostMonitorSubdomainTarget)
-		apiGroup.DELETE("/monitor/subdomain-targets/:id", requireAdmin(), apiDeleteMonitorSubdomainTarget)
-		apiGroup.POST("/monitor/subdomain-targets/:id/pause", requireAdmin(), apiPauseMonitorSubdomainTarget)
-		apiGroup.POST("/monitor/subdomain-targets/:id/resume", requireAdmin(), apiResumeMonitorSubdomainTarget)
+		apiGroup.POST("/monitor/url-targets", apiPostMonitorURLTarget)
+		apiGroup.POST("/monitor/suggest-from-domain", apiPostMonitorSuggestFromDomain)
+		apiGroup.DELETE("/monitor/url-targets/:id", apiDeleteMonitorURLTarget)
+		apiGroup.POST("/monitor/url-targets/:id/pause", apiPauseMonitorURLTarget)
+		apiGroup.POST("/monitor/url-targets/:id/resume", apiResumeMonitorURLTarget)
+		apiGroup.POST("/monitor/subdomain-targets", apiPostMonitorSubdomainTarget)
+		apiGroup.DELETE("/monitor/subdomain-targets/:id", apiDeleteMonitorSubdomainTarget)
+		apiGroup.POST("/monitor/subdomain-targets/:id/pause", apiPauseMonitorSubdomainTarget)
+		apiGroup.POST("/monitor/subdomain-targets/:id/resume", apiResumeMonitorSubdomainTarget)
 		apiGroup.GET("/monitor/hunter-targets", apiHunterMonitorTargets)
-		apiGroup.POST("/monitor/hunter-targets", requireAdmin(), apiPostHunterMonitorTarget)
-		apiGroup.DELETE("/monitor/hunter-targets/:id", requireAdmin(), apiDeleteHunterMonitorTarget)
-		apiGroup.POST("/monitor/hunter-targets/:id/pause", requireAdmin(), apiPauseHunterMonitorTarget)
-		apiGroup.POST("/monitor/hunter-targets/:id/resume", requireAdmin(), apiResumeHunterMonitorTarget)
+		apiGroup.POST("/monitor/hunter-targets", apiPostHunterMonitorTarget)
+		apiGroup.DELETE("/monitor/hunter-targets/:id", apiDeleteHunterMonitorTarget)
+		apiGroup.POST("/monitor/hunter-targets/:id/pause", apiPauseHunterMonitorTarget)
+		apiGroup.POST("/monitor/hunter-targets/:id/resume", apiResumeHunterMonitorTarget)
 		// R2 browsing: members list the artifact bucket minus private scans'
 		// objects and anything that looks like a database backup (r2_member.go);
 		// deleting stays the admin's.
 		apiGroup.GET("/r2/files", apiR2Files)
 		apiGroup.GET("/r2/link", apiR2Link)
-		apiGroup.POST("/r2/delete", requireAdmin(), apiR2Delete)
+		apiGroup.POST("/r2/delete", apiR2Delete)
 		// Bug bounty scope / target fetch endpoints
 		apiGroup.POST("/scope/fetch", apiFetchScope)
 		apiGroup.POST("/chaos/subdomains", apiChaosSubdomains) // Chaos dataset subdomain lookup
@@ -806,7 +801,7 @@ func SetupAPI() *gin.Engine {
 		// bugbounty.sa — no platform API, so its programs are (re-)imported
 		// from the operator's Notion database on demand.
 		apiGroup.GET("/programs/sa", apiListBBSAPrograms)
-		apiGroup.POST("/programs/sa/refresh", requireAdmin(), apiRefreshBBSAPrograms)
+		apiGroup.POST("/programs/sa/refresh", apiRefreshBBSAPrograms)
 		apiGroup.GET("/programs/decisions", apiListProgramDecisions)
 		apiGroup.POST("/programs/decisions", apiCreateProgramDecision)
 		apiGroup.GET("/programs/decisions/export", apiExportProgramDecisions)
@@ -815,18 +810,18 @@ func SetupAPI() *gin.Engine {
 		// Who can submit here — the accounts card on a finding. Admin-only: it names
 		// the operator's own accounts (and their emails), which the masked
 		// /accounts list is already gated on.
-		apiGroup.GET("/programs/accounts", requireAdmin(), apiProgramAccounts)
-		apiGroup.POST("/programs/accounts/check", requireAdmin(), apiProgramAccountsCheck)
+		apiGroup.GET("/programs/accounts", apiProgramAccounts)
+		apiGroup.POST("/programs/accounts/check", apiProgramAccountsCheck)
 		apiGroup.POST("/scope/program-summaries", apiProgramScopeSummaries)
 		apiGroup.GET("/scope/watch-status", apiProgramWatchStatus)
 		apiGroup.GET("/scope/program-detail", apiProgramDetail)
 		apiGroup.GET("/scope/program-policy", apiProgramPolicy)
 		apiGroup.GET("/scope/program-policy-search", apiProgramPolicySearch)
 		apiGroup.GET("/scope-autopilot", apiScopeAutopilotStatus)
-		apiGroup.POST("/scope-autopilot/config", requireAdmin(), apiScopeAutopilotConfig)
-		apiGroup.POST("/scope-autopilot/plan", requireAdmin(), apiScopeAutopilotPlan)
+		apiGroup.POST("/scope-autopilot/config", apiScopeAutopilotConfig)
+		apiGroup.POST("/scope-autopilot/plan", apiScopeAutopilotPlan)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
-		apiGroup.GET("/scope/debug", requireAdmin(), apiProgramScopeDebug)
+		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
 		// AI finding validation & reporting
 		// AI triage of scan findings + Discord reporting (internal/triage).
 		registerTriageRoutes(apiGroup)
@@ -852,22 +847,22 @@ func SetupAPI() *gin.Engine {
 		// Report Templates: members read and export them; writes stay the admin's.
 		apiGroup.GET("/report-templates", apiListReportTemplates)
 		apiGroup.GET("/report-templates/export", apiExportReportTemplates)
-		apiGroup.POST("/report-templates/import", requireAdmin(), apiImportReportTemplates)
+		apiGroup.POST("/report-templates/import", apiImportReportTemplates)
 		apiGroup.GET("/report-templates/:name", apiGetReportTemplate)
-		apiGroup.POST("/report-templates", requireAdmin(), apiSaveReportTemplate)
-		apiGroup.DELETE("/report-templates/:name", requireAdmin(), apiDeleteReportTemplate)
+		apiGroup.POST("/report-templates", apiSaveReportTemplate)
+		apiGroup.DELETE("/report-templates/:name", apiDeleteReportTemplate)
 
 		// Blind XSS: members read payloads and reports (captured cookies and
 		// storage masked for them, as for member MCP tokens); payload and
 		// report changes stay the admin's.
 		apiGroup.GET("/bxss/payloads", apiListBlindXSSPayloads)
-		apiGroup.POST("/bxss/payloads", requireAdmin(), apiCreateBlindXSSPayload)
-		apiGroup.PATCH("/bxss/payloads/:id", requireAdmin(), apiUpdateBlindXSSPayload)
-		apiGroup.DELETE("/bxss/payloads/:id", requireAdmin(), apiDeleteBlindXSSPayload)
-		apiGroup.POST("/bxss/payloads/:id/toggle", requireAdmin(), apiToggleBlindXSSPayload)
+		apiGroup.POST("/bxss/payloads", apiCreateBlindXSSPayload)
+		apiGroup.PATCH("/bxss/payloads/:id", apiUpdateBlindXSSPayload)
+		apiGroup.DELETE("/bxss/payloads/:id", apiDeleteBlindXSSPayload)
+		apiGroup.POST("/bxss/payloads/:id/toggle", apiToggleBlindXSSPayload)
 		apiGroup.GET("/bxss/reports", apiListBlindXSSReports)
 		apiGroup.GET("/bxss/reports/:id", apiGetBlindXSSReport)
-		apiGroup.DELETE("/bxss/reports/:id", requireAdmin(), apiDeleteBlindXSSReport)
+		apiGroup.DELETE("/bxss/reports/:id", apiDeleteBlindXSSReport)
 	}
 
 	// Scan endpoints

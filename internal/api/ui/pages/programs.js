@@ -522,7 +522,7 @@
  scopeSearchDebounce = setTimeout(hydrateMatchingScope, 350);
  }
 
- // Credentials merged into the Programs table (admin-only). Groups the per-account
+ // Credentials merged into the Programs table (admin-only: stored secrets). Groups the per-account
  // credential rows by program so each row shows its status + which accounts hold a
  // set, and the detail drawer lists them with reveal/claim.
  async function loadCredentials() {
@@ -681,11 +681,9 @@
  const el = document.getElementById('programs-halloffame');
  if (!el) return;
  if (!intelData.length) {
- el.innerHTML = isAdmin()
  // Same .ap-card chrome as the two strips around it; it used to be the only
  // one with a dashed border.
- ? `<details class="ap-card"><summary class="ap-head"><span class="ap-chevron" aria-hidden="true">▸</span><span class="ap-title">Hall of Fame</span><span class="ap-sub">empty</span></summary><p style="font-size:11px;color:var(--text-muted);margin:8px 0 0;line-height:1.5;">Label a program to track it here: open any program's card → <b>Hall of Fame — labels &amp; notes</b> → add a label like <b>accepts-version-only</b>, <b>generous</b>, or <b>pays-cve</b>, then Save.</p></details>`
- : '';
+ el.innerHTML = `<details class="ap-card"><summary class="ap-head"><span class="ap-chevron" aria-hidden="true">▸</span><span class="ap-title">Hall of Fame</span><span class="ap-sub">empty</span></summary><p style="font-size:11px;color:var(--text-muted);margin:8px 0 0;line-height:1.5;">Label a program to track it here: open any program's card → <b>Hall of Fame — labels &amp; notes</b> → add a label like <b>accepts-version-only</b>, <b>generous</b>, or <b>pays-cve</b>, then Save.</p></details>`;
  return;
  }
  const driverCount = intelData.filter((pi) => (pi.labels || []).includes('accepts-version-only')).length;
@@ -766,9 +764,7 @@
  const watermark = s.watermark_iso
  ? `<span title="${esc(s.watermark_iso)}">${esc(s.watermark_human || s.watermark_iso)}</span>`
  : '<span style="color:var(--text-muted)">not yet baselined</span>';
- const testBtn = !isAdmin()
- ? ''
- : s.webhook_configured
+ const testBtn = s.webhook_configured
  ? `<button type="button" class="btn btn-sm" onclick="window.ProgramsPage.testWatch()">Test webhook</button>`
  : `<span style="color:var(--text-faint);font-size:11px">Set <code>MONITOR_WEBHOOK_URL</code> to enable</span>`;
  // .ap-card / .ap-head is the chrome the autopilot strip below already uses;
@@ -919,7 +915,7 @@
  <span style="color:var(--accent-primary);font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px;" title="${esc(p.name)} — open details">${esc(p.name)}</span>${extLink}
  <span style="font-size:10px;color:var(--text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px;" title="${esc(p.handle)}">${esc(p.handle)}</span>${extChip}${decisionChip}
  </div>`;
- const killBtn = isAdmin() && p.platform && p.handle
+ const killBtn = p.platform && p.handle
  ? `<button type="button" class="btn btn-sm" title="Kill this program — records a FAILED verdict with reason in Product validation" onclick="event.stopPropagation();window.ProgramsPage.killProgram('${esc(p.platform)}','${esc(p.handle)}','${esc(String(p.name || '').replace(/'/g, ''))}')" style="font-size:10px;padding:1px 7px;">Kill</button>`
  : '';
  const credS = credSummaryFor(p);
@@ -1063,7 +1059,7 @@
  }
  document.getElementById('program-detail-modal')?.remove();
  const admin = isAdmin();
- // Hall-of-Fame editor state (admin only): this program's labels, note, evidence.
+ // Hall-of-Fame editor state: this program's labels, note, evidence.
  const intelState = {
  labels: Array.isArray(d.intel?.labels) ? d.intel.labels.slice() : [],
  note: (d.intel && d.intel.note) || '',
@@ -1225,7 +1221,7 @@
  <section class="tri-sec"><h3>Discovered subdomains${discTotal ? ' (' + discTotal.toLocaleString() + ')' : ''}</h3>${discoveredHTML}</section>
  ${d.findings ? `<section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>` : ''}
  ${credsHTML}
- ${admin ? '<section class="tri-sec" id="pd-intel"></section>' : ''}
+ <section class="tri-sec" id="pd-intel"></section>
  </div>
  </div>`;
  document.body.appendChild(overlay);
@@ -1306,7 +1302,7 @@
  .catch((err) => { if (window.showToast) window.showToast('error', 'Update failed', (err && err.message) || String(err)); cb.checked = !on; cb.disabled = false; });
  });
 
- // Hall-of-Fame labels & notes editor (admins only). The section element
+ // Hall-of-Fame labels & notes editor. The section element
  // persists across re-renders; only its innerHTML is swapped, so the
  // delegated click handler below survives.
  const intelSec = overlay.querySelector('#pd-intel');

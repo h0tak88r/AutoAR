@@ -1,10 +1,8 @@
 (() => {
  // canControl: may the signed-in user stop, pause, resume, rescan, edit or
- // delete this scan? (dashboard-bootstrap.js canControlScan: an admin any
- // scan, a member only their own). Without it, fall back to admin-only.
+ // delete this scan? (dashboard-bootstrap.js canControlScan).
  function canControl(s) {
- if (typeof window.canControlScan === 'function') return window.canControlScan(s);
- return !window.isAdminUser || window.isAdminUser();
+ return typeof window.canControlScan !== 'function' || window.canControlScan(s);
  }
 
  function elapsedStr(start) {
@@ -235,9 +233,6 @@
  const badge = window.statusBadge(status);
  const elapsed = completedAt ? elapsedBetween(startedAt, completedAt) : elapsedStr(startedAt);
  const scanID = s.scan_id || s.ScanID || '';
- // Members see every scan (and its R2 files) but rescan, resume and delete
- // only their own; bulk selection is the admin's (bulk delete).
- const admin = !window.isAdminUser || window.isAdminUser();
  const control = canControl(s);
  const filesUploaded = s.files_uploaded || s.FilesUploaded || 0;
  const isFindingType = ['reflection', 'dns_cf1016', 'dns-cf1016', 'firebase', 'dns', 'dns-takeover', 'dns-dangling-ip', 'nuclei', 'nuclei-full', 'nuclei-cves', 'nuclei-panels', 'nuclei-vulnerabilities', 'nuclei-default-logins', 'misconfig', 's3', 'github', 'github_org', 'github_scan', 'zerodays', 'jwt', 'pipeline', 'gf', 'ffuf', 'sqlmap', 'backup', 'mcp-discovery'].includes(scanType);
@@ -261,7 +256,7 @@
  ? `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(52,211,153,.45);color:var(--accent-emerald)" data-scan-action="resume" data-scan-id="${window.esc(scanID)}" title="Resume from the last completed phase"> Resume</button>`
  : '';
  const deleteBtn = !control ? '' : `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(248,113,113,.35);color:var(--accent-red)" data-scan-action="delete" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}">Delete</button>`;
- const rowSelect = admin ? `<input type="checkbox" class="scan-row-select" data-scan-id="${window.esc(scanID)}" aria-label="Select scan" />` : '';
+ const rowSelect = `<input type="checkbox" class="scan-row-select" data-scan-id="${window.esc(scanID)}" aria-label="Select scan" />`;
  const createdBy = s.created_by || s.CreatedBy || '';
  const byCell = createdBy
  ? `<span style="font-size:11px;color:var(--text-secondary)" title="Initiated by ${window.esc(createdBy)}">${window.esc(createdBy)}</span>`

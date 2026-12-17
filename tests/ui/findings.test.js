@@ -226,14 +226,14 @@ test('AI review is offered on unreviewed rows only; members share it', async () 
   assert.match(els['fx-results'].innerHTML, /data-fx-check=/);
 });
 
-test('each row offers a per-row delete, admins only', async () => {
+test('each row offers a per-row delete, members too', async () => {
   let { win, els } = load([HOSTILE, { ...HOSTILE, id: 8 }]);
   await win.loadFindingsPage();
   const html = els['fx-results'].innerHTML;
   assert.deepEqual(attrValues(html, 'data-fx-del').sort(), ['7', '8']);
   ({ win, els } = load([HOSTILE], { role: 'member' }));
   await win.loadFindingsPage();
-  assert.doesNotMatch(els['fx-results'].innerHTML, /data-fx-del=/);
+  assert.match(els['fx-results'].innerHTML, /data-fx-del="7"/);
 });
 
 test('deleting one row posts a single id and reloads', async () => {
@@ -677,19 +677,17 @@ test('closed findings are hidden by default; the toggle shows how many and bring
   assert.equal(els['fx-closed-toggle'].hidden, true, 'nothing closed: no toggle');
 });
 
-test('comments render as inert, escaped text; delete is admin-only', () => {
+test('comments render as inert, escaped text, each with a delete', () => {
   const { win } = load([HOSTILE]);
   const list = [{ id: 1, author: EVIL, body: `${EVIL} retested, still vuln`, created_at: 1700000000 }];
-  const adminHTML = win.FindingsPage.renderComments(list, true);
-  assertInert(adminHTML);
-  assert.ok(adminHTML.includes('&lt;img src=x onerror=alert(1)&gt;'), 'hostile comment body stays escaped text');
-  assert.ok(adminHTML.includes('data-act="comment-del"'), 'admin gets a per-comment delete');
-  const memberHTML = win.FindingsPage.renderComments(list, false);
-  assert.ok(!memberHTML.includes('comment-del'), 'non-admin gets no delete button');
-  assert.equal(win.FindingsPage.renderComments([], true), '<p class="tri-why fx-muted">No comments yet.</p>');
+  const html = win.FindingsPage.renderComments(list);
+  assertInert(html);
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'hostile comment body stays escaped text');
+  assert.ok(html.includes('data-act="comment-del"'), 'a per-comment delete');
+  assert.equal(win.FindingsPage.renderComments([]), '<p class="tri-why fx-muted">No comments yet.</p>');
 });
 
-test('drawer has a Comments section; members comment, only admins submit, delete or agent-validate', async () => {
+test('drawer has a Comments section; members comment, submit, delete and agent-validate', async () => {
   let res = load([HOSTILE]);
   await res.win.FindingsPage.openDetail(7);
   let html = res.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
@@ -703,11 +701,11 @@ test('drawer has a Comments section; members comment, only admins submit, delete
   assert.ok(html.includes('data-act="comment-add"'), 'members comment too');
   assert.ok(html.includes('data-act="review"') && html.includes('data-act="notify"'), 'members AI-review and send to Discord');
   for (const act of ['submit', 'validate', 'delete']) {
-    assert.ok(!html.includes(`data-act="${act}"`), `members get no ${act}`);
+    assert.ok(html.includes(`data-act="${act}"`), `members lack ${act}`);
   }
 });
 
-test('the Stage column is the control: an admin row pill is a click-to-set button, no separate stage column', async () => {
+test('the Stage column is the control: the row pill is a click-to-set button, no separate stage column', async () => {
   const { win, els } = load([{ id: 1, title: 't', status: 'discovered', severity: 'high', module: 'nuclei' }]);
   await win.loadFindingsPage();
   const html = els['fx-results'].innerHTML;
@@ -715,12 +713,12 @@ test('the Stage column is the control: an admin row pill is a click-to-set butto
   assert.ok(html.includes('tri-pill-btn'), 'pill rendered as a button');
   assert.ok(!html.includes('data-fx-setstage'), 'the standalone Set stage column is gone from the table');
   assert.ok(!html.includes('<th>Set stage</th>'), 'no Set stage header');
-  // Findings are shared: a member labels them too, but gets no delete.
+  // Findings are shared: a member labels and deletes them too.
   const m = load([{ id: 1, title: 't', status: 'discovered' }], { role: 'member' });
   await m.win.loadFindingsPage();
   const mhtml = m.els['fx-results'].innerHTML;
   assert.ok(mhtml.includes('data-fx-stageedit="1"'), 'members set the label');
-  assert.ok(!mhtml.includes('data-fx-del='), 'members get no delete');
+  assert.ok(mhtml.includes('data-fx-del='), 'members delete too');
 });
 
 test('a comment count shows as an icon badge on the row', async () => {

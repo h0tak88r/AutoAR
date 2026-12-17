@@ -1,13 +1,9 @@
 // In-app notification bell (platform notifications). Polls /api/notifications,
 // shows an unread badge, lists recent items, and deep-links reminders to their
-// finding. Admin-only (the API is admin-gated); the bell hides for others.
+// finding. Everyone signed in gets it.
 (function () {
   let pollTimer = null;
 
-  function isAdmin() {
-    const me = window.state && window.state._me;
-    return !me || me.role === 'admin';
-  }
   function esc(s) { return window.esc ? window.esc(s) : String(s == null ? '' : s); }
   function rel(unix) {
     const s = Math.max(0, Math.floor(Date.now() / 1000 - (Number(unix) || 0)));
@@ -31,7 +27,6 @@
   }
 
   async function refresh() {
-    if (!isAdmin()) return;
     let data;
     try { data = await window.apiFetch('/api/notifications?limit=50'); } catch (_) { return; }
     const wrap = document.getElementById('notif-wrap');
@@ -102,7 +97,7 @@
 
   function init() {
     const wrap = document.getElementById('notif-wrap');
-    if (!isAdmin()) { if (wrap) wrap.style.display = 'none'; if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } return; }
+    if (wrap) wrap.style.display = '';
     wire();
     refresh();
     if (pollTimer) clearInterval(pollTimer);

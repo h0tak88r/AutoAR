@@ -28,27 +28,10 @@ var mcpFindingIDTools = map[string]bool{
 // a finding from one, or an admin-only action behind a member umbrella tool;
 // nil lets the call through.
 func mcpMemberPrivateGuard(name string, args map[string]any) map[string]any {
-	// Reached through review_findings: agent validation runs an agent with a
-	// shell (a finding's text reaches its prompt), and the report sync uses
-	// the admin's platform accounts. Neither is a member's.
-	if name == "validate_findings" || name == "sync_platform_reports" {
-		return mcpErr(fmt.Errorf("%s is admin only", name))
-	}
-	if s, _ := args["scan_id"].(string); s != "" && db.IsScanPrivate(s) {
+	// A member controls any shared scan like the admin; a private scan does
+	// not exist for them.
+	if s, _ := args["scan_id"].(string); s != "" && db.IsScanPrivate(strings.TrimSpace(s)) {
 		return mcpErr(fmt.Errorf("scan not found"))
-	}
-	if mcpScanControlTools[name] {
-		// A member reads every shared scan but changes only its own. A member
-		// token has no dashboard user, so "its own" is a scan a member token
-		// started (CreatedBy "mcp-member"); an admin token's launches are "mcp".
-		id, _ := args["scan_id"].(string)
-		rec, err := db.GetScan(strings.TrimSpace(id))
-		if err != nil || rec == nil {
-			return mcpErr(fmt.Errorf("scan not found"))
-		}
-		if rec.CreatedBy != mcpMemberScanActor {
-			return mcpErr(fmt.Errorf("a member token can only control scans a member token started; scan %s was started by %s", rec.ScanID, nonEmptyStr(rec.CreatedBy, "the system")))
-		}
 	}
 	if !mcpFindingIDTools[name] {
 		return nil
@@ -76,9 +59,6 @@ func mcpMemberPrivateGuard(name string, args map[string]any) map[string]any {
 	}
 	return nil
 }
-
-// mcpScanControlTools change a scan (scan_control's actions).
-var mcpScanControlTools = map[string]bool{"cancel_scan": true, "pause_scan": true, "resume_scan": true, "edit_scan": true}
 
 // mcpScanRows drops private scans from a member's scan list and marks them
 // for an admin.
