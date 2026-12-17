@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
 func engagementsRouter(role string) *gin.Engine {
@@ -191,5 +193,66 @@ func TestMCPTasksContinueAnEngagement(t *testing.T) {
 	}
 	if res := mcpCallTool("tasks", map[string]any{"action": "get", "id": "h1|nobody"}); res["isError"] != true {
 		t.Fatal("get on an unknown program should fail")
+	}
+}
+
+// Cells an agent recorded without a platform fold into the program's row, and
+// Remove deletes the card and the program's cells (all spellings) but no other
+// program's.
+func TestEngagementRemoveAndPlatformlessFold(t *testing.T) {
+	withTestSQLite(t)
+	seedCoverage(t) // h1|acme: three cells
+	for _, c := range []db.HuntCoverage{
+		{Host: "www.acme-corp.com", Class: "xss", Result: db.CoverageClean, Program: "acme"},                   // no platform
+		{Host: "shop.acme-corp.com", Class: "sqli", Result: db.CoverageClean, Program: "ACME", Platform: "h1"}, // another spelling
+		{Host: "api.other.example", Class: "idor", Result: db.CoverageClean, Program: "other", Platform: "bc"},
+		{Host: "x.lone.example", Class: "xss", Result: db.CoverageClean, Program: "lone"}, // no platform anywhere
+	} {
+		c.Source = "mcp"
+		if _, _, err := db.RecordHuntCoverage(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := engagementsRouter("member")
+	r.POST("/api/engagements/remove", apiRemoveEngagement)
+	byKey := map[string]map[string]any{}
+	for _, row := range engagementList(t, r) {
+		byKey[row["key"].(string)] = row
+	}
+	if len(byKey) != 3 || byKey["h1|acme"] == nil || byKey["h1|acme"]["cells"].(float64) != 5 {
+		t.Fatalf("rows: want h1|acme (5 cells, the platformless one folded in), bc|other and |lone: %v", byKey)
+	}
+	if byKey["|lone"] == nil {
+		t.Fatalf("a program with no platform anywhere keeps its own row: %v", byKey)
+	}
+
+	if _, _, err := engagementEnsureCard("h1", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	for _, row := range engagementList(t, r) {
+		if row["program"] == "acme" {
+			key = row["key"].(string)
+		}
+	}
+	code, out := coverageDo(t, r, http.MethodPost, "/api/engagements/remove", map[string]any{"key": key})
+	if code != http.StatusOK || out["removed_card"] != true || out["removed_cells"].(float64) != 5 {
+		t.Fatalf("remove: %d %v", code, out)
+	}
+	rows := engagementList(t, r)
+	if len(rows) != 2 {
+		t.Fatalf("%d rows after remove, want bc|other and |lone: %v", len(rows), rows)
+	}
+	if list, _ := loadTasks(); len(list) != 0 {
+		t.Fatalf("card still there: %+v", list)
+	}
+	if left, n, _ := db.ListHuntCoverage(db.HuntCoverageFilter{Program: "other"}); n != 1 || len(left) != 1 {
+		t.Fatalf("another program's cells were touched: %d", n)
+	}
+	if code, _ := coverageDo(t, r, http.MethodPost, "/api/engagements/remove", map[string]any{"key": key}); code != http.StatusNotFound {
+		t.Fatalf("remove twice: %d", code)
+	}
+	if code, _ := coverageDo(t, r, http.MethodPost, "/api/engagements/remove", map[string]any{}); code != http.StatusBadRequest {
+		t.Fatalf("remove without a key: %d", code)
 	}
 }

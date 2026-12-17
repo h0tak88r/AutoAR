@@ -110,8 +110,10 @@ Open a row for its toggles:
   record a test you did by hand.
 - **Findings**: the findings linked to the card.
 
-A program the agents tested but that has no card yet gets one the first time you add a step or a
-note. **Copy for an agent** copies a few lines to paste to an agent in another session: it reads
+Tests an agent recorded without a platform show on the program's row when only one platform has
+that program. **Remove** (in Details) deletes the engagement: its Tasks card and the tests the
+agents recorded on its program. Findings stay. A program the agents tested but that has no card yet
+gets one the first time you add a step or a note. **Copy for an agent** copies a few lines to paste to an agent in another session: it reads
 the engagement with `tasks action=get id=<engagement id>` (the card, its checklist and notes, the
 coverage still open and the live hosts nobody tested), works the unticked steps, records each test
 with `coverage action=record`, ticks steps with `tasks action=check`, adds the steps it plans with

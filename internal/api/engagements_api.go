@@ -12,6 +12,7 @@ package api
 // returns the card, its checklist and the coverage that is still open.
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -34,6 +35,8 @@ type engagementRow struct {
 	ByResult   map[string]int `json:"by_result"`
 	CoverageAt int64          `json:"coverage_at,omitempty"`
 	ActivityAt int64          `json:"activity_at"`
+
+	platforms []string // the platform spellings its cells were recorded under ("" included)
 }
 
 // engagementProgramOf names the program a card is for: the program a
@@ -78,26 +81,49 @@ func engagementRows(list []TaskEngagement, views []taskView, stats []db.Coverage
 	used := map[string]bool{}
 	seen := map[string]int{} // platform|program -> row index
 	rows := []engagementRow{}
+	// Cells an agent recorded without a platform belong to the program's row
+	// when exactly one platform has that program (the map finds them by the
+	// program alone); otherwise they keep a row of their own.
+	platsOf := map[string]map[string]bool{}
+	for _, st := range stats {
+		if plat := canonicalWatchPlatform(st.Platform); plat != "" {
+			prog := strings.ToLower(strings.TrimSpace(st.Program))
+			if platsOf[prog] == nil {
+				platsOf[prog] = map[string]bool{}
+			}
+			platsOf[prog][plat] = true
+		}
+	}
 	for _, st := range stats {
 		if strings.TrimSpace(st.Program) == "" {
 			continue // cells recorded without a program live on the target view only
 		}
 		plat := canonicalWatchPlatform(st.Platform)
+		if plat == "" {
+			if ps := platsOf[strings.ToLower(strings.TrimSpace(st.Program))]; len(ps) == 1 {
+				for p := range ps {
+					plat = p
+				}
+			}
+		}
 		k := plat + "|" + strings.ToLower(st.Program)
-		if i, ok := seen[k]; ok { // the same program under two platform spellings
+		if i, ok := seen[k]; ok { // the same program under another platform spelling, or none
 			r := &rows[i]
 			r.Cells += st.Cells
-			r.Hosts += st.Hosts
+			if st.Hosts > r.Hosts { // a lower bound, as in CoveragePrograms
+				r.Hosts = st.Hosts
+			}
 			for res, n := range st.ByResult {
 				r.ByResult[res] += n
 			}
 			if st.UpdatedAt > r.CoverageAt {
 				r.CoverageAt = st.UpdatedAt
 			}
+			r.platforms = append(r.platforms, st.Platform)
 			continue
 		}
 		r := engagementRow{Key: k, Platform: plat, Program: st.Program, Name: st.Program, Cells: st.Cells, Hosts: st.Hosts,
-			ByResult: map[string]int{}, CoverageAt: st.UpdatedAt}
+			ByResult: map[string]int{}, CoverageAt: st.UpdatedAt, platforms: []string{st.Platform}}
 		for res, n := range st.ByResult {
 			r.ByResult[res] = n
 		}
@@ -385,4 +411,57 @@ func apiDeleteEngagementStep(c *gin.Context) {
 		return nil
 	})
 	engagementStepReply(c, e, err)
+}
+
+// POST /api/engagements/remove {key} — remove an engagement: its Tasks card
+// and the tests the agents recorded on its program. Findings stay.
+func apiRemoveEngagement(c *gin.Context) {
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Key) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "key is required"})
+		return
+	}
+	stats, err := db.CoveragePrograms()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	tasksMu.Lock()
+	list, err := loadTasks()
+	tasksMu.Unlock()
+	if err != nil {
+		taskRespondErr(c, err)
+		return
+	}
+	views, _ := taskViews(list, taskNow())
+	var row *engagementRow
+	for _, r := range engagementRows(list, views, stats) {
+		if r.Key == strings.TrimSpace(req.Key) {
+			row = &r
+			break
+		}
+	}
+	if row == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no such engagement"})
+		return
+	}
+	removedCard := false
+	if row.Card != nil {
+		if err := taskDelete(row.Card.ID); err != nil {
+			taskRespondErr(c, err)
+			return
+		}
+		removedCard = true
+	}
+	cells := 0
+	if row.Program != "" && len(row.platforms) > 0 {
+		if cells, err = db.DeleteHuntCoverageProgram(row.Program, row.platforms); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	audit(c, "engagements.remove", row.Key, fmt.Sprintf("card=%t cells=%d", removedCard, cells))
+	c.JSON(http.StatusOK, gin.H{"ok": true, "removed_card": removedCard, "removed_cells": cells})
 }
