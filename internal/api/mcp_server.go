@@ -419,6 +419,24 @@ var mcpTools = []mcpTool{
 			"target":     strProp("a domain and everything under it (action=list)"),
 			"limit":      intProp("max rows (action=list; default 100)"),
 			"offset":     intProp("rows to skip (action=list)"),
+		}, "action")}, {Name: "test_accounts",
+		Description: "Test accounts YOU hold on one target host — the attacker / victim / admin logins you registered (or were handed) to test IDOR, account takeover or privilege escalation. Save each one as soon as it exists, and list before you register: if the host already has accounts, sign in with them instead of making new ones. Not the logins a platform issues per program (those are `credentials`) and not keys the target leaked (`found_secrets`). action=add (host, login, secret, role, login_url, note; the program is resolved from the host; the same login on the same host updates that row — a new password replaces the old; audited, password never echoed) | list (passwords hidden; filters target = a domain and everything under it, program, role) | reveal (one id: login + password; audited) | delete (one id; audited).",
+		InputSchema: obj(map[string]any{
+			"action":    strProp("add | list | reveal | delete"),
+			"id":        intProp("row id (reveal / delete)"),
+			"host":      strProp("host the account lives on, e.g. app.example.com; taken from login_url when omitted (action=add)"),
+			"login":     strProp("username or email of the account (action=add)"),
+			"secret":    strProp("its password (action=add; omit for a passwordless or SSO-only account)"),
+			"role":      strProp("attacker | victim | admin | user (default) | other"),
+			"login_url": strProp("where it signs in, e.g. https://app.example.com/login (action=add)"),
+			"note":      strProp("what is special about it: org/tenant id, plan, 2FA on/off, which inbox gets its mail (action=add)"),
+			"program":   strProp("program handle (resolved from the host when omitted); list filter"),
+			"platform":  strProp("h1/bc/ywh/it/bizone/other (action=add)"),
+			"agent":     strProp("model or skill that created it (action=add)"),
+			"session":   strProp("hunt session id (action=add)"),
+			"target":    strProp("a domain and everything under it (action=list)"),
+			"limit":     intProp("max rows (action=list; default 100)"),
+			"offset":    intProp("rows to skip (action=list)"),
 		}, "action")},
 }
 
@@ -475,6 +493,9 @@ var mcpAliases = map[string]map[string]string{
 	"found_secrets": {
 		"add": "add_found_secret", "list": "list_found_secrets", "reveal": "reveal_found_secret",
 		"update": "update_found_secret", "delete": "delete_found_secret",
+	},
+	"test_accounts": {
+		"add": "add_test_account", "list": "list_test_accounts", "reveal": "reveal_test_account", "delete": "delete_test_account",
 	},
 	"security_lab": {
 		"ssrf": "ssrf_payloads", "xss": "xss_payloads", "dorks": "recon_dorks",
@@ -949,6 +970,14 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpUpdateFoundSecret(args)
 	case "delete_found_secret":
 		return mcpDeleteFoundSecret(int64(getInt("id", 0)))
+	case "add_test_account":
+		return mcpAddTestAccount(args)
+	case "list_test_accounts":
+		return mcpListTestAccounts(args)
+	case "reveal_test_account":
+		return mcpRevealTestAccount(int64(getInt("id", 0)))
+	case "delete_test_account":
+		return mcpDeleteTestAccount(int64(getInt("id", 0)))
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":

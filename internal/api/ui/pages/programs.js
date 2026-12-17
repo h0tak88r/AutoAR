@@ -1167,7 +1167,7 @@
  }).join('');
  const acOn = !!(d.credentials && d.credentials.auto_claim);
  const acToggle = `<label title="When on, the daily sweep claims a credential set for each of your accounts on this program and retries empty pools." style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--text-secondary);cursor:pointer;margin-left:auto;white-space:nowrap;"><input type="checkbox" data-cred-watch ${acOn ? 'checked' : ''} style="cursor:pointer;"> Auto-claim daily</label>`;
- const credHead = `<div style="display:flex;align-items:center;gap:8px;"><h3 style="margin:0;">Test credentials${crows.length ? ` (${crows.length})` : ''}</h3>${acToggle}</div>`;
+ const credHead = `<div style="display:flex;align-items:center;gap:8px;"><h3 style="margin:0;" title="Credential sets ${esc(PLATFORM_NAMES[p.platform] || p.platform || 'the platform')} issues for this program">Platform credentials${crows.length ? ` (${crows.length})` : ''}</h3>${acToggle}</div>`;
  // Hand-entered credentials. Most platforms hand these out through an API the
  // sweep claims from; bugbounty.sa has none, and plenty of programs mail a set
  // or post it in a comment. Both end up in the same stored row, so Reveal and
@@ -1221,6 +1221,7 @@
  <section class="tri-sec"><h3>Discovered subdomains${discTotal ? ' (' + discTotal.toLocaleString() + ')' : ''}</h3>${discoveredHTML}</section>
  ${d.findings ? `<section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>` : ''}
  ${credsHTML}
+ ${admin ? '<section class="tri-sec" id="pd-test-accounts"><h3>Test accounts</h3><p class="tri-why fx-muted">Loading…</p></section>' : ''}
  <section class="tri-sec" id="pd-intel"></section>
  </div>
  </div>`;
@@ -1243,6 +1244,19 @@
  sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">Couldn't load policy.</p>`;
  }
  })();
+
+ // Test accounts load lazily too (admins only: rows hold passwords).
+ const loadTestAccounts = async () => {
+ const sec = overlay.querySelector('#pd-test-accounts');
+ if (!sec) return;
+ try {
+ const res = await window.apiFetch('/api/test-accounts?program=' + encodeURIComponent(p.handle || ''));
+ sec.innerHTML = testAccountsHTML(p, (res && res.rows) || []);
+ } catch (e) {
+ sec.innerHTML = testAccountsHTML(p, [], (e && e.message) || String(e));
+ }
+ };
+ loadTestAccounts();
 
  const close = () => { document.removeEventListener('keydown', onKey, true); overlay.remove(); if (opener && opener.focus && document.contains(opener)) opener.focus(); };
  function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
@@ -1274,6 +1288,39 @@
  if (window.showToast) window.showToast('success', 'Credential stored', `${p.handle} — reveal it from this list.`);
  loadCredentials(); close(); openProgramDetail(p);
  }).catch((err) => { if (window.showToast) window.showToast('error', 'Store failed', (err && err.message) || String(err)); btn.disabled = false; btn.textContent = 'Store credential'; });
+ return;
+ }
+ if (act === 'ta-reveal') {
+ const id = btn.getAttribute('data-ta-id'); const box = overlay.querySelector('#pd-ta-reveal');
+ btn.disabled = true; btn.textContent = '…';
+ window.apiFetch('/api/test-accounts/' + encodeURIComponent(id) + '/reveal').then((a) => {
+ if (box) box.innerHTML = `<div style="font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;background:var(--bg-raise);border:1px solid var(--border);border-radius:8px;padding:8px;word-break:break-all;display:flex;flex-direction:column;gap:3px;"><div><span style="color:var(--text-muted);">host:</span> ${esc(a.host || '—')}</div><div><span style="color:var(--text-muted);">login:</span> ${esc(a.login || '—')}</div><div><span style="color:var(--text-muted);">password:</span> ${esc(a.secret || '—')}</div></div>`;
+ btn.disabled = false; btn.textContent = 'Reveal';
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Reveal failed', (err && err.message) || String(err)); btn.disabled = false; btn.textContent = 'Reveal'; });
+ return;
+ }
+ if (act === 'ta-del') {
+ const id = btn.getAttribute('data-ta-id');
+ const ask = window.uiConfirm ? window.uiConfirm('Delete this test account from AutoAR? The account on the target stays as it is.') : true;
+ Promise.resolve(ask).then((ok) => {
+ if (!ok) return null;
+ btn.disabled = true;
+ return window.apiDelete('/api/test-accounts/' + encodeURIComponent(id)).then(() => loadTestAccounts());
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Delete failed', (err && err.message) || String(err)); btn.disabled = false; });
+ return;
+ }
+ if (act === 'ta-add') {
+ const val = (k) => { const f = overlay.querySelector(`[data-ta="${k}"]`); return f ? f.value : ''; };
+ const host = val('host').trim(); const login = val('login').trim();
+ if (!host || !login) { if (window.showToast) window.showToast('info', 'Host and login needed', 'Enter the host the account lives on and its login.'); return; }
+ btn.disabled = true; btn.textContent = 'Saving…';
+ window.apiPost('/api/test-accounts', {
+ host, login, secret: val('secret'), role: val('role'),
+ login_url: val('login_url').trim(), note: val('note').trim(), program: p.handle, platform: p.platform,
+ }).then((res) => {
+ if (window.showToast) window.showToast('success', res && res.created ? 'Test account saved' : 'Test account updated', `${login} on ${host}`);
+ return loadTestAccounts();
+ }).catch((err) => { if (window.showToast) window.showToast('error', 'Save failed', (err && err.message) || String(err)); btn.disabled = false; btn.textContent = 'Save account'; });
  return;
  }
  if (act === 'claim') {
@@ -1393,5 +1440,49 @@
  if (p) openProgramDetail(p);
  });
 
- window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, onPolicySearch, toggleType, toggleFlag, setPayout, toggleSpeed, togglePaidOnly, clearFacets, showMore, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
+ // ── Test accounts (per host) ───────────────────────────────────────────────
+ // The logins you or a hunting agent hold on this program's hosts (attacker /
+ // victim / admin). A separate store from the platform credentials above: the
+ // agent saves and reads them over MCP (test_accounts), and this lists, adds,
+ // reveals and deletes the same rows. The list never carries a password.
+ const TA_ROLES = ['attacker', 'victim', 'admin', 'user', 'other'];
+ const TA_ROLE_COLORS = { attacker: '#f87171', victim: '#22d3ee', admin: '#a78bfa' };
+ function testAccountsHTML(p, rows, error) {
+ const inp = 'background:var(--bg-raise);border:1px solid var(--border);border-radius:6px;padding:5px 8px;color:var(--text-primary);font-size:11px;box-sizing:border-box;';
+ const list = (rows || []).map((r) => {
+ const role = TA_ROLES.includes(r.role) ? r.role : 'other';
+ const color = TA_ROLE_COLORS[role] || 'var(--text-muted)';
+ const id = Number(r.id) || 0;
+ const note = r.note || r.agent ? `<div style="font-size:10px;color:var(--text-muted);padding:0 0 5px 0;line-height:1.4;">${esc(r.note || '')}${r.agent ? (r.note ? ' · ' : '') + 'by ' + esc(r.agent) : ''}</div>` : '';
+ return `<div style="border-bottom:1px solid var(--bg-raise);">
+ <div style="display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12px;">
+ <span style="flex:0 0 auto;font-size:9px;font-weight:700;padding:1px 6px;border-radius:4px;color:${color};background:var(--bg-raise);text-transform:uppercase;">${esc(role)}</span>
+ <span style="flex:0 1 40%;min-width:0;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.host || '')}">${esc(r.host || '')}</span>
+ <span style="flex:1;min-width:0;color:var(--text-primary);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.login || '')}">${esc(r.login || '')}</span>
+ ${r.has_password ? `<button type="button" class="btn btn-ghost btn-sm" data-act="ta-reveal" data-ta-id="${id}" style="font-size:10px;padding:2px 8px;">Reveal</button>` : '<span style="font-size:10px;color:var(--text-muted);">no password</span>'}
+ <button type="button" class="btn btn-ghost btn-sm" data-act="ta-del" data-ta-id="${id}" title="Delete from AutoAR" style="font-size:10px;padding:2px 8px;color:var(--danger);">Delete</button>
+ </div>${note}</div>`;
+ }).join('');
+ const roleOpts = TA_ROLES.map((r) => `<option value="${r}"${r === 'attacker' ? ' selected' : ''}>${r}</option>`).join('');
+ const form = `<details style="margin-top:8px;">
+ <summary style="cursor:pointer;font-size:11px;color:var(--text-muted);">Add a test account</summary>
+ <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+ <input data-ta="host" placeholder="host, e.g. app.example.com" style="${inp}" autocomplete="off">
+ <input data-ta="login" placeholder="login / email" style="${inp}" autocomplete="off">
+ <input data-ta="secret" type="password" placeholder="password (blank keeps the stored one)" style="${inp}" autocomplete="new-password">
+ <select data-ta="role" style="${inp}">${roleOpts}</select>
+ <input data-ta="login_url" placeholder="login URL, optional" style="${inp}" autocomplete="off">
+ <input data-ta="note" placeholder="note — org id, plan, 2FA, which inbox, optional" style="${inp}">
+ <button type="button" class="btn btn-primary btn-sm" data-act="ta-add" style="align-self:flex-start;font-size:11px;">Save account</button>
+ </div>
+ </details>`;
+ const head = `<h3 style="margin:0 0 4px;">Test accounts${rows && rows.length ? ` (${rows.length})` : ''}</h3>
+ <div style="font-size:10px;color:var(--text-muted);line-height:1.45;margin-bottom:6px;">Accounts you or a hunting agent registered on ${esc(p.name || p.handle || 'this program')}'s hosts — not the platform credentials above. Agents save and read them over MCP (<code>test_accounts</code>); Reveal is audited.</div>`;
+ const body = error
+ ? `<p class="tri-why fx-muted">Couldn't load test accounts: ${esc(error)}</p>`
+ : (list || '<p class="tri-why fx-muted">No test accounts saved for this program yet.</p>');
+ return `${head}${body}<div id="pd-ta-reveal" style="margin-top:8px;"></div>${form}`;
+ }
+
+ window.ProgramsPage = { testAccountsHTML, loadPrograms, renderPrograms, onSearch, onPolicySearch, toggleType, toggleFlag, setPayout, toggleSpeed, togglePaidOnly, clearFacets, showMore, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
 })();

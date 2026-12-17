@@ -119,8 +119,8 @@ func isMutatingMethod(m string) bool {
 // whatever the method: Settings (and what only its tabs use: users, audit,
 // backups, MCP tokens, AI providers and spend, system health and limits,
 // notification tests), Money Management, and the stored secrets (platform
-// logins, program test credentials, revealed keys). Every other AutoAR
-// feature is open to members.
+// logins, program test credentials, test accounts on targets, revealed keys).
+// Every other AutoAR feature is open to members.
 var memberAdminOnlyPrefixes = []string{
 	"/api/settings/",
 	"/api/users",
@@ -136,6 +136,7 @@ var memberAdminOnlyPrefixes = []string{
 	"/api/notifications/test",
 	"/api/money",
 	"/api/credentials",
+	"/api/test-accounts", // the hunter's own logins on targets (passwords)
 	"/api/accounts",
 	"/api/config/reveal",
 }
