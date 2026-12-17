@@ -94,6 +94,21 @@
     return out;
   }
 
+  // removeText is the confirm dialog for removing an engagement: what goes and
+  // what stays.
+  function removeText(row) {
+    const parts = [];
+    const c = row.card;
+    if (c) {
+      const steps = (c.checklist || []).length;
+      const notes = (c.entries || []).filter((e) => e.kind === 'note').length;
+      parts.push(`its Tasks card (${steps} step${steps === 1 ? '' : 's'}, ${notes} note${notes === 1 ? '' : 's'})`);
+    }
+    if (row.cells) parts.push(`the ${row.cells} test${row.cells === 1 ? '' : 's'} the agents recorded on ${row.program}`);
+    const what = parts.length ? `This deletes ${parts.join(' and ')}.` : 'This removes it from the list.';
+    return `Remove ${row.name || row.program || row.key}?\n${what} Findings stay. This can't be undone. If an agent records a test on this program later, it shows up here again.`;
+  }
+
   // agentHandoff is what you paste to an agent in another session so it picks
   // the engagement up where it stands.
   function agentHandoff(row, origin) {
@@ -203,6 +218,8 @@
         <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-id" data-ref="${esc(ref)}">Copy id</button>
         <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(ref)}">Copy link</button>
         ${c ? '<button type="button" class="btn btn-ghost btn-sm" data-eg="board">Open on the Tasks board</button>' : ''}
+        <span class="eg-spacer"></span>
+        <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove this engagement: its Tasks card and the tests the agents recorded on it">${icon('trash', 13)} Remove</button>
       </div>`;
   }
 
@@ -542,6 +559,18 @@
         case 'copy-id': await copy(a.dataset.ref, 'Engagement id copied'); break;
         case 'copy-link': await copy(`${location.origin}/coverage?e=${encodeURIComponent(a.dataset.ref)}`, 'Link copied'); break;
         case 'board': if (window.navigateTo) window.navigateTo('tasks'); break;
+        case 'remove': {
+          if (!r) return;
+          const ok = typeof window.uiConfirm === 'function' ? await window.uiConfirm(removeText(r), { confirmLabel: 'Remove' }) : false;
+          if (!ok) return;
+          const res = await post('/api/engagements/remove', { key: r.key });
+          if (!res) return;
+          state.expanded.delete(r.key);
+          delete state.maps[r.key];
+          toast(`Removed ${r.name || r.program}`);
+          await loadRows(true);
+          break;
+        }
         case 'findings':
           if (window.FindingsPage && window.FindingsPage.focusTarget) window.FindingsPage.focusTarget(a.dataset.q);
           break;
@@ -590,7 +619,7 @@
 
   window.loadCoveragePage = loadCoveragePage;
   window.CoveragePage = {
-    loadCoveragePage, open, stateOf, testedCounts, checklistCounts, statusOf, filterRows, cellsOf, agentHandoff, rowHTML,
+    loadCoveragePage, open, stateOf, testedCounts, checklistCounts, statusOf, filterRows, cellsOf, agentHandoff, removeText, rowHTML,
     _state: state,
   };
 })();

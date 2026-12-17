@@ -109,6 +109,18 @@ test('an opened row shows its toggles: details, checklist, notes, hosts, finding
   assert.doesNotMatch(html, /<b>hi<\/b>/);
 });
 
+test('Remove says what it deletes and what stays', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  const both = page.removeText(rows[0]);
+  assert.match(both, /^Remove Acme\?\n/);
+  assert.match(both, /its Tasks card \(2 steps, 0 notes\) and the 5 tests the agents recorded on acme/);
+  assert.match(both, /Findings stay/);
+  assert.match(page.removeText(rows[1]), /This deletes the 1 test the agents recorded on beta\./);
+  page._state.expanded.add('k1');
+  page._state.sections.add('k1:details');
+  assert.match(page.rowHTML(rows[0]), /data-eg="remove" data-key="k1"/);
+});
+
 test('the page has no program picker or matrix, and its rows are a compact grid', () => {
   const js = read('pages/coverage.js');
   assert.doesNotMatch(js, /cv-program|matrixHTML|cv-matrix/);

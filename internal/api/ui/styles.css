@@ -5999,6 +5999,8 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .eg-props select { min-height: 28px; padding: 2px 8px; }
 .eg-tag { font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--bg-card); border: 1px solid var(--border); }
 .eg-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.eg-remove { color: var(--accent-red); }
+.eg-remove:hover { background: var(--accent-red-dim); color: var(--accent-red); }
 
 .eg-steps, .eg-cells, .eg-notes, .eg-hosts, .eg-fx-list { list-style: none; margin: 0; padding: 0; }
 .eg-step { display: flex; align-items: flex-start; gap: 6px; padding: 4px 2px; border-radius: 6px; font-size: 13px; }

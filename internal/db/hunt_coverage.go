@@ -396,3 +396,34 @@ func CoveragePrograms() ([]CoverageProgramStat, error) {
 	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
 	return out, nil
 }
+
+// DeleteHuntCoverageProgram deletes a program's cells: those recorded under
+// one of the given platform spellings ("" included when given). It returns how
+// many it deleted.
+func DeleteHuntCoverageProgram(program string, platforms []string) (int, error) {
+	p := strings.ToLower(strings.TrimSpace(program))
+	if p == "" || len(platforms) == 0 {
+		return 0, errors.New("hunt coverage: program and platform are required")
+	}
+	c, err := huntCoverageDB()
+	if err != nil {
+		return 0, err
+	}
+	marks := make([]string, len(platforms))
+	args := []any{p}
+	for i, pl := range platforms {
+		marks[i] = "?"
+		args = append(args, strings.ToLower(strings.TrimSpace(pl)))
+	}
+	where := `LOWER(program) = ? AND LOWER(platform) IN (` + strings.Join(marks, ", ") + `)`
+	n := 0
+	if err := c.query(`SELECT COUNT(*) FROM hunt_coverage WHERE `+where, func(r rowScanner) error {
+		return r.Scan(&n)
+	}, args...); err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, c.exec(`DELETE FROM hunt_coverage WHERE `+where, args...)
+}

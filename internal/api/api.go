@@ -676,6 +676,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/engagements/step", apiAddEngagementStep)
 		apiGroup.POST("/engagements/step/check", apiCheckEngagementStep)
 		apiGroup.POST("/engagements/step/delete", apiDeleteEngagementStep)
+		apiGroup.POST("/engagements/remove", apiRemoveEngagement)
 		apiGroup.POST("/money/import-csv", requireAdmin(), apiMoneyImportCSV)
 		apiGroup.POST("/money/recategorize", requireAdmin(), apiMoneyRecategorize)
 		apiGroup.POST("/money/account", requireAdmin(), apiMoneyUpsertAccount)
