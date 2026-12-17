@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/r2storage"
+	"github.com/h0tak88r/AutoAR/internal/scanner/dockerhunt"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/h0tak88r/AutoAR/internal/version"
 )
@@ -1413,11 +1414,8 @@ func trufflehogSourceParts(v map[string]interface{}) (link, file, line string) {
 			line = firstNonEmpty(line, "layer "+layer)
 		}
 		if img != "" {
-			repo, t, _ := strings.Cut(strings.TrimPrefix(img, "docker.io/"), ":")
-			if t == "" {
-				t = "latest"
-			}
-			link = firstNonEmpty(link, "https://hub.docker.com/r/"+repo+"/tags?name="+t)
+			// Docker Hub tag page, GitHub package page or Quay tag list.
+			link = firstNonEmpty(link, dockerhunt.ImageURL(img))
 		}
 	}
 	if fs := thGetMap(data, "Filesystem", "filesystem"); fs != nil {
