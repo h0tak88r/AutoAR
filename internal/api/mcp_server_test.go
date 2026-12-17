@@ -385,9 +385,9 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// The advertised count is the shrink we intend (20 originals — ai_template
 	// was removed with the AI template writer — + 10 findings/platform
 	// umbrellas + 1 security_lab umbrella + money + tasks + coverage +
-	// found_secrets + blind_xss + poc_blocklist + program_import = 38). If this changes on purpose, update the number.
-	if len(mcpTools) != 38 {
-		t.Errorf("advertised tools = %d, want 38", len(mcpTools))
+	// found_secrets + blind_xss + poc_blocklist + program_import + test_accounts = 39). If this changes on purpose, update the number.
+	if len(mcpTools) != 39 {
+		t.Errorf("advertised tools = %d, want 39", len(mcpTools))
 	}
 }
 

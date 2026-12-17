@@ -69,6 +69,7 @@ var mcpAdminOnlyTools = map[string]string{
 	"accounts":      "bug-bounty platform logins (reveal returns passwords/TOTP)",
 	"credentials":   "program test credentials (reveal returns secrets)",
 	"found_secrets": "keys and tokens leaked by targets (reveal returns the value)",
+	"test_accounts": "test logins held on targets (reveal returns passwords)",
 	"money":         "money management: balances, accounts, transactions",
 }
 

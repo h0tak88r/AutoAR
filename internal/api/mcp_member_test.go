@@ -29,7 +29,7 @@ func TestMCPEveryToolClassified(t *testing.T) {
 			t.Errorf("member allowlist names %q, which is not an advertised tool", name)
 		}
 	}
-	for _, must := range []string{"settings", "money", "accounts", "credentials", "found_secrets"} {
+	for _, must := range []string{"settings", "money", "accounts", "credentials", "found_secrets", "test_accounts"} {
 		if mcpMemberTools[must] {
 			t.Errorf("%s must never be on the member allowlist", must)
 		}
@@ -98,6 +98,8 @@ func TestMCPMemberTokenAccess(t *testing.T) {
 		{"accounts", map[string]any{"action": "list"}}, {"list_accounts", nil}, {"reveal_account", map[string]any{"id": 1.0}},
 		{"credentials", map[string]any{"action": "list"}}, {"reveal_credential", map[string]any{"id": 1.0}},
 		{"found_secrets", map[string]any{"action": "list"}}, {"reveal_found_secret", map[string]any{"id": 1.0}},
+		{"test_accounts", map[string]any{"action": "list"}}, {"reveal_test_account", map[string]any{"id": 1.0}},
+		{"add_test_account", map[string]any{"host": "app.example.com", "login": "m@example.com"}},
 	}
 	for i, d := range denied {
 		args := d.args
