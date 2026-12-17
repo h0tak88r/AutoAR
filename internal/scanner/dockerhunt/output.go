@@ -87,7 +87,7 @@ func writeOutputs(res *Result) {
 	for _, h := range res.HistoryHits {
 		hist = append(hist, finding{Target: target, Severity: h.Severity, Type: "docker-build-secret", Module: moduleName,
 			Finding: fmt.Sprintf("%s build step %d: %s", h.Image, h.Step, h.Rule),
-			URL:     hubLayersURL(h.Image, h.Digest),
+			URL:     layersURL(h.Image, h.Digest),
 			Image:   h.Image, Step: h.Step, Rule: h.Rule, Instruction: h.Instruction,
 			Description: "Image build history copies a credential file or carries a secret inline; the file stays in that layer even if a later step deletes it. Pull the layer to confirm (secret values masked here)."})
 	}
@@ -105,7 +105,7 @@ func writeOutputs(res *Result) {
 				continue
 			}
 			if img := dockerSourceImage(m); img != "" {
-				m["image_url"] = hubTagURL(strings.TrimPrefix(img, "docker.io/"))
+				m["image_url"] = ImageURL(img)
 			}
 			objs = append(objs, m)
 		}

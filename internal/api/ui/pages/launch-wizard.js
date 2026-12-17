@@ -67,7 +67,7 @@
  { id: 'github', cat: 'Cloud & code', title: 'GitHub Repo', accent: '#e2e8f0', badge: 'per-repo',
  blurb: 'Hunt secrets/keys in one GitHub repository.' },
  { id: 'docker', cat: 'Cloud & code', title: 'Docker Exposure', accent: '#2496ed', badge: 'per-domain',
- blurb: 'Find the company\u2019s public Docker Hub images, flag risky build steps (COPY id_rsa, ENV *_TOKEN), scan layers with TruffleHog, and probe its hosts for open registries, Docker APIs, Harbor and Portainer.' },
+ blurb: 'Find the company\u2019s public images on Docker Hub, GHCR and Quay, flag risky build steps (COPY id_rsa, ENV *_TOKEN), scan layers with TruffleHog, and probe its hosts for open registries, Docker APIs, Harbor and Portainer.' },
  // ── Workflows ──
  { id: 'domain_run', cat: 'Workflows', title: 'Domain Workflow', accent: '#10b981', badge: 'heavy',
  blurb: 'The full per-domain pipeline: subs, hosts, URLs, JS, nuclei. Skip FFuf to run lean.' },
@@ -129,8 +129,8 @@
  'nuclei-domain': () => domainForm() + select('wiz-mode', NUCLEI_MODES, 'width:260px'),
  s3: () => input('wiz-bucket', 'Bucket name (without s3://)') + input('wiz-region', 'Region (default us-east-1)'),
  github: () => input('wiz-repo', 'Repository (owner/name)'),
- docker: () => input('wiz-domain', 'Root domain (e.g. example.com) or Docker Hub namespace') +
- input('wiz-namespaces', 'Known Docker Hub namespaces, comma-separated (optional)') +
+ docker: () => input('wiz-domain', 'Root domain (e.g. example.com) or a namespace (acme, ghcr.io/acme, quay.io/acme)') +
+ input('wiz-namespaces', 'Known namespaces, comma-separated: acme (Docker Hub), ghcr.io/acme, quay.io/acme (optional)') +
  check('wiz-noverify', 'Don\u2019t verify found keys (program forbids using leaked credentials)'),
  ffuf: () =>
  input('wiz-target', 'Target URL (e.g. https://example.com/FUZZ)') +
@@ -296,7 +296,7 @@
  payload = { repo: val('wiz-repo') };
  break;
  case 'docker':
- if (!domain && !val('wiz-namespaces')) throw new Error('A root domain or Docker Hub namespace is required');
+ if (!domain && !val('wiz-namespaces')) throw new Error('A root domain or a namespace is required');
  endpoint = '/scan/docker';
  payload = { domain };
  if (val('wiz-namespaces')) payload.namespaces = val('wiz-namespaces');

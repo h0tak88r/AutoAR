@@ -17,13 +17,14 @@ import (
 const imageTimeout = 20 * time.Minute
 
 type deepPick struct {
-	ref     string // namespace/repo:tag
-	repoRef string // namespace/repo
-	size    int64
-	flagged bool
-	conf    string
-	updated time.Time
-	reason  string
+	registry string
+	ref      string // image ref with tag (no registry for Docker Hub)
+	repoRef  string // namespace/repo
+	size     int64
+	flagged  bool
+	conf     string
+	updated  time.Time
+	reason   string
 }
 
 // pickDeepImages chooses what TruffleHog scans: every tag with a flagged
@@ -50,7 +51,7 @@ func pickDeepImages(res *Result) []deepPick {
 					if isFlagged {
 						reason = "build history flagged"
 					}
-					picks = append(picks, deepPick{ref: ref, repoRef: r.Ref(), size: tg.FullSize,
+					picks = append(picks, deepPick{registry: ns.Registry, ref: ref, repoRef: r.Namespace + "/" + r.Name, size: tg.FullSize,
 						flagged: isFlagged, conf: ns.Confidence, updated: parseTime(tg.LastUpdated), reason: reason})
 				}
 			}
@@ -93,27 +94,35 @@ func deepScan(ctx context.Context, hub *hubClient, res *Result, opts Options) {
 			res.DeepSkipped = append(res.DeepSkipped, fmt.Sprintf("%s (%d MB, over the size cap)", p.ref, p.size>>20))
 			continue
 		}
-		token, err := hub.registryToken(ctx, p.repoRef)
-		if err != nil {
-			warnf("[DOCKER] Registry token for %s failed: %v", p.repoRef, err)
-			continue
+		// GHCR and Quay pulls are anonymous, done by TruffleHog itself; only
+		// Docker Hub has a pull limit to watch.
+		image, token := p.ref, ""
+		if p.registry != RegGHCR && p.registry != RegQuay {
+			image = "docker.io/" + p.ref
+			var err error
+			if token, err = hub.registryToken(ctx, p.repoRef); err != nil {
+				warnf("[DOCKER] Registry token for %s failed: %v", p.repoRef, err)
+				continue
+			}
 		}
-		if budget := hub.pullBudget(ctx, p.repoRef, token); budget.Known {
-			res.PullBudget = budget
-			// One image costs one or two manifest pulls (index + platform).
-			if budget.Remaining < 2 {
-				warnf("[DOCKER] Docker Hub pull limit reached (%d of %d left for %s); %d image(s) not scanned. Add a Docker Hub token in Settings or run again later",
-					budget.Remaining, budget.Limit, firstNonEmpty(budget.Source, "this IP"), len(picks)-i)
-				for _, rest := range picks[i:] {
-					res.DeepSkipped = append(res.DeepSkipped, rest.ref+" (pull limit)")
+		if token != "" {
+			if budget := hub.pullBudget(ctx, p.repoRef, token); budget.Known {
+				res.PullBudget = budget
+				// One image costs one or two manifest pulls (index + platform).
+				if budget.Remaining < 2 {
+					warnf("[DOCKER] Docker Hub pull limit reached (%d of %d left for %s); %d image(s) not scanned. Add a Docker Hub token in Settings or run again later",
+						budget.Remaining, budget.Limit, firstNonEmpty(budget.Source, "this IP"), len(picks)-i)
+					for _, rest := range picks[i:] {
+						res.DeepSkipped = append(res.DeepSkipped, rest.ref+" (pull limit)")
+					}
+					return
 				}
-				return
 			}
 		}
 		// Verify keys only where the image is clearly the target's: a
 		// name-guess namespace may belong to someone else.
 		verify := !opts.NoVerify && p.conf == ConfHigh
-		lines, err := runTruffleHog(ctx, "docker.io/"+p.ref, token, verify)
+		lines, err := runTruffleHog(ctx, image, token, verify)
 		res.DeepScanned = append(res.DeepScanned, p.ref)
 		if err != nil {
 			warnf("[DOCKER] TruffleHog on %s: %v", p.ref, err)

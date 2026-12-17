@@ -2,12 +2,14 @@
 // Docker infrastructure, and pulls secrets out of image layers.
 //
 // For a root domain it:
-//  1. guesses Docker Hub namespaces from the brand name ("acme" -> acme,
-//     acmeco, acmehq, …) and searches Docker Hub for the brand, then rates
-//     each namespace's link to the target (profile URL / company, build steps
-//     naming the domain);
-//  2. reads every tag's build history from the Hub API (no pull cost) and
-//     flags steps that copy keys or carry secrets (COPY id_rsa, ENV *_TOKEN=…);
+//  1. guesses namespaces from the brand name ("acme" -> acme, acmeco, acmehq,
+//     …) on Docker Hub, GHCR (GitHub owners) and Quay, searches Docker Hub and
+//     Quay for the brand, then rates each namespace's link to the target
+//     (profile website / company, descriptions and build steps naming the
+//     domain);
+//  2. reads the build history of each repo's newest tags (Docker Hub's API,
+//     or the image config on GHCR and Quay; no layer is downloaded) and flags
+//     steps that copy keys or carry secrets (COPY id_rsa, ENV *_TOKEN=…);
 //  3. runs TruffleHog over the layers of the newest tag of each linked repo
 //     plus every flagged tag, watching the registry pull limit. Found keys are
 //     verified against their provider only for namespaces clearly the
@@ -32,8 +34,8 @@ import (
 
 // Options configures a run. Zero values pick the defaults.
 type Options struct {
-	Target        string   // root domain (example.com) or a Docker Hub namespace
-	Namespaces    []string // namespaces the operator names as the target's (treated as confirmed)
+	Target        string   // root domain (example.com) or a namespace (acme, ghcr.io/acme, quay.io/acme)
+	Namespaces    []string // namespaces the operator names as the target's (treated as confirmed); bare names are Docker Hub
 	MaxNamespaces int      // namespaces to inspect (default 25)
 	MaxRepos      int      // repos per namespace (default 100)
 	MaxTags       int      // tags per repo whose build history is read (default 5)
@@ -44,6 +46,7 @@ type Options struct {
 	NoVerify      bool     // never let TruffleHog test found keys against their provider
 	HubUser       string   // Docker Hub username (optional)
 	HubToken      string   // Docker Hub personal access token (optional)
+	GitHubToken   string   // GitHub token (optional): 5,000 API calls an hour instead of 60; with read:packages it lists GHCR packages
 }
 
 func (o *Options) defaults() {
@@ -64,8 +67,10 @@ func (o *Options) defaults() {
 	}
 }
 
-// Namespace is a Docker Hub namespace considered for the target.
+// Namespace is a registry namespace (Docker Hub namespace, GitHub owner on
+// GHCR, Quay namespace) considered for the target.
 type Namespace struct {
+	Registry   string     `json:"registry"`
 	Name       string     `json:"namespace"`
 	Confidence string     `json:"confidence"`
 	Evidence   []string   `json:"evidence"`
@@ -105,7 +110,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	opts.defaults()
 	target := strings.ToLower(strings.TrimSpace(opts.Target))
 	if target == "" && len(opts.Namespaces) == 0 {
-		return nil, fmt.Errorf("a root domain or Docker Hub namespace is required")
+		return nil, fmt.Errorf("a root domain or a namespace is required")
 	}
 	res := &Result{Target: target}
 	hub := newHubClient(opts.HubUser, opts.HubToken)
@@ -115,19 +120,39 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		logf("[DOCKER] No Docker Hub token set: registry pulls are anonymous (lower pull limit)")
 	}
 
-	// A target without a dot is a namespace, not a domain.
+	// "ghcr.io/acme" or a target without a dot is a namespace, not a domain.
 	brand := ""
-	if strings.Contains(target, ".") {
+	switch {
+	case hasRegistryPrefix(target):
+		opts.Namespaces = append([]string{target}, opts.Namespaces...)
+	case strings.Contains(target, "."):
 		res.RootDomain = utils.RootDomain(target)
 		brand = BrandLabel(res.RootDomain)
-	} else if target != "" {
+	case target != "":
 		opts.Namespaces = append([]string{target}, opts.Namespaces...)
 	}
+	named := map[string][]string{}
+	for _, n := range opts.Namespaces {
+		reg, name := splitRegistryName(n)
+		named[reg] = append(named[reg], name)
+	}
 
-	nsList := discoverNamespaces(ctx, hub, res.RootDomain, brand, opts)
-	res.Namespaces = nsList
+	hubOpts := opts
+	hubOpts.Namespaces = named[RegDockerHub]
+	res.Namespaces = discoverNamespaces(ctx, hub, res.RootDomain, brand, hubOpts)
+	gh := newGitHubClient(opts.GitHubToken)
+	ghcr, quay := newGHCRClient(), newQuayClient()
+	if brand != "" || len(named[RegGHCR]) > 0 {
+		if gh.token == "" {
+			logf("[DOCKER] No GitHub token set: GHCR discovery uses the anonymous GitHub API (60 calls an hour)")
+		}
+		res.Namespaces = append(res.Namespaces, discoverGHCR(ctx, gh, ghcr, res.RootDomain, brand, named[RegGHCR], opts)...)
+	}
+	if brand != "" || len(named[RegQuay]) > 0 {
+		res.Namespaces = append(res.Namespaces, discoverQuay(ctx, quay, res.RootDomain, brand, named[RegQuay], opts)...)
+	}
 
-	readHistory(ctx, hub, res, opts)
+	readHistory(ctx, hub, map[string]*ociClient{RegGHCR: ghcr, RegQuay: quay}, res, opts)
 	sortNamespaces(res.Namespaces)
 
 	if !opts.SkipDeep {
@@ -144,8 +169,13 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			linked++
 		}
 	}
-	logf("[SUMMARY] docker exposure on %s: %d namespace(s) linked (%d checked), %d risky build step(s), %d layer secret(s) in %d image(s), %d exposed Docker service(s)",
-		firstNonEmpty(res.RootDomain, target), linked, len(res.Namespaces), len(res.HistoryHits), len(res.Secrets), len(res.DeepScanned), len(res.Exposures))
+	perReg := map[string]int{}
+	for _, ns := range res.Namespaces {
+		perReg[ns.Registry]++
+	}
+	logf("[SUMMARY] docker exposure on %s: %d namespace(s) linked (%d checked: Docker Hub %d, GHCR %d, Quay %d), %d risky build step(s), %d layer secret(s) in %d image(s), %d exposed Docker service(s)",
+		firstNonEmpty(res.RootDomain, target), linked, len(res.Namespaces), perReg[RegDockerHub], perReg[RegGHCR], perReg[RegQuay],
+		len(res.HistoryHits), len(res.Secrets), len(res.DeepScanned), len(res.Exposures))
 	return res, nil
 }
 
@@ -172,7 +202,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 			}
 			return ns
 		}
-		ns := &Namespace{Name: name, Confidence: conf, Evidence: []string{evidence}}
+		ns := &Namespace{Registry: RegDockerHub, Name: name, Confidence: conf, Evidence: []string{evidence}}
 		byName[name] = ns
 		order = append(order, name)
 		return ns
@@ -266,7 +296,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 				ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("repo %s description names %s", r.Ref(), root))
 			}
 		}
-		logf("[DOCKER] Namespace %s (%s, %s confidence): %d public repo(s)", name, prof.Type, ns.Confidence, total)
+		logf("[DOCKER] Docker Hub namespace %s (%s, %s confidence): %d public repo(s)", name, prof.Type, ns.Confidence, total)
 		out = append(out, ns)
 	}
 	return out
@@ -275,7 +305,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 // readHistory reads build history for the tags of every repo in a linked
 // namespace and flags risky steps. Build steps that name the target's domain
 // raise a namespace to high confidence.
-func readHistory(ctx context.Context, hub *hubClient, res *Result, opts Options) {
+func readHistory(ctx context.Context, hub *hubClient, oci map[string]*ociClient, res *Result, opts Options) {
 	for _, ns := range res.Namespaces {
 		if ns.Confidence == ConfLow {
 			continue // search-only hits: listed, not read
@@ -284,6 +314,10 @@ func readHistory(ctx context.Context, hub *hubClient, res *Result, opts Options)
 			repo := &ns.Repos[ri]
 			if ctx.Err() != nil {
 				return
+			}
+			if reg := oci[ns.Registry]; reg != nil {
+				readOCIHistory(ctx, reg, res, ns, repo, opts)
+				continue
 			}
 			tags, total, err := hub.tags(ctx, ns.Name, repo.Name, opts.MaxTags)
 			if err != nil {
@@ -306,19 +340,11 @@ func readHistory(ctx context.Context, hub *hubClient, res *Result, opts Options)
 				if img == nil {
 					continue
 				}
-				ref := repo.Ref() + ":" + tg.Name
+				steps := make([]string, len(img.Layers))
 				for i, l := range img.Layers {
-					if res.RootDomain != "" && ns.Confidence != ConfHigh && MentionsDomain(l.Instruction, res.RootDomain) {
-						ns.Confidence = ConfHigh
-						ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("build step of %s names %s", ref, res.RootDomain))
-					}
-					for _, r := range TriageInstruction(l.Instruction) {
-						res.HistoryHits = append(res.HistoryHits, HistoryHit{
-							Image: ref, Digest: img.Digest, Step: i + 1, Rule: r.name,
-							Severity: r.severity, Instruction: MaskInstruction(l.Instruction),
-						})
-					}
+					steps[i] = l.Instruction
 				}
+				triageSteps(res, ns, repo.Ref()+":"+tg.Name, img.Digest, steps)
 			}
 		}
 	}

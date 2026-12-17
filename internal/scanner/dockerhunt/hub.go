@@ -165,6 +165,7 @@ func (c *hubClient) profile(ctx context.Context, ns string) (Profile, bool, erro
 
 // Repo is one public repository in a namespace.
 type Repo struct {
+	Registry    string `json:"registry,omitempty"` // empty for Docker Hub
 	Namespace   string `json:"namespace"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -174,7 +175,14 @@ type Repo struct {
 	StorageSize int64  `json:"storage_size,omitempty"`
 }
 
-func (r Repo) Ref() string { return r.Namespace + "/" + r.Name }
+// Ref is the image reference without a tag: "ns/name" on Docker Hub,
+// "ghcr.io/ns/name" or "quay.io/ns/name" elsewhere.
+func (r Repo) Ref() string {
+	if r.Registry == "" || r.Registry == RegDockerHub {
+		return r.Namespace + "/" + r.Name
+	}
+	return r.Registry + "/" + r.Namespace + "/" + r.Name
+}
 
 // repos lists a namespace's public repositories (up to max).
 func (c *hubClient) repos(ctx context.Context, ns string, max int) ([]Repo, int, error) {
