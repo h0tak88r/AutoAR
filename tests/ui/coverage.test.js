@@ -1,7 +1,7 @@
-// Coverage Map: every engagement as one compact row (its Tasks card joined
-// with what the agents tested), toggles for details, checklist, notes, hosts
-// and findings, a hand-off line for an agent in another session, and the
-// page escapes everything it draws.
+// Coverage Map: every engagement as a database row (its Tasks card joined with
+// what the agents tested) with cells you edit in place, views, a board, and a
+// side panel with the properties, what is blocked and why, the step table,
+// notes, hosts and findings. The page escapes everything it draws.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -31,7 +31,7 @@ const card = (extra) => ({
 
 const rows = [
   { key: 'k1', platform: 'h1', program: 'acme', name: 'Acme', card: card(), cells: 5, hosts: 2,
-    by_result: { clean: 2, finding: 1, partial: 1, blocked: 1 }, activity_at: 30 },
+    by_result: { clean: 2, finding: 1, partial: 1, blocked: 1 }, blocked: { 'second-account': 1 }, accounts: 2, activity_at: 30 },
   { key: 'ywh|beta', platform: 'ywh', program: 'beta', name: 'beta', card: null, cells: 1, hosts: 1,
     by_result: { retry: 1 }, activity_at: 20 },
   { key: 'k3', platform: 'bc', program: 'gamma', name: 'Gamma corp', card: card({ id: 'k3', name: 'Gamma corp', status: 'done', tags: ['web'] }),
@@ -40,11 +40,19 @@ const rows = [
 
 test('a row counts its checklist and what the agents tested', () => {
   const { testedCounts, checklistCounts, statusOf } = load('pages/coverage.js', 'CoveragePage');
-  assert.deepEqual(plain(testedCounts(rows[0])), { done: 3, open: 1, blocked: 1, total: 5 });
+  assert.deepEqual(plain(testedCounts(rows[0])), { done: 3, open: 1, blocked: 1, skipped: 0, total: 5 });
   assert.deepEqual(plain(checklistCounts(rows[0].card)), { done: 1, total: 2 });
   assert.deepEqual(plain(checklistCounts(null)), { done: 0, total: 0 });
   assert.equal(statusOf(rows[0]), 'in_progress');
-  assert.equal(statusOf(rows[1]), 'nocard');
+  assert.equal(statusOf(rows[1]), 'not_started', 'a program with no card yet is simply not started');
+});
+
+test('blocked tests are counted by what they wait on', () => {
+  const { blockedOf } = load('pages/coverage.js', 'CoveragePage');
+  assert.deepEqual(plain(blockedOf(rows[0])), [{ reason: 'second-account', n: 1 }]);
+  const old = { by_result: { blocked: 5 }, blocked: { waf: 1, mfa: 3 } };
+  assert.deepEqual(plain(blockedOf(old)), [{ reason: 'mfa', n: 3 }, { reason: '', n: 1 }, { reason: 'waf', n: 1 }], 'blocked before reasons existed: no reason');
+  assert.deepEqual(plain(blockedOf(rows[2])), []);
 });
 
 test('rows filter by status, platform and search', () => {
@@ -53,7 +61,8 @@ test('rows filter by status, platform and search', () => {
   assert.deepEqual(keys({}), ['k1', 'ywh|beta'], 'not done by default');
   assert.deepEqual(keys({ status: 'all' }), ['k1', 'ywh|beta', 'k3']);
   assert.deepEqual(keys({ status: 'done' }), ['k3']);
-  assert.deepEqual(keys({ status: 'nocard' }), ['ywh|beta']);
+  assert.deepEqual(keys({ status: 'not_started' }), ['ywh|beta']);
+  assert.deepEqual(keys({ status: 'all', needs: true }), ['k1'], 'Blocked only');
   assert.deepEqual(keys({ status: 'all', platform: 'ywh' }), ['ywh|beta']);
   assert.deepEqual(keys({ status: 'all', q: 'WEB' }), ['k3'], 'tags are searched');
   assert.deepEqual(keys({ status: 'all', q: 'yeswehack' }), ['ywh|beta'], 'platform names are searched');
@@ -83,36 +92,75 @@ test('the hand-off tells an agent how to continue from the checklist', () => {
   assert.match(agentHandoff(rows[1], ''), /tasks action=get id=ywh\|beta/);
 });
 
-test('a row is one compact line that escapes what it shows', () => {
+test('a row is one table line with cells you change in place, and it escapes what it shows', () => {
   const { rowHTML } = load('pages/coverage.js', 'CoveragePage');
   const evil = { ...rows[0], name: '<img src=x onerror=alert(1)>', program: '"><svg onload=alert(1)>' };
   const html = rowHTML(evil);
   assert.doesNotMatch(html, /<img|<svg/);
   assert.match(html, /&lt;img/);
-  assert.match(html, /data-eg="toggle"/);
-  assert.match(html, /aria-expanded="false"/);
+  assert.match(html, /data-eg="open" data-key="k1"/);
+  assert.match(html, /<select data-eg-field="status" data-key="k1">/);
+  assert.match(html, /<select data-eg-field="priority" data-key="k1">/);
   assert.match(html, />1\/2</, 'checklist progress');
   assert.match(html, /HackerOne/);
-  assert.match(rowHTML(rows[1]), /No card/);
+  assert.match(html, /2nd account <b>1<\/b>/, 'Blocked on says why');
+  assert.match(html, /3 done/);
+  const nocard = rowHTML(rows[1]);
+  assert.doesNotMatch(nocard, /No card/i);
+  assert.match(nocard, /data-s="not_started"/);
 });
 
-test('an opened row shows its toggles: details, checklist, notes, hosts, findings', () => {
+test('views set the filters, sort, grouping and layout', () => {
   const page = load('pages/coverage.js', 'CoveragePage');
-  page._state.expanded.add('k1');
-  ['details', 'checklist', 'notes'].forEach((s) => page._state.sections.add(`k1:${s}`));
-  const full = card({ entries: [{ id: 'n1', kind: 'note', text: '<b>hi</b>', at: '2026-12-01T00:00:00Z' }] });
-  // The list sends a summary; the whole card loads when the row opens.
+  page.applyView('needs');
+  assert.equal(page._state.needs, true);
+  assert.equal(page._state.sort.key, 'blocked');
+  page.applyView('board');
+  assert.equal(page._state.layout, 'board');
+  assert.equal(page._state.status, 'all');
+  page.applyView('nope');
+  assert.equal(page._state.view, 'active');
+  assert.equal(page._state.layout, 'table');
+  const keys = (rs) => rs.map((r) => r.key);
+  assert.deepEqual(keys(page.sortRows(rows, { key: 'name', dir: 'asc' })), ['k1', 'ywh|beta', 'k3']);
+  assert.deepEqual(keys(page.sortRows(rows, { key: 'blocked', dir: 'desc' }))[0], 'k1');
+  assert.deepEqual(plain(page.groupRows(rows, 'platform').map((g) => g.label)), ['Bugcrowd', 'HackerOne', 'YesWeHack']);
+  const st = plain(page.groupRows(rows, 'status').map((g) => [g.key, g.rows.length]));
+  assert.deepEqual(st, [['not_started', 1], ['in_progress', 1], ['on_hold', 0], ['done', 1]]);
+  assert.match(page.boardHTML(rows), /data-drop="done"/);
+});
+
+test('the side panel shows properties, what needs you, and the step table', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  page._state.peek = 'k1';
+  ['needs', 'work', 'notes', 'hosts'].forEach((s) => page._state.sections.add(`k1:${s}`));
+  const full = card({ entries: [{ id: 'n1', kind: 'note', text: '<b>hi</b>', at: '2026-12-01T00:00:00Z' }],
+    checklist: [{ id: 's1', text: 'Map the app', done: true }, { id: 's2', text: '<i>IDOR</i>', done: false, status: 'blocked', priority: 'high', who: 'claude', note: 'needs 2nd org', finding_ids: [7] }] });
   const row = { ...rows[0], card: plain(page.summaryOf(full)) };
-  assert.match(page.rowHTML(row), /Loading the steps/);
-  assert.match(page.rowHTML(row), /Loading the notes/);
+  assert.match(page.peekHTML(row), /Loading the steps/, 'the whole card loads when the panel opens');
+  assert.match(page.peekHTML(row), /Loading the blocked tests/);
   page._state.cards.k1 = full;
-  const html = page.rowHTML(row);
-  for (const t of ['Details', 'Checklist', 'Notes', 'Hosts', 'Findings']) assert.match(html, new RegExp(`eg-sec-title">${t}<`));
+  page._state.maps.k1 = { summary: { hosts: 1, tested_hosts: 1 }, hosts: [{ host: 'a.acme.com', cells: [
+    { id: 9, class: 'idor', area: '/api/orders', result: 'blocked', reason: 'second-account', detail: 'needs a <b>second</b> account', updated_at: 5 },
+    { id: 10, class: 'xss', result: 'clean', updated_at: 4 }] }] };
+  const html = page.peekHTML(row);
+  for (const t of ['Needs you: 1 blocked test', 'Steps and tests', 'Notes', 'Hosts', 'Findings']) assert.match(html, new RegExp(`eg-sec-title">${t}<`));
+  assert.match(html, /data-eg-field="name" data-key="k1"/, 'the title is editable');
+  assert.match(html, /data-eg-field="due_date"/);
+  assert.match(html, /2 saved/, 'test accounts');
+  assert.match(html, /Needs a 2nd account/);
+  assert.match(html, /data-eg="resolve" data-id="9"/);
+  assert.match(html, /data-eg="skip" data-id="9"/);
   assert.match(html, /data-eg="tick" data-id="k1" data-item="s1" checked/);
+  assert.match(html, /data-step-field="status" data-id="k1" data-item="s2"/);
+  assert.match(html, /data-s="blocked"/);
+  assert.match(html, /value="needs 2nd org"/);
+  assert.match(html, /data-eg="step-findings" data-id="k1" data-item="s2" data-ids="7"/);
   assert.match(html, /data-eg-form="step"/);
   assert.match(html, /data-eg="handoff"/);
   assert.match(html, /<code class="eg-id">k1<\/code>/);
-  assert.doesNotMatch(html, /<b>hi<\/b>/);
+  assert.match(html, /name="reason"/, 'the record form asks why a test is blocked');
+  assert.doesNotMatch(html, /<b>hi<\/b>|<i>IDOR<\/i>|<b>second<\/b>/);
 });
 
 test('the list carries summaries: counts in place of the checklist, notes and findings', () => {
@@ -149,20 +197,25 @@ test('Remove says what it deletes and what stays', () => {
   assert.match(both, /its Tasks card \(2 steps, 0 notes\) and the 5 tests the agents recorded on acme/);
   assert.match(both, /Findings stay/);
   assert.match(page.removeText(rows[1]), /This deletes the 1 test the agents recorded on beta\./);
-  page._state.expanded.add('k1');
-  page._state.sections.add('k1:details');
-  assert.match(page.rowHTML(rows[0]), /data-eg="remove" data-key="k1"/);
+  page._state.peek = 'k1';
+  assert.match(page.peekHTML(rows[0]), /data-eg="remove" data-key="k1"/);
 });
 
-test('the page has no program picker or matrix, and its rows are a compact grid', () => {
+test('the page has no program picker or matrix, and its rows are a table', () => {
   const js = read('pages/coverage.js');
   assert.doesNotMatch(js, /cv-program|matrixHTML|cv-matrix/);
   assert.match(js, /\/api\/engagements/);
   assert.match(js, /\/api\/engagements\/step\/check/, 'one step at a time, not the whole list');
   assert.match(js, /\/api\/engagements\/card\?id=/, 'the whole card loads when a row opens');
+  assert.match(js, /\/api\/engagements\/step\/update/, 'step status, priority, who and note are edited in place');
+  assert.match(js, /\/api\/engagements\/step\/move/, 'steps are dragged to reorder');
+  assert.match(js, /\/api\/coverage\/cells\/\$\{[^}]+\}\/skip/, "Won't do");
   const css = read('styles.css');
-  assert.match(css, /\.eg-head, \.eg-row \{[^}]*grid-template-columns/);
+  assert.match(css, /\.eg-tbl \{/);
+  assert.match(css, /\.eg-namecell \{[^}]*position: sticky/);
+  assert.match(css, /\.eg-peek \{/);
   assert.match(css, /\.eg-sec > summary/);
+  assert.match(css, /\.cv-r-skipped/);
 });
 
 test('Coverage Map is a member-visible Workspace page with its own route', () => {

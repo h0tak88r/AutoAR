@@ -25,16 +25,21 @@ import (
 )
 
 type engagementRow struct {
-	Key        string          `json:"key"` // card id, or "platform|program" when the program has no card yet
-	Platform   string          `json:"platform"`
-	Program    string          `json:"program,omitempty"` // handle the coverage map is keyed by
-	Name       string          `json:"name"`
-	Card       *engagementCard `json:"card,omitempty"`
-	Cells      int             `json:"cells"`
-	Hosts      int             `json:"hosts"` // hosts with at least one cell
-	ByResult   map[string]int  `json:"by_result"`
-	CoverageAt int64           `json:"coverage_at,omitempty"`
-	ActivityAt int64           `json:"activity_at"`
+	Key      string          `json:"key"` // card id, or "platform|program" when the program has no card yet
+	Platform string          `json:"platform"`
+	Program  string          `json:"program,omitempty"` // handle the coverage map is keyed by
+	Name     string          `json:"name"`
+	Card     *engagementCard `json:"card,omitempty"`
+	Cells    int             `json:"cells"`
+	Hosts    int             `json:"hosts"` // hosts with at least one cell
+	ByResult map[string]int  `json:"by_result"`
+	// Blocked counts the blocked tests by what they wait on (reason; "" =
+	// recorded before reasons were required).
+	Blocked map[string]int `json:"blocked"`
+	// Accounts is how many test accounts are saved for the program.
+	Accounts   int   `json:"accounts"`
+	CoverageAt int64 `json:"coverage_at,omitempty"`
+	ActivityAt int64 `json:"activity_at"`
 
 	platforms []string // the platform spellings its cells were recorded under ("" included)
 }
@@ -159,6 +164,9 @@ func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []eng
 			for res, n := range st.ByResult {
 				r.ByResult[res] += n
 			}
+			for why, n := range st.Blocked {
+				r.Blocked[why] += n
+			}
 			if st.UpdatedAt > r.CoverageAt {
 				r.CoverageAt = st.UpdatedAt
 			}
@@ -166,9 +174,12 @@ func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []eng
 			continue
 		}
 		r := engagementRow{Key: k, Platform: plat, Program: st.Program, Name: st.Program, Cells: st.Cells, Hosts: st.Hosts,
-			ByResult: map[string]int{}, CoverageAt: st.UpdatedAt, platforms: []string{st.Platform}}
+			ByResult: map[string]int{}, Blocked: map[string]int{}, CoverageAt: st.UpdatedAt, platforms: []string{st.Platform}}
 		for res, n := range st.ByResult {
 			r.ByResult[res] = n
+		}
+		for why, n := range st.Blocked {
+			r.Blocked[why] = n
 		}
 		if e := coverageTaskFor(list, plat, st.Program); e != nil && e.Kind != "task" {
 			r.Key, r.Name, r.Card = e.ID, e.Name, cardByID[e.ID]
@@ -182,7 +193,7 @@ func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []eng
 			continue
 		}
 		plat, prog := engagementProgramOf(e)
-		rows = append(rows, engagementRow{Key: e.ID, Platform: plat, Program: prog, Name: e.Name, Card: cardByID[e.ID], ByResult: map[string]int{}})
+		rows = append(rows, engagementRow{Key: e.ID, Platform: plat, Program: prog, Name: e.Name, Card: cardByID[e.ID], ByResult: map[string]int{}, Blocked: map[string]int{}})
 	}
 	for i := range rows {
 		r := &rows[i]
@@ -219,9 +230,16 @@ func apiListEngagements(c *gin.Context) {
 		taskRespondErr(c, err)
 		return
 	}
+	rows := engagementRows(taskListHidePrivate(list, !requestIsAdmin(c)), stats)
+	if accounts, err := db.TestAccountCountsByProgram(); err == nil {
+		for i := range rows {
+			rows[i].Accounts = accounts[strings.ToLower(rows[i].Program)]
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"engagements": engagementRows(taskListHidePrivate(list, !requestIsAdmin(c)), stats),
-		"statuses":    taskStatuses, "platforms": taskPlatforms,
+		"engagements": rows,
+		"statuses":    taskStatuses, "platforms": taskPlatforms, "priorities": taskPriorities,
+		"block_reasons": db.CoverageBlockReasons,
 	})
 }
 
@@ -523,4 +541,101 @@ func apiGetEngagementCard(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"card": taskViewFor(c, list[i])})
+}
+
+// POST /api/engagements/step/update {id, item, text?, status?, priority?,
+// who?, note?, finding_ids?} — edit one cell of the step table; the fields
+// left out stay as they are.
+func apiUpdateEngagementStep(c *gin.Context) {
+	var req struct {
+		ID       string   `json:"id"`
+		Item     string   `json:"item"`
+		Text     *string  `json:"text"`
+		Status   *string  `json:"status"`
+		Priority *string  `json:"priority"`
+		Who      *string  `json:"who"`
+		Note     *string  `json:"note"`
+		Findings *[]int64 `json:"finding_ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON"})
+		return
+	}
+	if req.Findings != nil {
+		ids, err := taskCheckFindings(*req.Findings)
+		if err != nil {
+			taskRespondErr(c, err)
+			return
+		}
+		req.Findings = &ids
+	}
+	e, err := taskMutate(strings.TrimSpace(req.ID), func(e *TaskEngagement, _ time.Time) error {
+		i, err := engagementStepIndex(e, strings.TrimSpace(req.Item))
+		if err != nil {
+			return err
+		}
+		it := e.Checklist[i]
+		if req.Text != nil {
+			if it.Text = taskClip(*req.Text, 300); it.Text == "" {
+				return taskBad("a step needs text")
+			}
+		}
+		if req.Status != nil {
+			if it.Status = *req.Status; strings.TrimSpace(it.Status) == "" {
+				it.Status = "todo"
+			}
+		} else if it.Done {
+			it.Status = "done"
+		}
+		if req.Priority != nil {
+			it.Priority = *req.Priority
+		}
+		if req.Who != nil {
+			it.Who = *req.Who
+		}
+		if req.Note != nil {
+			it.Note = *req.Note
+		}
+		if req.Findings != nil {
+			it.Findings = *req.Findings
+		}
+		if err := taskStepClean(&it); err != nil {
+			return err
+		}
+		e.Checklist[i] = it
+		return nil
+	})
+	engagementStepReply(c, e, err)
+}
+
+// POST /api/engagements/step/move {id, item, to} — move a step to position
+// to (0-based) in the table.
+func apiMoveEngagementStep(c *gin.Context) {
+	var req struct {
+		ID   string `json:"id"`
+		Item string `json:"item"`
+		To   int    `json:"to"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON"})
+		return
+	}
+	e, err := taskMutate(strings.TrimSpace(req.ID), func(e *TaskEngagement, _ time.Time) error {
+		i, err := engagementStepIndex(e, strings.TrimSpace(req.Item))
+		if err != nil {
+			return err
+		}
+		to := req.To
+		if to < 0 {
+			to = 0
+		}
+		if to >= len(e.Checklist) {
+			to = len(e.Checklist) - 1
+		}
+		it := e.Checklist[i]
+		rest := append(append([]TaskCheckItem(nil), e.Checklist[:i]...), e.Checklist[i+1:]...)
+		e.Checklist = append(append(append([]TaskCheckItem(nil), rest[:to]...), it), rest[to:]...)
+		return nil
+	})
+	engagementStepReply(c, e, err)
 }

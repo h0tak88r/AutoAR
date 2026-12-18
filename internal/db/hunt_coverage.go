@@ -21,17 +21,62 @@ import (
 // Coverage results. clean and finding are conclusions; partial (started, not
 // finished) and blocked (WAF, no account, out of time) are not. retry is a
 // blocked cell the operator cleared (added an account, lifted the WAF): it is
-// to be tested again.
+// to be tested again. skipped is a cell the operator decided not to test
+// (won't do): agents leave it alone.
 const (
 	CoverageClean   = "clean"
 	CoverageFinding = "finding"
 	CoveragePartial = "partial"
 	CoverageBlocked = "blocked"
 	CoverageRetry   = "retry"
+	CoverageSkipped = "skipped"
 )
 
 // CoverageResults lists the valid results, in display order.
-var CoverageResults = []string{CoverageClean, CoverageFinding, CoveragePartial, CoverageBlocked, CoverageRetry}
+var CoverageResults = []string{CoverageClean, CoverageFinding, CoveragePartial, CoverageBlocked, CoverageRetry, CoverageSkipped}
+
+// CoverageBlockReasons are what a blocked cell waits on. A blocked cell must
+// say which, so the operator sees at a glance what to unblock ("3 need a
+// second account") and the agents' free-text detail says the rest.
+var CoverageBlockReasons = []string{
+	"account",        // needs an account on the target
+	"second-account", // needs a second account (IDOR, sharing, roles)
+	"mfa",            // 2FA / OTP / phone or email verification
+	"waf",            // WAF, bot protection or rate limiting
+	"captcha",
+	"payment",  // a payment, a paid plan or KYC
+	"operator", // needs information or a decision from the operator
+	"tool",     // a tool or environment error
+	"other",
+}
+
+// NormalizeBlockReason maps what an agent writes ("2nd account", "WAF",
+// "second_account") to one of CoverageBlockReasons, or "" when it is none.
+func NormalizeBlockReason(s string) string {
+	r := NormalizeCoverageClass(s) // the same slug rules: lower case, dashes
+	switch r {
+	case "2nd-account", "second-user", "two-accounts", "victim-account":
+		r = "second-account"
+	case "no-account", "needs-account", "signup", "registration":
+		r = "account"
+	case "2fa", "otp", "sms", "verification", "email-verification", "phone-verification":
+		r = "mfa"
+	case "rate-limit", "ratelimit", "bot-protection", "cloudflare", "akamai":
+		r = "waf"
+	case "kyc", "paid-plan", "credit-card":
+		r = "payment"
+	case "needs-info", "info", "question", "scope", "decision":
+		r = "operator"
+	case "tool-error", "error", "timeout", "crash":
+		r = "tool"
+	}
+	for _, v := range CoverageBlockReasons {
+		if r == v {
+			return r
+		}
+	}
+	return ""
+}
 
 // coverageRank orders results by how much they say. A weaker result never
 // replaces a stronger one: "blocked" from a later agent must not erase the
@@ -39,7 +84,9 @@ var CoverageResults = []string{CoverageClean, CoverageFinding, CoveragePartial, 
 // retest replaces either with the other.
 // blocked and retry rank the same, so clearing a blocker replaces it and a
 // new block replaces the retry.
-var coverageRank = map[string]int{CoverageBlocked: 0, CoverageRetry: 0, CoveragePartial: 1, CoverageClean: 2, CoverageFinding: 2}
+// skipped ranks with partial: a later "blocked" does not undo the operator's
+// decision, while a real test result does.
+var coverageRank = map[string]int{CoverageBlocked: 0, CoverageRetry: 0, CoveragePartial: 1, CoverageSkipped: 1, CoverageClean: 2, CoverageFinding: 2}
 
 // ValidCoverageResult reports whether s is one of CoverageResults.
 func ValidCoverageResult(s string) bool {
@@ -55,6 +102,7 @@ type HuntCoverage struct {
 	Class    string `json:"class"`          // what was tested: idor, sqli, auth-bypass, recon, …
 	Result   string `json:"result"`
 	Detail   string `json:"detail,omitempty"`
+	Reason   string `json:"reason,omitempty"` // what a blocked cell waits on: one of CoverageBlockReasons
 	Program  string `json:"program,omitempty"`
 	Platform string `json:"platform,omitempty"`
 	Source   string `json:"source,omitempty"`  // who recorded it: an agent bus, mcp, manual
@@ -136,6 +184,8 @@ func huntCoverageDB() (triageConn, error) {
 				return nil, fmt.Errorf("hunt coverage schema: %w", err)
 			}
 		}
+		// Added after the table shipped; fails harmlessly once the column is there.
+		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN reason TEXT NOT NULL DEFAULT ''`)
 		huntCoverageReadyOn = dbInstance
 	}
 	return c, nil
@@ -160,12 +210,12 @@ func NormalizeCoverageClass(s string) string {
 	return truncateRunes(strings.Trim(b.String(), "-"), 60)
 }
 
-const huntCoverageCols = `id, host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at`
+const huntCoverageCols = `id, host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason`
 
 func scanHuntCoverage(r rowScanner, h *HuntCoverage) error {
 	var runs int64
 	if err := r.Scan(&h.ID, &h.Host, &h.Area, &h.Class, &h.Result, &h.Detail, &h.Program, &h.Platform,
-		&h.Source, &h.Agent, &h.Session, &runs, &h.FirstAt, &h.UpdatedAt); err != nil {
+		&h.Source, &h.Agent, &h.Session, &runs, &h.FirstAt, &h.UpdatedAt, &h.Reason); err != nil {
 		return err
 	}
 	h.Runs = int(runs)
@@ -192,6 +242,17 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 	if !ValidCoverageResult(in.Result) {
 		return nil, false, fmt.Errorf("result %q is not one of %s", in.Result, strings.Join(CoverageResults, "/"))
 	}
+	if in.Result == CoverageBlocked {
+		asked := in.Reason
+		if in.Reason = NormalizeBlockReason(asked); in.Reason == "" {
+			if strings.TrimSpace(asked) == "" {
+				return nil, false, fmt.Errorf("a blocked result needs a reason: one of %s (and say the rest in detail)", strings.Join(CoverageBlockReasons, "/"))
+			}
+			return nil, false, fmt.Errorf("reason %q is not one of %s", asked, strings.Join(CoverageBlockReasons, "/"))
+		}
+	} else {
+		in.Reason = "" // only a blocked cell waits on something
+	}
 	c, err := huntCoverageDB()
 	if err != nil {
 		return nil, false, err
@@ -216,9 +277,9 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 	}
 	created := false
 	if cur == nil {
-		err = c.exec(`INSERT INTO hunt_coverage (host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
-			in.Host, in.Area, in.Class, in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, now)
+		err = c.exec(`INSERT INTO hunt_coverage (host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason)
+			VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?)`,
+			in.Host, in.Area, in.Class, in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, now, in.Reason)
 		if err == nil {
 			created = true
 		} else if cur, _ = find(); cur == nil {
@@ -234,9 +295,9 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 			if in.Program == "" {
 				in.Program, in.Platform = cur.Program, cur.Platform
 			}
-			err = c.exec(`UPDATE hunt_coverage SET result = ?, detail = ?, program = ?, platform = ?, source = ?, agent = ?, session = ?,
+			err = c.exec(`UPDATE hunt_coverage SET result = ?, detail = ?, reason = ?, program = ?, platform = ?, source = ?, agent = ?, session = ?,
 				runs = runs + 1, updated_at = ? WHERE id = ?`,
-				in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, cur.ID)
+				in.Result, in.Detail, in.Reason, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, cur.ID)
 		}
 		if err != nil {
 			return nil, false, err
@@ -345,11 +406,14 @@ func GetHuntCoverage(id int64) (*HuntCoverage, error) {
 
 // CoverageProgramStat counts one program's cells.
 type CoverageProgramStat struct {
-	Platform  string         `json:"platform"`
-	Program   string         `json:"program"`
-	Cells     int            `json:"cells"`
-	Hosts     int            `json:"hosts"`
-	ByResult  map[string]int `json:"by_result"`
+	Platform string         `json:"platform"`
+	Program  string         `json:"program"`
+	Cells    int            `json:"cells"`
+	Hosts    int            `json:"hosts"`
+	ByResult map[string]int `json:"by_result"`
+	// Blocked counts the blocked cells by reason ("" = recorded before
+	// reasons were required).
+	Blocked   map[string]int `json:"blocked,omitempty"`
 	UpdatedAt int64          `json:"updated_at"`
 }
 
@@ -386,6 +450,24 @@ func CoveragePrograms() ([]CoverageProgramStat, error) {
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	err = c.query(`SELECT platform, program, reason, COUNT(*) FROM hunt_coverage
+		WHERE program <> '' AND result = ? GROUP BY platform, program, reason`, func(r rowScanner) error {
+		var platform, program, reason string
+		var n int64
+		if err := r.Scan(&platform, &program, &reason, &n); err != nil {
+			return err
+		}
+		if st := idx[strings.ToLower(platform)+"|"+strings.ToLower(program)]; st != nil {
+			if st.Blocked == nil {
+				st.Blocked = map[string]int{}
+			}
+			st.Blocked[reason] += int(n)
+		}
+		return nil
+	}, CoverageBlocked)
 	if err != nil {
 		return nil, err
 	}

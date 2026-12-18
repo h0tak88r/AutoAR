@@ -8,6 +8,7 @@ package api
 
 import (
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 
@@ -40,6 +41,7 @@ type coverageRowOut struct {
 	Area   string `json:"area,omitempty"`
 	Class  string `json:"class,omitempty"`
 	Result string `json:"result,omitempty"` // the result now stored
+	Reason string `json:"reason,omitempty"` // what a blocked result waits on
 	// Action: created | updated | kept (a stronger stored result stayed) | error.
 	Action string `json:"action"`
 	Error  string `json:"error,omitempty"`
@@ -63,7 +65,7 @@ func coverageRowFromArgs(m, defaults map[string]any) db.HuntCoverage {
 	}
 	h := db.HuntCoverage{
 		Host: pick("host"), Area: pick("area"), Class: pick("class"), Result: pick("result"),
-		Detail: argStr(m, "detail"), Program: pick("program"), Platform: pick("platform"),
+		Detail: argStr(m, "detail"), Reason: argStr(m, "reason"), Program: pick("program"), Platform: pick("platform"),
 		Source: pick("source"), Agent: pick("agent"), Session: pick("session"),
 	}
 	// An agent often gives only the URL it tested: take the host from it.
@@ -86,6 +88,8 @@ func mcpRecordCoverage(args map[string]any) map[string]any {
 	}
 	defaults, _ := args["defaults"].(map[string]any)
 	out := coverageRecordResult{Total: len(list), Rows: make([]coverageRowOut, 0, len(list))}
+	programs := map[string][2]string{} // the programs tested, each gets its engagement card
+	defer func() { coverageEnsureCards(programs) }()
 	for i, item := range list {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -106,7 +110,10 @@ func mcpRecordCoverage(args map[string]any) map[string]any {
 			out.Rows = append(out.Rows, coverageRowOut{Index: i, Host: in.Host, Area: in.Area, Class: in.Class, Action: "error", Error: err.Error()})
 			continue
 		}
-		r := coverageRowOut{Index: i, Host: row.Host, Area: row.Area, Class: row.Class, Result: row.Result}
+		r := coverageRowOut{Index: i, Host: row.Host, Area: row.Area, Class: row.Class, Result: row.Result, Reason: row.Reason}
+		if row.Program != "" {
+			programs[strings.ToLower(row.Platform+"|"+row.Program)] = [2]string{row.Platform, row.Program}
+		}
 		switch {
 		case created:
 			r.Action = "created"
@@ -141,7 +148,7 @@ func mcpListCoverage(args map[string]any) map[string]any {
 
 // coverageSummaryRank picks the result to show for a class tested in several
 // areas of one host: any finding wins, then clean, then the inconclusive ones.
-var coverageSummaryRank = map[string]int{db.CoverageBlocked: 0, db.CoverageRetry: 0, db.CoveragePartial: 1, db.CoverageClean: 2, db.CoverageFinding: 3}
+var coverageSummaryRank = map[string]int{db.CoverageBlocked: 0, db.CoverageRetry: 0, db.CoveragePartial: 1, db.CoverageSkipped: 1, db.CoverageClean: 2, db.CoverageFinding: 3}
 
 // coverageSummaryCap bounds how many cells one summary reads.
 const coverageSummaryCap = 5000
@@ -448,4 +455,15 @@ func mcpCoverageTodo(args map[string]any) map[string]any {
 		n += total
 	}
 	return mcpText(fmt.Sprintf("%d cell(s) need work — retry: the operator cleared the blocker (read detail), test again and record the result; partial: finish it; blocked: still blocked, skip unless you can get past it.\n%s", n, mcpJSON(out)))
+}
+
+// coverageEnsureCards gives each program that was just tested its engagement
+// card, so every row on the Coverage Map has a status to set and the Tasks
+// board lists the work. A failure only costs the card, never the record.
+func coverageEnsureCards(programs map[string][2]string) {
+	for _, pp := range programs {
+		if _, _, err := engagementEnsureCard(pp[0], pp[1]); err != nil {
+			log.Printf("[WARN] coverage: engagement card for %s|%s: %v", pp[0], pp[1], err)
+		}
+	}
 }

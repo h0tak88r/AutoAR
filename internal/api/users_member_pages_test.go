@@ -172,7 +172,7 @@ func TestMemberTaskAndCoverageWrites(t *testing.T) {
 		t.Errorf("member delete task = %d, want 200", w.Code)
 	}
 	w = req(t, r, http.MethodPost, "/api/coverage/cells", env.member,
-		map[string]any{"host": "app.example.com", "class": "idor", "result": db.CoverageBlocked, "detail": "WAF"})
+		map[string]any{"host": "app.example.com", "class": "idor", "result": db.CoverageBlocked, "reason": "waf", "detail": "Cloudflare challenge"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("member record coverage = %d %s", w.Code, w.Body.String())
 	}

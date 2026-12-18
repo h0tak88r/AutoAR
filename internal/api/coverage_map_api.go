@@ -363,6 +363,7 @@ type coverageCellReq struct {
 	Class    string `json:"class"`
 	Result   string `json:"result"`
 	Detail   string `json:"detail"`
+	Reason   string `json:"reason"`
 	Platform string `json:"platform"`
 	Program  string `json:"program"`
 }
@@ -380,13 +381,16 @@ func apiCoverageRecord(c *gin.Context) {
 		return
 	}
 	row, _, err := db.RecordHuntCoverage(db.HuntCoverage{
-		Host: req.Host, Area: req.Area, Class: req.Class, Result: res, Detail: req.Detail,
+		Host: req.Host, Area: req.Area, Class: req.Class, Result: res, Detail: req.Detail, Reason: req.Reason,
 		Program: strings.TrimSpace(req.Program), Platform: canonicalWatchPlatform(req.Platform),
 		Source: "manual", Agent: nonEmptyStr(currentUsername(c), "operator"),
 	})
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	if row.Program != "" {
+		coverageEnsureCards(map[string][2]string{"": {row.Platform, row.Program}})
 	}
 	c.JSON(http.StatusOK, gin.H{"cell": row})
 }
@@ -426,6 +430,52 @@ func apiCoverageResolve(c *gin.Context) {
 	}
 	row, _, err := db.RecordHuntCoverage(db.HuntCoverage{
 		Host: cell.Host, Area: cell.Area, Class: cell.Class, Result: db.CoverageRetry, Detail: detail,
+		Program: cell.Program, Platform: cell.Platform, Source: "manual", Agent: who, Session: cell.Session,
+	})
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"cell": row})
+}
+
+// POST /api/coverage/cells/:id/skip {note} — the operator decided a blocked
+// (or retry, or unfinished) cell will not be tested: agents leave it alone.
+func apiCoverageSkip(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cell id"})
+		return
+	}
+	var req struct {
+		Note string `json:"note"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	cell, err := db.GetHuntCoverage(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if cell == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cell not found"})
+		return
+	}
+	switch cell.Result {
+	case db.CoverageBlocked, db.CoverageRetry, db.CoveragePartial:
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "only an open cell (blocked, retry, in progress) can be skipped (this one is " + cell.Result + ")"})
+		return
+	}
+	who := nonEmptyStr(currentUsername(c), "operator")
+	detail := "Won't do — " + who
+	if n := strings.TrimSpace(req.Note); n != "" {
+		detail += ": " + n
+	}
+	if cell.Detail != "" {
+		detail += " (was " + cell.Result + ": " + cell.Detail + ")"
+	}
+	row, _, err := db.RecordHuntCoverage(db.HuntCoverage{
+		Host: cell.Host, Area: cell.Area, Class: cell.Class, Result: db.CoverageSkipped, Detail: detail,
 		Program: cell.Program, Platform: cell.Platform, Source: "manual", Agent: who, Session: cell.Session,
 	})
 	if err != nil {

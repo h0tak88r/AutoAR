@@ -51,7 +51,7 @@ func seedCoverage(t *testing.T) (blockedID int64) {
 	}
 	cells := []db.HuntCoverage{
 		{Host: "api.acme-corp.com", Area: "/v2/invoices/{id}", Class: "idor", Result: db.CoverageFinding},
-		{Host: "pay.acme-corp.com", Class: "idor", Result: db.CoverageBlocked, Detail: "needs a second account"},
+		{Host: "pay.acme-corp.com", Class: "idor", Result: db.CoverageBlocked, Reason: "second-account", Detail: "needs a second account"},
 		{Host: "app.acme-corp.com", Class: "xss", Result: db.CoveragePartial},
 	}
 	for _, c := range cells {
@@ -137,7 +137,7 @@ func TestCoverageResolveBlockerForRetry(t *testing.T) {
 		t.Fatalf("resolving a retry cell again: %d", code)
 	}
 	// An agent that hits the block again puts it back.
-	if row, _, _ := db.RecordHuntCoverage(db.HuntCoverage{Host: cell.Host, Class: cell.Class, Result: db.CoverageBlocked, Detail: "still 403"}); row.Result != db.CoverageBlocked {
+	if row, _, _ := db.RecordHuntCoverage(db.HuntCoverage{Host: cell.Host, Class: cell.Class, Result: db.CoverageBlocked, Reason: "waf", Detail: "still 403"}); row.Result != db.CoverageBlocked {
 		t.Fatalf("a new block did not replace retry: %s", row.Result)
 	}
 	if _, _, err := db.RecordHuntCoverage(db.HuntCoverage{Host: cell.Host, Class: cell.Class, Result: db.CoverageRetry}); err != nil {
