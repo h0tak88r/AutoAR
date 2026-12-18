@@ -1,4 +1,6 @@
-// scan-detail-manifest.js — Execution pipeline / manifest card rendering.
+// scan-detail-manifest.js — Execution pipeline card: one circle per phase
+// (or per nuclei template pass), coloured by state, with how many results it
+// produced so far. The scan's log stays in its own card (scan-log.js).
 // Exposes: window.ScanDetailManifest
 (() => {
  const esc = (s) => {
@@ -51,105 +53,167 @@
  return d.toLocaleTimeString();
  }
 
- function _moduleRow(m, scanId) {
- const mod = esc(m.module || m.name || 'unknown');
- const phaseKey = esc(m.phase_key || m.module || 'unknown');
- return `
- <tr class="manifest-row" data-module="${mod}" data-phase-key="${phaseKey}" data-scan-id="${esc(scanId)}" style="cursor:pointer">
- <td style="font-weight:600;font-size:13px">${mod}</td>
- <td><span class="badge ${manifestStatusBadge(m.status)}">${esc(m.status)}</span></td>
- <td style="font-family:monospace;font-size:12px;color:var(--text-muted)">${manifestArtifactLabel(m)}</td>
- <td style="font-size:11px;color:var(--text-muted)">${manifestStartedLabel(m)}</td>
- <td style="font-family:monospace;font-size:12px">${formatManifestDuration(m.duration_ms)}</td>
- </tr>
- <tr class="manifest-log-row" id="manifest-log-row-${phaseKey}" style="display:none;background:var(--bg-sunken)">
- <td colspan="5" style="padding:0;border:none">
- <div class="manifest-log-panel" id="manifest-log-panel-${phaseKey}" style="padding:12px 16px;max-height:400px;overflow:auto;font-family:var(--font-mono,monospace);font-size:12px">
- <div style="color:var(--text-muted)">Click to load logs…</div>
- </div>
- </td>
- </tr>`;
+ // The circle's state: done | running | paused | failed | skipped | pending.
+ function pipeState(status) {
+ const st = String(status || '').toLowerCase();
+ if (/completed|done|success/.test(st)) return 'done';
+ if (/paused|cancelling/.test(st)) return 'paused';
+ if (/running|starting|queued|active/.test(st)) return 'running';
+ if (/failed|error|cancel/.test(st)) return 'failed';
+ if (/skipped|not_started/.test(st)) return 'skipped';
+ return 'pending';
  }
 
- async function loadModuleLogs(scanId, module, container) {
- container.innerHTML = '<div style="color:var(--text-muted);padding:8px 0">Loading logs…</div>';
- try {
- const resp = await apiFetch(`/api/scans/${encodeURIComponent(scanId)}/logs?module=${encodeURIComponent(module)}`);
- const lines = Array.isArray(resp?.lines) ? resp.lines : [];
- if (!lines.length) {
- container.innerHTML = '<div style="color:var(--text-muted);padding:8px 0">No logs captured for this phase yet.</div>';
- return;
- }
- const html = lines.map((ln) => {
- const ts = ln.timestamp ? new Date(ln.timestamp).toLocaleTimeString() : '';
- const level = String(ln.level || 'info').toLowerCase();
- let color = 'var(--text-secondary)';
- if (level === 'error' || level === 'fatal' || level === 'panic') color = '#ef4444';
- else if (level === 'warn' || level === 'warning') color = '#f59e0b';
- else if (level === 'debug') color = '#a3a3a3';
- else if (level === 'info') color = '#22c55e';
- const msg = esc(ln.message || '');
- const fields = ln.fields && Object.keys(ln.fields).length
- ? ' <span style="color:var(--text-muted);font-size:11px">' + esc(JSON.stringify(ln.fields)) + '</span>'
- : '';
- return `<div style="padding:3px 0;border-bottom:1px solid var(--border)"><span style="color:var(--text-muted);font-size:11px;margin-right:8px">${esc(ts)}</span><span style="color:${color};font-weight:600;margin-right:8px">${esc(level.toUpperCase())}</span><span style="color:var(--text-primary)">${msg}</span>${fields}</div>`;
- }).join('');
- container.innerHTML = html;
- } catch (e) {
- container.innerHTML = `<div style="color:var(--accent-red);padding:8px 0">Failed to load logs: ${esc(e.message || String(e))}</div>`;
- }
+ const ICONS = {
+ done: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+ failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+ skipped: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+ paused: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5v7M10 4.5v7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+ };
+
+ const resultsLabel = (n) => `${n} result${n === 1 ? '' : 's'}`;
+
+ // A short duration for a circle: 3h 10m, 50m, 5m 3s, 12s.
+ function shortDuration(ms) {
+ const sec = Math.floor(Number(ms || 0) / 1000);
+ if (!Number.isFinite(sec) || sec <= 0) return '';
+ const h = Math.floor(sec / 3600);
+ const m = Math.floor((sec % 3600) / 60);
+ if (h > 0) return m ? `${h}h ${m}m` : `${h}h`;
+ if (m >= 10) return `${m}m`;
+ if (m > 0) return sec % 60 ? `${m}m ${sec % 60}s` : `${m}m`;
+ return `${sec}s`;
  }
 
- function wireManifestRowClicks(root) {
- if (!root) return;
- root.querySelectorAll('.manifest-row').forEach((row) => {
- row.onclick = null; // ensure idempotent
- row.addEventListener('click', async () => {
- const scanId = row.getAttribute('data-scan-id');
- const phaseKey = row.getAttribute('data-phase-key');
- const logRow = document.getElementById(`manifest-log-row-${phaseKey}`);
- const panel = document.getElementById(`manifest-log-panel-${phaseKey}`);
- if (!logRow || !panel) return;
-
- const isOpen = logRow.style.display !== 'none';
- // Close any open log rows first
- root.querySelectorAll('.manifest-log-row').forEach((r) => { r.style.display = 'none'; });
-
- if (!isOpen) {
- logRow.style.display = 'table-row';
- // Load logs only on first open
- if (panel.dataset.loaded !== '1') {
- panel.dataset.loaded = '1';
- await loadModuleLogs(scanId, phaseKey, panel);
- }
- }
- });
+ // One node per phase. A node: label, status, started time, duration in ms,
+ // results so far (null when unknown) and its files (for the tooltip).
+ function moduleNodes(modules, results) {
+ const byModule = (results && results.by_module) || {};
+ return modules.map((m) => {
+ const key = m.phase_key || m.module || '';
+ const known = Object.prototype.hasOwnProperty.call(byModule, key);
+ return {
+ label: m.module || m.name || 'unknown',
+ status: m.status || 'pending',
+ started: manifestStartedLabel(m),
+ durationMs: Number(m.duration_ms || 0),
+ results: known ? Number(byModule[key] || 0) : null,
+ files: Array.isArray(m.output_files) ? m.output_files : [],
+ fallback: manifestArtifactLabel(m),
+ };
  });
  }
 
- function renderScanManifestCard(manifest, scan) {
+ // One node per nuclei template pass.
+ function stepNodes(steps) {
+ const now = Date.now() / 1000;
+ return steps.map((s) => {
+ const started = Number(s.started_at || 0);
+ const finished = Number(s.finished_at || 0);
+ let durationMs = 0;
+ if (started && finished >= started) durationMs = (finished - started) * 1000;
+ else if (started && pipeState(s.status) === 'running') durationMs = (now - started) * 1000;
+ return {
+ label: s.label || s.key || 'step',
+ status: s.status || 'pending',
+ started: started ? new Date(started * 1000).toLocaleTimeString() : '—',
+ durationMs,
+ results: Number(s.results || 0),
+ files: s.source ? [s.source] : [],
+ fallback: '',
+ };
+ });
+ }
+
+ function nodeHTML(n, i) {
+ const state = pipeState(n.status);
+ const dot = ICONS[state] || `<span class="pipe-num">${i + 1}</span>`;
+ let meta = '';
+ if (n.results !== null && n.results !== undefined) {
+ if (n.results > 0 || state === 'done' || state === 'running') meta = resultsLabel(n.results);
+ } else if (n.fallback && state !== 'pending') {
+ meta = n.fallback;
+ }
+ const time = n.durationMs > 0 && state !== 'pending' && state !== 'skipped' ? shortDuration(n.durationMs) : '';
+ const tip = [
+ `${n.label}: ${n.status}`,
+ n.started !== '—' ? `Started ${n.started}` : '',
+ n.durationMs > 0 ? `Took ${formatManifestDuration(n.durationMs)}` : '',
+ n.files.length ? `Files: ${n.files.join(', ')}` : '',
+ ].filter(Boolean).join('\n');
+ const hot = n.results > 0 ? ' pipe-hot' : '';
+ return `<li class="pipe-node${hot}" data-state="${state}" title="${esc(tip)}">
+ <span class="pipe-dot">${dot}</span>
+ <span class="pipe-label">${esc(n.label)}</span>
+ <span class="pipe-status">${esc(String(n.status).toLowerCase())}</span>
+ <span class="pipe-meta">${esc(meta || ' ')}</span>
+ <span class="pipe-time">${esc(time || ' ')}</span>
+ </li>`;
+ }
+
+ function trackHTML(nodes, extraClass) {
+ return `<ol class="pipe-track${extraClass ? ' ' + extraClass : ''}">${nodes.map(nodeHTML).join('')}</ol>`;
+ }
+
+ // The card body: a progress bar, the phases, and a nuclei scan's template
+ // passes (as the main track for a nuclei scan, under the phases otherwise).
+ function pipelineBody(manifest, extras) {
+ const modules = Array.isArray(manifest?.modules) ? manifest.modules : [];
+ const steps = Array.isArray(extras?.steps) ? extras.steps : [];
+ const results = extras?.results || null;
+ const main = steps.length && modules.length <= 1 ? stepNodes(steps) : moduleNodes(modules, results);
+ const sub = steps.length && modules.length > 1 ? stepNodes(steps) : [];
+ const finished = main.filter((n) => /done|failed|skipped/.test(pipeState(n.status))).length;
+ const pct = main.length ? Math.round((finished / main.length) * 100) : 0;
+ const unit = steps.length && modules.length <= 1 ? 'passes' : 'phases';
+ const summary = `${main.filter((n) => pipeState(n.status) === 'done').length} of ${main.length} ${unit} done`
+ + (results && Number(results.total) > 0 ? ` · ${resultsLabel(Number(results.total))}` : '');
+ const body = `<div class="pipe-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div>
+ ${main.length ? trackHTML(main) : '<div class="pipe-empty">Waiting for the first phase to start…</div>'}
+ ${sub.length ? `<div class="pipe-sub-title">Nuclei template passes</div>${trackHTML(sub, 'pipe-track-sub')}` : ''}`;
+ return { body, summary };
+ }
+
+ function renderScanManifestCard(manifest, scan, extras) {
  const modules = Array.isArray(manifest?.modules) ? manifest.modules : [];
  const scanStatus = scan?.status || scan?.Status || '';
  const isActive = /running|starting|paused|cancelling/i.test(scanStatus);
- const scanId = scan?.scan_id || scan?.ScanID || '';
 
  if (!modules.length && !isActive) return '';
 
+ const { body, summary } = pipelineBody(manifest, extras);
  return `
- <div class="modern-card" style="margin-bottom:20px">
+ <div class="modern-card pipe-card" style="margin-bottom:20px">
  <div class="card-header" style="cursor:pointer" onclick="const b=this.nextElementSibling; b.style.display=b.style.display==='none'?'block':'none'">
  <div class="card-title"><span class="card-title-icon"></span>Execution Pipeline</div>
- <div style="font-size:11px;color:var(--text-muted)">${modules.length} phases documented · click any row for logs</div>
+ <div class="pipe-summary" id="scan-manifest-summary">${esc(summary)}</div>
  </div>
- <div class="card-body" style="padding:0;display:block">
- <table class="dashboard-table" style="width:100%">
- <thead><tr><th>Phase</th><th>Status</th><th>Artifacts</th><th>Started</th><th>Duration</th></tr></thead>
- <tbody id="scan-manifest-tbody">
- ${modules.map((m) => _moduleRow(m, scanId)).join('')}
- </tbody>
- </table>
+ <div class="card-body pipe-body" id="scan-manifest-pipe" style="display:block">
+ ${body}
  </div>
  </div>`;
+ }
+
+ // The circles wrap into rows; the first circle of a row has no line back
+ // to the end of the row above.
+ function markRowStarts(root) {
+ if (!root || typeof root.querySelectorAll !== 'function') return;
+ root.querySelectorAll('.pipe-track').forEach((track) => {
+ let top = null;
+ track.querySelectorAll('.pipe-node').forEach((node) => {
+ node.classList.toggle('pipe-row-start', top !== null && node.offsetTop !== top);
+ top = node.offsetTop;
+ });
+ });
+ }
+
+ // Lays out the card's rows now and again whenever its width changes.
+ function wireManifestRowClicks(root) {
+ if (!root || typeof root.querySelectorAll !== 'function') return;
+ markRowStarts(root);
+ if (root._pipeObserver || typeof ResizeObserver !== 'function') return;
+ root._pipeObserver = new ResizeObserver(() => markRowStarts(root));
+ root._pipeObserver.observe(root);
  }
 
  async function fetchScanManifest(scanId) {
@@ -160,16 +224,20 @@
  }
  }
 
+ // Re-draws the card from a fresh manifest and returns the response, whose
+ // results.last_id tells the scan page whether new results arrived.
  async function refreshScanManifestCard(scanId, scan) {
  const resp = await fetchScanManifest(scanId);
- if (!resp || !resp.manifest) return;
- const modules = Array.isArray(resp.manifest.modules) ? resp.manifest.modules : [];
- const scanIdVal = scan?.scan_id || scan?.ScanID || '';
- const tbody = document.getElementById('scan-manifest-tbody');
- if (tbody) {
- tbody.innerHTML = modules.map((m) => _moduleRow(m, scanIdVal)).join('');
- wireManifestRowClicks(tbody.closest('.modern-card'));
+ if (!resp || !resp.manifest) return resp;
+ const pipe = document.getElementById('scan-manifest-pipe');
+ if (pipe) {
+ const { body, summary } = pipelineBody(resp.manifest, resp);
+ pipe.innerHTML = body;
+ wireManifestRowClicks(pipe.closest('.pipe-card') || pipe);
+ const sum = document.getElementById('scan-manifest-summary');
+ if (sum) sum.textContent = summary;
  }
+ return resp;
  }
 
  window.ScanDetailManifest = {
@@ -177,6 +245,7 @@
  manifestStatusBadge,
  manifestArtifactLabel,
  manifestStartedLabel,
+ pipeState,
  renderScanManifestCard,
  fetchScanManifest,
  refreshScanManifestCard,

@@ -95,6 +95,7 @@ func IndexExistingResultFile(scanID, path string) (*db.ScanArtifact, error) {
 			return nil, err
 		}
 	}
+	notifyResultFile(artifact.ScanID, path)
 	return artifact, nil
 }
 

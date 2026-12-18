@@ -175,7 +175,7 @@ var mcpTools = []mcpTool{
 		Description: "One scan row by scan_id (status, command, timestamps). A queued scan carries `queue` (its position and the slot count). Nuclei scans also carry the template(s) they ran: id, name, severity and the YAML source.",
 		InputSchema: obj(map[string]any{"scan_id": strProp("scan id")}, "scan_id")},
 	{Name: "scan_results",
-		Description: "Raw scan hits straight from the on-disk result JSONL (disk-truth: never the parsed API). Optional template substring filter; returns host, matched-at, template id/name, capped rows + total count. For a csp_gadget scan: hosts ranked top/high/medium/low with the CSP line, matched script URLs, gadget probe responses and a hunt_hint (template filters on tier, host or signal) — candidates, not findings.",
+		Description: "A scan's results, including a running scan's results so far (nuclei findings are stored the moment they match). Global sweeps read their on-disk JSONL hits; other scans return their stored result rows with severity, module and source file, plus the scan status. Optional template substring filter (template id/name, or finding text); returns capped rows + total count. For a csp_gadget scan: hosts ranked top/high/medium/low with the CSP line, matched script URLs, gadget probe responses and a hunt_hint (template filters on tier, host or signal) — candidates, not findings.",
 		InputSchema: obj(map[string]any{
 			"scan_id":  strProp("scan id"),
 			"template": strProp("optional substring filter on template id/name"),
@@ -1806,7 +1806,9 @@ func mcpScanResults(args map[string]any) map[string]any {
 		}
 	}
 	if len(files) == 0 {
-		return mcpErr(fmt.Errorf("no result files on disk for %s (scan may have no results dir)", scanID))
+		// Every other scan: its stored rows, which a running scan fills as it
+		// finds results (nuclei writes each finding the moment it matches).
+		return mcpStoredScanResults(scanID, tpl, limit)
 	}
 	type hit struct {
 		Host      string `json:"host"`

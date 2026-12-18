@@ -80,7 +80,8 @@ func apiGetScanManifest(c *gin.Context) {
 					}
 				}
 			}
-			c.JSON(http.StatusOK, gin.H{"scan_id": scanID, "manifest": m})
+			results, steps := manifestLiveFields(scanID, m.Modules)
+			c.JSON(http.StatusOK, gin.H{"scan_id": scanID, "manifest": m, "results": results, "steps": steps})
 			return
 		}
 	}
@@ -115,7 +116,8 @@ func apiGetScanManifest(c *gin.Context) {
 	if rec.CompletedAt != nil {
 		manifest.CompletedAt = *rec.CompletedAt
 	}
-	c.JSON(http.StatusOK, gin.H{"scan_id": scanID, "manifest": manifest, "generated": true})
+	results, steps := manifestLiveFields(scanID, manifest.Modules)
+	c.JSON(http.StatusOK, gin.H{"scan_id": scanID, "manifest": manifest, "generated": true, "results": results, "steps": steps})
 }
 
 // GET /api/scans/:id/logs?module= — per-module phase logs for a scan.
@@ -1856,6 +1858,39 @@ func parseOversizedJSONLFile(path, module, category string, maxRows int) []parse
 	return out
 }
 
+// finishParsedRow drops noise rows and fills a row's empty columns.
+func finishParsedRow(r parsedFinding) (parsedFinding, bool) {
+	if isNoiseFinding(r.Finding, r.Target) {
+		return r, false
+	}
+	if strings.TrimSpace(r.Target) == "" {
+		r.Target = "—"
+	}
+	if strings.TrimSpace(r.Severity) == "" {
+		r.Severity = "—"
+	}
+	if strings.TrimSpace(r.Finding) == "" {
+		r.Finding = "—"
+	}
+	return r, true
+}
+
+// parseJSONLLine parses one line of a JSONL result file exactly as
+// parseArtifactFindings parses it inside the whole file, so a line stored
+// while the tool ran and the same line read from the finished file are the
+// same row.
+func parseJSONLLine(line []byte, module string) (parsedFinding, bool) {
+	trimmed := strings.TrimSpace(string(line))
+	if !strings.HasPrefix(trimmed, "{") {
+		return parsedFinding{}, false
+	}
+	var obj map[string]interface{}
+	if json.Unmarshal([]byte(trimmed), &obj) != nil {
+		return parsedFinding{}, false
+	}
+	return finishParsedRow(parseFindingFromObject(obj, module))
+}
+
 func parseArtifactFindings(raw []byte, module, category string, maxRows int) []parsedFinding {
 	if maxRows < 1 {
 		maxRows = 1
@@ -1865,19 +1900,9 @@ func parseArtifactFindings(raw []byte, module, category string, maxRows int) []p
 		if len(out) >= maxRows {
 			return
 		}
-		if isNoiseFinding(r.Finding, r.Target) {
-			return
+		if r, ok := finishParsedRow(r); ok {
+			out = append(out, r)
 		}
-		if strings.TrimSpace(r.Target) == "" {
-			r.Target = "—"
-		}
-		if strings.TrimSpace(r.Severity) == "" {
-			r.Severity = "—"
-		}
-		if strings.TrimSpace(r.Finding) == "" {
-			r.Finding = "—"
-		}
-		out = append(out, r)
 	}
 
 	// Try JSON first.
@@ -2117,9 +2142,22 @@ var parsedRawSuperseded = map[string]string{
 	"cf1016-dangling.txt": "__pipeline_input__",
 }
 
-// collectParsedRows parses a scan's local result files into unified rows —
-// the same rows the scan page shows. section: all | vulnerability | recon.
+// collectParsedRows returns a scan's unified rows — the same rows the scan
+// page shows. section: all | vulnerability | recon. Rows come from the
+// scan's stored results (live rows included), after storing any result file
+// that changed; without the store it parses the files as before.
 func collectParsedRows(scanID, section string, limit int) ([]parsedFinding, error) {
+	if err := syncScanResults(scanID); err == nil {
+		if rows, err := storedParsedRows(scanID, section, limit); err == nil {
+			return dedupeParsedRows(rows), nil
+		}
+	}
+	return collectParsedRowsFromFiles(scanID, section, limit)
+}
+
+// collectParsedRowsFromFiles parses a scan's local result files into unified
+// rows on every call.
+func collectParsedRowsFromFiles(scanID, section string, limit int) ([]parsedFinding, error) {
 	// Use local files instead of artifact DB
 	entries, err := listLocalFiles(scanID)
 	if err != nil {

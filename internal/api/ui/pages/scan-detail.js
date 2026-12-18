@@ -233,10 +233,14 @@
  </div>`
  : '';
 
- const manifestCard = renderScanManifestCard(manifestResp?.manifest || null, scan);
+ const manifestCard = renderScanManifestCard(manifestResp?.manifest || null, scan, manifestResp);
+ // Results stored so far: a running scan has rows before it has files.
+ const liveTotal = Number(manifestResp?.results?.total || 0);
+ window._scanDetailLastResultId = Number(manifestResp?.results?.last_id || 0);
+ const showResults = files.length > 0 || liveTotal > 0 || stillRunning;
 
  let emptyBanner = '';
- if (!files.length) {
+ if (!showResults) {
  let emptyMsg;
  if (finishedOk) {
  emptyMsg = `<div class="scan-no-results-banner">${esc(scanNoArtifactsMessage(st, target))}</div>
@@ -252,7 +256,7 @@
  }
 
  let html;
- if (!files.length) {
+ if (!showResults) {
  html = `
  <div class="scan-detail-modern">
  ${zipBanner}
@@ -272,7 +276,10 @@
  <div class="modern-card">
  <div class="card-header">
  <div class="card-title"><span class="card-title-icon"></span>Results</div>
+ <div style="display:flex;align-items:center;gap:8px">
+ <button type="button" class="scan-live-pill" id="scan-live-pill" title="Show the results that arrived since the table was drawn">new results</button>
  <span class="badge badge-running" id="unified-parsed-badge">${total} files</span>
+ </div>
  </div>
  <div id="unified-parsed-results" style="padding:16px">
  <div style="text-align:center;padding:20px;color:var(--text-muted)">Loading all results...</div>
@@ -295,6 +302,7 @@
 
  window.wireScanFileRows(container, scanId);
  window.wireScanDetailFilters(scanId, files);
+ wireLiveResults(scanId, files, scan);
  loadReconUnifiedTable(scanId, files, 'unified-parsed-results', scan);
 
  if (files.length) {
@@ -317,6 +325,47 @@
  resetScanDetailExportCsv('This scan could not be loaded, so there is nothing to export.');
  container.innerHTML = `<div class="modern-card" style="padding:20px;border-color:var(--accent-red)"><div style="color:var(--accent-red)">${esc(e.message || String(e))}</div></div>`;
  }
+ }
+
+ // Live results: while the scan runs, new rows redraw the table on their own
+ // until the reader starts using it (a tab, a filter, a selection); after
+ // that a pill offers them instead, so the table never changes under them.
+ function wireLiveResults(scanId, files, scan) {
+ const root = document.getElementById('unified-parsed-results');
+ const pill = document.getElementById('scan-live-pill');
+ if (!root) return;
+ window._scanDetailLiveScan = scan;
+ root.dataset.touched = '';
+ const touch = () => { root.dataset.touched = '1'; };
+ root.addEventListener('pointerdown', touch);
+ root.addEventListener('keydown', touch);
+ if (pill) {
+ pill.onclick = () => {
+ pill.classList.remove('is-shown');
+ root.dataset.touched = '';
+ loadReconUnifiedTable(scanId, window._scanDetailFiles || files, 'unified-parsed-results', window._scanDetailLiveScan);
+ };
+ }
+ }
+
+ function onLiveResults(scanId, files, live) {
+ const lastId = Number(live?.results?.last_id || 0);
+ window._scanDetailFiles = files;
+ if (!lastId || lastId === window._scanDetailLastResultId) return false;
+ window._scanDetailLastResultId = lastId;
+ const root = document.getElementById('unified-parsed-results');
+ if (!root) return false;
+ if (root.dataset.touched === '1') {
+ const pill = document.getElementById('scan-live-pill');
+ if (pill) {
+ const n = Number(live?.results?.total || 0);
+ pill.textContent = n ? `${n} results now · show` : 'new results · show';
+ pill.classList.add('is-shown');
+ }
+ return true;
+ }
+ loadReconUnifiedTable(scanId, files, 'unified-parsed-results', window._scanDetailLiveScan);
+ return true;
  }
 
  function clearScanDetailRefreshTimer() {
@@ -360,21 +409,17 @@
  }
  }
 
- refreshScanManifestCard(scanId, scan);
-
- const badge = document.getElementById('unified-parsed-badge');
- if (badge) {
- const countStr = `${files.length} files`;
- if (badge.textContent !== countStr) badge.textContent = countStr;
- }
+ const live = await refreshScanManifestCard(scanId, scan);
+ if (window.state.view !== 'scan-detail' || !isCurrentScanDetail(scanId)) return;
 
  const newFiles = files.filter(f => !window._scanDetailKnownFiles.has(f.file_name));
- if (newFiles.length) {
  newFiles.forEach(f => window._scanDetailKnownFiles.add(f.file_name));
+ if (newFiles.length) _assetsCache = null;
+ // New stored rows (live findings, or a file that landed) redraw the table.
+ if (!onLiveResults(scanId, files, live) && newFiles.length) {
  const unifiedRoot = document.getElementById('unified-parsed-results');
- if (unifiedRoot) {
- loadReconUnifiedTable(scanId, files, 'unified-parsed-results');
- _assetsCache = null;
+ if (unifiedRoot && unifiedRoot.dataset.touched !== '1') {
+ loadReconUnifiedTable(scanId, files, 'unified-parsed-results', window._scanDetailLiveScan);
  }
  }
 
@@ -414,14 +459,11 @@
  const badge = document.getElementById('unified-parsed-badge') || document.getElementById('recon-parsed-badge');
  resetScanDetailExportCsv();
 
- if (!allFiles || !allFiles.length) {
- resetScanDetailExportCsv('There are no findings for this scan to export.');
- if (badge) badge.textContent = '0 artifacts';
- root.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-muted)">No artifacts found.</div>';
- return;
- }
-
+ allFiles = Array.isArray(allFiles) ? allFiles : [];
+ // A running scan has stored rows before it has files: always ask for rows.
+ if (!root.querySelector('table')) {
  root.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-muted)">Loading all results…</div>';
+ }
  let allRows = [];
  try {
  const parsed = await apiFetch(`/api/scans/${encodeURIComponent(scanId)}/results/parsed?section=all&limit=5000`);
@@ -466,7 +508,10 @@
 
  if (!allRows.length) {
  resetScanDetailExportCsv('There are no findings for this scan to export.');
- root.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-muted)">No parseable findings.</div>';
+ const scanStatus = String(scanRecord?.status || scanRecord?.Status || '');
+ root.innerHTML = /running|starting|queued|pending|paused/i.test(scanStatus)
+ ? '<div style="text-align:center;padding:20px;color:var(--text-muted)">No results yet. They appear here as the scan finds them.</div>'
+ : '<div style="text-align:center;padding:20px;color:var(--text-muted)">No parseable findings.</div>';
  return;
  }
 

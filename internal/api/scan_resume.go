@@ -9,7 +9,9 @@ package api
 //
 // Paused and cancelling scans stay failed (someone stopped them). Every other
 // running or queued scan without a checkpoint starts again from the beginning
-// (scan_replay.go); only scans whose launch settings are not stored (race
+// (scan_replay.go) — except its nuclei template passes: a pass that finished
+// is kept and the one that was running continues from its 30-second
+// checkpoint (scanner/nuclei/resume.go); only scans whose launch settings are not stored (race
 // passes, fingerprint-targeted runs, old rows with options) stay failed and
 // are rescanned by hand. The deploy only waits for those.
 
@@ -106,13 +108,13 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, faile
 	if len(resumed) == 0 && len(restarted) == 0 && len(failed) == 0 {
 		return
 	}
-	log.Printf("[resume] after restart: %d scan(s) resumed, %d restarted from the beginning, %d left failed", len(resumed), len(restarted), len(failed))
+	log.Printf("[resume] after restart: %d scan(s) resumed, %d started again, %d left failed", len(resumed), len(restarted), len(failed))
 	msg := "[RESTART] **AutoAR restarted**"
 	if len(resumed) > 0 {
 		msg += fmt.Sprintf("\nResumed %d scan(s) where they stopped:%s", len(resumed), bulletList(resumed, 8))
 	}
 	if len(restarted) > 0 {
-		msg += fmt.Sprintf("\nRestarted %d scan(s) from the beginning (no checkpoint; same id and settings):%s", len(restarted), bulletList(restarted, 8))
+		msg += fmt.Sprintf("\nStarted %d scan(s) again (same id and settings; nuclei passes continue from their checkpoint):%s", len(restarted), bulletList(restarted, 8))
 	}
 	if len(failed) > 0 {
 		msg += fmt.Sprintf("\nCan't resume %d (marked failed — rescan by hand):%s", len(failed), bulletList(failed, 8))
