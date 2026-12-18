@@ -203,6 +203,15 @@ func runNucleiScan(targetFile, outputDir string, mode ScanMode, threads int, tar
 	}
 	logger.GetLogger().Infof("[INFO] Nuclei output directory: %s", outputDir)
 
+	// Each template pass is a step on the scan page's pipeline.
+	scanID := utils.GetCurrentScanID()
+	planScanSteps(scanID, mode, root)
+	defer finishScanSteps(scanID)
+	// A restart (deploy) starts this scan again: its passes continue from
+	// their checkpoints, on the hosts the scan started with.
+	targetFile = pinScanTargets(scanID, mode, targetFile)
+	defer clearScanResume(scanID)
+
 	var resultFiles []string
 
 	switch mode {
@@ -505,7 +514,19 @@ func runVulnerabilitiesScan(targetFile, outputDir string, threads int, targetNam
 //	template-id, matched-at, info.severity, info.name, host, etc.
 //
 // This lets the dashboard parse clean vulnerability names instead of raw text.
-func runNucleiCommand(targetFile, templateDir string, threads int, outputFile string) error {
+func runNucleiCommand(targetFile, templateDir string, threads int, outputFile string) (err error) {
+	// The scan this pass belongs to: its findings are stored as the scan's
+	// rows as they are found, not only when the scan finishes. Taken here,
+	// on the scan's goroutine; the SDK calls back on its own goroutines.
+	scanID := utils.GetCurrentScanID()
+	markPassStep(scanID, templateDir, outputFile, "running")
+	defer func() {
+		status := "completed"
+		if err != nil {
+			status = "failed"
+		}
+		markPassStep(scanID, templateDir, outputFile, status)
+	}()
 	// Build the engine on the owning scan's lifetime context so UI cancel and
 	// the scan timeout genuinely stop it (utils.CurrentScanContext resolves to
 	// context.Background() for CLI runs, where nothing can cancel it).
@@ -525,7 +546,22 @@ func runNucleiCommand(targetFile, templateDir string, threads int, outputFile st
 	if err := utils.EnsureDir(filepath.Dir(outputFile)); err != nil {
 		return fmt.Errorf("failed to ensure nuclei output dir: %w", err)
 	}
-	fh, err := os.Create(outputFile)
+	// After a restart: a pass that had finished is not run again, and the one
+	// that was running continues from its last checkpoint (resume.go).
+	resume := newPassResume(scanID, outputFile, targets)
+	if resume.restoreFinished(outputFile) {
+		n, _ := countLines(outputFile)
+		logger.GetLogger().Infof("[RESUME] %s finished before the restart: keeping its %d results", passLabel(templateDir), n)
+		return nil
+	}
+	resumeFrom := resume.load()
+	var fh *os.File
+	if resumeFrom != nil {
+		// Keep what the pass found before the restart.
+		fh, err = os.OpenFile(outputFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	} else {
+		fh, err = os.Create(outputFile)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to create nuclei output file: %w", err)
 	}
@@ -548,8 +584,11 @@ func runNucleiCommand(targetFile, templateDir string, threads int, outputFile st
 		data = append(data, '\n')
 		fileMu.Lock()
 		defer fileMu.Unlock()
-		_, err = fh.Write(data)
-		return err
+		if _, err := fh.Write(data); err != nil {
+			return err
+		}
+		utils.EmitLiveResult(scanID, outputFile, data)
+		return nil
 	}
 
 	logger.GetLogger().Infof("[EXEC] Running nuclei SDK with templates: %s (targets=%d, threads=%d)", templateDir, len(targets), threads)
@@ -586,6 +625,16 @@ func runNucleiCommand(targetFile, templateDir string, threads int, outputFile st
 	defer engine.Close()
 
 	engine.LoadTargets(targets, false)
+	stopCheckpoints := func() {}
+	if xo := engine.GetExecuterOptions(); resume != nil && xo != nil {
+		if resumeFrom != nil {
+			xo.ResumeCfg = resumeFrom
+			done, partial := resumeCounts(resumeFrom)
+			logger.GetLogger().Infof("[RESUME] %s continues from its checkpoint: %d templates done, %d part-way", passLabel(templateDir), done, partial)
+		}
+		stopCheckpoints = resume.autosave(ctx, xo.ResumeCfg)
+	}
+	defer stopCheckpoints()
 	// The SDK invokes result callbacks concurrently from protocol-executor
 	// goroutines — writeEvent serializes file appends; sync.Once keeps the
 	// first write error.
@@ -608,6 +657,10 @@ func runNucleiCommand(targetFile, templateDir string, threads int, outputFile st
 			writeErrOnce.Do(func() { writeErr = wErr })
 		}
 	})
+	stopCheckpoints()
+	if err == nil && writeErr == nil && ctx.Err() == nil {
+		resume.finish(outputFile)
+	}
 	if writeErr != nil {
 		return fmt.Errorf("failed writing nuclei SDK output: %w", writeErr)
 	}

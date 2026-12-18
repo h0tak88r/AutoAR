@@ -170,6 +170,7 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 	}
 
 	GetLogger().Infof("[JSON] Wrote %s (%d bytes) for scan %s", fileName, len(raw), scanID)
+	notifyResultFile(scanID, filePath)
 	return nil
 }
 
@@ -208,6 +209,7 @@ func WriteTextToScanDir(scanID, fileName string, content []byte) error {
 	}
 
 	GetLogger().Infof("[JSON] Wrote %s (%d bytes) for scan %s", fileName, len(content), scanID)
+	notifyResultFile(scanID, filePath)
 	return nil
 }
 

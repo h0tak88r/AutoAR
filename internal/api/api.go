@@ -468,6 +468,9 @@ func SetupAPI() *gin.Engine {
 		utils.GetLogger().Infof("[INFO] Program asset inventory backfill merged %d source asset(s)", n)
 	}
 
+	// Store scan results as rows the moment they are found.
+	startLiveResults()
+
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = utils.GetLogger().Out
 	r := gin.New()

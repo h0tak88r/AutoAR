@@ -401,7 +401,11 @@ func DeleteDomain(domain string) error {
 			return err
 		}
 	}
-	return dbInstance.DeleteDomain(domain)
+	if err := dbInstance.DeleteDomain(domain); err != nil {
+		return err
+	}
+	_ = DeleteOrphanScanResults() // the domain's scans went without DeleteScan
+	return nil
 }
 
 // ListAllScanIDs returns all scan IDs (newest first).
@@ -860,6 +864,7 @@ func DeleteScan(scanID string) error {
 		return err
 	}
 	_ = DeleteScanLaunchSpec(scanID) // best effort: an orphan spec only costs a row
+	_ = DeleteScanResults(scanID)    // best effort: orphan rows are swept with the next domain delete
 	return nil
 }
 
