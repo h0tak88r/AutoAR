@@ -726,8 +726,8 @@
  labels: { token: 'API token' },
  help: 'The API token reads programs and reports. The web session is optional: only credential discovery and claims use it. HackerOne’s sign-in sits behind a Cloudflare challenge, so paste the session by hand; the stored 2FA secret gives you the code (2FA code button).' },
  { id: 'bc', name: 'Bugcrowd', fields: ['token', 'email', 'password', 'totp_secret'],
- labels: { token: 'Session cookie (optional)' },
- help: 'With email, password and the 2FA secret, AutoAR signs in again whenever the session expires. A pasted _bugcrowd_session cookie value also works on its own.' },
+ labels: { token: 'API token' },
+ help: 'Paste a Hacker API token from Bugcrowd (Settings, API tokens; permission “Read engagement list”, the whole “Token id:secret” value). Programs and scope are read through the Bugcrowd API with it, and nothing signs in. Without a token, email, password and the 2FA secret sign in to the website instead, and a pasted _bugcrowd_session cookie also works.' },
  { id: 'it', name: 'Intigriti', fields: ['token'] },
  { id: 'ywh', name: 'YesWeHack', fields: ['token', 'email', 'password', 'totp_secret'],
  labels: { token: 'Token (optional)' },
@@ -754,8 +754,10 @@
  const parts = [];
  if (a.username) parts.push(escValue(a.username));
  if (a.email) parts.push(escValue(a.email));
- parts.push(a.token_set ? (a.platform === 'bc' ? 'session ' : 'token ') + escValue(a.token_mask || '••••') : (a.platform === 'bc' ? 'no session yet' : 'no token'));
- if (a.password_set && (a.platform === 'bc' || a.platform === 'ywh')) parts.push(a.totp_set ? 'auto sign-in · 2FA' : 'auto sign-in');
+ const bcAPI = a.platform === 'bc' && a.token_kind === 'api';
+ const tokenWord = a.platform !== 'bc' ? 'token ' : (bcAPI ? 'API token ' : 'session ');
+ parts.push(a.token_set ? tokenWord + escValue(a.token_mask || '••••') : (a.platform === 'bc' ? 'no API token' : 'no token'));
+ if (a.password_set && !bcAPI && (a.platform === 'bc' || a.platform === 'ywh')) parts.push(a.totp_set ? 'auto sign-in · 2FA' : 'auto sign-in');
  else if (a.platform === 'h1' && a.totp_set) parts.push('2FA code ready');
  const share = acctMoneyShare(a);
  if (a.platform === 'ywh' && share !== 100) parts.push(share === 0 ? 'not counted in Money' : `Money ${share}%`);
@@ -1042,7 +1044,7 @@
  </div>
  <span class="acct-status ${m.cls}" data-acct="${a.id}" title="${escValue(st ? st.detail : 'Not yet tested')}">${m.label}</span>
  <button class="acct-edit" onclick="window.SettingsPage.editAccount(${a.id})" title="Edit this account">Edit</button>
- <button class="acct-test" onclick="window.SettingsPage.checkAccount(${a.id}, true)" title="Test this credential${a.platform === 'bc' && a.password_set ? ' (signs in again if the session expired)' : ''}">Test</button>
+ <button class="acct-test" onclick="window.SettingsPage.checkAccount(${a.id}, true)" title="Test this credential${a.platform === 'bc' && a.password_set && a.token_kind !== 'api' ? ' (signs in again if the session expired)' : ''}">Test</button>
  ${a.token_set
  ? `<button class="acct-copy" onclick="window.SettingsPage.copyAccountField(${a.id}, 'token', this)" title="Copy token to clipboard">⧉ Token</button>`
  : (a.password_set

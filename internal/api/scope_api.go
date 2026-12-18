@@ -275,7 +275,8 @@ func apiFetchScope(c *gin.Context) {
 		// No explicit creds → fetch across every stored account for the platform and merge.
 		for _, a := range accounts.For(accounts.Canonical(req.Platform)) {
 			if platform == scopemod.PlatformBugcrowd {
-				// A session AutoAR keeps alive; bbscope's own sign-in is outdated.
+				// The Hacker API token, or a session AutoAR keeps alive
+				// (bbscope's own sign-in is outdated).
 				token, _, detail := accounts.BugcrowdSession(a, false)
 				if token == "" {
 					if fetchErr == nil {

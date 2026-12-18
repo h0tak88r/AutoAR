@@ -178,3 +178,37 @@ func TestBugcrowdSessionWithoutCredentials(t *testing.T) {
 		t.Fatal("nothing to use")
 	}
 }
+
+// A Hacker API token is checked through the API and used as is: no website
+// sign-in, even when email and password are stored, and a refused token is
+// never replaced by a session cookie.
+func TestBugcrowdSessionUsesTheAPIToken(t *testing.T) {
+	freshAccountsDB(t)
+	f := &fakeBC{good: map[string]bool{}, next: "cookie"}
+	f.install(t)
+	apiTok := "Token " + strings.Repeat("k", 12) + ":" + strings.Repeat("s", 24)
+	oA := bcAPICheck
+	t.Cleanup(func() { bcAPICheck = oA })
+	checks, verdict := 0, "valid"
+	bcAPICheck = func(tok string) (string, string) {
+		checks++
+		if tok != apiTok {
+			t.Errorf("checked %q, want the stored API token", tok)
+		}
+		return verdict, "api says " + verdict
+	}
+	a := bcAccount(t, apiTok, "me@example.com", "pw")
+	if tok, st, _ := BugcrowdSession(a, false); tok != apiTok || st != "valid" {
+		t.Fatalf("valid API token: %q %s", tok, st)
+	}
+	if _, _, d := BugcrowdSession(a, false); checks != 1 || !strings.Contains(d, "recently") {
+		t.Fatalf("re-checked within the cache window (%d checks, %q)", checks, d)
+	}
+	verdict = "invalid"
+	if tok, st, d := BugcrowdSession(a, true); tok != "" || st != "invalid" || d != "api says invalid" {
+		t.Fatalf("refused API token: %q %s %s", tok, st, d)
+	}
+	if f.logins != 0 || storedToken(t, a.ID) != apiTok {
+		t.Fatalf("signed in to the website (%d) or replaced the token (%q)", f.logins, storedToken(t, a.ID))
+	}
+}

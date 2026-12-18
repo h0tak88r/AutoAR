@@ -13,6 +13,7 @@ import (
 	"github.com/sw33tLie/bbscope/pkg/platforms/yeswehack"
 	"github.com/sw33tLie/bbscope/pkg/scope"
 
+	bcapi "github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	intigritimod "github.com/h0tak88r/AutoAR/internal/intigriti"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
@@ -69,10 +70,15 @@ func FetchScope(opts Options) ([]scope.ProgramData, error) {
 		return programs, err
 
 	case PlatformBugcrowd:
-		// bbscope's email/password sign-in predates Bugcrowd's Okta flow;
-		// AutoAR signs in itself (accounts.BugcrowdSession) and passes the session.
+		// A Hacker API token reads scope through the API. Otherwise the token
+		// is a session cookie: bbscope's email/password sign-in predates
+		// Bugcrowd's Okta flow, so AutoAR signs in itself
+		// (accounts.BugcrowdSession) and passes the session.
+		if bcapi.IsAPIToken(opts.Token) {
+			return bugcrowdAPIScope(opts)
+		}
 		if opts.Token == "" {
-			return nil, fmt.Errorf("a Bugcrowd session is required — add the account's email, password and 2FA secret in Settings so AutoAR can sign in")
+			return nil, fmt.Errorf("a Bugcrowd API token is required — create one on Bugcrowd (Settings ▸ API tokens, permission \"Read engagement list\") and add it to the Bugcrowd account in Settings")
 		}
 		if opts.Categories == "" {
 			opts.Categories = "all"

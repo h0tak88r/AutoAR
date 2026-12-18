@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
+	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
@@ -39,6 +40,7 @@ func apiListBBPAccounts(c *gin.Context) {
 		Username    string `json:"username"`
 		TokenMask   string `json:"token_mask"`
 		TokenSet    bool   `json:"token_set"`
+		TokenKind   string `json:"token_kind,omitempty"` // Bugcrowd: "api" (Hacker API token) or "session" (cookie)
 		Email       string `json:"email"`
 		PasswordSet bool   `json:"password_set"`
 		TOTPSet     bool   `json:"totp_set"`
@@ -47,9 +49,16 @@ func apiListBBPAccounts(c *gin.Context) {
 	}
 	out := make([]acctOut, 0, len(rows))
 	for _, r := range rows {
+		kind := ""
+		if accounts.Canonical(r.Platform) == "bc" && r.Token != "" {
+			kind = "session"
+			if bugcrowd.IsAPIToken(r.Token) {
+				kind = "api"
+			}
+		}
 		out = append(out, acctOut{
 			ID: r.ID, Platform: r.Platform, Label: r.Label, Username: r.Username,
-			TokenMask: maskSecret(r.Token), TokenSet: r.Token != "",
+			TokenMask: maskSecret(r.Token), TokenSet: r.Token != "", TokenKind: kind,
 			Email: r.Email, PasswordSet: r.Password != "", TOTPSet: r.TOTPSecret != "",
 			Enabled: r.Enabled, MoneyShare: r.MoneyShare,
 		})

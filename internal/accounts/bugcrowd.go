@@ -1,8 +1,11 @@
 package accounts
 
-// Bugcrowd sessions: a pasted session cookie expires, so an account can also
-// carry email + password + TOTP secret, and AutoAR signs in again when the
-// stored session stops working, saving the new one on the account.
+// Bugcrowd credentials. A Hacker API token ("Token <id>:<secret>") in the
+// token field is used as is: programs and scope come from the Hacker API and
+// nothing signs in. Otherwise the token field holds a session cookie, which
+// expires, so an account can also carry email + password + TOTP secret and
+// AutoAR signs in again when the stored session stops working, saving the new
+// one on the account.
 
 import (
 	"crypto/sha256"
@@ -18,8 +21,9 @@ import (
 
 // Seams for tests.
 var (
-	bcCheck = bugcrowd.CheckSession
-	bcLogin = bugcrowd.Login
+	bcCheck    = bugcrowd.CheckSession
+	bcLogin    = bugcrowd.Login
+	bcAPICheck = bugcrowd.CheckAPIToken
 )
 
 const (
@@ -76,6 +80,9 @@ func bcLock(key string) *sync.Mutex {
 // force (Settings ▸ Test) re-checks a recently checked session and retries a
 // sign-in that failed recently; sign-ins stay at most one a minute.
 func BugcrowdSession(a Account, force bool) (token, status, detail string) {
+	if bugcrowd.IsAPIToken(a.Token) {
+		return bugcrowdAPIToken(a, force)
+	}
 	canSignIn := a.Email != "" && a.Password != ""
 	if a.Token != "" {
 		bcMu.Lock()
@@ -137,6 +144,27 @@ func BugcrowdSession(a Account, force bool) (token, status, detail string) {
 	}
 	log.Printf("[accounts] Bugcrowd session for %q renewed", a.Label)
 	return tok, "refreshed", "signed in with email, password and 2FA"
+}
+
+// bugcrowdAPIToken checks a Hacker API token (at most every bcValidFor unless
+// forced). A refused token is never replaced by a website sign-in: that would
+// save a session cookie over the token.
+func bugcrowdAPIToken(a Account, force bool) (token, status, detail string) {
+	bcMu.Lock()
+	at, ok := bcValid[bcHash(a.Token)]
+	bcMu.Unlock()
+	if ok && !force && time.Since(at) < bcValidFor {
+		return a.Token, "valid", "API token checked recently"
+	}
+	switch st, d := bcAPICheck(a.Token); st {
+	case "valid":
+		bcMarkValid(a.Token)
+		return a.Token, "valid", d
+	case "blocked", "error":
+		return a.Token, st, d
+	default:
+		return "", "invalid", d
+	}
 }
 
 func bcMarkValid(token string) {
