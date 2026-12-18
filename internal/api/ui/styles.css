@@ -5764,7 +5764,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .tk-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 900; }
 .tk-drawer {
   position: fixed; inset-block: 0; inset-inline-end: 0; z-index: 901;
-  width: min(560px, 100%); overflow-y: auto; display: flex; flex-direction: column; gap: 16px;
+  width: min(780px, 100%); overflow-y: auto; display: flex; flex-direction: column; gap: 16px;
   padding: 20px 22px 28px; background: var(--bg-surface, var(--bg-card)); border-inline-start: 1px solid var(--border);
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.18);
 }
@@ -5870,6 +5870,62 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   .tk-fields { grid-template-columns: minmax(0, 1fr); }
   .tk-drawer { padding: 16px; }
 }
+
+/* Tasks as a table (tasks.js): the same cells as the Coverage Map table. */
+.tk-views { margin: 2px 0 0; }
+.tk-table { display: flex; flex-direction: column; gap: 10px; }
+.tk-tbl .eg-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tk-tbl .tk-badge { flex-shrink: 0; }
+.tk-kindchip { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 5px; background: var(--bg-raise); color: var(--text-secondary); border: 1px solid var(--border); }
+.tk-kindchip[data-k="engagement"] { background: var(--accent-primary-dim); color: var(--text-primary); border-color: transparent; }
+.tk-quick-row { max-width: 440px; }
+.eg-datein.tk-due-late { color: var(--accent-red); }
+.eg-datein.tk-due-empty:not(:focus):not(:hover) { color: transparent; }
+.eg-stbl.tk-stbl { min-width: 600px; }
+#tk-d-checklist .eg-scroll { margin: 0 -4px; }
+
+/* Findings: platform status, bounty and collaborators (findings.js). */
+.eg-schip[data-s="closed"] { color: var(--text-muted); }
+.eg-schip[data-s="closed"]::before { background: var(--text-muted); opacity: 0.5; }
+.eg-schip[data-s="none"]::before { background: transparent; border: 1px dashed var(--text-muted); }
+.fx-pst { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; padding: 1px 8px 1px 7px; border-radius: 999px; background: var(--bg-raise); color: var(--text-secondary); white-space: nowrap; }
+.fx-pst::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); }
+.fx-pst[data-s="in_progress"] { background: var(--accent-primary-dim); color: var(--text-primary); }
+.fx-pst[data-s="in_progress"]::before { background: var(--accent-primary); }
+.fx-pst[data-s="on_hold"] { background: var(--accent-amber-dim); color: var(--text-primary); }
+.fx-pst[data-s="on_hold"]::before { background: var(--accent-amber); }
+.fx-pst[data-s="done"] { background: var(--accent-emerald-dim); color: var(--text-primary); }
+.fx-pst[data-s="done"]::before { background: var(--accent-emerald); }
+.fx-pst[data-s="closed"]::before { opacity: 0.5; }
+.fx-bounty { font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 4px; color: var(--accent-emerald); background: var(--accent-emerald-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fx-with { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--text-secondary); white-space: nowrap; }
+.fx-cgrid { display: grid; grid-template-columns: minmax(150px, 1.3fr) minmax(110px, 1fr) 90px; gap: 10px; margin-bottom: 10px; }
+.fx-cfield { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); min-width: 0; }
+.fx-cfield .eg-schip { align-self: flex-start; height: 30px; }
+.fx-cbox { height: 30px; border: 1px solid var(--border) !important; border-radius: 6px; background: var(--bg-card) !important; }
+.fx-ccur { text-transform: uppercase; }
+.eg-stbl.fx-ctbl { min-width: 0; }
+.fx-csplit { display: inline-flex; align-items: center; gap: 2px; color: var(--text-muted); }
+.fx-csplit input { width: 56px; text-align: right; }
+.fx-camt { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.fx-cme td { font-weight: 600; color: var(--text-primary); padding: 8px 6px !important; }
+.fx-cwarn { margin: 6px 0 0; font-size: 12px; color: var(--accent-red); }
+.fx-crow:hover .eg-x, .fx-crow .eg-x:focus-visible { opacity: 1; }
+.fx-cadd { margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; }
+.fx-collab-chip { --sc: var(--accent-primary); margin-left: 6px; }
+.fx-toolbar[hidden] { display: none; }
+.fx-collab-chip::before { content: none !important; }
+.fx-people-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+.fx-person { min-width: 150px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
+.fx-person.me { border-color: var(--border-bright); background: var(--bg-card-hover); }
+.fx-person-name { font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+.fx-person-earn { font-size: 18px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; margin: 2px 0; }
+.fx-person-meta { font-size: 11.5px; color: var(--text-muted); }
+.fx-collab-note { margin: 0 0 10px; font-size: 12px; color: var(--text-muted); }
+.fx-collab-tbl .fx-num { font-variant-numeric: tabular-nums; }
+.fx-collab-tbl .fx-people { white-space: normal; }
+.fx-collab-tbl .eg-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 560px) { .fx-cgrid { grid-template-columns: 1fr 1fr; } .fx-cgrid .fx-cfield:first-child { grid-column: 1 / -1; } }
 
 /* ── Settings ▸ AI Providers (compact grid) ─────────────────────────────────── */
 .ai-prov-top { display: flex; align-items: center; gap: 6px; padding: 8px 16px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }

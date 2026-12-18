@@ -873,3 +873,46 @@ test('a hostile target name stays inert in the datalist', async () => {
   await win.loadFindingsPage();
   assertInert(els['fx-target-list'].innerHTML);
 });
+
+test('collab: row chips, drawer split and the Collabs view stay inert and add up', async () => {
+  const evil = { ...HOSTILE, id: 9, collab: { platform_status: '"><b>', bounty: 1000, currency: 'X"><b>', collaborators: [{ name: EVIL, split: 30 }, { name: 'bob', split: 20 }] } };
+  const { win, els } = load([evil]);
+  await win.loadFindingsPage();
+  const row = els['fx-results'].innerHTML;
+  assertInert(row);
+  assert.match(row, /fx-bounty/);
+  assert.match(row, /2 collaborators/);
+  assert.doesNotMatch(row, /fx-pst"/, 'an unknown platform status shows no chip');
+  const tones = (html) => [...html.matchAll(/class="(?:fx-pst|eg-schip[^"]*)" data-s="([^"]*)"/g)].map((m) => m[1]);
+  for (const v of tones(row)) assert.ok(['not_started', 'in_progress', 'on_hold', 'closed', 'done', 'none'].includes(v), `data-s=${v}`);
+
+  const P = win.FindingsPage;
+  const sh = P.sharesOf({ bounty: 1000, collaborators: [{ name: 'a', split: 30 }, { name: 'b', split: 20 }] });
+  assert.deepEqual([sh.mine, sh.mineAmount, sh.people[0].amount, sh.people[1].amount], [50, 500, 300, 200]);
+  assert.equal(P.money(1234.5, 'nope'), '$1,234.50');
+
+  const sec = P.collabSectionHTML({ ...evil, collab: { ...evil.collab, platform_status: 'paid', currency: 'EUR' } }, evil.collab.collaborators);
+  assertInert(sec);
+  assert.match(sec, /data-fx-cfield="platform_status"/);
+  assert.match(sec, /data-fx-cfield="bounty"/);
+  assert.match(sec, /data-fx-cname/);
+  assert.match(sec, /data-fx-csplit/);
+  assert.match(sec, />You<\/td><td>50%<\/td>/);
+  assert.match(sec, /€500/);
+  assert.match(sec, /value="paid" selected/);
+  assert.deepEqual(tones(sec), ['done']);
+  assert.match(P.collabSectionHTML({ collab: {} }, [{ name: 'a', split: 70 }, { name: 'b', split: 40 }]), /110%, more than 100%/);
+
+  const view = P.collabsHTML({ findings: [evil], people: [{ name: 'You', findings: 1, paid: 1, earned: { USD: 500 } }, { name: EVIL, findings: 1, paid: 1, earned: { USD: 300 } }] });
+  assertInert(view);
+  assert.match(view, /fx-person me/);
+  assert.match(view, /\$500/);
+  assert.match(view, /data-fx-pstatus="9"/);
+  assert.match(view, /data-fx-open="9"/);
+  assert.match(P.collabsHTML({ findings: [] }), /No shared findings yet/);
+
+  assert.match(els['fx-kpis'].innerHTML, /data-fx-collabs/);
+  const src = fs.readFileSync(path.join(repoRoot, 'internal/api/ui/pages/findings.js'), 'utf8');
+  assert.match(src, /\/api\/findings\/\$\{num\(id\)\}\/collab/);
+  assert.match(src, /'\/api\/findings\/collabs'/);
+});

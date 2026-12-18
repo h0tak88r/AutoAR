@@ -128,15 +128,20 @@ var mcpTools = []mcpTool{
 			"evidence": mcpEvidenceProp,
 		}, "title")},
 	{Name: "update_finding",
-		Description: "Edit any field of a finding (only the fields you pass change; \"\" clears a text field): title, host, cve, program, platform, severity, cvss, status, notes, report_ref, matched_at, report_md, evidence (replaces the stored evidence).",
+		Description: "Edit any field of a finding (only the fields you pass change; \"\" clears a text field): title, host, cve, program, platform, severity, cvss, status, notes, report_ref, matched_at, report_md, evidence (replaces the stored evidence). After it is reported: platform_status, bounty, currency, and collaborators (who shares it and their % of the bounty; the list replaces the old one, your share is what is left).",
 		InputSchema: obj(map[string]any{
 			"id": intProp("finding id"), "title": strProp("title"), "host": strProp("host"), "cve": strProp("CVE id"),
 			"program": strProp("program handle"), "platform": strProp("h1/bc/ywh/bizone/other"),
 			"severity": strProp("critical/high/medium/low/info"), "cvss": map[string]any{"type": "number", "description": "0-10"},
 			"status": strProp("discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix"),
 			"notes":  strProp("notes"), "report_ref": strProp("platform report id/URL"), "matched_at": strProp("exact URL"),
-			"report_md": strProp("full report markdown (replaces the stored report)"),
-			"evidence":  mcpEvidenceProp,
+			"report_md":       strProp("full report markdown (replaces the stored report)"),
+			"evidence":        mcpEvidenceProp,
+			"platform_status": strProp("where the report stands on the platform: " + strings.Join(db.PlatformStatuses, "/") + " (\"\" clears)"),
+			"bounty":          map[string]any{"type": "number", "description": "bounty paid or awarded, 0 clears"},
+			"currency":        strProp("three-letter currency of the bounty, e.g. USD"),
+			"collaborators": map[string]any{"type": "array", "description": "who shares the finding: [{name, split}] with split in percent (all together at most 100); [] removes them",
+				"items": map[string]any{"type": "object", "properties": map[string]any{"name": strProp("collaborator"), "split": map[string]any{"type": "number", "description": "percent of the bounty"}}}},
 		}, "id")},
 	{Name: "delete_findings",
 		Description: "Permanently delete findings (and their AI review). Pass `ids` for an explicit set, OR the list filters to delete everything they match — e.g. {\"stage\":\"not_reportable\"} clears the not-reportable pile, {\"scan_id\":\"...\"} drops one scan's hits. At least one filter is required; there is no delete-everything. A later scan that sees the same hit recreates it; manual findings are gone for good.",
@@ -684,10 +689,22 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if v, ok := args["cvss"].(float64); ok {
 			e.CVSS = &v
 		}
-		if err := db.UpdateFindingFields(id, e); err != nil {
+		cp, hasCollab, err := mcpCollabPatch(args)
+		if err != nil {
 			return mcpErr(err)
 		}
+		if e != (db.FindingEdit{}) || !hasCollab {
+			if err := db.UpdateFindingFields(id, e); err != nil {
+				return mcpErr(err)
+			}
+		}
+		if hasCollab {
+			if _, err := db.SetFindingCollab(id, cp, "agent"); err != nil {
+				return mcpErr(err)
+			}
+		}
 		f, _ := db.GetFinding(id)
+		attachCollabs(f)
 		return mcpText(mcpJSON(f))
 
 	case "bulk_update_findings":

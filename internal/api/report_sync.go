@@ -399,6 +399,7 @@ func upsertPlatformReport(r platformReport) (created bool, err error) {
 		// Update: refresh status, severity, notes, evidence, last_seen.
 		now := time.Now().UTC().Unix()
 		_ = db.UpdateFindingPlatformSync(existing.ID, r.Status, r.Severity, r.CVSS, notesStr, string(ev), r.ReportURL, now)
+		syncReportCollab(existing.ID, r)
 		return false, nil
 	}
 
@@ -419,7 +420,46 @@ func upsertPlatformReport(r platformReport) (created bool, err error) {
 		Evidence:  string(ev),
 		FirstSeen: firstSeen,
 	}
-	return true, db.CreateFinding(rec)
+	if err := db.CreateFinding(rec); err != nil {
+		return true, err
+	}
+	syncReportCollab(rec.ID, r)
+	return true, nil
+}
+
+// syncReportCollab copies the platform's state and bounty onto the finding's
+// collab row (Findings > Collabs). A report with a bounty is "paid"; a known
+// state maps to its platform status; an unknown one leaves the status alone.
+// A finding marked paid is never moved back by a later sync, and the
+// collaborators and their split are the user's: the sync never touches them.
+func syncReportCollab(id int64, r platformReport) {
+	if id <= 0 {
+		return
+	}
+	st := db.NormalizePlatformStatus(r.State)
+	if r.BountyTotal > 0 {
+		st = "paid"
+	}
+	var p db.FindingCollabPatch
+	if st != "" {
+		cur, _ := db.FindingCollabs([]int64{id})
+		if fc := cur[id]; fc == nil || fc.PlatformStatus != "paid" || st == "paid" {
+			p.PlatformStatus = &st
+		}
+	}
+	if r.BountyTotal > 0 {
+		b, cur := r.BountyTotal, strings.ToUpper(strings.TrimSpace(r.Currency))
+		p.Bounty = &b
+		if len(cur) == 3 {
+			p.Currency = &cur
+		}
+	}
+	if p.PlatformStatus == nil && p.Bounty == nil {
+		return
+	}
+	if _, err := db.SetFindingCollab(id, p, "report-sync"); err != nil {
+		log.Printf("[report-sync] collab for finding %d: %v", id, err)
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

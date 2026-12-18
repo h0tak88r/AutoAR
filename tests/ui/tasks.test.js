@@ -147,3 +147,45 @@ test('everyone gets the card and note Delete', () => {
   assert.match(src, /<button type="button" class="tk-icon-btn" data-tk-del-note=/);
   assert.doesNotMatch(src, /isAdmin\(\)/);
 });
+
+test('the table sorts by a column and edits status, priority and due in place', () => {
+  const T = loadTasks();
+  const a = { ...base, id: 'a', name: 'Beta', status: 'done', priority: 'low', due_date: '2026-03-01', updated_at: '2026-01-01T00:00:00Z' };
+  const b = { ...base, id: 'b', name: 'alpha', status: 'in_progress', priority: 'high', due_date: '', updated_at: '2026-02-01T00:00:00Z' };
+  const c = { ...base, id: 'c', name: 'Gamma', status: 'not_started', priority: 'normal', due_date: '2026-01-15', updated_at: '2026-03-01T00:00:00Z' };
+  const ids = (list) => list.map((t) => t.id).join('');
+  assert.equal(ids(T.sortTasks([a, b, c], { key: 'name', dir: 'asc' })), 'bac');
+  assert.equal(ids(T.sortTasks([a, b, c], { key: 'status', dir: 'asc' })), 'bca');
+  assert.equal(ids(T.sortTasks([a, b, c], { key: 'priority', dir: 'asc' })), 'bca');
+  assert.equal(ids(T.sortTasks([a, b, c], { key: 'due', dir: 'asc' })), 'cab');
+  assert.equal(ids(T.sortTasks([a, b, c])), 'cba');
+  const html = T.tableHTML([{ ...a, name: '<img src=x onerror=alert(1)>', tags: ['"><b>'] }]);
+  assert.doesNotMatch(html, /<img|<b>/);
+  assert.match(html, /data-tk-field="status" data-id="a"/);
+  assert.match(html, /data-tk-field="priority" data-id="a"/);
+  assert.match(html, /type="date"[^>]*data-tk-field="due_date"[^>]*value="2026-03-01"/);
+  assert.match(html, /data-tk="open" data-id="a"/);
+  assert.match(html, /eg-namecell/);
+  assert.equal(T.VIEWS.map((v) => v.id).join(','), 'active,all,board');
+});
+
+test('the drawer works steps as a table: status, priority, who, note, drag', () => {
+  const T = loadTasks();
+  const html = T.stepsHTML({ ...base, checklist: [
+    { id: 's1', text: 'Map <script>', done: false, status: 'blocked', priority: 'high', who: 'claude', note: 'needs "2nd" org' },
+    { id: 's2', text: 'Done one', done: true },
+  ] });
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /draggable="true" data-item="s1"/);
+  for (const f of ['text', 'status', 'priority', 'who', 'note']) assert.match(html, new RegExp(`data-tk-step="${f}" data-item="s1"`));
+  assert.match(html, /data-s="blocked"/);
+  assert.match(html, /data-s="done"/);
+  assert.match(html, /needs &quot;2nd&quot; org/);
+  assert.match(T.stepsHTML({ ...base, checklist: [] }), /No steps yet/);
+  const src = read('pages/tasks.js');
+  assert.match(src, /\/api\/engagements\/step\/update/);
+  assert.match(src, /\/api\/engagements\/step\/move/);
+  const css = read('styles.css');
+  assert.match(css, /\.tk-drawer \{[^}]*width: min\(780px, 100%\)/);
+  assert.match(css, /\.tk-tbl /);
+});
