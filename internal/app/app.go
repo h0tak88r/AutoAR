@@ -153,6 +153,10 @@ func StartAPI() error {
 		// credentials are skipped; needs the settings DB for the stored accounts.
 		api.StartMoneySyncScheduler()
 
+		// Platform submissions: the operator's own HackerOne, Bugcrowd and
+		// YesWeHack reports, refreshed every 15 minutes for the Findings tab.
+		api.StartSubmissionsSync()
+
 		// Self health monitor: DB reachability, disk and memory, alerting
 		// Discord at most once an hour when a threshold is crossed.
 		api.StartHealthMonitor()

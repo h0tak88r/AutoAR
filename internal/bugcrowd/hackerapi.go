@@ -416,3 +416,89 @@ func EngagementScope(token, id string) (Scope, error) {
 	}
 	return out, nil
 }
+
+// Submission is one of the hacker's own reports, as GET /v1/submissions
+// lists it. The list carries no submit date and no reward.
+type Submission struct {
+	ID             string
+	EngagementID   string
+	Title          string
+	State          string // new, triaged, unresolved, resolved, informational, not_applicable, out_of_scope, not_reproducible
+	Severity       string // p1_critical … p5_informational, "" when unset
+	NeedsAction    bool
+	LastActivityAt time.Time
+	URL            string
+}
+
+// ListSubmissions pages through the token owner's submissions. The token needs
+// the "Read submissions" scope (insufficient_scope otherwise).
+func ListSubmissions(token string) ([]Submission, error) {
+	var out []Submission
+	for offset := 0; offset < 20000; {
+		body, err := apiGet(token, "/v1/submissions", url.Values{"limit": {"100"}, "offset": {strconv.Itoa(offset)}})
+		if err != nil {
+			return out, err
+		}
+		var page struct {
+			Data []struct {
+				ID           string `json:"id"`
+				EngagementID string `json:"engagement_id"`
+				Title        string `json:"title"`
+				State        string `json:"state"`
+				Severity     string `json:"severity"`
+				NeedsAction  bool   `json:"needs_action"`
+				LastActivity string `json:"last_activity_at"`
+				Attributes   struct {
+					EngagementID string `json:"engagement_id"`
+					Title        string `json:"title"`
+					State        string `json:"state"`
+					Severity     string `json:"severity"`
+					NeedsAction  bool   `json:"needs_your_action"`
+					LastActivity string `json:"last_activity_at"`
+					Draft        bool   `json:"draft"`
+				} `json:"attributes"`
+			} `json:"data"`
+			Pagination apiPagination `json:"pagination"`
+			Meta       struct {
+				Pagination apiPagination `json:"pagination"`
+			} `json:"meta"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return out, fmt.Errorf("decode submissions: %w", err)
+		}
+		for _, d := range page.Data {
+			a := d.Attributes
+			s := Submission{
+				ID: d.ID, EngagementID: firstNonEmpty(d.EngagementID, a.EngagementID), Title: firstNonEmpty(d.Title, a.Title),
+				State: firstNonEmpty(d.State, a.State), Severity: firstNonEmpty(d.Severity, a.Severity),
+				NeedsAction: d.NeedsAction || a.NeedsAction,
+			}
+			if d.ID == "" || a.Draft {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339, firstNonEmpty(d.LastActivity, a.LastActivity)); err == nil {
+				s.LastActivityAt = t
+			}
+			s.URL = "https://bugcrowd.com/submissions/" + url.PathEscape(d.ID)
+			out = append(out, s)
+		}
+		p := page.Pagination
+		if p == (apiPagination{}) {
+			p = page.Meta.Pagination
+		}
+		if !p.HasMore || len(page.Data) == 0 {
+			return out, nil
+		}
+		offset += len(page.Data)
+	}
+	return out, nil
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s = strings.TrimSpace(s); s != "" {
+			return s
+		}
+	}
+	return ""
+}

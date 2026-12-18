@@ -49,7 +49,7 @@ func NormalizePlatformStatus(s string) string {
 	switch k {
 	case "submitted", "new", "pending", "pending_program_review", "open":
 		return "submitted"
-	case "triaged", "accepted", "retesting", "under_review":
+	case "triaged", "accepted", "retesting", "under_review", "unresolved":
 		return "triaged"
 	case "needs_info", "needs_more_info", "need_more_info", "info_requested", "more_info":
 		return "needs_info"
@@ -57,7 +57,7 @@ func NormalizePlatformStatus(s string) string {
 		return "duplicate"
 	case "informative", "informational", "info", "wont_fix", "wontfix":
 		return "informative"
-	case "na", "n_a", "not_applicable", "spam", "invalid", "out_of_scope", "rejected":
+	case "na", "n_a", "not_applicable", "spam", "invalid", "out_of_scope", "rejected", "not_reproducible":
 		return "na"
 	case "resolved", "fixed":
 		return "resolved"

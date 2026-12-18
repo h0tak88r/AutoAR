@@ -5917,9 +5917,9 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .fx-cwarn { margin: 6px 0 0; font-size: 12px; color: var(--accent-red); }
 .fx-crow:hover .eg-x, .fx-crow .eg-x:focus-visible { opacity: 1; }
 .fx-cadd { margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; }
-.fx-collab-chip { --sc: var(--accent-primary); margin-left: 6px; }
+.fx-collab-chip, .fx-subs-chip { --sc: var(--accent-primary); margin-left: 6px; }
 .fx-toolbar[hidden] { display: none; }
-.fx-collab-chip::before { content: none !important; }
+.fx-collab-chip::before, .fx-subs-chip::before { content: none !important; }
 .fx-people-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
 .fx-person { min-width: 150px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
 .fx-person.me { border-color: var(--border-bright); background: var(--bg-card-hover); }
@@ -6291,3 +6291,33 @@ button.r2-download-btn { cursor: pointer; padding: 0; font: inherit; }
 .scan-live-pill { display: none; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--accent-cyan); color: var(--accent-cyan); background: var(--accent-cyan-dim); cursor: pointer; font: inherit; font-size: 12px; }
 .scan-live-pill.is-shown { display: inline-flex; }
 .scan-live-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+/* ── Findings → Submissions (platform reports, Notion-style database) ── */
+.sb-root { display: flex; flex-direction: column; gap: 12px; }
+.sb-stats { margin-bottom: 0; }
+.sb-stat { font: inherit; text-align: left; cursor: pointer; }
+.sb-stat:hover { border-color: var(--border-bright); }
+.sb-stat.on { border-color: var(--accent-primary); box-shadow: 0 0 0 1px var(--accent-primary) inset; }
+.sb-earned { cursor: default; }
+.sb-syncline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); }
+.sb-syncline .btn { margin-left: auto; }
+.sb-psync { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--bg-raise); border: 1px solid var(--border); color: var(--text-secondary); white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.sb-psync.ok { color: var(--text-primary); }
+.sb-psync.bad { background: var(--accent-red-dim); color: var(--text-primary); border-color: transparent; }
+.sb-psync.off { opacity: .75; }
+.sb-toolbar .sb-search { flex: 1 1 260px; max-width: 360px; }
+.sb-toolbar select { width: auto; }
+.sb-muted { color: var(--text-muted); }
+.sb-open { text-decoration: none; }
+.sb-open:hover .eg-title { text-decoration: underline; text-underline-offset: 2px; }
+.sb-plat { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; }
+.sb-moved, .sb-yourmove { flex-shrink: 0; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 5px; line-height: 18px; white-space: nowrap; }
+.sb-moved { background: var(--accent-primary-dim); color: var(--text-primary); }
+.sb-yourmove { background: var(--accent-amber-dim); color: var(--text-primary); }
+.sb-tbl .tri-pill { font-size: 11px; }
+.sb-board { grid-template-columns: repeat(5, minmax(220px, 1fr)); }
+.sb-bcard { cursor: pointer; }
+.sb-bcard .eg-bcard-open { text-decoration: none; }
+.sb-btitle { font-size: 13.5px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.35; }
+.sb-bprog { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.sb-grp-paid { margin-left: 8px; }

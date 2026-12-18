@@ -617,6 +617,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
 		apiGroup.POST("/findings/:id/collab", apiSetFindingCollab)
 		apiGroup.POST("/findings/sync-reports", apiSyncPlatformReports)
+		// Platform submissions (H1 / Bugcrowd / YWH): members see them too,
+		// without bounty amounts.
+		apiGroup.GET("/submissions", apiListSubmissions)
+		apiGroup.POST("/submissions/sync", apiSyncSubmissions)
 		apiGroup.GET("/findings/:id/comments", apiListFindingComments)
 		apiGroup.POST("/findings/:id/comments", apiAddFindingComment)
 		apiGroup.DELETE("/findings/:id/comments/:cid", apiDeleteFindingComment)
