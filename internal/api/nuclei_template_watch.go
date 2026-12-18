@@ -111,7 +111,15 @@ type pdcpTemplate struct {
 
 // merged reports whether the document is a template published into the
 // official repo (not a PR/draft revision). PR-stage docs carry is_draft=true
-// and/or a "-draft" template_id; is_early docs are pre-merge previews.
+// and/or a "-draft" template_id.
+//
+// is_early is NOT a PR marker: it flags a template merged into the repo's
+// main branch that is not in a tagged release yet. Verified 2026-12-18: all
+// 79 is_early documents among the newest 200 were listed in main's
+// .new-additions, at created_at = their merge commit time. Treating them as
+// pull requests held every new template for review: a merged template keeps
+// its first created_at, which is below the watermark by the time is_early
+// flips, so the watcher never saw one it would run.
 //
 // PDCP's is_github flag is NOT trusted anymore: it reads false for ~every
 // document in the index (verified 2026-10-14 — GitHub-merged templates like
@@ -119,7 +127,7 @@ type pdcpTemplate struct {
 // timestamps), which silently disqualified every template from auto-run since
 // the gate shipped. The draft discriminators above are the real signal.
 func (t pdcpTemplate) merged() bool {
-	if t.IsDraft || t.IsEarly {
+	if t.IsDraft {
 		return false
 	}
 	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(t.TemplateID)), "-draft") ||
@@ -399,6 +407,7 @@ func nucleiTemplateWatchCycle() {
 		logger.GetLogger().Infof("[NUCLEI-WATCH] 0 new (watermark %s, newest upstream %s)", watermark, templates[0].CreatedAt)
 		nucleiWatchStalenessAlert(templates[0].CreatedAt)
 		nucleiWatchCatchupOnce()
+		nucleiWatchEarlyCatchupOnce()
 		return
 	}
 
@@ -485,7 +494,7 @@ func nucleiTemplateWatchCycle() {
 		}
 		return
 	}
-	nucleiWatchLaunchSweep(runnable)
+	nucleiWatchLaunch(runnable)
 }
 
 // nucleiWatchCatchupKey guards the one-time missed-templates sweep. Auto-run
@@ -496,13 +505,31 @@ func nucleiTemplateWatchCycle() {
 const (
 	nucleiWatchCatchupKey  = "nuclei_templates_catchup_done"
 	nucleiWatchCatchupDocs = 250
+	// nucleiWatchEarlyCatchupKey guards the one-time sweep of the merged
+	// templates that were held as pull requests because they were flagged
+	// is_early (see merged).
+	nucleiWatchEarlyCatchupKey = "nuclei_templates_early_catchup_done"
 )
 
 // nucleiWatchCatchupOnce sweeps missed templates, once ever. Called at the
 // END of a tick (fresh batches take priority); retries on later ticks while a
 // global sweep is in flight, and marks itself done only once launched.
 func nucleiWatchCatchupOnce() {
-	if v, _ := db.GetSetting(nucleiWatchCatchupKey); strings.TrimSpace(v) != "" {
+	nucleiWatchCatchup(nucleiWatchCatchupKey, nil,
+		"[CATCH-UP] **Template catch-up** — auto-run was broken before v4.6.2; sweeping **%d** previously announced template(s) that never ran…")
+}
+
+// nucleiWatchEarlyCatchupOnce sweeps, once, the recent merged templates that
+// were held for review as pull requests because they were flagged is_early.
+func nucleiWatchEarlyCatchupOnce() {
+	nucleiWatchCatchup(nucleiWatchEarlyCatchupKey, func(t pdcpTemplate) bool { return t.IsEarly },
+		"[CATCH-UP] **Template catch-up** — merged templates not yet in a release were held as pull requests; sweeping **%d** of them that never ran…")
+}
+
+// nucleiWatchCatchup sweeps the newest nucleiWatchCatchupDocs documents that
+// qualify for auto-run (and match only, when set), once per key.
+func nucleiWatchCatchup(key string, only func(pdcpTemplate) bool, banner string) {
+	if v, _ := db.GetSetting(key); strings.TrimSpace(v) != "" {
 		return
 	}
 	if !nucleiTemplateAutoRunEnabled() {
@@ -520,7 +547,7 @@ func nucleiWatchCatchupOnce() {
 			break
 		}
 		for _, t := range batch {
-			if seen[t.ID] || nucleiTemplateBlocked(t.ID) || nucleiWatchHoldReason(t, true) != "" {
+			if seen[t.ID] || (only != nil && !only(t)) || nucleiTemplateBlocked(t.ID) || nucleiWatchHoldReason(t, true) != "" {
 				continue
 			}
 			seen[t.ID] = true
@@ -531,23 +558,22 @@ func nucleiWatchCatchupOnce() {
 		}
 	}
 	if len(missed) == 0 {
-		_ = db.SetSetting(nucleiWatchCatchupKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
-		logger.GetLogger().Infof("[NUCLEI-WATCH] catch-up: nothing to sweep — done")
+		_ = db.SetSetting(key, strconv.FormatInt(time.Now().UTC().Unix(), 10))
+		logger.GetLogger().Infof("[NUCLEI-WATCH] catch-up (%s): nothing to sweep — done", key)
 		return
 	}
 	missed = suspectFPExcluded(missed)
 	if len(missed) == 0 {
-		_ = db.SetSetting(nucleiWatchCatchupKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
+		_ = db.SetSetting(key, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 		return
 	}
 	// Cap the batch: staging is capped at nucleiWatchMaxTemplates anyway, and
 	// one sweep with a few hundred safe templates is exactly what the watcher
 	// would have done with them had the gate worked.
-	_ = db.SetSetting(nucleiWatchCatchupKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
-	logger.GetLogger().Infof("[NUCLEI-WATCH] catch-up: sweeping %d template(s) auto-run missed", len(missed))
-	utils.SendMonitorWebhook(fmt.Sprintf(
-		"[CATCH-UP] **Template catch-up** — auto-run was broken before v4.6.2; sweeping **%d** previously announced template(s) that never ran…", len(missed)))
-	nucleiWatchLaunchSweep(missed)
+	_ = db.SetSetting(key, strconv.FormatInt(time.Now().UTC().Unix(), 10))
+	logger.GetLogger().Infof("[NUCLEI-WATCH] catch-up (%s): sweeping %d template(s) auto-run missed", key, len(missed))
+	utils.SendMonitorWebhook(fmt.Sprintf(banner, len(missed)))
+	nucleiWatchLaunch(missed)
 }
 
 // nucleiWatchFresh selects the documents newer than the watermark (or at the
@@ -582,6 +608,9 @@ func nucleiWatchFresh(templates []pdcpTemplate, watermark string, seen map[strin
 // no polls, no alerts, ticks dropped — for that long. Single-flight via
 // nucleiWatchSweepBusy (the caller's globalNucleiSweepBusy gate already saw
 // it clear).
+// nucleiWatchLaunch starts a sweep of the batch (a seam for tests).
+var nucleiWatchLaunch = nucleiWatchLaunchSweep
+
 func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 	if !nucleiWatchSweepBusy.CompareAndSwap(false, true) {
 		logger.GetLogger().Infof("[NUCLEI-WATCH] watcher sweep already running — %d template(s) not auto-run this cycle", len(runnable))

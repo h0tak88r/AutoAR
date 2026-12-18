@@ -47,7 +47,6 @@ func TestNucleiWatchHoldReason(t *testing.T) {
 		"none":        {merged("", safeHTTPTemplate), "no severity set"},
 		"odd":         {merged("<@everyone>", safeHTTPTemplate), "_everyone_ severity"},
 		"draft":       {draft, "community PR, not merged yet"},
-		"early":       {pdcpTemplate{ID: "x", Severity: "high", IsEarly: true, Raw: safeHTTPTemplate}, "community PR, not merged yet"},
 		"unsafe":      {merged("high", "id: a\ncode:\n  - engine: [sh]\n    source: id\n"), "held: uses the code protocol"},
 		"autorun off": {merged("critical", safeHTTPTemplate), "auto-run is off"},
 	}
@@ -288,5 +287,97 @@ func TestNucleiWatchCycleQueuesHeldTemplates(t *testing.T) {
 	nucleiTemplateWatchCycle()
 	if cards := reviewCards(t, reviewQueueTemplates); len(cards) != 1 || len(cards[0].Checklist) != 2 {
 		t.Fatalf("re-read added steps: %+v", cards)
+	}
+}
+
+// withPDCPDocs serves docs as the PDCP template search (first page only) and
+// records every batch the watcher would sweep instead of sweeping it.
+func withPDCPDocs(t *testing.T, docs []map[string]any) *[][]string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": docs})
+	}))
+	t.Cleanup(srv.Close)
+	savedURL, savedLaunch := nucleiWatchSearchEndpoint, nucleiWatchLaunch
+	t.Cleanup(func() { nucleiWatchSearchEndpoint, nucleiWatchLaunch = savedURL, savedLaunch })
+	nucleiWatchSearchEndpoint = srv.URL
+	var swept [][]string
+	nucleiWatchLaunch = func(batch []pdcpTemplate) {
+		var ids []string
+		for _, tpl := range batch {
+			ids = append(ids, tpl.ID)
+		}
+		swept = append(swept, ids)
+	}
+	return &swept
+}
+
+// An is_early document is a template merged into main but not in a release
+// yet: it runs like any merged template. Only is_draft documents are PRs.
+func TestNucleiWatchRunsEarlyTemplates(t *testing.T) {
+	withTestSQLite(t)
+	t.Setenv("NUCLEI_TEMPLATE_AUTORUN", "")
+	t.Setenv("CVE_SCAN_APPROVAL", "")
+	t.Setenv("RACE_PASS", "off")
+	early := pdcpTemplate{ID: "x", Severity: "high", IsEarly: true, Raw: safeHTTPTemplate}
+	if !early.merged() {
+		t.Fatal("an is_early template must count as merged")
+	}
+	if why := nucleiWatchHoldReason(early, true); why != "" {
+		t.Fatalf("an is_early high template was held: %q", why)
+	}
+	now := time.Now().UTC()
+	swept := withPDCPDocs(t, []map[string]any{
+		{"id": "tpl-early", "name": "Early one", "severity": "high", "created_at": now.Format(time.RFC3339), "is_early": true, "uri": "http/a.yaml", "raw": safeHTTPTemplate},
+		{"id": "tpl-draft", "name": "Draft one", "severity": "critical", "created_at": now.Add(-time.Minute).Format(time.RFC3339), "is_draft": true, "raw": safeHTTPTemplate},
+	})
+	if err := db.SetSetting(nucleiWatchWatermarkKey, now.Add(-time.Hour).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	nucleiTemplateWatchCycle()
+	if len(*swept) != 1 || strings.Join((*swept)[0], ",") != "tpl-early" {
+		t.Fatalf("swept %v, want only the early template", *swept)
+	}
+	cards := reviewCards(t, reviewQueueTemplates)
+	if len(cards) != 1 || len(cards[0].Checklist) != 1 || !strings.HasPrefix(cards[0].Checklist[0].Text, "tpl-draft ") {
+		t.Fatalf("Tasks = %+v, want only the draft", cards)
+	}
+}
+
+// The one-time catch-up sweeps the early templates the old rule held as pull
+// requests (below the watermark by now), and nothing else; it runs once.
+func TestNucleiWatchEarlyCatchupRunsOnce(t *testing.T) {
+	withTestSQLite(t)
+	t.Setenv("NUCLEI_TEMPLATE_AUTORUN", "")
+	t.Setenv("CVE_SCAN_APPROVAL", "")
+	t.Setenv("RACE_PASS", "off")
+	now := time.Now().UTC()
+	swept := withPDCPDocs(t, []map[string]any{
+		{"id": "tpl-early", "severity": "high", "created_at": now.Add(-2 * time.Hour).Format(time.RFC3339), "is_early": true, "uri": "http/a.yaml", "raw": safeHTTPTemplate},
+		{"id": "tpl-released", "severity": "high", "created_at": now.Add(-3 * time.Hour).Format(time.RFC3339), "uri": "http/b.yaml", "raw": safeHTTPTemplate},
+		{"id": "tpl-draft", "severity": "critical", "created_at": now.Add(-4 * time.Hour).Format(time.RFC3339), "is_draft": true, "raw": safeHTTPTemplate},
+		{"id": "tpl-early-low", "severity": "low", "created_at": now.Add(-5 * time.Hour).Format(time.RFC3339), "is_early": true, "raw": lowHTTPTemplate},
+	})
+	// Nothing newer than the watermark, and the old catch-up already ran.
+	if err := db.SetSetting(nucleiWatchWatermarkKey, now.Add(-time.Hour).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSetting(nucleiWatchCatchupKey, "1"); err != nil {
+		t.Fatal(err)
+	}
+	nucleiTemplateWatchCycle()
+	if len(*swept) != 1 || strings.Join((*swept)[0], ",") != "tpl-early" {
+		t.Fatalf("catch-up swept %v, want only tpl-early", *swept)
+	}
+	if v, _ := db.GetSetting(nucleiWatchEarlyCatchupKey); strings.TrimSpace(v) == "" {
+		t.Fatal("catch-up not marked done")
+	}
+	nucleiTemplateWatchCycle()
+	if len(*swept) != 1 {
+		t.Fatalf("catch-up ran twice: %v", *swept)
 	}
 }

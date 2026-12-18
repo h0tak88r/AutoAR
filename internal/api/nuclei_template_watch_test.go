@@ -157,7 +157,6 @@ func TestNucleiWatchAutoRunBlock(t *testing.T) {
 		"is_draft":         {ID: "x", IsDraft: true, Raw: safeHTTPTemplate},
 		"-draft template":  {ID: "x", TemplateID: "x-draft", Raw: safeHTTPTemplate},
 		"-draft id suffix": {ID: "x-draft", Raw: safeHTTPTemplate},
-		"is_early preview": {ID: "x", IsEarly: true, Raw: safeHTTPTemplate},
 	} {
 		if why := nucleiWatchAutoRunBlock(tt); why != "" {
 			t.Errorf("%s: draft-stage template blocked (%q) — owner directive: run everything safe", name, why)
