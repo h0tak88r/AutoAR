@@ -14,6 +14,7 @@ func engagementsRouter(role string) *gin.Engine {
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set("auth_sub", "alice"); c.Set("auth_role", role); c.Next() })
 	r.GET("/api/engagements", apiListEngagements)
+	r.GET("/api/engagements/card", apiGetEngagementCard)
 	r.POST("/api/engagements/card", apiEnsureEngagementCard)
 	r.POST("/api/engagements/step", apiAddEngagementStep)
 	r.POST("/api/engagements/step/check", apiCheckEngagementStep)
@@ -254,5 +255,47 @@ func TestEngagementRemoveAndPlatformlessFold(t *testing.T) {
 	}
 	if code, _ := coverageDo(t, r, http.MethodPost, "/api/engagements/remove", map[string]any{}); code != http.StatusBadRequest {
 		t.Fatalf("remove without a key: %d", code)
+	}
+}
+
+// The list sends a summary of each card (counts, no checklist, notes or
+// findings); GET /api/engagements/card sends the whole card.
+func TestEngagementListIsLightAndCardLoadsWhole(t *testing.T) {
+	withTestSQLite(t)
+	name, plat := "Gamma", "h1"
+	e, err := taskCreate(taskPatch{Name: &name, Platform: &plat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskAddNote(e.ID, "second account is in Test accounts"); err != nil {
+		t.Fatal(err)
+	}
+	r := engagementsRouter("admin")
+	rows := engagementList(t, r)
+	if len(rows) != 1 {
+		t.Fatalf("rows: %v", rows)
+	}
+	card := rows[0]["card"].(map[string]any)
+	for _, heavy := range []string{"checklist", "entries", "findings", "finding_ids"} {
+		if _, ok := card[heavy]; ok {
+			t.Fatalf("the list sends %q: %v", heavy, card)
+		}
+	}
+	if card["checklist_total"].(float64) != float64(len(taskDefaultChecklist)) || card["notes"].(float64) != 1 || card["findings_count"].(float64) != 0 {
+		t.Fatalf("summary counts: %v", card)
+	}
+	code, out := coverageDo(t, r, http.MethodGet, "/api/engagements/card?id="+e.ID, nil)
+	whole, _ := out["card"].(map[string]any)
+	if code != http.StatusOK || whole == nil {
+		t.Fatalf("card: %d %v", code, out)
+	}
+	if steps, _ := whole["checklist"].([]any); len(steps) != len(taskDefaultChecklist) {
+		t.Fatalf("whole card checklist: %v", whole["checklist"])
+	}
+	if entries, _ := whole["entries"].([]any); len(entries) == 0 {
+		t.Fatalf("whole card has no timeline: %v", whole)
+	}
+	if code, _ := coverageDo(t, r, http.MethodGet, "/api/engagements/card?id=nope", nil); code != http.StatusNotFound {
+		t.Fatalf("unknown card: %d", code)
 	}
 }

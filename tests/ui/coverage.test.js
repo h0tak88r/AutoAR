@@ -99,14 +99,47 @@ test('a row is one compact line that escapes what it shows', () => {
 test('an opened row shows its toggles: details, checklist, notes, hosts, findings', () => {
   const page = load('pages/coverage.js', 'CoveragePage');
   page._state.expanded.add('k1');
-  ['details', 'checklist'].forEach((s) => page._state.sections.add(`k1:${s}`));
-  const html = page.rowHTML({ ...rows[0], card: card({ entries: [{ id: 'n1', kind: 'note', text: '<b>hi</b>', at: '2026-12-01T00:00:00Z' }] }) });
+  ['details', 'checklist', 'notes'].forEach((s) => page._state.sections.add(`k1:${s}`));
+  const full = card({ entries: [{ id: 'n1', kind: 'note', text: '<b>hi</b>', at: '2026-12-01T00:00:00Z' }] });
+  // The list sends a summary; the whole card loads when the row opens.
+  const row = { ...rows[0], card: plain(page.summaryOf(full)) };
+  assert.match(page.rowHTML(row), /Loading the steps/);
+  assert.match(page.rowHTML(row), /Loading the notes/);
+  page._state.cards.k1 = full;
+  const html = page.rowHTML(row);
   for (const t of ['Details', 'Checklist', 'Notes', 'Hosts', 'Findings']) assert.match(html, new RegExp(`eg-sec-title">${t}<`));
   assert.match(html, /data-eg="tick" data-id="k1" data-item="s1" checked/);
   assert.match(html, /data-eg-form="step"/);
   assert.match(html, /data-eg="handoff"/);
   assert.match(html, /<code class="eg-id">k1<\/code>/);
   assert.doesNotMatch(html, /<b>hi<\/b>/);
+});
+
+test('the list carries summaries: counts in place of the checklist, notes and findings', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  const full = card({ entries: [{ id: 'n1', kind: 'note', text: 'x', at: '2026-12-01T00:00:00Z' }, { id: 'e1', kind: 'event', text: 'y', at: '2026-12-01T00:00:00Z' }],
+    findings: [{ id: 7, title: 't', severity: 'high' }], updated_at: '2026-12-02T00:00:00Z' });
+  const sum = plain(page.summaryOf(full));
+  assert.equal(sum.checklist_done, 1);
+  assert.equal(sum.checklist_total, 2);
+  assert.equal(sum.notes, 1);
+  assert.equal(sum.findings_count, 1);
+  assert.equal(sum.checklist, undefined);
+  assert.equal(sum.entries, undefined);
+  assert.deepEqual(plain(page.checklistCounts(sum)), { done: 1, total: 2 });
+  assert.match(page.rowHTML({ ...rows[0], card: sum }), />1\/2</);
+});
+
+test('a refresh reloads an open row only where its summary changed', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  const row = { ...rows[0], card: { id: 'k1', updated_at: 'B', checklist_done: 0, checklist_total: 0 }, coverage_at: 50 };
+  assert.deepEqual(plain(page.staleParts(row)), { card: true, map: true }, 'nothing loaded yet');
+  page._state.cards.k1 = { id: 'k1', updated_at: 'B' };
+  page._state.maps.k1 = { hosts: [] };
+  page._state.mapAt.k1 = 50;
+  assert.deepEqual(plain(page.staleParts(row)), { card: false, map: false }, 'unchanged: no request');
+  assert.deepEqual(plain(page.staleParts({ ...row, card: { ...row.card, updated_at: 'C' }, coverage_at: 60 })), { card: true, map: true });
+  assert.deepEqual(plain(page.staleParts({ ...rows[1], coverage_at: 1 })), { card: false, map: true }, 'no card to load');
 });
 
 test('Remove says what it deletes and what stays', () => {
@@ -126,6 +159,7 @@ test('the page has no program picker or matrix, and its rows are a compact grid'
   assert.doesNotMatch(js, /cv-program|matrixHTML|cv-matrix/);
   assert.match(js, /\/api\/engagements/);
   assert.match(js, /\/api\/engagements\/step\/check/, 'one step at a time, not the whole list');
+  assert.match(js, /\/api\/engagements\/card\?id=/, 'the whole card loads when a row opens');
   const css = read('styles.css');
   assert.match(css, /\.eg-head, \.eg-row \{[^}]*grid-template-columns/);
   assert.match(css, /\.eg-sec > summary/);
