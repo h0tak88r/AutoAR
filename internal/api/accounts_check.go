@@ -121,8 +121,9 @@ func checkAccountCredential(a db.BBPAccount, force bool) (status, detail string)
 		return "invalid", "JWT expired — add email/password (+2FA) to auto-refresh"
 
 	case "bc":
-		// The session is checked against /dashboard (see bugcrowd.CheckSession);
-		// an expired one is renewed from the email + password + 2FA secret.
+		// A Hacker API token is checked against the API; a session cookie
+		// against /dashboard (see bugcrowd.CheckSession), an expired one
+		// renewed from the email + password + 2FA secret.
 		_, st, d := accounts.BugcrowdSession(accounts.FromDB(a), force)
 		if st == "refreshed" {
 			return "valid", d

@@ -941,6 +941,9 @@ func fetchBCProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 		// No BC token — return empty list gracefully (public BC API requires auth)
 		return nil, nil
 	}
+	if bugcrowd.IsAPIToken(token) {
+		return fetchBCProgramsAPI(token, bbpOnly, includeScope)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 
@@ -1063,6 +1066,9 @@ func enrichBCScopeCounts(programs []ProgramSummary, token string) {
 }
 
 func fetchBCScopeSummary(handle, programURL, token string) ProgramSummary {
+	if bugcrowd.IsAPIToken(token) {
+		return fetchBCScopeSummaryAPI(handle, token)
+	}
 	summary := ProgramSummary{Platform: "bc", Handle: handle}
 	briefPath := ""
 	if idx := strings.Index(programURL, "/engagements/"); idx >= 0 {

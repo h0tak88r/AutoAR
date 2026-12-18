@@ -217,8 +217,9 @@ func Sync() (SyncResult, error) {
 		complete := true                    // no enabled account failed or returned empty
 		for _, a := range accts {
 			if pl.code == "bc" {
-				// bbscope's Bugcrowd sign-in is outdated: hand it a session
-				// AutoAR keeps alive (signing in again when it expires).
+				// The account's Hacker API token (scope then comes from the
+				// API), or a session AutoAR keeps alive (bbscope's own
+				// Bugcrowd sign-in is outdated).
 				token, _, detail := accounts.BugcrowdSession(a, false)
 				if token == "" {
 					complete = false

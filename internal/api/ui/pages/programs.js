@@ -814,7 +814,7 @@
 
  tokenHints = [];
  if (!data.has_h1_token) tokenHints.push('<span style="color:var(--text-faint);">H1 token not set — latest scope requires H1 auth</span>');
- if (!data.has_bc_token) tokenHints.push('<span style="color:var(--text-faint);">BC token not set — set BUGCROWD_TOKEN to load Bugcrowd programs</span>');
+ if (!data.has_bc_token) tokenHints.push('<span style="color:var(--text-faint);">No Bugcrowd account — add a Bugcrowd API token in Settings to load Bugcrowd programs</span>');
  if (!data.has_it_token) tokenHints.push('<span style="color:var(--text-faint);">Intigriti token not set — set INTIGRITI_TOKEN to load Intigriti programs</span>');
  if (!data.has_ha_token) tokenHints.push('<span style="color:var(--text-faint);">HackAdvisor token not set — set HACKADVISOR_TOKEN for external targets (Immunefi, Standoff365, …)</span>');
 
