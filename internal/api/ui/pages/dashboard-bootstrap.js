@@ -65,7 +65,9 @@ function applyRoleNav(me) {
  state.subMonitorTargets = [];
  state.hunterMonitorTargets = [];
  state.monitorChanges = [];
- ['settings-container', 'monitor-url-container', 'monitor-sub-container', 'monitor-hunter-container', 'monitor-ai-suggest-results']
+ state.portMonitorTargets = [];
+ state.portMonitorUi = null;
+ ['settings-container', 'monitor-url-container', 'monitor-sub-container', 'monitor-hunter-container', 'monitor-ports-container', 'monitor-ai-suggest-results']
  .forEach((id) => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
  if (window.ProgramAssetsPage && typeof window.ProgramAssetsPage.clearSessionState === 'function') {
  window.ProgramAssetsPage.clearSessionState();

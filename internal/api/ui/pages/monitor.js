@@ -6,17 +6,343 @@
  const humanChangeType = (...args) => (typeof window.humanChangeType === 'function' ? window.humanChangeType(...args) : String(args[0] ?? ''));
 
  async function loadMonitor() {
- const [targets, subTargets, hunterTargets, changes] = await Promise.allSettled([
+ const [targets, subTargets, hunterTargets, changes, portTargets] = await Promise.allSettled([
  window.apiFetch('/api/monitor/targets'),
  window.apiFetch('/api/monitor/subdomain-targets'),
  window.apiFetch('/api/monitor/hunter-targets'),
  window.apiFetch('/api/monitor/changes'),
+ window.apiFetch('/api/monitor/port-targets'),
  ]);
  window.state.monitorTargets = targets.status === 'fulfilled' ? (targets.value.targets || []) : [];
  window.state.subMonitorTargets = subTargets.status === 'fulfilled' ? (subTargets.value.targets || []) : [];
  window.state.hunterMonitorTargets = hunterTargets.status === 'fulfilled' ? (hunterTargets.value.targets || []) : [];
  window.state.monitorChanges = changes.status === 'fulfilled' ? (changes.value.changes || []) : [];
+ window.state.portMonitorTargets = portTargets.status === 'fulfilled' ? (portTargets.value.targets || []) : [];
+ window.state.portMonitorError = portTargets.status === 'rejected' ? String(portTargets.reason?.message || 'request failed') : '';
+ await loadPortMonitorHosts();
  if (window.state.view === 'monitor') renderMonitor();
+ }
+
+ // ── Port monitor ──────────────────────────────────────────────────────────
+ // Per-target host/port tables are fetched for expanded targets only, and
+ // again only when the target's last run changed (the page polls).
+ function pmUi() {
+ const st = window.state;
+ if (!st.portMonitorUi) st.portMonitorUi = { collapsed: {}, showAll: {}, hosts: {} };
+ return st.portMonitorUi;
+ }
+
+ const PM_HOSTS_SHOWN = 100;
+
+ function pmCacheKey(t) {
+ return `${t.runs || 0}:${t.last_run_at || 0}:${t.open_ports || 0}`;
+ }
+
+ async function loadPortMonitorHosts(force) {
+ const ui = pmUi();
+ const targets = window.state.portMonitorTargets || [];
+ const live = new Set(targets.map((t) => String(t.id)));
+ Object.keys(ui.hosts).forEach((id) => { if (!live.has(id)) delete ui.hosts[id]; });
+ await Promise.allSettled(targets.map(async (t) => {
+ const id = String(t.id);
+ if (ui.collapsed[id] || !(t.runs > 0)) return;
+ const key = pmCacheKey(t);
+ const cached = ui.hosts[id];
+ if (!force && cached && cached.key === key && !cached.error) return;
+ try {
+ const data = await window.apiFetch(`/api/monitor/port-targets/${encodeURIComponent(id)}/ports`);
+ ui.hosts[id] = { key, hosts: data.hosts || [], closed: data.closed_ports || 0 };
+ } catch (e) {
+ ui.hosts[id] = { key, hosts: [], error: e.message || 'request failed' };
+ }
+ }));
+ }
+
+ async function quickAddPortMonitor() {
+ const tEl = document.getElementById('monitor-ports-target-input');
+ const intEl = document.getElementById('monitor-ports-interval');
+ const topEl = document.getElementById('monitor-ports-top');
+ const subsEl = document.getElementById('monitor-ports-subs');
+ const stEl = document.getElementById('monitor-ports-autostart');
+ if (!tEl) return;
+ const target = tEl.value.trim();
+ if (!target) {
+ window.showToast('error', 'Target required', 'Enter a domain (example.com), a host or an IP.');
+ return;
+ }
+ const interval_seconds = intEl ? (parseInt(intEl.value, 10) || 43200) : 43200;
+ const top_ports = topEl ? (topEl.value || '100') : '100';
+ const include_subdomains = subsEl ? subsEl.checked : true;
+ const start = stEl ? stEl.checked : true;
+ try {
+ const res = await window.apiPost('/api/monitor/port-targets', { target, interval_seconds, top_ports, include_subdomains, start });
+ const name = res && res.target ? res.target.target : target;
+ if (res && res.created === false) {
+ window.showToast('success', 'Port monitor updated', `${name} was already monitored; its settings are updated.`);
+ } else {
+ window.showToast('success', 'Port monitor added', start
+ ? `${name}: the first scan starts shortly and records the baseline (no alerts for it).`
+ : `${name} is saved paused; resume it to start scanning.`);
+ }
+ tEl.value = '';
+ await loadMonitor();
+ } catch (e) {
+ window.showToast('error', 'Could not add port monitor', e.message);
+ }
+ }
+
+ async function scanPortMonitor(id) {
+ try {
+ const res = await window.apiPost(`/api/monitor/port-targets/${encodeURIComponent(id)}/scan`, {});
+ window.showToast('success', res && res.queued === false ? 'Already scanning' : 'Scan requested', (res && res.message) || '');
+ await loadMonitor();
+ } catch (e) {
+ window.showToast('error', 'Scan failed', e.message);
+ }
+ }
+
+ async function pausePortMonitor(id) {
+ try {
+ await window.apiPost(`/api/monitor/port-targets/${encodeURIComponent(id)}/pause`, {});
+ window.showToast('success', 'Port monitor paused', 'Scheduled scans stop; Scan now still works.');
+ await loadMonitor();
+ } catch (e) {
+ window.showToast('error', 'Pause failed', e.message);
+ }
+ }
+
+ async function resumePortMonitor(id) {
+ try {
+ await window.apiPost(`/api/monitor/port-targets/${encodeURIComponent(id)}/resume`, {});
+ window.showToast('success', 'Port monitor resumed', 'A run that came due while paused starts shortly.');
+ await loadMonitor();
+ } catch (e) {
+ window.showToast('error', 'Resume failed', e.message);
+ }
+ }
+
+ async function deletePortMonitor(id) {
+ const t = (window.state.portMonitorTargets || []).find((x) => String(x.id) === String(id));
+ const name = t ? t.target : 'this target';
+ if (!await window.uiConfirm(`Stop monitoring the ports of ${name}? Its recorded ports are deleted; the change history stays.`)) return;
+ try {
+ await window.apiDelete(`/api/monitor/port-targets/${encodeURIComponent(id)}`);
+ window.showToast('success', 'Port monitor removed', '');
+ await loadMonitor();
+ } catch (e) {
+ window.showToast('error', 'Delete failed', e.message);
+ }
+ }
+
+ async function togglePortMonitorHosts(id) {
+ const ui = pmUi();
+ const key = String(id);
+ ui.collapsed[key] = !ui.collapsed[key];
+ if (!ui.collapsed[key]) await loadPortMonitorHosts();
+ renderPortMonitor();
+ }
+
+ function showAllPortMonitorHosts(id) {
+ pmUi().showAll[String(id)] = true;
+ renderPortMonitor();
+ }
+
+ let pmWired = false;
+ function wirePortMonitorOnce() {
+ if (pmWired || typeof document.getElementById !== 'function') return;
+ const view = document.getElementById('view-monitor');
+ if (!view || typeof view.addEventListener !== 'function') return;
+ pmWired = true;
+ view.addEventListener('click', (e) => {
+ const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-pm-action]') : null;
+ if (!btn) return;
+ const id = btn.getAttribute('data-pm-id');
+ const action = btn.getAttribute('data-pm-action');
+ if (!id || !/^\d+$/.test(id)) return;
+ if (action === 'scan') scanPortMonitor(id);
+ else if (action === 'pause') pausePortMonitor(id);
+ else if (action === 'resume') resumePortMonitor(id);
+ else if (action === 'delete') deletePortMonitor(id);
+ else if (action === 'toggle') togglePortMonitorHosts(id);
+ else if (action === 'show-all') showAllPortMonitorHosts(id);
+ });
+ view.addEventListener('keydown', (e) => {
+ if (e.key === 'Enter' && e.target && e.target.id === 'monitor-ports-target-input') {
+ e.preventDefault();
+ quickAddPortMonitor();
+ }
+ });
+ }
+
+ // Seconds since/until a unix time, as "3h ago" / "in 9h".
+ function pmRel(ts, now) {
+ if (!ts) return '—';
+ const d = Math.round((now || Date.now() / 1000) - ts);
+ const span = (s) => {
+ s = Math.abs(s);
+ if (s < 60) return `${s}s`;
+ if (s < 3600) return `${Math.floor(s / 60)}m`;
+ if (s < 86400) return `${Math.floor(s / 3600)}h`;
+ return `${Math.floor(s / 86400)}d`;
+ };
+ if (d >= 0) return d < 60 ? 'just now' : `${span(d)} ago`;
+ return `in ${span(d)}`;
+ }
+
+ function pmWhen(ts) {
+ if (!ts) return '—';
+ return fmtDate(new Date(ts * 1000).toISOString());
+ }
+
+ function pmDuration(s) {
+ s = Number(s) || 0;
+ if (s < 60) return `${s}s`;
+ if (s < 3600) return `${Math.round(s / 60)}m`;
+ return `${(s / 3600).toFixed(1)}h`;
+ }
+
+ function pmNum(n) {
+ const v = Number(n) || 0;
+ return typeof v.toLocaleString === 'function' ? v.toLocaleString('en-US') : String(v);
+ }
+
+ function pmKindLabel(t) {
+ if (t.kind === 'ip') return 'IP';
+ if (t.include_subdomains) return t.kind === 'domain' ? 'domain + live subdomains' : 'host + live subdomains';
+ return 'single host';
+ }
+
+ // Escaped host name that wraps only after a dot, never inside a label.
+ function pmHostName(h) {
+ return esc(h).replace(/\./g, '.<wbr>');
+ }
+
+ function pmChip(p, closed) {
+ const svc = p.service ? `<span class="pm-svc">${esc(p.service)}</span>` : '';
+ if (closed) {
+ const title = `Closed in the latest run (${pmWhen(p.closed_at)}); last open ${pmWhen(p.last_seen)}`;
+ return `<span class="pm-chip pm-chip-closed" title="${esc(title)}">${esc(String(p.port))}${svc}</span>`;
+ }
+ const title = `${p.new ? 'Opened in the latest run. ' : ''}First seen ${pmWhen(p.first_seen)}, last seen ${pmWhen(p.last_seen)}${p.service ? ` · ${p.service} is the usual service on this port` : ''}`;
+ const tag = p.new ? '<span class="pm-new-tag">new</span>' : '';
+ return `<span class="pm-chip${p.new ? ' pm-chip-new' : ''}" title="${esc(title)}">${esc(String(p.port))}${svc}${tag}</span>`;
+ }
+
+ function pmHostsHtml(t) {
+ const ui = pmUi();
+ const id = String(t.id);
+ if (ui.collapsed[id]) return '';
+ if (!(t.runs > 0)) {
+ return `<div class="pm-empty">${t.scanning
+ ? 'First scan in progress — it records what is open now as the baseline.'
+ : 'No completed scan yet. The first one records the baseline; alerts start from the second.'}</div>`;
+ }
+ const data = ui.hosts[id];
+ if (!data) return '<div class="pm-empty">Loading hosts…</div>';
+ if (data.error) return `<div class="pm-empty pm-empty-error">Could not load hosts: ${esc(data.error)}</div>`;
+ const hosts = data.hosts || [];
+ const closedAll = [];
+ hosts.forEach((h) => (h.closed || []).forEach((p) => closedAll.push({ host: h.host, p })));
+ let html = '';
+ if (closedAll.length) {
+ html += `<div class="pm-closed"><span class="pm-closed-label">Closed since the last run (${closedAll.length}):</span>${closedAll.slice(0, 40).map(({ host, p }) =>
+ `<span class="pm-chip pm-chip-closed" title="${esc(`Closed ${pmWhen(p.closed_at)}`)}">${esc(host)}:${esc(String(p.port))}${p.service ? `<span class="pm-svc">${esc(p.service)}</span>` : ''}</span>`).join('')}${closedAll.length > 40 ? `<span class="pm-svc">+${closedAll.length - 40} more</span>` : ''}</div>`;
+ }
+ const openHosts = hosts.filter((h) => (h.ports || []).length || (h.closed || []).length);
+ if (!openHosts.length) {
+ return `${html}<div class="pm-empty">No open ports on the ${pmNum(t.hosts_scanned)} host(s) of the last run.</div>`;
+ }
+ const showAll = !!ui.showAll[id];
+ const shown = showAll ? openHosts : openHosts.slice(0, PM_HOSTS_SHOWN);
+ html += `<div class="pm-table-wrap"><table class="data-table pm-table">
+ <thead><tr><th>Host</th><th>Open ports</th><th>First seen</th><th>Last seen</th></tr></thead>
+ <tbody>${shown.map((h) => {
+ const ports = h.ports || [];
+ const closed = h.closed || [];
+ return `<tr class="${h.new > 0 ? 'pm-row-new' : ''}">
+ <td><span class="pm-host">${pmHostName(h.host)}</span>${h.new > 0 ? `<div class="pm-host-sub">${h.new} new</div>` : ''}</td>
+ <td><div class="pm-chips">${ports.map((p) => pmChip(p, false)).join('')}${closed.map((p) => pmChip(p, true)).join('')}${!ports.length ? '<span class="pm-svc">no open ports now</span>' : ''}</div></td>
+ <td class="pm-time" title="${esc(pmWhen(h.first_seen))}">${ports.length ? pmRel(h.first_seen, t.now) : '—'}</td>
+ <td class="pm-time" title="${esc(pmWhen(h.last_seen))}">${ports.length ? pmRel(h.last_seen, t.now) : '—'}</td>
+ </tr>`;
+ }).join('')}</tbody>
+ </table></div>`;
+ if (!showAll && openHosts.length > shown.length) {
+ html += `<div class="pm-more"><button type="button" class="btn btn-ghost pm-btn" data-pm-action="show-all" data-pm-id="${esc(id)}">Show all ${pmNum(openHosts.length)} hosts</button></div>`;
+ }
+ return html;
+ }
+
+ function pmTargetHtml(t) {
+ const ui = pmUi();
+ const id = String(t.id);
+ const expanded = !ui.collapsed[id];
+ const now = t.now || Math.floor(Date.now() / 1000);
+ const status = t.is_running
+ ? '<span class="badge badge-monitor-on">* running</span>'
+ : '<span class="badge badge-monitor-off">paused</span>';
+ const activity = t.scanning
+ ? '<span class="badge badge-running pm-scanning">scanning</span>'
+ : (t.queued ? '<span class="badge badge-starting">queued</span>' : '');
+ const btn = (action, label, extra) => `<button type="button" class="btn btn-ghost pm-btn${extra || ''}" data-pm-action="${action}" data-pm-id="${esc(id)}">${label}</button>`;
+ const pauseResume = t.is_running ? btn('pause', 'Pause') : btn('resume', 'Resume');
+ const scanLabel = t.scanning ? 'Scanning…' : (t.queued ? 'Queued' : 'Scan now');
+ const scanBtn = `<button type="button" class="btn btn-ghost pm-btn" data-pm-action="scan" data-pm-id="${esc(id)}"${t.scanning || t.queued ? ' disabled' : ''}>${scanLabel}</button>`;
+
+ const baseline = !(t.runs > 0);
+ const delta = [];
+ if (!baseline && t.last_opened > 0) delta.push(`<span class="pm-delta-up">+${pmNum(t.last_opened)} opened</span>`);
+ if (!baseline && t.last_closed > 0) delta.push(`<span class="pm-delta-down">-${pmNum(t.last_closed)} closed</span>`);
+ const portsSub = baseline ? 'baseline pending' : (delta.length ? delta.join(' · ') : 'no change last run');
+ let nextRun = pmRel(t.next_run_at, now);
+ if (!t.is_running) nextRun = 'paused';
+ else if (t.scanning) nextRun = 'now';
+ else if (t.next_run_at && t.next_run_at <= now) nextRun = 'due now';
+ const stat = (label, value, sub, title) => `<div class="pm-stat"${title ? ` title="${esc(title)}"` : ''}><span class="pm-stat-label">${label}</span><span class="pm-stat-value">${value}</span><span class="pm-stat-sub">${sub}</span></div>`;
+
+ const notes = [];
+ if (t.host_cap_hit) {
+ notes.push(`<div class="pm-note pm-note-warn">Host cap reached: scanned ${pmNum(t.hosts_scanned)} of ${pmNum(t.hosts_total)} hosts (the target first, then the shortest names A to Z; the rest are not scanned).</div>`);
+ }
+ if (t.last_error) {
+ notes.push(`<div class="pm-note pm-note-error">Last run failed ${esc(pmRel(t.last_error_at, now))}: ${esc(t.last_error)}. Ports are unchanged; retrying ${esc(pmRel(t.next_run_at, now))}.</div>`);
+ }
+
+ return `<div class="pm-target" data-pm-target="${esc(id)}">
+ <div class="pm-head">
+ <div class="pm-title">
+ <button type="button" class="pm-expand" data-pm-action="toggle" data-pm-id="${esc(id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${expanded ? 'Hide' : 'Show'} hosts of ${esc(t.target)}"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>
+ <span class="pm-name">${pmHostName(t.target)}</span>
+ <span class="pm-kind">${esc(pmKindLabel(t))}</span>
+ ${status}
+ ${activity}
+ </div>
+ <div class="pm-actions">${scanBtn}${pauseResume}${btn('delete', 'Delete', ' pm-btn-danger')}</div>
+ </div>
+ <div class="pm-stats">
+ ${stat('Hosts', pmNum(t.hosts_scanned), baseline ? 'not scanned yet' : `${pmNum(t.hosts_with_ports)} with open ports`, t.host_cap_hit ? `${t.hosts_total} candidate hosts, capped at ${t.host_cap}` : '')}
+ ${stat('Open ports', baseline ? '—' : pmNum(t.open_ports), portsSub, baseline ? '' : 'Changes found by the last run')}
+ ${stat('Last run', esc(pmRel(t.last_run_at, now)), t.last_run_at ? `took ${pmDuration(t.last_duration_sec)} · top ${esc(t.top_ports || '100')} ports` : `top ${esc(t.top_ports || '100')} ports`, pmWhen(t.last_run_at))}
+ ${stat('Next run', esc(nextRun), `every ${esc(fmtInterval(t.interval_seconds))}`, t.is_running ? pmWhen(t.next_run_at) : '')}
+ </div>
+ ${notes.join('')}
+ <div class="pm-hosts">${pmHostsHtml(t)}</div>
+ </div>`;
+ }
+
+ function renderPortMonitor() {
+ const box = document.getElementById('monitor-ports-container');
+ if (!box) return;
+ wirePortMonitorOnce();
+ const targets = window.state.portMonitorTargets || [];
+ { const c = targetsChip(targets); setAccChip('monitor-ports-chip', c.text, c.on); }
+ if (!targets.length) {
+ box.innerHTML = window.state.portMonitorError
+ ? window.emptyState('!', 'Could not load port monitors', window.state.portMonitorError)
+ : window.emptyState('', 'No port monitors yet', 'Add a domain, host or IP above to watch its open ports.');
+ return;
+ }
+ box.innerHTML = `<div class="pm-list">${targets.map((t) => pmTargetHtml(t)).join('')}</div>`;
  }
 
  function syncMonitorUrlPatternVisibility() {
@@ -347,6 +673,10 @@
  const src = o.source_js ? ` (in ${String(o.source_js).slice(0, 80)})` : '';
  return `${String(o.endpoint).slice(0, 120)}${src}`;
  }
+ if (o.port && o.host) {
+ const svc = o.service ? ` (${o.service})` : '';
+ return `port ${o.port}${svc}${o.target && o.target !== o.host ? ` · monitor ${o.target}` : ''}`;
+ }
  if (Array.isArray(o.assets)) {
  const head = o.assets.slice(0, 5).join(', ');
  const more = o.assets.length > 5 ? ` +${o.assets.length - 5} more` : '';
@@ -488,6 +818,8 @@
  </table>`;
  }
 
+ renderPortMonitor();
+
  const hunterTargets = window.state.hunterMonitorTargets;
  { const c = targetsChip(hunterTargets); setAccChip('monitor-hunter-chip', c.text, c.on); }
  if (!hunterTargets.length) {
@@ -538,9 +870,10 @@
  const iconMap = {
  new_subdomain: '', became_live: '', became_dead: '',
  content_changed: '', status_changed: '', new_js_endpoint: '', new_program_asset: '',
+ port_opened: '', port_closed: '',
  };
  return `<div class="change-item">
- <div class="change-dot ${ctype}"></div>
+ <div class="change-dot ${esc(ctype)}"></div>
  <div class="change-body">
  <div class="change-title">${iconMap[ctype] || ''} ${esc(humanChangeType(ctype))}</div>
  <div class="change-detail">${esc(domain)}${detailPreview ? ` — ${esc(detailPreview).slice(0, 200)}` : ''}</div>
@@ -567,6 +900,13 @@
  pauseHunterMonitor,
  resumeHunterMonitor,
  deleteHunterMonitor,
+ quickAddPortMonitor,
+ scanPortMonitor,
+ pausePortMonitor,
+ resumePortMonitor,
+ deletePortMonitor,
+ togglePortMonitorHosts,
+ renderPortMonitor,
  clearMonitorChangeHistory,
  renderMonitor,
  };
