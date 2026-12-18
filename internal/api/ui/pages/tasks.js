@@ -598,6 +598,13 @@
 
   // stepsHTML is the step table: tick, text, status, priority, who and a note,
   // each edited in place; drag a row to reorder.
+  // noteLink is the first http(s) link in a step note (the review queue puts
+  // the template or PoC link there), so the row can offer it as a link.
+  function noteLink(note) {
+    const m = /https?:\/\/[^\s<>"'`]+/.exec(note || '');
+    return m ? m[0].replace(/[.,;)]+$/, '') : '';
+  }
+
   function stepsHTML(t) {
     const items = t.checklist || [];
     if (!items.length) return '<div class="tk-muted">No steps yet.</div>';
@@ -606,16 +613,16 @@
       const st = c.done ? 'done' : (c.status || 'todo');
       return `<tr class="eg-step${c.done ? ' done' : ''}" draggable="true" data-item="${esc(c.id)}">
         <td class="eg-st-grip"><span class="eg-grip" title="Drag to reorder" aria-hidden="true">${icon('grip', 12)}</span><input type="checkbox" data-tk-check="${esc(c.id)}"${c.done ? ' checked' : ''} aria-label="Done"></td>
-        <td><input class="eg-cellin eg-step-text" ${f(c, 'text')} value="${esc(c.text)}" maxlength="300" aria-label="Step"></td>
+        <td><textarea class="eg-cellin eg-step-text" rows="1" ${f(c, 'text')} maxlength="300" aria-label="Step">${esc(c.text)}</textarea></td>
         <td><label class="eg-schip eg-sstep" data-s="${esc(st)}"><span class="cv-sr">Step status</span><select ${f(c, 'status')}>${opts(STEP_STATUSES, st)}</select></label></td>
         <td><label class="eg-pri" data-p="${esc(c.priority || '')}"><span class="cv-sr">Step priority</span><select ${f(c, 'priority')}>${opts(PRIORITY_LABELS, c.priority || '', '—')}</select></label></td>
         <td><input class="eg-cellin" ${f(c, 'who')} value="${esc(c.who || '')}" placeholder="—" maxlength="60" aria-label="Who works it"></td>
-        <td><input class="eg-cellin" ${f(c, 'note')} value="${esc(c.note || '')}" placeholder="—" maxlength="300" aria-label="Note"></td>
+        <td><div class="tk-stepnote"><input class="eg-cellin" ${f(c, 'note')} value="${esc(c.note || '')}" title="${esc(c.note || '')}" placeholder="—" maxlength="300" aria-label="Note">${noteLink(c.note) ? `<a class="tk-note-link" href="${esc(noteLink(c.note))}" target="_blank" rel="noopener noreferrer" title="Open the link in this note" aria-label="Open the link in this note">${icon('external', 12)}</a>` : ''}</div></td>
         <td><button type="button" class="eg-x" data-tk-uncheck-del="${esc(c.id)}" aria-label="Remove step" title="Remove this step">${icon('close', 12)}</button></td>
       </tr>`;
     }).join('');
     return `<div class="eg-scroll"><table class="eg-stbl tk-stbl">
-      <colgroup><col style="width:44px"><col><col style="width:104px"><col style="width:84px"><col style="width:84px"><col style="width:150px"><col style="width:32px"></colgroup>
+      <colgroup><col style="width:44px"><col><col style="width:104px"><col style="width:84px"><col style="width:84px"><col style="width:180px"><col style="width:32px"></colgroup>
       <thead><tr><th><span class="cv-sr">Done</span></th><th>Step</th><th>Status</th><th>Priority</th><th>Who</th><th>Note</th><th><span class="cv-sr">Remove</span></th></tr></thead>
       <tbody>${rows}</tbody></table></div>`;
   }
@@ -762,7 +769,7 @@
     el.addEventListener('click', onClick);
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && document.getElementById('tk-layer')?.innerHTML) { closeDrawer(); return; }
-      if (e.key === 'Enter' && e.target.matches && e.target.matches('input.eg-cellin')) { e.preventDefault(); e.target.blur(); return; }
+      if (e.key === 'Enter' && e.target.matches && e.target.matches('input.eg-cellin, textarea.eg-step-text')) { e.preventDefault(); e.target.blur(); return; }
       const card = e.target.closest && e.target.closest('.tk-card');
       if (card && (e.key === 'Enter' || e.key === ' ') && e.target === card) { e.preventDefault(); openDrawer(card.dataset.id); }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest('[data-tk-form="note"]')) {
@@ -1003,5 +1010,5 @@
   }
 
   window.loadTasksPage = loadTasksPage;
-  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, kindOf, coverageRef, STATUSES, sortTasks, rowHTML, tableHTML, stepsHTML, VIEWS, _state: state };
+  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, kindOf, coverageRef, STATUSES, noteLink, sortTasks, rowHTML, tableHTML, stepsHTML, VIEWS, _state: state };
 })();

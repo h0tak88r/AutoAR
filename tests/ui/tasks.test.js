@@ -189,3 +189,18 @@ test('the drawer works steps as a table: status, priority, who, note, drag', () 
   assert.match(css, /\.tk-drawer \{[^}]*width: min\(780px, 100%\)/);
   assert.match(css, /\.tk-tbl /);
 });
+
+test('a link in a step note opens from the row, and only http(s) links do', () => {
+  const T = loadTasks();
+  assert.equal(T.noteLink('low severity · https://github.com/example/a.yaml'), 'https://github.com/example/a.yaml');
+  assert.equal(T.noteLink('PoC: https://example.com/x).'), 'https://example.com/x');
+  assert.equal(T.noteLink('javascript:alert(1)'), '');
+  assert.equal(T.noteLink(''), '');
+  const html = T.stepsHTML({ ...base, checklist: [
+    { id: 's1', text: 'CVE-2026-1 · Acme [LOW]', note: 'low severity · https://example.com/a?b=1&c="2"' },
+    { id: 's2', text: 'No link', note: 'just text' },
+  ] });
+  assert.match(html, /class="tk-note-link" href="https:\/\/example\.com\/a\?b=1&amp;c=" target="_blank" rel="noopener noreferrer"/);
+  assert.equal((html.match(/tk-note-link/g) || []).length, 1);
+  assert.match(read('styles.css'), /\.tk-note-link \{/);
+});

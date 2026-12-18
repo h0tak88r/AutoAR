@@ -5882,6 +5882,11 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .eg-datein.tk-due-late { color: var(--accent-red); }
 .eg-datein.tk-due-empty:not(:focus):not(:hover) { color: transparent; }
 .eg-stbl.tk-stbl { min-width: 600px; }
+.tk-stbl textarea.eg-step-text { display: block; resize: none; overflow: hidden; field-sizing: content; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; text-overflow: clip; }
+.tk-stepnote { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.tk-stepnote .eg-cellin { flex: 1; min-width: 0; }
+.tk-note-link { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 5px; color: var(--text-muted); }
+.tk-note-link:hover, .tk-note-link:focus-visible { color: var(--accent-cyan); background: var(--accent-cyan-dim); }
 #tk-d-checklist .eg-scroll { margin: 0 -4px; }
 
 /* Findings: platform status, bounty and collaborators (findings.js). */
