@@ -106,6 +106,8 @@
  status_changed: 'Status Changed',
  new_js_endpoint: 'New JS Endpoint',
  new_program_asset: 'New Program Asset',
+ port_opened: 'Port Opened',
+ port_closed: 'Port Closed',
  };
  return map[t] || t;
  }
