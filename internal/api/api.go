@@ -672,6 +672,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/coverage/cells/:id/resolve", apiCoverageResolve)
 		apiGroup.POST("/coverage/todo", apiCoverageTodo)
 		apiGroup.GET("/engagements", apiListEngagements)
+		apiGroup.GET("/engagements/card", apiGetEngagementCard)
 		apiGroup.POST("/engagements/card", apiEnsureEngagementCard)
 		apiGroup.POST("/engagements/step", apiAddEngagementStep)
 		apiGroup.POST("/engagements/step/check", apiCheckEngagementStep)

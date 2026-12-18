@@ -13,6 +13,12 @@
 // An agent continues an engagement from its id: MCP tasks action=get returns
 // the card, the checklist and the coverage still open. The page refreshes
 // itself while it is open.
+//
+// The list is light: each row carries a summary of its card (counts in place
+// of the checklist, notes and findings). Opening a row loads its whole card
+// (GET /api/engagements/card) and its coverage map, once; a refresh reloads
+// them only for open rows whose summary says they changed. Search and filters
+// run in the browser on the summaries.
 (() => {
   const RESULT_LABELS = {
     finding: 'Finding', clean: 'Clean', partial: 'In progress', retry: 'Retry', blocked: 'Blocked', untested: 'Not tested',
@@ -36,7 +42,8 @@
 
   const state = {
     rows: [], loaded: false, loading: false, error: '', q: '', platform: 'all', status: 'open',
-    expanded: new Set(), sections: new Set(), maps: {}, mapErr: {}, more: new Set(),
+    expanded: new Set(), sections: new Set(), maps: {}, mapErr: {}, mapAt: {}, more: new Set(),
+    cards: {}, cardErr: {}, // whole cards by id, loaded when a row is opened
     live: true, timer: null, seq: 0, focusKey: '',
   };
 
@@ -65,11 +72,35 @@
   }
 
   function checklistCounts(card) {
+    if (card && card.checklist_total !== undefined && !Array.isArray(card.checklist)) {
+      return { done: card.checklist_done || 0, total: card.checklist_total || 0 }; // a list summary
+    }
     const list = (card && card.checklist) || [];
     return { done: list.filter((i) => i.done).length, total: list.length };
   }
 
   function statusOf(row) { return row.card ? (row.card.status || 'not_started') : 'nocard'; }
+
+  // Counts a row shows, from its summary or from its whole card.
+  function notesCount(card) {
+    if (!card) return 0;
+    return Array.isArray(card.entries) ? card.entries.filter((e) => e.kind === 'note').length : (card.notes || 0);
+  }
+  function findingsCount(card) {
+    if (!card) return 0;
+    return Array.isArray(card.findings) ? card.findings.length : (card.findings_count || 0);
+  }
+
+  // summaryOf turns a whole card (as an edit returns it) back into the row's
+  // summary, so the row's counts follow the edit without reloading the list.
+  function summaryOf(card) {
+    return {
+      id: card.id, name: card.name, platform: card.platform, program_url: card.program_url || '', status: card.status,
+      priority: card.priority, tags: card.tags || [], start_date: card.start_date || '', due_date: card.due_date || '',
+      updated_at: card.updated_at, checklist_done: checklistCounts(card).done, checklist_total: (card.checklist || []).length,
+      notes: notesCount(card), findings_count: findingsCount(card),
+    };
+  }
 
   function filterRows(rows, f) {
     const o = { q: '', platform: 'all', status: 'open', ...(f || {}) };
@@ -100,8 +131,8 @@
     const parts = [];
     const c = row.card;
     if (c) {
-      const steps = (c.checklist || []).length;
-      const notes = (c.entries || []).filter((e) => e.kind === 'note').length;
+      const steps = checklistCounts(c).total;
+      const notes = notesCount(c);
       parts.push(`its Tasks card (${steps} step${steps === 1 ? '' : 's'}, ${notes} note${notes === 1 ? '' : 's'})`);
     }
     if (row.cells) parts.push(`the ${row.cells} test${row.cells === 1 ? '' : 's'} the agents recorded on ${row.program}`);
@@ -147,7 +178,7 @@
     const st = statusOf(r);
     const ck = checklistCounts(r.card);
     const t = testedCounts(r);
-    const fx = r.card ? (r.card.findings || []).length : 0;
+    const fx = findingsCount(r.card);
     const tested = t.total
       ? `<span class="eg-t cv-r-clean" title="${t.done} done: clean or finding"><span class="eg-g" aria-hidden="true">${GLYPHS.clean}</span>${t.done}<span class="cv-sr"> done</span></span>`
         + `${t.open ? `<span class="eg-t cv-r-partial" title="${t.open} in progress or to retry"><span class="eg-g" aria-hidden="true">${GLYPHS.partial}</span>${t.open}<span class="cv-sr"> open</span></span>` : ''}`
@@ -180,8 +211,8 @@
     const map = r.program ? state.maps[r.key] : null;
     const ck = checklistCounts(r.card);
     const t = testedCounts(r);
-    const notes = r.card ? (r.card.entries || []).filter((e) => e.kind === 'note').length : 0;
-    const fx = r.card ? (r.card.findings || []).length : 0;
+    const notes = notesCount(r.card);
+    const fx = findingsCount(r.card);
     const hostsMeta = map ? `${(map.summary || {}).tested_hosts || 0} of ${(map.summary || {}).hosts || 0} worked on` : (r.hosts ? `${r.hosts} worked on` : '');
     return section(r, 'details', 'Details', '', () => detailsHTML(r))
       + section(r, 'checklist', 'Checklist', `${ck.total ? `${ck.done}/${ck.total} steps` : 'no steps'}${t.total ? ` · ${t.done}/${t.total} tests done` : ''}`, () => checklistHTML(r, map))
@@ -245,9 +276,17 @@
     </li>`;
   }
 
+  // fullCard is the row's whole card once its row was opened and it loaded.
+  function fullCard(r) { return r.card ? state.cards[r.card.id] || null : null; }
+
+  function cardPendingHTML(r, what) {
+    const err = r.card && state.cardErr[r.card.id];
+    return err ? `<div class="cv-error">${esc(err)}</div>` : `<div class="eg-dim eg-pad">Loading ${esc(what)}…</div>`;
+  }
+
   function checklistHTML(r, map) {
-    const c = r.card;
-    const items = (c && c.checklist) || [];
+    const c = fullCard(r) || r.card;
+    const items = (fullCard(r) && fullCard(r).checklist) || [];
     const ck = checklistCounts(c);
     const steps = items.map((it) => `<li class="eg-step${it.done ? ' done' : ''}">
         <label><input type="checkbox" data-eg="tick" data-id="${esc(c.id)}" data-item="${esc(it.id)}"${it.done ? ' checked' : ''}><span>${esc(it.text)}</span></label>
@@ -271,18 +310,19 @@
       }
     }
     return `<div class="eg-subhead"><span>Steps</span>${ck.total ? `<span class="eg-sec-meta">${bar(ck.done, ck.total)} ${ck.done}/${ck.total}</span>` : ''}</div>
-      ${steps ? `<ul class="eg-steps">${steps}</ul>` : '<div class="eg-dim eg-pad">No steps yet.</div>'}
+      ${r.card && !fullCard(r) ? cardPendingHTML(r, 'the steps') : (steps ? `<ul class="eg-steps">${steps}</ul>` : '<div class="eg-dim eg-pad">No steps yet.</div>')}
       ${add}${tested}`;
   }
 
   function notesHTML(r) {
-    const entries = ((r.card && r.card.entries) || []).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))); // newest first
+    const full = fullCard(r);
+    const entries = ((full && full.entries) || []).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))); // newest first
     const list = entries.slice(0, 40).map((e) => `<li class="eg-note${e.kind === 'event' ? ' event' : ''}">
         <div class="eg-note-text">${esc(e.text)}</div><div class="cv-meta">${esc(e.kind === 'event' ? 'AutoAR' : 'Note')} · ${esc(agoISO(e.at))}</div></li>`).join('');
     return `<form class="eg-add eg-add-note" data-eg-form="note" data-key="${esc(r.key)}">
         <textarea name="text" rows="2" maxlength="5000" placeholder="Add a note: what you tried, what to try next, who has which account…" aria-label="New note"></textarea>
         <button type="submit" class="btn btn-ghost btn-sm">Add note</button></form>
-      ${list ? `<ul class="eg-notes">${list}</ul>${entries.length > 40 ? `<div class="eg-dim eg-pad">and ${entries.length - 40} older on the Tasks board</div>` : ''}` : '<div class="eg-dim eg-pad">No notes yet.</div>'}`;
+      ${r.card && !full ? cardPendingHTML(r, 'the notes') : list ? `<ul class="eg-notes">${list}</ul>${entries.length > 40 ? `<div class="eg-dim eg-pad">and ${entries.length - 40} older on the Tasks board</div>` : ''}` : '<div class="eg-dim eg-pad">No notes yet.</div>'}`;
   }
 
   function hostsHTML(r, map) {
@@ -320,7 +360,8 @@
   }
 
   function findingsHTML(r) {
-    const list = (r.card && r.card.findings) || [];
+    if (r.card && !fullCard(r) && findingsCount(r.card)) return cardPendingHTML(r, 'the findings');
+    const list = (fullCard(r) && fullCard(r).findings) || [];
     if (!list.length) {
       return `<div class="eg-dim eg-pad">No findings linked to this engagement${(r.by_result || {}).finding ? `, though the agents marked ${(r.by_result || {}).finding} test(s) as a finding` : ''}.</div>${r.program ? `<div class="eg-acts"><button type="button" class="btn btn-ghost btn-sm" data-eg="findings" data-q="${esc(r.program)}">Search Findings for ${esc(r.program)}</button></div>` : ''}`;
     }
@@ -398,19 +439,52 @@
       if (hit) { expand(hit.key); return; }
     }
     render();
-    await Promise.all([...state.expanded].map((k) => loadMap(k, true)));
+    await refreshOpen();
   }
 
-  async function loadMap(key, quiet) {
+  // staleParts says what an open row needs loaded: its whole card when it has
+  // none or the summary is newer, its coverage map when the coverage changed.
+  function staleParts(r) {
+    const full = fullCard(r);
+    return {
+      card: !!r.card && (!full || full.updated_at !== r.card.updated_at),
+      map: !!r.program && (!state.maps[r.key] || state.mapAt[r.key] !== r.coverage_at),
+    };
+  }
+
+  // refreshOpen reloads what changed for the open rows only, then redraws once.
+  async function refreshOpen() {
+    const jobs = [];
+    for (const k of state.expanded) {
+      const r = state.rows.find((x) => x.key === k);
+      if (!r) continue;
+      const st = staleParts(r);
+      if (st.card) jobs.push(loadCard(r.card.id));
+      if (st.map) jobs.push(loadMap(k));
+    }
+    if (!jobs.length) return;
+    await Promise.all(jobs);
+    render();
+  }
+
+  async function loadCard(id) {
+    try {
+      const d = await window.apiFetch(`/api/engagements/card?id=${encodeURIComponent(id)}`);
+      if (d && d.card) { state.cards[id] = d.card; delete state.cardErr[id]; }
+    } catch (e) {
+      state.cardErr[id] = (e && e.message) || 'Could not load the card';
+    }
+  }
+
+  async function loadMap(key) {
     const r = state.rows.find((x) => x.key === key);
     if (!r || !r.program) return;
     try {
       const d = await window.apiFetch(`/api/coverage/map?platform=${encodeURIComponent(r.platform || '')}&program=${encodeURIComponent(r.program)}`);
-      state.maps[key] = d; delete state.mapErr[key];
+      state.maps[key] = d; state.mapAt[key] = r.coverage_at; delete state.mapErr[key];
     } catch (e) {
       state.mapErr[key] = (e && e.message) || 'Could not load the coverage';
     }
-    if (!quiet || state.expanded.has(key)) render();
   }
 
   function expand(key) {
@@ -420,7 +494,7 @@
     const el = root();
     const item = el && el.querySelector(`.eg-item[data-key="${CSS && CSS.escape ? CSS.escape(key) : key}"]`);
     if (item && item.scrollIntoView) item.scrollIntoView({ block: 'nearest' });
-    if (!state.maps[key]) loadMap(key);
+    refreshOpen();
   }
 
   function schedule() {
@@ -452,19 +526,23 @@
     if (r.card) return r.card.id;
     const res = await post('/api/engagements/card', { platform: r.platform, program: r.program });
     if (!res || !res.id) return '';
+    if (res.card) state.cards[res.id] = res.card;
     const newKey = res.id;
     state.expanded.delete(r.key); state.expanded.add(newKey);
     for (const s of ['details', 'checklist', 'notes', 'hosts', 'findings']) {
       if (state.sections.has(`${r.key}:${s}`)) state.sections.add(`${newKey}:${s}`);
     }
-    if (state.maps[r.key]) state.maps[newKey] = state.maps[r.key];
+    if (state.maps[r.key]) { state.maps[newKey] = state.maps[r.key]; state.mapAt[newKey] = state.mapAt[r.key]; }
     return res.id;
   }
 
+  // applyCard takes a whole card an edit returned: it is the cached card now,
+  // and the row's summary follows it.
   function applyCard(card) {
     if (!card) return;
+    state.cards[card.id] = card;
     const r = state.rows.find((x) => x.card && x.card.id === card.id);
-    if (r) r.card = card;
+    if (r) r.card = summaryOf(card);
   }
 
   async function copy(text, okMsg) {
@@ -528,7 +606,7 @@
           host: f.get('host'), class: f.get('class'), area: f.get('area'), result: f.get('result'), detail: f.get('detail'),
           platform: r.platform, program: r.program,
         }, 'Recorded');
-        if (ok) await loadRows(true);
+        if (ok) { delete state.mapAt[r.key]; await loadRows(true); } // reload its map even if the counts did not move
         return;
       }
       const text = String(f.get('text') || '').trim();
@@ -548,7 +626,7 @@
         case 'toggle':
           if (state.expanded.has(a.dataset.key)) { state.expanded.delete(a.dataset.key); render(); } else expand(a.dataset.key);
           break;
-        case 'refresh': state.maps = {}; await loadRows(); break;
+        case 'refresh': state.maps = {}; state.mapAt = {}; state.cards = {}; await loadRows(); break;
         case 'more': {
           const id = a.dataset.id;
           if (state.more.has(id)) state.more.delete(id); else state.more.add(id);
@@ -567,6 +645,7 @@
           if (!res) return;
           state.expanded.delete(r.key);
           delete state.maps[r.key];
+          if (r.card) delete state.cards[r.card.id];
           toast(`Removed ${r.name || r.program}`);
           await loadRows(true);
           break;
@@ -586,7 +665,10 @@
             ? await window.uiPrompt('What did you change?', { label: 'Note for the agents (optional)', placeholder: 'e.g. second test account added', okLabel: 'Cleared it' })
             : '';
           if (note === null) return;
-          if (await post(`/api/coverage/cells/${encodeURIComponent(a.dataset.id)}/resolve`, { note }, 'Marked for retry')) await loadRows(true);
+          if (await post(`/api/coverage/cells/${encodeURIComponent(a.dataset.id)}/resolve`, { note }, 'Marked for retry')) {
+            for (const k of state.expanded) delete state.mapAt[k];
+            await loadRows(true);
+          }
           break;
         }
         default: break;
@@ -620,6 +702,7 @@
   window.loadCoveragePage = loadCoveragePage;
   window.CoveragePage = {
     loadCoveragePage, open, stateOf, testedCounts, checklistCounts, statusOf, filterRows, cellsOf, agentHandoff, removeText, rowHTML,
+    summaryOf, staleParts,
     _state: state,
   };
 })();

@@ -25,18 +25,59 @@ import (
 )
 
 type engagementRow struct {
-	Key        string         `json:"key"` // card id, or "platform|program" when the program has no card yet
-	Platform   string         `json:"platform"`
-	Program    string         `json:"program,omitempty"` // handle the coverage map is keyed by
-	Name       string         `json:"name"`
-	Card       *taskView      `json:"card,omitempty"`
-	Cells      int            `json:"cells"`
-	Hosts      int            `json:"hosts"` // hosts with at least one cell
-	ByResult   map[string]int `json:"by_result"`
-	CoverageAt int64          `json:"coverage_at,omitempty"`
-	ActivityAt int64          `json:"activity_at"`
+	Key        string          `json:"key"` // card id, or "platform|program" when the program has no card yet
+	Platform   string          `json:"platform"`
+	Program    string          `json:"program,omitempty"` // handle the coverage map is keyed by
+	Name       string          `json:"name"`
+	Card       *engagementCard `json:"card,omitempty"`
+	Cells      int             `json:"cells"`
+	Hosts      int             `json:"hosts"` // hosts with at least one cell
+	ByResult   map[string]int  `json:"by_result"`
+	CoverageAt int64           `json:"coverage_at,omitempty"`
+	ActivityAt int64           `json:"activity_at"`
 
 	platforms []string // the platform spellings its cells were recorded under ("" included)
+}
+
+// engagementCard is a card as the list shows it: the fields a row, its
+// filters and its Details toggle need, and counts in place of the checklist,
+// the notes timeline and the findings. GET /api/engagements/card sends the
+// whole card when a row is opened.
+type engagementCard struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Platform       string   `json:"platform"`
+	ProgramURL     string   `json:"program_url"`
+	Status         string   `json:"status"`
+	Priority       string   `json:"priority"`
+	Tags           []string `json:"tags"`
+	StartDate      string   `json:"start_date,omitempty"`
+	DueDate        string   `json:"due_date,omitempty"`
+	UpdatedAt      string   `json:"updated_at"`
+	ChecklistDone  int      `json:"checklist_done"`
+	ChecklistTotal int      `json:"checklist_total"`
+	Notes          int      `json:"notes"`
+	FindingsCount  int      `json:"findings_count"`
+}
+
+func engagementCardOf(e TaskEngagement) *engagementCard {
+	c := &engagementCard{ID: e.ID, Name: e.Name, Platform: e.Platform, ProgramURL: e.ProgramURL, Status: e.Status,
+		Priority: e.Priority, Tags: e.Tags, StartDate: e.StartDate, DueDate: e.DueDate, UpdatedAt: e.UpdatedAt,
+		ChecklistTotal: len(e.Checklist), FindingsCount: len(e.FindingIDs)}
+	if c.Tags == nil {
+		c.Tags = []string{}
+	}
+	for _, it := range e.Checklist {
+		if it.Done {
+			c.ChecklistDone++
+		}
+	}
+	for _, x := range e.Entries {
+		if x.Kind == "note" {
+			c.Notes++
+		}
+	}
+	return c
 }
 
 // engagementProgramOf names the program a card is for: the program a
@@ -73,10 +114,12 @@ func taskUnix(s string) int64 {
 }
 
 // engagementRows joins the board's engagement cards with the coverage stats.
-func engagementRows(list []TaskEngagement, views []taskView, stats []db.CoverageProgramStat) []engagementRow {
-	viewByID := map[string]*taskView{}
-	for i := range views {
-		viewByID[views[i].ID] = &views[i]
+// list is the board as the caller may see it (a member's cards without the
+// findings from private scans).
+func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []engagementRow {
+	cardByID := map[string]*engagementCard{}
+	for _, e := range list {
+		cardByID[e.ID] = engagementCardOf(e)
 	}
 	used := map[string]bool{}
 	seen := map[string]int{} // platform|program -> row index
@@ -127,19 +170,19 @@ func engagementRows(list []TaskEngagement, views []taskView, stats []db.Coverage
 		for res, n := range st.ByResult {
 			r.ByResult[res] = n
 		}
-		if e := coverageTaskFor(list, plat, st.Program); e != nil && viewByID[e.ID] != nil {
-			r.Key, r.Name, r.Card = e.ID, e.Name, viewByID[e.ID]
+		if e := coverageTaskFor(list, plat, st.Program); e != nil && e.Kind != "task" {
+			r.Key, r.Name, r.Card = e.ID, e.Name, cardByID[e.ID]
 			used[e.ID] = true
 		}
 		seen[k] = len(rows)
 		rows = append(rows, r)
 	}
 	for _, e := range list {
-		if e.Kind == "task" || used[e.ID] || viewByID[e.ID] == nil {
+		if e.Kind == "task" || used[e.ID] {
 			continue
 		}
 		plat, prog := engagementProgramOf(e)
-		rows = append(rows, engagementRow{Key: e.ID, Platform: plat, Program: prog, Name: e.Name, Card: viewByID[e.ID], ByResult: map[string]int{}})
+		rows = append(rows, engagementRow{Key: e.ID, Platform: plat, Program: prog, Name: e.Name, Card: cardByID[e.ID], ByResult: map[string]int{}})
 	}
 	for i := range rows {
 		r := &rows[i]
@@ -176,9 +219,8 @@ func apiListEngagements(c *gin.Context) {
 		taskRespondErr(c, err)
 		return
 	}
-	views, _ := taskViews(taskListHidePrivate(list, !requestIsAdmin(c)), taskNow())
 	c.JSON(http.StatusOK, gin.H{
-		"engagements": engagementRows(list, views, stats),
+		"engagements": engagementRows(taskListHidePrivate(list, !requestIsAdmin(c)), stats),
 		"statuses":    taskStatuses, "platforms": taskPlatforms,
 	})
 }
@@ -435,9 +477,8 @@ func apiRemoveEngagement(c *gin.Context) {
 		taskRespondErr(c, err)
 		return
 	}
-	views, _ := taskViews(list, taskNow())
 	var row *engagementRow
-	for _, r := range engagementRows(list, views, stats) {
+	for _, r := range engagementRows(list, stats) {
 		if r.Key == strings.TrimSpace(req.Key) {
 			row = &r
 			break
@@ -464,4 +505,22 @@ func apiRemoveEngagement(c *gin.Context) {
 	}
 	audit(c, "engagements.remove", row.Key, fmt.Sprintf("card=%t cells=%d", removedCard, cells))
 	c.JSON(http.StatusOK, gin.H{"ok": true, "removed_card": removedCard, "removed_cells": cells})
+}
+
+// GET /api/engagements/card?id= — one card in full (checklist, notes
+// timeline, resolved findings), loaded when its row is opened.
+func apiGetEngagementCard(c *gin.Context) {
+	tasksMu.Lock()
+	list, err := loadTasks()
+	tasksMu.Unlock()
+	if err != nil {
+		taskRespondErr(c, err)
+		return
+	}
+	i := taskFind(list, strings.TrimSpace(c.Query("id")))
+	if i < 0 {
+		taskRespondErr(c, errTaskNotFound)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"card": taskViewFor(c, list[i])})
 }
