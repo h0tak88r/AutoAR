@@ -107,6 +107,8 @@ keyhack_templates/  # Cloned in Docker from KeysKit repo
 !skills/**/*.md
 !README.md
 !docs/**/*.md
+# Built-in copy of can-i-take-over-dns the NS takeover check embeds.
+!internal/scanner/dns/takeoverdata/can-i-take-over-dns.md
 !internal/api/ui/adbauditor/docs/
 # Allow nuclei-templates markdown files (submodule)
 !nuclei_templates/**/*.md

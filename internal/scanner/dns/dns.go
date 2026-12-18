@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +20,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/scanner/cf1016"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 	"github.com/h0tak88r/AutoAR/internal/utils"
-	miekgdns "github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
 	nucleiOutput "github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -254,6 +252,7 @@ func TakeoverWithOptions(opts TakeoverOptions) error {
 		"azure-takeover.txt",
 		"aws-takeover.txt",
 		"azure-aws-takeover.txt",
+		"cname-takeover.txt",
 		"ns-takeover-raw.txt",
 		"ns-takeover-vuln.txt",
 		"ns-servers.txt",
@@ -289,6 +288,9 @@ func TakeoverWithOptions(opts TakeoverOptions) error {
 	}
 	if err := checkAzureAWS(processingDir, findingsDir, subsFile); err != nil {
 		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: Azure/AWS check failed: %v", err)
+	}
+	if err := checkCNAMETakeover(processingDir, findingsDir, subsFile); err != nil {
+		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: CNAME takeover check failed: %v", err)
 	}
 	if err := runNSTakeover(processingDir, findingsDir, subsFile); err != nil {
 		utils.RecordScanWarning(utils.GetCurrentScanID(), "DNS takeover: NS takeover step failed: %v", err)
@@ -391,7 +393,7 @@ func CNAME(domain string) error {
 	if err := checkAzureAWS(domainDir, findingsDir, subsFile); err != nil {
 		return err
 	}
-	return nil
+	return checkCNAMETakeover(domainDir, findingsDir, subsFile)
 }
 
 // NS runs the NS-focused DNS takeover workflow.
@@ -689,6 +691,18 @@ func runDNSReaper(domainDir, findingsDir, subsFile string) error {
 	return nil
 }
 
+// azureAWSService names the cloud a dangling CNAME target belongs to for the
+// Azure/AWS check, or "" when that check does not cover it.
+func azureAWSService(cname string) string {
+	switch {
+	case hasSuffix(cname, []string{".cloudapp.net", ".azurewebsites.net", ".cloudapp.azure.com", ".trafficmanager.net"}):
+		return "Azure"
+	case hasSuffix(cname, []string{".elasticbeanstalk.com", ".s3.amazonaws.com", ".elb.amazonaws.com"}) || strings.Contains(cname, ".execute-api."):
+		return "AWS"
+	}
+	return ""
+}
+
 func checkAzureAWS(domainDir, findingsDir, subsFile string) error {
 	azureOut := filepath.Join(findingsDir, "azure-takeover.txt")
 	awsOut := filepath.Join(findingsDir, "aws-takeover.txt")
@@ -722,8 +736,8 @@ func checkAzureAWS(domainDir, findingsDir, subsFile string) error {
 			continue
 		}
 
-		// Azure
-		if hasSuffix(cname, []string{".cloudapp.net", ".azurewebsites.net", ".cloudapp.azure.com", ".trafficmanager.net"}) {
+		switch azureAWSService(cname) {
+		case "Azure":
 			service := "Azure"
 			line := fmt.Sprintf("[VULNERABLE] [SUBDOMAIN:%s] [CNAME:%s] [SERVICE:%s] [STATUS:%s]", sub, cname, service, status)
 			appendLine(azureOut, line)
@@ -731,9 +745,7 @@ func checkAzureAWS(domainDir, findingsDir, subsFile string) error {
 			azureCount++
 			vulnCount++
 			logger.GetLogger().Infof("[VULN] Azure takeover candidate: %s -> %s", sub, cname)
-		}
-
-		if hasSuffix(cname, []string{".elasticbeanstalk.com", ".s3.amazonaws.com", ".elb.amazonaws.com"}) || strings.Contains(cname, ".execute-api.") {
+		case "AWS":
 			service := "AWS"
 			line := fmt.Sprintf("[VULNERABLE] [SUBDOMAIN:%s] [CNAME:%s] [SERVICE:%s] [STATUS:%s]", sub, cname, service, status)
 			appendLine(awsOut, line)
@@ -788,284 +800,6 @@ func checkAzureAWS(domainDir, findingsDir, subsFile string) error {
 				}
 			}
 			utils.SendWebhookLogAsync(fmt.Sprintf("Azure/AWS takeover check: %d Azure, %d AWS candidates for %s", azureCount, awsCount, domain))
-		}
-	}
-
-	return nil
-}
-
-func runNSTakeover(domainDir, findingsDir, subsFile string) error {
-	// Read subdomains from file
-	file, err := os.Open(subsFile)
-	if err != nil {
-		return fmt.Errorf("failed to open subdomains file: %w", err)
-	}
-	defer file.Close()
-
-	var targets []string
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" {
-			targets = append(targets, line)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("failed to read subdomains file: %w", err)
-	}
-
-	if len(targets) == 0 {
-		logger.GetLogger().Infof("[WARN] No subdomains found, skipping NS takeover")
-		if scanID := utils.GetCurrentScanID(); scanID != "" {
-			domain := filepath.Base(domainDir)
-			_ = utils.WriteNoFindingsJSON(scanID, domain, "dns-takeover", "dns-takeover-vulnerabilities.json")
-		}
-		return nil
-	}
-
-	// Initialize dnsx client configured to query NS records. The default options
-	// only ask for A records, so the NS section was never populated and NS-takeover
-	// detection silently found nothing — query TypeNS so result.NS is filled.
-	nsOptions := dnsx.DefaultOptions
-	nsOptions.QuestionTypes = []uint16{miekgdns.TypeNS}
-	dnsClient, err := dnsx.New(nsOptions)
-	if err != nil {
-		return fmt.Errorf("failed to create dnsx client: %w", err)
-	}
-
-	nsServers := filepath.Join(findingsDir, "ns-servers.txt")
-	logger.GetLogger().Infof("[INFO] Extracting NS records with dnsx (concurrent)")
-	var nsRecords []string
-	var nsMutex sync.Mutex
-
-	// Use worker pool for concurrent DNS queries
-	threads := 100
-	if threads > len(targets) {
-		threads = len(targets)
-	}
-
-	jobs := make(chan string, len(targets))
-	var wg sync.WaitGroup
-
-	// Start workers
-	for i := 0; i < threads; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for target := range jobs {
-				result, err := dnsClient.QueryOne(target)
-				if err != nil {
-					continue
-				}
-				if result != nil && len(result.NS) > 0 {
-					nsMutex.Lock()
-					for _, ns := range result.NS {
-						nsRecords = append(nsRecords, ns)
-					}
-					nsMutex.Unlock()
-				}
-			}
-		}()
-	}
-
-	// Send jobs
-	go func() {
-		defer close(jobs)
-		for _, target := range targets {
-			jobs <- target
-		}
-	}()
-
-	wg.Wait()
-	if err := writeLinesToFile(nsServers, nsRecords); err != nil {
-		logger.GetLogger().Infof("[WARN] Failed to write NS servers: %v", err)
-	}
-
-	nsRaw := filepath.Join(findingsDir, "ns-takeover-raw.txt")
-	var servfailTargets []string
-	var servfailMutex sync.Mutex
-
-	// Concurrent check for SERVFAIL targets
-	jobs2 := make(chan string, len(targets))
-	var wg2 sync.WaitGroup
-	for i := 0; i < threads; i++ {
-		wg2.Add(1)
-		go func() {
-			defer wg2.Done()
-			for target := range jobs2 {
-				result, err := dnsClient.QueryOne(target)
-				// Check for SERVFAIL or REFUSED errors
-				if err != nil {
-					errStr := strings.ToLower(err.Error())
-					if strings.Contains(errStr, "servfail") || strings.Contains(errStr, "refused") {
-						servfailMutex.Lock()
-						servfailTargets = append(servfailTargets, target)
-						servfailMutex.Unlock()
-					}
-				} else if result != nil && len(result.A) == 0 && len(result.AAAA) == 0 {
-					// Empty result might indicate DNS issues
-					servfailMutex.Lock()
-					servfailTargets = append(servfailTargets, target)
-					servfailMutex.Unlock()
-				}
-			}
-		}()
-	}
-	go func() {
-		defer close(jobs2)
-		for _, target := range targets {
-			jobs2 <- target
-		}
-	}()
-	wg2.Wait()
-	if err := writeLinesToFile(nsRaw, servfailTargets); err != nil {
-		logger.GetLogger().Infof("[WARN] Failed to write NS raw: %v", err)
-	}
-
-	nsVulnServers := filepath.Join(findingsDir, "ns-servers-vuln.txt")
-	var vulnServers []string
-	var vulnMutex sync.Mutex
-
-	// Concurrent check for vulnerable NS servers
-	if len(nsRecords) > 0 {
-		jobs3 := make(chan string, len(nsRecords))
-		var wg3 sync.WaitGroup
-		nsThreads := threads
-		if nsThreads > len(nsRecords) {
-			nsThreads = len(nsRecords)
-		}
-		for i := 0; i < nsThreads; i++ {
-			wg3.Add(1)
-			go func() {
-				defer wg3.Done()
-				for ns := range jobs3 {
-					_, err := dnsClient.QueryOne(ns)
-					if err != nil {
-						errStr := strings.ToLower(err.Error())
-						if strings.Contains(errStr, "servfail") || strings.Contains(errStr, "refused") {
-							vulnMutex.Lock()
-							vulnServers = append(vulnServers, ns)
-							vulnMutex.Unlock()
-						}
-					}
-				}
-			}()
-		}
-		go func() {
-			defer close(jobs3)
-			for _, ns := range nsRecords {
-				jobs3 <- ns
-			}
-		}()
-		wg3.Wait()
-	}
-	if err := writeLinesToFile(nsVulnServers, vulnServers); err != nil {
-		logger.GetLogger().Infof("[WARN] Failed to write NS vuln servers: %v", err)
-	}
-
-	nsRawCount, _ := countLines(nsRaw)
-	nsSrvCount, _ := countLines(nsVulnServers)
-	logger.GetLogger().Infof("[INFO] NS takeover: %d subdomain errors, %d NS server errors", nsRawCount, nsSrvCount)
-
-	// Load vulnerable providers from the grid and compile each fingerprint once.
-	// The cross-reference below runs per candidate x per NS x per provider, so
-	// compiling inside that loop re-parsed every fingerprint thousands of times
-	// (and silently skipped unparseable ones on each pass).
-	providers := loadVulnerableProviders()
-	type providerFP struct {
-		name string
-		re   *regexp.Regexp
-	}
-	providerFPs := make([]providerFP, 0, len(providers))
-	for provider, fingerprint := range providers {
-		re, err := regexp.Compile("(?i)" + fingerprint)
-		if err != nil {
-			utils.RecordScanWarning(utils.GetCurrentScanID(), "[WARN] Skipping provider %q: bad fingerprint %q: %v", provider, fingerprint, err)
-			continue
-		}
-		providerFPs = append(providerFPs, providerFP{name: provider, re: re})
-	}
-	nsFiltered := filepath.Join(findingsDir, "ns-takeover-vuln.txt")
-
-	var vulnFindings []string
-	var vulnFindingsMutex sync.Mutex
-
-	// Refined NS takeover detection:
-	// For each SERVFAIL/REFUSED candidate, find its authoritative NAMESERVERS
-	// and check if they match any vulnerable provider fingerprints.
-	if len(servfailTargets) > 0 {
-		logger.GetLogger().Infof("[INFO] Cross-referencing %d candidates with vulnerable provider fingerprints", len(servfailTargets))
-		jobs4 := make(chan string, len(servfailTargets))
-		var wg4 sync.WaitGroup
-
-		for i := 0; i < threads; i++ {
-			wg4.Add(1)
-			go func() {
-				defer wg4.Done()
-				for target := range jobs4 {
-					result, err := dnsClient.QueryOne(target)
-					if err == nil && result != nil && len(result.NS) > 0 {
-						for _, ns := range result.NS {
-							matched := false
-							for _, p := range providerFPs {
-								if p.re.MatchString(ns) {
-									provider := p.name
-									finding := fmt.Sprintf("[VULNERABLE] [SUBDOMAIN:%s] [NS:%s] [PROVIDER:%s]", target, ns, provider)
-									vulnFindingsMutex.Lock()
-									vulnFindings = append(vulnFindings, finding)
-									vulnFindingsMutex.Unlock()
-									logger.GetLogger().Infof("[VULN] Potential NS takeover: %s delegating to %s (%s)", target, ns, provider)
-									matched = true
-									break
-								}
-							}
-							if matched {
-								break
-							}
-						}
-					}
-				}
-			}()
-		}
-
-		go func() {
-			defer close(jobs4)
-			for _, target := range servfailTargets {
-				jobs4 <- target
-			}
-		}()
-		wg4.Wait()
-	}
-
-	if err := writeLinesToFile(nsFiltered, vulnFindings); err != nil {
-		logger.GetLogger().Infof("[WARN] Failed to write filtered NS takeover: %v", err)
-	}
-
-	// Send findings to webhook if configured
-	if nsRawCount > 0 || nsSrvCount > 0 {
-		webhookURL := os.Getenv("DISCORD_WEBHOOK")
-		if webhookURL != "" {
-			// Extract domain from domainDir
-			domain := filepath.Base(domainDir)
-			if nsRawCount > 0 {
-				nsRawFile := filepath.Join(findingsDir, "ns-takeover-raw.txt")
-				if info, err := os.Stat(nsRawFile); err == nil && info.Size() > 0 {
-					utils.SendWebhookFileAsync(nsRawFile, fmt.Sprintf("DNS Finding: NS takeover (subdomain errors) for %s (%d found)", domain, nsRawCount))
-				}
-			}
-			if nsSrvCount > 0 {
-				nsVulnFile := filepath.Join(findingsDir, "ns-servers-vuln.txt")
-				if info, err := os.Stat(nsVulnFile); err == nil && info.Size() > 0 {
-					utils.SendWebhookFileAsync(nsVulnFile, fmt.Sprintf("DNS Finding: NS takeover (server errors) for %s (%d found)", domain, nsSrvCount))
-				}
-			}
-			nsVulnCount, _ := countLines(nsFiltered)
-			if nsVulnCount > 0 {
-				if info, err := os.Stat(nsFiltered); err == nil && info.Size() > 0 {
-					utils.SendWebhookFileAsync(nsFiltered, fmt.Sprintf("DNS Finding: NS takeover (vulnerable providers) for %s (%d found)", domain, nsVulnCount))
-				}
-			}
-			utils.SendWebhookLogAsync(fmt.Sprintf("NS takeover check: %d subdomain errors, %d NS server errors for %s", nsRawCount, nsSrvCount, domain))
 		}
 	}
 
@@ -1489,110 +1223,4 @@ func lookupCNAMEStatus(name string) (string, string) {
 
 func timeNowString() string {
 	return time.Now().Format("2006-01-02 15:04:05")
-}
-
-// loadVulnerableProviders reads the can-itake-over-dns.md file and returns a map of provider -> fingerprint
-func loadVulnerableProviders() map[string]string {
-	// 1. Try to load from database first
-	dbProviders, err := db.ListVulnerableDNSProviders()
-	if err == nil && len(dbProviders) > 0 {
-		for name, fp := range dbProviders {
-			if fixed := repairFingerprint(name, fp); fixed != fp {
-				logger.GetLogger().Infof("[INFO] Repaired DNS provider fingerprint %q: %q -> %q", name, fp, fixed)
-				dbProviders[name] = fixed
-				if err := db.AddVulnerableDNSProvider(name, fixed); err != nil {
-					logger.GetLogger().Infof("[WARN] Failed to save repaired fingerprint for %s: %v", name, err)
-				}
-			}
-		}
-		return dbProviders
-	}
-
-	providers := make(map[string]string)
-	fallback := fallbackDNSProviders
-
-	path := filepath.Join(utils.GetRootDir(), "can-itake-over-dns.md")
-	file, err := os.Open(path)
-	if err != nil {
-		logger.GetLogger().Infof("[WARN] Could not open %s, using fallback providers", path)
-		return fallback
-	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	startParsing := false
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.Contains(line, "| Provider |") {
-			startParsing = true
-			continue
-		}
-		if startParsing && strings.HasPrefix(line, "| :---") {
-			continue
-		}
-		if startParsing && strings.HasPrefix(line, "|") {
-			// "\|" is a pipe inside a cell (regex alternation), not a column.
-			parts := strings.Split(strings.ReplaceAll(line, `\|`, "\x00"), "|")
-			for i := range parts {
-				parts[i] = strings.ReplaceAll(parts[i], "\x00", "|")
-			}
-			if len(parts) >= 4 {
-				provider := strings.TrimSpace(parts[1])
-				provider = strings.ReplaceAll(provider, "**", "")
-				vulnerable := strings.TrimSpace(parts[2])
-				fingerprint := strings.TrimSpace(parts[3])
-				fingerprint = strings.ReplaceAll(fingerprint, "`", "")
-
-				if strings.ToLower(vulnerable) == "yes" && fingerprint != "" {
-					providers[provider] = fingerprint
-				}
-			}
-		}
-	}
-
-	if len(providers) == 0 {
-		return fallback
-	}
-
-	// 2. If we loaded from file but database was empty, sync to database for next time
-	if len(dbProviders) == 0 {
-		logger.GetLogger().Infof("[INFO] Populating database with %d DNS providers from %s", len(providers), path)
-		for name, fingerprint := range providers {
-			if err := db.AddVulnerableDNSProvider(name, fingerprint); err != nil {
-				logger.GetLogger().Infof("[WARN] Failed to sync DNS provider %s to database: %v", name, err)
-			}
-		}
-	}
-
-	return providers
-}
-
-// fallbackDNSProviders is the built-in provider list, used when neither the
-// database nor the markdown grid is available.
-var fallbackDNSProviders = map[string]string{
-	"Azure DNS":    "azure-dns",
-	"AWS Route53":  "awsdns",
-	"DNSimple":     "dnsimple",
-	"DigitalOcean": "digitalocean",
-	"Linode":       "linode",
-	"Netlify":      "netlify",
-	"Vercel":       "vercel|zeit",
-}
-
-// repairFingerprint fixes rows seeded by the old grid parser, which split
-// cells on every "|" including the escaped "\|" used for alternation. That
-// left fingerprints such as `awsdns-.*\.com\` with a trailing backslash, which
-// does not compile, so the provider was skipped on every scan. The cut-off
-// alternatives are lost; the built-in pattern for the provider, when there is
-// one, is added back in their place.
-func repairFingerprint(name, fp string) string {
-	trailing := len(fp) - len(strings.TrimRight(fp, `\`))
-	if trailing%2 == 0 {
-		return fp
-	}
-	fixed := fp[:len(fp)-1]
-	if fb, ok := fallbackDNSProviders[name]; ok {
-		fixed += "|" + fb
-	}
-	return fixed
 }
