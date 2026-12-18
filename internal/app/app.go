@@ -129,6 +129,10 @@ func StartAPI() error {
 	// the persisted state is truthful and monitoring continues after a Docker restart.
 	resumeMonitorsOnStartup()
 
+	// Port monitor scheduler: scans due port-monitor targets one at a time
+	// (both DB backends; targets and schedule live in the DB).
+	api.StartPortMonitor()
+
 	// One-shot total reset of the program-scope monitor state. A prior build mis-parsed
 	// Intigriti program handles as the literal "/detail" segment, collapsing every IT
 	// program into a single bucket and flooding Discord with false "new asset" alerts.

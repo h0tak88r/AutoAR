@@ -790,6 +790,8 @@ func SetupAPI() *gin.Engine {
 		apiGroup.DELETE("/monitor/hunter-targets/:id", apiDeleteHunterMonitorTarget)
 		apiGroup.POST("/monitor/hunter-targets/:id/pause", apiPauseHunterMonitorTarget)
 		apiGroup.POST("/monitor/hunter-targets/:id/resume", apiResumeHunterMonitorTarget)
+		// Port monitor (members too): /monitor/port-targets, see portmonitor_api.go.
+		registerPortMonitorRoutes(apiGroup)
 		// R2 browsing: members list the artifact bucket minus private scans'
 		// objects and anything that looks like a database backup (r2_member.go);
 		// deleting stays the admin's.
