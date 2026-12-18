@@ -72,7 +72,11 @@ func huntCoverageContract(t *testing.T) {
 	t.Helper()
 	rec := func(host, area, class, result, detail string) (*HuntCoverage, bool) {
 		t.Helper()
-		row, created, err := RecordHuntCoverage(HuntCoverage{Host: host, Area: area, Class: class, Result: result, Detail: detail, Source: "test"})
+		reason := ""
+		if result == CoverageBlocked {
+			reason = "waf" // a blocked result must say what it waits on
+		}
+		row, created, err := RecordHuntCoverage(HuntCoverage{Host: host, Area: area, Class: class, Result: result, Detail: detail, Reason: reason, Source: "test"})
 		if err != nil {
 			t.Fatalf("RecordHuntCoverage(%s %s %s %s): %v", host, area, class, result, err)
 		}

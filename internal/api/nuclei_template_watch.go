@@ -161,12 +161,11 @@ func nucleiTemplateRevKey(id, raw string) string {
 }
 
 // nucleiWatchAutoRunBlock returns why a watched template must NOT be
-// auto-run against the fleet ("" = OK). Owner directive 2026-10-14: EVERY
-// template runs — merged, PR or draft — as long as it is statically safe.
-// The protections that remain: the static screen below (no code/javascript/
-// headless/file/workflows, no self-contained, no @Host, no fixed
-// destinations), the info-severity alert-only rule, the mass-FP revision
-// blocklist, sandboxing and the post-sweep FP tally.
+// auto-run against the fleet ("" = OK): the static screen (no code/
+// javascript/headless/file/workflows, no self-contained, no @Host, no fixed
+// destinations) and the version-only rule. Stage and severity are decided by
+// nucleiWatchHoldReason (review_queue.go); sandboxing, the mass-FP revision
+// blocklist and the post-sweep FP tally apply on top.
 func nucleiWatchAutoRunBlock(t pdcpTemplate) string {
 	if strings.TrimSpace(t.Raw) == "" {
 		return "" // nothing to stage; the staging step skips it
@@ -296,10 +295,12 @@ func nucleiTemplateAutoRunEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("NUCLEI_TEMPLATE_AUTORUN")), "off")
 }
 
-// nucleiAutoRunAllowed is the auto-run switch AND the human-approval gate:
-// with CVE_SCAN_APPROVAL on, no new template is sent anywhere without an
-// approval, so the watcher only alerts — CVEs are raced one at a time from
-// the CVE Radar page, where each template is approved by hand.
+// nucleiAutoRunAllowed is the auto-run switch AND the human-approval gate for
+// templates nobody upstream has reviewed (community pull requests): with
+// CVE_SCAN_APPROVAL on, none of them is sent anywhere without an approval.
+// Templates merged into nuclei-templates are reviewed by ProjectDiscovery and
+// need only the auto-run switch (owner directive 2026-12-18) — see
+// nucleiWatchHoldReason.
 func nucleiAutoRunAllowed() bool {
 	return nucleiTemplateAutoRunEnabled() && !cveScanApprovalRequired()
 }
@@ -338,7 +339,7 @@ func StartNucleiTemplateWatch() {
 	go func() {
 		defer utils.RecoverPanic("nuclei-template-watch:loop")
 		logger.GetLogger().Infof("[NUCLEI-WATCH] watcher started (interval %s, autorun=%v)",
-			nucleiTemplateWatchInterval(), nucleiAutoRunAllowed())
+			nucleiTemplateWatchInterval(), nucleiTemplateAutoRunEnabled())
 		// First tick shortly after boot (baseline seed or catch-up after downtime).
 		time.Sleep(30 * time.Second)
 		utils.GuardedRun("nuclei-watch:first-tick", nucleiTemplateWatchCycle)
@@ -361,7 +362,7 @@ func nucleiTemplateWatchCycle() {
 	seen := nucleiWatchLoadSeen()
 
 	// raw is requested too when autorun is on, so the scan needs no extra fetch.
-	autorun := nucleiAutoRunAllowed()
+	autorun := nucleiTemplateAutoRunEnabled()
 	templates, err := nucleiWatchSearchSince(watermark, autorun)
 	if err != nil {
 		logger.GetLogger().Infof("[NUCLEI-WATCH] search failed: %v", err)
@@ -404,33 +405,43 @@ func nucleiTemplateWatchCycle() {
 	logger.GetLogger().Infof("[NUCLEI-WATCH] %d new template(s) since %s", len(fresh), watermark)
 	nucleiWatchNotifyOnce(fresh)
 
-	// Auto-run candidates: statically safe, non-info, not blocklisted, not a
-	// known mass-FP revision. Owner directive 2026-10-14: PR/draft stage no
-	// longer disqualifies — every safe template runs.
-	var runnable []pdcpTemplate
+	// Owner directive 2026-12-18: templates merged into nuclei-templates are
+	// reviewed upstream, so the ones of medium severity and up run by
+	// themselves (statically safe, not blocklisted, not a known mass-FP
+	// revision). Every other new template becomes a step in Tasks for a person
+	// to look at: below medium, community PRs not merged yet, and merged ones
+	// the safety screen holds back (review_queue.go). The ignore list is
+	// dropped, not queued.
+	var runnable, held []pdcpTemplate
 	var versionOnlyBlocked []pdcpTemplate
-	if autorun {
-		for _, t := range fresh {
-			if !nucleiWatchRunnable(t) {
-				continue
-			}
-			if why := nucleiWatchAutoRunBlock(t); why != "" {
-				logger.GetLogger().Infof("[NUCLEI-WATCH] %s not auto-run: %s", t.ID, why)
-				// A version/banner-only High/Critical template is fleet-suppressed,
-				// but programs labeled accepts-version-only pay for it — collect it
-				// for a targeted pass against just their hosts (below).
-				if versionOnlyBlockedForLabeled(t) {
-					versionOnlyBlocked = append(versionOnlyBlocked, t)
-				}
-				continue
-			}
-			runnable = append(runnable, t)
+	reasons := map[string]string{}
+	for _, t := range fresh {
+		if nucleiTemplateBlocked(t.ID) {
+			continue
 		}
+		if why := nucleiWatchHoldReason(t, autorun); why != "" {
+			logger.GetLogger().Infof("[NUCLEI-WATCH] %s held for review: %s", t.ID, why)
+			held = append(held, t)
+			reasons[t.seenKey()] = why
+			// A version/banner-only High/Critical template is fleet-suppressed,
+			// but programs labeled accepts-version-only pay for it — collect it
+			// for a targeted pass against just their hosts (below).
+			if autorun && (t.merged() || nucleiWatchDraftsRun()) && versionOnlyBlockedForLabeled(t) {
+				versionOnlyBlocked = append(versionOnlyBlocked, t)
+			}
+			continue
+		}
+		runnable = append(runnable, t)
+	}
+	if autorun {
 		// Mass-FP guard: revisions previously flagged over the hit threshold skip
 		// auto-run (still announced above). Cleared via the NUCLEI_SUSPECT_FP_IDS
 		// setting once validated.
 		runnable = suspectFPExcluded(runnable)
 	}
+	// Queued before the sweep gate below: a deferred batch is re-read next
+	// tick, and the queue skips what it already holds.
+	nucleiWatchQueueHeld(held, reasons)
 
 	// Race pass: high/critical CVE templates get an immediate fingerprint-scoped
 	// run against just the hosts that look like that technology — minutes ahead
@@ -470,7 +481,7 @@ func nucleiTemplateWatchCycle() {
 
 	if len(runnable) == 0 {
 		if autorun {
-			logger.GetLogger().Infof("[NUCLEI-WATCH] none of the %d new template(s) qualify for auto-run (info/unsafe/suspect) — alert sent, auto-run skipped", len(fresh))
+			logger.GetLogger().Infof("[NUCLEI-WATCH] none of the %d new template(s) qualify for auto-run (held for review in Tasks, ignored or suspect) — alert sent, auto-run skipped", len(fresh))
 		}
 		return
 	}
@@ -494,7 +505,7 @@ func nucleiWatchCatchupOnce() {
 	if v, _ := db.GetSetting(nucleiWatchCatchupKey); strings.TrimSpace(v) != "" {
 		return
 	}
-	if !nucleiAutoRunAllowed() {
+	if !nucleiTemplateAutoRunEnabled() {
 		return
 	}
 	if busy := globalNucleiSweepBusy(); busy != "" {
@@ -509,7 +520,7 @@ func nucleiWatchCatchupOnce() {
 			break
 		}
 		for _, t := range batch {
-			if seen[t.ID] || !nucleiWatchRunnable(t) || nucleiWatchAutoRunBlock(t) != "" {
+			if seen[t.ID] || nucleiTemplateBlocked(t.ID) || nucleiWatchHoldReason(t, true) != "" {
 				continue
 			}
 			seen[t.ID] = true
@@ -580,8 +591,8 @@ func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 	// the stored command records the path, making these scans rescanable
 	// (temp-dir staging made every watcher scan un-rescanable before).
 	scanID := "nuclei-watch-" + time.Now().Format("20060102150405")
-	// allowUnmerged: owner directive 2026-10-14 — every statically-safe new
-	// template runs against the corpus, PR/draft stage included.
+	// allowUnmerged: the batch is already filtered (nucleiWatchHoldReason), so
+	// a PR revision in it is one NUCLEI_TEMPLATE_AUTORUN_DRAFTS=on let through.
 	dir, downloaded, cleanup, err := nucleiWatchStage(scanID, runnable, true)
 	if err != nil || len(downloaded) == 0 {
 		nucleiWatchSweepBusy.Store(false)
@@ -1023,7 +1034,7 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 	if len(listed) > nucleiWatchListLimit {
 		listed = listed[:nucleiWatchListLimit]
 	}
-	autorun := nucleiAutoRunAllowed()
+	autorun := nucleiTemplateAutoRunEnabled()
 	for _, t := range listed {
 		// Everything here is third-party text (community PR titles included):
 		// escaped for Discord markdown, mentions off at the payload level.
@@ -1050,9 +1061,15 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 			link = fmt.Sprintf("https://github.com/search?q=repo%%3Aprojectdiscovery%%2Fnuclei-templates+%s&type=code", url.PathEscape(id))
 			stage = " · [PR] draft"
 		}
-		if autorun && strings.TrimSpace(t.Raw) != "" {
-			if why := nucleiWatchAutoRunBlock(t); why != "" {
-				stage = " · [SKIP] not auto-run: " + why
+		if autorun {
+			if nucleiTemplateBlocked(t.ID) {
+				stage += " · [SKIP] on the ignore list"
+			} else if why := nucleiWatchHoldReason(t, true); why != "" {
+				if t.merged() {
+					stage += " · [TASK] " + why
+				} else {
+					stage += " · [TASK] review in Tasks"
+				}
 			}
 		}
 		fmt.Fprintf(&b, "• **%s** [`%s`](%s) — `%s`%s", label, id, link, sev, stage)

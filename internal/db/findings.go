@@ -70,6 +70,10 @@ type Finding struct {
 	// CommentCount is the number of thread comments, attached by the API layer
 	// for the list badge; 0 when none or not attached.
 	CommentCount int `json:"comment_count,omitempty"`
+
+	// Collab is the platform status, bounty and collaborators' split
+	// (finding_collab), attached by the API layer; nil = none set.
+	Collab *FindingCollab `json:"collab,omitempty"`
 }
 
 // FindingAI is the AI review of a finding (ai_triage row joined on FKey).

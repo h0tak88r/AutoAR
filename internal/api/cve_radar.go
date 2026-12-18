@@ -570,6 +570,8 @@ func cveRadarCycle() {
 		// Review and tag before the alert. It never holds the alert back: an
 		// unavailable AI leaves heuristic tags.
 		cveRadarReview(confirmed)
+		// A PoC the AI read and judged real becomes a step in Tasks.
+		cveRadarQueueVerified(confirmed)
 		if err := cveRadarNotify(confirmed, len(keptPending)); err != nil {
 			// Delivery failed: keep every confirmed CVE pending WITH its proof so
 			// the next cycle re-alerts (they used to be marked seen and lost).

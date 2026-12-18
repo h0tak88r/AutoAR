@@ -214,7 +214,11 @@ func TestCVEScanApprovalSwitches(t *testing.T) {
 	t.Setenv("CVE_SCAN_APPROVAL", "")
 	t.Setenv("NUCLEI_TEMPLATE_AUTORUN", "")
 	if !cveScanApprovalRequired() || nucleiAutoRunAllowed() {
-		t.Fatal("approval must default on and hold the template auto-run")
+		t.Fatal("approval must default on and hold the auto-run of unreviewed templates")
+	}
+	// Merged nuclei-templates are reviewed upstream: approval does not hold them.
+	if !nucleiTemplateAutoRunEnabled() {
+		t.Fatal("approval must not hold merged templates")
 	}
 	// Agents can never switch it off.
 	if res := mcpCallTool("settings", map[string]any{"action": "set", "key": "CVE_SCAN_APPROVAL", "value": "off"}); res["isError"] != true {

@@ -17,7 +17,7 @@
  function savedShowClosed() {
  try { return localStorage.getItem('fx.showClosed') === '1'; } catch { return false; }
  }
- const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), items: [], total: 0, facets: null, engine: null, selected: new Set() };
+ const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0 };
  const PLATFORM_LABEL = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', bizone: 'BI.ZONE', immunefi: 'Immunefi', other: 'Other' };
  // A report link is rendered as a link only when it is http(s).
  const httpURL = (u) => (/^https?:\/\/[^\s"'<>`]+$/i.test(String(u || '').trim()) ? String(u).trim() : '');
@@ -484,6 +484,7 @@
  async function loadItems() {
  const box = document.getElementById('fx-results');
  if (!box) return;
+ if (state.collabs) { await loadCollabs(box); return; }
  const q = new URLSearchParams({ limit: String(state.pageSize), offset: String(state.offset), facets: '1' });
  // Same filter object the filter-wide delete sends, so "what you see" and
  // "what you delete" are built from one place. closed=0 is a view default
@@ -495,6 +496,7 @@
  state.items = data.findings || [];
  state.total = num(data.total);
  state.facets = data.facets || null;
+ if (data.collabs !== undefined) state.collabCount = num(data.collabs);
  for (const id of [...state.selected]) if (!state.items.some((f) => num(f.id) === id)) state.selected.delete(id);
  renderKpis();
  renderScanChip();
@@ -504,6 +506,19 @@
  if (state.items.some(agentBusy)) {
  state.agentTimer = setTimeout(() => { if (window.state && window.state.view === 'findings') loadItems(); }, 15000);
  }
+ } catch (e) {
+ box.innerHTML = `<div class="empty-state"><div class="empty-title" style="color:var(--accent-red)">${esc(e.message || e)}</div></div>`;
+ }
+ }
+
+ // The Collabs view lists every shared finding in one go (no pages).
+ async function loadCollabs(box) {
+ try {
+ const data = await window.apiFetch('/api/findings/collabs');
+ state.collabData = data || { findings: [] };
+ state.collabCount = num(data && data.total);
+ renderKpis();
+ render(box);
  } catch (e) {
  box.innerHTML = `<div class="empty-state"><div class="empty-title" style="color:var(--accent-red)">${esc(e.message || e)}</div></div>`;
  }
@@ -649,13 +664,15 @@
  if (!el) return;
  const sc = (state.facets && state.facets.stages) || {};
  const total = state.facets ? num(state.facets.total) : 0;
- const chips = [stageChip('', 'All', total.toLocaleString(), !state.stage)];
- for (const [k, l] of STAGES) chips.push(stageChip(k, l, num(sc[k]).toLocaleString(), state.stage === k));
+ const cv = state.collabs;
+ const chips = [stageChip('', 'All', total.toLocaleString(), !cv && !state.stage)];
+ for (const [k, l] of STAGES) chips.push(stageChip(k, l, num(sc[k]).toLocaleString(), !cv && state.stage === k));
  const due = num(state.facets && state.facets.remind_due);
  if (due || state.remind === 'due') {
  const on = state.remind === 'due';
  chips.push(`<button type="button" class="fx-stage-chip fx-due-chip${on ? ' active' : ''}" data-fx-due aria-pressed="${on ? 'true' : 'false'}" title="A reminder on these has come due — revisit them. Cuts across the four labels.">${window.uiIcon('alarm')} Due<span class="n">${due.toLocaleString()}</span></button>`);
  }
+ chips.push(`<button type="button" class="fx-stage-chip fx-collab-chip${cv ? ' active' : ''}" data-fx-collabs aria-pressed="${cv ? 'true' : 'false'}" title="Findings shared with collaborators: platform status, bounty and everyone's split">${window.uiIcon('users')} Collabs<span class="n">${num(state.collabCount).toLocaleString()}</span></button>`);
  el.innerHTML = chips.join('');
  }
  function renderScanChip() {
@@ -664,6 +681,131 @@
  chipEl.hidden = !state.scanId;
  const label = chipEl.querySelector('b');
  if (label) label.textContent = state.scanId;
+ }
+
+ // ── Collab: platform status, bounty, collaborators ─────────────────────
+ // After a finding is reported: where it stands on the platform, the bounty,
+ // and who shares it at what split. Your share is what the others leave.
+ const PSTATUS = { submitted: 'Submitted', triaged: 'Triaged', needs_info: 'Needs info', duplicate: 'Duplicate', informative: 'Informative', na: 'N/A', resolved: 'Resolved', paid: 'Paid' };
+ // The chip colour a platform status wears (the Coverage/Tasks status chips).
+ const PSTATUS_TONE = { submitted: 'not_started', triaged: 'in_progress', needs_info: 'on_hold', duplicate: 'closed', informative: 'closed', na: 'closed', resolved: 'done', paid: 'done' };
+ const collabOf = (f) => (f && f.collab) || {};
+ function money(amount, cur) {
+ const n = Number(amount) || 0;
+ const c = /^[A-Z]{3}$/.test(String(cur || '')) ? cur : 'USD';
+ try { return n.toLocaleString('en-US', { style: 'currency', currency: c, maximumFractionDigits: n % 1 ? 2 : 0 }); } catch { return `${n} ${c}`; }
+ }
+ // sharesOf splits a collab row's bounty: each collaborator's amount, and
+ // yours (what the shares leave).
+ function sharesOf(c) {
+ const people = ((c && c.collaborators) || []).map((p) => ({ name: String(p.name || ''), split: Number(p.split) || 0 }));
+ const used = Math.round(people.reduce((a, p) => a + p.split, 0) * 100) / 100;
+ const mine = Math.max(0, Math.round((100 - used) * 100) / 100);
+ const bounty = Number(c && c.bounty) || 0;
+ const cut = (pc) => Math.round(bounty * pc) / 100;
+ return { people: people.map((p) => ({ ...p, amount: cut(p.split) })), used, mine, mineAmount: cut(mine), bounty };
+ }
+ function pstatusOpts(cur) {
+ return `<option value=""${!cur ? ' selected' : ''}>Not reported</option>`
+ + Object.entries(PSTATUS).map(([k, l]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+ }
+ // pstatusSelect is the platform status as a chip you change in place.
+ function pstatusSelect(st, attrs) {
+ const k = PSTATUS[st] ? st : '';
+ return `<label class="eg-schip fx-pst-sel" data-s="${PSTATUS_TONE[k] || 'none'}"><span class="cv-sr">Platform status</span><select ${attrs}>${pstatusOpts(k)}</select></label>`;
+ }
+ // collabTags is what the row shows under the title: the platform status,
+ // the bounty and who the finding is shared with.
+ function collabTags(f) {
+ const c = collabOf(f);
+ const out = [];
+ if (PSTATUS[c.platform_status]) out.push(`<span class="fx-pst" data-s="${PSTATUS_TONE[c.platform_status]}" title="On the platform">${esc(PSTATUS[c.platform_status])}</span>`);
+ if (num(c.bounty) > 0) out.push(`<span class="fx-bounty" title="Bounty">${esc(money(c.bounty, c.currency))}</span>`);
+ const people = c.collaborators || [];
+ if (people.length) {
+ const names = people.map((p) => `${p.name} ${Number(p.split) || 0}%`).join(', ');
+ out.push(`<span class="fx-with" title="Shared with ${esc(names)}">${window.uiIcon('users', 11)} ${esc(people.length === 1 ? people[0].name : people.length + ' collaborators')}</span>`);
+ }
+ return out.join('');
+ }
+ // collabSectionHTML is the drawer's "Platform & collaborators" section:
+ // status, bounty and currency save as you change them; each collaborator row
+ // saves when you leave its field.
+ function collabSectionHTML(f, rows) {
+ const c = collabOf(f);
+ const sh = sharesOf({ bounty: c.bounty, collaborators: rows });
+ const cur = c.currency || 'USD';
+ const amount = (v) => (sh.bounty ? esc(money(v, cur)) : '<span class="fx-muted">—</span>');
+ const row = (p, i) => `<tr class="fx-crow" data-fx-crow="${i}">
+ <td><input class="eg-cellin" data-fx-cname value="${esc(p.name)}" placeholder="Name or handle" maxlength="60" aria-label="Collaborator ${i + 1}"></td>
+ <td><span class="fx-csplit"><input class="eg-cellin" type="number" inputmode="decimal" min="0" max="100" step="1" data-fx-csplit value="${esc(Number(p.split) || 0)}" aria-label="Share of collaborator ${i + 1}, percent">%</span></td>
+ <td class="fx-camt">${amount(sh.people[i] ? sh.people[i].amount : 0)}</td>
+ <td><button type="button" class="eg-x" data-act="collab-del" data-i="${i}" aria-label="Remove collaborator ${i + 1}" title="Remove">${window.uiIcon('close', 12)}</button></td>
+ </tr>`;
+ return `<div class="fx-cgrid">
+ <label class="fx-cfield"><span>Platform status</span>${pstatusSelect(c.platform_status, 'data-fx-cfield="platform_status"')}</label>
+ <label class="fx-cfield"><span>Bounty</span><input class="eg-cellin fx-cbox" type="number" inputmode="decimal" min="0" step="any" data-fx-cfield="bounty" value="${num(c.bounty) || ''}" placeholder="0"></label>
+ <label class="fx-cfield"><span>Currency</span><input class="eg-cellin fx-cbox fx-ccur" data-fx-cfield="currency" value="${esc(cur)}" maxlength="3" autocapitalize="characters"></label>
+ </div>
+ <table class="eg-stbl fx-ctbl">
+ <colgroup><col><col style="width:96px"><col style="width:120px"><col style="width:36px"></colgroup>
+ <thead><tr><th>Collaborator</th><th>Share</th><th>Amount</th><th><span class="cv-sr">Remove</span></th></tr></thead>
+ <tbody>${rows.map(row).join('')}
+ <tr class="fx-cme"><td>You</td><td>${sh.mine}%</td><td class="fx-camt">${amount(sh.mineAmount)}</td><td></td></tr>
+ </tbody></table>
+ ${sh.used > 100 ? `<p class="fx-cwarn">The shares add up to ${sh.used}%, more than 100%.</p>` : ''}
+ <button type="button" class="btn btn-ghost fx-cadd" data-act="collab-add">${window.uiIcon('plus', 12)} Add collaborator</button>`;
+ }
+
+ // collabsHTML is the Collabs view: everyone's totals, then each shared
+ // finding with its status, bounty, split and your share.
+ function collabsHTML(data) {
+ const items = (data && data.findings) || [];
+ if (!items.length) {
+ return emptyBox('No shared findings yet', 'Open a finding and add collaborators under <b>Platform &amp; collaborators</b>. It shows up here with everyone\'s share.');
+ }
+ const earned = (m) => Object.entries(m || {}).filter(([, v]) => Number(v) > 0).map(([c, v]) => money(v, c)).join(' + ');
+ const cards = ((data && data.people) || []).map((p) => `<div class="fx-person${p.name === 'You' ? ' me' : ''}">
+ <div class="fx-person-name">${esc(p.name)}</div>
+ <div class="fx-person-earn">${esc(earned(p.earned) || money(0, 'USD'))}</div>
+ <div class="fx-person-meta">${num(p.findings)} shared · ${num(p.paid)} paid</div>
+ </div>`).join('');
+ const rows = items.map((f) => {
+ const id = num(f.id);
+ const c = collabOf(f);
+ const sh = sharesOf(c);
+ const prog = [PLATFORM_LABEL[f.platform] || f.platform, f.program].filter(Boolean).join(' · ');
+ return `<tr class="eg-tr" data-fx-open="${id}">
+ <th scope="row" class="eg-td eg-namecell"><button type="button" class="eg-open" data-fx-open="${id}" aria-haspopup="dialog"><span class="eg-title">${esc(f.title)}</span><span class="eg-openhint" aria-hidden="true">${window.uiIcon('panel', 12)} Open</span></button></th>
+ <td class="eg-td" title="${esc(prog)}">${prog ? esc(prog) : '<span class="fx-muted">—</span>'}</td>
+ <td class="eg-td">${pstatusSelect(c.platform_status, `data-fx-pstatus="${id}"`)}</td>
+ <td class="eg-td fx-num">${num(c.bounty) > 0 ? esc(money(c.bounty, c.currency)) : '<span class="fx-muted">—</span>'}</td>
+ <td class="eg-td fx-people">${sh.people.map((p) => `<span class="eg-tag">${esc(p.name)} ${p.split}%</span>`).join('')}</td>
+ <td class="eg-td fx-num">${sh.mine}%${sh.bounty ? ` · ${esc(money(sh.mineAmount, c.currency))}` : ''}</td>
+ <td class="eg-td"><span class="eg-when">${esc(c.updated_at ? relTime(c.updated_at) : '')}</span></td>
+ </tr>`;
+ }).join('');
+ return `<div class="fx-people-row" role="list" aria-label="Totals per person">${cards}</div>
+ <p class="fx-collab-note">Every shared finding, across programs. Totals count paid bounties (or resolved ones with an amount) at each person's share.</p>
+ <div class="eg-scroll"><table class="eg-tbl fx-collab-tbl" style="min-width:1080px">
+ <colgroup><col style="width:320px"><col style="width:170px"><col style="width:140px"><col style="width:110px"><col style="width:200px"><col style="width:140px"><col style="width:100px"></colgroup>
+ <thead><tr><th scope="col" class="eg-th eg-namecell">Finding</th><th scope="col" class="eg-th">Program</th><th scope="col" class="eg-th">Platform status</th><th scope="col" class="eg-th">Bounty</th><th scope="col" class="eg-th">Shared with</th><th scope="col" class="eg-th">Your share</th><th scope="col" class="eg-th">Updated</th></tr></thead>
+ <tbody>${rows}</tbody></table></div>`;
+ }
+
+ // saveCollab sends a collab change and keeps the reply on the list rows.
+ async function saveCollab(id, patch) {
+ try {
+ const res = await window.apiPost(`/api/findings/${num(id)}/collab`, patch);
+ const fc = (res && res.collab) || null;
+ for (const f of [...state.items, ...((state.collabData && state.collabData.findings) || [])]) {
+ if (num(f.id) === num(id)) f.collab = fc;
+ }
+ return fc;
+ } catch (e) {
+ window.showToast('error', 'Not saved', e.message || String(e));
+ return null;
+ }
  }
 
  // ── Table ──────────────────────────────────────────────────────────────
@@ -716,6 +858,16 @@
  function render(box) {
  const pager = document.getElementById('fx-pager');
  const pagerTop = document.getElementById('fx-pager-top');
+ // The filters do not apply to the Collabs view, so it hides them.
+ const fxRoot = document.getElementById('fx-root');
+ const toolbar = fxRoot && fxRoot.querySelector ? fxRoot.querySelector('.fx-toolbar') : null;
+ if (toolbar) toolbar.hidden = !!state.collabs;
+ if (state.collabs) {
+ box.innerHTML = collabsHTML(state.collabData);
+ if (pager) pager.innerHTML = '';
+ if (pagerTop) pagerTop.innerHTML = '';
+ return;
+ }
  if (!state.items.length) {
  box.innerHTML = emptyState();
  if (pager) pager.innerHTML = '';
@@ -738,7 +890,7 @@
  <td>${sevPill(f)}</td>
  <td><div class="tri-title" title="${esc(f.title)}">${esc(f.title)}</div>
  <div class="tri-url" title="${esc(where)}">${esc(where)}</div>
- <div class="fx-tags"><span class="fx-mod" data-mod="${moduleKey(f)}">${esc(f.module || 'manual')}</span>${f.cve ? `<span class="fx-cve">${esc(f.cve)}</span>` : ''}${remindBadge(f)}${commentBadge(f)}${reportLinkHTML(f.report_ref)}</div></td>
+ <div class="fx-tags"><span class="fx-mod" data-mod="${moduleKey(f)}">${esc(f.module || 'manual')}</span>${f.cve ? `<span class="fx-cve">${esc(f.cve)}</span>` : ''}${remindBadge(f)}${commentBadge(f)}${reportLinkHTML(f.report_ref)}${collabTags(f)}</div></td>
  <td class="tri-c-scope">${scopeChip(f)}</td>
  <td><div class="tri-actions">
  ${reviewable ? `<button class="btn btn-ghost" type="button" data-fx-review="${id}">AI review</button>` : ''}
@@ -1156,6 +1308,7 @@
  </section>
  <section class="tri-sec"><h3>Agent validation</h3>${validationBlock(f.validation)}</section>
  <section class="tri-sec"><h3>Report</h3>${reportBlock}</section>
+ <section class="tri-sec"><h3>Platform &amp; collaborators</h3><div id="fx-collab">${collabSectionHTML(f, (collabOf(f).collaborators || []).map((p) => ({ ...p })))}</div></section>
  ${f.notes ? `<section class="tri-sec"><h3>Evidence</h3><p class="tri-why">${esc(f.notes)}</p></section>` : ''}
  <section class="tri-sec"><h3>Comments</h3>
  <div class="fx-comments" id="fx-comment-list"><p class="tri-why fx-muted">Loading…</p></div>
@@ -1193,9 +1346,56 @@
  if (e.shiftKey && document.activeElement === fs[0]) { e.preventDefault(); fs[fs.length - 1].focus(); }
  else if (!e.shiftKey && document.activeElement === fs[fs.length - 1]) { e.preventDefault(); fs[0].focus(); }
  }
+ // Platform & collaborators: rows being edited live here until saved.
+ let crows = (collabOf(f).collaborators || []).map((p) => ({ ...p }));
+ const paintCollab = () => {
+ const sec = overlay.querySelector('#fx-collab');
+ if (!sec) return;
+ const a = document.activeElement;
+ let keep = '';
+ if (a && sec.contains(a)) {
+ const tr = a.closest('[data-fx-crow]');
+ if (a.hasAttribute('data-fx-cname')) keep = `[data-fx-crow="${tr && tr.dataset.fxCrow}"] [data-fx-cname]`;
+ else if (a.hasAttribute('data-fx-csplit')) keep = `[data-fx-crow="${tr && tr.dataset.fxCrow}"] [data-fx-csplit]`;
+ else if (a.dataset.fxCfield) keep = `[data-fx-cfield="${a.dataset.fxCfield}"]`;
+ }
+ sec.innerHTML = collabSectionHTML(f, crows);
+ const el = keep && sec.querySelector(keep);
+ if (el) el.focus();
+ };
+ const collabSaved = (fc) => {
+ if (fc !== null) {
+ f.collab = fc;
+ if (state.collabs) loadItems(); else render(document.getElementById('fx-results'));
+ }
+ crows = (collabOf(f).collaborators || []).map((p) => ({ ...p })).concat(crows.filter((p) => !String(p.name || '').trim()));
+ paintCollab();
+ };
+ const saveRows = async () => collabSaved(await saveCollab(f.id, {
+ collaborators: crows.filter((p) => String(p.name || '').trim()).map((p) => ({ name: String(p.name).trim(), split: Number(p.split) || 0 })),
+ }));
+ overlay.addEventListener('keydown', (e) => {
+ if (e.key === 'Enter' && e.target.matches && e.target.matches('#fx-collab input')) { e.preventDefault(); e.target.blur(); }
+ });
  overlay.addEventListener('change', async (e) => {
  const sel = e.target.closest('select[data-fx-setstage]');
- if (sel && await setStage(f.id, sel.value)) refresh();
+ if (sel && await setStage(f.id, sel.value)) { refresh(); return; }
+ const cf = e.target.dataset && e.target.dataset.fxCfield;
+ if (cf) {
+ const v = e.target.value;
+ const patch = { [cf]: cf === 'bounty' ? (Number(v) || 0) : cf === 'currency' ? v.trim().toUpperCase() : v };
+ collabSaved(await saveCollab(f.id, patch));
+ return;
+ }
+ const tr = e.target.closest && e.target.closest('[data-fx-crow]');
+ if (tr) {
+ const i = num(tr.dataset.fxCrow);
+ if (!crows[i]) return;
+ if (e.target.hasAttribute('data-fx-cname')) crows[i].name = e.target.value;
+ if (e.target.hasAttribute('data-fx-csplit')) crows[i].split = Number(e.target.value) || 0;
+ if (!String(crows[i].name || '').trim()) { paintCollab(); return; } // saved once it has a name
+ await saveRows();
+ }
  });
  overlay.addEventListener('click', async (e) => {
  if (e.target === overlay) return close();
@@ -1225,6 +1425,19 @@
  catch (err) { window.showToast('error', 'Not queued', err.message || String(err)); btn.disabled = false; }
  }
  else if (act === 'delete') { if (await deleteOne(f.id)) close(); }
+ else if (act === 'collab-add') {
+ if (crows.length >= 10) { window.showToast('warning', 'At most 10 collaborators', ''); return; }
+ crows.push({ name: '', split: 0 });
+ paintCollab();
+ const ins = overlay.querySelectorAll('#fx-collab [data-fx-cname]');
+ if (ins.length) ins[ins.length - 1].focus();
+ }
+ else if (act === 'collab-del') {
+ const i = num(btn.dataset.i);
+ const named = String((crows[i] || {}).name || '').trim();
+ crows.splice(i, 1);
+ if (named) await saveRows(); else paintCollab();
+ }
  else if (act === 'scan' && window.openScanResultsPage) { close(); window.openScanResultsPage(f.scan_id); }
  else if (act === 'reflink') {
  const ref = await editReportLink(f.id, f.report_ref);
@@ -1675,6 +1888,13 @@ Report: https://yeswehack.com/reports/12345
  return;
  }
  if (t.matches('select[data-fx-bulkremind]')) { bulkRemind(t.value); return; }
+ if (t.matches('select[data-fx-pstatus]')) {
+ const chip = t.closest('.eg-schip');
+ if (chip) chip.dataset.s = PSTATUS_TONE[t.value] || 'none';
+ await saveCollab(t.dataset.fxPstatus, { platform_status: t.value });
+ loadItems();
+ return;
+ }
  if (t.matches('input[data-fx-check]')) {
  const id = num(t.dataset.fxCheck);
  if (t.checked) state.selected.add(id); else state.selected.delete(id);
@@ -1695,11 +1915,12 @@ Report: https://yeswehack.com/reports/12345
  // Picking a label clears the overlapping verdict/status filters it subsumes;
  // the orthogonal ones (severity, module, program, search, due) stay.
  const stageBtn = t.closest('[data-fx-stage]');
- if (stageBtn) { Object.assign(state, { stage: stageBtn.dataset.fxStage, ai: '', status: '' }); syncControls(); reload(); return; }
+ if (stageBtn) { Object.assign(state, { stage: stageBtn.dataset.fxStage, ai: '', status: '', collabs: false }); syncControls(); reload(); return; }
+ if (t.closest('[data-fx-collabs]')) { state.collabs = !state.collabs; renderKpis(); reload(); return; }
  // Due is its own axis: it toggles on top of whatever label is selected.
  if (t.closest('[data-fx-due]')) { state.remind = state.remind === 'due' ? '' : 'due'; syncControls(); reload(); return; }
  if (t.closest('[data-fx-settings]')) { window.navigateTo('settings'); return; }
- if (t.closest('[data-fx-clear]')) { Object.assign(state, { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', q: '', scanId: '', target: '' }); syncControls(); reload(); return; }
+ if (t.closest('[data-fx-clear]')) { Object.assign(state, { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', q: '', scanId: '', target: '', collabs: false }); syncControls(); reload(); return; }
  if (t.closest('[data-fx-scanclear]')) { state.scanId = ''; syncControls(); reload(); return; }
  if (t.closest('[data-fx-import-info]')) { importScan(state.scanId, { ai: true, includeInfo: true }); return; }
  if (t.closest('#fx-import-btn')) { importDialog(); return; }
@@ -1765,5 +1986,5 @@ Report: https://yeswehack.com/reports/12345
  window.loadFindingsPage = loadFindingsPage;
  window.loadTriage = loadFindingsPage; // old /triage deep links and callers
  window.triageScan = triageScan;
- window.FindingsPage = { loadFindingsPage, openDetail, bulkAddFindings, openAccountsCard, programRef, focusScan, focusProgram, focusTarget, triageScan, importScan, openReport, aiInfo, goToPage, editReportLink, setStatus, setStage, submitFinding, remind, editRemind, remindSelect, bulkRemind, deleteOne, bulkDelete, deleteFiltered, activeFilter, applyProgramSearch, renderComments, loadComments, render: () => render(document.getElementById('fx-results')), state };
+ window.FindingsPage = { collabTags, collabSectionHTML, collabsHTML, sharesOf, money, PSTATUS, loadFindingsPage, openDetail, bulkAddFindings, openAccountsCard, programRef, focusScan, focusProgram, focusTarget, triageScan, importScan, openReport, aiInfo, goToPage, editReportLink, setStatus, setStage, submitFinding, remind, editRemind, remindSelect, bulkRemind, deleteOne, bulkDelete, deleteFiltered, activeFilter, applyProgramSearch, renderComments, loadComments, render: () => render(document.getElementById('fx-results')), state };
 })();

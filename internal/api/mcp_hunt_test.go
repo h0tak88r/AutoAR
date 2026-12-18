@@ -129,7 +129,7 @@ func TestMCPCoverage(t *testing.T) {
 		"rows": []any{
 			map[string]any{"host": "api.example.com", "area": "/v2/invoices/{id}", "class": "IDOR", "result": "clean", "detail": "403 across accounts"},
 			map[string]any{"host": "api.example.com", "area": "/v2/export", "class": "idor", "result": "finding", "detail": "export id not checked"},
-			map[string]any{"area": "https://app.example.com/login", "class": "sqli", "result": "blocked", "detail": "WAF"},
+			map[string]any{"area": "https://app.example.com/login", "class": "sqli", "result": "blocked", "reason": "waf", "detail": "Cloudflare challenge"},
 			map[string]any{"host": "app.example.com", "class": "xss", "result": "maybe"},
 			"not an object",
 		},
@@ -143,7 +143,7 @@ func TestMCPCoverage(t *testing.T) {
 
 	// A later, weaker report on a concluded cell is kept out and says so.
 	mcpToolJSON(t, "coverage", map[string]any{"action": "record", "rows": []any{
-		map[string]any{"host": "api.example.com", "area": "/v2/invoices/{id}", "class": "idor", "result": "blocked"},
+		map[string]any{"host": "api.example.com", "area": "/v2/invoices/{id}", "class": "idor", "result": "blocked", "reason": "mfa"},
 	}}, &rec)
 	if rec.Kept != 1 || rec.Rows[0].Action != "kept" || rec.Rows[0].Result != "clean" {
 		t.Errorf("weaker result must be kept out: %+v", rec)

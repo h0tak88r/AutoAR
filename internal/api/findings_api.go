@@ -56,6 +56,7 @@ func apiListFindings(c *gin.Context) {
 	attachValidations(rows...)
 	attachProgramURLs(rows...)
 	attachCommentCounts(rows...)
+	attachCollabs(rows...)
 	resp := gin.H{"findings": rows, "total": total}
 	if c.Query("facets") == "1" {
 		hideClosed := f.HideClosed && f.Status == ""
@@ -64,6 +65,10 @@ func apiListFindings(c *gin.Context) {
 		// does. See findings_facets_cache.go.
 		if facets, ok := cachedFindingFacetsView(f.ScanID, hideClosed, f.ExcludePrivate); ok {
 			resp["facets"] = facets
+		}
+		// For the Collabs chip: how many findings are shared with someone.
+		if n, err := db.CollabFindingCount(f.ExcludePrivate); err == nil {
+			resp["collabs"] = n
 		}
 	}
 	c.JSON(http.StatusOK, resp)

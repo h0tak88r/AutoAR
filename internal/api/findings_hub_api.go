@@ -41,6 +41,7 @@ func apiGetFinding(c *gin.Context) {
 	if f, ok := findingFromParam(c); ok {
 		attachValidations(f)
 		attachProgramURLs(f)
+		attachCollabs(f)
 		c.JSON(http.StatusOK, gin.H{"finding": f})
 	}
 }

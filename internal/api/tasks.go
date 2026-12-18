@@ -78,11 +78,22 @@ type TaskEntry struct {
 }
 
 // TaskCheckItem is one checklist step.
+// A step is a row of the engagement's step table. Done says whether it is
+// done (what the checkboxes and the MCP tick); Status says more about a step
+// that is not: doing or blocked. The rest are optional columns.
 type TaskCheckItem struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
-	Done bool   `json:"done"`
+	ID       string  `json:"id"`
+	Text     string  `json:"text"`
+	Done     bool    `json:"done"`
+	Status   string  `json:"status,omitempty"`   // todo | doing | blocked | done ("" = todo); follows Done
+	Priority string  `json:"priority,omitempty"` // low | normal | high
+	Who      string  `json:"who,omitempty"`      // who works it: a person or an agent
+	Note     string  `json:"note,omitempty"`     // one line, e.g. what blocks it
+	Findings []int64 `json:"finding_ids,omitempty"`
 }
+
+// taskStepStatuses are a step's statuses, in board order.
+var taskStepStatuses = []string{"todo", "doing", "blocked", "done"}
 
 // TaskEngagement is one card on the board.
 type TaskEngagement struct {
@@ -348,6 +359,13 @@ func taskApply(e *TaskEngagement, p taskPatch, now time.Time) error {
 		e.DueDate = v
 	}
 	if p.Checklist != nil {
+		// A client that knows only text and done (the Tasks board, an agent)
+		// keeps the columns it did not send: they carry over by id, or by text.
+		oldByID, oldByText := map[string]TaskCheckItem{}, map[string]TaskCheckItem{}
+		for _, it := range e.Checklist {
+			oldByID[it.ID] = it
+			oldByText[strings.ToLower(it.Text)] = it
+		}
 		items := []TaskCheckItem{}
 		for _, it := range *p.Checklist {
 			text := taskClip(it.Text, 300) // as long as a step the coverage map or an agent adds
@@ -358,7 +376,22 @@ func taskApply(e *TaskEngagement, p taskPatch, now time.Time) error {
 			if id == "" || len(id) > 32 {
 				id = taskNewID()
 			}
-			items = append(items, TaskCheckItem{ID: id, Text: text, Done: it.Done})
+			old, ok := oldByID[id]
+			if !ok {
+				old = oldByText[strings.ToLower(text)]
+			}
+			step := TaskCheckItem{ID: id, Text: text, Done: it.Done, Status: it.Status, Priority: it.Priority, Who: it.Who, Note: it.Note, Findings: it.Findings}
+			inherited := step.Status == "" && step.Priority == "" && step.Who == "" && step.Note == "" && step.Findings == nil
+			if inherited {
+				step.Status, step.Priority, step.Who, step.Note, step.Findings = old.Status, old.Priority, old.Who, old.Note, old.Findings
+			}
+			if err := taskStepClean(&step); err != nil {
+				return err
+			}
+			if inherited {
+				step.Done = it.Done // the client's tick wins over the status it did not send
+			}
+			items = append(items, step)
 		}
 		if len(items) > tasksMaxChecklist {
 			return taskBad("at most %d checklist items", tasksMaxChecklist)
@@ -422,6 +455,15 @@ func (e *TaskEngagement) normalize() {
 	}
 	if e.Checklist == nil {
 		e.Checklist = []TaskCheckItem{}
+	}
+	for i := range e.Checklist { // Done is what was ticked: the status follows it
+		it := &e.Checklist[i]
+		switch {
+		case it.Done:
+			it.Status = "done"
+		case it.Status == "done" || it.Status == "todo":
+			it.Status = ""
+		}
 	}
 	if e.Entries == nil {
 		e.Entries = []TaskEntry{}
@@ -828,4 +870,29 @@ func apiTaskProgramSuggest(c *gin.Context) {
 		out = out[:10]
 	}
 	c.JSON(http.StatusOK, gin.H{"programs": out})
+}
+
+// taskStepClean checks a step's columns and tidies them; a status of done
+// ticks the step, any other status unticks it.
+func taskStepClean(it *TaskCheckItem) error {
+	it.Status = strings.ToLower(strings.TrimSpace(it.Status))
+	if it.Status != "" {
+		if !taskOneOf(it.Status, taskStepStatuses) {
+			return taskBad("step status must be one of %s", strings.Join(taskStepStatuses, ", "))
+		}
+		it.Done = it.Status == "done"
+	}
+	it.Priority = strings.ToLower(strings.TrimSpace(it.Priority))
+	if it.Priority != "" && !taskOneOf(it.Priority, taskPriorities) {
+		return taskBad("step priority must be one of %s", strings.Join(taskPriorities, ", "))
+	}
+	it.Who = taskClip(it.Who, 60)
+	it.Note = taskClip(it.Note, 300)
+	if len(it.Findings) > 50 {
+		return taskBad("at most 50 findings on a step")
+	}
+	if len(it.Findings) == 0 {
+		it.Findings = nil
+	}
+	return nil
 }

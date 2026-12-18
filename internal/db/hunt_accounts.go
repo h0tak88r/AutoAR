@@ -334,3 +334,24 @@ func ListTargetTestAccounts(f TestAccountFilter) ([]*TargetTestAccount, int, err
 	}
 	return out, total, nil
 }
+
+// TestAccountCountsByProgram counts the saved test accounts per program
+// (lowercased handle). Accounts saved without a program are left out.
+func TestAccountCountsByProgram() (map[string]int, error) {
+	c, err := testAccountDB()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	err = c.query(`SELECT LOWER(program), COUNT(*) FROM target_test_accounts WHERE program <> '' GROUP BY LOWER(program)`,
+		func(r rowScanner) error {
+			var p string
+			var n int64
+			if err := r.Scan(&p, &n); err != nil {
+				return err
+			}
+			out[p] += int(n)
+			return nil
+		})
+	return out, err
+}

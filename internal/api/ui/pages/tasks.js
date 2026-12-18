@@ -1,8 +1,9 @@
-// Tasks: one board for plain to-do tasks and hunting engagements (a program
-// you work, with its platform, URL and methodology checklist). Columns are the
-// status; drag a card to move it, or open it to edit details, tick steps, link
-// findings and keep a notes timeline. Everything saves as you go through
-// /api/tasks.
+// Tasks: plain to-do tasks and hunting engagements (a program you work, with
+// its platform, URL and methodology checklist) as one database: a table whose
+// status, priority and due date change in place, or a board by status where a
+// card drags to another column. Open a row to edit details, work the step
+// table, link findings and keep a notes timeline. Everything saves as you go
+// through /api/tasks.
 (() => {
   const STATUSES = [
     { key: 'not_started', label: 'Not started', hint: 'Queued' },
@@ -23,7 +24,39 @@
     not_reviewed: 'Not reviewed', reportable: 'Reportable', reported: 'Reported', not_reportable: 'Not reportable',
   };
 
-  const state = { tasks: [], q: '', platform: 'all', kind: 'all', openId: null, dragId: null, suggestSeq: 0 };
+  const STEP_STATUSES = { todo: 'To do', doing: 'Doing', blocked: 'Blocked', done: 'Done' };
+  // Views: the table (open work, or everything) or the board.
+  const VIEWS = [
+    { id: 'active', name: 'Active', layout: 'table', hideDone: true },
+    { id: 'all', name: 'All', layout: 'table', hideDone: false },
+    { id: 'board', name: 'Board', layout: 'board', hideDone: false },
+  ];
+  // Table columns after the name; widths in px.
+  const COLUMNS = [
+    { key: 'kind', label: 'Type', width: 112 },
+    { key: 'platform', label: 'Platform', width: 112 },
+    { key: 'status', label: 'Status', width: 136 },
+    { key: 'priority', label: 'Priority', width: 96 },
+    { key: 'steps', label: 'Steps', width: 124 },
+    { key: 'due', label: 'Due', width: 136 },
+    { key: 'findings', label: 'Findings', width: 140 },
+    { key: 'notes', label: 'Notes', width: 70 },
+    { key: 'tags', label: 'Tags', width: 134 },
+    { key: 'updated', label: 'Updated', width: 104 },
+  ];
+  const NAME_WIDTH = 280;
+  const VIEW_KEY = 'autoar.tasks.view';
+  const store = {
+    get(k) { try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { if (typeof localStorage !== 'undefined') localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+  };
+
+  const state = {
+    tasks: [], q: '', platform: 'all', kind: 'all', openId: null, dragId: null, dragStep: null, suggestSeq: 0,
+    view: VIEWS.some((v) => v.id === store.get(VIEW_KEY)) ? store.get(VIEW_KEY) : 'active',
+    sort: { key: 'updated', dir: 'desc' },
+  };
+  const viewOf = () => VIEWS.find((v) => v.id === state.view) || VIEWS[0];
 
   function esc(v) {
     if (typeof window.esc === 'function') return window.esc(v);
@@ -100,6 +133,35 @@
     });
   }
 
+  const STATUS_RANK = { in_progress: 0, not_started: 1, on_hold: 2, done: 3 };
+  const PRIORITY_RANK = { high: 0, normal: 1, low: 2 };
+  // sortValue is what a column sorts by: strings A-Z, numbers low to high.
+  function sortValue(t, key) {
+    switch (key) {
+      case 'name': return String(t.name || '').toLowerCase();
+      case 'kind': return kindOf(t);
+      case 'platform': return String(PLATFORM_LABELS[t.platform] || t.platform || '~').toLowerCase();
+      case 'status': return STATUS_RANK[t.status] ?? 9;
+      case 'priority': return PRIORITY_RANK[t.priority] ?? 1;
+      case 'steps': return progressOf(t).pct;
+      case 'due': return t.due_date || '9999-12-31';
+      case 'findings': return (t.finding_ids || []).length;
+      case 'notes': return t.notes || 0;
+      case 'tags': return (t.tags || []).join(',').toLowerCase() || '~';
+      default: return String(t.updated_at || '');
+    }
+  }
+
+  function sortTasks(tasks, sort) {
+    const s = sort || { key: 'updated', dir: 'desc' };
+    const dir = s.dir === 'asc' ? 1 : -1;
+    return (tasks || []).slice().sort((a, b) => {
+      const x = sortValue(a, s.key); const y = sortValue(b, s.key);
+      const d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
+      return d * dir || String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+    });
+  }
+
   function statsOf(tasks) {
     const s = { by: {}, findings: 0, reportable: 0, overdue: 0, stale: 0 };
     STATUSES.forEach((x) => { s.by[x.key] = 0; });
@@ -150,6 +212,75 @@
       </article>`;
   }
 
+  // ── table ─────────────────────────────────────────────────────────────
+
+  function opts(map, cur, blank) {
+    return (blank ? `<option value=""${!cur ? ' selected' : ''}>${esc(blank)}</option>` : '')
+      + Object.entries(map).map(([k, l]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  }
+
+  function bar(done, total) {
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    return `<span class="eg-bar" aria-hidden="true"><span style="width:${pct}%"></span></span>`;
+  }
+
+  function cellHTML(t, key) {
+    switch (key) {
+      case 'kind': return `<span class="tk-kindchip" data-k="${kindOf(t)}">${esc(KIND_LABELS[kindOf(t)])}</span>`;
+      case 'platform': return kindOf(t) === 'task' && (!t.platform || t.platform === 'other')
+        ? '<span class="tk-muted">—</span>'
+        : `<span class="eg-pchip" data-p="${esc(t.platform)}">${esc(PLATFORM_LABELS[t.platform] || t.platform || '—')}</span>`;
+      case 'status': return `<label class="eg-schip" data-s="${esc(t.status)}"><span class="cv-sr">Status</span>
+        <select data-tk-field="status" data-id="${esc(t.id)}">${opts(STATUS_LABELS, t.status)}</select></label>`;
+      case 'priority': return `<label class="eg-pri" data-p="${esc(t.priority)}"><span class="cv-sr">Priority</span>
+        <select data-tk-field="priority" data-id="${esc(t.id)}">${opts(PRIORITY_LABELS, t.priority)}</select></label>`;
+      case 'steps': {
+        const p = progressOf(t);
+        return p.total ? `${bar(p.done, p.total)}<span class="eg-num">${p.done}/${p.total}</span>` : '<span class="tk-muted">—</span>';
+      }
+      case 'due': return `<input type="date" class="eg-datein${t.overdue ? ' tk-due-late' : ''}${t.due_date ? '' : ' tk-due-empty'}" data-tk-field="due_date" data-id="${esc(t.id)}" value="${esc(t.due_date || '')}" aria-label="Due date">`;
+      case 'findings': {
+        const n = (t.finding_ids || []).length;
+        return n ? `<span class="eg-fxn">${n}</span>${t.reportable ? ` <span class="tk-reportable">${t.reportable} reportable</span>` : ''}` : '<span class="tk-muted">0</span>';
+      }
+      case 'notes': return t.notes ? `<span class="eg-num">${t.notes}</span>` : '<span class="tk-muted">0</span>';
+      case 'tags': return (t.tags || []).length ? (t.tags || []).map((g) => `<span class="eg-tag">${esc(g)}</span>`).join('') : '<span class="tk-muted">—</span>';
+      case 'updated': return `<span class="eg-when">${esc(ago(t.updated_at))}</span>`;
+      default: return '';
+    }
+  }
+
+  function rowHTML(t) {
+    const flags = [];
+    if (t.overdue) flags.push(`<span class="tk-badge tk-badge-overdue">${icon('alarm', 11)} Overdue</span>`);
+    if (t.stale) flags.push('<span class="tk-badge tk-badge-stale" title="In progress with no activity for a week">Stale</span>');
+    return `<tr class="eg-tr${state.openId === t.id ? ' open' : ''}" data-id="${esc(t.id)}">
+      <th scope="row" class="eg-td eg-namecell"><button type="button" class="eg-open" data-tk="open" data-id="${esc(t.id)}" aria-haspopup="dialog">
+        <span class="eg-title">${esc(t.name)}</span>${flags.join('')}
+        <span class="eg-openhint" aria-hidden="true">${icon('panel', 12)} Open</span></button></th>
+      ${COLUMNS.map((c) => `<td class="eg-td tk-c-${c.key}">${cellHTML(t, c.key)}</td>`).join('')}
+    </tr>`;
+  }
+
+  function tableHTML(tasks) {
+    const width = NAME_WIDTH + COLUMNS.reduce((a, c) => a + c.width, 0);
+    const mark = (k) => (state.sort.key === k ? `<span class="eg-sortmark" aria-hidden="true">${state.sort.dir === 'asc' ? '↑' : '↓'}</span>` : '');
+    const aria = (k) => (state.sort.key === k ? ` aria-sort="${state.sort.dir === 'asc' ? 'ascending' : 'descending'}"` : '');
+    const head = `<tr><th scope="col" class="eg-th eg-namecell"${aria('name')}><button type="button" data-tk-sort="name">Name ${mark('name')}</button></th>
+      ${COLUMNS.map((c) => `<th scope="col" class="eg-th"${aria(c.key)}><button type="button" data-tk-sort="${c.key}">${esc(c.label)} ${mark(c.key)}</button></th>`).join('')}</tr>`;
+    const rows = sortTasks(tasks, state.sort).map(rowHTML).join('');
+    return `<div class="eg-scroll"><table class="eg-tbl tk-tbl" style="min-width:${width}px">
+      <colgroup><col style="width:${NAME_WIDTH}px">${COLUMNS.map((c) => `<col style="width:${c.width}px">`).join('')}</colgroup>
+      <thead>${head}</thead><tbody>${rows || `<tr><td colspan="${COLUMNS.length + 1}" class="tk-muted eg-pad">${state.tasks.length ? 'Nothing matches these filters.' : 'No tasks yet.'}</td></tr>`}</tbody></table></div>
+      <form class="tk-quick tk-quick-row" data-status="not_started">
+        <input class="form-control premium-input" name="name" placeholder="New task: type a name and press Enter" aria-label="Add a task" maxlength="120">
+      </form>`;
+  }
+
+  function viewsHTML() {
+    return VIEWS.map((v) => `<button type="button" class="eg-vtab${state.view === v.id ? ' on' : ''}" data-tk-view="${v.id}" aria-pressed="${state.view === v.id}">${icon(v.layout === 'board' ? 'board' : 'table', 13)} ${esc(v.name)}</button>`).join('');
+  }
+
   // ── rendering ───────────────────────────────────────────────────────────
 
   function renderShell() {
@@ -169,6 +300,7 @@
         </div>
       </div>
       <div class="tk-stats" id="tk-stats"></div>
+      <div class="eg-views tk-views" id="tk-views" role="group" aria-label="Views">${viewsHTML()}</div>
       <div class="tk-toolbar">
         <input type="search" id="tk-search" class="form-control premium-input" placeholder="Search name, URL or tag" aria-label="Search tasks" value="${esc(state.q)}">
         <select id="tk-kind" class="form-control premium-input" aria-label="Filter by type">
@@ -180,7 +312,7 @@
           <option value="all">All platforms</option>${platforms}
         </select>
       </div>
-      <div class="tk-board" id="tk-board"></div>
+      <div id="tk-board"></div>
       <div id="tk-layer"></div>`;
     wire(el);
   }
@@ -205,7 +337,19 @@
   function renderBoard() {
     const host = document.getElementById('tk-board');
     if (!host) return;
-    const visible = filterTasks(state.tasks, state.q, state.platform, state.kind);
+    const views = document.getElementById('tk-views');
+    if (views) views.innerHTML = viewsHTML();
+    const v = viewOf();
+    let visible = filterTasks(state.tasks, state.q, state.platform, state.kind);
+    if (v.layout === 'table') {
+      if (v.hideDone) visible = visible.filter((t) => t.status !== 'done');
+      host.className = 'tk-table';
+      const keep = focusKey();
+      host.innerHTML = tableHTML(visible);
+      restoreFocus(host, keep);
+      return;
+    }
+    host.className = 'tk-board';
     host.innerHTML = STATUSES.map((col) => {
       const cards = visible.filter((t) => t.status === col.key);
       const body = cards.length
@@ -224,6 +368,19 @@
           </form>
         </section>`;
     }).join('');
+  }
+
+  // A re-render keeps the control you were in (a table cell, a step field).
+  function focusKey() {
+    const a = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!a || !a.dataset) return '';
+    if (a.dataset.tkField) return `[data-tk-field="${a.dataset.tkField}"][data-id="${a.dataset.id}"]`;
+    if (a.dataset.tkStep) return `[data-tk-step="${a.dataset.tkStep}"][data-item="${a.dataset.item}"]`;
+    return '';
+  }
+  function restoreFocus(host, sel) {
+    if (!sel || !host || !host.querySelector) return;
+    try { const el = host.querySelector(sel); if (el) el.focus(); } catch (e) { /* bad selector */ }
   }
 
   function render() {
@@ -253,7 +410,24 @@
 
   function upsert(task) {
     const i = state.tasks.findIndex((t) => t.id === task.id);
+    if (i >= 0 && task.findings === undefined) task.findings = state.tasks[i].findings;
     if (i >= 0) state.tasks[i] = task; else state.tasks.push(task);
+  }
+
+  // stepPost edits one step through the engagement step API (it works for
+  // any card) and keeps the reply.
+  async function stepPost(path, body) {
+    try {
+      const d = await window.apiPost(path, body);
+      if (d && d.card) upsert(d.card);
+      render();
+      flashSaved();
+      return true;
+    } catch (e) {
+      window.showToast('error', 'Not saved', errText(e));
+      render();
+      return false;
+    }
   }
 
   async function save(id, patch) {
@@ -361,6 +535,7 @@
     state.openId = null;
     const layer = document.getElementById('tk-layer');
     if (layer) layer.innerHTML = '';
+    if (viewOf().layout === 'table') renderBoard();
     if (state.returnFocus && typeof state.returnFocus.focus === 'function') state.returnFocus.focus();
   }
 
@@ -386,11 +561,9 @@
     if (prog) prog.textContent = p.total ? `${p.done}/${p.total}` : '';
     const list = document.getElementById('tk-d-checklist');
     if (list) {
-      list.innerHTML = (t.checklist || []).map((c) => `
-        <div class="tk-check${c.done ? ' is-done' : ''}">
-          <label><input type="checkbox" data-tk-check="${esc(c.id)}"${c.done ? ' checked' : ''}> <span>${esc(c.text)}</span></label>
-          <button type="button" class="tk-icon-btn" data-tk-uncheck-del="${esc(c.id)}" aria-label="Remove step">${icon('close', 12)}</button>
-        </div>`).join('') || '<div class="tk-muted">No steps yet.</div>';
+      const keep = focusKey();
+      list.innerHTML = stepsHTML(t);
+      restoreFocus(list, keep);
     }
     const fl = document.getElementById('tk-d-findings');
     if (fl) {
@@ -421,6 +594,37 @@
     if (open) {
       if (t.program_url) { open.href = t.program_url; open.hidden = false; } else { open.removeAttribute('href'); open.hidden = true; }
     }
+  }
+
+  // stepsHTML is the step table: tick, text, status, priority, who and a note,
+  // each edited in place; drag a row to reorder.
+  // noteLink is the first http(s) link in a step note (the review queue puts
+  // the template or PoC link there), so the row can offer it as a link.
+  function noteLink(note) {
+    const m = /https?:\/\/[^\s<>"'`]+/.exec(note || '');
+    return m ? m[0].replace(/[.,;)]+$/, '') : '';
+  }
+
+  function stepsHTML(t) {
+    const items = t.checklist || [];
+    if (!items.length) return '<div class="tk-muted">No steps yet.</div>';
+    const f = (c, field) => `data-tk-step="${field}" data-item="${esc(c.id)}"`;
+    const rows = items.map((c) => {
+      const st = c.done ? 'done' : (c.status || 'todo');
+      return `<tr class="eg-step${c.done ? ' done' : ''}" draggable="true" data-item="${esc(c.id)}">
+        <td class="eg-st-grip"><span class="eg-grip" title="Drag to reorder" aria-hidden="true">${icon('grip', 12)}</span><input type="checkbox" data-tk-check="${esc(c.id)}"${c.done ? ' checked' : ''} aria-label="Done"></td>
+        <td><textarea class="eg-cellin eg-step-text" rows="1" ${f(c, 'text')} maxlength="300" aria-label="Step">${esc(c.text)}</textarea></td>
+        <td><label class="eg-schip eg-sstep" data-s="${esc(st)}"><span class="cv-sr">Step status</span><select ${f(c, 'status')}>${opts(STEP_STATUSES, st)}</select></label></td>
+        <td><label class="eg-pri" data-p="${esc(c.priority || '')}"><span class="cv-sr">Step priority</span><select ${f(c, 'priority')}>${opts(PRIORITY_LABELS, c.priority || '', '—')}</select></label></td>
+        <td><input class="eg-cellin" ${f(c, 'who')} value="${esc(c.who || '')}" placeholder="—" maxlength="60" aria-label="Who works it"></td>
+        <td><div class="tk-stepnote"><input class="eg-cellin" ${f(c, 'note')} value="${esc(c.note || '')}" title="${esc(c.note || '')}" placeholder="—" maxlength="300" aria-label="Note">${noteLink(c.note) ? `<a class="tk-note-link" href="${esc(noteLink(c.note))}" target="_blank" rel="noopener noreferrer" title="Open the link in this note" aria-label="Open the link in this note">${icon('external', 12)}</a>` : ''}</div></td>
+        <td><button type="button" class="eg-x" data-tk-uncheck-del="${esc(c.id)}" aria-label="Remove step" title="Remove this step">${icon('close', 12)}</button></td>
+      </tr>`;
+    }).join('');
+    return `<div class="eg-scroll"><table class="eg-stbl tk-stbl">
+      <colgroup><col style="width:44px"><col><col style="width:104px"><col style="width:84px"><col style="width:84px"><col style="width:180px"><col style="width:32px"></colgroup>
+      <thead><tr><th><span class="cv-sr">Done</span></th><th>Step</th><th>Status</th><th>Priority</th><th>Who</th><th>Note</th><th><span class="cv-sr">Remove</span></th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
   }
 
   function wireDrawerFields() {
@@ -547,10 +751,25 @@
     el.addEventListener('change', (e) => {
       if (e.target.id === 'tk-platform') { state.platform = e.target.value; renderBoard(); }
       if (e.target.id === 'tk-kind') { state.kind = e.target.value; renderBoard(); }
+      const field = e.target.dataset && e.target.dataset.tkField;
+      if (field) {
+        const chip = e.target.closest('.eg-schip, .eg-pri');
+        if (chip) chip.dataset[chip.classList.contains('eg-pri') ? 'p' : 's'] = e.target.value;
+        save(e.target.dataset.id, { [field]: e.target.value });
+        return;
+      }
+      const step = e.target.dataset && e.target.dataset.tkStep;
+      const t = current();
+      if (step && t) {
+        const value = e.target.value;
+        if (step === 'text' && !value.trim()) { renderDrawerLists(); return; }
+        stepPost('/api/engagements/step/update', { id: t.id, item: e.target.dataset.item, [step]: value });
+      }
     });
     el.addEventListener('click', onClick);
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && document.getElementById('tk-layer')?.innerHTML) { closeDrawer(); return; }
+      if (e.key === 'Enter' && e.target.matches && e.target.matches('input.eg-cellin, textarea.eg-step-text')) { e.preventDefault(); e.target.blur(); return; }
       const card = e.target.closest && e.target.closest('.tk-card');
       if (card && (e.key === 'Enter' || e.key === ' ') && e.target === card) { e.preventDefault(); openDrawer(card.dataset.id); }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest('[data-tk-form="note"]')) {
@@ -560,6 +779,14 @@
     });
     el.addEventListener('submit', onSubmit);
     el.addEventListener('dragstart', (e) => {
+      const stepRow = e.target.closest && e.target.closest('tr.eg-step');
+      if (stepRow) {
+        if (e.target.matches && e.target.matches('input, select')) { e.preventDefault(); return; }
+        state.dragStep = stepRow.dataset.item;
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', stepRow.dataset.item); } catch (_) { /* old browsers */ }
+        return;
+      }
       const card = e.target.closest && e.target.closest('.tk-card');
       if (!card) return;
       state.dragId = card.dataset.id;
@@ -569,10 +796,19 @@
     });
     el.addEventListener('dragend', (e) => {
       e.target.classList && e.target.classList.remove('is-dragging');
+      state.dragStep = null;
+      el.querySelectorAll('tr.eg-dropping').forEach((x) => x.classList.remove('eg-dropping'));
       el.querySelectorAll('.tk-col-body.is-over').forEach((x) => x.classList.remove('is-over'));
       state.dragId = null;
     });
     el.addEventListener('dragover', (e) => {
+      const over = state.dragStep && e.target.closest && e.target.closest('tr.eg-step');
+      if (over) {
+        e.preventDefault();
+        el.querySelectorAll('tr.eg-dropping').forEach((x) => { if (x !== over) x.classList.remove('eg-dropping'); });
+        over.classList.add('eg-dropping');
+        return;
+      }
       const zone = e.target.closest && e.target.closest('[data-drop]');
       if (!zone || !state.dragId) return;
       e.preventDefault();
@@ -583,6 +819,17 @@
       if (zone && !zone.contains(e.relatedTarget)) zone.classList.remove('is-over');
     });
     el.addEventListener('drop', (e) => {
+      const target = state.dragStep && e.target.closest && e.target.closest('tr.eg-step');
+      if (target) {
+        e.preventDefault();
+        const t = current();
+        const item = state.dragStep;
+        state.dragStep = null;
+        if (!t || item === target.dataset.item) { renderDrawerLists(); return; }
+        const to = (t.checklist || []).findIndex((c) => c.id === target.dataset.item);
+        if (to >= 0) stepPost('/api/engagements/step/move', { id: t.id, item, to });
+        return;
+      }
       const zone = e.target.closest && e.target.closest('[data-drop]');
       if (!zone || !state.dragId) return;
       e.preventDefault();
@@ -603,6 +850,7 @@
       const a = act.dataset.tk;
       if (a === 'new') { openNewDialog('task'); return; }
       if (a === 'new-engagement') { openNewDialog('engagement'); return; }
+      if (a === 'open') { openDrawer(act.dataset.id); renderBoard(); return; }
       if (a === 'close') { closeDrawer(); return; }
       if (a === 'coverage') {
         const r = coverageRef(current());
@@ -638,6 +886,21 @@
         } catch (err) { window.showToast('error', 'Not deleted', errText(err)); }
         return;
       }
+    }
+    const view = e.target.closest('[data-tk-view]');
+    if (view) {
+      state.view = view.dataset.tkView;
+      store.set(VIEW_KEY, state.view);
+      renderBoard();
+      return;
+    }
+    const sort = e.target.closest('[data-tk-sort]');
+    if (sort) {
+      const k = sort.dataset.tkSort;
+      const desc = k === 'updated' || k === 'findings' || k === 'notes';
+      state.sort = state.sort.key === k ? { key: k, dir: state.sort.dir === 'asc' ? 'desc' : 'asc' } : { key: k, dir: desc ? 'desc' : 'asc' };
+      renderBoard();
+      return;
     }
     const card = e.target.closest('.tk-card');
     if (card) { openDrawer(card.dataset.id); return; }
@@ -747,5 +1010,5 @@
   }
 
   window.loadTasksPage = loadTasksPage;
-  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, kindOf, coverageRef, STATUSES };
+  window.TasksPage = { cardHTML, noteHTML, filterTasks, statsOf, hostOf, progressOf, mapPlatform, agentPrompt, kindOf, coverageRef, STATUSES, noteLink, sortTasks, rowHTML, tableHTML, stepsHTML, VIEWS, _state: state };
 })();
