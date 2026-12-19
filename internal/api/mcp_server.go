@@ -82,6 +82,13 @@ func boolProp(desc string) map[string]any {
 // or array from a client that sends one (see mcpEvidenceArg).
 var mcpEvidenceProp = strProp("what was observed that proves it: the exact request, the response excerpt, the differential between two accounts. Plain text or JSON text. Kept on the finding (get_finding returns it, the dashboard shows it), capped at 60000 bytes. No personal data beyond what the PoC needs, and no live secrets — those go to found_secrets")
 
+// Captured traffic: the request/response that proves a finding, shown in the
+// dashboard as a replayable block. Sent alongside evidence; folded into the
+// same stored JSON.
+var mcpRequestProp = strProp("the raw HTTP request that proves the finding (request line, headers, body) — captured traffic, shown as a replayable Request pane on the finding")
+var mcpResponseProp = strProp("the raw HTTP response that proves it (status line, headers, body excerpt) — shown as a Response pane next to the request")
+var mcpCurlProp = strProp("a ready-to-run curl that reproduces the finding — shown as a copyable Reproduce block. Redact live secrets first")
+
 var mcpTools = []mcpTool{
 	{Name: "list_findings",
 		Description: "List findings (the merged Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/... plus manual ones) with the AI review joined as `ai` (verdict, confidence, severity, reason, reportable, scope, human_verdict). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_stage. Finer detail lives on its own axis: how sure the AI was (`ai`), the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and the reminder (`remind=due`).",
@@ -117,7 +124,7 @@ var mcpTools = []mcpTool{
 			"include_info": map[string]any{"type": "boolean", "description": "also import info-level detections"},
 		}, "scan_id")},
 	{Name: "create_finding",
-		Description: "Add a finding to the pipeline. No submission — bookkeeping only.",
+		Description: "Add a finding to the pipeline. No submission — bookkeeping only. Capture the proving traffic with request/response/curl so the finding carries a replayable PoC.",
 		InputSchema: obj(map[string]any{
 			"title": strProp("short title"), "platform": strProp("h1/bc/ywh/bizone/other"),
 			"severity": strProp("critical/high/medium/low/info"), "host": strProp("affected host"),
@@ -125,10 +132,10 @@ var mcpTools = []mcpTool{
 			"status": strProp("initial status (default discovered)"), "cvss": map[string]any{"type": "number", "description": "CVSS score 0-10"},
 			"matched_at": strProp("exact URL/endpoint"), "notes": strProp("free notes"),
 			"report_md": strProp("report draft (markdown)"), "report_ref": strProp("platform report id/URL"),
-			"evidence": mcpEvidenceProp,
+			"evidence": mcpEvidenceProp, "request": mcpRequestProp, "response": mcpResponseProp, "curl": mcpCurlProp,
 		}, "title")},
 	{Name: "update_finding",
-		Description: "Edit any field of a finding (only the fields you pass change; \"\" clears a text field): title, host, cve, program, platform, severity, cvss, status, notes, report_ref, matched_at, report_md, evidence (replaces the stored evidence). After it is reported: platform_status, bounty, currency, and collaborators (who shares it and their % of the bounty; the list replaces the old one, your share is what is left).",
+		Description: "Edit any field of a finding (only the fields you pass change; \"\" clears a text field): title, host, cve, program, platform, severity, cvss, status, notes, report_ref, matched_at, report_md, evidence (replaces the stored evidence), and the captured traffic request/response/curl (folded into the stored evidence). After it is reported: platform_status, bounty, currency, and collaborators (who shares it and their % of the bounty; the list replaces the old one, your share is what is left).",
 		InputSchema: obj(map[string]any{
 			"id": intProp("finding id"), "title": strProp("title"), "host": strProp("host"), "cve": strProp("CVE id"),
 			"program": strProp("program handle"), "platform": strProp("h1/bc/ywh/bizone/other"),
@@ -137,6 +144,9 @@ var mcpTools = []mcpTool{
 			"notes":  strProp("notes"), "report_ref": strProp("platform report id/URL"), "matched_at": strProp("exact URL"),
 			"report_md":       strProp("full report markdown (replaces the stored report)"),
 			"evidence":        mcpEvidenceProp,
+			"request":         mcpRequestProp,
+			"response":        mcpResponseProp,
+			"curl":            mcpCurlProp,
 			"platform_status": strProp("where the report stands on the platform: " + strings.Join(db.PlatformStatuses, "/") + " (\"\" clears)"),
 			"bounty":          map[string]any{"type": "number", "description": "bounty paid or awarded, 0 clears"},
 			"currency":        strProp("three-letter currency of the bounty, e.g. USD"),
@@ -652,7 +662,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		f := &db.Finding{Title: getStr("title"), Platform: getStr("platform"), Severity: strings.ToLower(getStr("severity")),
 			Host: getStr("host"), Program: getStr("program"), CVE: strings.ToUpper(getStr("cve")), Status: getStr("status"),
 			MatchedAt: getStr("matched_at"), Notes: getStr("notes"), ReportRef: getStr("report_ref"), Source: "mcp",
-			Evidence: clipEvidence(mcpEvidenceArg(args["evidence"]))}
+			Evidence: clipEvidence(mcpTrafficEvidence(args))}
 		if f.Title == "" {
 			return mcpErr(fmt.Errorf("title is required"))
 		}
@@ -682,8 +692,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		e.Title, e.Host, e.CVE, e.Program, e.Platform = strField("title"), strField("host"), strField("cve"), strField("program"), strField("platform")
 		e.Severity, e.Status, e.Notes, e.ReportRef = strField("severity"), strField("status"), strField("notes"), strField("report_ref")
 		e.MatchedAt, e.ReportMD = strField("matched_at"), strField("report_md")
-		if raw, ok := args["evidence"]; ok {
-			ev := mcpEvidenceArg(raw)
+		if _, ok := args["evidence"]; ok || mcpHasTraffic(args) {
+			ev := clipEvidence(mcpTrafficEvidence(args))
 			e.Evidence = &ev
 		}
 		if v, ok := args["cvss"].(float64); ok {

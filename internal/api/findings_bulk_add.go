@@ -348,6 +348,63 @@ func clipEvidence(s string) string {
 	return db.ClipFindingEvidence(s)
 }
 
+// mcpTrafficEvidence folds the optional request / response / curl capture of a
+// create_finding or update_finding call into the evidence JSON. With none of
+// them set it returns the plain `evidence` argument unchanged. Otherwise it
+// builds a JSON object carrying request / response / curl — the shape the
+// finding drawer renders as replayable "Captured traffic" — merging into an
+// evidence value that is already a JSON object, and keeping any plain-text
+// evidence under "note".
+func mcpTrafficEvidence(args map[string]any) string {
+	base := mcpEvidenceArg(args["evidence"])
+	req := strings.TrimSpace(mcpStrArg(args["request"]))
+	resp := strings.TrimSpace(mcpStrArg(args["response"]))
+	curl := strings.TrimSpace(mcpStrArg(args["curl"]))
+	if req == "" && resp == "" && curl == "" {
+		return base
+	}
+	obj := map[string]any{}
+	if base != "" {
+		var m map[string]any
+		if json.Unmarshal([]byte(base), &m) == nil && m != nil {
+			obj = m
+		} else {
+			obj["note"] = base
+		}
+	}
+	if req != "" {
+		obj["request"] = req
+	}
+	if resp != "" {
+		obj["response"] = resp
+	}
+	if curl != "" {
+		obj["curl"] = curl
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return base
+	}
+	return string(b)
+}
+
+// mcpHasTraffic reports whether a call carries any request / response / curl
+// capture, so update_finding knows to rewrite the evidence even when no
+// `evidence` argument was sent.
+func mcpHasTraffic(args map[string]any) bool {
+	for _, k := range []string{"request", "response", "curl"} {
+		if strings.TrimSpace(mcpStrArg(args[k])) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func mcpStrArg(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
 // mcpEvidenceArg reads an MCP `evidence` argument. A client may send text or a
 // structured value (an object with request/response fields, a list of
 // observations); a structured value is stored as its JSON, which the finding
