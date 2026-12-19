@@ -36,10 +36,22 @@ func apiListCVEs(c *gin.Context) {
 	}
 	switch v := strings.ToLower(strings.TrimSpace(c.Query("run"))); v {
 	case "", "any":
-	case db.CVERunNever, db.CVERunActive, db.CVERunTried, db.CVERunRan:
+	case db.CVERunNever, db.CVERunActive, db.CVERunTried, db.CVERunRan, db.CVERunWaiting:
 		f.RunState = v
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "run must be never, active, tried or ran"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "run must be never, active, tried, ran or waiting"})
+		return
+	}
+	// Flagged CVEs (false positive / not valid) are hidden unless asked for.
+	switch v := strings.ToLower(strings.TrimSpace(c.Query("flagged"))); v {
+	case "", "0", "hide":
+		f.Flagged = db.CVEFlaggedHide
+	case "only", "1":
+		f.Flagged = db.CVEFlaggedOnly
+	case "any", "all":
+		f.Flagged = db.CVEFlaggedAny
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "flagged must be only, any, or empty to hide flagged CVEs"})
 		return
 	}
 	if v, err := strconv.ParseFloat(c.Query("min_score"), 64); err == nil && v > 0 {
@@ -67,6 +79,11 @@ func apiListCVEs(c *gin.Context) {
 	if err != nil || runs == nil {
 		runs = map[string]*db.PocdayRun{}
 	}
+	flags, err := db.CVEFlagsFor(ids)
+	if err != nil || flags == nil {
+		flags = map[string]*db.CVEFlag{}
+	}
+	flaggedTotal, _ := db.CountFlaggedCVEs()
 	hide := scanRefHider(c)
 	for _, r := range rows {
 		r.RunState = db.CVERunState(r, runs[r.CVEID])
@@ -78,7 +95,8 @@ func apiListCVEs(c *gin.Context) {
 			hide(&run.SweepScanID)
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"cves": rows, "total": total, "limit": f.Limit, "offset": f.Offset, "pocday": runs})
+	c.JSON(http.StatusOK, gin.H{"cves": rows, "total": total, "limit": f.Limit, "offset": f.Offset, "pocday": runs,
+		"flags": flags, "flagged_total": flaggedTotal})
 }
 
 // apiGetCVE serves GET /api/cves/:id.

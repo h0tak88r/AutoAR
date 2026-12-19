@@ -1493,6 +1493,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if rec, err := db.GetCVE(cve); err != nil || rec == nil {
 			return mcpErr(fmt.Errorf("%s is not tracked by the radar", cve))
 		}
+		if f := cveFlagOf(cve); f != nil {
+			return mcpErr(fmt.Errorf("%s is %s", cve, cveFlagNote(f)))
+		}
 		if !pocdayEnabled() {
 			return mcpErr(fmt.Errorf("PoC-day is switched off (POCDAY=off)"))
 		}

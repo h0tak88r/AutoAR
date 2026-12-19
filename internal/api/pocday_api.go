@@ -177,10 +177,15 @@ func apiPocdayRun(c *gin.Context) {
 	hide := scanRefHider(c)
 	hide(&run.ScanID)
 	hide(&run.SweepScanID)
-	c.JSON(http.StatusOK, gin.H{"run": run, "template": pocdayTemplateText(run.TemplatePath), "poc_links": links})
+	out := gin.H{"run": run, "template": pocdayTemplateText(run.TemplatePath), "poc_links": links}
+	if f := cveFlagOf(cve); f != nil {
+		out["flag"] = f
+	}
+	c.JSON(http.StatusOK, out)
 }
 
-// POST /api/pocday/:cve/run — race a tracked CVE now (admin).
+// POST /api/pocday/:cve/run — race a tracked CVE now (admin and members).
+// A flagged CVE (false positive / not valid) is refused until unflagged.
 func apiPocdayRunNow(c *gin.Context) {
 	cve := strings.ToUpper(strings.TrimSpace(c.Param("cve")))
 	if !cveIDRE.MatchString(cve) {
@@ -193,6 +198,10 @@ func apiPocdayRunNow(c *gin.Context) {
 	}
 	if rec, err := db.GetCVE(cve); err != nil || rec == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": cve + " is not tracked by the radar"})
+		return
+	}
+	if f := cveFlagOf(cve); f != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": cve + " is " + cveFlagNote(f)})
 		return
 	}
 	queued := pocdayEnqueue(cve, "manual run by "+firstNonEmptyStr(currentUsername(c), "dashboard"), true)

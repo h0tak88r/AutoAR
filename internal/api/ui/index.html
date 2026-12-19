@@ -664,6 +664,7 @@
  <option value="active">Running now</option>
  <option value="tried">Tried · nothing ran</option>
  <option value="ran">Ran</option>
+ <option value="waiting">Needs approval</option>
  </select>
  <select id="cveradar-av" style="min-width:120px">
  <option value="">Vector: any</option>
@@ -673,22 +674,27 @@
  <option value="Physical"> Physical</option>
  </select>
  <input class="search-input" id="cveradar-minscore" placeholder="min CVSS" style="width:90px" />
+ <select id="cveradar-flag" style="min-width:150px" aria-label="False-positive flags">
+ <option value="">Flagged: hidden</option>
+ <option value="only">Flagged only</option>
+ <option value="any">Flagged: show too</option>
+ </select>
  <button class="btn btn-primary" id="cveradar-apply">Apply</button>
  </div>
 
  <div style="margin-bottom:10px;font-size:12px;color:var(--text-muted);">
- <b id="cveradar-count">0</b> CVE(s) tracked · auto-refreshes every 60s
+ <b id="cveradar-count">0</b> CVE(s) tracked · auto-refreshes every 60s<span id="cveradar-flagged-note"></span>
  </div>
 
  <div class="table-wrap">
- <table class="table">
+ <table class="table cvr-table">
  <thead>
  <tr>
- <th>CVE</th><th>Severity</th><th>Vector</th><th>PoC</th><th>Template</th><th>PoC-day</th><th>Ran before</th><th>Seen</th><th>Description</th>
+ <th>CVE</th><th>Severity</th><th>Vector</th><th>PoC</th><th>Template</th><th>PoC-day</th><th>Ran before</th><th>Seen</th><th>Description</th><th class="cvr-act"><span class="cvr-sr">Actions</span></th>
  </tr>
  </thead>
  <tbody id="cveradar-rows">
- <tr><td colspan="9" style="color:var(--text-muted)">Loading…</td></tr>
+ <tr><td colspan="10" style="color:var(--text-muted)">Loading…</td></tr>
  </tbody>
  </table>
  </div>
