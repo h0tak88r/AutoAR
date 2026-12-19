@@ -131,69 +131,153 @@ func pocdayApprovedTemplate(run *db.PocdayRun) (*pocdayTemplate, error) {
 	return out, nil
 }
 
-// pocdayApprovalWaiting lists the runs waiting for a decision.
+// pocdayApprovalWaiting lists the runs waiting for a decision, with the sha
+// of the template each one holds (Approve and Approve all send it back, so
+// what runs is what the page showed). Flagged CVEs (false positive / not
+// valid) are left out: they are not scanned until unflagged.
 func pocdayApprovalWaiting() []gin.H {
 	runs, _ := db.ListPocdayRuns(200, pocdayAwaiting)
+	ids := make([]string, 0, len(runs))
+	for _, r := range runs {
+		ids = append(ids, r.CVEID)
+	}
+	flags, err := db.CVEFlagsFor(ids)
+	if err != nil {
+		flags = nil
+	}
 	out := make([]gin.H, 0, len(runs))
 	for _, r := range runs {
+		if flags[r.CVEID] != nil {
+			continue
+		}
 		out = append(out, gin.H{"cve_id": r.CVEID, "template_source": r.TemplateSource, "template_id": r.TemplateID,
-			"hosts_matched": r.HostsMatched, "note": r.Note, "updated_at": r.UpdatedAt})
+			"pending_sha": r.PendingSHA, "hosts_matched": r.HostsMatched, "note": r.Note, "updated_at": r.UpdatedAt})
 	}
 	return out
 }
 
-// POST /api/pocday/:cve/approve {"sha": "<pending_sha>"} — run exactly the
-// template the admin reviewed (admin).
-func apiPocdayApprove(c *gin.Context) {
-	cve := strings.ToUpper(strings.TrimSpace(c.Param("cve")))
+// pocdayApproveOne approves the template waiting on cve, pinned to the sha
+// the approver saw: the run is queued to scan exactly that staged file. On a
+// refusal it returns the HTTP status and why (status 0 = approved); queued
+// is false when the CVE was already in the PoC-day queue.
+func pocdayApproveOne(cve, sha, actor string) (queued bool, run *db.PocdayRun, status int, why string) {
+	cve = strings.ToUpper(strings.TrimSpace(cve))
+	sha = strings.TrimSpace(sha)
 	if !cveIDRE.MatchString(cve) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid CVE id"})
-		return
+		return false, nil, http.StatusBadRequest, "invalid CVE id"
 	}
+	if sha == "" {
+		return false, nil, http.StatusBadRequest, "send the sha of the template you reviewed"
+	}
+	if !pocdayEnabled() {
+		return false, nil, http.StatusConflict, "PoC-day is switched off (POCDAY=off)"
+	}
+	run, err := db.GetPocdayRun(cve)
+	if err != nil || run == nil {
+		return false, nil, http.StatusNotFound, "no PoC-day run for " + cve
+	}
+	if run.Status != pocdayAwaiting || run.PendingSHA == "" {
+		return false, run, http.StatusConflict, cve + " is not waiting for approval (status " + run.Status + ")"
+	}
+	if f := cveFlagOf(cve); f != nil {
+		return false, run, http.StatusConflict, cve + " is flagged as " + db.CVEFlagLabel(f.Kind) + " — unflag it before approving"
+	}
+	if !strings.EqualFold(sha, run.PendingSHA) {
+		return false, run, http.StatusConflict, "the template changed since you opened it — reopen and review it again"
+	}
+	raw, err := os.ReadFile(run.TemplatePath)
+	if err != nil || templateSHA(string(raw)) != run.PendingSHA {
+		return false, run, http.StatusConflict, "the staged template no longer matches what you reviewed — re-run the CVE"
+	}
+	run.ApprovedSHA, run.ApprovedBy, run.ApprovedAt, run.PendingSHA = run.PendingSHA, actor, time.Now().UTC().Unix(), ""
+	run.Status, run.Note = pocdayQueued, "approved by "+actor+" — queued"
+	if err := db.SavePocdayRun(run); err != nil {
+		return false, run, http.StatusInternalServerError, err.Error()
+	}
+	queued = pocdayEnqueueJob(pocdayJob{CVE: cve, Reason: "approved by " + actor, Approved: true})
+	return queued, run, 0, ""
+}
+
+// POST /api/pocday/:cve/approve {"sha": "<pending_sha>"} — run exactly the
+// template the approver reviewed (admin and members).
+func apiPocdayApprove(c *gin.Context) {
 	var body struct {
 		SHA string `json:"sha"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.SHA) == "" {
+		if !cveIDRE.MatchString(strings.ToUpper(strings.TrimSpace(c.Param("cve")))) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid CVE id"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "send the sha of the template you reviewed"})
 		return
 	}
-	if !pocdayEnabled() {
-		c.JSON(http.StatusConflict, gin.H{"error": "PoC-day is switched off (POCDAY=off)"})
+	actor := firstNonEmptyStr(currentUsername(c), "admin")
+	queued, run, status, why := pocdayApproveOne(c.Param("cve"), body.SHA, actor)
+	if status != 0 {
+		c.JSON(status, gin.H{"error": why})
 		return
 	}
-	run, err := db.GetPocdayRun(cve)
-	if err != nil || run == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "no PoC-day run for " + cve})
+	audit(c, "pocday.approve", run.CVEID, fmt.Sprintf("%s template %s sha256:%s", run.TemplateSource, run.TemplateID, run.ApprovedSHA[:12]))
+	c.JSON(http.StatusAccepted, gin.H{"queued": queued, "cve": run.CVEID, "note": pocdayApprovedNote(queued)})
+}
+
+func pocdayApprovedNote(queued bool) string {
+	if queued {
+		return "approved — running now"
+	}
+	return "approved — it runs when the current pass for this CVE ends"
+}
+
+// pocdayApproveAllMax caps one Approve all (the waiting list shows at most 200).
+const pocdayApproveAllMax = 200
+
+// POST /api/pocday/approve-all {"items": [{"cve": "CVE-…", "sha": "<pending_sha>"}, …]}
+// — Approve all on the waiting list. Every item is pinned to the sha the
+// page showed: a template that changed since is refused, not run. Each
+// approval is audited on its own.
+func apiPocdayApproveAll(c *gin.Context) {
+	var body struct {
+		Items []struct {
+			CVE string `json:"cve"`
+			SHA string `json:"sha"`
+		} `json:"items"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || len(body.Items) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "send items: [{cve, sha}] from the waiting list"})
 		return
 	}
-	if run.Status != pocdayAwaiting || run.PendingSHA == "" {
-		c.JSON(http.StatusConflict, gin.H{"error": cve + " is not waiting for approval (status " + run.Status + ")"})
-		return
-	}
-	if !strings.EqualFold(strings.TrimSpace(body.SHA), run.PendingSHA) {
-		c.JSON(http.StatusConflict, gin.H{"error": "the template changed since you opened it — reopen and review it again"})
-		return
-	}
-	raw, err := os.ReadFile(run.TemplatePath)
-	if err != nil || templateSHA(string(raw)) != run.PendingSHA {
-		c.JSON(http.StatusConflict, gin.H{"error": "the staged template no longer matches what you reviewed — re-run the CVE"})
+	if len(body.Items) > pocdayApproveAllMax {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("at most %d approvals at once", pocdayApproveAllMax)})
 		return
 	}
 	actor := firstNonEmptyStr(currentUsername(c), "admin")
-	run.ApprovedSHA, run.ApprovedBy, run.ApprovedAt, run.PendingSHA = run.PendingSHA, actor, time.Now().UTC().Unix(), ""
-	run.Status, run.Note = pocdayQueued, "approved by "+actor+" — queued"
-	if err := db.SavePocdayRun(run); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
+	approved := []string{}
+	failed := []gin.H{}
+	queuedN := 0
+	seen := map[string]bool{}
+	for _, it := range body.Items {
+		cve := strings.ToUpper(strings.TrimSpace(it.CVE))
+		if seen[cve] {
+			continue
+		}
+		seen[cve] = true
+		queued, run, status, why := pocdayApproveOne(cve, it.SHA, actor)
+		if status != 0 {
+			failed = append(failed, gin.H{"cve": cve, "error": why})
+			continue
+		}
+		if queued {
+			queuedN++
+		}
+		approved = append(approved, run.CVEID)
+		audit(c, "pocday.approve", run.CVEID, fmt.Sprintf("approve all: %s template %s sha256:%s", run.TemplateSource, run.TemplateID, run.ApprovedSHA[:12]))
 	}
-	queued := pocdayEnqueueJob(pocdayJob{CVE: cve, Reason: "approved by " + actor, Approved: true})
-	audit(c, "pocday.approve", cve, fmt.Sprintf("%s template %s sha256:%s", run.TemplateSource, run.TemplateID, run.ApprovedSHA[:12]))
-	c.JSON(http.StatusAccepted, gin.H{"queued": queued, "cve": cve,
-		"note": map[bool]string{true: "approved — running now", false: "approved — it runs when the current pass for this CVE ends"}[queued]})
+	c.JSON(http.StatusOK, gin.H{"approved": approved, "queued": queuedN, "failed": failed})
 }
 
 // POST /api/pocday/:cve/reject {"reason": "..."} — never run this template
-// (admin). Only a manual re-run brings the CVE back.
+// (admin and members). Only a manual re-run brings the CVE back.
 func apiPocdayReject(c *gin.Context) {
 	cve := strings.ToUpper(strings.TrimSpace(c.Param("cve")))
 	if !cveIDRE.MatchString(cve) {

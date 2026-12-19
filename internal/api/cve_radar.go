@@ -437,6 +437,10 @@ func cveRadarCycle() {
 
 	pending := cveRadarLoadPending()
 	nowUnix := now.Unix()
+	// CVEs the operator flagged as a false positive / not valid are not
+	// searched, kept pending or alerted (they are still marked seen).
+	flagged := flaggedCVESet()
+	fresh, pending = cveRadarDropFlagged(fresh, pending, flagged, seen)
 
 	// External PoC feeds (Exploit-DB commits, watchTowr blog RSS, Hacker News,
 	// GitHub PoC firehose), merged with the persisted hits of the last
@@ -555,6 +559,9 @@ func cveRadarCycle() {
 	for _, p := range pending {
 		processed[p.ID] = true
 	}
+	for id := range flagged {
+		processed[id] = true // no NVD lookup for a flagged CVE
+	}
 	for _, it := range cveRadarLatePoCs(edb, processed, kwRE, now) {
 		cveRadarTrackCVE(it)
 		src, link := splitFeedProof(it.Proof)
@@ -607,6 +614,30 @@ func cveRadarCycle() {
 	_ = db.SetSetting(cveRadarWatermarkKey, strconv.FormatInt(now.Unix(), 10))
 	logger.GetLogger().Infof("[CVE-RADAR] %d fresh, %d PoC-confirmed alerted, %d pending, %d searches, %d feed hits",
 		len(fresh), len(confirmed), len(keptPending), searches, len(edb))
+}
+
+// cveRadarDropFlagged takes the CVEs the operator flagged (false positive /
+// not valid) out of a cycle: a flagged fresh CVE is marked seen without a PoC
+// search, a flagged pending one is dropped. Neither is ever alerted.
+func cveRadarDropFlagged(fresh []cveRadarItem, pending []cveRadarPendingItem, flagged, seen map[string]bool) ([]cveRadarItem, []cveRadarPendingItem) {
+	if len(flagged) == 0 {
+		return fresh, pending
+	}
+	keepFresh := fresh[:0:0]
+	for _, it := range fresh {
+		if flagged[it.ID] {
+			seen[it.ID] = true
+			continue
+		}
+		keepFresh = append(keepFresh, it)
+	}
+	keepPending := pending[:0:0]
+	for _, p := range pending {
+		if !flagged[p.ID] {
+			keepPending = append(keepPending, p)
+		}
+	}
+	return keepFresh, keepPending
 }
 
 // cveRadarDedupePending keeps the first entry per CVE id.

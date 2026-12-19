@@ -129,6 +129,10 @@ func StartAPI() error {
 	// the persisted state is truthful and monitoring continues after a Docker restart.
 	resumeMonitorsOnStartup()
 
+	// Port monitor scheduler: scans due port-monitor targets one at a time
+	// (both DB backends; targets and schedule live in the DB).
+	api.StartPortMonitor()
+
 	// One-shot total reset of the program-scope monitor state. A prior build mis-parsed
 	// Intigriti program handles as the literal "/detail" segment, collapsing every IT
 	// program into a single bucket and flooding Discord with false "new asset" alerts.
@@ -152,6 +156,10 @@ func StartAPI() error {
 		// the Money page once they are more than 24h stale. Sources without
 		// credentials are skipped; needs the settings DB for the stored accounts.
 		api.StartMoneySyncScheduler()
+
+		// Platform submissions: the operator's own HackerOne, Bugcrowd and
+		// YesWeHack reports, refreshed every 15 minutes for the Findings tab.
+		api.StartSubmissionsSync()
 
 		// Self health monitor: DB reachability, disk and memory, alerting
 		// Discord at most once an hour when a threshold is crossed.

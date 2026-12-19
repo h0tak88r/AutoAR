@@ -1,0 +1,608 @@
+package api
+
+// Platform submissions: the operator's own reports on HackerOne, Bugcrowd and
+// YesWeHack, read with the accounts in Settings every 15 minutes so the
+// Findings tab shows where each report stands. When a report's state moves,
+// one bell notification and one Discord message say so (never the bounty:
+// members read both).
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/accounts"
+	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
+)
+
+// Seams for tests.
+var (
+	submissionsEvery     = 15 * time.Minute
+	submissionsHTTP      = &http.Client{Timeout: 30 * time.Second}
+	submissionsH1Base    = "https://api.hackerone.com"
+	submissionsYWHBase   = "https://api.yeswehack.com"
+	submissionsYWHLogin  = ywhReauth
+	submissionsBCList    = bugcrowd.ListSubmissions
+	submissionsBCEngs    = bugcrowd.ListEngagements
+	submissionsNotify    = submissionsAnnounce
+	submissionsAccounts  = accounts.For
+	submissionsFieldsLog sync.Once
+)
+
+// submissionsPlatformState is how the last sync of one platform went.
+type submissionsPlatformState struct {
+	Platform string `json:"platform"`
+	Accounts int    `json:"accounts"`
+	Count    int    `json:"count"`
+	Error    string `json:"error,omitempty"`
+	At       int64  `json:"at,omitempty"`
+}
+
+var (
+	submissionsRunning atomic.Bool
+	submissionsStateMu sync.Mutex
+	submissionsState   = map[string]submissionsPlatformState{}
+	submissionsLastRun int64
+)
+
+// StartSubmissionsSync refreshes the submissions shortly after boot and then
+// every submissionsEvery.
+func StartSubmissionsSync() {
+	go func() {
+		defer utils.RecoverPanic("submissions-sync:loop")
+		time.Sleep(3 * time.Minute)
+		runSubmissionsSync()
+		t := time.NewTicker(submissionsEvery)
+		defer t.Stop()
+		for range t.C {
+			runSubmissionsSync()
+		}
+	}()
+}
+
+// runSubmissionsSync reads every platform once; false if a sync was already
+// running. Platforms are independent: one failing leaves the others' rows.
+func runSubmissionsSync() bool {
+	if !submissionsRunning.CompareAndSwap(false, true) {
+		return false
+	}
+	defer submissionsRunning.Store(false)
+	for _, p := range []struct {
+		key   string
+		fetch func() ([]db.PlatformSubmission, int, error)
+	}{{"h1", fetchH1Submissions}, {"bc", fetchBCSubmissions}, {"ywh", fetchYWHSubmissions}} {
+		var rows []db.PlatformSubmission
+		var n int
+		var err error
+		utils.GuardedRun("submissions-sync:"+p.key, func() { rows, n, err = p.fetch() })
+		st := submissionsPlatformState{Platform: p.key, Accounts: n, Count: len(rows), At: time.Now().UTC().Unix()}
+		if err != nil {
+			st.Error = submissionsErrText(err)
+			log.Printf("[submissions] %s: %v", p.key, err)
+		}
+		if len(rows) > 0 {
+			changes, uerr := db.UpsertPlatformSubmissions(rows)
+			if uerr != nil {
+				log.Printf("[submissions] %s: save failed: %v", p.key, uerr)
+				st.Error = "save failed"
+			}
+			for _, c := range changes {
+				submissionsNotify(c)
+			}
+		}
+		submissionsStateMu.Lock()
+		submissionsState[p.key] = st
+		submissionsStateMu.Unlock()
+	}
+	submissionsStateMu.Lock()
+	submissionsLastRun = time.Now().UTC().Unix()
+	submissionsStateMu.Unlock()
+	return true
+}
+
+func submissionsErrText(err error) string {
+	if h := bugcrowd.APIErrorHint(err); h != "" {
+		return h
+	}
+	s := err.Error()
+	if len(s) > 200 {
+		s = s[:200] + "…"
+	}
+	return s
+}
+
+var submissionsPlatformNames = map[string]string{"h1": "HackerOne", "bc": "Bugcrowd", "ywh": "YesWeHack"}
+
+func submissionsAnnounce(c db.SubmissionChange) {
+	s := c.Submission
+	name := submissionsPlatformNames[s.Platform]
+	from, to := strings.ReplaceAll(c.From, "_", " "), strings.ReplaceAll(s.State, "_", " ")
+	title := fmt.Sprintf("%s report %s → %s", name, from, to)
+	body := s.Title
+	if s.Program != "" {
+		body = s.Program + " · " + body
+	}
+	_ = db.CreateNotification(db.Notification{Kind: "submission", Title: title, Body: body, Link: "/findings?view=submissions"})
+	utils.SendMonitorWebhook(fmt.Sprintf("[REPORT] **%s** %s → **%s** — %s", name, from, to, body))
+}
+
+func submissionsGetJSON(u string, header http.Header, out any) error {
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header = header
+	req.Header.Set("Accept", "application/json")
+	resp, err := submissionsHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return &submissionsHTTPError{Status: resp.StatusCode}
+	}
+	return json.Unmarshal(body, out)
+}
+
+type submissionsHTTPError struct{ Status int }
+
+func (e *submissionsHTTPError) Error() string { return "http " + strconv.Itoa(e.Status) }
+
+func unixOf(v ...string) int64 {
+	for _, s := range v {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
+			return t.UTC().Unix()
+		}
+	}
+	return 0
+}
+
+// ── HackerOne ────────────────────────────────────────────────────────────────
+
+type h1Rel struct {
+	Data json.RawMessage `json:"data"`
+}
+
+type h1ReportDoc struct {
+	ID         string                     `json:"id"`
+	Attributes map[string]json.RawMessage `json:"attributes"`
+	Relations  map[string]h1Rel           `json:"relationships"`
+}
+
+func h1Str(m map[string]json.RawMessage, keys ...string) string {
+	for _, k := range keys {
+		var s string
+		if raw, ok := m[k]; ok && json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+// h1RelAttrs returns the attributes of a to-one relationship.
+func h1RelAttrs(d h1ReportDoc, name string) map[string]json.RawMessage {
+	var one struct {
+		Attributes map[string]json.RawMessage `json:"attributes"`
+	}
+	if r, ok := d.Relations[name]; ok && json.Unmarshal(r.Data, &one) == nil {
+		return one.Attributes
+	}
+	return nil
+}
+
+func h1Amount(raw json.RawMessage) float64 {
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		return f
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		f, _ = strconv.ParseFloat(strings.TrimSpace(s), 64)
+	}
+	return f
+}
+
+// fetchH1Submissions reads /v1/hackers/me/reports for each HackerOne account.
+func fetchH1Submissions() ([]db.PlatformSubmission, int, error) {
+	seen := map[string]bool{}
+	var out []db.PlatformSubmission
+	var errs []error
+	n := 0
+	for _, a := range submissionsAccounts("h1") {
+		if a.Username == "" || a.Token == "" || seen["acct:"+a.Username] {
+			continue
+		}
+		seen["acct:"+a.Username] = true
+		n++
+		h := http.Header{}
+		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(a.Username+":"+a.Token)))
+		next := submissionsH1Base + "/v1/hackers/me/reports?page%5Bsize%5D=100&page%5Bnumber%5D=1"
+		for page := 0; page < 50 && next != ""; page++ {
+			var doc struct {
+				Data  []h1ReportDoc `json:"data"`
+				Links struct {
+					Next string `json:"next"`
+				} `json:"links"`
+			}
+			if err := submissionsGetJSON(next, h, &doc); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", a.Label, err))
+				break
+			}
+			if len(doc.Data) > 0 {
+				submissionsFieldsLog.Do(func() { logH1Fields(doc.Data[0]) })
+			}
+			for _, d := range doc.Data {
+				if d.ID == "" || seen[d.ID] {
+					continue
+				}
+				seen[d.ID] = true
+				out = append(out, h1Submission(d, a.Label))
+			}
+			next = strings.TrimSpace(doc.Links.Next)
+			if len(doc.Data) < 100 {
+				next = ""
+			}
+		}
+	}
+	return out, n, errors.Join(errs...)
+}
+
+// logH1Fields records which fields HackerOne sends (names only) once a run.
+func logH1Fields(d h1ReportDoc) {
+	keys := make([]string, 0, len(d.Attributes))
+	for k := range d.Attributes {
+		keys = append(keys, k)
+	}
+	rels := make([]string, 0, len(d.Relations))
+	for k := range d.Relations {
+		rels = append(rels, k)
+	}
+	sort.Strings(keys)
+	sort.Strings(rels)
+	log.Printf("[submissions] h1 report fields: %s; relationships: %s", strings.Join(keys, ","), strings.Join(rels, ","))
+}
+
+func h1Submission(d h1ReportDoc, label string) db.PlatformSubmission {
+	at := d.Attributes
+	s := db.PlatformSubmission{
+		Platform: "h1", ReportID: d.ID, Account: label,
+		Title:          h1Str(at, "title"),
+		State:          h1Str(at, "substate", "state"),
+		SubmittedAt:    unixOf(h1Str(at, "submitted_at"), h1Str(at, "created_at")),
+		LastActivityAt: unixOf(h1Str(at, "last_activity_at"), h1Str(at, "last_program_activity_at"), h1Str(at, "last_reporter_activity_at")),
+		URL:            "https://hackerone.com/reports/" + url.PathEscape(d.ID),
+	}
+	if p := h1RelAttrs(d, "program"); p != nil {
+		s.ProgramHandle = h1Str(p, "handle")
+		s.Program = h1Str(p, "name", "handle")
+	}
+	if sev := h1RelAttrs(d, "severity"); sev != nil {
+		s.Severity = h1Str(sev, "rating")
+	}
+	if w := h1RelAttrs(d, "weakness"); w != nil {
+		s.Weakness = h1Str(w, "name")
+	}
+	if r, ok := d.Relations["bounties"]; ok {
+		var many []struct {
+			Attributes map[string]json.RawMessage `json:"attributes"`
+		}
+		if json.Unmarshal(r.Data, &many) == nil {
+			for _, b := range many {
+				amt := h1Amount(b.Attributes["amount"]) + h1Amount(b.Attributes["bonus_amount"])
+				if amt == 0 {
+					amt = h1Amount(b.Attributes["awarded_amount"]) + h1Amount(b.Attributes["awarded_bonus_amount"])
+				}
+				s.Bounty += amt
+				if s.Currency == "" {
+					s.Currency = strings.ToUpper(h1Str(b.Attributes, "awarded_currency", "currency"))
+				}
+			}
+		}
+	}
+	if s.Bounty > 0 && s.Currency == "" {
+		s.Currency = "USD"
+	}
+	if s.State == "" {
+		s.State = "new"
+	}
+	return s
+}
+
+// ── Bugcrowd ─────────────────────────────────────────────────────────────────
+
+// fetchBCSubmissions reads /v1/submissions for each Bugcrowd account that has
+// a Hacker API token (session-cookie accounts are not read).
+func fetchBCSubmissions() ([]db.PlatformSubmission, int, error) {
+	var out []db.PlatformSubmission
+	var errs []error
+	seen := map[string]bool{}
+	n := 0
+	for _, a := range submissionsAccounts("bc") {
+		if !bugcrowd.IsAPIToken(a.Token) || seen["tok:"+a.Token] {
+			continue
+		}
+		seen["tok:"+a.Token] = true
+		n++
+		subs, err := submissionsBCList(a.Token)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if len(subs) == 0 {
+			continue
+		}
+		names := map[string]bugcrowd.Engagement{}
+		if engs, err := submissionsBCEngs(a.Token); err == nil {
+			for _, e := range engs {
+				names[e.ID] = e
+			}
+		}
+		for _, sub := range subs {
+			if seen[sub.ID] {
+				continue
+			}
+			seen[sub.ID] = true
+			s := db.PlatformSubmission{
+				Platform: "bc", ReportID: sub.ID, Account: a.Label, Title: sub.Title, State: sub.State,
+				Severity: bcSeverityLabel(sub.Severity), NeedsAction: sub.NeedsAction, URL: sub.URL,
+			}
+			if !sub.LastActivityAt.IsZero() {
+				s.LastActivityAt = sub.LastActivityAt.UTC().Unix()
+			}
+			if e, ok := names[sub.EngagementID]; ok {
+				s.Program, s.ProgramHandle = e.Name, e.Code
+			}
+			out = append(out, s)
+		}
+	}
+	if n == 0 && len(submissionsAccounts("bc")) > 0 {
+		errs = append(errs, errors.New("no Bugcrowd account has an API token — add one in Settings"))
+	}
+	return out, n, errors.Join(errs...)
+}
+
+// bcSeverityLabel turns p2_high into "P2".
+func bcSeverityLabel(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) >= 2 && s[0] == 'p' && s[1] >= '1' && s[1] <= '5' {
+		return "P" + s[1:2]
+	}
+	return s
+}
+
+// ── YesWeHack ────────────────────────────────────────────────────────────────
+
+var (
+	ywhJWTMu    sync.Mutex
+	ywhJWTCache = map[string]ywhJWT{}
+)
+
+type ywhJWT struct {
+	token string
+	until time.Time
+}
+
+// ywhSubmissionsJWT signs in at most every 50 minutes per account: the sync
+// runs every 15 and a login per run would be noisy on the account.
+func ywhSubmissionsJWT(a accounts.Account, fresh bool) (string, error) {
+	ywhJWTMu.Lock()
+	defer ywhJWTMu.Unlock()
+	if c, ok := ywhJWTCache[a.Email]; ok && !fresh && time.Now().Before(c.until) {
+		return c.token, nil
+	}
+	jwt, err := submissionsYWHLogin(a.Email, a.Password, a.TOTPSecret)
+	if err != nil {
+		return "", err
+	}
+	ywhJWTCache[a.Email] = ywhJWT{token: jwt, until: time.Now().Add(50 * time.Minute)}
+	return jwt, nil
+}
+
+// fetchYWHSubmissions reads /user/reports for each YesWeHack account that
+// counts toward Money (a 0% share account is someone else's and is never
+// signed in to).
+func fetchYWHSubmissions() ([]db.PlatformSubmission, int, error) {
+	var out []db.PlatformSubmission
+	var errs []error
+	seen := map[string]bool{}
+	n := 0
+	for _, a := range submissionsAccounts("ywh") {
+		if moneyYWHShare(a) == 0 || strings.TrimSpace(a.Email) == "" || seen["acct:"+a.Email] {
+			continue
+		}
+		seen["acct:"+a.Email] = true
+		n++
+		rows, err := ywhAccountReports(a)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a.Label, err))
+		}
+		for _, r := range rows {
+			if !seen[r.ReportID] {
+				seen[r.ReportID] = true
+				out = append(out, r)
+			}
+		}
+	}
+	return out, n, errors.Join(errs...)
+}
+
+var ywhFieldsLog sync.Once
+
+func ywhAccountReports(a accounts.Account) ([]db.PlatformSubmission, error) {
+	jwt, err := ywhSubmissionsJWT(a, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []db.PlatformSubmission
+	for page, retried := 1, false; page <= 50; page++ {
+		h := http.Header{}
+		h.Set("Authorization", "Bearer "+jwt)
+		var doc struct {
+			Items      []map[string]any `json:"items"`
+			Pagination struct {
+				NbPages int `json:"nb_pages"`
+			} `json:"pagination"`
+		}
+		err := submissionsGetJSON(fmt.Sprintf("%s/user/reports?page=%d", submissionsYWHBase, page), h, &doc)
+		var he *submissionsHTTPError
+		if errors.As(err, &he) && he.Status == http.StatusUnauthorized && !retried {
+			retried = true
+			if jwt, err = ywhSubmissionsJWT(a, true); err != nil {
+				return out, err
+			}
+			page--
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		if len(doc.Items) > 0 {
+			ywhFieldsLog.Do(func() {
+				keys := make([]string, 0, len(doc.Items[0]))
+				for k := range doc.Items[0] {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				log.Printf("[submissions] ywh report fields: %s", strings.Join(keys, ","))
+			})
+		}
+		for _, it := range doc.Items {
+			if s, ok := ywhSubmission(it, a.Label); ok {
+				out = append(out, s)
+			}
+		}
+		if page >= doc.Pagination.NbPages {
+			break
+		}
+	}
+	return out, nil
+}
+
+// anyStr reads a string (or number) at a path of keys; for an object it
+// tries the usual naming fields.
+func anyStr(m map[string]any, path ...string) string {
+	var v any = m
+	for _, k := range path {
+		mm, ok := v.(map[string]any)
+		if !ok {
+			return ""
+		}
+		v = mm[k]
+	}
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	case map[string]any:
+		for _, k := range []string{"workflow_state", "slug", "name", "title", "label"} {
+			if s, ok := t[k].(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func firstStr(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func ywhSubmission(it map[string]any, label string) (db.PlatformSubmission, bool) {
+	id := anyStr(it, "id")
+	if id == "" {
+		return db.PlatformSubmission{}, false
+	}
+	s := db.PlatformSubmission{
+		Platform: "ywh", ReportID: id, Account: label,
+		Title:          anyStr(it, "title"),
+		State:          firstStr(anyStr(it, "status"), anyStr(it, "workflow_state"), anyStr(it, "state"), "new"),
+		Program:        firstStr(anyStr(it, "program", "title"), anyStr(it, "program", "name")),
+		ProgramHandle:  anyStr(it, "program", "slug"),
+		Severity:       firstStr(anyStr(it, "cvss", "criticity"), anyStr(it, "criticity"), anyStr(it, "severity")),
+		Weakness:       anyStr(it, "bug_type"),
+		SubmittedAt:    unixOf(anyStr(it, "submitted_at"), anyStr(it, "created_at")),
+		LastActivityAt: unixOf(anyStr(it, "last_update"), anyStr(it, "updated_at"), anyStr(it, "last_activity_at"), anyStr(it, "status_updated_at")),
+		URL:            "https://yeswehack.com/user/reports/" + url.PathEscape(id),
+	}
+	if r, err := strconv.ParseFloat(anyStr(it, "reward"), 64); err == nil && r > 0 {
+		// YesWeHack sends the reward in cents.
+		s.Bounty = moneyRound2(r / 100)
+		s.Currency = strings.ToUpper(firstStr(anyStr(it, "currency"), "EUR"))
+	}
+	return s, true
+}
+
+// ── API ──────────────────────────────────────────────────────────────────────
+
+// apiListSubmissions returns every stored submission and how the last sync
+// went. Members get no bounty amounts: those belong to Money.
+func apiListSubmissions(c *gin.Context) {
+	rows, err := db.ListPlatformSubmissions()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	admin := c.GetString("auth_role") == roleAdmin
+	sort.SliceStable(rows, func(i, j int) bool {
+		return max(rows[i].SubmittedAt, rows[i].LastActivityAt) > max(rows[j].SubmittedAt, rows[j].LastActivityAt)
+	})
+	if rows == nil {
+		rows = []db.PlatformSubmission{}
+	}
+	if !admin {
+		for i := range rows {
+			rows[i].Bounty, rows[i].Currency = 0, ""
+		}
+	}
+	submissionsStateMu.Lock()
+	platforms := make([]submissionsPlatformState, 0, 3)
+	for _, k := range []string{"h1", "bc", "ywh"} {
+		if st, ok := submissionsState[k]; ok {
+			platforms = append(platforms, st)
+		}
+	}
+	last := submissionsLastRun
+	submissionsStateMu.Unlock()
+	c.JSON(http.StatusOK, gin.H{
+		"items": rows, "platforms": platforms, "last_sync": last,
+		"syncing": submissionsRunning.Load(), "show_bounty": admin,
+		"every_minutes": int(submissionsEvery / time.Minute),
+	})
+}
+
+// apiSyncSubmissions starts a sync now (in the background).
+func apiSyncSubmissions(c *gin.Context) {
+	if submissionsRunning.Load() {
+		c.JSON(http.StatusAccepted, gin.H{"started": false, "syncing": true})
+		return
+	}
+	go func() {
+		defer utils.RecoverPanic("submissions-sync:manual")
+		runSubmissionsSync()
+	}()
+	c.JSON(http.StatusAccepted, gin.H{"started": true, "syncing": true})
+}

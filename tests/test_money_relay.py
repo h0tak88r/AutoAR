@@ -298,6 +298,64 @@ class HistoryTests(unittest.TestCase):
             self.assertLess(int(params["endTime"][0]) - int(params["startTime"][0]),
                             30 * relay.DAY_MS)
 
+    def test_bybit_p2p_orders_normalize_finished_buys_and_sells(self):
+        sell = {"id": "77", "side": 1, "tokenId": "usdt", "currencyId": "egp", "amount": "5250.00",
+                "price": "52.50", "notifyTokenQuantity": "100", "status": 50,
+                "createDate": "1704067200000", "targetNickName": "Trader1"}
+        tx = relay.normalize_bybit_p2p(sell)
+        self.assertEqual(tx["type"], "Withdrawal")
+        self.assertEqual(tx["amount"], -100.0)
+        self.assertEqual(tx["currency"], "USDT")
+        self.assertEqual(tx["date"], "2024-01-01")
+        self.assertEqual(tx["external_id"], "bybit:p2p:77")
+        self.assertEqual(tx["entry"], "Bybit P2P sell USDT")
+        self.assertEqual(tx["notes"], "P2P sell for 5250 EGP at 52.5 · buyer Trader1")
+        self.assertNotIn("internal", tx["entry"].lower() + tx["notes"].lower())
+
+        buy = dict(sell, id="78", side="0", status="50", notifyTokenQuantity="")
+        tx = relay.normalize_bybit_p2p(buy)
+        self.assertEqual((tx["type"], tx["amount"]), ("Deposit", 100.0))
+        self.assertTrue(tx["notes"].endswith("seller Trader1"))
+
+        for skipped in (dict(sell, status=40), dict(sell, side=2), dict(sell, id=""),
+                        dict(sell, side=True), dict(sell, notifyTokenQuantity="", price="0"), "x"):
+            self.assertIsNone(relay.normalize_bybit_p2p(skipped))
+
+    def test_bybit_p2p_posts_signed_json_in_ninety_day_windows(self):
+        full = {"ret_code": 0, "ret_msg": "SUCCESS", "result": {"count": 31, "items": [
+            {"id": "o-%d" % i, "side": 1, "tokenId": "USDT", "currencyId": "EGP", "amount": "50",
+             "price": "50", "notifyTokenQuantity": "1", "status": 50,
+             "createDate": "1704067200000"} for i in range(30)]}}
+        short = {"ret_code": 0, "result": {"count": 0, "items": []}}
+        http = FakeHTTP([full, short, short])
+        client = relay.BybitClient("key", "secret", base="https://exchange.invalid",
+                                   opener=http, clock_ms=lambda: self.NOW)
+        transactions = client.p2p(120, self.NOW)
+        self.assertEqual(len(transactions), 30)
+        self.assertEqual(len(http.requests), 3)
+        pages = []
+        for request in http.requests:
+            self.assertEqual(request.get_method(), "POST")
+            self.assertTrue(request.full_url.endswith("/v5/p2p/order/simplifyList"))
+            body = request.data.decode()
+            headers = {k.lower(): v for k, v in request.header_items()}
+            self.assertEqual(headers["x-bapi-sign"], relay.bybit_sign(
+                headers["x-bapi-timestamp"], "key", "5000", body, "secret"))
+            payload = json.loads(body)
+            self.assertLessEqual(int(payload["endTime"]) - int(payload["beginTime"]),
+                                 90 * relay.DAY_MS)
+            pages.append(payload["page"])
+        self.assertEqual(pages, [1, 2, 1])
+
+    def test_bybit_p2p_errors_never_echo_provider_text(self):
+        client = relay.BybitClient("key", "secret", base="https://exchange.invalid",
+                                   opener=FakeHTTP([{"ret_code": 10005, "ret_msg": "secret-detail"}]),
+                                   clock_ms=lambda: self.NOW)
+        with self.assertRaises(relay.RelayError) as caught:
+            client.p2p(1, self.NOW)
+        self.assertIn("API error 10005", str(caught.exception))
+        self.assertNotIn("secret-detail", str(caught.exception))
+
     def test_bybit_repeated_cursor_fails_instead_of_looping(self):
         page = {"retCode": 0, "result": {"rows": [], "nextPageCursor": "same"}}
         client = relay.BybitClient("key", "secret", base="https://exchange.invalid",
@@ -441,6 +499,29 @@ class CredentialAndCLITests(unittest.TestCase):
         self.assertRegex(output, r"^binance: imported=0 skipped=0 last_sync=\S+\n$")
         for forbidden in ("key-secret", "api-secret", "mcp-secret", "dashboard.invalid", "balance"):
             self.assertNotIn(forbidden, output)
+
+    def test_main_bybit_without_p2p_permission_still_imports(self):
+        empty = {"retCode": 0, "result": {"rows": [], "nextPageCursor": ""}}
+        unified = {"retCode": 0, "result": {"list": []}}
+        funding = {"retCode": 0, "result": {"balance": []}}
+        denied = HTTPError("https://exchange.invalid/v5/p2p", 403, "Forbidden", {}, io.BytesIO(b"denied"))
+        mcp_response = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text":
+            json.dumps({"ok": True, "source": "bybit", "imported": 0, "skipped": 0})}]}}
+
+        def runner(command, **kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps({
+                "BYBIT_API_KEY": "key-secret", "BYBIT_API_SECRET": "api-secret",
+                "mcp_token": "mcp-secret"}), stderr="")
+
+        http = FakeHTTP([unified, funding, empty, empty, empty, denied, mcp_response])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        code = relay.main(["--ssh", "root@dashboard.invalid", "--url", "https://dashboard.invalid",
+                           "--sources", "bybit", "--days", "1"], runner=runner, opener=http,
+                          environ={}, stdout=stdout, stderr=stderr)
+        self.assertEqual(code, 0)
+        self.assertRegex(stdout.getvalue(), r"^bybit: imported=0 skipped=0 last_sync=\S+\n$")
+        self.assertEqual(stderr.getvalue(), "warning: bybit: P2P orders skipped (request failed (HTTP 403))\n")
+        self.assertTrue(http.requests[-1].full_url.endswith("/mcp"))
 
 
 class LogSafetyTests(unittest.TestCase):

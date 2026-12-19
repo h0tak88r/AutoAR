@@ -44,7 +44,8 @@ type CVEPoCLink struct {
 	SeenAt int64  `json:"seen_at"`
 }
 
-// CVEFilter narrows ListCVEs. Zero values are "no filter".
+// CVEFilter narrows ListCVEs. Zero values are "no filter", except Flagged:
+// its zero value leaves flagged (false positive / not valid) CVEs out.
 type CVEFilter struct {
 	PoCOnly   bool
 	NoPoCOnly bool
@@ -52,7 +53,8 @@ type CVEFilter struct {
 	AV        string // attack vector exact match, case-insensitive
 	MinScore  float64
 	Q         string // substring over cve id + description
-	RunState  string // never | active | tried | ran — see CVERunState
+	RunState  string // never | active | tried | ran | waiting — see CVERunState
+	Flagged   string // CVEFlaggedHide (default) | CVEFlaggedOnly | CVEFlaggedAny
 	Limit     int
 	Offset    int
 }
@@ -309,10 +311,24 @@ func ListCVEs(f CVEFilter) ([]*CVERecord, int, error) {
 		like := "%" + strings.ToLower(f.Q) + "%"
 		args = append(args, like, like)
 	}
+	switch f.Flagged {
+	case CVEFlaggedHide, CVEFlaggedOnly:
+		if _, err := cveFlagDB(); err != nil { // the clause reads cve_flags
+			return nil, 0, err
+		}
+		if f.Flagged == CVEFlaggedOnly {
+			where = append(where, "NOT ("+cveNotFlagged+")")
+		} else {
+			where = append(where, cveNotFlagged)
+		}
+	case CVEFlaggedAny:
+	default:
+		return nil, 0, fmt.Errorf("unknown flag filter %q (only, any, or empty to hide flagged CVEs)", f.Flagged)
+	}
 	if f.RunState != "" {
 		clause, ok := cveRunStateWhere[f.RunState]
 		if !ok {
-			return nil, 0, fmt.Errorf("unknown run state %q (never, active, tried, ran)", f.RunState)
+			return nil, 0, fmt.Errorf("unknown run state %q (never, active, tried, ran, waiting)", f.RunState)
 		}
 		if _, err := pocdayDB(); err != nil { // the clause reads pocday_runs
 			return nil, 0, err
@@ -498,10 +514,11 @@ func FilterLiveHosts(pattern string, limit int) ([]map[string]string, int, error
 }
 
 // ActionableCVEs returns PoC-confirmed, web-reachable CVEs that have no
-// nuclei template and were never swept — the PoC-runner worklist.
+// nuclei template and were never swept — the PoC-runner worklist. Flagged
+// CVEs (false positive / not valid) are left out.
 func ActionableCVEs(limit int) ([]*CVERecord, error) {
-	// cveDB() (not findingDB) so the cves table schema is ensured too.
-	c, err := cveDB()
+	// cveFlagDB() (not findingDB) so the cves and cve_flags schemas are ensured.
+	c, err := cveFlagDB()
 	if err != nil {
 		return nil, err
 	}
@@ -511,6 +528,7 @@ func ActionableCVEs(limit int) ([]*CVERecord, error) {
 	var out []*CVERecord
 	err = c.query(`SELECT `+cveCols+` FROM cves
 		WHERE poc_published = 1 AND template_status = 'none' AND scanned = 0
+		AND `+cveNotFlagged+`
 		AND (attack_vector = '' OR LOWER(attack_vector) = 'network')
 		ORDER BY first_poc_at DESC LIMIT ?`, func(r rowScanner) error {
 		rec, err := scanCVE(r)
@@ -538,6 +556,9 @@ const (
 	CVERunActive = "active"
 	CVERunTried  = "tried"
 	CVERunRan    = "ran"
+	// CVERunWaiting is a filter only (never a computed state): CVEs whose
+	// PoC-day run waits for a human approval.
+	CVERunWaiting = "waiting"
 )
 
 const pocdayActiveStatuses = `'queued','resolving','targeting','running'`
@@ -562,6 +583,7 @@ var cveRunStateWhere = map[string]string{
 	CVERunRan: cveNotActive + `
 		AND (run_mark = 'ran' OR (run_mark = '' AND (scanned = 1
 			OR cve_id IN (SELECT cve_id FROM pocday_runs WHERE status = 'done' OR sweep_scan_id <> ''))))`,
+	CVERunWaiting: `cve_id IN (SELECT cve_id FROM pocday_runs WHERE status = 'awaiting_approval')`,
 }
 
 // CVERunState classifies one CVE from its row and PoC-day run (nil = none).
@@ -595,13 +617,14 @@ func CVERunState(rec *CVERecord, run *PocdayRun) string {
 const unracedPoCWhere = `poc_published = 1 AND scanned = 0 AND run_mark <> 'ran'
 	AND cve_id NOT IN (SELECT cve_id FROM pocday_runs)
 	AND LOWER(label) NOT IN ('skip','done','ignore')
+	AND ` + cveNotFlagged + `
 	AND (attack_vector = '' OR LOWER(attack_vector) = 'network')
 	AND (cvss_score = 0 OR cvss_score >= ?)`
 
 // ListUnracedPoCCVEs returns up to limit never-run PoC CVEs, newest PoC
 // first, and how many there are in total — the auto-race worklist.
 func ListUnracedPoCCVEs(limit int, minCVSS float64) ([]*CVERecord, int, error) {
-	c, err := cveDB()
+	c, err := cveFlagDB()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -632,9 +655,10 @@ func ListUnracedPoCCVEs(limit int, minCVSS float64) ([]*CVERecord, int, error) {
 	return out, total, err
 }
 
-// CountPoCCVEsByRunState counts PoC-published CVEs per run state.
+// CountPoCCVEsByRunState counts PoC-published CVEs per run state. Flagged
+// CVEs (false positive / not valid) are left out: nothing will run them.
 func CountPoCCVEsByRunState() (map[string]int, error) {
-	c, err := cveDB()
+	c, err := cveFlagDB()
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +668,7 @@ func CountPoCCVEsByRunState() (map[string]int, error) {
 	out := map[string]int{}
 	for _, st := range []string{CVERunNever, CVERunActive, CVERunTried, CVERunRan} {
 		n := 0
-		if err := c.query(`SELECT COUNT(*) FROM cves WHERE poc_published = 1 AND `+cveRunStateWhere[st], func(r rowScanner) error {
+		if err := c.query(`SELECT COUNT(*) FROM cves WHERE poc_published = 1 AND `+cveNotFlagged+` AND `+cveRunStateWhere[st], func(r rowScanner) error {
 			return r.Scan(&n)
 		}); err != nil {
 			return nil, err

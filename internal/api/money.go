@@ -889,6 +889,16 @@ func moneyBinanceImportHistory(apiKey, apiSecret string) (imported, skipped int)
 	txs, err := moneyBinanceTransactionHistory(apiKey, apiSecret)
 	if err != nil {
 		log.Printf("[money] binance history: %v", err)
+		txs = nil
+	}
+	// P2P orders and Binance Pay transfers never appear in the deposit and
+	// withdrawal history: they are most of the money that moves.
+	extra, err := moneyBinanceP2PAndPay(apiKey, apiSecret)
+	if err != nil {
+		log.Printf("[money] binance p2p/pay history: %v", err)
+	}
+	txs = append(txs, extra...)
+	if len(txs) == 0 {
 		return 0, 0
 	}
 	imported, skipped, err = moneyImportProviderTransactions(txs)
@@ -961,7 +971,12 @@ func moneyBybitSignedGET(path string, params url.Values, apiKey, apiSecret strin
 	req.Header.Set("X-BAPI-TIMESTAMP", timestamp)
 	req.Header.Set("X-BAPI-RECV-WINDOW", recvWindow)
 	req.Header.Set("Accept", "application/json")
+	return moneyBybitSend(path, req, out)
+}
 
+// moneyBybitSend sends a signed Bybit v5 request and decodes the "result"
+// object of its envelope into out.
+func moneyBybitSend(path string, req *http.Request, out any) error {
 	resp, err := moneyHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("bybit request: %w", err)
@@ -977,16 +992,23 @@ func moneyBybitSignedGET(path string, params url.Values, apiKey, apiSecret strin
 			strings.TrimSpace(string(body[:min(len(body), 300)])))
 	}
 
+	// The P2P API spells the envelope ret_code/ret_msg; the rest of v5 uses
+	// retCode/retMsg.
 	var env struct {
-		RetCode int             `json:"retCode"`
-		RetMsg  string          `json:"retMsg"`
-		Result  json.RawMessage `json:"result"`
+		RetCode  int             `json:"retCode"`
+		RetMsg   string          `json:"retMsg"`
+		RetCode2 int             `json:"ret_code"`
+		RetMsg2  string          `json:"ret_msg"`
+		Result   json.RawMessage `json:"result"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
 		return fmt.Errorf("bybit %s parse: %w", path, err)
 	}
 	if env.RetCode != 0 {
 		return fmt.Errorf("bybit %s api %d: %s", path, env.RetCode, env.RetMsg)
+	}
+	if env.RetCode2 != 0 {
+		return fmt.Errorf("bybit %s api %d: %s", path, env.RetCode2, env.RetMsg2)
 	}
 	if out == nil || len(env.Result) == 0 {
 		return nil
@@ -1012,6 +1034,10 @@ type bybitHistoryRow struct {
 	SuccessAt   string `json:"successAt"`
 	TxID        string `json:"txID"`
 	TxIndex     string `json:"txIndex"`
+	// Address is the sender of a transfer from another Bybit user (an email,
+	// phone or UID); ToAddress is the receiver of a withdrawal.
+	Address   string `json:"address"`
+	ToAddress string `json:"toAddress"`
 }
 
 // bybitHistoryResult is the paged envelope both history endpoints return.
@@ -1147,6 +1173,16 @@ func moneyBybitImportHistory(apiKey, apiSecret string) (imported, skipped int) {
 	txs, err := moneyBybitTransactionHistory(apiKey, apiSecret)
 	if err != nil {
 		log.Printf("[money] bybit history: %v", err)
+		txs = nil
+	}
+	// Transfers between Bybit users and P2P orders are not in the on-chain
+	// deposit and withdrawal history.
+	extra, err := moneyBybitP2PAndTransfers(apiKey, apiSecret)
+	if err != nil {
+		log.Printf("[money] bybit p2p/transfer history: %v", err)
+	}
+	txs = append(txs, extra...)
+	if len(txs) == 0 {
 		return 0, 0
 	}
 	imported, skipped, err = moneyImportProviderTransactions(txs)

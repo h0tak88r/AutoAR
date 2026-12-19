@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/scanner/portmonitor"
 	naabutool "github.com/h0tak88r/AutoAR/internal/tools/naabu"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
@@ -153,8 +154,15 @@ func apiListHostPorts(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if rows == nil {
-		rows = []*db.HostPort{}
+	// Each row carries the usual service name for its port (a hint; the scan
+	// does not fingerprint), so the page can label its port chips.
+	type hostPortView struct {
+		*db.HostPort
+		Service string `json:"service,omitempty"`
 	}
-	c.JSON(http.StatusOK, gin.H{"ports": rows, "total": total})
+	out := make([]hostPortView, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, hostPortView{HostPort: r, Service: portmonitor.ServiceName(r.Port)})
+	}
+	c.JSON(http.StatusOK, gin.H{"ports": out, "total": total})
 }

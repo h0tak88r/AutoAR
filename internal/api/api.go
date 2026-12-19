@@ -617,6 +617,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
 		apiGroup.POST("/findings/:id/collab", apiSetFindingCollab)
 		apiGroup.POST("/findings/sync-reports", apiSyncPlatformReports)
+		// Platform submissions (H1 / Bugcrowd / YWH): members see them too,
+		// without bounty amounts.
+		apiGroup.GET("/submissions", apiListSubmissions)
+		apiGroup.POST("/submissions/sync", apiSyncSubmissions)
 		apiGroup.GET("/findings/:id/comments", apiListFindingComments)
 		apiGroup.POST("/findings/:id/comments", apiAddFindingComment)
 		apiGroup.DELETE("/findings/:id/comments/:cid", apiDeleteFindingComment)
@@ -734,6 +738,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/pocday/:cve/approve", apiPocdayApprove)
 		apiGroup.POST("/pocday/:cve/reject", apiPocdayReject)
 		apiGroup.PUT("/pocday/settings", apiPocdaySettings)
+		// Approve all waiting CVE scans; flag a CVE as a false positive / not valid.
+		apiGroup.POST("/pocday/approve-all", apiPocdayApproveAll)
+		apiGroup.POST("/cves/:id/flag", apiFlagCVE)
+		apiGroup.DELETE("/cves/:id/flag", apiUnflagCVE)
 		apiGroup.GET("/scans", apiListScans)
 		apiGroup.GET("/scans/:id/results/summary", scanGate(apiScanResultsSummary))
 		apiGroup.GET("/scans/:id/results/files", scanGate(apiScanResultFiles))
@@ -790,6 +798,8 @@ func SetupAPI() *gin.Engine {
 		apiGroup.DELETE("/monitor/hunter-targets/:id", apiDeleteHunterMonitorTarget)
 		apiGroup.POST("/monitor/hunter-targets/:id/pause", apiPauseHunterMonitorTarget)
 		apiGroup.POST("/monitor/hunter-targets/:id/resume", apiResumeHunterMonitorTarget)
+		// Port monitor (members too): /monitor/port-targets, see portmonitor_api.go.
+		registerPortMonitorRoutes(apiGroup)
 		// R2 browsing: members list the artifact bucket minus private scans'
 		// objects and anything that looks like a database backup (r2_member.go);
 		// deleting stays the admin's.

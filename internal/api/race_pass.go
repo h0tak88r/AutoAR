@@ -404,6 +404,10 @@ func runRacePass(t pdcpTemplate) {
 	}()
 
 	cve := racePassCVE(t)
+	if f := cveFlagOf(cve); f != nil {
+		logger.GetLogger().Infof("[RACE-PASS] %s (%s) skipped — %s", cve, t.ID, cveFlagNote(f))
+		return
+	}
 	keywords := raceTechKeywords(t)
 	if len(keywords) == 0 {
 		logger.GetLogger().Infof("[RACE-PASS] %s (%s): no technology tags to fingerprint hosts by (tags %v) — skipped; full auto-run covers it", cve, t.ID, t.Tags)

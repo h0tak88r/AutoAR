@@ -200,3 +200,39 @@ func TestEngagementScope(t *testing.T) {
 		t.Fatal("a missing engagement returned no error")
 	}
 }
+
+func TestListSubmissions(t *testing.T) {
+	tok := fakeAPIToken("subs")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/submissions" || r.Header.Get("Authorization") != "Token "+tok {
+			writeAPIError(w, 401, "invalid_token")
+			return
+		}
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		page := map[string]any{"data": []any{
+			map[string]any{"id": "s-1", "engagement_id": "e-1", "title": "IDOR on example.com", "state": "triaged",
+				"severity": "p2_high", "needs_action": true, "last_activity_at": "2026-12-01T10:00:00Z"},
+		}, "pagination": map[string]any{"offset": 0, "limit": 100, "total_count": 2, "has_more": true}}
+		if offset > 0 {
+			page = map[string]any{"data": []any{
+				map[string]any{"id": "s-2", "attributes": map[string]any{"title": "Draft", "state": "new", "draft": true}},
+				map[string]any{"id": "s-3", "attributes": map[string]any{"title": "XSS", "state": "resolved", "engagement_id": "e-2"}},
+			}, "pagination": map[string]any{"has_more": false}}
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	defer srv.Close()
+	withAPIBases(t, srv.URL)
+	subs, err := ListSubmissions(tok)
+	if err != nil || len(subs) != 2 {
+		t.Fatalf("submissions = %+v, %v (drafts left out)", subs, err)
+	}
+	s := subs[0]
+	if s.ID != "s-1" || s.EngagementID != "e-1" || s.State != "triaged" || s.Severity != "p2_high" || !s.NeedsAction ||
+		s.LastActivityAt.IsZero() || s.URL != "https://bugcrowd.com/submissions/s-1" {
+		t.Fatalf("first = %+v", s)
+	}
+	if subs[1].ID != "s-3" || subs[1].EngagementID != "e-2" || subs[1].State != "resolved" {
+		t.Fatalf("second = %+v", subs[1])
+	}
+}

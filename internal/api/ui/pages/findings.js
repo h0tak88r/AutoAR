@@ -17,7 +17,7 @@
  function savedShowClosed() {
  try { return localStorage.getItem('fx.showClosed') === '1'; } catch { return false; }
  }
- const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0 };
+ const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0, subs: false, subsCount: 0 };
  const PLATFORM_LABEL = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', bizone: 'BI.ZONE', immunefi: 'Immunefi', other: 'Other' };
  // A report link is rendered as a link only when it is http(s).
  const httpURL = (u) => (/^https?:\/\/[^\s"'<>`]+$/i.test(String(u || '').trim()) ? String(u).trim() : '');
@@ -454,6 +454,12 @@
  if (!root.dataset.wired) wire(root);
  const syncBtn = document.getElementById('fx-sync-reports-btn');
  if (syncBtn) syncBtn.style.display = '';
+ // ?view=submissions opens the platform submissions (bell links use it).
+ if (new URLSearchParams(location.search).get('view') === 'submissions' && !root.dataset.subsOpened) {
+ root.dataset.subsOpened = '1';
+ Object.assign(state, { subs: true, collabs: false });
+ }
+ if (window.FindingsSubmissions) window.FindingsSubmissions.count().then((n) => { state.subsCount = n; renderKpis(); });
  await Promise.all([loadEngine(), loadItems()]);
  // Deep link: ?id=<finding id>, or the scan key that Discord alerts carry
  // (old /triage?id=<key> links land here too).
@@ -484,6 +490,7 @@
  async function loadItems() {
  const box = document.getElementById('fx-results');
  if (!box) return;
+ if (state.subs) { render(box); return; }
  if (state.collabs) { await loadCollabs(box); return; }
  const q = new URLSearchParams({ limit: String(state.pageSize), offset: String(state.offset), facets: '1' });
  // Same filter object the filter-wide delete sends, so "what you see" and
@@ -664,7 +671,7 @@
  if (!el) return;
  const sc = (state.facets && state.facets.stages) || {};
  const total = state.facets ? num(state.facets.total) : 0;
- const cv = state.collabs;
+ const cv = state.collabs || state.subs;
  const chips = [stageChip('', 'All', total.toLocaleString(), !cv && !state.stage)];
  for (const [k, l] of STAGES) chips.push(stageChip(k, l, num(sc[k]).toLocaleString(), !cv && state.stage === k));
  const due = num(state.facets && state.facets.remind_due);
@@ -673,6 +680,8 @@
  chips.push(`<button type="button" class="fx-stage-chip fx-due-chip${on ? ' active' : ''}" data-fx-due aria-pressed="${on ? 'true' : 'false'}" title="A reminder on these has come due — revisit them. Cuts across the four labels.">${window.uiIcon('alarm')} Due<span class="n">${due.toLocaleString()}</span></button>`);
  }
  chips.push(`<button type="button" class="fx-stage-chip fx-collab-chip${cv ? ' active' : ''}" data-fx-collabs aria-pressed="${cv ? 'true' : 'false'}" title="Findings shared with collaborators: platform status, bounty and everyone's split">${window.uiIcon('users')} Collabs<span class="n">${num(state.collabCount).toLocaleString()}</span></button>`);
+ const sv = state.subs;
+ chips.push(`<button type="button" class="fx-stage-chip fx-subs-chip${sv ? ' active' : ''}" data-fx-subs aria-pressed="${sv ? 'true' : 'false'}" title="Your reports on HackerOne, Bugcrowd and YesWeHack, with their live status">${window.uiIcon('external')} Submissions<span class="n">${num(state.subsCount).toLocaleString()}</span></button>`);
  el.innerHTML = chips.join('');
  }
  function renderScanChip() {
@@ -861,7 +870,13 @@
  // The filters do not apply to the Collabs view, so it hides them.
  const fxRoot = document.getElementById('fx-root');
  const toolbar = fxRoot && fxRoot.querySelector ? fxRoot.querySelector('.fx-toolbar') : null;
- if (toolbar) toolbar.hidden = !!state.collabs;
+ if (toolbar) toolbar.hidden = !!(state.collabs || state.subs);
+ if (state.subs && window.FindingsSubmissions) {
+ if (pager) pager.innerHTML = '';
+ if (pagerTop) pagerTop.innerHTML = '';
+ window.FindingsSubmissions.render(box);
+ return;
+ }
  if (state.collabs) {
  box.innerHTML = collabsHTML(state.collabData);
  if (pager) pager.innerHTML = '';
@@ -1915,12 +1930,13 @@ Report: https://yeswehack.com/reports/12345
  // Picking a label clears the overlapping verdict/status filters it subsumes;
  // the orthogonal ones (severity, module, program, search, due) stay.
  const stageBtn = t.closest('[data-fx-stage]');
- if (stageBtn) { Object.assign(state, { stage: stageBtn.dataset.fxStage, ai: '', status: '', collabs: false }); syncControls(); reload(); return; }
- if (t.closest('[data-fx-collabs]')) { state.collabs = !state.collabs; renderKpis(); reload(); return; }
+ if (stageBtn) { Object.assign(state, { stage: stageBtn.dataset.fxStage, ai: '', status: '', collabs: false, subs: false }); syncControls(); reload(); return; }
+ if (t.closest('[data-fx-collabs]')) { state.collabs = !state.collabs; state.subs = false; renderKpis(); reload(); return; }
+ if (t.closest('[data-fx-subs]')) { state.subs = !state.subs; state.collabs = false; renderKpis(); reload(); return; }
  // Due is its own axis: it toggles on top of whatever label is selected.
  if (t.closest('[data-fx-due]')) { state.remind = state.remind === 'due' ? '' : 'due'; syncControls(); reload(); return; }
  if (t.closest('[data-fx-settings]')) { window.navigateTo('settings'); return; }
- if (t.closest('[data-fx-clear]')) { Object.assign(state, { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', q: '', scanId: '', target: '', collabs: false }); syncControls(); reload(); return; }
+ if (t.closest('[data-fx-clear]')) { Object.assign(state, { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', q: '', scanId: '', target: '', collabs: false, subs: false }); syncControls(); reload(); return; }
  if (t.closest('[data-fx-scanclear]')) { state.scanId = ''; syncControls(); reload(); return; }
  if (t.closest('[data-fx-import-info]')) { importScan(state.scanId, { ai: true, includeInfo: true }); return; }
  if (t.closest('#fx-import-btn')) { importDialog(); return; }
