@@ -125,7 +125,7 @@ read and record coverage through the MCP.
 
 Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.
 
-For networks where Binance or Bybit rejects the AutoAR host, `scripts/money_relay.py` can run on another trusted machine. It fetches exchange balances and history locally, then uploads normalized records through the authenticated `money import_relay` MCP action. Supply the SSH target and dashboard URL at runtime; the relay does not create a local credential or financial-data file.
+For networks where Binance or Bybit rejects the AutoAR host, `scripts/money_relay.py` can run on another trusted machine. It fetches exchange balances, deposit and withdrawal history (transfers between Bybit users included) and finished Bybit P2P orders locally, then uploads normalized records through the authenticated `money import_relay` MCP action. Supply the SSH target and dashboard URL at runtime; the relay does not create a local credential or financial-data file. P2P orders need the key's P2P read permission; without it the relay warns and imports the rest.
 
 ```bash
 python3 scripts/money_relay.py --ssh <user@host> --url <https://dashboard>

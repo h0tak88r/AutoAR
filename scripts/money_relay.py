@@ -201,6 +201,60 @@ def normalize_bybit(row, kind, internal=False):
                         row.get("chain"), external_id)
 
 
+def _small_int(value):
+    """An int, or a string holding one; None otherwise (bools excluded)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = _text(value)
+    return int(text) if text.isdigit() else None
+
+
+def normalize_bybit_p2p(order):
+    """Normalize one finished Bybit P2P order (simplifyList item).
+
+    Side 0 is a buy (crypto comes in), side 1 a sell (crypto goes out for
+    fiat). Only status 50, a finished order, is kept.
+    """
+    if not isinstance(order, dict) or _small_int(order.get("status")) != 50:
+        return None
+    side = _small_int(order.get("side"))
+    if side not in (0, 1):
+        return None
+    token = _text(order.get("tokenId")).upper()
+    fiat = _text(order.get("currencyId")).upper()
+    fiat_total, price = _amount(order.get("amount")), _amount(order.get("price"))
+    quantity = _amount(order.get("notifyTokenQuantity"))
+    if quantity is None and fiat_total is not None and price is not None:
+        quantity = fiat_total / price
+    order_id = _text(order.get("id"))
+    if quantity is None or not order_id:
+        return None
+    kind, word, role = ("deposit", "buy", "seller") if side == 0 else ("withdrawal", "sell", "buyer")
+    transaction = _transaction("bybit", kind, token, quantity, _millis_date(order.get("createDate")),
+                               "Completed", "", "bybit:p2p:" + order_id)
+    if transaction is None:
+        return None
+    note = "P2P %s" % word
+    if fiat_total is not None and fiat.isascii() and fiat.isalnum():
+        note += " for %s %s" % (_plain(fiat_total), fiat)
+    if price is not None:
+        note += " at %s" % _plain(price)
+    counterparty = _text(order.get("targetNickName"))
+    if counterparty and len(counterparty) <= 64 and counterparty.isprintable():
+        note += " · %s %s" % (role, counterparty)
+    transaction["entry"] = "Bybit P2P %s %s" % (word, token)
+    transaction["notes"] = note
+    return transaction
+
+
+def _plain(number):
+    """A Decimal without exponent or trailing zeros: 52.50 -> 52.5."""
+    text = format(number, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 def request_json(method, url, headers=None, body=None, opener=None):
     """Make one bounded JSON request without exposing URLs or upstream bodies."""
     opener = opener or _open_no_redirect
@@ -365,6 +419,49 @@ class BybitClient(_Client):
         if code != 0:
             raise RelayError("bybit request failed (API error %d)" % code)
         return response.get("result")
+
+    def _signed_post(self, path, body):
+        """Signed v5 POST with a JSON body; P2P endpoints answer ret_code."""
+        raw = json.dumps(body, separators=(",", ":"))
+        timestamp = str(self.clock_ms())
+        headers = {
+            "X-BAPI-API-KEY": self.api_key,
+            "X-BAPI-SIGN": bybit_sign(timestamp, self.api_key, "5000", raw, self.api_secret),
+            "X-BAPI-TIMESTAMP": timestamp,
+            "X-BAPI-RECV-WINDOW": "5000",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        response = request_json("POST", self.base + path, headers, raw, opener=self.opener)
+        if not isinstance(response, dict):
+            raise RelayError("bybit request failed (invalid response)")
+        code = response.get("retCode", response.get("ret_code"))
+        if isinstance(code, bool) or not isinstance(code, int):
+            raise RelayError("bybit request failed (API error: invalid response)")
+        if code != 0:
+            raise RelayError("bybit request failed (API error %d)" % code)
+        return response.get("result")
+
+    def p2p(self, days, now_ms=None):
+        """Finished P2P orders: 90-day windows, 30 per page, at most 10 pages."""
+        now_ms = self.clock_ms() if now_ms is None else now_ms
+        transactions = []
+        for start, end in _windows(days, now_ms, 90):
+            for page in range(1, 11):
+                result = self._signed_post("/v5/p2p/order/simplifyList", {
+                    "page": page, "size": 30, "beginTime": str(start), "endTime": str(end)})
+                items = result.get("items") if isinstance(result, dict) else None
+                if items is None and isinstance(result, dict) and result.get("count") == 0:
+                    items = []
+                if not isinstance(items, list):
+                    raise RelayError("bybit P2P failed (invalid response)")
+                for order in items:
+                    transaction = normalize_bybit_p2p(order)
+                    if transaction is not None:
+                        transactions.append(transaction)
+                if len(items) < 30:
+                    break
+        return transactions
 
     def account(self, now_ms=None):
         now_ms = self.clock_ms() if now_ms is None else now_ms
@@ -601,6 +698,13 @@ def main(argv=None, runner=None, opener=None, environ=None, stdout=None, stderr=
             now_ms = client.clock_ms()
             account = client.account(now_ms)
             transactions = client.history(args.days, now_ms)
+            if source == "bybit":
+                # P2P needs the key's P2P read permission; without it the
+                # balance and transfers still go through.
+                try:
+                    transactions += client.p2p(min(args.days, 180), now_ms)
+                except RelayError as exc:
+                    print("warning: bybit: P2P orders skipped (%s)" % exc, file=stderr)
             result = send_payload(args.url, credentials["mcp_token"], source, account,
                                   transactions, opener=opener)
             print(_summary(source, result, account), file=stdout)
