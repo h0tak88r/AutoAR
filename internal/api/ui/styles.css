@@ -5195,7 +5195,83 @@ button.cvr-run:focus-visible { outline: 2px solid var(--accent-cyan); outline-of
 .cvr-mark-menu button span { font-size: 11px; color: var(--text-muted); }
 .cvr-mark-menu button:hover, .cvr-mark-menu button:focus-visible { background: var(--bg-raise); outline: none; }
 .cvr-mark-menu button[aria-checked="true"] { background: color-mix(in srgb, var(--accent-cyan) 14%, transparent); }
-.cvr-desc { font-size: 12px; color: var(--text-secondary); max-width: 360px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.45; }
+.cvr-row-menu { min-width: 250px; }
+.cvr-mark-menu button[data-tone="ok"] b { color: var(--verdict-tp); }
+.cvr-mark-menu button[data-tone="no"] b { color: var(--verdict-error); }
+
+/* The CVE table: one compact line per CVE (about 40px). Details that used to
+   stack under a pill (PoC-day note, hits, "Marked by hand") live in tooltips;
+   the description is one line and opens in place on click. */
+.cvr-table th, .cvr-table td { padding: 7px 8px; vertical-align: middle; white-space: nowrap; }
+.cvr-table th:first-child, .cvr-table td:first-child { padding-left: 12px; }
+.cvr-table td { line-height: 1.3; }
+.cvr-table .pd-cell { flex-wrap: nowrap; gap: 4px; }
+.cvr-table .pd-chip, .cvr-table .cvr-run { font-size: 10.5px; padding: 1px 7px; gap: 5px; }
+.cvr-table .pd-chip::before, .cvr-table .cvr-run::before { width: 5px; height: 5px; }
+.cvr-table .pd-race { padding: 1px 7px; font-size: 10.5px; }
+.cvr-table .pd-src { font-size: 10px; padding: 0 5px; }
+.cvr-table tr.is-flagged td { color: var(--text-muted); }
+.cvr-table tr.is-flagged td a { opacity: 0.75; }
+.cvr-id a { font-variant-numeric: tabular-nums; }
+.cvr-small { font-size: 12px; color: var(--text-secondary); }
+.cvr-score { font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.cvr-dim { color: var(--text-muted); font-size: 11px; }
+.cvr-poc { color: var(--verdict-tp); white-space: nowrap; font-size: 12px; }
+.cvr-sev {
+  --c: var(--text-muted);
+  display: inline-block; font-size: 9.5px; font-weight: 700; letter-spacing: 0.03em;
+  padding: 1px 6px; border-radius: 5px; color: var(--c); border: 1px solid color-mix(in srgb, var(--c) 60%, transparent);
+}
+.cvr-sev[data-sev="critical"] { --c: var(--sev-critical); }
+.cvr-sev[data-sev="high"]     { --c: var(--sev-high); }
+.cvr-sev[data-sev="medium"]   { --c: var(--sev-medium); }
+.cvr-sev[data-sev="low"]      { --c: var(--sev-low); }
+.cvr-flag {
+  display: inline-block; margin-left: 6px; font-size: 9.5px; font-weight: 600;
+  padding: 0 6px; border-radius: 99px; color: var(--verdict-error);
+  border: 1px solid color-mix(in srgb, var(--verdict-error) 50%, transparent);
+  background: color-mix(in srgb, var(--verdict-error) 8%, transparent); cursor: help;
+}
+/* The description takes whatever width the other columns leave (width 100%,
+   max-width 0 is the table-cell idiom for that), so the row never scrolls
+   sideways and the actions column stays on screen. */
+.cvr-desc-cell { width: 100%; max-width: 0; min-width: 120px; }
+.cvr-desc { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.cvr-desc.is-open { white-space: normal; overflow: visible; line-height: 1.45; cursor: auto; }
+/* On a narrow screen the table scrolls sideways; the row menu stays pinned. */
+.cvr-table .cvr-act { width: 1%; text-align: right; position: sticky; right: 0; background: var(--bg-card); padding-right: 10px; }
+.cvr-table tbody tr:hover .cvr-act { background: var(--bg-raise); }
+.cvr-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Small icon buttons: the row menu, Approve (ok) and Reject (no). */
+.cvr-ibtn {
+  all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+.cvr-ibtn:hover { background: var(--bg-raise); color: var(--text-primary); border-color: var(--border-bright); }
+.cvr-ibtn:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 1px; }
+.cvr-ibtn:disabled { opacity: 0.45; cursor: not-allowed; }
+.cvr-ibtn[data-tone="ok"] { color: var(--verdict-tp); border-color: color-mix(in srgb, var(--verdict-tp) 45%, transparent); }
+.cvr-ibtn[data-tone="ok"]:hover { background: color-mix(in srgb, var(--verdict-tp) 14%, transparent); }
+.cvr-ibtn[data-tone="no"] { color: var(--verdict-error); border-color: color-mix(in srgb, var(--verdict-error) 40%, transparent); }
+.cvr-ibtn[data-tone="no"]:hover { background: color-mix(in srgb, var(--verdict-error) 12%, transparent); }
+.cvr-ibtn svg { pointer-events: none; }
+/* The waiting-for-approval list: each CVE with its Approve / Reject. */
+.pd-wait-list { display: contents; }
+.pd-wait {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 3px 2px 2px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card);
+}
+.pd-wait .cvr-ibtn { width: 20px; height: 20px; }
+.pd-wait-id {
+  all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  padding: 1px 6px; border-radius: 6px; font-size: 11.5px; color: var(--text-primary); font-variant-numeric: tabular-nums;
+}
+.pd-wait-id:hover { background: var(--bg-raise); }
+.pd-wait-id:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 1px; }
+.pd-wait-id .pd-src { font-size: 9.5px; padding: 0 4px; }
+.pd-approve-all { padding: 3px 10px; font-size: 11.5px; }
+.cvr-flag-box { border: 1px solid color-mix(in srgb, var(--verdict-error) 45%, transparent); border-radius: 8px; padding: 12px 14px; }
 
 /* Findings: auto-review toggle + agent validation chips */
 button.tri-chip.fx-toggle { cursor: pointer; font: inherit; }
