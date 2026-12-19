@@ -208,6 +208,20 @@ func pocdayProcess(job pocdayJob) {
 		logger.GetLogger().Infof("[POC-DAY] %s: run load failed: %v", job.CVE, err)
 		return
 	}
+	if flag := cveFlagOf(job.CVE); flag != nil {
+		// Flagged as a false positive / not valid: never scanned. A run caught
+		// mid-pipeline (a stale queue entry, a restart) is closed as skipped;
+		// any other run keeps its state, so unflagging brings it back as it was
+		// (a template waiting for approval waits again).
+		if run != nil && pocdayActive(run.Status) {
+			run.Status, run.Note = pocdaySkipped, cveFlagNote(flag)
+			if err := db.SavePocdayRun(run); err != nil {
+				logger.GetLogger().Infof("[POC-DAY] %s: save failed: %v", run.CVEID, err)
+			}
+		}
+		logger.GetLogger().Infof("[POC-DAY] %s: not run — %s", job.CVE, cveFlagNote(flag))
+		return
+	}
 	if run == nil {
 		run = &db.PocdayRun{CVEID: job.CVE, Status: pocdayQueued, QueuedAt: now.Unix()}
 	}
@@ -259,6 +273,15 @@ func pocdayProcess(job pocdayJob) {
 		return
 	}
 	pocdayRunTemplate(run, rec, tpl, prevStatus, quiet, save)
+}
+
+// pocdayActive reports whether a run status is mid-pipeline.
+func pocdayActive(status string) bool {
+	switch status {
+	case pocdayQueued, pocdayResolving, pocdayTargeting, pocdayRunning:
+		return true
+	}
+	return false
 }
 
 // pocdayResolveStep finds a template for the run (nil = the run was saved
@@ -576,9 +599,12 @@ func pocdayMaintain() {
 	for _, q := range queued {
 		busy[q] = true
 	}
+	// Flagged CVEs (false positive / not valid) get no retries, resumes or
+	// sweeps; their runs keep their state for when they are unflagged.
+	flagged := flaggedCVESet()
 	sweepLaunched := false
 	for _, r := range runs {
-		if busy[r.CVEID] {
+		if busy[r.CVEID] || flagged[r.CVEID] {
 			continue
 		}
 		age := now.Sub(time.Unix(r.QueuedAt, 0))
@@ -600,7 +626,7 @@ func pocdayMaintain() {
 			}
 		}
 	}
-	pocdayCatchUpLog(now, runs)
+	pocdayCatchUpLog(now, runs, flagged)
 }
 
 // pocdayRetryDelay backs retries off: 30m, 1h, 2h, 4h, 8h, then every 12h —
@@ -619,6 +645,9 @@ func pocdayRetryDelay(attempts int) time.Duration {
 // pocdayLaunchDeferredSweep starts the full-corpus sweep for an official
 // template the targeted pass already covered.
 func pocdayLaunchDeferredSweep(r *db.PocdayRun) bool {
+	if db.CVEFlagged(r.CVEID) {
+		return false // stays pending: it sweeps once the CVE is unflagged
+	}
 	raw, err := os.ReadFile(r.TemplatePath)
 	if err != nil {
 		r.SweepPending = false
@@ -651,8 +680,8 @@ func pocdayLaunchDeferredSweep(r *db.PocdayRun) bool {
 
 // pocdayCatchUpLog queues radar PoC-log entries that never got a run (PoCs
 // confirmed while the pipeline was off, or before it existed — only the last
-// 72h, never the historical log).
-func pocdayCatchUpLog(now time.Time, runs []*db.PocdayRun) {
+// 72h, never the historical log). Flagged CVEs are skipped.
+func pocdayCatchUpLog(now time.Time, runs []*db.PocdayRun, flagged map[string]bool) {
 	var log []pocScanLogEntry
 	if v, _ := db.GetSetting(cveRadarPoCLogKey); v != "" {
 		_ = json.Unmarshal([]byte(v), &log)
@@ -664,7 +693,7 @@ func pocdayCatchUpLog(now time.Time, runs []*db.PocdayRun) {
 	var want []string
 	for _, e := range log {
 		ts, err := time.Parse(time.RFC3339, e.SeenAt)
-		if err != nil || now.Sub(ts) > pocdayRetryTTL || have[e.CVE] {
+		if err != nil || now.Sub(ts) > pocdayRetryTTL || have[e.CVE] || flagged[strings.ToUpper(e.CVE)] {
 			continue
 		}
 		have[e.CVE] = true

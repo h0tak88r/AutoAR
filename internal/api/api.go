@@ -734,6 +734,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/pocday/:cve/approve", apiPocdayApprove)
 		apiGroup.POST("/pocday/:cve/reject", apiPocdayReject)
 		apiGroup.PUT("/pocday/settings", apiPocdaySettings)
+		// Approve all waiting CVE scans; flag a CVE as a false positive / not valid.
+		apiGroup.POST("/pocday/approve-all", apiPocdayApproveAll)
+		apiGroup.POST("/cves/:id/flag", apiFlagCVE)
+		apiGroup.DELETE("/cves/:id/flag", apiUnflagCVE)
 		apiGroup.GET("/scans", apiListScans)
 		apiGroup.GET("/scans/:id/results/summary", scanGate(apiScanResultsSummary))
 		apiGroup.GET("/scans/:id/results/files", scanGate(apiScanResultFiles))
