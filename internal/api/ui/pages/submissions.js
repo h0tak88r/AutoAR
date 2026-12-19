@@ -1,7 +1,7 @@
 /**
  * submissions.js: the Submissions view of the Findings tab.
  *
- * Every report the operator sent to HackerOne, Bugcrowd and YesWeHack, as the
+ * Every report the operator sent to HackerOne, Bugcrowd, YesWeHack and Cantina, as the
  * platform last described it. The server re-reads the platforms every 15
  * minutes (POST /api/submissions/sync runs it now). A Notion-style database:
  * views (Table, Board, By program, By platform), search and filters, sortable
@@ -14,8 +14,8 @@
   const icon = (n, s) => (typeof window.uiIcon === 'function' ? window.uiIcon(n, s) : '');
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
-  const PLATFORM = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack' };
-  const PLATFORM_SHORT = { h1: 'H1', bc: 'BC', ywh: 'YWH' };
+  const PLATFORM = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', cantina: 'Cantina' };
+  const PLATFORM_SHORT = { h1: 'H1', bc: 'BC', ywh: 'YWH', cantina: 'Cantina' };
   // Normalised status (db.PlatformStatuses) → label and the chip tone the
   // Tasks/Coverage status chips use.
   const STATUS = {

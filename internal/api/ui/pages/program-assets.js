@@ -6,7 +6,7 @@
 
   const PAGE_SIZE = 100;
   const PLATFORM_LABELS = {
-    h1: 'HackerOne', ywh: 'YesWeHack', bc: 'Bugcrowd', it: 'Intigriti',
+    h1: 'HackerOne', ywh: 'YesWeHack', bc: 'Bugcrowd', it: 'Intigriti', cantina: 'Cantina',
     ha: 'HackAdvisor', sa: 'bugbounty.sa', bizone: 'BI.ZONE', manual: 'Manual',
   };
   const TYPE_LABELS = {

@@ -42,6 +42,8 @@ func Canonical(platform string) string {
 		return "ywh"
 	case "sa", "bugbounty.sa", "bbsa":
 		return "sa"
+	case "cantina", "ct", "can":
+		return "cantina"
 	case "immunefi":
 		return "immunefi"
 	default:
@@ -58,6 +60,8 @@ func hasCreds(a Account) bool {
 		return true // no auth
 	case "ywh", "bc": // a JWT / session, or email+password to sign in (see BugcrowdSession)
 		return a.Token != "" || (a.Email != "" && a.Password != "")
+	case "cantina": // a Client-API Bearer key
+		return a.Token != ""
 	case "sa":
 		// bugbounty.sa publishes no API: the account is the operator's portal
 		// login, kept so program test credentials and the portal sign-in live
@@ -93,6 +97,8 @@ func envAccount(platform string) Account {
 		a.Email = strings.TrimSpace(os.Getenv("BBSA_EMAIL"))
 		a.Password = strings.TrimSpace(os.Getenv("BBSA_PASSWORD"))
 		a.TOTPSecret = strings.TrimSpace(os.Getenv("BBSA_TOTP_SECRET"))
+	case "cantina":
+		a.Token = strings.TrimSpace(os.Getenv("CANTINA_TOKEN"))
 	}
 	return a
 }
@@ -160,7 +166,7 @@ func MigrateEnvAccounts() {
 		backfillEnvTOTP()
 		return
 	}
-	for _, p := range []string{"h1", "bc", "it", "ywh", "sa"} {
+	for _, p := range []string{"h1", "bc", "it", "ywh", "sa", "cantina"} {
 		env := envAccount(p)
 		if !hasCreds(env) {
 			continue

@@ -18,7 +18,7 @@
  try { return localStorage.getItem('fx.showClosed') === '1'; } catch { return false; }
  }
  const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0, subs: false, subsCount: 0 };
- const PLATFORM_LABEL = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', bizone: 'BI.ZONE', immunefi: 'Immunefi', other: 'Other' };
+ const PLATFORM_LABEL = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', cantina: 'Cantina', bizone: 'BI.ZONE', immunefi: 'Immunefi', other: 'Other' };
  // A report link is rendered as a link only when it is http(s).
  const httpURL = (u) => (/^https?:\/\/[^\s"'<>`]+$/i.test(String(u || '').trim()) ? String(u).trim() : '');
  function reportLinkHTML(ref) {
@@ -1629,7 +1629,7 @@
  }
 
  // ── Add finding (manual) ───────────────────────────────────────────────
- const PLATFORMS = [['h1', 'HackerOne'], ['bc', 'Bugcrowd'], ['ywh', 'YesWeHack'], ['it', 'Intigriti'], ['bizone', 'BI.ZONE'], ['other', 'Other / private']];
+ const PLATFORMS = [['h1', 'HackerOne'], ['bc', 'Bugcrowd'], ['ywh', 'YesWeHack'], ['it', 'Intigriti'], ['cantina', 'Cantina'], ['bizone', 'BI.ZONE'], ['other', 'Other / private']];
  function addFinding() {
  document.getElementById('finding-form-modal')?.remove();
  const opener = document.activeElement;

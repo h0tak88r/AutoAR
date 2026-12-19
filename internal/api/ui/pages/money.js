@@ -572,7 +572,7 @@
 
   const PLATFORM_DISPLAY = {
     binance: 'Binance', bybit: 'Bybit', nsave: 'nsave', qnb: 'QNB',
-    h1: 'H1', ywh: 'YWH', bc: 'Bugcrowd', it: 'Intigriti',
+    h1: 'H1', ywh: 'YWH', bc: 'Bugcrowd', it: 'Intigriti', cantina: 'Cantina',
   };
 
   // platformDisplayOf keeps the ledger's Platform column consistent with the
@@ -710,6 +710,7 @@
     { key: 'ywh', label: 'YWH' },
     { key: 'bc', label: 'Bugcrowd' },
     { key: 'it', label: 'Intigriti' },
+    { key: 'cantina', label: 'Cantina' },
     { key: 'binance', label: 'Binance' },
     { key: 'bybit', label: 'Bybit' },
     { key: 'qnb', label: 'QNB' },
@@ -2083,7 +2084,7 @@
           <div class="money-field">
             <label for="money-tx-platform">Platform</label>
             <select id="money-tx-platform" name="platform">
-              ${['HackerOne', 'YesWeHack', 'Bugcrowd', 'Intigriti', 'Thndr', 'Bybit', 'Binance', 'nsave', 'QNB', 'Other']
+              ${['HackerOne', 'YesWeHack', 'Bugcrowd', 'Intigriti', 'Cantina', 'Thndr', 'Bybit', 'Binance', 'nsave', 'QNB', 'Other']
                 .map((v) => `<option value="${v}">${v}</option>`).join('')}
             </select>
           </div>
