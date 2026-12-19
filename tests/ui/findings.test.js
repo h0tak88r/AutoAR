@@ -154,6 +154,49 @@ test('confidence is clamped to 0-100 before it reaches a style attribute', async
   assert.doesNotMatch(html, /--w:9999/);
 });
 
+test('trafficFromEvidence pulls request/response/curl out of evidence JSON', () => {
+  const { win } = load([HOSTILE]);
+  const tf = win.FindingsPage.trafficFromEvidence;
+  // The object is built inside the VM realm, so compare fields, not identity.
+  const got = tf('{"request":"GET /x","response":"200 OK","curl":"curl x","body":"ignored"}');
+  assert.equal(got.request, 'GET /x');
+  assert.equal(got.response, '200 OK');
+  assert.equal(got.curl, 'curl x');
+  assert.ok(!('body' in got), 'non-traffic keys dropped');
+  assert.equal(tf('{"body":"just a match, no traffic"}'), null, 'no traffic keys → null');
+  assert.equal(tf('plain text evidence'), null, 'non-JSON → null');
+  assert.equal(tf(''), null);
+  assert.equal(tf('{"request":"   "}'), null, 'blank request is not traffic');
+  assert.equal(tf('["a","b"]'), null, 'array → null');
+});
+
+test('drawer shows captured traffic as replayable panes, inert', async () => {
+  const f = {
+    ...HOSTILE,
+    evidence: JSON.stringify({
+      request: `GET /x HTTP/1.1\r\nHost: x.example\r\nX-Evil: ${EVIL}\r\n\r\n`,
+      response: `HTTP/1.1 200 OK\r\n\r\n<img src=x onerror=alert(9)> secret-needle`,
+      curl: `curl -i 'https://x.example/x' -H 'X-Evil: ${EVIL}'`,
+    }),
+  };
+  const { win, created } = load([f]);
+  await win.FindingsPage.openDetail(7);
+  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  assertInert(html);
+  assert.ok(html.includes('Captured traffic'), 'section present');
+  assert.ok(html.includes('data-act="copy-curl"') && html.includes('data-act="copy-req"') && html.includes('data-act="copy-resp"'), 'copy buttons present');
+  assert.ok(html.includes('secret-needle'), 'response body shown');
+  assert.ok(html.includes('GET /x HTTP/1.1'), 'request line shown');
+});
+
+test('drawer omits captured traffic when evidence carries none', async () => {
+  const { win, created } = load([{ ...HOSTILE, evidence: '{"body":"just a matcher hit"}' }]);
+  await win.FindingsPage.openDetail(7);
+  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  assert.ok(!html.includes('Captured traffic'), 'no traffic section');
+  assert.ok(html.includes('Scanner evidence'), 'raw evidence blob still shown');
+});
+
 test('drawer shows evidence, AI reason and report as plain text', async () => {
   const { win, created } = load([HOSTILE]);
   await win.FindingsPage.openDetail(7);

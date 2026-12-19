@@ -1259,6 +1259,21 @@
  }
 
  // ── Detail drawer ──────────────────────────────────────────────────────
+ // trafficFromEvidence reads the captured request/response/curl out of a
+ // finding's evidence JSON (nuclei stores exactly these keys; the MCP
+ // create_finding/update_finding tools let an agent set them too). Returns
+ // null when the evidence is plain text or carries none of them, so the drawer
+ // shows the raw evidence blob instead.
+ function trafficFromEvidence(raw) {
+ if (!raw) return null;
+ let o;
+ try { o = JSON.parse(raw); } catch (_) { return null; }
+ if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+ const pick = (k) => (typeof o[k] === 'string' && o[k].trim() ? o[k] : '');
+ const request = pick('request'); const response = pick('response'); const curl = pick('curl');
+ return (request || response || curl) ? { request, response, curl } : null;
+ }
+
  async function openDetail(id) {
  let f;
  try {
@@ -1274,6 +1289,15 @@
  const a = f.ai || {};
  let evidence = '';
  try { evidence = f.evidence ? JSON.stringify(JSON.parse(f.evidence), null, 2) : ''; } catch (_) { evidence = f.evidence || ''; }
+ const traffic = trafficFromEvidence(f.evidence);
+ const trafficBlock = traffic
+ ? `<section class="tri-sec"><h3>Captured traffic</h3>
+ <p class="tri-why fx-muted">The request and response that prove this finding — replay them to reproduce it.</p>
+ ${traffic.curl ? `<div class="tri-code"><div class="tri-code-bar"><span>Reproduce · curl</span><span><button type="button" class="btn btn-secondary" data-act="copy-curl">Copy</button></span></div><pre>${esc(traffic.curl)}</pre></div>` : ''}
+ ${traffic.request ? `<div class="tri-code"><div class="tri-code-bar"><span>Request</span><span><button type="button" class="btn btn-secondary" data-act="copy-req">Copy</button></span></div><pre>${esc(traffic.request)}</pre></div>` : ''}
+ ${traffic.response ? `<div class="tri-code"><div class="tri-code-bar"><span>Response</span><span><button type="button" class="btn btn-secondary" data-act="copy-resp">Copy</button></span></div><pre>${esc(traffic.response)}</pre></div>` : ''}
+ </section>`
+ : '';
  const meta = (k, val) => `<div><dt>${k}</dt><dd>${val}</dd></div>`;
  const report = f.report_md || '';
  const draft = !report && a.report_md ? a.report_md : '';
@@ -1322,6 +1346,7 @@
  : `<p class="tri-why fx-muted">${a.status === 'human' ? 'You labelled this without an AI review.' : 'Not reviewed by the AI yet.'}</p>`}
  </section>
  <section class="tri-sec"><h3>Agent validation</h3>${validationBlock(f.validation)}</section>
+ ${trafficBlock}
  <section class="tri-sec"><h3>Report</h3>${reportBlock}</section>
  <section class="tri-sec"><h3>Platform &amp; collaborators</h3><div id="fx-collab">${collabSectionHTML(f, (collabOf(f).collaborators || []).map((p) => ({ ...p })))}</div></section>
  ${f.notes ? `<section class="tri-sec"><h3>Evidence</h3><p class="tri-why">${esc(f.notes)}</p></section>` : ''}
@@ -1427,6 +1452,11 @@
  if (act === 'close') close();
  else if (act === 'copy') {
  try { await window.copyToClipboard(report || draft); window.showToast('success', 'Copied', 'Report copied.'); }
+ catch (err) { window.showToast('error', 'Copy failed', err.message || String(err)); }
+ } else if (act === 'copy-curl' || act === 'copy-req' || act === 'copy-resp') {
+ const val = traffic && (act === 'copy-curl' ? traffic.curl : act === 'copy-req' ? traffic.request : traffic.response);
+ const what = act === 'copy-curl' ? 'curl' : act === 'copy-req' ? 'Request' : 'Response';
+ try { await window.copyToClipboard(val || ''); window.showToast('success', 'Copied', `${what} copied.`); }
  catch (err) { window.showToast('error', 'Copy failed', err.message || String(err)); }
  } else if (act === 'report') { close(); openReport(f.id); }
        else if (act === 'review') { btn.disabled = true; btn.textContent = 'Reviewing…'; if (await aiReview(f.id)) refresh(); else { btn.disabled = false; btn.textContent = 'AI review'; } }
@@ -2002,5 +2032,5 @@ Report: https://yeswehack.com/reports/12345
  window.loadFindingsPage = loadFindingsPage;
  window.loadTriage = loadFindingsPage; // old /triage deep links and callers
  window.triageScan = triageScan;
- window.FindingsPage = { collabTags, collabSectionHTML, collabsHTML, sharesOf, money, PSTATUS, loadFindingsPage, openDetail, bulkAddFindings, openAccountsCard, programRef, focusScan, focusProgram, focusTarget, triageScan, importScan, openReport, aiInfo, goToPage, editReportLink, setStatus, setStage, submitFinding, remind, editRemind, remindSelect, bulkRemind, deleteOne, bulkDelete, deleteFiltered, activeFilter, applyProgramSearch, renderComments, loadComments, render: () => render(document.getElementById('fx-results')), state };
+ window.FindingsPage = { collabTags, collabSectionHTML, collabsHTML, sharesOf, money, PSTATUS, trafficFromEvidence, loadFindingsPage, openDetail, bulkAddFindings, openAccountsCard, programRef, focusScan, focusProgram, focusTarget, triageScan, importScan, openReport, aiInfo, goToPage, editReportLink, setStatus, setStage, submitFinding, remind, editRemind, remindSelect, bulkRemind, deleteOne, bulkDelete, deleteFiltered, activeFilter, applyProgramSearch, renderComments, loadComments, render: () => render(document.getElementById('fx-results')), state };
 })();
