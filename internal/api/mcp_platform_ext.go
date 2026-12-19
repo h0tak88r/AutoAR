@@ -1,0 +1,239 @@
+package api
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+// This file folds several Monitor-page-adjacent and program-workflow features
+// into existing MCP umbrellas (corpus, coverage, programs, review_findings) so
+// the advertised tool count stays small. Each function is a thin wrapper over
+// the same db/handler logic the dashboard uses.
+
+// ───────────────────────── corpus: domains / subdomains ─────────────────────
+
+func mcpListDomains() map[string]any {
+	rows, err := db.ListDomainsWithCounts()
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(rows))
+}
+
+func mcpListSubdomains(getStr func(string) string, getBool func(string) (bool, bool)) map[string]any {
+	domain := getStr("domain")
+	if domain == "" {
+		return mcpErr(fmt.Errorf("domain is required (corpus subdomains)"))
+	}
+	if live, ok := getBool("live"); ok && live {
+		rows, err := db.ListLiveSubdomains(domain)
+		if err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(mcpJSON(rows))
+	}
+	subs, err := db.ListSubdomains(domain)
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(map[string]any{"domain": domain, "count": len(subs), "subdomains": subs}))
+}
+
+// ───────────────────────── coverage: map / resolve / skip ───────────────────
+
+func mcpCoverageMap(role string, getStr func(string) string) map[string]any {
+	view, err := buildCoverageMap(getStr("platform"), firstNonEmptyStr(getStr("handle"), getStr("program")),
+		getStr("target"), role != mcpRoleAdmin)
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(view))
+}
+
+// mcpCoverageResolve clears a blocked cell (agents then retry it); mcpCoverageSkip
+// marks an open cell won't-do. Both mirror the coverage_map_api handlers.
+func mcpCoverageResolve(getStr func(string) string, getInt func(string, int) int) map[string]any {
+	id := int64(getInt("id", 0))
+	if id <= 0 {
+		return mcpErr(fmt.Errorf("id is required (coverage resolve)"))
+	}
+	cell, err := db.GetHuntCoverage(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	if cell == nil {
+		return mcpErr(fmt.Errorf("cell %d not found", id))
+	}
+	if cell.Result != db.CoverageBlocked {
+		return mcpErr(fmt.Errorf("only a blocked cell can be resolved (this one is %s)", cell.Result))
+	}
+	detail := "Unblocked by mcp"
+	if n := getStr("note"); n != "" {
+		detail += ": " + n
+	}
+	if cell.Detail != "" {
+		detail += " (was blocked: " + cell.Detail + ")"
+	}
+	row, _, err := db.RecordHuntCoverage(db.HuntCoverage{
+		Host: cell.Host, Area: cell.Area, Class: cell.Class, Result: db.CoverageRetry, Detail: detail,
+		Program: cell.Program, Platform: cell.Platform, Source: "mcp", Agent: "mcp", Session: cell.Session,
+	})
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(row))
+}
+
+func mcpCoverageSkip(getStr func(string) string, getInt func(string, int) int) map[string]any {
+	id := int64(getInt("id", 0))
+	if id <= 0 {
+		return mcpErr(fmt.Errorf("id is required (coverage skip)"))
+	}
+	cell, err := db.GetHuntCoverage(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	if cell == nil {
+		return mcpErr(fmt.Errorf("cell %d not found", id))
+	}
+	switch cell.Result {
+	case db.CoverageBlocked, db.CoverageRetry, db.CoveragePartial:
+	default:
+		return mcpErr(fmt.Errorf("only an open cell (blocked, retry, in progress) can be skipped (this one is %s)", cell.Result))
+	}
+	detail := "Won't do — mcp"
+	if n := getStr("note"); n != "" {
+		detail += ": " + n
+	}
+	if cell.Detail != "" {
+		detail += " (was " + cell.Result + ": " + cell.Detail + ")"
+	}
+	row, _, err := db.RecordHuntCoverage(db.HuntCoverage{
+		Host: cell.Host, Area: cell.Area, Class: cell.Class, Result: db.CoverageSkipped, Detail: detail,
+		Program: cell.Program, Platform: cell.Platform, Source: "mcp", Agent: "mcp", Session: cell.Session,
+	})
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(row))
+}
+
+// ───────────────────────── programs: decisions / intel ──────────────────────
+
+func mcpProgramDecisions(getStr func(string) string) map[string]any {
+	rows, err := db.ListAllProgramDecisions()
+	if err != nil {
+		return mcpErr(err)
+	}
+	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	if platform != "" || program != "" {
+		filtered := rows[:0]
+		for _, d := range rows {
+			if platform != "" && strings.ToLower(d.Platform) != platform {
+				continue
+			}
+			if program != "" && !strings.EqualFold(d.Program, program) {
+				continue
+			}
+			filtered = append(filtered, d)
+		}
+		rows = filtered
+	}
+	return mcpText(mcpJSON(rows))
+}
+
+func mcpProgramAddDecision(getStr func(string) string) map[string]any {
+	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	decision := strings.TrimSpace(strings.ToLower(getStr("decision")))
+	reason := strings.TrimSpace(getStr("reason"))
+	if platform == "" || program == "" {
+		return mcpErr(fmt.Errorf("platform and program are required (programs add_decision)"))
+	}
+	if !db.ValidProgramDecision(decision) {
+		return mcpErr(fmt.Errorf("decision is invalid (programs add_decision)"))
+	}
+	if reason == "" {
+		return mcpErr(fmt.Errorf("reason is required (programs add_decision): one honest sentence"))
+	}
+	d := db.ProgramDecision{
+		Platform: platform, Program: program, ProgramName: getStr("program_name"),
+		Decision: decision, ReasonCode: getStr("reason_code"), Reason: reason,
+		Evidence: getStr("evidence"), DecidedBy: "mcp", DecidedAt: time.Now().UTC().Unix(), Source: "mcp",
+	}
+	if err := db.CreateProgramDecision(d); err != nil {
+		return mcpErr(err)
+	}
+	mcpAudit("program_add_decision", platform+"|"+program, decision)
+	return mcpText(fmt.Sprintf("decision recorded: %s|%s → %s", platform, program, decision))
+}
+
+func mcpProgramIntel(getStr func(string) string) map[string]any {
+	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	if platform != "" && program != "" {
+		pi, err := db.GetProgramIntel(platform, program)
+		if err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(mcpJSON(pi))
+	}
+	rows, err := db.ListProgramIntel()
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(rows))
+}
+
+func mcpProgramSetIntel(getStr func(string) string, args map[string]any) map[string]any {
+	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	if platform == "" || program == "" {
+		return mcpErr(fmt.Errorf("platform and program are required (programs set_intel)"))
+	}
+	labels := []string{}
+	if raw, ok := args["labels"].([]any); ok {
+		for _, x := range raw {
+			if s, ok := x.(string); ok && strings.TrimSpace(s) != "" {
+				labels = append(labels, strings.TrimSpace(s))
+			}
+		}
+	}
+	pi := db.ProgramIntel{
+		Platform: platform, Program: program, ProgramName: getStr("program_name"),
+		Labels: labels, Note: getStr("note"), UpdatedBy: "mcp",
+	}
+	if _, err := db.UpsertProgramIntel(pi); err != nil {
+		return mcpErr(err)
+	}
+	mcpAudit("program_set_intel", platform+"|"+program, strings.Join(labels, ","))
+	return mcpText(fmt.Sprintf("intel saved: %s|%s (labels: %s)", platform, program, strings.Join(labels, ", ")))
+}
+
+// ───────────────────────── review_findings: submissions ─────────────────────
+
+// mcpListSubmissions lists platform submissions. A member sees everything but
+// the bounty amount (the dashboard hides it from members too).
+func mcpListSubmissions(role string, getStr func(string) string) map[string]any {
+	rows, err := db.ListPlatformSubmissions()
+	if err != nil {
+		return mcpErr(err)
+	}
+	platform := strings.TrimSpace(strings.ToLower(getStr("platform")))
+	status := strings.TrimSpace(strings.ToLower(getStr("status")))
+	out := make([]db.PlatformSubmission, 0, len(rows))
+	for _, s := range rows {
+		if platform != "" && strings.ToLower(s.Platform) != platform {
+			continue
+		}
+		if status != "" && strings.ToLower(s.Status) != status {
+			continue
+		}
+		if role != mcpRoleAdmin {
+			s.Bounty = 0
+			s.Currency = ""
+		}
+		out = append(out, s)
+	}
+	return mcpText(fmt.Sprintf("%d submission(s):\n%s", len(out), mcpJSON(out)))
+}

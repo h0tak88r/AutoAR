@@ -12,9 +12,9 @@ import (
 )
 
 var mcpTasksTool = mcpTool{Name: "tasks",
-	Description: "Tasks board: plain to-do tasks (kind=task) and hunting engagements (kind=engagement: a program you work, with platform, program URL and a methodology checklist). Both have status, notes and linked findings. action=list (compact board; optional kind=task|engagement, status=not_started|in_progress|on_hold|done, q=text) | get (one engagement to continue: id = the engagement id, or platform|program such as h1|acme; returns the card with its notes timeline, checklist and resolved findings, plus coverage: the cells still open — retry, blocked, in progress — and the live hosts nobody tested) | add_step (id or platform|program + text, or checklist[] for several: append steps to the checklist, keeping the rest; makes the program's card if it has none) | add (name required; kind defaults to engagement — pass kind=task for a to-do, which starts with no checklist; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (id + any of name, platform, program_url, status, priority, start_date, due_date, tags, finding_ids, checklist — finding_ids and checklist replace the list; steps kept by text stay ticked) | note (id or platform|program, text: append a note; makes the program's card if it has none) | link (id, ids: link more findings, keeping existing links) | check (id or platform|program, item = step number, id or text; done=false unticks). Continuing an engagement from another session: get it, work the unticked steps and the open cells, record each test with coverage action=record, tick steps with check, add what you plan with add_step and log progress with note.",
+	Description: "Tasks board: plain to-do tasks (kind=task) and hunting engagements (kind=engagement: a program you work, with platform, program URL and a methodology checklist). Both have status, notes and linked findings. action=list (compact board; optional kind=task|engagement, status=not_started|in_progress|on_hold|done, q=text) | get (one engagement to continue: id = the engagement id, or platform|program such as h1|acme; returns the card with its notes timeline, checklist and resolved findings, plus coverage: the cells still open — retry, blocked, in progress — and the live hosts nobody tested) | add_step (id or platform|program + text, or checklist[] for several: append steps to the checklist, keeping the rest; makes the program's card if it has none) | add (name required; kind defaults to engagement — pass kind=task for a to-do, which starts with no checklist; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (id + any of name, platform, program_url, status, priority, start_date, due_date, tags, finding_ids, checklist — finding_ids and checklist replace the list; steps kept by text stay ticked) | note (id or platform|program, text: append a note; makes the program's card if it has none) | link (id, ids: link more findings, keeping existing links) | check (id or platform|program, item = step number, id or text; done=false unticks) | delete (id: remove a task or engagement card for good). Continuing an engagement from another session: get it, work the unticked steps and the open cells, record each test with coverage action=record, tick steps with check, add what you plan with add_step and log progress with note.",
 	InputSchema: obj(map[string]any{
-		"action":      strProp("list | get | add | update | note | link | check | add_step"),
+		"action":      strProp("list | get | add | update | note | link | check | add_step | delete"),
 		"kind":        strProp("task | engagement (add, update; filter for list)"),
 		"id":          strProp("engagement id (get, update, note, link, check, add_step); get, note, check and add_step also take platform|program, e.g. h1|acme"),
 		"q":           strProp("text filter on name, platform, URL and tags (action=list)"),
@@ -376,6 +376,20 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		return mcpText(mcpJSON(map[string]any{"ok": true, "id": e.ID, "finding_ids": e.FindingIDs}))
+	case "tasks_delete":
+		// Deleting a task/engagement is admin-only (dashboard policy: a member
+		// MCP token cannot delete tasks), even though the rest of tasks is open.
+		if role != mcpRoleAdmin {
+			return mcpErr(taskBad("deleting a task or engagement needs an admin token"))
+		}
+		id := getStr("id")
+		if id == "" {
+			return mcpErr(taskBad("id is required: the task or engagement to delete"))
+		}
+		if err := taskDelete(id); err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(mcpJSON(map[string]any{"ok": true, "id": id, "deleted": true}))
 	}
 	return mcpErr(taskBad("unknown tasks action"))
 }
