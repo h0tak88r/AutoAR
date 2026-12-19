@@ -271,11 +271,13 @@ var mcpTools = []mcpTool{
 			"notes":      strProp("free note"),
 		})},
 	{Name: "review_findings",
-		Description: "Have the AI look at findings, or sync platform reports. action=ai: the quick model review of ONE finding now (id; uses one unit of the daily budget). action=agent: the tool-backed agent validation of one or many (ids, max 25). action=sync: pull submitted reports from all configured H1/YWH accounts and import them as findings (no args needed).",
+		Description: "Have the AI look at findings, sync platform reports, or list submissions. action=ai: the quick model review of ONE finding now (id; uses one unit of the daily budget). action=agent: the tool-backed agent validation of one or many (ids, max 25). action=sync: pull submitted reports from all configured H1/YWH accounts and import them as findings (no args needed). action=submissions: list tracked platform submissions (optional platform, status filters; members do not see bounty amounts).",
 		InputSchema: obj(map[string]any{
-			"action": strProp("ai | agent | sync"),
-			"id":     intProp("finding id (action=ai)"),
-			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids (action=agent, max 25)"},
+			"action":   strProp("ai | agent | sync | submissions"),
+			"id":       intProp("finding id (action=ai)"),
+			"ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids (action=agent, max 25)"},
+			"platform": strProp("h1 | bc | ywh filter (action=submissions)"),
+			"status":   strProp("status filter (action=submissions)"),
 		}, "action")},
 	{Name: "money",
 		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due).",
@@ -345,17 +347,29 @@ var mcpTools = []mcpTool{
 			"all":    boolProp("mark every unread read (action=read)"),
 		}, "action")},
 	{Name: "monitor_targets",
-		Description: "Subdomain monitor targets (the Monitor page). action=list | add (domain, optional interval_seconds default 86400, optional monitor_js) | remove (domain).",
+		Description: "Monitor page, all five daemons. kind=subdomain (default) | port | hunter (track a HackerOne username's new resolved reports + reputation) | url (page-change watch) | js (JS-file watch per domain). action=list | add | remove | pause | resume | run (js) | files (js) | changes (kind-independent recent-change feed, optional domain + limit). add/resume mark the target running and start its daemon unless start=false. add args by kind: subdomain{domain, interval_seconds=86400, monitor_js}; port{target, interval_seconds=43200 (6/12/24h only), include_subdomains, top_ports}; hunter{username, interval_seconds=3600}; url{url, strategy=hash|regex, pattern}; js{domain, interval_seconds=86400, threads}. remove: subdomain by domain or id, url by url or id, port/hunter/js by id. pause/resume: by id (not js).",
 		InputSchema: obj(map[string]any{
-			"action":           strProp("list | add | remove"),
-			"domain":           strProp("root domain (action=add/remove)"),
-			"interval_seconds": intProp("check interval (action=add; default 86400)"),
-			"monitor_js":       boolProp("also watch JS files (action=add)"),
+			"action":             strProp("list | add | remove | pause | resume | run | files | changes"),
+			"kind":               strProp("subdomain (default) | port | hunter | url | js"),
+			"id":                 intProp("target id (remove/pause/resume/run/files; port, hunter & js always use id)"),
+			"domain":             strProp("root domain (kind=subdomain/js add; kind=subdomain remove; action=changes filter)"),
+			"target":             strProp("domain/host/ip (kind=port add)"),
+			"username":           strProp("HackerOne username (kind=hunter add)"),
+			"url":                strProp("page URL (kind=url add/remove)"),
+			"strategy":           strProp("hash | regex (kind=url add; default hash)"),
+			"pattern":            strProp("regex pattern (kind=url add, strategy=regex)"),
+			"interval_seconds":   intProp("check interval (action=add)"),
+			"threads":            intProp("httpx threads (kind=js add; default 20)"),
+			"monitor_js":         boolProp("also watch JS files (kind=subdomain add)"),
+			"include_subdomains": boolProp("scan subdomains too (kind=port add)"),
+			"top_ports":          strProp("naabu top-ports spec (kind=port add)"),
+			"start":              boolProp("add/resume: start the daemon now (default true)"),
+			"limit":              intProp("max rows (action=list/changes)"),
 		}, "action")},
 	{Name: "programs",
-		Description: "Bug-bounty programs in the catalog. action=info (everything to hunt one program: scope, corpus subdomains, recent findings, HoF intel, your test creds redacted, live policy — platform h1|bc|ywh|it|sa + handle) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion).",
+		Description: "Bug-bounty programs in the catalog. action=info (everything to hunt one program: scope, corpus subdomains, recent findings, HoF intel, your test creds redacted, live policy — platform h1|bc|ywh|it|sa + handle) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion) | decisions (hunt/skip decisions, optional platform+program filter) | add_decision (record one: platform, program, decision, reason; optional reason_code/evidence/program_name) | intel (program intel labels/notes; platform+program for one, else all) | set_intel (platform, program, labels[], note).",
 		InputSchema: obj(map[string]any{
-			"action":        strProp("info | add | accounts | refresh_sa"),
+			"action":        strProp("info | add | accounts | refresh_sa | decisions | add_decision | intel | set_intel"),
 			"platform":      strProp("h1 | bc | ywh | it | sa"),
 			"handle":        strProp("program handle/slug"),
 			"program":       strProp("instead of platform+handle: \"h1 <handle>\" (the label findings show), or the handle with platform set"),
@@ -366,6 +380,13 @@ var mcpTools = []mcpTool{
 			"out_of_scope":  strArrProp("excluded entries (action=add)"),
 			"offers_bounty": boolProp("paid program, default true (action=add)"),
 			"check":         boolProp("probe each account live and persist (action=accounts; h1/ywh only)"),
+			"decision":      strProp("the decision slug (action=add_decision)"),
+			"reason":        strProp("one honest sentence (action=add_decision)"),
+			"reason_code":   strProp("machine class, e.g. vdp_no_bounty (action=add_decision)"),
+			"evidence":      strProp("finding ids / report refs / URLs (action=add_decision)"),
+			"program_name":  strProp("display name (action=add_decision/set_intel)"),
+			"labels":        strArrProp("intel labels (action=set_intel)"),
+			"note":          strProp("intel note (action=set_intel)"),
 		}, "action")},
 	{Name: "cves",
 		Description: "The CVE radar. action=lookup (one tracked CVE: CVSS, vector, CWE, PoC links, template/sweep state — cve) | list (tracked CVEs newest-first; filters q, poc, run=never|active|tried|ran, min_cvss, limit, offset) | actionable (PoC-confirmed web-reachable CVEs with no template and no sweep yet — the PoC-runner worklist; limit) | mark (admin: set a CVE's run state by hand — cve, mark=ran after you tested it yourself, never to put it back on the worklist, auto to go back to what the runs say).",
@@ -381,18 +402,24 @@ var mcpTools = []mcpTool{
 			"offset":   intProp("rows to skip (action=list)"),
 		}, "action")},
 	{Name: "corpus",
-		Description: "The recon corpus. action=assets (newest discovered assets in the last N hours — hours default 168, limit) | ports (open ports known for a host — host substring) | filter (live hosts matching a tech/URL substring, the PoC-runner target selector — pattern like joomla/splunk//com_os_cck/, limit; returns urls + fingerprints).",
+		Description: "The recon corpus. action=assets (newest discovered assets in the last N hours — hours default 168, limit) | ports (open ports known for a host — host substring) | filter (live hosts matching a tech/URL substring, the PoC-runner target selector — pattern like joomla/splunk//com_os_cck/, limit; returns urls + fingerprints) | domains (root domains with subdomain/live counts) | subdomains (all known subdomains of a domain; live=true returns live hosts with status).",
 		InputSchema: obj(map[string]any{
-			"action":  strProp("assets | ports | filter"),
+			"action":  strProp("assets | ports | filter | domains | subdomains"),
 			"hours":   intProp("lookback window (action=assets; default 168)"),
 			"limit":   intProp("max rows"),
 			"host":    strProp("hostname substring (action=ports)"),
 			"pattern": strProp("tech/URL substring (action=filter)"),
+			"domain":  strProp("root domain (action=subdomains)"),
+			"live":    boolProp("only live hosts, with status (action=subdomains)"),
 		}, "action")},
 	{Name: "coverage",
-		Description: "Hunt coverage — what has been tested where, so work is not repeated and gaps are visible; the operator watches it live on the dashboard's Coverage map. One cell is (host, area, class) with a result: clean (tested, nothing there) | finding | partial (started, not finished) | blocked (give reason, one of account | second-account | mfa | waf | captcha | payment | operator | tool | other, and the rest in detail — a blocked row without a reason is refused) | retry (the operator cleared the blocker: test it again) | skipped (the operator decided not to test it: leave it alone). action=record (rows[], max 300 — record a cell as partial when you start it and its result when you finish, including what came back clean; reporting a cell again counts a run, and partial/blocked never replace a stored clean/finding) | todo (cells that need work for a target or program: retry first, then partial, then blocked) | list (cells, most recent first; filters target, host, class, result, program, session) | summary (per host: which classes were tested and how each went; same filters) | gaps (target = a root domain in the corpus: its live hosts nothing was tested on, plus for each class in classes[] the hosts with no clean/finding cell).",
+		Description: "Hunt coverage — what has been tested where, so work is not repeated and gaps are visible; the operator watches it live on the dashboard's Coverage map. One cell is (host, area, class) with a result: clean (tested, nothing there) | finding | partial (started, not finished) | blocked (give reason, one of account | second-account | mfa | waf | captcha | payment | operator | tool | other, and the rest in detail — a blocked row without a reason is refused) | retry (the operator cleared the blocker: test it again) | skipped (the operator decided not to test it: leave it alone). action=record (rows[], max 300 — record a cell as partial when you start it and its result when you finish, including what came back clean; reporting a cell again counts a run, and partial/blocked never replace a stored clean/finding) | todo (cells that need work for a target or program: retry first, then partial, then blocked) | list (cells, most recent first; filters target, host, class, result, program, session) | summary (per host: which classes were tested and how each went; same filters) | gaps (target = a root domain in the corpus: its live hosts nothing was tested on, plus for each class in classes[] the hosts with no clean/finding cell) | map (the Coverage-map view for a program: platform + handle, or target) | resolve (clear a blocked cell by id so agents retry it; optional note) | skip (mark an open cell won't-do by id; optional note).",
 		InputSchema: obj(map[string]any{
-			"action": strProp("record | list | summary | gaps | todo"),
+			"action":   strProp("record | list | summary | gaps | todo | map | resolve | skip"),
+			"id":       intProp("cell id (action=resolve/skip)"),
+			"note":     strProp("why unblocked / won't-do (action=resolve/skip)"),
+			"platform": strProp("program platform (action=map)"),
+			"handle":   strProp("program handle (action=map)"),
 			"rows": map[string]any{"type": "array", "description": "cells to record (action=record)",
 				"items": obj(map[string]any{
 					"host":   strProp("host that was tested (a URL is reduced to its hostname)"),
@@ -494,18 +521,23 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"monitor_targets": {
 		"list": "list_monitor_targets", "add": "add_monitor_target", "remove": "remove_monitor_target",
+		"pause": "pause_monitor_target", "resume": "resume_monitor_target",
+		"run": "run_monitor_target", "files": "files_monitor_target", "changes": "monitor_changes",
 	},
 	"programs": {
 		"info": "program_info", "add": "add_program", "accounts": "program_accounts", "refresh_sa": "sa_refresh_programs",
+		"decisions": "program_decisions", "add_decision": "program_add_decision", "intel": "program_intel", "set_intel": "program_set_intel",
 	},
 	"cves": {
 		"lookup": "cve_lookup", "list": "list_cves", "actionable": "actionable_cves", "mark": "mark_cve",
 	},
 	"corpus": {
 		"assets": "discovered_assets", "ports": "port_lookup", "filter": "corpus_filter",
+		"domains": "list_domains", "subdomains": "list_subdomains",
 	},
 	"coverage": {
 		"record": "record_coverage", "list": "list_coverage", "summary": "coverage_summary", "gaps": "coverage_gaps", "todo": "coverage_todo",
+		"map": "coverage_map", "resolve": "coverage_resolve", "skip": "coverage_skip",
 	},
 	"found_secrets": {
 		"add": "add_found_secret", "list": "list_found_secrets", "reveal": "reveal_found_secret",
@@ -520,6 +552,7 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"review_findings": {
 		"ai": "ai_review_finding", "agent": "validate_findings", "sync": "sync_platform_reports",
+		"submissions": "list_submissions",
 	},
 	"money": {
 		"overview": "money_overview", "sync": "money_sync", "accounts": "money_accounts",
@@ -530,7 +563,7 @@ var mcpAliases = map[string]map[string]string{
 	"tasks": {
 		"list": "tasks_list", "get": "tasks_get", "add": "tasks_add",
 		"update": "tasks_update", "note": "tasks_note", "link": "tasks_link_findings", "check": "tasks_check",
-		"add_step": "tasks_add_step",
+		"add_step": "tasks_add_step", "delete": "tasks_delete",
 	},
 }
 
@@ -990,6 +1023,26 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpCoverageGaps(args)
 	case "coverage_todo":
 		return mcpCoverageTodo(args)
+	case "coverage_map":
+		return mcpCoverageMap(role, getStr)
+	case "coverage_resolve":
+		return mcpCoverageResolve(getStr, getInt)
+	case "coverage_skip":
+		return mcpCoverageSkip(getStr, getInt)
+	case "list_domains":
+		return mcpListDomains()
+	case "list_subdomains":
+		return mcpListSubdomains(getStr, func(k string) (bool, bool) { b, ok := args[k].(bool); return b, ok })
+	case "program_decisions":
+		return mcpProgramDecisions(getStr)
+	case "program_add_decision":
+		return mcpProgramAddDecision(getStr)
+	case "program_intel":
+		return mcpProgramIntel(getStr)
+	case "program_set_intel":
+		return mcpProgramSetIntel(getStr, args)
+	case "list_submissions":
+		return mcpListSubmissions(role, getStr)
 	case "add_found_secret":
 		return mcpAddFoundSecret(args)
 	case "list_found_secrets":
@@ -1114,34 +1167,21 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(res))
 
 	case "list_monitor_targets":
-		targets, err := db.ListSubdomainMonitorTargets()
-		if err != nil {
-			return mcpErr(err)
-		}
-		return mcpText(mcpJSON(targets))
-
+		return mcpMonitorTargets("list", args)
 	case "add_monitor_target":
-		domain := getStr("domain")
-		if domain == "" {
-			return mcpErr(fmt.Errorf("domain is required"))
-		}
-		interval := getInt("interval_seconds", 86400)
-		if interval < 300 {
-			interval = 300
-		}
-		if err := db.AddSubdomainMonitorTarget(domain, interval, 100, true, getStr("monitor_js") == "true"); err != nil {
-			return mcpErr(err)
-		}
-		return mcpText("monitor target added: " + domain)
-
+		return mcpMonitorTargets("add", args)
 	case "remove_monitor_target":
-		if getStr("domain") == "" {
-			return mcpErr(fmt.Errorf("domain is required"))
-		}
-		if err := db.RemoveSubdomainMonitorTarget(getStr("domain")); err != nil {
-			return mcpErr(err)
-		}
-		return mcpText("monitor target removed")
+		return mcpMonitorTargets("remove", args)
+	case "pause_monitor_target":
+		return mcpMonitorTargets("pause", args)
+	case "resume_monitor_target":
+		return mcpMonitorTargets("resume", args)
+	case "run_monitor_target":
+		return mcpMonitorTargets("run", args)
+	case "files_monitor_target":
+		return mcpMonitorTargets("files", args)
+	case "monitor_changes":
+		return mcpMonitorTargets("changes", args)
 
 	case "cancel_scan":
 		if err := CancelScanByID(getStr("scan_id")); err != nil {
@@ -1209,8 +1249,12 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(res))
 	case "money_statement_status":
 		return mcpText(mcpJSON(map[string]any{"qnb": moneyQNBStatus(time.Now().UTC())}))
-	case "tasks_list", "tasks_get", "tasks_add", "tasks_update", "tasks_note", "tasks_link_findings", "tasks_check", "tasks_add_step":
+	case "tasks_list", "tasks_get", "tasks_add", "tasks_update", "tasks_note", "tasks_link_findings", "tasks_check", "tasks_add_step", "tasks_delete":
 		return mcpTasksCallRole(role, name, args)
+	case "report_templates":
+		return mcpReportTemplates(getStr("action"), args)
+	case "admin":
+		return mcpAdmin(getStr("action"), args)
 	case "money_overview":
 		accts, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey)
 		if err != nil {
