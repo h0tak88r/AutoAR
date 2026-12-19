@@ -298,3 +298,40 @@ http:
 		t.Fatalf("sandboxed run reached a loopback target (%d hits) — local network not restricted", got)
 	}
 }
+
+// TestBuildEngineExcludesInfoTemplates proves buildEngine never loads an
+// info-severity template: a dir holding one info and one high template must
+// compile to exactly the high one.
+func TestBuildEngineExcludesInfoTemplates(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a real nuclei engine")
+	}
+	dir := t.TempDir()
+	tpl := func(id, sev string) string {
+		return "id: " + id + "\ninfo:\n  name: " + id + "\n  author: autoar\n  severity: " + sev +
+			"\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        words:\n          - \"x\"\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "info.yaml"), []byte(tpl("autoar-info-tpl", "info")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "high.yaml"), []byte(tpl("autoar-high-tpl", "high")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := buildEngine(context.Background(), dir,
+		nucleiSDK.DisableUpdateCheck(),
+		nucleiSDK.WithVerbosity(nucleiSDK.VerbosityOptions{Silent: true}),
+		nucleiSDK.WithTemplatesOrWorkflows(nucleiSDK.TemplateSources{Templates: []string{dir}}),
+		nucleiSDK.WithSandboxOptions(false, true),
+	)
+	if err != nil {
+		t.Fatalf("buildEngine: %v", err)
+	}
+	defer engine.Close()
+	tmpls := engine.GetTemplates()
+	if len(tmpls) != 1 {
+		t.Fatalf("compiled %d templates, want 1 (info must be excluded)", len(tmpls))
+	}
+	if id := tmpls[0].ID; id != "autoar-high-tpl" {
+		t.Fatalf("compiled template id = %q, want the high one (info leaked through)", id)
+	}
+}

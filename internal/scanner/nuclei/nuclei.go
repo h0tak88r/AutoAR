@@ -33,6 +33,11 @@ const (
 	ModeVulnerabilities ScanMode = "vulnerabilities"
 )
 
+// excludedNucleiSeverities are never loaded or run by any nuclei engine built
+// through buildEngine. The operator hunts low+ only; info templates are pure
+// noise in Results. CSV of info/low/medium/high/critical.
+const excludedNucleiSeverities = "info"
+
 // Options holds nuclei scan options
 type Options struct {
 	Domain  string
@@ -943,6 +948,15 @@ var newNucleiEngine = nucleiSDK.NewNucleiEngineCtx
 func buildEngine(ctx context.Context, templateSrc string, opts ...nucleiSDK.NucleiSDKOptions) (*nucleiSDK.NucleiEngine, error) {
 	nucleiEngineInitMu.Lock()
 	defer nucleiEngineInitMu.Unlock()
+	// Never load or run info-severity templates anywhere in the scanner: the
+	// operator hunts low+ only, and the info templates (ssl/dns/tls/tech)
+	// otherwise flood Results with thousands of non-actionable rows. Applied as
+	// the first option so it is in effect for every build (full mode, global
+	// sweeps and single-template runs all go through here); a template set that
+	// is entirely info now compiles to zero templates and the caller skips it.
+	opts = append([]nucleiSDK.NucleiSDKOptions{
+		nucleiSDK.WithTemplateFilters(nucleiSDK.TemplateFilters{ExcludeSeverities: excludedNucleiSeverities}),
+	}, opts...)
 	engine, err := newNucleiEngine(ctx, opts...)
 	if err != nil {
 		return nil, err
