@@ -444,18 +444,35 @@
  // side effects), confirm what/where/which account, then POST to file it.
  // HackerOne files via API; YesWeHack/Bugcrowd open the submission page with
  // the report copied to paste. Returns true when something changed.
- async function submitFinding(id) {
+ async function submitFinding(fin) {
+ // Accepts a finding object (preferred — carries program_url so we can open the
+ // submission page) or a bare id (back-compat for the window export).
+ const f = (fin && typeof fin === 'object') ? fin : { id: fin };
+ const id = f.id;
+ // Non-HackerOne programs are filed by hand: open the submission page and paste
+ // the report. Open the tab NOW — inside the click's user-activation window —
+ // so the browser doesn't block it as a popup after the preview fetch awaits.
+ const manual = (f.platform || '').toLowerCase() !== 'h1';
+ let win = null;
+ if (manual) { try { win = window.open('about:blank', '_blank'); } catch { win = null; } }
  let p;
  try { p = await window.apiFetch(`/api/findings/${id}/submit`); }
- catch (e) { window.showToast('error', 'Submit', e.message || String(e)); return false; }
- if (p.blocker) { window.showToast('warning', 'Not ready to submit', p.blocker); return false; }
+ catch (e) { if (win) win.close(); window.showToast('error', 'Submit', e.message || String(e)); return false; }
+ if (p.blocker) { if (win) win.close(); window.showToast('warning', 'Not ready to submit', p.blocker); return false; }
  const plat = (p.platform || '').toUpperCase();
  if (p.via === 'manual') {
- try { await window.copyToClipboard(p.body || ''); } catch { /* clipboard may be blocked */ }
- if (httpURL(p.url)) window.open(p.url, '_blank', 'noopener');
- window.showToast('info', `${plat} has no submit API`, 'Report copied — paste it on the submission page.');
+ const url = httpURL(p.url) || httpURL(f.program_url);
+ if (win) { if (url) { try { win.opener = null; } catch { /* ignore */ } win.location.href = url; } else win.close(); }
+ else if (url) window.open(url, '_blank', 'noopener');
+ let copied = false;
+ try { await window.copyToClipboard(p.body || ''); copied = true; } catch { /* clipboard may be blocked */ }
+ if (url) window.showToast(copied ? 'success' : 'info', `Opened ${plat} submission page`,
+ copied ? 'Report copied — paste it into the form.' : 'Paste your drafted report into the form.');
+ else window.showToast('info', `${plat} has no submit API`,
+ copied ? 'Report copied — open the program page and paste it.' : 'Open the program page and paste your report.');
  return false;
  }
+ if (win) win.close(); // predicted manual, but the program resolved to a HackerOne API submit — drop the blank tab
  let account = p.account || '';
  if (Array.isArray(p.account_options) && p.account_options.length) {
  const pick = await window.uiPrompt(`Which account should file this ${plat} report?`, {
@@ -1596,7 +1613,7 @@
  } else if (act === 'report') { close(); openReport(f.id); }
        else if (act === 'review') { btn.disabled = true; btn.textContent = 'Reviewing…'; if (await aiReview(f.id)) refresh(); else { btn.disabled = false; btn.textContent = 'AI review'; } }
  else if (act === 'notify') notify(f.id, btn);
- else if (act === 'submit') { if (await submitFinding(f.id)) refresh(); }
+ else if (act === 'submit') { if (await submitFinding(f)) refresh(); }
  else if (act === 'remind') { if (await remind(f.id, parseInt(btn.dataset.days, 10) || 0)) refresh(); }
  else if (act === 'agent') { close(); askAgent(f); }
  else if (act === 'validate') {
