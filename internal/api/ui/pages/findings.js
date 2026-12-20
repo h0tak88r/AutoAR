@@ -21,7 +21,7 @@
  // field and sort them. Persisted so the grid opens the way you left it.
  function savedGroup() { try { return localStorage.getItem('fx.group') || ''; } catch { return ''; } }
  function savedSort() { try { return localStorage.getItem('fx.sort') || 'seen_desc'; } catch { return 'seen_desc'; } }
- const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), group: savedGroup(), sort: savedSort(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0, subs: false, subsCount: 0 };
+ const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), group: savedGroup(), sort: savedSort(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0, collabFilter: '', subs: false, subsCount: 0 };
 
  // Saved views: a named bundle of the filter + group + sort config, kept in
  // localStorage so the whole team's shared layouts travel with the browser.
@@ -824,13 +824,21 @@
  if (!items.length) {
  return emptyBox('No shared findings yet', 'Open a finding and add collaborators under <b>Platform &amp; collaborators</b>. It shows up here with everyone\'s share.');
  }
+ const people = (data && data.people) || [];
+ // Collaborators you can filter by (everyone but you), each with the number
+ // of shared findings that carry them. A filter naming someone no longer on
+ // any finding falls back to showing all.
+ const mates = people.filter((p) => String(p.name) !== 'You');
+ const fkey = mates.some((p) => p.name.toLowerCase() === String(state.collabFilter || '').toLowerCase()) ? String(state.collabFilter).toLowerCase() : '';
+ const onFinding = (f) => ((collabOf(f).collaborators) || []).some((p) => String(p.name || '').toLowerCase() === fkey);
+ const shown = fkey ? items.filter(onFinding) : items;
  const earned = (m) => Object.entries(m || {}).filter(([, v]) => Number(v) > 0).map(([c, v]) => money(v, c)).join(' + ');
- const cards = ((data && data.people) || []).map((p) => `<div class="fx-person${p.name === 'You' ? ' me' : ''}">
+ const cards = people.map((p) => `<div class="fx-person${p.name === 'You' ? ' me' : ''}">
  <div class="fx-person-name">${esc(p.name)}</div>
  <div class="fx-person-earn">${esc(earned(p.earned) || money(0, 'USD'))}</div>
  <div class="fx-person-meta">${num(p.findings)} shared · ${num(p.paid)} paid</div>
  </div>`).join('');
- const rows = items.map((f) => {
+ const rows = shown.map((f) => {
  const id = num(f.id);
  const c = collabOf(f);
  const sh = sharesOf(c);
@@ -845,12 +853,18 @@
  <td class="eg-td"><span class="eg-when">${esc(c.updated_at ? relTime(c.updated_at) : '')}</span></td>
  </tr>`;
  }).join('');
+ // Filter chips: All + one per collaborator, each showing how many shared
+ // findings carry them. Picking one narrows the table below (client-side).
+ const cchip = (key, label, n, sel) => `<button type="button" class="fx-cchip${sel ? ' active' : ''}" data-fx-cfilter="${esc(key)}" aria-pressed="${sel ? 'true' : 'false'}">${label}<span class="n">${num(n).toLocaleString()}</span></button>`;
+ const filterBar = mates.length ? `<div class="fx-cfilter" role="group" aria-label="Filter shared findings by collaborator"><span class="fx-cfilter-lbl">Collaborator</span>${cchip('', 'All', items.length, !fkey)}${mates.map((p) => cchip(p.name, esc(p.name), p.findings, p.name.toLowerCase() === fkey)).join('')}</div>` : '';
+ const body = rows || `<tr><td colspan="7" class="fx-cempty">No shared findings with that collaborator.</td></tr>`;
  return `<div class="fx-people-row" role="list" aria-label="Totals per person">${cards}</div>
  <p class="fx-collab-note">Every shared finding, across programs. Totals count paid bounties (or resolved ones with an amount) at each person's share.</p>
+ ${filterBar}
  <div class="eg-scroll"><table class="eg-tbl fx-collab-tbl" style="min-width:1080px">
  <colgroup><col style="width:320px"><col style="width:170px"><col style="width:140px"><col style="width:110px"><col style="width:200px"><col style="width:140px"><col style="width:100px"></colgroup>
  <thead><tr><th scope="col" class="eg-th eg-namecell">Finding</th><th scope="col" class="eg-th">Program</th><th scope="col" class="eg-th">Platform status</th><th scope="col" class="eg-th">Bounty</th><th scope="col" class="eg-th">Shared with</th><th scope="col" class="eg-th">Your share</th><th scope="col" class="eg-th">Updated</th></tr></thead>
- <tbody>${rows}</tbody></table></div>`;
+ <tbody>${body}</tbody></table></div>`;
  }
 
  // saveCollab sends a collab change and keeps the reply on the list rows.
@@ -2164,8 +2178,10 @@ Report: https://yeswehack.com/reports/12345
  // the orthogonal ones (severity, module, program, search, due) stay.
  const stageBtn = t.closest('[data-fx-stage]');
  if (stageBtn) { Object.assign(state, { stage: stageBtn.dataset.fxStage, ai: '', status: '', collabs: false, subs: false }); syncControls(); reload(); return; }
- if (t.closest('[data-fx-collabs]')) { state.collabs = !state.collabs; state.subs = false; renderKpis(); reload(); return; }
+ if (t.closest('[data-fx-collabs]')) { state.collabs = !state.collabs; state.subs = false; state.collabFilter = ''; renderKpis(); reload(); return; }
  if (t.closest('[data-fx-subs]')) { state.subs = !state.subs; state.collabs = false; renderKpis(); reload(); return; }
+ const cfilter = t.closest('[data-fx-cfilter]');
+ if (cfilter) { state.collabFilter = cfilter.dataset.fxCfilter || ''; render(document.getElementById('fx-results')); return; }
  // Due is its own axis: it toggles on top of whatever label is selected.
  if (t.closest('[data-fx-due]')) { state.remind = state.remind === 'due' ? '' : 'due'; syncControls(); reload(); return; }
  if (t.closest('[data-fx-settings]')) { window.navigateTo('settings'); return; }

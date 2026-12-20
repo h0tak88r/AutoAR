@@ -959,3 +959,40 @@ test('collab: row chips, drawer split and the Collabs view stay inert and add up
   assert.match(src, /\/api\/findings\/\$\{num\(id\)\}\/collab/);
   assert.match(src, /'\/api\/findings\/collabs'/);
 });
+
+test('collab: filter chips narrow the Collabs table by collaborator', async () => {
+  const { win } = load([]);
+  const P = win.FindingsPage;
+  const mk = (id, title, name, split) => ({ id, title, platform: 'h1', program: 'acme', collab: { platform_status: 'triaged', bounty: 100, currency: 'USD', collaborators: [{ name, split }] } });
+  const data = {
+    findings: [mk(11, 'Alpha finding', 'alice', 40), mk(12, 'Bravo finding', 'bob', 25)],
+    people: [{ name: 'You', findings: 2, paid: 0, earned: {} }, { name: 'alice', findings: 1, paid: 0, earned: {} }, { name: 'bob', findings: 1, paid: 0, earned: {} }],
+  };
+
+  // Unfiltered: chip bar has All + one chip per collaborator (not "You"), both rows shown.
+  P.state.collabFilter = '';
+  let view = P.collabsHTML(data);
+  assertInert(view);
+  assert.match(view, /class="fx-cfilter"/);
+  assert.match(view, /data-fx-cfilter=""[^>]*>All/);
+  assert.match(view, /data-fx-cfilter="alice"/);
+  assert.match(view, /data-fx-cfilter="bob"/);
+  assert.doesNotMatch(view, /data-fx-cfilter="You"/, '"You" is never a filter chip');
+  assert.match(view, /Alpha finding/);
+  assert.match(view, /Bravo finding/);
+
+  // Filter to alice: only her finding shows, and her chip is active.
+  P.state.collabFilter = 'alice';
+  view = P.collabsHTML(data);
+  assert.match(view, /Alpha finding/);
+  assert.doesNotMatch(view, /Bravo finding/);
+  assert.match(view, /class="fx-cchip active" data-fx-cfilter="alice"/);
+
+  // A stale filter (nobody by that name) falls back to showing everything.
+  P.state.collabFilter = 'nobody';
+  view = P.collabsHTML(data);
+  assert.match(view, /Alpha finding/);
+  assert.match(view, /Bravo finding/);
+  assert.match(view, /class="fx-cchip active" data-fx-cfilter=""/);
+  P.state.collabFilter = '';
+});
