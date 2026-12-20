@@ -655,6 +655,7 @@ func SetupAPI() *gin.Engine {
 		// their secrets are configured under Settings, not here.
 		hunts := apiGroup.Group("/hunt")
 		{
+			hunts.GET("/capabilities", apiHuntCapabilities)
 			hunts.GET("/runs", apiHuntListRuns)
 			hunts.GET("/runs/:id", apiHuntGetRun)
 			hunts.GET("/runs/:id/graph", apiHuntRunGraph)

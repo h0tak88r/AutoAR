@@ -93,6 +93,12 @@ func apiHuntCreateRun(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "created", "run": run})
 }
 
+// apiHuntCapabilities lists the connector catalog so the onboarding UI can
+// render the toggles, marking which are sensitive / need a secret / are live.
+func apiHuntCapabilities(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"capabilities": hunt.Capabilities()})
+}
+
 // apiHuntListRuns lists recent runs, each flagged with whether it is in flight.
 func apiHuntListRuns(c *gin.Context) {
 	_ = db.Init()
