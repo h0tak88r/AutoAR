@@ -186,6 +186,17 @@ var huntRunsSchemaPG = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_edges_run ON hunt_edges(run_id)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_hunt_edges_uniq ON hunt_edges(from_id, to_id, kind)`,
+	`CREATE TABLE IF NOT EXISTS hunt_run_inputs (
+		id TEXT PRIMARY KEY,
+		run_id TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT '',
+		name TEXT NOT NULL DEFAULT '',
+		ref TEXT NOT NULL DEFAULT '',
+		detail TEXT NOT NULL DEFAULT '',
+		enabled BIGINT NOT NULL DEFAULT 0,
+		created_at BIGINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_hunt_run_inputs_run ON hunt_run_inputs(run_id, kind)`,
 }
 
 var huntRunsSchemaSQLite = []string{
@@ -232,6 +243,17 @@ var huntRunsSchemaSQLite = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_edges_run ON hunt_edges(run_id)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_hunt_edges_uniq ON hunt_edges(from_id, to_id, kind)`,
+	`CREATE TABLE IF NOT EXISTS hunt_run_inputs (
+		id TEXT PRIMARY KEY,
+		run_id TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT '',
+		name TEXT NOT NULL DEFAULT '',
+		ref TEXT NOT NULL DEFAULT '',
+		detail TEXT NOT NULL DEFAULT '',
+		enabled INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_hunt_run_inputs_run ON hunt_run_inputs(run_id, kind)`,
 }
 
 var (
