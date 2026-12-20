@@ -1,0 +1,225 @@
+package hunt
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/h0tak88r/AutoAR/internal/aiagent"
+	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+func TestAgentPlannerPlan(t *testing.T) {
+	newTestDB(t)
+	run, err := db.CreateRun(db.HuntRun{Target: "app.example.com", Program: "acme", Instructions: "hunt idor + auth"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotSystem, gotUser string
+	var gotJSON bool
+	p := &AgentPlanner{planFn: func(ctx context.Context, system, user string, opt brain.Options) (string, error) {
+		gotSystem, gotUser, gotJSON = system, user, opt.JSON
+		return `{"goals":[{"title":"Find IDOR","class":"idor"},{"title":"Break auth","class":"auth-bypass"}],
+		"intents":[
+		  {"title":"swap invoice ids on /api/invoices/{id}","host":"api.example.com","class":"idor","goal":"idor"},
+		  {"title":"force-browse /admin","host":"app.example.com","class":"auth-bypass","goal":"auth-bypass"}
+		]}`, nil
+	}}
+	n, err := p.Plan(context.Background(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("queued = %d, want 2", n)
+	}
+	if !gotJSON {
+		t.Error("planner should request JSON mode")
+	}
+	if gotSystem == "" || gotUser == "" {
+		t.Error("planner should pass a system prompt and a state summary")
+	}
+	if !strings.Contains(gotUser, "app.example.com") {
+		t.Error("state summary should name the target")
+	}
+
+	goals, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeGoal})
+	if len(goals) != 2 {
+		t.Fatalf("goals = %d, want 2", len(goals))
+	}
+	intents, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeIntent})
+	if len(intents) != 2 {
+		t.Fatalf("intents = %d, want 2", len(intents))
+	}
+	for _, in := range intents {
+		if in.Status != db.NodeQueued {
+			t.Errorf("intent %s status = %q, want queued", in.ID, in.Status)
+		}
+	}
+	_, edges, _ := db.RunGraph(run.ID)
+	spawns := 0
+	for _, e := range edges {
+		if e.Kind == db.EdgeSpawns {
+			spawns++
+		}
+	}
+	if spawns != 2 {
+		t.Errorf("spawns edges = %d, want 2 (each intent linked to a goal)", spawns)
+	}
+
+	// Second call: one duplicate intent title + one new → only the new one is queued,
+	// and the existing idor goal is not recreated.
+	p.planFn = func(ctx context.Context, system, user string, opt brain.Options) (string, error) {
+		return `{"goals":[{"title":"Find IDOR","class":"idor"}],"intents":[
+		  {"title":"swap invoice ids on /api/invoices/{id}","host":"api.example.com","class":"idor","goal":"idor"},
+		  {"title":"idor on /api/orders/{id}","host":"api.example.com","class":"idor","goal":"idor"}
+		]}`, nil
+	}
+	n2, err := p.Plan(context.Background(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n2 != 1 {
+		t.Errorf("second plan queued = %d, want 1 (duplicate skipped)", n2)
+	}
+	goals2, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeGoal})
+	if len(goals2) != 2 {
+		t.Errorf("goals after dedup = %d, want 2 (idor goal not recreated)", len(goals2))
+	}
+}
+
+func TestAgentPlannerCapsIntents(t *testing.T) {
+	newTestDB(t)
+	run, _ := db.CreateRun(db.HuntRun{Target: "app.example.com"})
+	p := &AgentPlanner{MaxIntents: 3, planFn: func(ctx context.Context, system, user string, opt brain.Options) (string, error) {
+		return `{"goals":[{"title":"g","class":"idor"}],"intents":[
+		  {"title":"a","class":"idor"},{"title":"b","class":"idor"},{"title":"c","class":"idor"},
+		  {"title":"d","class":"idor"},{"title":"e","class":"idor"}]}`, nil
+	}}
+	n, err := p.Plan(context.Background(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Errorf("queued = %d, want 3 (MaxIntents cap)", n)
+	}
+}
+
+func TestAgentWorkerExecute(t *testing.T) {
+	newTestDB(t)
+	run, _ := db.CreateRun(db.HuntRun{Target: "app.example.com"})
+	intent, _ := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeIntent, Title: "swap ids", Host: "api.example.com", Class: "idor"})
+
+	// The agent loop returns its final answer wrapped as {"final":"<json string>"}.
+	final := `{"final":"{\"facts\":[{\"title\":\"endpoint reflects id\",\"body\":\"GET returns another user\",\"negative\":false},{\"title\":\"rate limit fine\",\"negative\":true}],\"findings\":[{\"title\":\"IDOR on invoices\",\"host\":\"api.example.com\",\"class\":\"idor\",\"severity\":\"high\",\"body\":\"curl returned victim invoice\"}],\"tool_calls\":5}"}`
+	var gotSystem string
+	var gotCaller aiagent.Caller
+	w := &AgentWorker{runFn: func(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller aiagent.Caller) (string, []aiagent.LogEntry, error) {
+		gotSystem, gotCaller = system, caller
+		return final, nil, nil
+	}}
+	calls, err := w.Execute(context.Background(), run.ID, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 5 {
+		t.Errorf("tool calls = %d, want 5", calls)
+	}
+	if !strings.Contains(gotSystem, "scope_check") {
+		t.Error("worker system prompt should embed the tool menu")
+	}
+	if gotCaller.User != "validator" || !gotCaller.Shell {
+		t.Error("worker should run as the sandboxed-shell caller (member + shell)")
+	}
+
+	facts, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeFact})
+	if len(facts) != 2 {
+		t.Fatalf("facts = %d, want 2", len(facts))
+	}
+	ruled := false
+	for _, f := range facts {
+		if strings.HasPrefix(f.Title, "ruled out:") {
+			ruled = true
+		}
+	}
+	if !ruled {
+		t.Error("negative fact should be prefixed 'ruled out:'")
+	}
+	findings, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeFinding})
+	if len(findings) != 1 {
+		t.Fatalf("findings = %d, want 1", len(findings))
+	}
+	if findings[0].Status != db.NodeQueued {
+		t.Errorf("finding status = %q, want queued (awaiting validation)", findings[0].Status)
+	}
+	_, edges, _ := db.RunGraph(run.ID)
+	if len(edges) != 3 {
+		t.Errorf("yields edges = %d, want 3 (intent→2 facts, intent→1 finding)", len(edges))
+	}
+}
+
+func TestAgentWorkerUnstructuredOutput(t *testing.T) {
+	newTestDB(t)
+	run, _ := db.CreateRun(db.HuntRun{Target: "x.example.com"})
+	intent, _ := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeIntent, Title: "poke"})
+	w := &AgentWorker{runFn: func(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller aiagent.Caller) (string, []aiagent.LogEntry, error) {
+		return "I could not complete the check.", nil, nil
+	}}
+	calls, err := w.Execute(context.Background(), run.ID, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Errorf("calls = %d, want 1", calls)
+	}
+	facts, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeFact})
+	if len(facts) != 1 {
+		t.Errorf("unstructured output should be kept as 1 fact, got %d", len(facts))
+	}
+}
+
+func TestAgentValidatorVerify(t *testing.T) {
+	newTestDB(t)
+	run, _ := db.CreateRun(db.HuntRun{Target: "app.example.com"})
+
+	cases := []struct {
+		verdict    string
+		reportable bool
+		want       string
+	}{
+		{"true_positive", true, db.NodeVerified},
+		{"false_positive", false, db.NodeRejected},
+		{"likely", true, db.NodeVerified},
+		{"likely", false, db.NodeDone},
+		{"needs_manual_review", false, db.NodeDone},
+	}
+	for _, c := range cases {
+		c := c
+		f, _ := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeFinding, Title: "cand " + c.verdict, Host: "api.example.com", Severity: "medium", Body: "candidate evidence"})
+		var gotAdmin bool
+		v := &AgentValidator{validateFn: func(ctx context.Context, sessionID, brief string) (aiagent.Validation, []aiagent.LogEntry, error) {
+			gotAdmin = brain.IsAdmin(ctx)
+			if !strings.Contains(brief, "api.example.com") {
+				t.Errorf("%s: brief should name the host", c.verdict)
+			}
+			return aiagent.Validation{Verdict: c.verdict, Reportable: c.reportable, Confidence: 80, Severity: "high", Summary: "checked it"}, nil, nil
+		}}
+		if err := v.Verify(context.Background(), run.ID, f); err != nil {
+			t.Fatal(err)
+		}
+		if !gotAdmin {
+			t.Errorf("%s: validator should run on an admin context (Opus)", c.verdict)
+		}
+		got, _ := db.GetNode(f.ID)
+		if got.Status != c.want {
+			t.Errorf("%s/reportable=%v: status = %q, want %q", c.verdict, c.reportable, got.Status, c.want)
+		}
+		if got.Severity != "high" {
+			t.Errorf("%s: severity = %q, want high (from verdict)", c.verdict, got.Severity)
+		}
+		if !strings.Contains(got.Body, "[validator]") {
+			t.Errorf("%s: body should carry the validator note", c.verdict)
+		}
+	}
+}

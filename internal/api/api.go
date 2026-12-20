@@ -645,6 +645,27 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
 		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
+
+		// ── Autonomous Hunt Runs ────────────────────────────────────────────
+		// A feature, so members get it like any other (the member-access rule):
+		// launching/controlling runs and editing onboarding inputs are open to
+		// any authenticated user. What stays admin-only is Settings/Money/secrets
+		// — so the connectors that touch money or need secret keys (temp-number
+		// purchase, the Gmail/account credentials) are gated OFF by default and
+		// their secrets are configured under Settings, not here.
+		hunts := apiGroup.Group("/hunt")
+		{
+			hunts.GET("/capabilities", apiHuntCapabilities)
+			hunts.GET("/runs", apiHuntListRuns)
+			hunts.GET("/runs/:id", apiHuntGetRun)
+			hunts.GET("/runs/:id/graph", apiHuntRunGraph)
+			hunts.POST("/runs", apiHuntCreateRun)
+			hunts.POST("/runs/:id/start", apiHuntStartRun)
+			hunts.POST("/runs/:id/stop", apiHuntStopRun)
+			hunts.POST("/runs/:id/inputs", apiHuntAddInput)
+			hunts.PATCH("/runs/:id/inputs/:iid", apiHuntSetInput)
+			hunts.DELETE("/runs/:id/inputs/:iid", apiHuntDeleteInput)
+		}
 		// HackerOne per-account web sessions (needed for H1 GraphQL claiming).
 		apiGroup.GET("/credentials/h1-sessions", requireAdmin(), apiListH1Sessions)
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)

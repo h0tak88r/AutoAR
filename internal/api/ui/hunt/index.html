@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AutoAR — Hunt Runs</title>
+<link rel="icon" type="image/svg+xml" href="/ui/logo88.svg" />
+<link rel="stylesheet" href="/ui/theme.css" />
+<link rel="stylesheet" href="/ui/styles.css" />
+<style>
+  :root {
+    --hx-bg: var(--bg, #0b0e14);
+    --hx-panel: var(--panel, #141922);
+    --hx-border: var(--border, #232a36);
+    --hx-text: var(--text, #e6edf3);
+    --hx-muted: var(--muted, #8b98a9);
+    --hx-accent: var(--accent, #4f8cff);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--hx-bg); color: var(--hx-text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  a { color: var(--hx-accent); }
+  header.hx-top {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 20px; border-bottom: 1px solid var(--hx-border);
+    position: sticky; top: 0; background: var(--hx-bg); z-index: 5;
+  }
+  header.hx-top img { height: 26px; }
+  header.hx-top h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header.hx-top .sp { flex: 1; }
+  .hx-tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--hx-border); }
+  .hx-tab {
+    padding: 10px 16px; cursor: pointer; color: var(--hx-muted);
+    border-bottom: 2px solid transparent; user-select: none;
+  }
+  .hx-tab.active { color: var(--hx-text); border-bottom-color: var(--hx-accent); }
+  main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+  .hx-panel { background: var(--hx-panel); border: 1px solid var(--hx-border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .hx-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .hx-row > * { flex: 1; min-width: 220px; }
+  label { display: block; font-size: 12px; color: var(--hx-muted); margin: 10px 0 4px; }
+  input, textarea, select {
+    width: 100%; padding: 8px 10px; border-radius: 8px; color: var(--hx-text);
+    background: var(--hx-bg); border: 1px solid var(--hx-border); font: inherit;
+  }
+  textarea { min-height: 90px; resize: vertical; }
+  button {
+    background: var(--hx-accent); color: #fff; border: 0; padding: 9px 16px;
+    border-radius: 8px; cursor: pointer; font: inherit; font-weight: 600;
+  }
+  button.ghost { background: transparent; border: 1px solid var(--hx-border); color: var(--hx-text); }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--hx-border); font-size: 13px; }
+  th { color: var(--hx-muted); font-weight: 500; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .pill.running, .pill.live { background: rgba(79,140,255,.18); color: #7fb0ff; }
+  .pill.done, .pill.verified { background: rgba(52,211,153,.18); color: #34d399; }
+  .pill.failed, .pill.rejected { background: rgba(248,113,113,.18); color: #f87171; }
+  .pill.paused, .pill.pending, .pill.queued { background: rgba(251,191,36,.18); color: #fbbf24; }
+  .pill.blocked { background: rgba(139,152,169,.18); color: var(--hx-muted); }
+  .sev-critical { color: #f87171; } .sev-high { color: #fb923c; } .sev-medium { color: #fbbf24; } .sev-low { color: #22d3ee; }
+  .conn { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--hx-border); }
+  .conn input[type=checkbox] { width: auto; margin-top: 3px; }
+  .conn .meta { flex: 1; }
+  .conn .meta .n { font-weight: 600; }
+  .conn .meta .d { color: var(--hx-muted); font-size: 12px; }
+  .tag { font-size: 10px; padding: 1px 6px; border-radius: 4px; margin-left: 6px; }
+  .tag.sensitive { background: rgba(248,113,113,.18); color: #f87171; }
+  .tag.secret { background: rgba(251,191,36,.18); color: #fbbf24; }
+  .tag.gated { background: rgba(139,152,169,.18); color: var(--hx-muted); }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .col h3 { font-size: 13px; margin: 0 0 8px; color: var(--hx-muted); text-transform: uppercase; letter-spacing: .04em; }
+  .node { background: var(--hx-bg); border: 1px solid var(--hx-border); border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; }
+  .node .t { font-size: 13px; }
+  .node .b { color: var(--hx-muted); font-size: 12px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+  .muted { color: var(--hx-muted); }
+  .err { color: #f87171; }
+  .hide { display: none !important; }
+  .hint { font-size: 12px; color: var(--hx-muted); margin-top: 6px; }
+  .back { cursor: pointer; }
+</style>
+</head>
+<body>
+<header class="hx-top">
+  <img src="/ui/logo88.svg" alt="AutoAR" />
+  <h1>Hunt Runs</h1>
+  <span class="sp"></span>
+  <a href="/ui" class="muted">← Dashboard</a>
+</header>
+
+<div class="hx-tabs">
+  <div class="hx-tab active" data-tab="runs">Runs</div>
+  <div class="hx-tab" data-tab="new">New Run</div>
+  <div class="hx-tab hide" data-tab="run" id="tab-run">Exploration</div>
+</div>
+
+<main>
+  <div id="msg" class="hx-panel err hide"></div>
+
+  <!-- RUNS LIST -->
+  <section id="view-runs">
+    <div class="hx-panel">
+      <div class="hx-row" style="align-items:center">
+        <strong style="flex:0 0 auto">Recent runs</strong>
+        <span class="sp" style="flex:1"></span>
+        <button class="ghost" style="flex:0 0 auto" id="refresh-runs">Refresh</button>
+      </div>
+    </div>
+    <div class="hx-panel"><table id="runs-table"><thead>
+      <tr><th>Target</th><th>Program</th><th>Status</th><th>Used/Budget</th><th>Updated</th><th></th></tr>
+    </thead><tbody></tbody></table>
+    <p id="runs-empty" class="muted hide">No runs yet — create one from the <b>New Run</b> tab.</p>
+    </div>
+  </section>
+
+  <!-- NEW RUN -->
+  <section id="view-new" class="hide">
+    <div class="hx-panel">
+      <div class="hx-row">
+        <div><label>Target *</label><input id="f-target" placeholder="app.example.com" /></div>
+        <div><label>Program</label><input id="f-program" placeholder="acme (h1 / bugcrowd / ywh handle)" /></div>
+        <div><label>Platform</label><input id="f-platform" placeholder="hackerone" /></div>
+      </div>
+      <div class="hx-row">
+        <div><label>Budget (tool calls, 0 = unbounded)</label><input id="f-budget" type="number" value="0" min="0" /></div>
+      </div>
+      <label>Instructions (what to hunt, rules, what matters)</label>
+      <textarea id="f-instructions" placeholder="Hunt IDOR and auth bypass on the invoicing API. Two test accounts provided. Stay within the program rules; no DoS."></textarea>
+      <label>Scope (in-scope / out-of-scope notes)</label>
+      <textarea id="f-scope" placeholder="In: *.example.com, api.example.com. Out: blog.example.com, third-party SSO."></textarea>
+      <label>Goal seeds (one per line, optional)</label>
+      <textarea id="f-goals" placeholder="Find IDOR with a live PoC&#10;Break authentication / privilege boundaries"></textarea>
+    </div>
+
+    <div class="hx-panel">
+      <strong>Connectors</strong>
+      <p class="hint">Attach the capabilities this run may use. Sensitive connectors (money / account creation) are gated off: they need an operator to unlock them server-side and have no autonomous execution in this build.</p>
+      <div id="connectors"></div>
+    </div>
+
+    <div class="hx-panel">
+      <button id="btn-create">Create run</button>
+      <button id="btn-create-start" class="ghost">Create &amp; start</button>
+      <span id="new-status" class="hint"></span>
+    </div>
+  </section>
+
+  <!-- RUN DETAIL / EXPLORATION -->
+  <section id="view-run" class="hide">
+    <div class="hx-panel">
+      <span class="back muted" id="back-to-runs">← All runs</span>
+      <h2 id="run-title" style="margin:8px 0 4px">—</h2>
+      <div id="run-meta" class="muted"></div>
+      <div style="margin-top:10px">
+        <button id="btn-start" class="ghost">Start</button>
+        <button id="btn-stop" class="ghost">Stop</button>
+        <button id="btn-refresh-graph" class="ghost">Refresh</button>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin-left:10px"><input type="checkbox" id="auto" style="width:auto" /> auto-refresh</label>
+      </div>
+    </div>
+    <div class="hx-panel">
+      <div class="cols" id="graph-cols">
+        <div class="col"><h3>Goals</h3><div id="col-goal"></div></div>
+        <div class="col"><h3>Intents</h3><div id="col-intent"></div></div>
+        <div class="col"><h3>Facts</h3><div id="col-fact"></div></div>
+        <div class="col"><h3>Findings</h3><div id="col-finding"></div></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const TOKEN_KEY = 'autoar_local_token';
+  function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } }
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    const t = token();
+    if (t) headers['Authorization'] = 'Bearer ' + t;
+    const res = await fetch('/api/hunt' + path, Object.assign({}, opts, { headers }));
+    let data = null;
+    try { data = await res.json(); } catch { /* non-json */ }
+    if (!res.ok) {
+      const m = (data && data.error) || res.status + ' ' + res.statusText;
+      if (res.status === 401) throw new Error('Not signed in — open the dashboard and log in, then return here.');
+      throw new Error(m);
+    }
+    return data;
+  }
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fmtTime = (u) => u ? new Date(u * 1000).toLocaleString() : '—';
+  function showErr(m) { const b = $('#msg'); b.textContent = m; b.classList.remove('hide'); }
+  function clearErr() { $('#msg').classList.add('hide'); }
+
+  // ── tabs ──
+  let current = 'runs';
+  function show(tab) {
+    current = tab;
+    document.querySelectorAll('.hx-tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+    $('#view-runs').classList.toggle('hide', tab !== 'runs');
+    $('#view-new').classList.toggle('hide', tab !== 'new');
+    $('#view-run').classList.toggle('hide', tab !== 'run');
+    $('#tab-run').classList.toggle('hide', tab !== 'run');
+    if (tab === 'runs') loadRuns();
+    if (tab === 'new') loadConnectors();
+  }
+  document.querySelectorAll('.hx-tab').forEach((t) => t.addEventListener('click', () => { if (t.dataset.tab !== 'run' || activeRun) show(t.dataset.tab); }));
+
+  // ── runs list ──
+  async function loadRuns() {
+    clearErr();
+    try {
+      const { runs } = await api('/runs?limit=100');
+      const tb = $('#runs-table tbody'); tb.innerHTML = '';
+      $('#runs-empty').classList.toggle('hide', runs && runs.length);
+      (runs || []).forEach((r) => {
+        const tr = el('tr');
+        const status = r.live ? 'running' : (r.status || 'pending');
+        tr.innerHTML =
+          '<td><a href="#">' + esc(r.target) + '</a></td>' +
+          '<td class="muted">' + esc(r.program || '—') + '</td>' +
+          '<td><span class="pill ' + esc(status) + '">' + esc(status) + '</span>' + (r.live ? ' <span class="pill live">live</span>' : '') + '</td>' +
+          '<td class="muted">' + (r.used_tool_calls || 0) + ' / ' + (r.budget_tool_calls || '∞') + '</td>' +
+          '<td class="muted">' + fmtTime(r.updated_at) + '</td>' +
+          '<td></td>';
+        tr.querySelector('a').addEventListener('click', (e) => { e.preventDefault(); openRun(r.id); });
+        tb.appendChild(tr);
+      });
+    } catch (e) { showErr(e.message); }
+  }
+  $('#refresh-runs').addEventListener('click', loadRuns);
+
+  // ── connectors (new run form) ──
+  let caps = [];
+  async function loadConnectors() {
+    if (caps.length) return renderConnectors();
+    try { const d = await api('/capabilities'); caps = d.capabilities || []; renderConnectors(); }
+    catch (e) { showErr(e.message); }
+  }
+  function renderConnectors() {
+    const box = $('#connectors'); box.innerHTML = '';
+    caps.forEach((c) => {
+      const row = el('div', 'conn');
+      const tags =
+        (c.sensitive ? '<span class="tag sensitive">sensitive</span>' : '') +
+        (c.needs_secret ? '<span class="tag secret">needs secret</span>' : '') +
+        (!c.live ? '<span class="tag gated">no adapter yet</span>' : '');
+      row.innerHTML =
+        '<input type="checkbox" data-cap="' + esc(c.id) + '" ' + (c.sensitive ? '' : '') + '/>' +
+        '<div class="meta"><div class="n">' + esc(c.name) + tags + '</div><div class="d">' + esc(c.description) + '</div></div>';
+      box.appendChild(row);
+    });
+  }
+
+  function gatherInputs() {
+    const inputs = [];
+    document.querySelectorAll('#connectors input[type=checkbox]').forEach((cb) => {
+      if (cb.checked) inputs.push({ kind: 'connector', name: cb.dataset.cap, enabled: true });
+    });
+    return inputs;
+  }
+  function gatherGoals() {
+    return ($('#f-goals').value || '').split('\n').map((s) => s.trim()).filter(Boolean);
+  }
+  function payload(start) {
+    return {
+      target: $('#f-target').value.trim(),
+      program: $('#f-program').value.trim(),
+      platform: $('#f-platform').value.trim(),
+      instructions: $('#f-instructions').value.trim(),
+      scope: $('#f-scope').value.trim(),
+      budget_tool_calls: parseInt($('#f-budget').value, 10) || 0,
+      goals: gatherGoals(),
+      inputs: gatherInputs(),
+      start: !!start,
+    };
+  }
+  async function create(start) {
+    clearErr();
+    const p = payload(start);
+    if (!p.target) { showErr('Target is required.'); return; }
+    $('#new-status').textContent = 'Creating…';
+    try {
+      const d = await api('/runs', { method: 'POST', body: JSON.stringify(p) });
+      $('#new-status').textContent = d.status === 'started' ? 'Started.' : 'Created.';
+      openRun(d.run.id);
+    } catch (e) { $('#new-status').textContent = ''; showErr(e.message); }
+  }
+  $('#btn-create').addEventListener('click', () => create(false));
+  $('#btn-create-start').addEventListener('click', () => create(true));
+
+  // ── run detail / exploration ──
+  let activeRun = null, autoTimer = null;
+  async function openRun(id) {
+    activeRun = id;
+    $('#tab-run').classList.remove('hide');
+    show('run');
+    await refreshRun();
+  }
+  $('#back-to-runs').addEventListener('click', () => { stopAuto(); show('runs'); });
+  async function refreshRun() {
+    if (!activeRun) return;
+    clearErr();
+    try {
+      const d = await api('/runs/' + encodeURIComponent(activeRun));
+      const r = d.run;
+      const status = d.live ? 'running' : (r.status || 'pending');
+      $('#run-title').textContent = r.target;
+      $('#run-meta').innerHTML =
+        '<span class="pill ' + esc(status) + '">' + esc(status) + '</span> ' +
+        (d.live ? '<span class="pill live">live</span> ' : '') +
+        esc(r.program || '') + ' · budget ' + (r.used_tool_calls || 0) + '/' + (r.budget_tool_calls || '∞') +
+        ' · ' + Object.entries(d.counts || {}).map(([k, v]) => v + ' ' + k).join(', ');
+      $('#btn-start').disabled = d.live;
+      $('#btn-stop').disabled = !d.live;
+      const g = await api('/runs/' + encodeURIComponent(activeRun) + '/graph');
+      renderGraph(g.nodes || []);
+    } catch (e) { showErr(e.message); }
+  }
+  function renderGraph(nodes) {
+    const cols = { goal: $('#col-goal'), intent: $('#col-intent'), fact: $('#col-fact'), finding: $('#col-finding') };
+    Object.values(cols).forEach((c) => (c.innerHTML = ''));
+    const order = { goal: 0, intent: 1, fact: 2, finding: 3 };
+    nodes.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+    let any = { goal: 0, intent: 0, fact: 0, finding: 0 };
+    nodes.forEach((n) => {
+      const col = cols[n.kind]; if (!col) return;
+      any[n.kind]++;
+      const node = el('div', 'node');
+      let head = '<div class="t">' + esc(n.title || '(untitled)');
+      if (n.status) head += ' <span class="pill ' + esc(n.status) + '">' + esc(n.status) + '</span>';
+      if (n.severity) head += ' <span class="sev-' + esc(n.severity) + '">' + esc(n.severity) + '</span>';
+      head += '</div>';
+      node.innerHTML = head + (n.body ? '<div class="b">' + esc(n.body.slice(0, 600)) + '</div>' : '');
+      col.appendChild(node);
+    });
+    Object.keys(cols).forEach((k) => { if (!any[k]) cols[k].innerHTML = '<div class="muted">—</div>'; });
+  }
+  $('#btn-refresh-graph').addEventListener('click', refreshRun);
+  $('#btn-start').addEventListener('click', async () => { try { await api('/runs/' + encodeURIComponent(activeRun) + '/start', { method: 'POST' }); refreshRun(); } catch (e) { showErr(e.message); } });
+  $('#btn-stop').addEventListener('click', async () => { try { await api('/runs/' + encodeURIComponent(activeRun) + '/stop', { method: 'POST' }); refreshRun(); } catch (e) { showErr(e.message); } });
+  function stopAuto() { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } $('#auto').checked = false; }
+  $('#auto').addEventListener('change', (e) => {
+    if (e.target.checked) autoTimer = setInterval(refreshRun, 4000);
+    else stopAuto();
+  });
+
+  // boot
+  show('runs');
+})();
+</script>
+</body>
+</html>
