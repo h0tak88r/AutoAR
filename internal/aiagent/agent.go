@@ -71,8 +71,12 @@ func (c Caller) hasShell() bool { return c.IsAdmin() || c.Shell }
 // IsAdmin reports whether the caller has the full tool menu.
 func (c Caller) IsAdmin() bool { return c.Role == "admin" }
 
-// memberBlockedTools are agent tools a member's turn may not use.
-var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true}
+// memberBlockedTools are agent tools a member's turn may not use. MCP passthrough
+// (mcp_list / mcp_call) sits in the same trust tier as the shell: an admin can
+// enable a server that exposes money / credentials / submit tools, so a plain
+// member chat must not reach it. Shell-capable callers (admin, and the hunt
+// worker which runs with Shell) bypass this set via hasShell(), so they keep MCP.
+var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true, "mcp_list": true, "mcp_call": true}
 
 // Session is one agent conversation with its scratch workspace.
 type Session struct {
@@ -104,6 +108,23 @@ func Wire(f func(name string, args map[string]any) string) {
 // WireCaller registers the role-aware platform tool executor (call once at
 // boot).
 func WireCaller(f ToolFunc) { toolFn = f }
+
+// mcpListFn / mcpCallFn are the MCP passthrough seam: the api package wires them
+// to the external MCP servers an operator has configured and enabled. Nil until
+// wired, so the tools report "not configured" rather than panicking. The wired
+// executors gate only on the per-server enabled flag — they do NOT know the
+// caller's role — so mcp_list / mcp_call are kept out of a plain member chat by
+// memberBlockedTools (shell-tier only). An admin-enabled server may expose
+// money / credentials / submit tools, which a member must never reach.
+var (
+	mcpListFn func() string
+	mcpCallFn func(server, tool string, args map[string]any) string
+)
+
+// WireMCP registers the MCP passthrough executors (call once at boot).
+func WireMCP(list func() string, call func(server, tool string, args map[string]any) string) {
+	mcpListFn, mcpCallFn = list, call
+}
 
 // Get returns (creating if needed) a session. A session that exists in the
 // persistent store but not in memory (e.g. after a restart) is rehydrated so
@@ -201,7 +222,9 @@ TOOLS:
 - discord {"message": "..."} — send a message to the owner's Discord monitor channel (markdown supported). Use for results worth announcing; the owner also sees your chat here.
 - list_skills {} — list the loaded cybersecurity skill guides.
 - read_skill {"name": "..."} — read one skill's full guide.
-- read_file {"path": "..."} / write_file {"path": "...", "content": "..."} — workspace files only.`
+- read_file {"path": "..."} / write_file {"path": "...", "content": "..."} — workspace files only.
+- mcp_list {} — list the external MCP servers wired to you and the tools each exposes (the operator's own MCP servers).
+- mcp_call {"server": "<name>", "tool": "<tool>", "args": {...}} — call a tool on one external MCP server.`
 
 // memberToolMenu is toolMenu without the shell and workspace files.
 const memberToolMenu = `You have these tools. Call ONE per turn — as a native function call, or as a SINGLE JSON object:
@@ -262,6 +285,11 @@ var agentTools = []brain.ToolDef{
 	{Name: "read_file", Description: "Read a file in your workspace.", Parameters: objSchema(map[string]any{"path": strSchema("path")}, "path")},
 	{Name: "write_file", Description: "Write a file in your workspace.",
 		Parameters: objSchema(map[string]any{"path": strSchema("path"), "content": strSchema("file content")}, "path", "content")},
+	{Name: "mcp_list", Description: "List the external MCP servers wired to this agent and the tools each exposes.",
+		Parameters: objSchema(map[string]any{})},
+	{Name: "mcp_call", Description: "Call a tool on one external MCP server (the operator's configured MCP servers).",
+		Parameters: objSchema(map[string]any{"server": strSchema("MCP server name"), "tool": strSchema("tool name on that server"),
+			"args": map[string]any{"type": "object", "description": "the tool's arguments"}}, "server", "tool")},
 }
 
 // toolsFor is the tool menu declared to the model for a caller.
@@ -460,6 +488,21 @@ func execute(s *Session, caller Caller, tool string, args map[string]any) string
 		return readWorkspaceFile(s.workspace(), str("path"))
 	case "write_file":
 		return writeWorkspaceFile(s.workspace(), str("path"), str("content"))
+	case "mcp_list":
+		if mcpListFn == nil {
+			return "error: MCP passthrough is not configured"
+		}
+		return mcpListFn()
+	case "mcp_call":
+		if mcpCallFn == nil {
+			return "error: MCP passthrough is not configured"
+		}
+		server, name := str("server"), str("tool")
+		if server == "" || name == "" {
+			return "error: server and tool are required"
+		}
+		cargs, _ := args["args"].(map[string]any)
+		return mcpCallFn(server, name, cargs)
 	}
 	return "error: unknown tool " + tool
 }

@@ -669,6 +669,18 @@ func SetupAPI() *gin.Engine {
 			hunts.PATCH("/runs/:id/inputs/:iid", apiHuntSetInput)
 			hunts.DELETE("/runs/:id/inputs/:iid", apiHuntDeleteInput)
 		}
+		// External MCP servers the agent may use (admin-only management; the
+		// agent passthrough is gated by each server's enabled flag).
+		mcps := apiGroup.Group("/mcp")
+		mcps.Use(requireAdmin())
+		{
+			mcps.GET("/servers", apiMCPListServers)
+			mcps.POST("/servers", apiMCPUpsertServer)
+			mcps.POST("/servers/import", apiMCPImportServers)
+			mcps.PATCH("/servers/:id/enabled", apiMCPSetServerEnabled)
+			mcps.POST("/servers/:id/test", apiMCPTestServer)
+			mcps.DELETE("/servers/:id", apiMCPDeleteServer)
+		}
 		// HackerOne per-account web sessions (needed for H1 GraphQL claiming).
 		apiGroup.GET("/credentials/h1-sessions", requireAdmin(), apiListH1Sessions)
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)

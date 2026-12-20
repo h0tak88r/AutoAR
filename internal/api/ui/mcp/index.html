@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AutoAR — MCP Servers</title>
+<script>
+  // Apply the saved theme before CSS loads, exactly like the SPA, so the page
+  // renders in light / graphite / midnight — never dark-forced.
+  try {
+    var t = localStorage.getItem("autoar_theme") || "light";
+    if (t === "light" || t === "midnight") document.documentElement.setAttribute("data-theme", t);
+  } catch (e) { document.documentElement.setAttribute("data-theme", "light"); }
+</script>
+<link rel="stylesheet" href="/ui/theme.css" />
+<link rel="stylesheet" href="/ui/styles.css" />
+<style>
+  :root {
+    --mx-bg: var(--bg-base);
+    --mx-panel: var(--bg-card);
+    --mx-sunken: var(--bg-surface);
+    --mx-input: var(--bg-input);
+    --mx-border: var(--border);
+    --mx-text: var(--text-primary);
+    --mx-muted: var(--text-muted);
+    --mx-accent: var(--accent-primary);
+    --mx-accent-hover: var(--accent-primary-hover);
+    --mx-on-accent: var(--on-accent);
+    --mx-danger: var(--accent-red);
+    --mx-ok: var(--accent-emerald);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--mx-bg); color: var(--mx-text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 24px; border-bottom: 1px solid var(--mx-border); background: var(--mx-panel);
+  }
+  header h1 { font-size: 18px; margin: 0; display: flex; align-items: center; gap: 10px; }
+  header .logo { width: 28px; height: 28px; border-radius: 7px; background: var(--mx-accent);
+    color: var(--mx-on-accent); display: grid; place-items: center; font-weight: 700; font-size: 12px; }
+  a { color: var(--mx-accent); text-decoration: none; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px; }
+  .card { background: var(--mx-panel); border: 1px solid var(--mx-border); border-radius: 12px;
+    padding: 18px 20px; margin-bottom: 18px; box-shadow: var(--shadow-card); }
+  .card h2 { font-size: 15px; margin: 0 0 4px; }
+  .card p.hint { color: var(--mx-muted); margin: 0 0 14px; font-size: 13px; }
+  label { display: block; font-size: 12px; color: var(--mx-muted); margin: 10px 0 4px; }
+  input, textarea, select {
+    width: 100%; background: var(--mx-input); color: var(--mx-text);
+    border: 1px solid var(--mx-border); border-radius: 8px; padding: 9px 11px; font: inherit;
+  }
+  textarea { min-height: 150px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  button {
+    background: var(--mx-accent); color: var(--mx-on-accent); border: none; border-radius: 8px;
+    padding: 9px 15px; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: var(--mx-accent-hover); }
+  button.ghost { background: transparent; color: var(--mx-text); border: 1px solid var(--mx-border); }
+  button.ghost:hover { background: var(--bg-card-hover); }
+  button.danger { background: transparent; color: var(--mx-danger); border: 1px solid var(--mx-border); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--mx-border); vertical-align: top; }
+  th { font-size: 12px; color: var(--mx-muted); font-weight: 600; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .pill.on { background: var(--accent-emerald-dim); color: var(--accent-emerald); }
+  .pill.off { background: var(--bg-sunken); color: var(--mx-muted); }
+  .pill.remote { background: var(--accent-cyan-dim); color: var(--accent-cyan); }
+  .pill.local { background: var(--accent-purple-dim); color: var(--accent-purple); }
+  .tools { color: var(--mx-muted); font-size: 12px; margin-top: 4px; }
+  .msg { margin: 10px 0; padding: 10px 12px; border-radius: 8px; font-size: 13px; }
+  .msg.ok { background: var(--accent-emerald-dim); color: var(--accent-emerald); }
+  .msg.err { background: var(--accent-red-dim); color: var(--mx-danger); }
+  .muted { color: var(--mx-muted); }
+  code { background: var(--mx-sunken); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="logo">88</span> MCP Servers</h1>
+  <a href="/">&larr; Dashboard</a>
+</header>
+<main>
+  <div class="card">
+    <h2>What this is</h2>
+    <p class="hint">
+      External MCP servers your hunt agent can call via <code>mcp_list</code> / <code>mcp_call</code>.
+      Import them from your OpenCode config below, then <b>enable</b> only the ones you trust — nothing is
+      reachable until you enable it. Secret references (<code>{file:…}</code>, <code>{env:…}</code>) are stored
+      verbatim and resolved only at connect time; raw secrets are never shown back here. Note: <b>local (stdio)</b>
+      servers need their command installed on this host, so on the server usually only <b>remote (HTTP)</b> servers connect.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>Import from OpenCode</h2>
+    <p class="hint">Paste the contents of your <code>opencode.json</code> (or any config with an <code>mcp.servers</code> block). Every server is imported disabled.</p>
+    <textarea id="cfg" placeholder='{ "mcp": { "servers": { "asm": { "type": "remote", "url": "https://…/mcp", "headers": { "Authorization": "{env:ASM_TOKEN}" } } } } }'></textarea>
+    <div class="row" style="margin-top:10px">
+      <button id="importBtn">Import servers</button>
+      <span id="importMsg" class="muted"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Configured servers</h2>
+    <div id="listMsg"></div>
+    <table>
+      <thead><tr><th>Name</th><th>Transport</th><th>Endpoint</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+  const token = (() => { try { return localStorage.getItem("autoar_local_token") || ""; } catch (e) { return ""; } })();
+  const H = () => token ? { "Authorization": "Bearer " + token, "Content-Type": "application/json" } : { "Content-Type": "application/json" };
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  async function api(method, path, body) {
+    const r = await fetch(path, { method, headers: H(), body: body ? JSON.stringify(body) : undefined });
+    const t = await r.text();
+    let j = {}; try { j = t ? JSON.parse(t) : {}; } catch (e) { j = { error: t }; }
+    if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+    return j;
+  }
+
+  function endpoint(s) {
+    if (s.transport === "remote") return esc(s.url || "");
+    return esc((s.command || []).join(" "));
+  }
+
+  async function load() {
+    const rows = document.getElementById("rows");
+    try {
+      const { servers } = await api("GET", "/api/mcp/servers");
+      if (!servers || !servers.length) {
+        rows.innerHTML = '<tr><td colspan="5" class="muted">No servers yet — import some above.</td></tr>';
+        return;
+      }
+      rows.innerHTML = servers.map(s => `
+        <tr data-id="${esc(s.id)}">
+          <td><b>${esc(s.name)}</b></td>
+          <td><span class="pill ${s.transport}">${esc(s.transport)}</span></td>
+          <td style="max-width:320px;word-break:break-all">${endpoint(s)}</td>
+          <td><span class="pill ${s.enabled ? "on" : "off"}">${s.enabled ? "enabled" : "disabled"}</span>
+              <div class="tools" data-tools></div></td>
+          <td>
+            <div class="row">
+              <button class="ghost" data-act="toggle">${s.enabled ? "Disable" : "Enable"}</button>
+              <button class="ghost" data-act="test">Test</button>
+              <button class="danger" data-act="del">Delete</button>
+            </div>
+          </td>
+        </tr>`).join("");
+    } catch (e) {
+      rows.innerHTML = `<tr><td colspan="5" class="msg err">${esc(e.message)}</td></tr>`;
+    }
+  }
+
+  document.getElementById("importBtn").addEventListener("click", async () => {
+    const msg = document.getElementById("importMsg");
+    const cfg = document.getElementById("cfg").value.trim();
+    if (!cfg) { msg.textContent = "Paste a config first."; return; }
+    msg.textContent = "Importing…";
+    try {
+      const r = await api("POST", "/api/mcp/servers/import", { config: cfg });
+      msg.textContent = `Imported ${r.count}: ${(r.imported || []).join(", ")}`;
+      document.getElementById("cfg").value = "";
+      load();
+    } catch (e) { msg.textContent = "Error: " + e.message; }
+  });
+
+  document.getElementById("rows").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-act]");
+    if (!btn) return;
+    const tr = btn.closest("tr");
+    const id = tr.getAttribute("data-id");
+    const act = btn.getAttribute("data-act");
+    const toolsEl = tr.querySelector("[data-tools]");
+    try {
+      if (act === "toggle") {
+        const enabling = btn.textContent === "Enable";
+        await api("PATCH", `/api/mcp/servers/${encodeURIComponent(id)}/enabled`, { enabled: enabling });
+        load();
+      } else if (act === "test") {
+        toolsEl.textContent = "Testing…";
+        const r = await api("POST", `/api/mcp/servers/${encodeURIComponent(id)}/test`, {});
+        toolsEl.innerHTML = r.ok
+          ? `<span style="color:var(--mx-ok)">✓ ${r.tool_count} tool(s): ${esc((r.tools || []).join(", "))}</span>`
+          : `<span style="color:var(--mx-danger)">✗ ${esc(r.error || "failed")}</span>`;
+      } else if (act === "del") {
+        if (!confirm("Delete this MCP server?")) return;
+        await api("DELETE", `/api/mcp/servers/${encodeURIComponent(id)}`);
+        load();
+      }
+    } catch (e) { toolsEl.innerHTML = `<span style="color:var(--mx-danger)">${esc(e.message)}</span>`; }
+  });
+
+  load();
+</script>
+</body>
+</html>
