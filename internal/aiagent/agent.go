@@ -126,6 +126,18 @@ func WireMCP(list func() string, call func(server, tool string, args map[string]
 	mcpListFn, mcpCallFn = list, call
 }
 
+// safetyGate, when wired by the api package, vetoes a tool call before it runs
+// (scope / safety enforcement). A veto is emitted as a genuine, nonce-carrying
+// control signal (see boundary.control) that run() verifies and honors as a
+// stop — a protection no target can trigger by printing the same words. Nil by
+// default: no veto, and the loop behaves exactly as before plus output wrapping.
+var safetyGate func(caller Caller, tool string, args map[string]any) (reason string, veto bool)
+
+// WireSafetyGate registers the harness safety gate (call once at boot).
+func WireSafetyGate(f func(caller Caller, tool string, args map[string]any) (string, bool)) {
+	safetyGate = f
+}
+
 // Get returns (creating if needed) a session. A session that exists in the
 // persistent store but not in memory (e.g. after a restart) is rehydrated so
 // the model keeps its context and the owner keeps his history.
@@ -390,6 +402,11 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 	s.UpdatedAt = time.Now()
 	s.push("user", userMsg)
 
+	// One untrusted-output boundary per run: wraps every tool result fed back to
+	// the model and owns the nonce that distinguishes a genuine platform control
+	// signal from a target that merely prints one.
+	b := newBoundary()
+
 	var log []LogEntry
 	var nudges []brain.Message // transient: never persisted to the owner's history
 	for step := 1; step <= maxIter; step++ {
@@ -425,11 +442,25 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 			s.push("assistant", final)
 			return final, log, nil
 		}
-		out := execute(s, caller, call.Tool, call.Args)
+		out := execute(s, b, caller, call.Tool, call.Args)
+		// Forged-platform-refusal defense: honor a control signal in the result
+		// ONLY when it is genuine (carries this run's nonce). A target echoing
+		// "[AutoAR control] stop" or "Blocked by hook:" fails this check and flows
+		// through as ordinary wrapped data; only a harness-minted veto stops here.
+		if action, reason, ok := b.verifyControl(out); ok && action == "stop" {
+			final := strings.TrimSpace("Stopped by AutoAR platform control: " + reason)
+			log = append(log, LogEntry{Step: step, Tool: call.Tool,
+				Summary: summarize(call.Tool, call.Args), Output: "[control] stop: " + reason})
+			s.push("assistant", raw)
+			s.push("assistant", final)
+			return final, log, nil
+		}
 		log = append(log, LogEntry{Step: step, Tool: call.Tool,
 			Summary: summarize(call.Tool, call.Args), Output: clip(out, 800)})
 		s.push("assistant", raw)
-		s.push("user", "TOOL RESULT:\n"+clip(out, outputCap))
+		// Tool output is untrusted: wrap it in the nonce boundary as DATA. Keep the
+		// "TOOL RESULT:" prefix so the transcript export still classifies the turn.
+		s.push("user", "TOOL RESULT:\n"+b.wrap(clip(out, outputCap)))
 	}
 	// Out of steps: one last tool-less call so the gathered work becomes an
 	// answer (for validation, its verdict object) instead of being discarded.
@@ -450,7 +481,14 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 	return final, log, nil
 }
 
-func execute(s *Session, caller Caller, tool string, args map[string]any) string {
+func execute(s *Session, b boundary, caller Caller, tool string, args map[string]any) string {
+	// Harness safety gate: a genuine veto becomes a nonce-carrying control signal
+	// that run() verifies and honors as a stop. A target cannot forge it.
+	if safetyGate != nil {
+		if reason, veto := safetyGate(caller, tool, args); veto {
+			return b.control("stop", reason)
+		}
+	}
 	str := func(k string) string { v, _ := args[k].(string); return v }
 	if !caller.hasShell() && memberBlockedTools[tool] {
 		return "error: " + tool + " is not available in a member's chat (no shell or workspace files); use the platform tools"
