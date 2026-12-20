@@ -34,12 +34,20 @@ func ImportOpenCode(path string) ([]Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mcpclient: read opencode config: %w", err)
 	}
+	return ParseOpenCode(b)
+}
+
+// ParseOpenCode parses the bytes of an OpenCode config (its mcp.servers block)
+// and returns the servers DISABLED, same rules as ImportOpenCode. Use this when
+// the config is pasted in rather than on disk — AutoAR runs on a server that has
+// no copy of the operator's local OpenCode config, so paste is the usual path.
+func ParseOpenCode(b []byte) ([]Server, error) {
 	var cfg ocConfig
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return nil, fmt.Errorf("mcpclient: parse opencode config: %w", err)
 	}
 	if len(cfg.MCP.Servers) == 0 {
-		return nil, fmt.Errorf("mcpclient: no mcp.servers in %s", path)
+		return nil, fmt.Errorf("mcpclient: no mcp.servers found in the config")
 	}
 	names := make([]string, 0, len(cfg.MCP.Servers))
 	for name := range cfg.MCP.Servers {
