@@ -222,6 +222,8 @@ func importedCatalogPlatform(label string) string {
 		return "it"
 	case "yeswehack", "ywh":
 		return "ywh"
+	case "cantina", "ct":
+		return "cantina"
 	}
 	return ""
 }

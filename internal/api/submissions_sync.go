@@ -1,10 +1,10 @@
 package api
 
-// Platform submissions: the operator's own reports on HackerOne, Bugcrowd and
-// YesWeHack, read with the accounts in Settings every 15 minutes so the
-// Findings tab shows where each report stands. When a report's state moves,
-// one bell notification and one Discord message say so (never the bounty:
-// members read both).
+// Platform submissions: the operator's own reports on HackerOne, Bugcrowd,
+// YesWeHack and Cantina, read with the accounts in Settings every 15 minutes
+// so the Findings tab shows where each report stands. When a report's state
+// moves, one bell notification and one Discord message say so (never the
+// bounty: members read both).
 
 import (
 	"encoding/base64"
@@ -32,16 +32,17 @@ import (
 
 // Seams for tests.
 var (
-	submissionsEvery     = 15 * time.Minute
-	submissionsHTTP      = &http.Client{Timeout: 30 * time.Second}
-	submissionsH1Base    = "https://api.hackerone.com"
-	submissionsYWHBase   = "https://api.yeswehack.com"
-	submissionsYWHLogin  = ywhReauth
-	submissionsBCList    = bugcrowd.ListSubmissions
-	submissionsBCEngs    = bugcrowd.ListEngagements
-	submissionsNotify    = submissionsAnnounce
-	submissionsAccounts  = accounts.For
-	submissionsFieldsLog sync.Once
+	submissionsEvery       = 15 * time.Minute
+	submissionsHTTP        = &http.Client{Timeout: 30 * time.Second}
+	submissionsH1Base      = "https://api.hackerone.com"
+	submissionsYWHBase     = "https://api.yeswehack.com"
+	submissionsCantinaBase = cantinaAPIBase
+	submissionsYWHLogin    = ywhReauth
+	submissionsBCList      = bugcrowd.ListSubmissions
+	submissionsBCEngs      = bugcrowd.ListEngagements
+	submissionsNotify      = submissionsAnnounce
+	submissionsAccounts    = accounts.For
+	submissionsFieldsLog   sync.Once
 )
 
 // submissionsPlatformState is how the last sync of one platform went.
@@ -85,7 +86,7 @@ func runSubmissionsSync() bool {
 	for _, p := range []struct {
 		key   string
 		fetch func() ([]db.PlatformSubmission, int, error)
-	}{{"h1", fetchH1Submissions}, {"bc", fetchBCSubmissions}, {"ywh", fetchYWHSubmissions}} {
+	}{{"h1", fetchH1Submissions}, {"bc", fetchBCSubmissions}, {"ywh", fetchYWHSubmissions}, {"cantina", fetchCantinaSubmissions}} {
 		var rows []db.PlatformSubmission
 		var n int
 		var err error
@@ -126,7 +127,7 @@ func submissionsErrText(err error) string {
 	return s
 }
 
-var submissionsPlatformNames = map[string]string{"h1": "HackerOne", "bc": "Bugcrowd", "ywh": "YesWeHack"}
+var submissionsPlatformNames = map[string]string{"h1": "HackerOne", "bc": "Bugcrowd", "ywh": "YesWeHack", "cantina": "Cantina"}
 
 func submissionsAnnounce(c db.SubmissionChange) {
 	s := c.Submission
@@ -556,6 +557,155 @@ func ywhSubmission(it map[string]any, label string) (db.PlatformSubmission, bool
 	return s, true
 }
 
+// ── Cantina ──────────────────────────────────────────────────────────────────
+
+// mapCantinaSubmissionState maps a Cantina FindingStatus to one of
+// db.PlatformStatuses (the vocabulary the Submissions view uses). This is a
+// different, coarser mapping than report_sync's mapCantinaStatus, which targets
+// the findings-pipeline statuses. An unknown status returns "" so the stored
+// raw state is still shown.
+func mapCantinaSubmissionState(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "new":
+		return "submitted"
+	case "in_review", "disputed":
+		return "triaged"
+	case "confirmed", "acknowledged", "fixed":
+		return "resolved"
+	case "duplicate":
+		return "duplicate"
+	case "rejected", "spam", "withdrawn":
+		return "na"
+	default:
+		return ""
+	}
+}
+
+// fetchCantinaSubmissions reads each Cantina account's own findings for the
+// Submissions view. Cantina has no researcher "list my reports" endpoint, so
+// this enumerates the repositories where the account is a reviewer
+// (GET /repositories?role=reviewer, role confirmed per repo via
+// /repositories/{id}/me) and pages each repo's findings
+// (GET /repositories/{id}/findings → {findings,nextValue}), keeping only the
+// ones the account authored — a reviewer can see every participant's findings
+// once a contest completes. Mirrors fetchCantinaReports (report_sync.go) but
+// produces db.PlatformSubmission rows. Fields are the documented OpenAPI schema.
+func fetchCantinaSubmissions() ([]db.PlatformSubmission, int, error) {
+	var out []db.PlatformSubmission
+	var errs []error
+	seen := map[string]bool{}
+	n := 0
+	for _, a := range submissionsAccounts("cantina") {
+		if strings.TrimSpace(a.Token) == "" || seen["tok:"+a.Token] {
+			continue
+		}
+		seen["tok:"+a.Token] = true
+		n++
+		rows, err := cantinaAccountSubmissions(a, seen)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a.Label, err))
+		}
+		out = append(out, rows...)
+	}
+	return out, n, errors.Join(errs...)
+}
+
+func cantinaAccountSubmissions(a accounts.Account, seen map[string]bool) ([]db.PlatformSubmission, error) {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+a.Token)
+	base := submissionsCantinaBase
+
+	var repos []struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		CurrencyCode string `json:"currencyCode"`
+		Company      struct {
+			Name string `json:"name"`
+		} `json:"company"`
+	}
+	if err := submissionsGetJSON(base+"/repositories?role=reviewer", h, &repos); err != nil {
+		return nil, err
+	}
+
+	var out []db.PlatformSubmission
+	for _, repo := range repos {
+		if repo.ID == "" {
+			continue
+		}
+		// Only this account's reviewer repos, and only its own findings.
+		var me struct {
+			ID   string `json:"id"`
+			Role string `json:"role"`
+		}
+		if err := submissionsGetJSON(base+"/repositories/"+repo.ID+"/me", h, &me); err != nil {
+			continue // no access / not participating in this repo
+		}
+		if me.Role != "reviewer" || me.ID == "" {
+			continue
+		}
+		program := repo.Name
+		if repo.Company.Name != "" {
+			program = repo.Company.Name + " — " + repo.Name
+		}
+		currency := strings.ToUpper(strings.TrimSpace(repo.CurrencyCode))
+
+		next := ""
+		for {
+			u := base + "/repositories/" + repo.ID + "/findings?limit=100"
+			if next != "" {
+				u += "&next=" + url.QueryEscape(next)
+			}
+			var fl struct {
+				Findings []struct {
+					ID        string `json:"id"`
+					Number    int    `json:"number"`
+					Title     string `json:"title"`
+					Status    string `json:"status"`
+					Severity  string `json:"severity"`
+					Reward    string `json:"reward"`
+					CreatedAt string `json:"createdAt"`
+					CreatedBy struct {
+						ID string `json:"id"`
+					} `json:"createdBy"`
+				} `json:"findings"`
+				NextValue string `json:"nextValue"`
+			}
+			if err := submissionsGetJSON(u, h, &fl); err != nil {
+				// Skip a repo we can't read rather than abort the account.
+				log.Printf("[submissions] cantina %s: findings for %q: %v", a.Label, repo.Name, err)
+				break
+			}
+			for _, f := range fl.Findings {
+				if f.CreatedBy.ID != me.ID || seen["ct:"+f.ID] {
+					continue // not this account's, or already stored
+				}
+				seen["ct:"+f.ID] = true
+				ts := unixOf(f.CreatedAt)
+				out = append(out, db.PlatformSubmission{
+					Platform: "cantina", ReportID: f.ID, Account: a.Label,
+					Title:         f.Title,
+					Program:       program,
+					ProgramHandle: repo.Name,
+					State:         f.Status,
+					Status:        mapCantinaSubmissionState(f.Status),
+					Severity:      strings.ToLower(strings.TrimSpace(f.Severity)),
+					Bounty:        parseCantinaReward(f.Reward),
+					Currency:      currency,
+					// Cantina exposes only createdAt on a finding; no updatedAt is
+					// documented, so last-activity tracks the creation time.
+					SubmittedAt:    ts,
+					LastActivityAt: ts,
+				})
+			}
+			if fl.NextValue == "" {
+				break
+			}
+			next = fl.NextValue
+		}
+	}
+	return out, nil
+}
+
 // ── API ──────────────────────────────────────────────────────────────────────
 
 // apiListSubmissions returns every stored submission and how the last sync
@@ -580,7 +730,7 @@ func apiListSubmissions(c *gin.Context) {
 	}
 	submissionsStateMu.Lock()
 	platforms := make([]submissionsPlatformState, 0, 3)
-	for _, k := range []string{"h1", "bc", "ywh"} {
+	for _, k := range []string{"h1", "bc", "ywh", "cantina"} {
 		if st, ok := submissionsState[k]; ok {
 			platforms = append(platforms, st)
 		}

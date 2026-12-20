@@ -32,7 +32,7 @@
   const CELL_ORDER = { blocked: 0, retry: 1, partial: 2, finding: 3, clean: 4, skipped: 5 };
   const HOST_ORDER = ['finding', 'blocked', 'retry', 'partial', 'clean', 'skipped'];
   const PLATFORMS = {
-    h1: 'HackerOne', ywh: 'YesWeHack', bc: 'Bugcrowd', it: 'Intigriti', sa: 'bugbounty.sa', bizone: 'BI.ZONE',
+    h1: 'HackerOne', ywh: 'YesWeHack', bc: 'Bugcrowd', it: 'Intigriti', sa: 'bugbounty.sa', cantina: 'Cantina', bizone: 'BI.ZONE',
     ha: 'HackAdvisor', private: 'Private', other: 'Other', manual: 'Imported',
   };
   const STATUSES = { not_started: 'Not started', in_progress: 'In progress', on_hold: 'On hold', done: 'Done' };

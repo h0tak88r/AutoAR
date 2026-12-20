@@ -13,6 +13,15 @@ func TestCanonicalBBSA(t *testing.T) {
 	}
 }
 
+// Cantina's aliases must all canonicalise to "cantina" for the same reason.
+func TestCanonicalCantina(t *testing.T) {
+	for _, in := range []string{"cantina", "Cantina", " CANTINA ", "ct", "can"} {
+		if got := Canonical(in); got != "cantina" {
+			t.Errorf("Canonical(%q) = %q, want cantina", in, got)
+		}
+	}
+}
+
 // bugbounty.sa publishes no API, so there is no token to hold: the account is
 // the operator's portal login, and email + password is what makes it usable.
 func TestHasCredsBBSA(t *testing.T) {

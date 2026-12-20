@@ -10,7 +10,7 @@
 
  const PLATFORM_LABELS = { h1: 'H1', bc: 'BC', it: 'IT', ha: 'HA', sa: 'SA', manual: 'IMP' };
  // Spelled out wherever there is room: "SA" on its own says nothing.
- const PLATFORM_NAMES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ha: 'HackAdvisor', ywh: 'YesWeHack', sa: 'bugbounty.sa', manual: 'Imported' };
+ const PLATFORM_NAMES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ha: 'HackAdvisor', ywh: 'YesWeHack', sa: 'bugbounty.sa', cantina: 'Cantina', manual: 'Imported' };
  const STATE_LABELS = {
  public_mode: 'Public',
  soft_launched: 'Private',

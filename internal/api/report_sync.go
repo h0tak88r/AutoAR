@@ -1,7 +1,7 @@
 package api
 
 // Platform report sync: pulls the authenticated user's submitted reports from
-// HackerOne and YesWeHack (and other supported platforms as they're added),
+// HackerOne, YesWeHack and Cantina (and other supported platforms as they're added),
 // maps them to findings and upserts them into the findings pipeline. Reports
 // already imported (keyed by "platform:report:<id>") only get their status
 // refreshed; the operator's notes/verdicts are never overwritten.
@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 type platformReport struct {
-	Platform     string  `json:"platform"`  // h1 | ywh
+	Platform     string  `json:"platform"`  // h1 | ywh | cantina
 	ReportID     string  `json:"report_id"` // platform's numeric/string id
 	Title        string  `json:"title"`
 	State        string  `json:"state"`  // platform's raw state
@@ -48,6 +49,7 @@ type platformReport struct {
 	ClosedAt     string  `json:"closed_at,omitempty"`
 	BountyTotal  float64 `json:"bounty_total,omitempty"`
 	Currency     string  `json:"currency,omitempty"`
+	RewardRaw    string  `json:"reward_raw,omitempty"` // platform's verbatim reward string (Cantina)
 	CVEs         string  `json:"cves,omitempty"`
 	AccountLabel string  `json:"account_label"`
 }
@@ -357,6 +359,195 @@ func fetchYWHReports(acct accounts.Account) ([]platformReport, error) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Cantina (cantina.xyz, Spearbit): Client API, base https://cantina.xyz/api/v0,
+// Bearer API key. Cantina has no researcher "list my reports" endpoint, so we
+// enumerate the repositories (audit contests / bounties) where the account is a
+// reviewer — GET /repositories?role=reviewer, confirming the role per repo via
+// /repositories/{id}/me — and page each repo's findings (GET
+// /repositories/{id}/findings → FindingList{findings,nextValue}), keeping only
+// the findings the account itself authored (a reviewer can see every
+// participant's findings once a contest completes). Fields come from the
+// documented OpenAPI schema (Finding: number/title/status/severity/reward,
+// Repository: currencyCode). See docs.cantina.security/api.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const cantinaAPIBase = "https://cantina.xyz/api/v0"
+
+// mapCantinaStatus maps a Cantina FindingStatus to a finding status.
+func mapCantinaStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "new", "in_review", "disputed":
+		return "submitted"
+	case "confirmed", "acknowledged", "fixed":
+		return "resolved"
+	case "duplicate":
+		return "dup"
+	case "rejected", "spam", "withdrawn":
+		return "rejected"
+	default:
+		return "submitted"
+	}
+}
+
+// parseCantinaReward extracts a numeric amount from Cantina's reward value. The
+// API documents `reward` only as a free-form string (no format), so we strip
+// everything but digits and a decimal point and parse what remains, returning 0
+// when the value is not an unambiguous number. The raw reward string is kept
+// verbatim in the finding notes by the caller, so an unparsed reward is never
+// silently dropped. The currency is the repository's currencyCode, not guessed.
+func parseCantinaReward(s string) float64 {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if (r >= '0' && r <= '9') || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	f, err := strconv.ParseFloat(b.String(), 64)
+	if err != nil {
+		return 0
+	}
+	return f
+}
+
+func fetchCantinaReports(acct accounts.Account) ([]platformReport, error) {
+	if acct.Token == "" {
+		return nil, fmt.Errorf("Cantina account %q: missing API token", acct.Label)
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+
+	get := func(path string) ([]byte, int, error) {
+		req, err := http.NewRequest("GET", cantinaAPIBase+path, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+acct.Token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return body, resp.StatusCode, nil
+	}
+
+	// 1) Repositories the account can access (reviewer = researcher role).
+	repoBody, code, err := get("/repositories?role=reviewer")
+	if err != nil {
+		return nil, fmt.Errorf("Cantina repos fetch: %w", err)
+	}
+	if code == 401 || code == 403 {
+		return nil, fmt.Errorf("Cantina account %q: credential rejected (%d)", acct.Label, code)
+	}
+	if code != 200 {
+		return nil, fmt.Errorf("Cantina repos API: %d", code)
+	}
+	var repos []struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		CurrencyCode string `json:"currencyCode"`
+		Company      struct {
+			Name string `json:"name"`
+		} `json:"company"`
+	}
+	if err := json.Unmarshal(repoBody, &repos); err != nil {
+		return nil, fmt.Errorf("Cantina repos parse: %w", err)
+	}
+
+	var all []platformReport
+	for _, repo := range repos {
+		if repo.ID == "" {
+			continue
+		}
+		// Identify the account within this repo. Only import where the account is
+		// a reviewer, and only the findings it authored — a reviewer sees every
+		// participant's findings once a contest completes, so importing without
+		// this filter would wrongly attribute other researchers' findings.
+		meBody, meCode, _ := get("/repositories/" + repo.ID + "/me")
+		if meCode != 200 {
+			continue // no access / not participating in this repo
+		}
+		var me struct {
+			ID   string `json:"id"`
+			Role string `json:"role"`
+		}
+		_ = json.Unmarshal(meBody, &me)
+		if me.Role != "reviewer" || me.ID == "" {
+			continue
+		}
+
+		programName := repo.Name
+		if repo.Company.Name != "" {
+			programName = repo.Company.Name + " — " + repo.Name
+		}
+		currency := strings.ToUpper(strings.TrimSpace(repo.CurrencyCode))
+
+		next := ""
+		for {
+			path := "/repositories/" + repo.ID + "/findings?limit=100"
+			if next != "" {
+				path += "&next=" + url.QueryEscape(next)
+			}
+			body, code, err := get(path)
+			if err != nil {
+				return all, fmt.Errorf("Cantina findings fetch (%s): %w", repo.Name, err)
+			}
+			if code != 200 {
+				// Skip a repo we can't read rather than abort the whole sync.
+				log.Printf("[report-sync] Cantina %s: findings for %q → %d", acct.Label, repo.Name, code)
+				break
+			}
+			var fl struct {
+				Findings []struct {
+					ID        string `json:"id"`
+					Number    int    `json:"number"`
+					Title     string `json:"title"`
+					Status    string `json:"status"`
+					Severity  string `json:"severity"`
+					Reward    string `json:"reward"`
+					CreatedAt string `json:"createdAt"`
+					CreatedBy struct {
+						ID string `json:"id"`
+					} `json:"createdBy"`
+				} `json:"findings"`
+				NextValue string `json:"nextValue"`
+			}
+			if err := json.Unmarshal(body, &fl); err != nil {
+				return all, fmt.Errorf("Cantina findings parse (%s): %w", repo.Name, err)
+			}
+			for _, f := range fl.Findings {
+				if f.CreatedBy.ID != me.ID {
+					continue // not this account's submission
+				}
+				pr := platformReport{
+					Platform:    "cantina",
+					ReportID:    f.ID,
+					Title:       f.Title,
+					State:       f.Status,
+					Status:      mapCantinaStatus(f.Status),
+					Severity:    normSeverity(f.Severity),
+					Program:     repo.Name,
+					ProgramName: programName,
+					CreatedAt:   f.CreatedAt,
+					BountyTotal: parseCantinaReward(f.Reward),
+					Currency:    currency,
+					// Keep the reward string verbatim: its format is undocumented
+					// so the parsed amount above may be 0 even when a reward exists.
+					RewardRaw:    strings.TrimSpace(f.Reward),
+					AccountLabel: acct.Label,
+				}
+				all = append(all, pr)
+			}
+			if fl.NextValue == "" {
+				break
+			}
+			next = fl.NextValue
+		}
+	}
+	return all, nil
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Upsert: map a platform report to a finding and store/refresh it.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -384,6 +575,9 @@ func upsertPlatformReport(r platformReport) (created bool, err error) {
 	notes = append(notes, fmt.Sprintf("Platform state: %s", r.State))
 	if r.BountyTotal > 0 {
 		notes = append(notes, fmt.Sprintf("Bounty: %.2f %s", r.BountyTotal, r.Currency))
+	} else if r.RewardRaw != "" {
+		// Reward present but not parseable to a number (undocumented format).
+		notes = append(notes, fmt.Sprintf("Reward: %s", r.RewardRaw))
 	}
 	if r.ProgramName != "" {
 		notes = append(notes, fmt.Sprintf("Program: %s", r.ProgramName))
@@ -519,6 +713,29 @@ func syncPlatformReports() []reportSyncResult {
 			created, err := upsertPlatformReport(r)
 			if err != nil {
 				log.Printf("[report-sync] YWH %s upsert %s: %v", acct.Label, r.ReportID, err)
+				continue
+			}
+			if created {
+				res.Created++
+			} else {
+				res.Updated++
+			}
+		}
+		results = append(results, res)
+	}
+
+	// Cantina
+	for _, acct := range accounts.For("cantina") {
+		reports, err := fetchCantinaReports(acct)
+		res := reportSyncResult{Platform: "cantina", Account: acct.Label, Fetched: len(reports)}
+		if err != nil {
+			res.Error = err.Error()
+			log.Printf("[report-sync] Cantina %s: %v", acct.Label, err)
+		}
+		for _, r := range reports {
+			created, err := upsertPlatformReport(r)
+			if err != nil {
+				log.Printf("[report-sync] Cantina %s upsert %s: %v", acct.Label, r.ReportID, err)
 				continue
 			}
 			if created {

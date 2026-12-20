@@ -166,7 +166,8 @@ func catalogPlatform(source, handle, url string) (string, string) {
 	}
 	u := strings.ToLower(url)
 	for host, p := range map[string]string{"hackerone.com": "h1", "bugcrowd.com": "bc", "yeswehack.com": "ywh",
-		"intigriti.com": "it", "bi.zone": "bizone", "immunefi.com": "immunefi", "bugbounty.sa": "sa"} {
+		"intigriti.com": "it", "bi.zone": "bizone", "immunefi.com": "immunefi", "bugbounty.sa": "sa",
+		"cantina.xyz": "cantina"} {
 		if strings.Contains(u, host) {
 			return p, handle
 		}

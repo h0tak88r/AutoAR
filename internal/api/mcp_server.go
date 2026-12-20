@@ -314,10 +314,10 @@ var mcpTools = []mcpTool{
 			"value":  strProp("new value for action=set (empty clears)"),
 		}, "action")},
 	{Name: "accounts",
-		Description: "Stored bug-bounty platform accounts (YesWeHack / HackerOne / Bugcrowd). action=list (no secrets: id, platform, label, username, email, enabled; optional platform filter) | reveal (full UNMASKED credentials for one account id — username, email, token, password, totp_secret; audited).",
+		Description: "Stored bug-bounty platform accounts (YesWeHack / HackerOne / Bugcrowd / Cantina). action=list (no secrets: id, platform, label, username, email, enabled; optional platform filter) | reveal (full UNMASKED credentials for one account id — username, email, token, password, totp_secret; audited).",
 		InputSchema: obj(map[string]any{
 			"action":   strProp("list | reveal"),
-			"platform": strProp("optional platform filter (action=list): yeswehack | hackerone | bugcrowd"),
+			"platform": strProp("optional platform filter (action=list): yeswehack | hackerone | bugcrowd | cantina"),
 			"id":       intProp("account id (action=reveal)"),
 		}, "action")},
 	{Name: "credentials",

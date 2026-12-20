@@ -10,7 +10,7 @@
  // distinctive part fits the column; the full value lives in the cell tooltip.
  const assetDisplay = (a) => String(a ?? '').replace(/^https?:\/\//i, '').replace(/\/+$/, '') || '—';
  const STATUS = { planned: 'queued', launched: 'scanning', finished: 'reviewing', reviewed: 'reviewed', failed: 'failed', skipped: 'skipped' };
- const PLAT = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti' };
+ const PLAT = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', cantina: 'Cantina' };
  let open = {};
  // Collapsed by default (like the Hall of Fame). The card re-renders on every
  // insight / on-off click, so we keep the disclosure state in a variable and
