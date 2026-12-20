@@ -162,6 +162,69 @@ func apiHuntRunGraph(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "edges": edges})
 }
 
+// apiHuntRunFindings returns the REAL findings linked to this run — the same
+// rows the global Findings tab shows, fetched by the finding_id the validator
+// stamped on each confirmed finding node (no copy). Member-open like the other
+// hunt reads.
+func apiHuntRunFindings(c *gin.Context) {
+	_ = db.Init()
+	nodes, err := db.ListNodes(db.HuntNodeFilter{RunID: c.Param("id"), Kind: db.NodeFinding, Limit: 5000})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	seen := map[int64]bool{}
+	rows := make([]*db.Finding, 0)
+	for _, n := range nodes {
+		if n.FindingID == 0 || seen[n.FindingID] {
+			continue
+		}
+		seen[n.FindingID] = true
+		f, err := db.GetFinding(n.FindingID)
+		if err != nil || f == nil {
+			continue // a linked finding that was since deleted — skip, don't fail
+		}
+		rows = append(rows, f)
+	}
+	// Enrich with the same joins the global list uses, so the tab is identical.
+	attachValidations(rows...)
+	attachProgramURLs(rows...)
+	attachCommentCounts(rows...)
+	attachCollabs(rows...)
+	c.JSON(http.StatusOK, gin.H{"findings": rows, "total": len(rows)})
+}
+
+// apiHuntRunCoverage returns the coverage cells in this run's scope (the run's
+// target host and everything under it) — the Checks tab. One source of truth:
+// these are the real hunt_coverage rows, the same the coverage map reads.
+func apiHuntRunCoverage(c *gin.Context) {
+	_ = db.Init()
+	run, err := db.GetRun(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if run == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+		return
+	}
+	limit := 500
+	if v := c.Query("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	rows, total, err := db.ListHuntCoverage(db.HuntCoverageFilter{Target: run.Target, Limit: limit})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if rows == nil {
+		rows = []*db.HuntCoverage{}
+	}
+	c.JSON(http.StatusOK, gin.H{"coverage": rows, "total": total})
+}
+
 // apiHuntStartRun launches an existing run. Admin-only.
 func apiHuntStartRun(c *gin.Context) {
 	_ = db.Init()

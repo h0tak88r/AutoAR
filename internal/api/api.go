@@ -659,6 +659,8 @@ func SetupAPI() *gin.Engine {
 			hunts.GET("/runs", apiHuntListRuns)
 			hunts.GET("/runs/:id", apiHuntGetRun)
 			hunts.GET("/runs/:id/graph", apiHuntRunGraph)
+			hunts.GET("/runs/:id/findings", apiHuntRunFindings)
+			hunts.GET("/runs/:id/coverage", apiHuntRunCoverage)
 			hunts.POST("/runs", apiHuntCreateRun)
 			hunts.POST("/runs/:id/start", apiHuntStartRun)
 			hunts.POST("/runs/:id/stop", apiHuntStopRun)
