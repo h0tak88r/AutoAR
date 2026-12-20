@@ -4,17 +4,32 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AutoAR — Hunt Runs</title>
+<script>
+  // Match the dashboard's theme (set on <html> before CSS applies). Default
+  // light, same as the SPA; graphite (dark) is the no-attribute default.
+  try {
+    var t = localStorage.getItem("autoar_theme") || "light";
+    if (t === "light" || t === "midnight") document.documentElement.setAttribute("data-theme", t);
+  } catch (e) { document.documentElement.setAttribute("data-theme", "light"); }
+</script>
 <link rel="icon" type="image/svg+xml" href="/ui/logo88.svg" />
 <link rel="stylesheet" href="/ui/theme.css" />
 <link rel="stylesheet" href="/ui/styles.css" />
 <style>
+  /* Map onto the app's real theme variables (theme.css), so light, graphite
+     and midnight all work and contrast holds in each — no hardcoded palette. */
   :root {
-    --hx-bg: var(--bg, #0b0e14);
-    --hx-panel: var(--panel, #141922);
-    --hx-border: var(--border, #232a36);
-    --hx-text: var(--text, #e6edf3);
-    --hx-muted: var(--muted, #8b98a9);
-    --hx-accent: var(--accent, #4f8cff);
+    --hx-bg: var(--bg-base);
+    --hx-panel: var(--bg-card);
+    --hx-sunken: var(--bg-surface);
+    --hx-input: var(--bg-input);
+    --hx-border: var(--border);
+    --hx-text: var(--text-primary);
+    --hx-muted: var(--text-muted);
+    --hx-accent: var(--accent-primary);
+    --hx-accent-hover: var(--accent-primary-hover);
+    --hx-on-accent: var(--on-accent);
+    --hx-danger: var(--accent-red);
   }
   * { box-sizing: border-box; }
   body {
@@ -43,41 +58,43 @@
   label { display: block; font-size: 12px; color: var(--hx-muted); margin: 10px 0 4px; }
   input, textarea, select {
     width: 100%; padding: 8px 10px; border-radius: 8px; color: var(--hx-text);
-    background: var(--hx-bg); border: 1px solid var(--hx-border); font: inherit;
+    background: var(--hx-input); border: 1px solid var(--hx-border); font: inherit;
   }
   textarea { min-height: 90px; resize: vertical; }
   button {
-    background: var(--hx-accent); color: #fff; border: 0; padding: 9px 16px;
+    background: var(--hx-accent); color: var(--hx-on-accent); border: 0; padding: 9px 16px;
     border-radius: 8px; cursor: pointer; font: inherit; font-weight: 600;
   }
+  button:hover { background: var(--hx-accent-hover); }
   button.ghost { background: transparent; border: 1px solid var(--hx-border); color: var(--hx-text); }
+  button.ghost:hover { background: var(--bg-card-hover); }
   button:disabled { opacity: .5; cursor: default; }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--hx-border); font-size: 13px; }
   th { color: var(--hx-muted); font-weight: 500; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-  .pill.running, .pill.live { background: rgba(79,140,255,.18); color: #7fb0ff; }
-  .pill.done, .pill.verified { background: rgba(52,211,153,.18); color: #34d399; }
-  .pill.failed, .pill.rejected { background: rgba(248,113,113,.18); color: #f87171; }
-  .pill.paused, .pill.pending, .pill.queued { background: rgba(251,191,36,.18); color: #fbbf24; }
-  .pill.blocked { background: rgba(139,152,169,.18); color: var(--hx-muted); }
-  .sev-critical { color: #f87171; } .sev-high { color: #fb923c; } .sev-medium { color: #fbbf24; } .sev-low { color: #22d3ee; }
+  .pill.running, .pill.live { background: var(--accent-cyan-dim); color: var(--accent-cyan); }
+  .pill.done, .pill.verified { background: var(--accent-emerald-dim); color: var(--accent-emerald); }
+  .pill.failed, .pill.rejected { background: var(--accent-red-dim); color: var(--accent-red); }
+  .pill.paused, .pill.pending, .pill.queued { background: var(--accent-amber-dim); color: var(--accent-amber); }
+  .pill.blocked { background: var(--bg-sunken); color: var(--hx-muted); }
+  .sev-critical { color: var(--sev-critical); } .sev-high { color: var(--sev-high); } .sev-medium { color: var(--sev-medium); } .sev-low { color: var(--sev-low); }
   .conn { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--hx-border); }
   .conn input[type=checkbox] { width: auto; margin-top: 3px; }
   .conn .meta { flex: 1; }
   .conn .meta .n { font-weight: 600; }
   .conn .meta .d { color: var(--hx-muted); font-size: 12px; }
   .tag { font-size: 10px; padding: 1px 6px; border-radius: 4px; margin-left: 6px; }
-  .tag.sensitive { background: rgba(248,113,113,.18); color: #f87171; }
-  .tag.secret { background: rgba(251,191,36,.18); color: #fbbf24; }
-  .tag.gated { background: rgba(139,152,169,.18); color: var(--hx-muted); }
+  .tag.sensitive { background: var(--accent-red-dim); color: var(--accent-red); }
+  .tag.secret { background: var(--accent-amber-dim); color: var(--accent-amber); }
+  .tag.gated { background: var(--bg-sunken); color: var(--hx-muted); }
   .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
   .col h3 { font-size: 13px; margin: 0 0 8px; color: var(--hx-muted); text-transform: uppercase; letter-spacing: .04em; }
-  .node { background: var(--hx-bg); border: 1px solid var(--hx-border); border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; }
+  .node { background: var(--hx-sunken); border: 1px solid var(--hx-border); border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; }
   .node .t { font-size: 13px; }
   .node .b { color: var(--hx-muted); font-size: 12px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
   .muted { color: var(--hx-muted); }
-  .err { color: #f87171; }
+  .err { color: var(--hx-danger); }
   .hide { display: none !important; }
   .hint { font-size: 12px; color: var(--hx-muted); margin-top: 6px; }
   .back { cursor: pointer; }
