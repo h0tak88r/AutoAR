@@ -152,3 +152,70 @@ func TestSubmissionsBugcrowdWithoutAPITokenSaysSo(t *testing.T) {
 		t.Fatalf("rows=%v n=%d err=%v; want a hint to add an API token", rows, n, err)
 	}
 }
+
+func TestMapCantinaSubmissionState(t *testing.T) {
+	cases := map[string]string{
+		"new": "submitted", "in_review": "triaged", "disputed": "triaged",
+		"confirmed": "resolved", "acknowledged": "resolved", "fixed": "resolved",
+		"duplicate": "duplicate", "rejected": "na", "spam": "na", "withdrawn": "na",
+		"weird": "", "": "",
+	}
+	for in, want := range cases {
+		if got := mapCantinaSubmissionState(in); got != want {
+			t.Errorf("mapCantinaSubmissionState(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestFetchCantinaSubmissions walks the repos → me → findings path and checks
+// the reviewer filter (a repo where the account is only a client is skipped)
+// and the author filter (another participant's finding is not imported).
+func TestFetchCantinaSubmissions(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer ct-key" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.URL.Path == "/repositories" && r.URL.Query().Get("role") == "reviewer":
+			_, _ = w.Write([]byte(`[{"id":"r1","name":"acme-audit","currencyCode":"usdc","company":{"name":"Acme"}},
+				{"id":"r2","name":"other-contest","currencyCode":"usdc"}]`))
+		case r.URL.Path == "/repositories/r1/me":
+			_, _ = w.Write([]byte(`{"id":"u1","role":"reviewer"}`))
+		case r.URL.Path == "/repositories/r2/me":
+			_, _ = w.Write([]byte(`{"id":"u1","role":"client"}`)) // not a reviewer here → skipped
+		case r.URL.Path == "/repositories/r1/findings":
+			_, _ = w.Write([]byte(`{"findings":[
+				{"id":"f1","number":1,"title":"Reentrancy in withdraw()","status":"confirmed","severity":"high","reward":"1,500 USDC","createdAt":"2026-11-01T10:00:00Z","createdBy":{"id":"u1"}},
+				{"id":"f2","number":2,"title":"Another researcher's finding","status":"new","severity":"low","reward":"","createdAt":"2026-11-02T10:00:00Z","createdBy":{"id":"u2"}}
+			],"nextValue":""}`))
+		default:
+			http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	oldBase, oldAcc := submissionsCantinaBase, submissionsAccounts
+	submissionsCantinaBase = srv.URL
+	submissionsAccounts = func(p string) []accounts.Account {
+		if p == "cantina" {
+			return []accounts.Account{{Label: "ct", Token: "ct-key"}}
+		}
+		return nil
+	}
+	t.Cleanup(func() { submissionsCantinaBase, submissionsAccounts = oldBase, oldAcc })
+
+	rows, n, err := fetchCantinaSubmissions()
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v; want 1 account, no error", n, err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows=%+v; want only the account's own finding f1 (not f2, not the client repo r2)", rows)
+	}
+	s := rows[0]
+	if s.Platform != "cantina" || s.ReportID != "f1" || s.Title != "Reentrancy in withdraw()" ||
+		s.State != "confirmed" || s.Status != "resolved" || s.Severity != "high" ||
+		s.Bounty != 1500 || s.Currency != "USDC" || s.Program != "Acme — acme-audit" ||
+		s.ProgramHandle != "acme-audit" || s.SubmittedAt == 0 {
+		t.Errorf("row = %+v", s)
+	}
+}
