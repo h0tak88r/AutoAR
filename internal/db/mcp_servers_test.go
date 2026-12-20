@@ -107,6 +107,46 @@ func TestMCPServerStore(t *testing.T) {
 	}
 }
 
+// A re-import or config edit (which always carries Enabled=false) must NOT
+// silently disable a server the operator has turned on. Enable/disable is only
+// SetMCPServerEnabled's job.
+func TestMCPServerUpsertPreservesEnabled(t *testing.T) {
+	mcpStoreSQLite(t)
+
+	saved, err := UpsertMCPServer(MCPServer{Name: "asm", Transport: "remote", URL: "https://asm.example.com/mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMCPServerEnabled(saved.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-import the same server (Enabled defaults false) with an updated URL.
+	got, err := UpsertMCPServer(MCPServer{Name: "asm", Transport: "remote", URL: "https://asm2.example.com/mcp", Enabled: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Enabled {
+		t.Error("re-upsert must preserve the enabled state, not disable it")
+	}
+	if got.URL != "https://asm2.example.com/mcp" {
+		t.Errorf("re-upsert should still update other fields: %q", got.URL)
+	}
+	enabled, _ := ListMCPServers(true)
+	if len(enabled) != 1 || enabled[0].Name != "asm" {
+		t.Fatalf("server should still be in the enabled list: %+v", enabled)
+	}
+
+	// A brand-new server still honors an explicit Enabled on insert.
+	ins, err := UpsertMCPServer(MCPServer{Name: "live", Transport: "remote", URL: "https://x.example.com/mcp", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ins.Enabled {
+		t.Error("insert should honor Enabled:true")
+	}
+}
+
 func TestMCPServerValidation(t *testing.T) {
 	mcpStoreSQLite(t)
 	if _, err := UpsertMCPServer(MCPServer{Name: "", Transport: "remote", URL: "x"}); err == nil {

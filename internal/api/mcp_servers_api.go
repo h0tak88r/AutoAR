@@ -4,19 +4,24 @@ package api
 // configures for AutoAR's agent to use (imported from their OpenCode/Claude
 // config, or added by hand). Management (list / add / enable / delete / import /
 // test) is admin-only: it reaches external services and carries secret
-// references. The agent passthrough (mcp_list / mcp_call) is gated by the
-// per-server `enabled` flag — nothing is reachable until an admin enables it, so
-// even a member's agent only ever reaches admin-approved servers.
+// references. The agent passthrough (mcp_list / mcp_call) is gated two ways: the
+// per-server `enabled` flag (nothing is reachable until an admin enables it) and
+// the caller's trust tier — mcp_list / mcp_call are in aiagent.memberBlockedTools,
+// so a plain member chat can't reach them; only admin and the shell-tier hunt
+// worker can. An enabled server may expose money / credentials / submit tools.
 //
 // Secrets: env / header values are stored verbatim, including {file:...} /
 // {env:...} references, and resolved only at connect time by the mcpclient
-// package. The list endpoint redacts any value that is not such a reference, so a
-// raw secret an operator pasted is never echoed back.
+// package. The list endpoint redacts any env / header value that is not such a
+// reference, and strips credentials embedded in a remote URL's userinfo. Command
+// args are returned verbatim (admin-only) — pass secrets as {env:}/{file:} refs
+// in env, not inline on the command line.
 
 import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -144,6 +149,22 @@ type mcpServerView struct {
 	UpdatedAt int64             `json:"updated_at"`
 }
 
+// redactURL masks credentials embedded in a URL's userinfo (user:pass@host) so a
+// pasted secret in a remote endpoint is not echoed back. Non-URL input is
+// returned unchanged.
+func redactURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User == nil {
+		return raw
+	}
+	if _, hasPw := u.User.Password(); hasPw {
+		u.User = url.UserPassword(u.User.Username(), "***")
+	} else if u.User.Username() != "" {
+		u.User = url.User("***")
+	}
+	return u.String()
+}
+
 // redactSecrets keeps {file:...} / {env:...} references (not secrets) and masks
 // any other value, so a raw secret is never returned to the client.
 func redactSecrets(m map[string]string) map[string]string {
@@ -169,7 +190,7 @@ func toMCPView(s *db.MCPServer) mcpServerView {
 		Transport: s.Transport,
 		Command:   s.Command,
 		Env:       redactSecrets(s.Env),
-		URL:       s.URL,
+		URL:       redactURL(s.URL),
 		Headers:   redactSecrets(s.Headers),
 		Enabled:   s.Enabled,
 		CreatedAt: s.CreatedAt,
@@ -257,11 +278,11 @@ func apiMCPDeleteServer(c *gin.Context) {
 
 type mcpImportReq struct {
 	Config string `json:"config"` // pasted opencode.json content
-	Path   string `json:"path"`   // or a path on the server (rarely useful on the VPS)
 }
 
-// POST /api/mcp/servers/import — import servers from an OpenCode config (pasted
-// JSON, or a server-side path). Every imported server is stored DISABLED.
+// POST /api/mcp/servers/import — import servers from a pasted OpenCode config.
+// Every imported server is stored DISABLED. (Paste-only: we deliberately do not
+// accept a server-side path, which would be an arbitrary host file-read.)
 func apiMCPImportServers(c *gin.Context) {
 	_ = db.Init()
 	var req mcpImportReq
@@ -269,19 +290,11 @@ func apiMCPImportServers(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	var (
-		servers []mcpclient.Server
-		err     error
-	)
-	switch {
-	case strings.TrimSpace(req.Config) != "":
-		servers, err = mcpclient.ParseOpenCode([]byte(req.Config))
-	case strings.TrimSpace(req.Path) != "":
-		servers, err = mcpclient.ImportOpenCode(req.Path)
-	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "provide config (pasted JSON) or path"})
+	if strings.TrimSpace(req.Config) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide config (pasted JSON)"})
 		return
 	}
+	servers, err := mcpclient.ParseOpenCode([]byte(req.Config))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return

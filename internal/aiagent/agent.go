@@ -71,8 +71,12 @@ func (c Caller) hasShell() bool { return c.IsAdmin() || c.Shell }
 // IsAdmin reports whether the caller has the full tool menu.
 func (c Caller) IsAdmin() bool { return c.Role == "admin" }
 
-// memberBlockedTools are agent tools a member's turn may not use.
-var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true}
+// memberBlockedTools are agent tools a member's turn may not use. MCP passthrough
+// (mcp_list / mcp_call) sits in the same trust tier as the shell: an admin can
+// enable a server that exposes money / credentials / submit tools, so a plain
+// member chat must not reach it. Shell-capable callers (admin, and the hunt
+// worker which runs with Shell) bypass this set via hasShell(), so they keep MCP.
+var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true, "mcp_list": true, "mcp_call": true}
 
 // Session is one agent conversation with its scratch workspace.
 type Session struct {
@@ -108,8 +112,10 @@ func WireCaller(f ToolFunc) { toolFn = f }
 // mcpListFn / mcpCallFn are the MCP passthrough seam: the api package wires them
 // to the external MCP servers an operator has configured and enabled. Nil until
 // wired, so the tools report "not configured" rather than panicking. The wired
-// executors enforce the gate (global on/off + per-server enabled), so even a
-// member caller reaches only admin-enabled servers.
+// executors gate only on the per-server enabled flag — they do NOT know the
+// caller's role — so mcp_list / mcp_call are kept out of a plain member chat by
+// memberBlockedTools (shell-tier only). An admin-enabled server may expose
+// money / credentials / submit tools, which a member must never reach.
 var (
 	mcpListFn func() string
 	mcpCallFn func(server, tool string, args map[string]any) string
@@ -229,8 +235,7 @@ TOOLS:
 - platform {"tool": "<mcp tool name>", "args": {...}} — call an AutoAR platform tool a member may use: list_findings, get_finding, create_finding, update_finding, set_finding_label, write_finding_report, list_scans, scan_detail, scan_results, run_scan, scope_check, programs, cves, corpus, coverage, tasks, monitor_targets, notifications.
 - discord {"message": "..."} — send a message to the team's Discord monitor channel (markdown supported); it is tagged with your member's name.
 - list_skills {} — list the loaded cybersecurity skill guides.
-- read_skill {"name": "..."} — read one skill's full guide.
-- mcp_list {} / mcp_call {"server": "...", "tool": "...", "args": {...}} — list and call tools on the external MCP servers wired to you.`
+- read_skill {"name": "..."} — read one skill's full guide.`
 
 // Chat runs one user turn through the agent loop and returns the final
 // answer plus the tool log.

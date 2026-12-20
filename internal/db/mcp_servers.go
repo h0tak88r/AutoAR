@@ -97,16 +97,20 @@ func UpsertMCPServer(s MCPServer) (*MCPServer, error) {
 
 	// Is there already a row with this name?
 	var existingID string
-	var existingCreated int64
-	_ = c.query(`SELECT id, created_at FROM mcp_servers WHERE name = ?`, func(r rowScanner) error {
-		return r.Scan(&existingID, &existingCreated)
+	var existingCreated, existingEnabled int64
+	_ = c.query(`SELECT id, created_at, enabled FROM mcp_servers WHERE name = ?`, func(r rowScanner) error {
+		return r.Scan(&existingID, &existingCreated, &existingEnabled)
 	}, s.Name)
 
 	command, env, headers := marshalJSON(s.Command), marshalJSON(s.Env), marshalJSON(s.Headers)
 	if existingID != "" {
-		s.ID, s.CreatedAt, s.UpdatedAt = existingID, existingCreated, now
-		err = c.exec(`UPDATE mcp_servers SET transport=?, command=?, env=?, url=?, headers=?, enabled=?, updated_at=? WHERE id=?`,
-			s.Transport, command, env, s.URL, headers, b2i(s.Enabled), now, existingID)
+		// Preserve the stored enabled state on update: config edits and
+		// re-imports (which always carry Enabled=false) must not silently
+		// disable a server the operator turned on. Enable/disable goes
+		// through SetMCPServerEnabled only.
+		s.ID, s.CreatedAt, s.UpdatedAt, s.Enabled = existingID, existingCreated, now, existingEnabled != 0
+		err = c.exec(`UPDATE mcp_servers SET transport=?, command=?, env=?, url=?, headers=?, updated_at=? WHERE id=?`,
+			s.Transport, command, env, s.URL, headers, now, existingID)
 		if err != nil {
 			return nil, err
 		}
@@ -124,8 +128,8 @@ func UpsertMCPServer(s MCPServer) (*MCPServer, error) {
 	return &s, nil
 }
 
-// ListMCPServers returns configured servers, newest first. enabledOnly limits to
-// the ones the operator has turned on.
+// ListMCPServers returns configured servers ordered by name. enabledOnly limits
+// to the ones the operator has turned on.
 func ListMCPServers(enabledOnly bool) ([]*MCPServer, error) {
 	c, err := huntRunsDB()
 	if err != nil {
