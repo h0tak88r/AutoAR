@@ -325,6 +325,13 @@ func NewAgentValidator() *AgentValidator { return &AgentValidator{validateFn: ai
 // verdict: verified (true positive, or reportable "likely"), rejected (false
 // positive), or done (needs manual review / not reportable — concluded, off the
 // queue).
+//
+// On a genuine confirm (verified) the candidate is also persisted to the real
+// findings store (db.CreateFinding) and the node is linked back to it by
+// finding_id — one source of truth, no duplicate finding tables. The tested
+// cell is recorded in the coverage store either way (finding / clean / partial),
+// so "what was tried here and how it went" has one home too. The hunt node only
+// REFERENCES the finding and the coverage; it never copies them.
 func (v *AgentValidator) Verify(ctx context.Context, runID string, f *db.HuntNode) error {
 	fn := v.validateFn
 	if fn == nil {
@@ -336,24 +343,100 @@ func (v *AgentValidator) Verify(ctx context.Context, runID string, f *db.HuntNod
 	if err != nil {
 		return err
 	}
+	// Map the verdict to the node's new status, whether it is a true confirm,
+	// and the coverage result that describes what the cell now is.
 	status := db.NodeDone
+	confirmed := false
+	coverageResult := db.CoveragePartial // concluded but inconclusive (needs manual review)
 	switch verdict.Verdict {
 	case "true_positive":
-		status = db.NodeVerified
+		status, confirmed, coverageResult = db.NodeVerified, true, db.CoverageFinding
 	case "likely":
 		if verdict.Reportable {
-			status = db.NodeVerified
+			status, confirmed, coverageResult = db.NodeVerified, true, db.CoverageFinding
 		}
 	case "false_positive":
-		status = db.NodeRejected
+		status, coverageResult = db.NodeRejected, db.CoverageClean // tested, no real bug
 	}
+
+	// Effective severity: the validator's assessment wins when it set one.
+	severity := f.Severity
+	if verdict.Severity != "" {
+		severity = verdict.Severity
+	}
+
+	run, _ := db.GetRun(runID) // best-effort: program/platform/session for the finding + coverage
+
 	edit := db.HuntNodeEdit{Status: &status}
 	if verdict.Severity != "" {
 		edit.Severity = &verdict.Severity
 	}
 	note := fmt.Sprintf("%s\n\n[validator] %s (confidence %d): %s", f.Body, verdict.Verdict, verdict.Confidence, verdict.Summary)
 	edit.Body = &note
-	return db.UpdateNode(f.ID, edit)
+
+	// Persist a real finding exactly once per confirmed candidate: only on a
+	// genuine confirm, and never when the node already references one.
+	if confirmed && f.FindingID == 0 {
+		fid, cerr := createLinkedFinding(run, f, severity, verdict)
+		if cerr != nil {
+			return cerr // candidate stays queued; retried next pass without a dup
+		}
+		if fid > 0 {
+			edit.FindingID = &fid
+		}
+	}
+
+	if err := db.UpdateNode(f.ID, edit); err != nil {
+		return err
+	}
+
+	// Coverage is a side signal: record it best-effort so a failure here never
+	// re-queues an already-concluded candidate.
+	recordVerifyCoverage(run, f, coverageResult)
+	return nil
+}
+
+// createLinkedFinding writes the confirmed candidate to the real findings store
+// and returns the new finding id (to be stored on the node's finding_id).
+func createLinkedFinding(run *db.HuntRun, f *db.HuntNode, severity string, verdict aiagent.Validation) (int64, error) {
+	fin := &db.Finding{
+		Title:    f.Title,
+		Host:     f.Host,
+		Severity: severity,
+		Status:   "validated", // the hunt validator proved it
+		Source:   "hunt:" + f.RunID,
+		Evidence: f.Body,
+		Notes:    fmt.Sprintf("[hunt] %s (confidence %d): %s", verdict.Verdict, verdict.Confidence, verdict.Summary),
+	}
+	if run != nil {
+		fin.Program, fin.Platform = run.Program, run.Platform
+	}
+	if err := db.CreateFinding(fin); err != nil {
+		return 0, err
+	}
+	return fin.ID, nil
+}
+
+// recordVerifyCoverage records the tested (host, class) cell with the result
+// the verdict implies. It no-ops when the node lacks a host or class (coverage
+// is keyed on both) and swallows errors — the finding + link are the durable
+// facts; coverage is a best-effort map of what was tried.
+func recordVerifyCoverage(run *db.HuntRun, f *db.HuntNode, result string) {
+	if f.Host == "" || f.Class == "" {
+		return
+	}
+	cov := db.HuntCoverage{
+		Host:   f.Host,
+		Class:  f.Class,
+		Result: result,
+		Detail: f.Title,
+		Source: "hunt-bus",
+		Agent:  "validator",
+	}
+	if run != nil {
+		cov.Program, cov.Platform, cov.Session = run.Program, run.Platform, run.Session
+	}
+	_, _, _ = db.RecordHuntCoverage(cov)
 }
 
 // ---- helpers -------------------------------------------------------------
