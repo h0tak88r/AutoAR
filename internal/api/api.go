@@ -605,6 +605,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/findings/collabs", apiListCollabFindings)
 		apiGroup.POST("/findings", apiCreateFinding)
 		apiGroup.PATCH("/findings/:id", apiUpdateFinding)
+		apiGroup.PATCH("/findings/:id/field", apiFindingSetField)
 		apiGroup.POST("/findings/:id/report", apiGenerateFindingReport)
 		apiGroup.PATCH("/findings/:id/report", apiSaveFindingReport)
 		apiGroup.GET("/findings/:id", apiGetFinding)

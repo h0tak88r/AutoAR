@@ -17,7 +17,22 @@
  function savedShowClosed() {
  try { return localStorage.getItem('fx.showClosed') === '1'; } catch { return false; }
  }
- const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0, subs: false, subsCount: 0 };
+ // Notion-style grid axes (client-side, over the loaded page): group rows by a
+ // field and sort them. Persisted so the grid opens the way you left it.
+ function savedGroup() { try { return localStorage.getItem('fx.group') || ''; } catch { return ''; } }
+ function savedSort() { try { return localStorage.getItem('fx.sort') || 'seen_desc'; } catch { return 'seen_desc'; } }
+ const state = { stage: '', ai: '', status: '', severity: '', module: '', program: '', platform: '', report: '', remind: '', scanId: '', target: '', q: '', offset: 0, pageSize: savedPageSize(), showClosed: savedShowClosed(), group: savedGroup(), sort: savedSort(), items: [], total: 0, facets: null, engine: null, selected: new Set(), collabs: false, collabData: null, collabCount: 0, subs: false, subsCount: 0 };
+
+ // Saved views: a named bundle of the filter + group + sort config, kept in
+ // localStorage so the whole team's shared layouts travel with the browser.
+ const VIEW_KEYS = ['stage', 'ai', 'status', 'severity', 'module', 'program', 'platform', 'report', 'remind', 'target', 'q', 'group', 'sort', 'showClosed', 'pageSize'];
+ function loadViews() { try { return JSON.parse(localStorage.getItem('fx.views') || '{}') || {}; } catch { return {}; } }
+ function storeViews(v) { try { localStorage.setItem('fx.views', JSON.stringify(v)); } catch { /* private mode */ } }
+ function activeViewName() { try { return localStorage.getItem('fx.activeView') || ''; } catch { return ''; } }
+ function setActiveViewName(n) { try { n ? localStorage.setItem('fx.activeView', n) : localStorage.removeItem('fx.activeView'); } catch { /* private mode */ } }
+ function viewConfig() { const c = {}; VIEW_KEYS.forEach((k) => { c[k] = state[k]; }); return c; }
+ // Severity order for sorting (unknown sinks to the bottom).
+ const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4, '': 5 };
  const PLATFORM_LABEL = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', cantina: 'Cantina', bizone: 'BI.ZONE', immunefi: 'Immunefi', other: 'Other' };
  // A report link is rendered as a link only when it is http(s).
  const httpURL = (u) => (/^https?:\/\/[^\s"'<>`]+$/i.test(String(u || '').trim()) ? String(u).trim() : '');
@@ -189,11 +204,29 @@
  const statusKey = (f) => (STATUS_KEYS.includes(f.status) ? f.status : 'discovered');
  const moduleKey = (f) => (MODULES.includes(f.module) ? f.module : f.module ? 'other' : 'manual');
 
- function sevPill(f) {
+ function sevPill(f, asButton) {
  const s = sevOf(f);
  const ai = f.ai && f.ai.severity && f.ai.severity !== 'unknown' ? f.ai.severity : '';
- const tip = ai && f.severity && ai !== f.severity ? ` title="Scanner: ${esc(f.severity)} · AI: ${esc(ai)}"` : '';
- return `<span class="tri-pill" data-sev="${s}"${tip}>${esc(s || '—')}</span>`;
+ const tip = ai && f.severity && ai !== f.severity ? `Scanner: ${f.severity} · AI: ${ai}` : '';
+ if (asButton) {
+ const t = esc((tip ? tip + ' · ' : '') + 'click to change');
+ return `<button type="button" class="tri-pill tri-pill-btn" data-sev="${s}" data-fx-sevedit="${num(f.id)}" title="${t}">${esc(s || '—')}</button>`;
+ }
+ return `<span class="tri-pill" data-sev="${s}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(s || '—')}</span>`;
+ }
+ // Inline severity <select>, swapped in when the pill is clicked.
+ function sevSelect(f) {
+ const cur = sevOf(f);
+ const opts = SEVERITIES.map((s) => `<option value="${s}"${s === cur ? ' selected' : ''}>${esc(s)}</option>`).join('');
+ return `<select class="fx-status" data-fx-setsev="${num(f.id)}" aria-label="Severity">${opts}</select>`;
+ }
+ // The owner cell: who is working this finding. Shows the name (or "+ owner")
+ // and swaps to a text input on click — a free-text assignee, saved inline.
+ function ownerCell(f, edit) {
+ const o = String(f.owner || '').trim();
+ if (!edit) return o ? `<span class="fx-owner">${esc(o)}</span>` : '<span class="fx-owner fx-owner-empty">—</span>';
+ const label = o ? esc(o) : '+ owner';
+ return `<button type="button" class="fx-owner${o ? '' : ' fx-owner-empty'}" data-fx-owneredit="${num(f.id)}" title="Click to set who is working this">${label}</button>`;
  }
  // How the program was found when the AI review hasn't set a scope:
  // in/out/paused = the catalog lists the host (or a covering wildcard);
@@ -452,6 +485,7 @@
  const root = document.getElementById('fx-root');
  if (!root) return;
  if (!root.dataset.wired) wire(root);
+ syncControls(); // reflect persisted group / sort / saved views in the toolbar
  const syncBtn = document.getElementById('fx-sync-reports-btn');
  if (syncBtn) syncBtn.style.display = '';
  // ?view=submissions opens the platform submissions (bell links use it).
@@ -864,6 +898,78 @@
  loadItems().then(() => { const top = document.getElementById('fx-pager-top'); if (top && top.scrollIntoView) top.scrollIntoView({ block: 'nearest' }); });
  }
 
+ // One grid row. Severity and Owner are inline-editable cells; Label (stage)
+ // is the existing inline control. Extracted so grouped and flat layouts share it.
+ function rowHTML(f, edit) {
+ const id = num(f.id);
+ const v = aiInfo(f);
+ const sev = sevOf(f);
+ const where = f.matched_at || f.host || '';
+ const reviewable = edit && (!f.ai || v.key === 'error');
+ return `
+ <tr class="tri-row" data-sev="${sev}" data-fx-row="${id}" tabindex="0">
+ <td class="tri-checkcell">${edit ? `<input type="checkbox" data-fx-check="${id}" ${state.selected.has(id) ? 'checked' : ''} aria-label="Select finding" />` : ''}</td>
+ <td class="tri-when" title="${esc(fmtTime(seen(f)))}">${esc(relTime(seen(f)))}</td>
+ <td><div class="tri-vcell" data-stage="${stageOf(f)}">${stagePill(f, edit)}${v.conf !== null ? `<div class="tri-conf"><i><b style="--w:${v.conf}%"></b></i>${v.conf}%</div>` : ''}${agentChip(f)}</div></td>
+ <td data-fx-sevcell="${id}">${sevPill(f, edit)}</td>
+ <td><div class="tri-title" title="${esc(f.title)}">${esc(f.title)}</div>
+ <div class="tri-url" title="${esc(where)}">${esc(where)}</div>
+ <div class="fx-tags"><span class="fx-mod" data-mod="${moduleKey(f)}">${esc(f.module || 'manual')}</span>${f.cve ? `<span class="fx-cve">${esc(f.cve)}</span>` : ''}${remindBadge(f)}${commentBadge(f)}${reportLinkHTML(f.report_ref)}${collabTags(f)}</div></td>
+ <td class="tri-c-scope">${scopeChip(f)}</td>
+ <td data-fx-ownercell="${id}">${ownerCell(f, edit)}</td>
+ <td><div class="tri-actions">
+ ${reviewable ? `<button class="btn btn-ghost" type="button" data-fx-review="${id}">AI review</button>` : ''}
+ ${edit ? `<button class="btn btn-ghost" type="button" data-fx-report="${id}">${f.report_md ? 'Report' : 'Draft'}</button>` : ''}
+ ${edit ? `<button class="btn btn-ghost" type="button" data-fx-reflink="${id}" title="${f.report_ref ? 'Edit the report link' : 'Add the platform report link'}">${f.report_ref ? 'Edit link' : 'Add link'}</button>` : ''}
+ <button class="btn btn-ghost fx-del" type="button" data-fx-del="${id}" title="Delete this finding row" aria-label="Delete finding">${window.uiIcon('trash')}</button>
+ </div></td>
+ </tr>`;
+ }
+
+ // Client-side sort of the loaded page (the server already orders by activity).
+ function sortItems(list) {
+ const rank = (f) => (SEV_RANK[sevOf(f)] ?? 9);
+ const cmp = {
+ seen_desc: (a, b) => seen(b) - seen(a),
+ seen_asc: (a, b) => seen(a) - seen(b),
+ sev_desc: (a, b) => rank(a) - rank(b) || seen(b) - seen(a),
+ sev_asc: (a, b) => rank(b) - rank(a) || seen(b) - seen(a),
+ title_asc: (a, b) => String(a.title || '').localeCompare(String(b.title || '')),
+ program_asc: (a, b) => String(a.program || '').localeCompare(String(b.program || '')) || seen(b) - seen(a),
+ owner_asc: (a, b) => String(a.owner || '').localeCompare(String(b.owner || '')) || seen(b) - seen(a),
+ }[state.sort] || ((a, b) => seen(b) - seen(a));
+ return list.sort(cmp);
+ }
+ function groupKeyLabel(f, dim) {
+ switch (dim) {
+ case 'stage': { const k = stageOf(f); return [k, STAGE_LABEL[k] || k]; }
+ case 'severity': { const s = sevOf(f); return [s || 'none', s ? s[0].toUpperCase() + s.slice(1) : 'No severity']; }
+ case 'status': { const k = statusKey(f); return [k, (STATUSES.find(([x]) => x === k) || [, k])[1]]; }
+ case 'program': { const p = String(f.program || '').trim(); return [p || '__none__', p || '(no program)']; }
+ case 'owner': { const o = String(f.owner || '').trim(); return [o || '__none__', o || '(unassigned)']; }
+ default: return ['', ''];
+ }
+ }
+ // Group the (already sorted) list, then order the groups: by the canonical
+ // order for stage/severity/status, alphabetically for program/owner.
+ function groupItems(list, dim) {
+ const map = new Map();
+ list.forEach((f) => {
+ const [k, label] = groupKeyLabel(f, dim);
+ if (!map.has(k)) map.set(k, { label, list: [] });
+ map.get(k).list.push(f);
+ });
+ const order = { stage: STAGES.map(([k]) => k), severity: [...SEVERITIES, 'none'], status: STATUS_KEYS }[dim];
+ const entries = [...map.entries()];
+ if (order) {
+ const idx = (k) => { const i = order.indexOf(k); return i < 0 ? 999 : i; };
+ entries.sort((a, b) => idx(a[0]) - idx(b[0]));
+ } else {
+ entries.sort((a, b) => a[1].label.localeCompare(b[1].label));
+ }
+ return entries.map(([k, val]) => [k, val.label, val.list]);
+ }
+
  function render(box) {
  const pager = document.getElementById('fx-pager');
  const pagerTop = document.getElementById('fx-pager-top');
@@ -891,30 +997,17 @@
  }
  const edit = canEdit();
  const allSel = state.items.every((f) => state.selected.has(num(f.id)));
- const rows = state.items.map((f) => {
- const id = num(f.id);
- const v = aiInfo(f);
- const sev = sevOf(f);
- const where = f.matched_at || f.host || '';
- const reviewable = edit && (!f.ai || v.key === 'error');
- return `
- <tr class="tri-row" data-sev="${sev}" data-fx-row="${id}" tabindex="0">
- <td class="tri-checkcell">${edit ? `<input type="checkbox" data-fx-check="${id}" ${state.selected.has(id) ? 'checked' : ''} aria-label="Select finding" />` : ''}</td>
- <td class="tri-when" title="${esc(fmtTime(seen(f)))}">${esc(relTime(seen(f)))}</td>
- <td><div class="tri-vcell" data-stage="${stageOf(f)}">${stagePill(f, edit)}${v.conf !== null ? `<div class="tri-conf"><i><b style="--w:${v.conf}%"></b></i>${v.conf}%</div>` : ''}${agentChip(f)}</div></td>
- <td>${sevPill(f)}</td>
- <td><div class="tri-title" title="${esc(f.title)}">${esc(f.title)}</div>
- <div class="tri-url" title="${esc(where)}">${esc(where)}</div>
- <div class="fx-tags"><span class="fx-mod" data-mod="${moduleKey(f)}">${esc(f.module || 'manual')}</span>${f.cve ? `<span class="fx-cve">${esc(f.cve)}</span>` : ''}${remindBadge(f)}${commentBadge(f)}${reportLinkHTML(f.report_ref)}${collabTags(f)}</div></td>
- <td class="tri-c-scope">${scopeChip(f)}</td>
- <td><div class="tri-actions">
- ${reviewable ? `<button class="btn btn-ghost" type="button" data-fx-review="${id}">AI review</button>` : ''}
- ${edit ? `<button class="btn btn-ghost" type="button" data-fx-report="${id}">${f.report_md ? 'Report' : 'Draft'}</button>` : ''}
- ${edit ? `<button class="btn btn-ghost" type="button" data-fx-reflink="${id}" title="${f.report_ref ? 'Edit the report link' : 'Add the platform report link'}">${f.report_ref ? 'Edit link' : 'Add link'}</button>` : ''}
- <button class="btn btn-ghost fx-del" type="button" data-fx-del="${id}" title="Delete this finding row" aria-label="Delete finding">${window.uiIcon('trash')}</button>
- </div></td>
- </tr>`;
- }).join('');
+ const COLSPAN = 8; // checkbox + Seen + Label + Severity + Finding + Program + Owner + actions
+ const sorted = sortItems(state.items.slice());
+ let rows;
+ if (state.group) {
+ rows = groupItems(sorted, state.group).map(([, label, list]) =>
+ `<tr class="fx-grouprow"><td colspan="${COLSPAN}"><span class="fx-groupname">${esc(label)}</span><span class="fx-groupn">${list.length}</span></td></tr>`
+ + list.map((f) => rowHTML(f, edit)).join('')
+ ).join('');
+ } else {
+ rows = sorted.map((f) => rowHTML(f, edit)).join('');
+ }
  box.innerHTML = `
  ${edit && state.selected.size ? `<div class="tri-bulkbar">
  <span><b>${state.selected.size}</b> selected</span>
@@ -929,7 +1022,7 @@
  </div>` : ''}
  <div class="tri-table-wrap">
  <table class="tri-table">
- <thead><tr>${edit ? `<th class="tri-checkcell"><input type="checkbox" data-fx-selall ${allSel ? 'checked' : ''} aria-label="Select all" /></th>` : '<th></th>'}<th>Seen</th><th>Label</th><th>Severity</th><th>Finding</th><th>Program</th><th></th></tr></thead>
+ <thead><tr>${edit ? `<th class="tri-checkcell"><input type="checkbox" data-fx-selall ${allSel ? 'checked' : ''} aria-label="Select all" /></th>` : '<th></th>'}<th>Seen</th><th>Label</th><th>Severity</th><th>Finding</th><th>Program</th><th>Owner</th><th></th></tr></thead>
  <tbody>${rows}</tbody>
  </table>
  </div>`;
@@ -995,6 +1088,48 @@
  btn.replaceWith(sel);
  sel.focus();
  sel.addEventListener('blur', () => { const box = document.getElementById('fx-results'); if (box) render(box); }, { once: true });
+ }
+
+ // ── Inline cell edits for the Notion grid (one field endpoint) ───────────
+ async function setField(id, field, value) {
+ await window.apiPatch(`/api/findings/${id}/field`, { field, value });
+ }
+ async function setSev(id, sev) {
+ try { await setField(id, 'severity', sev); window.showToast('success', 'Severity set', sev); return true; }
+ catch (e) { window.showToast('error', 'Not saved', e.message || String(e)); loadItems(); return false; }
+ }
+ function editSev(id) {
+ const f = state.items.find((x) => num(x.id) === num(id)); if (!f) return;
+ const cell = document.querySelector(`[data-fx-sevcell="${num(id)}"]`);
+ const btn = cell && cell.querySelector('[data-fx-sevedit]'); if (!btn) return;
+ const holder = document.createElement('span'); holder.innerHTML = sevSelect(f);
+ const sel = holder.firstElementChild; if (!sel) return;
+ btn.replaceWith(sel); sel.focus();
+ sel.addEventListener('blur', () => { const box = document.getElementById('fx-results'); if (box) render(box); }, { once: true });
+ }
+ async function setOwner(id, owner) {
+ try { await setField(id, 'owner', owner); window.showToast('success', owner ? 'Owner set' : 'Owner cleared', owner || ''); return true; }
+ catch (e) { window.showToast('error', 'Not saved', e.message || String(e)); loadItems(); return false; }
+ }
+ function editOwner(id) {
+ const f = state.items.find((x) => num(x.id) === num(id)); if (!f) return;
+ const cell = document.querySelector(`[data-fx-ownercell="${num(id)}"]`); if (!cell) return;
+ const btn = cell.querySelector('[data-fx-owneredit]'); if (!btn) return;
+ const input = document.createElement('input');
+ input.className = 'fx-status'; input.type = 'text'; input.value = f.owner || '';
+ input.placeholder = 'owner'; input.setAttribute('aria-label', 'Owner'); input.style.maxWidth = '130px';
+ let done = false;
+ const commit = async (save) => {
+ if (done) return; done = true;
+ if (save && input.value.trim() !== String(f.owner || '')) { if (await setOwner(num(id), input.value.trim())) { loadItems(); return; } }
+ const box = document.getElementById('fx-results'); if (box) render(box);
+ };
+ input.addEventListener('keydown', (e) => {
+ if (e.key === 'Enter') { e.preventDefault(); commit(true); }
+ else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
+ });
+ input.addEventListener('blur', () => commit(true), { once: true });
+ btn.replaceWith(input); input.focus();
  }
 
  function askReportLink(current, title) {
@@ -1884,10 +2019,55 @@ Report: https://yeswehack.com/reports/12345
  set('fx-severity-filter', state.severity);
  set('fx-module-filter', state.module);
  set('fx-report-filter', state.report);
+ set('fx-group', state.group);
+ set('fx-sort', state.sort);
  renderFilterOptions();
+ renderViewSelect();
  set('fx-search', state.q);
  renderKpis();
  renderScanChip();
+ }
+
+ // ── Saved views (filter + group + sort bundles, in localStorage) ─────────
+ function renderViewSelect() {
+ const sel = document.getElementById('fx-view'); if (!sel) return;
+ const views = loadViews();
+ const active = activeViewName();
+ const names = Object.keys(views).sort((a, b) => a.localeCompare(b));
+ sel.innerHTML = `<option value="">View: default</option>` + names.map((n) => `<option value="${esc(n)}"${n === active ? ' selected' : ''}>${esc(n)}</option>`).join('');
+ // .btn sets display, which defeats the [hidden] attribute, so toggle display.
+ const del = document.getElementById('fx-view-del'); if (del) del.style.display = (active && views[active]) ? '' : 'none';
+ }
+ function applyView(name) {
+ const views = loadViews();
+ if (!name || !views[name]) { setActiveViewName(''); renderViewSelect(); return; }
+ const cfg = views[name];
+ VIEW_KEYS.forEach((k) => { if (cfg[k] !== undefined) state[k] = cfg[k]; });
+ setActiveViewName(name);
+ try {
+ localStorage.setItem('fx.group', state.group || '');
+ localStorage.setItem('fx.sort', state.sort || 'seen_desc');
+ localStorage.setItem('fx.showClosed', state.showClosed ? '1' : '0');
+ localStorage.setItem('fx.pageSize', String(state.pageSize));
+ } catch { /* private mode */ }
+ syncControls();
+ reload();
+ }
+ async function saveCurrentView() {
+ const name = await window.uiPrompt('Save view as', {
+ value: activeViewName() || '', okLabel: 'Save',
+ placeholder: 'e.g. Reportable criticals',
+ help: 'Saves the current filters, grouping and sort. Reusing a name overwrites it.',
+ });
+ if (name === null) return;
+ const n = String(name).trim(); if (!n) return;
+ const views = loadViews(); views[n] = viewConfig(); storeViews(views); setActiveViewName(n);
+ renderViewSelect(); window.showToast('success', 'View saved', n);
+ }
+ function deleteCurrentView() {
+ const active = activeViewName(); if (!active) return;
+ const views = loadViews(); delete views[active]; storeViews(views); setActiveViewName('');
+ renderViewSelect(); window.showToast('success', 'View deleted', active);
  }
  function reload() { state.offset = 0; loadItems(); }
 
@@ -1913,6 +2093,12 @@ Report: https://yeswehack.com/reports/12345
  if (t.id === 'fx-program-filter') { applyProgramSearch(t, true); return; }
  if (t.id === 'fx-platform-filter') { Object.assign(state, { platform: t.value, platformFromProgram: false }); if (state.program && state.program !== '__none__') state.program = ''; reload(); return; }
  if (t.id === 'fx-report-filter') { state.report = t.value; reload(); return; }
+ // Notion-grid axes: group + sort act on the loaded page (no server round-trip);
+ // a saved view restores a whole filter+group+sort bundle.
+ if (t.id === 'fx-group') { state.group = t.value; try { localStorage.setItem('fx.group', state.group); } catch { /* private mode */ } render(document.getElementById('fx-results')); return; }
+ if (t.id === 'fx-sort') { state.sort = t.value; try { localStorage.setItem('fx.sort', state.sort); } catch { /* private mode */ } render(document.getElementById('fx-results')); return; }
+ if (t.id === 'fx-view') { applyView(t.value); return; }
+ if (t.matches('select[data-fx-setsev]')) { if (await setSev(t.dataset.fxSetsev, t.value)) loadItems(); return; }
  if (t.matches('select[data-fx-pagesize]')) {
  state.pageSize = PAGE_SIZES.includes(Number(t.value)) ? Number(t.value) : 50;
  try { localStorage.setItem('fx.pageSize', String(state.pageSize)); } catch { /* private mode */ }
@@ -2007,8 +2193,14 @@ Report: https://yeswehack.com/reports/12345
  if (nt) { toggleNotify(nt); return; }
  if (t.closest('[data-fx-bulkdel]')) { bulkDelete(); return; }
  if (t.closest('[data-fx-delfiltered]')) { deleteFiltered(); return; }
+ if (t.closest('#fx-view-save')) { saveCurrentView(); return; }
+ if (t.closest('#fx-view-del')) { deleteCurrentView(); return; }
  const se = t.closest('[data-fx-stageedit]');
  if (se) { editStage(se.dataset.fxStageedit); return; }
+ const sv = t.closest('[data-fx-sevedit]');
+ if (sv) { editSev(sv.dataset.fxSevedit); return; }
+ const ow = t.closest('[data-fx-owneredit]');
+ if (ow) { editOwner(ow.dataset.fxOwneredit); return; }
  const re = t.closest('[data-fx-remindedit]');
  if (re) { editRemind(re.dataset.fxRemindedit); return; }
  const dl = t.closest('[data-fx-del]');

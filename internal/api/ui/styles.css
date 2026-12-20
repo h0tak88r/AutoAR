@@ -6565,3 +6565,17 @@ button.r2-download-btn { cursor: pointer; padding: 0; font: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .pm-scanning, .pm-expand svg { animation: none; transition: none; }
 }
+
+/* ── Findings grid: Notion-style group / sort / saved views + owner cell ──
+   All colors come from theme variables, so light and graphite both hold. */
+.fx-grid-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.fx-grid-controls select { font-size: 12.5px; padding: 6px 26px 6px 8px; border-radius: 8px; background: var(--bg-sunken); color: var(--text-primary); border: 1px solid var(--border); }
+.fx-grid-controls .btn-sm { white-space: nowrap; }
+/* Group header row inside the findings table */
+.tri-table tr.fx-grouprow td { background: var(--bg-raise); border-top: 1px solid var(--border-bright); border-bottom: 1px solid var(--border); padding: 7px 12px; position: sticky; }
+.fx-grouprow .fx-groupname { font-size: 11px; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; color: var(--text-secondary); }
+.fx-grouprow .fx-groupn { margin-left: 8px; font-size: 11px; font-weight: 700; color: var(--text-muted); background: var(--bg-sunken); border-radius: 999px; padding: 1px 8px; }
+/* Owner cell: inline-editable assignee */
+.fx-owner { font-size: 12px; color: var(--text-primary); background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px 8px; cursor: pointer; font-family: inherit; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.fx-owner:hover { border-color: var(--border-bright); background: var(--bg-card-hover); }
+.fx-owner-empty { color: var(--text-faint); }
