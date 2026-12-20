@@ -235,6 +235,10 @@ func pocBlocklistAdd(input, kind, reason, actor string) (pocBlockEntry, bool, er
 		return e, false, err
 	}
 	auditActor(actor, "cve_radar.block.add", e.Kind+":"+e.Value, reason)
+	// Retroactive: a CVE the now-blocked author/link already confirmed must
+	// stop showing as confirmed. Re-derive the stored confirmed flag from the
+	// live blocklist (the read-time filter already hides the proofs on serve).
+	cveRadarRecomputeConfirmed()
 	return e, true, nil
 }
 
@@ -261,6 +265,10 @@ func pocBlocklistRemove(input, kind, actor string) (bool, error) {
 		return false, err
 	}
 	auditActor(actor, "cve_radar.block.remove", e.Value, "")
+	// Reversible: unblocking restores the author's proofs, so re-derive the
+	// stored confirmed flag from the live blocklist — a CVE whose only proofs
+	// were from this author is confirmed again.
+	cveRadarRecomputeConfirmed()
 	return true, nil
 }
 

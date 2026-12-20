@@ -222,6 +222,23 @@ func MarkCVEPoC(cveID string, cvss float64, source, link string, seenAt int64) e
 		cveID, cvss, cveSeverity(cvss), seenAt, string(b), now, now)
 }
 
+// SetCVEPoCConfirmed overrides a tracked CVE's confirmed flag (poc_published)
+// and first-PoC timestamp WITHOUT touching its stored poc_links. The CVE Radar
+// PoC-author blocklist recompute (cve_radar_blocklist_retro.go) uses it to hide
+// (confirmed=false) a CVE whose only proofs are from a now-blocked author, or
+// restore it (confirmed=true) when that author is unblocked — fully reversible
+// precisely because the proofs themselves are never deleted. No-op on a missing
+// row (a blocklist change can never resurrect a CVE the radar never tracked).
+func SetCVEPoCConfirmed(cveID string, confirmed bool, firstPoCAt int64) error {
+	c, err := cveDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE cves SET poc_published = ?, first_poc_at = ?, updated_at = ?
+		WHERE cve_id = ?`,
+		boolInt(confirmed), firstPoCAt, time.Now().UTC().Unix(), cveID)
+}
+
 // MarkCVEScanState records template/sweep progress for a CVE.
 func MarkCVEScanState(cveID, templateStatus, scanID string) error {
 	c, err := cveDB()
@@ -358,6 +375,33 @@ func ListCVEs(f CVEFilter) ([]*CVERecord, int, error) {
 		return nil, 0, err
 	}
 	return out, total, nil
+}
+
+// ListCVEsWithPoCLinks returns every tracked CVE that has at least one stored
+// PoC link (poc_links is a non-empty JSON array), regardless of the
+// poc_published flag or any flag. The blocklist recompute walks exactly these
+// — the only rows whose confirmed flag can depend on a proof author — to
+// re-derive poc_published from the proofs whose author/host is not currently
+// blocked. Rows with no proof link are skipped: their confirmed state cannot be
+// attributed to an author, so a blocklist change never touches them.
+func ListCVEsWithPoCLinks() ([]*CVERecord, error) {
+	c, err := cveDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []*CVERecord
+	err = c.query(`SELECT `+cveCols+` FROM cves
+		WHERE poc_links <> '' AND poc_links <> '[]'`, func(r rowScanner) error {
+		rec, err := scanCVE(r)
+		if err == nil {
+			out = append(out, rec)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func scanCVE(r rowScanner) (*CVERecord, error) {
