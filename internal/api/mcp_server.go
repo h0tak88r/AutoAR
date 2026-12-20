@@ -116,6 +116,12 @@ var mcpTools = []mcpTool{
 	{Name: "get_finding",
 		Description: "Load one finding by id, with its scanner evidence and the AI review (incl. the AI's draft report).",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
+	{Name: "retest_finding",
+		Description: "Re-run a finding's stored PoC: replay its captured request / curl (falling back to the matched URL as a GET), compare the new response against the stored evidence signal (the extracted match tokens, else the stored status code), and record a timestamped verdict — still_reproducible | fixed | cannot_confirm — with a reproduction count (attempts N, reproduced M). The original evidence is never overwritten; each retest is appended to the finding's retest history, and reproduction_count accrues the reproduced count. A finding that no longer reproduces from an active state is auto-moved to the fixed state. Use after a program says it patched, or before re-submitting a stale finding. Replays go through the SSRF-guarded client; attempts are capped.",
+		InputSchema: obj(map[string]any{
+			"id":           intProp("finding id"),
+			"max_attempts": intProp("how many times to replay the PoC (default 3, max 10)"),
+		}, "id")},
 	{Name: "import_scan_findings",
 		Description: "Pull a finished scan's vulnerability hits into Findings now (queued). ai_review=true (default) also has the AI review medium+ hits; include_info also imports info-level nuclei detections.",
 		InputSchema: obj(map[string]any{
@@ -659,6 +665,17 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		attachValidations(f)
 		attachProgramURLs(f)
 		return mcpText(mcpJSON(f))
+	case "retest_finding":
+		id := int64(getInt("id", 0))
+		if id == 0 {
+			return mcpErr(fmt.Errorf("id is required"))
+		}
+		rec, f, err := retestFinding(id, getInt("max_attempts", 0))
+		if err != nil {
+			return mcpErr(err)
+		}
+		auditActor("mcp", "finding.retest", fmt.Sprintf("#%d", id), fmt.Sprintf("%s %d/%d", rec.Verdict, rec.Reproduced, rec.Attempts))
+		return mcpText(mcpJSON(map[string]any{"retest": rec, "finding": f}))
 	case "scope_autopilot_status":
 		runs, err := db.ListAutopilotRuns(getInt("limit", 30))
 		if err != nil {
@@ -704,6 +721,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		if f.Platform == "" {
 			f.Platform = "other"
+		}
+		// PoC-gated severity: a High/Critical or reportable finding needs a PoC.
+		if err := db.CheckPoCGate(f.Severity, f.Status, f.Evidence, f.PocRef); err != nil {
+			return mcpErr(err)
 		}
 		if err := db.CreateFinding(f); err != nil {
 			return mcpErr(err)

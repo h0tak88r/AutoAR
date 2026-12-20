@@ -11,9 +11,10 @@
  function savedPageSize() {
  try { const v = Number(localStorage.getItem('fx.pageSize')); return PAGE_SIZES.includes(v) ? v : 50; } catch { return 50; }
  }
- // Closed findings (rejected / duplicate / won't fix) are hidden unless asked
- // for: they stay stored so a scan that sees the hit again keeps it closed.
- const CLOSED = ['rejected', 'dup', 'wontfix'];
+ // Closed findings (rejected / duplicate / won't fix / fixed) are hidden unless
+ // asked for: they stay stored so a scan that sees the hit again keeps it
+ // closed. "fixed" is set by the retester when a PoC no longer reproduces.
+ const CLOSED = ['rejected', 'dup', 'wontfix', 'fixed'];
  function savedShowClosed() {
  try { return localStorage.getItem('fx.showClosed') === '1'; } catch { return false; }
  }
@@ -100,7 +101,7 @@
  }
  const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
  const SCOPES = ['in', 'out', 'paused'];
- const STATUSES = [['discovered', 'New'], ['validated', 'Validated'], ['drafted', 'Drafted'], ['approved', 'Approved'], ['submitted', 'Submitted'], ['resolved', 'Resolved'], ['dup', 'Duplicate'], ['rejected', 'Rejected'], ['wontfix', "Won't fix"]];
+ const STATUSES = [['discovered', 'New'], ['validated', 'Validated'], ['drafted', 'Drafted'], ['approved', 'Approved'], ['submitted', 'Submitted'], ['resolved', 'Resolved'], ['dup', 'Duplicate'], ['rejected', 'Rejected'], ['wontfix', "Won't fix"], ['fixed', 'Fixed']];
  const STATUS_KEYS = STATUSES.map(([k]) => k);
  const MODULES = ['nuclei', 'zerodays', 'misconfig', 'dns-takeover', 'exposure', 'dalfox', 'sqlmap', 'depconf', 'buckets', 'firebase', 'mcp-server', 'backup', 'aem', 'platform-report', 'manual'];
 
@@ -136,6 +137,7 @@
  }
  function stageOf(f) {
  if (['submitted', 'resolved', 'dup', 'wontfix'].includes(f.status)) return 'reported';
+ if (f.status === 'fixed') return 'not_reportable';
  const v = effVerdict(f);
  if (v === 'false_positive' || v === 'needs_more_impact') return 'not_reportable';
  if (isReportable(f) || v === 'true_positive' || v === 'likely') return 'reportable';

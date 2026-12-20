@@ -332,7 +332,8 @@ func findingEditContract(t *testing.T) {
 	if err := InitSchema(); err != nil {
 		t.Fatal(err)
 	}
-	f := &Finding{Title: "XSS", Host: "a.acme.com", Severity: "medium", Status: "discovered", Notes: "n1"}
+	f := &Finding{Title: "XSS", Host: "a.acme.com", Severity: "medium", Status: "discovered", Notes: "n1",
+		Evidence: `{"request":"GET /x HTTP/1.1","response":"HTTP/1.1 200 OK\n\n<script>alert(1)</script>"}`}
 	if err := CreateFinding(f); err != nil {
 		t.Fatal(err)
 	}

@@ -120,6 +120,11 @@ func apiCreateFinding(c *gin.Context) {
 		return
 	}
 	f.Title = strings.TrimSpace(f.Title)
+	// PoC-gated severity: a High/Critical or reportable finding needs a PoC.
+	if err := db.CheckPoCGate(f.Severity, f.Status, f.Evidence, f.PocRef); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		return
+	}
 	if err := db.CreateFinding(&f); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

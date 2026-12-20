@@ -24,7 +24,8 @@ func TestFindingSetField(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := findingFieldRouter()
 
-	fin := &db.Finding{Title: "IDOR on invoices", Host: "api.example.com", Severity: "medium", Status: "discovered"}
+	fin := &db.Finding{Title: "IDOR on invoices", Host: "api.example.com", Severity: "medium", Status: "discovered",
+		Evidence: `{"request":"GET /api/invoices/2 HTTP/1.1","response":"HTTP/1.1 200 OK\n\n{\"owner\":\"other\"}"}`}
 	if err := db.CreateFinding(fin); err != nil {
 		t.Fatal(err)
 	}
