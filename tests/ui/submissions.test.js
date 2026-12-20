@@ -57,8 +57,7 @@ test('the table escapes report text and links each row to its platform report', 
   assert.match(b.innerHTML, /href="https:\/\/hackerone\.com\/reports\/1" target="_blank" rel="noopener noreferrer"/);
   assert.match(b.innerHTML, /your move/);
   assert.match(b.innerHTML, /moved/);
-  assert.match(b.innerHTML, /Bounty/);
-  assert.match(b.innerHTML, /€150/);
+  assert.doesNotMatch(b.innerHTML, /Bounty|€150/); // bounty never shows on the findings tab, owner included
   assert.match(b.innerHTML, /4 of 4/);
   assert.match(b.innerHTML, /no Bugcrowd account has an API token/);
 });
