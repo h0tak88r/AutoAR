@@ -48,6 +48,9 @@ type Finding struct {
 	// RemindAt is a unix time to resurface this finding (0 = none) — e.g. a CVE
 	// a program only accepts 30-90 days after publication.
 	RemindAt int64 `json:"remind_at,omitempty"`
+	// Owner is who on the team is working this finding (free text, e.g. a
+	// handle). "" = unassigned. Set from the Findings grid; group/filter on it.
+	Owner string `json:"owner,omitempty"`
 
 	// ProgramMatch says how Program was found for a scan hit: in / out /
 	// paused (the catalog lists the host or a covering wildcard), related
@@ -143,7 +146,7 @@ type FindingFilter struct {
 	ExcludePrivate bool
 }
 
-const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at`
+const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner`
 
 // The AI review joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
@@ -299,6 +302,7 @@ func findingsMigrate(c triageConn) {
 	}
 	_ = c.exec(`ALTER TABLE findings ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0`)
 	_ = c.exec(`ALTER TABLE findings ADD COLUMN remind_at BIGINT NOT NULL DEFAULT 0`)
+	_ = c.exec(`ALTER TABLE findings ADD COLUMN owner TEXT NOT NULL DEFAULT ''`)
 	// One finding per scanner hit; manual findings (fkey '') are exempt.
 	_ = c.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_fkey ON findings(fkey) WHERE fkey <> ''`)
 	_ = c.exec(`CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id)`)
@@ -607,7 +611,7 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 	dest := []any{&f.ID, &f.Title, &f.CVE, &f.Host, &f.Program, &f.Platform,
 		&f.Severity, &f.CVSS, &f.Source, &f.Status, &f.ReportRef, &f.PocRef, &f.Notes, &f.ReportMD,
 		&f.FirstSeen, &f.UpdatedAt, &f.FKey, &f.ScanID, &f.Module, &f.TemplateID, &f.MatchedAt, &f.LastSeen,
-		&f.ProgramMatch, &f.RemindAt, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
+		&f.ProgramMatch, &f.RemindAt, &f.Owner, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
 		&ai.Scope, &ai.ScopeProgram, &ai.HumanVerdict, &ai.NotifiedAt, &ai.NotifyNote, &ai.Provider, &ai.Model,
 		&ai.ReplayStatus, &ai.UpdatedAt, &hasReport}
 	if detail {

@@ -98,6 +98,25 @@
   .hide { display: none !important; }
   .hint { font-size: 12px; color: var(--hx-muted); margin-top: 6px; }
   .back { cursor: pointer; }
+  /* Run board (Bug-Bunny style): one run where its observations, checks and
+     findings live together. All colors come from theme.css variables. */
+  .hx-board-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 16px; border-bottom: 1px solid var(--hx-border); }
+  .hx-board-tab {
+    padding: 8px 14px; cursor: pointer; color: var(--hx-muted); font-size: 13px;
+    border-bottom: 2px solid transparent; user-select: none; display: flex; align-items: center; gap: 7px;
+  }
+  .hx-board-tab.active { color: var(--hx-text); border-bottom-color: var(--hx-accent); }
+  .hx-board-tab .ct { background: var(--bg-sunken); color: var(--hx-muted); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 600; min-width: 18px; text-align: center; }
+  .hx-board-tab.active .ct { background: var(--accent-primary-dim); color: var(--hx-accent); }
+  .cov-pill, .fx-stage { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .cov-clean { background: var(--accent-emerald-dim); color: var(--accent-emerald); }
+  .cov-finding { background: var(--accent-red-dim); color: var(--accent-red); }
+  .cov-partial, .cov-retry { background: var(--accent-amber-dim); color: var(--accent-amber); }
+  .cov-blocked, .cov-skipped { background: var(--bg-sunken); color: var(--hx-muted); }
+  .fx-stage { background: var(--bg-sunken); color: var(--text-secondary); border-radius: 6px; }
+  .empty { color: var(--hx-muted); padding: 18px; text-align: center; }
+  tr.fx-link { cursor: pointer; }
+  tr.fx-link:hover td { background: var(--bg-card-hover); }
 </style>
 </head>
 <body>
@@ -179,11 +198,42 @@
       </div>
     </div>
     <div class="hx-panel">
-      <div class="cols" id="graph-cols">
-        <div class="col"><h3>Goals</h3><div id="col-goal"></div></div>
-        <div class="col"><h3>Intents</h3><div id="col-intent"></div></div>
-        <div class="col"><h3>Facts</h3><div id="col-fact"></div></div>
-        <div class="col"><h3>Findings</h3><div id="col-finding"></div></div>
+      <div class="hx-board-tabs" id="board-tabs">
+        <div class="hx-board-tab active" data-board="plan">Plan <span class="ct" id="ct-plan">0</span></div>
+        <div class="hx-board-tab" data-board="obs">Observations <span class="ct" id="ct-obs">0</span></div>
+        <div class="hx-board-tab" data-board="checks">Checks <span class="ct" id="ct-checks">0</span></div>
+        <div class="hx-board-tab" data-board="findings">Findings <span class="ct" id="ct-findings">0</span></div>
+      </div>
+
+      <!-- PLAN: goals + intents (the run's objectives and queued checks) -->
+      <div class="board-panel" id="board-plan">
+        <div class="cols">
+          <div class="col"><h3>Goals</h3><div id="col-goal"></div></div>
+          <div class="col"><h3>Intents</h3><div id="col-intent"></div></div>
+        </div>
+      </div>
+
+      <!-- OBSERVATIONS: fact nodes the workers recorded -->
+      <div class="board-panel hide" id="board-obs">
+        <div id="col-fact"></div>
+      </div>
+
+      <!-- CHECKS: the real coverage cells in this run's scope -->
+      <div class="board-panel hide" id="board-checks">
+        <p class="hint">What has been tested on this target and how it went — the real coverage map, scoped to this run. <a href="/ui/coverage" class="muted">Open coverage map →</a></p>
+        <table id="checks-table"><thead>
+          <tr><th>Host</th><th>Area</th><th>Class</th><th>Result</th><th>Runs</th><th>Updated</th></tr>
+        </thead><tbody></tbody></table>
+        <p id="checks-empty" class="empty hide">No coverage recorded for this scope yet.</p>
+      </div>
+
+      <!-- FINDINGS: the real findings linked to this run (no copy) -->
+      <div class="board-panel hide" id="board-findings">
+        <p class="hint">The real findings this run produced — the same records as the global Findings tab, linked by id. <a href="/ui/findings" class="muted">Open Findings →</a></p>
+        <table id="findings-table"><thead>
+          <tr><th>Title</th><th>Severity</th><th>Status</th><th>Program</th><th>Host</th></tr>
+        </thead><tbody></tbody></table>
+        <p id="findings-empty" class="empty hide">No confirmed findings linked to this run yet.</p>
       </div>
     </div>
   </section>
@@ -312,20 +362,33 @@
   $('#btn-create').addEventListener('click', () => create(false));
   $('#btn-create-start').addEventListener('click', () => create(true));
 
-  // ── run detail / exploration ──
-  let activeRun = null, autoTimer = null;
+  // ── run detail / board ──
+  // One run, Bug-Bunny style: its Plan (goals + queued intents), Observations
+  // (facts), Checks (the real coverage cells for its scope) and Findings (the
+  // real findings linked to it by id). Findings and coverage are fetched from
+  // their own stores — never copied into the graph.
+  let activeRun = null, autoTimer = null, boardTab = 'plan';
   async function openRun(id) {
-    activeRun = id;
+    activeRun = id; boardTab = 'plan';
     $('#tab-run').classList.remove('hide');
+    showBoard('plan');
     show('run');
     await refreshRun();
   }
+  function showBoard(b) {
+    boardTab = b;
+    document.querySelectorAll('.hx-board-tab').forEach((t) => t.classList.toggle('active', t.dataset.board === b));
+    ['plan', 'obs', 'checks', 'findings'].forEach((k) => $('#board-' + k).classList.toggle('hide', k !== b));
+  }
+  document.querySelectorAll('.hx-board-tab').forEach((t) => t.addEventListener('click', () => showBoard(t.dataset.board)));
   $('#back-to-runs').addEventListener('click', () => { stopAuto(); show('runs'); });
+
   async function refreshRun() {
     if (!activeRun) return;
     clearErr();
+    const id = encodeURIComponent(activeRun);
     try {
-      const d = await api('/runs/' + encodeURIComponent(activeRun));
+      const d = await api('/runs/' + id);
       const r = d.run;
       const status = d.live ? 'running' : (r.status || 'pending');
       $('#run-title').textContent = r.target;
@@ -336,28 +399,80 @@
         ' · ' + Object.entries(d.counts || {}).map(([k, v]) => v + ' ' + k).join(', ');
       $('#btn-start').disabled = d.live;
       $('#btn-stop').disabled = !d.live;
-      const g = await api('/runs/' + encodeURIComponent(activeRun) + '/graph');
-      renderGraph(g.nodes || []);
+      // The graph (goals/intents/facts) plus the two linked stores, in parallel.
+      const [g, cov, fnd] = await Promise.all([
+        api('/runs/' + id + '/graph'),
+        api('/runs/' + id + '/coverage'),
+        api('/runs/' + id + '/findings'),
+      ]);
+      renderPlan(g.nodes || []);
+      renderObservations(g.nodes || []);
+      renderChecks(cov.coverage || []);
+      renderFindings(fnd.findings || []);
     } catch (e) { showErr(e.message); }
   }
-  function renderGraph(nodes) {
-    const cols = { goal: $('#col-goal'), intent: $('#col-intent'), fact: $('#col-fact'), finding: $('#col-finding') };
-    Object.values(cols).forEach((c) => (c.innerHTML = ''));
-    const order = { goal: 0, intent: 1, fact: 2, finding: 3 };
-    nodes.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
-    let any = { goal: 0, intent: 0, fact: 0, finding: 0 };
-    nodes.forEach((n) => {
-      const col = cols[n.kind]; if (!col) return;
-      any[n.kind]++;
-      const node = el('div', 'node');
-      let head = '<div class="t">' + esc(n.title || '(untitled)');
-      if (n.status) head += ' <span class="pill ' + esc(n.status) + '">' + esc(n.status) + '</span>';
-      if (n.severity) head += ' <span class="sev-' + esc(n.severity) + '">' + esc(n.severity) + '</span>';
-      head += '</div>';
-      node.innerHTML = head + (n.body ? '<div class="b">' + esc(n.body.slice(0, 600)) + '</div>' : '');
-      col.appendChild(node);
+
+  function nodeCard(n) {
+    const node = el('div', 'node');
+    let head = '<div class="t">' + esc(n.title || '(untitled)');
+    if (n.status) head += ' <span class="pill ' + esc(n.status) + '">' + esc(n.status) + '</span>';
+    if (n.severity) head += ' <span class="sev-' + esc(n.severity) + '">' + esc(n.severity) + '</span>';
+    head += '</div>';
+    node.innerHTML = head + (n.body ? '<div class="b">' + esc(n.body.slice(0, 600)) + '</div>' : '');
+    return node;
+  }
+  const byTime = (a, b) => (a.created_at || 0) - (b.created_at || 0);
+
+  function renderPlan(nodes) {
+    const cg = $('#col-goal'), ci = $('#col-intent'); cg.innerHTML = ''; ci.innerHTML = '';
+    let ng = 0, ni = 0;
+    nodes.slice().sort(byTime).forEach((n) => {
+      if (n.kind === 'goal') { cg.appendChild(nodeCard(n)); ng++; }
+      else if (n.kind === 'intent') { ci.appendChild(nodeCard(n)); ni++; }
     });
-    Object.keys(cols).forEach((k) => { if (!any[k]) cols[k].innerHTML = '<div class="muted">—</div>'; });
+    if (!ng) cg.innerHTML = '<div class="muted">—</div>';
+    if (!ni) ci.innerHTML = '<div class="muted">—</div>';
+    $('#ct-plan').textContent = ng + ni;
+  }
+  function renderObservations(nodes) {
+    const cf = $('#col-fact'); cf.innerHTML = ''; let nf = 0;
+    nodes.slice().sort(byTime).forEach((n) => { if (n.kind === 'fact') { cf.appendChild(nodeCard(n)); nf++; } });
+    if (!nf) cf.innerHTML = '<div class="empty">No observations recorded yet.</div>';
+    $('#ct-obs').textContent = nf;
+  }
+  function renderChecks(rows) {
+    const tb = $('#checks-table tbody'); tb.innerHTML = '';
+    $('#checks-empty').classList.toggle('hide', rows.length);
+    rows.forEach((c) => {
+      const tr = el('tr');
+      const reason = c.reason ? ' <span class="muted">(' + esc(c.reason) + ')</span>' : '';
+      tr.innerHTML =
+        '<td>' + esc(c.host) + '</td>' +
+        '<td class="muted">' + esc(c.area || '—') + '</td>' +
+        '<td>' + esc(c.class || '—') + '</td>' +
+        '<td><span class="cov-pill cov-' + esc(c.result) + '">' + esc(c.result) + '</span>' + reason + '</td>' +
+        '<td class="muted">' + (c.runs || 1) + '</td>' +
+        '<td class="muted">' + fmtTime(c.updated_at) + '</td>';
+      tb.appendChild(tr);
+    });
+    $('#ct-checks').textContent = rows.length;
+  }
+  function renderFindings(rows) {
+    const tb = $('#findings-table tbody'); tb.innerHTML = '';
+    $('#findings-empty').classList.toggle('hide', rows.length);
+    rows.forEach((f) => {
+      const tr = el('tr', 'fx-link');
+      const sev = f.severity ? '<span class="sev-' + esc(f.severity) + '">' + esc(f.severity) + '</span>' : '—';
+      tr.innerHTML =
+        '<td>' + esc(f.title) + '</td>' +
+        '<td>' + sev + '</td>' +
+        '<td><span class="fx-stage">' + esc(f.status || '—') + '</span></td>' +
+        '<td class="muted">' + esc(f.program || '—') + '</td>' +
+        '<td class="muted">' + esc(f.host || '—') + '</td>';
+      tr.addEventListener('click', () => { window.open('/ui/findings#finding-' + f.id, '_blank'); });
+      tb.appendChild(tr);
+    });
+    $('#ct-findings').textContent = rows.length;
   }
   $('#btn-refresh-graph').addEventListener('click', refreshRun);
   $('#btn-start').addEventListener('click', async () => { try { await api('/runs/' + encodeURIComponent(activeRun) + '/start', { method: 'POST' }); refreshRun(); } catch (e) { showErr(e.message); } });

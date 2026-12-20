@@ -13,6 +13,26 @@ import (
 	"time"
 )
 
+// FindingIDByFKey returns the id of the finding with this exact fkey, or 0 when
+// none exists (empty fkey always yields 0). It lets a keyed insert be made
+// idempotent — look up before create, and recover after a lost unique-index race.
+func FindingIDByFKey(fkey string) (int64, error) {
+	if strings.TrimSpace(fkey) == "" {
+		return 0, nil
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	if err := c.query(`SELECT id FROM findings WHERE fkey = ? LIMIT 1`, func(r rowScanner) error {
+		return r.Scan(&id)
+	}, fkey); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
 // RecordScanFinding stores a scan-sourced finding keyed by f.FKey. A hit seen
 // before only refreshes last_seen and the latest scan id; the operator's
 // status, notes and report are never touched by a re-scan.
@@ -701,6 +721,7 @@ type FindingEdit struct {
 	PocRef    *string  `json:"poc_ref"`
 	Notes     *string  `json:"notes"`
 	MatchedAt *string  `json:"matched_at"`
+	Owner     *string  `json:"owner"`
 	ReportMD  *string  `json:"report_md"`
 	// Evidence replaces the stored evidence (what was observed: the request, the
 	// response excerpt, the differential). Free text or JSON.
@@ -713,7 +734,7 @@ var validFindingSeverities = map[string]bool{"": true, "critical": true, "high":
 func (e FindingEdit) Empty() bool {
 	return e.Title == nil && e.CVE == nil && e.Host == nil && e.Program == nil && e.Platform == nil &&
 		e.Severity == nil && e.CVSS == nil && e.Status == nil && e.ReportRef == nil && e.PocRef == nil && e.Notes == nil &&
-		e.MatchedAt == nil && e.ReportMD == nil && e.Evidence == nil
+		e.MatchedAt == nil && e.Owner == nil && e.ReportMD == nil && e.Evidence == nil
 }
 
 // UpdateFindingFields applies a partial edit after validating it. An empty
@@ -779,6 +800,7 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 	text("poc_ref", e.PocRef, 500)
 	text("notes", e.Notes, 10000)
 	text("matched_at", e.MatchedAt, 2000)
+	text("owner", e.Owner, 200)
 	if e.ReportMD != nil {
 		set("report_md", clipText(*e.ReportMD, 100000))
 	}

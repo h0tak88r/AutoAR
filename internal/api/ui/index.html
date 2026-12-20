@@ -756,6 +756,20 @@
  <button type="button" class="tri-chip fx-closed-toggle" id="fx-closed-toggle" data-on="0" aria-pressed="false" hidden>Show closed</button>
  <span class="fx-scanchip" id="fx-scan-chip" hidden>Scan <b></b> <button type="button" class="tri-link" data-fx-scanclear aria-label="Show all scans">×</button></span>
  </div>
+ <div class="fx-grid-controls">
+ <select id="fx-group" aria-label="Group by" title="Group the rows by a field, Notion-style">
+ <option value="">No grouping</option><option value="stage">Group: Label</option><option value="severity">Group: Severity</option>
+ <option value="status">Group: Status</option><option value="program">Group: Program</option><option value="owner">Group: Owner</option>
+ </select>
+ <select id="fx-sort" aria-label="Sort by" title="Sort the loaded rows">
+ <option value="seen_desc">Newest first</option><option value="seen_asc">Oldest first</option>
+ <option value="sev_desc">Severity ↓</option><option value="sev_asc">Severity ↑</option>
+ <option value="title_asc">Title A–Z</option><option value="program_asc">Program A–Z</option><option value="owner_asc">Owner A–Z</option>
+ </select>
+ <select id="fx-view" aria-label="Saved view" title="Saved views (filters + grouping + sort)"><option value="">View: default</option></select>
+ <button type="button" class="btn btn-ghost btn-sm" id="fx-view-save" title="Save the current filters, grouping and sort as a named view">Save view</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="fx-view-del" title="Delete the selected saved view" style="display:none">Delete view</button>
+ </div>
  </div>
  <div class="fx-pager fx-pager-top" id="fx-pager-top"></div>
  <div id="fx-results"><div class="empty-state"><div class="empty-title">Loading findings…</div></div></div>
