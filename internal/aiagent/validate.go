@@ -86,10 +86,18 @@ func (v Validation) normalize() Validation {
 	return v
 }
 
-// Validate runs one validation session and returns the verdict and tool log.
-// The transcript is stored like any agent conversation (sessionID).
+// Validate runs one validation session on the default provider chain and
+// returns the verdict and tool log. The transcript is stored like any agent
+// conversation (sessionID).
 func Validate(sessionID, brief string) (Validation, []LogEntry, error) {
-	final, log, err := run(context.Background(), sessionID, validatePrompt, brief, validateMaxIterations, "agent-validate", Validator)
+	return ValidateCtx(context.Background(), sessionID, brief)
+}
+
+// ValidateCtx is Validate under a caller-supplied context: pass
+// brain.WithAdmin(ctx) to route the verdict through the admin's Claude Code
+// (Opus) model first, as the hunt engine does for proof-grade validation.
+func ValidateCtx(ctx context.Context, sessionID, brief string) (Validation, []LogEntry, error) {
+	final, log, err := run(ctx, sessionID, validatePrompt, brief, validateMaxIterations, "agent-validate", Validator)
 	if err != nil {
 		return Validation{}, log, err
 	}

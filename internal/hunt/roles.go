@@ -1,0 +1,453 @@
+package hunt
+
+// The real Planner, Worker and Validator — thin adapters that drive one Hunt
+// Run over the run-graph using AutoAR's existing model and agent layers:
+//
+//   - Planner  → brain.Complete on an admin context (Claude Code / Opus first),
+//                reads the graph state and emits scoped intents as JSON.
+//   - Worker   → aiagent.RunTask on a plain context (the opencode / command-code
+//                rotation chain), runs ONE intent with the full tool belt and
+//                reports facts + candidate findings as JSON.
+//   - Validator→ aiagent.ValidateCtx on an admin context (Opus), replays a PoC
+//                for one candidate finding and returns a verdict.
+//
+// Each role exposes a function seam (planFn / runFn / validateFn) that defaults
+// to the real backend but can be swapped in tests, so the parse-and-write logic
+// is covered without a network call — the pattern api/finding_validate.go uses
+// for agentValidateFn.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/aiagent"
+	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+// ---- shared JSON helpers -------------------------------------------------
+
+// extractJSONObject pulls the first {...} object out of a model reply, tolerating
+// ```json fences and surrounding prose.
+func extractJSONObject(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "```") {
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		}
+		s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "```"))
+	}
+	i, j := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
+	if i >= 0 && j > i {
+		return s[i : j+1]
+	}
+	return s
+}
+
+// unwrapFinal handles the agent loop's {"final": "<text>"} protocol: run()
+// returns the final answer, which may be a JSON-encoded string and/or still
+// wrapped in a {"final": "..."} object. Peel both, then pull out the object.
+func unwrapFinal(s string) string {
+	s = strings.TrimSpace(s)
+	var inner string
+	if json.Unmarshal([]byte(s), &inner) == nil && inner != "" {
+		s = strings.TrimSpace(inner)
+	}
+	var wrap struct {
+		Final string `json:"final"`
+	}
+	if json.Unmarshal([]byte(s), &wrap) == nil && strings.TrimSpace(wrap.Final) != "" {
+		s = strings.TrimSpace(wrap.Final)
+	}
+	return extractJSONObject(s)
+}
+
+// ---- Planner -------------------------------------------------------------
+
+const plannerSystem = `You are the PLANNER for an authorized, scope-bound bug-bounty Hunt Run on a target the operator has confirmed is in scope. You never test anything yourself — you read the current run-graph state and decide the next concrete checks.
+
+Output ONE JSON object and nothing else:
+{"goals":[{"title":"...","class":"idor"}],"intents":[{"title":"...","host":"...","class":"idor","goal":"idor"}]}
+
+Rules:
+- An intent is ONE narrow, concrete check: one vuln class on one endpoint or feature ("swap invoice ids on GET /api/v2/invoices/{id}"), scoped to the target.
+- Do NOT repeat an intent already present in the state below. Build on confirmed facts and findings — escalate a finding into follow-up intents when it helps.
+- "class" is a short slug (idor, sqli, xss, auth-bypass, ssrf, idor, business-logic, secret-exposure, ...). Tie each intent to a goal by matching "goal" to that goal's class.
+- "goals" may be empty once goals exist; add a goal only if a whole class of objective is missing.
+- Testing is authorized and non-destructive; keep checks within the program's rules.
+- If the goals are covered and nothing new is worth trying, return {"goals":[],"intents":[]}.
+No prose, only the JSON object (the word json is required).`
+
+// AgentPlanner reads the graph and queues scoped intents via brain.Complete.
+type AgentPlanner struct {
+	// planFn defaults to brain.Complete; tests inject a fake.
+	planFn func(ctx context.Context, system, user string, opt brain.Options) (string, error)
+	// MaxIntents caps how many intents one Plan call queues (0 → 6).
+	MaxIntents int
+}
+
+// NewAgentPlanner builds the real planner.
+func NewAgentPlanner() *AgentPlanner { return &AgentPlanner{planFn: brain.Complete, MaxIntents: 6} }
+
+type plannedGoal struct {
+	Title string `json:"title"`
+	Class string `json:"class"`
+}
+type plannedIntent struct {
+	Title string `json:"title"`
+	Host  string `json:"host"`
+	Class string `json:"class"`
+	Goal  string `json:"goal"`
+}
+type plannerOut struct {
+	Goals   []plannedGoal   `json:"goals"`
+	Intents []plannedIntent `json:"intents"`
+}
+
+// Plan queries the planner model with the current graph state and writes the
+// goals and intents it returns, skipping duplicates.
+func (p *AgentPlanner) Plan(ctx context.Context, runID string) (int, error) {
+	fn := p.planFn
+	if fn == nil {
+		fn = brain.Complete
+	}
+	max := p.MaxIntents
+	if max <= 0 {
+		max = 6
+	}
+	run, err := db.GetRun(runID)
+	if err != nil {
+		return 0, err
+	}
+	if run == nil {
+		return 0, fmt.Errorf("planner: run %q not found", runID)
+	}
+	nodes, err := db.ListNodes(db.HuntNodeFilter{RunID: runID, Limit: 5000})
+	if err != nil {
+		return 0, err
+	}
+	out, err := fn(brain.WithAdmin(ctx), plannerSystem, summarizeGraph(run, nodes), brain.Options{JSON: true, Feature: "hunt-plan", MaxTokens: 2000})
+	if err != nil {
+		return 0, err
+	}
+	var plan plannerOut
+	if e := json.Unmarshal([]byte(extractJSONObject(out)), &plan); e != nil {
+		return 0, fmt.Errorf("planner: unparseable reply: %w", e)
+	}
+
+	// Index existing goals by class and existing intent titles for dedup.
+	goalByClass := map[string]string{} // class → goal node id
+	haveIntent := map[string]bool{}
+	var firstGoalID string
+	for _, n := range nodes {
+		switch n.Kind {
+		case db.NodeGoal:
+			if firstGoalID == "" {
+				firstGoalID = n.ID
+			}
+			if n.Class != "" {
+				goalByClass[n.Class] = n.ID
+			}
+		case db.NodeIntent:
+			haveIntent[strings.ToLower(strings.TrimSpace(n.Title))] = true
+		}
+	}
+
+	// Create any genuinely new goals first.
+	for _, g := range plan.Goals {
+		cls := db.NormalizeCoverageClass(g.Class)
+		if cls != "" {
+			if _, ok := goalByClass[cls]; ok {
+				continue
+			}
+		}
+		gn, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeGoal, Title: g.Title, Class: g.Class})
+		if err != nil {
+			return 0, err
+		}
+		if firstGoalID == "" {
+			firstGoalID = gn.ID
+		}
+		if gn.Class != "" {
+			goalByClass[gn.Class] = gn.ID
+		}
+	}
+
+	// Queue new intents, linked to their goal.
+	queued := 0
+	for _, it := range plan.Intents {
+		if queued >= max {
+			break
+		}
+		title := strings.TrimSpace(it.Title)
+		if title == "" || haveIntent[strings.ToLower(title)] {
+			continue
+		}
+		node, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeIntent, Title: title, Host: it.Host, Class: it.Class})
+		if err != nil {
+			return 0, err
+		}
+		haveIntent[strings.ToLower(title)] = true
+		parent := goalByClass[db.NormalizeCoverageClass(firstNonEmpty(it.Goal, it.Class))]
+		if parent == "" {
+			parent = firstGoalID
+		}
+		if parent != "" {
+			if _, err := db.AddEdge(runID, parent, node.ID, db.EdgeSpawns); err != nil {
+				return 0, err
+			}
+		}
+		queued++
+	}
+	return queued, nil
+}
+
+// ---- Worker --------------------------------------------------------------
+
+const workerSystem = `You are a WORKER agent on an authorized, scope-bound bug-bounty Hunt Run. You are given ONE scoped check and must do ONLY that check, then report what you learned.
+
+` + "" // ToolMenu() is appended at call time
+
+const workerRules = `
+RULES:
+- Scope first: call platform scope_check on the host; if it is out of scope or has no program, stop and report that as a fact.
+- Reproduce, never reason-only: send real requests (curl -sk -i), read the real responses. Record negative results too (what you ruled out) — they are facts.
+- Non-destructive and authorized only: no DoS/high-rate loops, no data beyond the minimum proof, follow the program's rules. Testing on this target is authorized.
+- Only report a finding you actually observed evidence for. Put the evidence (the requests you ran and the key response lines) in the finding's body.
+
+FINAL ANSWER: {"final": "<json>"} where <json> is ONE object (as a string):
+{"facts":[{"title":"...","body":"...","negative":true}],"findings":[{"title":"...","host":"...","class":"idor","severity":"high","body":"evidence"}],"tool_calls":<int>}`
+
+// AgentWorker runs one intent with the full agent tool belt via aiagent.RunTask.
+type AgentWorker struct {
+	// runFn defaults to aiagent.RunTask; tests inject a fake.
+	runFn func(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller aiagent.Caller) (string, []aiagent.LogEntry, error)
+	// MaxIter caps the agent's tool loop per intent (0 → 20).
+	MaxIter int
+}
+
+// NewAgentWorker builds the real worker.
+func NewAgentWorker() *AgentWorker { return &AgentWorker{runFn: aiagent.RunTask, MaxIter: 20} }
+
+type workerFact struct {
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Negative bool   `json:"negative"`
+}
+type workerFinding struct {
+	Title    string `json:"title"`
+	Host     string `json:"host"`
+	Class    string `json:"class"`
+	Severity string `json:"severity"`
+	Body     string `json:"body"`
+}
+type workerOut struct {
+	Facts     []workerFact    `json:"facts"`
+	Findings  []workerFinding `json:"findings"`
+	ToolCalls int             `json:"tool_calls"`
+}
+
+// Execute runs the intent's check and writes the facts and candidate findings it
+// produced to the graph, linked back to the intent. It returns the tool-call
+// count to charge against the run budget.
+func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.HuntNode) (int, error) {
+	fn := w.runFn
+	if fn == nil {
+		fn = aiagent.RunTask
+	}
+	iters := w.MaxIter
+	if iters <= 0 {
+		iters = 20
+	}
+	system := workerSystem + aiagent.ToolMenu() + workerRules
+	// Workers run on a plain context → the provider rotation chain, and as the
+	// member+sandboxed-shell Validator caller (safe tool set + curl/python).
+	raw, _, err := fn(ctx, "hunt-work-"+intent.ID, system, workerBrief(runID, intent), iters, "hunt-work", aiagent.Validator)
+	if err != nil {
+		return 0, err
+	}
+	var res workerOut
+	if e := json.Unmarshal([]byte(unwrapFinal(raw)), &res); e != nil {
+		// A worker that didn't produce the JSON shape still did work: record its
+		// text as one fact rather than losing it, and don't fail the run.
+		if _, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: "worker output (unstructured)", Body: raw, Status: db.NodeDone}); aerr != nil {
+			return 0, aerr
+		}
+		return 1, nil
+	}
+	for _, f := range res.Facts {
+		title := f.Title
+		if f.Negative && title != "" {
+			title = "ruled out: " + title
+		}
+		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: title, Body: f.Body, Status: db.NodeDone})
+		if aerr != nil {
+			return 0, aerr
+		}
+		if _, aerr := db.AddEdge(runID, intent.ID, node.ID, db.EdgeYields); aerr != nil {
+			return 0, aerr
+		}
+	}
+	for _, f := range res.Findings {
+		host := f.Host
+		if host == "" {
+			host = intent.Host
+		}
+		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFinding, Title: f.Title, Host: host, Class: f.Class, Severity: f.Severity, Body: f.Body})
+		if aerr != nil {
+			return 0, aerr
+		}
+		if _, aerr := db.AddEdge(runID, intent.ID, node.ID, db.EdgeYields); aerr != nil {
+			return 0, aerr
+		}
+	}
+	calls := res.ToolCalls
+	if calls <= 0 {
+		calls = 1
+	}
+	return calls, nil
+}
+
+// ---- Validator -----------------------------------------------------------
+
+// AgentValidator proves or rejects a candidate finding via aiagent.ValidateCtx.
+type AgentValidator struct {
+	// validateFn defaults to aiagent.ValidateCtx; tests inject a fake.
+	validateFn func(ctx context.Context, sessionID, brief string) (aiagent.Validation, []aiagent.LogEntry, error)
+}
+
+// NewAgentValidator builds the real validator.
+func NewAgentValidator() *AgentValidator { return &AgentValidator{validateFn: aiagent.ValidateCtx} }
+
+// Verify replays the candidate's PoC and sets the finding node's status from the
+// verdict: verified (true positive, or reportable "likely"), rejected (false
+// positive), or done (needs manual review / not reportable — concluded, off the
+// queue).
+func (v *AgentValidator) Verify(ctx context.Context, runID string, f *db.HuntNode) error {
+	fn := v.validateFn
+	if fn == nil {
+		fn = aiagent.ValidateCtx
+	}
+	brief := aiagent.ValidationBrief(f.FindingID, f.Title, f.Host, "", "", "", f.Severity, "hunt", f.Body, "", "", "")
+	// Validation is proof-grade → run on the admin's Opus (Claude Code first).
+	verdict, _, err := fn(brain.WithAdmin(ctx), "hunt-verify-"+f.ID, brief)
+	if err != nil {
+		return err
+	}
+	status := db.NodeDone
+	switch verdict.Verdict {
+	case "true_positive":
+		status = db.NodeVerified
+	case "likely":
+		if verdict.Reportable {
+			status = db.NodeVerified
+		}
+	case "false_positive":
+		status = db.NodeRejected
+	}
+	edit := db.HuntNodeEdit{Status: &status}
+	if verdict.Severity != "" {
+		edit.Severity = &verdict.Severity
+	}
+	note := fmt.Sprintf("%s\n\n[validator] %s (confidence %d): %s", f.Body, verdict.Verdict, verdict.Confidence, verdict.Summary)
+	edit.Body = &note
+	return db.UpdateNode(f.ID, edit)
+}
+
+// ---- helpers -------------------------------------------------------------
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func workerBrief(runID string, intent *db.HuntNode) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Run the following check on the target. Do ONLY this check.\n\nCheck: %s\n", intent.Title)
+	if intent.Host != "" {
+		fmt.Fprintf(&b, "Host: %s\n", intent.Host)
+	}
+	if intent.Class != "" {
+		fmt.Fprintf(&b, "Vuln class: %s\n", intent.Class)
+	}
+	if intent.Body != "" {
+		fmt.Fprintf(&b, "Notes: %s\n", intent.Body)
+	}
+	b.WriteString("\nDo it now, then finish with the FINAL JSON object (facts + findings + tool_calls).")
+	return b.String()
+}
+
+// summarizeGraph renders a compact state of the run for the planner: the run's
+// instructions and scope, its goals, counts by kind, recent facts, open
+// findings, and the intents already queued/attempted (so the planner does not
+// repeat them).
+func summarizeGraph(run *db.HuntRun, nodes []*db.HuntNode) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "TARGET: %s\n", run.Target)
+	if run.Program != "" {
+		fmt.Fprintf(&b, "PROGRAM: %s (%s)\n", run.Program, run.Platform)
+	}
+	if run.Instructions != "" {
+		fmt.Fprintf(&b, "INSTRUCTIONS: %s\n", run.Instructions)
+	}
+	if run.Scope != "" {
+		fmt.Fprintf(&b, "SCOPE: %s\n", run.Scope)
+	}
+	counts := map[string]int{}
+	var goals, facts, findings, intents []*db.HuntNode
+	for _, n := range nodes {
+		counts[n.Kind]++
+		switch n.Kind {
+		case db.NodeGoal:
+			goals = append(goals, n)
+		case db.NodeFact:
+			facts = append(facts, n)
+		case db.NodeFinding:
+			findings = append(findings, n)
+		case db.NodeIntent:
+			intents = append(intents, n)
+		}
+	}
+	fmt.Fprintf(&b, "\nGRAPH: %d goals, %d intents, %d facts, %d findings\n", counts[db.NodeGoal], counts[db.NodeIntent], counts[db.NodeFact], counts[db.NodeFinding])
+
+	b.WriteString("\nGOALS:\n")
+	if len(goals) == 0 {
+		b.WriteString("  (none yet — propose goals from the instructions, one per vuln class worth hunting)\n")
+	}
+	for _, g := range goals {
+		fmt.Fprintf(&b, "  - [%s] %s\n", g.Class, g.Title)
+	}
+
+	b.WriteString("\nINTENTS ALREADY QUEUED/ATTEMPTED (do not repeat):\n")
+	for _, n := range lastN(intents, 40) {
+		fmt.Fprintf(&b, "  - (%s) %s\n", n.Status, n.Title)
+	}
+
+	if len(findings) > 0 {
+		b.WriteString("\nFINDINGS SO FAR:\n")
+		for _, n := range findings {
+			fmt.Fprintf(&b, "  - (%s, %s) %s\n", n.Status, n.Severity, n.Title)
+		}
+	}
+
+	b.WriteString("\nRECENT FACTS:\n")
+	for _, n := range lastN(facts, 20) {
+		fmt.Fprintf(&b, "  - %s\n", n.Title)
+	}
+
+	b.WriteString("\nDecide the next intents now and reply with the JSON object.")
+	return b.String()
+}
+
+func lastN(ns []*db.HuntNode, n int) []*db.HuntNode {
+	if len(ns) <= n {
+		return ns
+	}
+	return ns[len(ns)-n:]
+}
