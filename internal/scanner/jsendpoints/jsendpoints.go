@@ -2,7 +2,6 @@ package jsendpoints
 
 import (
 	"bufio"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,14 +35,13 @@ const (
 )
 
 // newFetchClient returns the SSRF-guarded client used for every target fetch:
-// public-IP validation on each redirect hop and at connect time.
+// public-IP validation on each redirect hop and at connect time, and noise
+// governance (per-host rate/burst/backoff) underneath. TLS verification is
+// deliberately skipped: this only downloads public target content (HTML/JS) and
+// sends nothing sensitive, and in-scope hosts with expired/self-signed/
+// mismatched certs must still be reachable.
 func newFetchClient() *http.Client {
-	client := utils.NewPublicHTTPClient(15 * time.Second)
-	// TLS verification is deliberately skipped: this only downloads public
-	// target content (HTML/JS) and sends nothing sensitive, and in-scope hosts
-	// with expired/self-signed/mismatched certs must still be reachable.
-	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	return client
+	return utils.NewPublicHTTPClientInsecureTLS(15 * time.Second)
 }
 
 // CollectEndpointsForHosts discovers API endpoints from the live hosts' current JS bundles,
