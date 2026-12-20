@@ -268,3 +268,72 @@ func TestAgentValidatorVerify(t *testing.T) {
 		t.Errorf("already-linked node: finding_id = %d, want 4242 unchanged (no duplicate)", got.FindingID)
 	}
 }
+
+// createLinkedFinding must be idempotent: the finding and the node's finding_id
+// live in two stores written non-atomically, so a pass can create the finding
+// then fail to persist the link, after which the engine re-selects the still-
+// queued node and re-validates it. The second create must reuse the first row,
+// never insert a duplicate (hunt findings carry a deterministic fkey so the
+// unique index backs this).
+func TestCreateLinkedFindingIdempotent(t *testing.T) {
+	newTestDB(t)
+	run, _ := db.CreateRun(db.HuntRun{Target: "app.example.com"})
+	node, _ := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeFinding, Title: "IDOR", Host: "h.example.com", Class: "idor", Severity: "medium", Body: "ev"})
+	vd := aiagent.Validation{Verdict: "true_positive", Confidence: 90, Summary: "ok"}
+
+	id1, err := createLinkedFinding(run, node, "high", vd)
+	if err != nil || id1 == 0 {
+		t.Fatalf("first create: id=%d err=%v", id1, err)
+	}
+	id2, err := createLinkedFinding(run, node, "high", vd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id2 != id1 {
+		t.Errorf("re-entry created a new finding: id = %d, want %d (reuse, no duplicate)", id2, id1)
+	}
+	all, _, err := db.ListFindings(db.FindingFilter{FKey: "hunt:" + run.ID + ":" + node.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 {
+		t.Errorf("findings for candidate = %d, want 1 (no duplicate)", len(all))
+	}
+}
+
+// Two different candidates on the same host+class must each get their own
+// coverage cell (keyed on host+area+class), so a later false-positive "clean"
+// never overwrites an earlier confirmed "finding" — the two results stand apart.
+func TestVerifyCoveragePerCandidate(t *testing.T) {
+	newTestDB(t)
+	run, _ := db.CreateRun(db.HuntRun{Target: "app.example.com"})
+	host := "shop.example.com"
+	verify := func(title, verdict string, reportable bool) {
+		n, _ := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeFinding, Title: title, Host: host, Class: "idor", Severity: "medium", Body: "ev"})
+		v := &AgentValidator{validateFn: func(ctx context.Context, sessionID, brief string) (aiagent.Validation, []aiagent.LogEntry, error) {
+			return aiagent.Validation{Verdict: verdict, Reportable: reportable, Confidence: 80, Severity: "high", Summary: "x"}, nil, nil
+		}}
+		if err := v.Verify(context.Background(), run.ID, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verify("IDOR on /invoices", "true_positive", true) // a confirmed finding
+	verify("IDOR on /orders", "false_positive", false) // later, same host+class, clean
+
+	cells, _, err := db.ListHuntCoverage(db.HuntCoverageFilter{Host: host, Class: "idor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cells) != 2 {
+		t.Fatalf("coverage cells = %d, want 2 (one per candidate, not collapsed)", len(cells))
+	}
+	var keptFinding bool
+	for _, c := range cells {
+		if c.Area == "IDOR on /invoices" && c.Result == db.CoverageFinding {
+			keptFinding = true
+		}
+	}
+	if !keptFinding {
+		t.Errorf("confirmed candidate's cell should stay %q, not be demoted; cells = %+v", db.CoverageFinding, cells)
+	}
+}

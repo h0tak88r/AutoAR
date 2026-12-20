@@ -13,6 +13,26 @@ import (
 	"time"
 )
 
+// FindingIDByFKey returns the id of the finding with this exact fkey, or 0 when
+// none exists (empty fkey always yields 0). It lets a keyed insert be made
+// idempotent — look up before create, and recover after a lost unique-index race.
+func FindingIDByFKey(fkey string) (int64, error) {
+	if strings.TrimSpace(fkey) == "" {
+		return 0, nil
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	if err := c.query(`SELECT id FROM findings WHERE fkey = ? LIMIT 1`, func(r rowScanner) error {
+		return r.Scan(&id)
+	}, fkey); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
 // RecordScanFinding stores a scan-sourced finding keyed by f.FKey. A hit seen
 // before only refreshes last_seen and the latest scan id; the operator's
 // status, notes and report are never touched by a re-scan.

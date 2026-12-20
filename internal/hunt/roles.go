@@ -397,14 +397,27 @@ func (v *AgentValidator) Verify(ctx context.Context, runID string, f *db.HuntNod
 }
 
 // createLinkedFinding writes the confirmed candidate to the real findings store
-// and returns the new finding id (to be stored on the node's finding_id).
+// and returns the finding id (to be stored on the node's finding_id).
+//
+// It is idempotent. The finding and the node's finding_id live in two separate
+// stores and are not written atomically, so a prior pass can create the finding
+// and then fail to persist the link; the engine re-selects the still-queued node
+// and re-enters here. A deterministic fkey per candidate makes that safe: the
+// unique fkey index blocks a duplicate row, and this reuses the existing one —
+// which also closes the (multi-replica only) concurrent-validate window.
 func createLinkedFinding(run *db.HuntRun, f *db.HuntNode, severity string, verdict aiagent.Validation) (int64, error) {
+	fkey := "hunt:" + f.RunID + ":" + f.ID
+	// Already created on an earlier pass that failed to link — reuse it.
+	if id, err := db.FindingIDByFKey(fkey); err == nil && id > 0 {
+		return id, nil
+	}
 	fin := &db.Finding{
 		Title:    f.Title,
 		Host:     f.Host,
 		Severity: severity,
 		Status:   "validated", // the hunt validator proved it
 		Source:   "hunt:" + f.RunID,
+		FKey:     fkey, // stable identity → one finding per candidate, no duplicates
 		Evidence: f.Body,
 		Notes:    fmt.Sprintf("[hunt] %s (confidence %d): %s", verdict.Verdict, verdict.Confidence, verdict.Summary),
 	}
@@ -412,21 +425,33 @@ func createLinkedFinding(run *db.HuntRun, f *db.HuntNode, severity string, verdi
 		fin.Program, fin.Platform = run.Program, run.Platform
 	}
 	if err := db.CreateFinding(fin); err != nil {
+		// Lost the unique-index race (another writer, or a create we didn't see):
+		// reuse the row that won instead of surfacing the conflict as an error.
+		if id, lerr := db.FindingIDByFKey(fkey); lerr == nil && id > 0 {
+			return id, nil
+		}
 		return 0, err
 	}
 	return fin.ID, nil
 }
 
-// recordVerifyCoverage records the tested (host, class) cell with the result
-// the verdict implies. It no-ops when the node lacks a host or class (coverage
-// is keyed on both) and swallows errors — the finding + link are the durable
-// facts; coverage is a best-effort map of what was tried.
+// recordVerifyCoverage records the tested (host, area, class) cell with the
+// result the verdict implies. It no-ops when the node lacks a host or class
+// (coverage is keyed on both) and swallows errors — the finding + link are the
+// durable facts; coverage is a best-effort map of what was tried.
+//
+// Area is the candidate's title: coverage cells are keyed on (host, area, class),
+// so without it two different candidates on the same host+class would collapse to
+// one cell — and because a "clean" result ranks level with "finding", a later
+// false-positive candidate would then demote a confirmed finding cell to clean.
+// Keying each candidate to its own cell keeps both results side by side.
 func recordVerifyCoverage(run *db.HuntRun, f *db.HuntNode, result string) {
 	if f.Host == "" || f.Class == "" {
 		return
 	}
 	cov := db.HuntCoverage{
 		Host:   f.Host,
+		Area:   f.Title,
 		Class:  f.Class,
 		Result: result,
 		Detail: f.Title,
