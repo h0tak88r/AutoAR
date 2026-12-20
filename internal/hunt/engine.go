@@ -143,6 +143,10 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 		// 1. Plan: the planner reads the graph and queues new intents.
 		planned, err := e.Planner.Plan(ctx, runID)
 		if err != nil {
+			if ctx.Err() != nil { // cancelled mid-plan → pause, not fail
+				_ = db.SetRunStatus(runID, db.RunPaused)
+				return db.RunPaused, ctx.Err()
+			}
 			_, _ = finish(db.RunFailed)
 			return db.RunFailed, fmt.Errorf("planner: %w", err)
 		}
@@ -158,6 +162,10 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 			}
 			intent, err := db.ClaimNextIntent(runID, worker)
 			if err != nil {
+				if ctx.Err() != nil {
+					_ = db.SetRunStatus(runID, db.RunPaused)
+					return db.RunPaused, ctx.Err()
+				}
 				_, _ = finish(db.RunFailed)
 				return db.RunFailed, fmt.Errorf("claim: %w", err)
 			}
