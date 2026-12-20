@@ -250,7 +250,8 @@
 
   function renderInto(box) {
     const d = st.data || { items: [], platforms: [] };
-    const show = !!d.show_bounty;
+    // Bounty stays off the findings tab — it lives in Money. Never render it here.
+    const show = false;
     const view = VIEWS.find((v) => v.id === st.view) || VIEWS[0];
     const rows = sorted(filtered());
     const content = !rows.length ? emptyHTML(d) : view.layout === 'board' ? boardHTML(rows, show) : tableHTML(rows, show, view.group);
