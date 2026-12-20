@@ -264,6 +264,11 @@ func StartAPI() error {
 		// Scope autopilot: new in-scope assets (H1/BC/YWH) get AI-planned
 		// scans and an AI review of their results on Discord.
 		api.StartScopeAutopilot()
+
+		// Recording proxy: when AUTOAR_RECORDING_PROXY_ADDR is set, route the
+		// operator's own in-scope testing traffic through it and record each
+		// exchange to the captured_traffic store. Off by default.
+		api.StartRecordingProxy()
 	}
 
 	// Ensure database is closed on exit

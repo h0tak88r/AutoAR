@@ -131,6 +131,10 @@ For networks where Binance or Bybit rejects the AutoAR host, `scripts/money_rela
 python3 scripts/money_relay.py --ssh <user@host> --url <https://dashboard>
 ```
 
+### Recording proxy
+
+An optional local HTTP(S) recording proxy captures every request/response of your own in-scope testing to the `captured_traffic` store, so each exchange can be listed, replayed, and attached to a finding as a replayable PoC. Listings redact headers and bodies (prefix+length), `reveal` is admin-only and audited, and attaching to a finding scrubs auth headers out of the evidence. It is off by default — enable it and install the operator-local MITM CA per [docs/RECORDING_PROXY.md](docs/RECORDING_PROXY.md).
+
 ## MCP Integration
 
 AutoAR provides two MCP interfaces for different use cases.
