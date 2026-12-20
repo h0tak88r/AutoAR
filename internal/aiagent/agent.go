@@ -105,6 +105,21 @@ func Wire(f func(name string, args map[string]any) string) {
 // boot).
 func WireCaller(f ToolFunc) { toolFn = f }
 
+// mcpListFn / mcpCallFn are the MCP passthrough seam: the api package wires them
+// to the external MCP servers an operator has configured and enabled. Nil until
+// wired, so the tools report "not configured" rather than panicking. The wired
+// executors enforce the gate (global on/off + per-server enabled), so even a
+// member caller reaches only admin-enabled servers.
+var (
+	mcpListFn func() string
+	mcpCallFn func(server, tool string, args map[string]any) string
+)
+
+// WireMCP registers the MCP passthrough executors (call once at boot).
+func WireMCP(list func() string, call func(server, tool string, args map[string]any) string) {
+	mcpListFn, mcpCallFn = list, call
+}
+
 // Get returns (creating if needed) a session. A session that exists in the
 // persistent store but not in memory (e.g. after a restart) is rehydrated so
 // the model keeps its context and the owner keeps his history.
@@ -201,7 +216,9 @@ TOOLS:
 - discord {"message": "..."} — send a message to the owner's Discord monitor channel (markdown supported). Use for results worth announcing; the owner also sees your chat here.
 - list_skills {} — list the loaded cybersecurity skill guides.
 - read_skill {"name": "..."} — read one skill's full guide.
-- read_file {"path": "..."} / write_file {"path": "...", "content": "..."} — workspace files only.`
+- read_file {"path": "..."} / write_file {"path": "...", "content": "..."} — workspace files only.
+- mcp_list {} — list the external MCP servers wired to you and the tools each exposes (the operator's own MCP servers).
+- mcp_call {"server": "<name>", "tool": "<tool>", "args": {...}} — call a tool on one external MCP server.`
 
 // memberToolMenu is toolMenu without the shell and workspace files.
 const memberToolMenu = `You have these tools. Call ONE per turn — as a native function call, or as a SINGLE JSON object:
@@ -212,7 +229,8 @@ TOOLS:
 - platform {"tool": "<mcp tool name>", "args": {...}} — call an AutoAR platform tool a member may use: list_findings, get_finding, create_finding, update_finding, set_finding_label, write_finding_report, list_scans, scan_detail, scan_results, run_scan, scope_check, programs, cves, corpus, coverage, tasks, monitor_targets, notifications.
 - discord {"message": "..."} — send a message to the team's Discord monitor channel (markdown supported); it is tagged with your member's name.
 - list_skills {} — list the loaded cybersecurity skill guides.
-- read_skill {"name": "..."} — read one skill's full guide.`
+- read_skill {"name": "..."} — read one skill's full guide.
+- mcp_list {} / mcp_call {"server": "...", "tool": "...", "args": {...}} — list and call tools on the external MCP servers wired to you.`
 
 // Chat runs one user turn through the agent loop and returns the final
 // answer plus the tool log.
@@ -262,6 +280,11 @@ var agentTools = []brain.ToolDef{
 	{Name: "read_file", Description: "Read a file in your workspace.", Parameters: objSchema(map[string]any{"path": strSchema("path")}, "path")},
 	{Name: "write_file", Description: "Write a file in your workspace.",
 		Parameters: objSchema(map[string]any{"path": strSchema("path"), "content": strSchema("file content")}, "path", "content")},
+	{Name: "mcp_list", Description: "List the external MCP servers wired to this agent and the tools each exposes.",
+		Parameters: objSchema(map[string]any{})},
+	{Name: "mcp_call", Description: "Call a tool on one external MCP server (the operator's configured MCP servers).",
+		Parameters: objSchema(map[string]any{"server": strSchema("MCP server name"), "tool": strSchema("tool name on that server"),
+			"args": map[string]any{"type": "object", "description": "the tool's arguments"}}, "server", "tool")},
 }
 
 // toolsFor is the tool menu declared to the model for a caller.
@@ -460,6 +483,21 @@ func execute(s *Session, caller Caller, tool string, args map[string]any) string
 		return readWorkspaceFile(s.workspace(), str("path"))
 	case "write_file":
 		return writeWorkspaceFile(s.workspace(), str("path"), str("content"))
+	case "mcp_list":
+		if mcpListFn == nil {
+			return "error: MCP passthrough is not configured"
+		}
+		return mcpListFn()
+	case "mcp_call":
+		if mcpCallFn == nil {
+			return "error: MCP passthrough is not configured"
+		}
+		server, name := str("server"), str("tool")
+		if server == "" || name == "" {
+			return "error: server and tool are required"
+		}
+		cargs, _ := args["args"].(map[string]any)
+		return mcpCallFn(server, name, cargs)
 	}
 	return "error: unknown tool " + tool
 }

@@ -197,6 +197,19 @@ var huntRunsSchemaPG = []string{
 		created_at BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_run_inputs_run ON hunt_run_inputs(run_id, kind)`,
+	`CREATE TABLE IF NOT EXISTS mcp_servers (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL DEFAULT '',
+		transport TEXT NOT NULL DEFAULT 'local',
+		command TEXT NOT NULL DEFAULT '',
+		env TEXT NOT NULL DEFAULT '',
+		url TEXT NOT NULL DEFAULT '',
+		headers TEXT NOT NULL DEFAULT '',
+		enabled BIGINT NOT NULL DEFAULT 0,
+		created_at BIGINT NOT NULL DEFAULT 0,
+		updated_at BIGINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_servers_name ON mcp_servers(name)`,
 }
 
 var huntRunsSchemaSQLite = []string{
@@ -254,6 +267,19 @@ var huntRunsSchemaSQLite = []string{
 		created_at INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_run_inputs_run ON hunt_run_inputs(run_id, kind)`,
+	`CREATE TABLE IF NOT EXISTS mcp_servers (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL DEFAULT '',
+		transport TEXT NOT NULL DEFAULT 'local',
+		command TEXT NOT NULL DEFAULT '',
+		env TEXT NOT NULL DEFAULT '',
+		url TEXT NOT NULL DEFAULT '',
+		headers TEXT NOT NULL DEFAULT '',
+		enabled INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL DEFAULT 0,
+		updated_at INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_servers_name ON mcp_servers(name)`,
 }
 
 var (
