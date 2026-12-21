@@ -2425,12 +2425,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   box-shadow: var(--shadow-card);
   min-width: 280px;
   max-width: min(400px, calc(100vw - 48px));
-  animation: toastIn 300ms ease;
-}
-
-@keyframes toastIn {
-  from { opacity: 0; transform: translateX(100%); }
-  to { opacity: 1; transform: translateX(0); }
+  /* Entrance motion lives on .toast.t-toast (transitions.dev toast, 22) below. */
 }
 
 .toast.success { border-left: 3px solid var(--accent-emerald); }
@@ -6589,3 +6584,241 @@ button.r2-download-btn { cursor: pointer; padding: 0; font: inherit; }
 .fx-owner { font-size: 12px; color: var(--text-primary); background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px 8px; cursor: pointer; font-family: inherit; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.fx-owner:hover { border-color: var(--border-bright); background: var(--bg-card-hover); }
 .fx-owner-empty { color: var(--text-faint); }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   Motion via transitions.dev (free tier) — https://transitions.dev
+   ──────────────────────────────────────────────────────────────────────────────
+   A SUBSET of transitions.dev's free CSS transitions, used inside this product
+   (free for unlimited commercial use; shipped as part of our own UI, not as a
+   library). Shared motion tokens are copied once from transitions.dev's
+   _root.css — only the ones these snippets read. Color-bearing tokens point at
+   our theme variables so both light and dark themes hold. Every snippet keeps
+   its prefers-reduced-motion guard. This block is placed last so those guards
+   win the cascade over the global reduced-motion cap above.
+   ══════════════════════════════════════════════════════════════════════════════ */
+:root {
+  /* Modal open (06) */
+  --modal-open-dur: 250ms;
+  --modal-scale: 0.96;
+  --modal-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Menu dropdown open (05) */
+  --dropdown-open-dur: 250ms;
+  --dropdown-pre-scale: 0.97;
+  --dropdown-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Shimmer text (15) — colors follow the theme */
+  --shimmer-dur: 2000ms;
+  --shimmer-base: var(--text-muted);
+  --shimmer-highlight: var(--text-primary);
+  --shimmer-band: 400%;
+  --shimmer-ease: linear;
+  /* Toast open / close (22) */
+  --toast-open: 350ms;
+  --toast-close: 250ms;
+  --toast-distance: 16px;
+  --toast-blur: 2px;
+  --toast-scale: 0.97;
+  --toast-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Number subtle change (36) */
+  --subtle-dur: 455ms;
+  --subtle-distance: 0.14em;
+  --subtle-blur: 0.042em;
+  --subtle-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Button press and hover (39) */
+  --press-dur: 80ms;
+  --press-release: 150ms;
+  --press-scale: 0.97;
+  --press-icon-scale: 0.95;
+  --press-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Focus ring (41) — color follows the theme */
+  --focus-ring-width: 1.5px;
+  --focus-ring-offset: -1.5px;
+  --focus-ring-color: var(--accent-cyan);
+  /* Drawer / sheet (44) */
+  --sheet-open-dur: 400ms;
+  --sheet-open-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 06 Modal open — our dialogs mount and unmount via DOM append/remove (the
+   close is a synchronous remove the tests rely on), so the scale-up + fade
+   runs as a mount animation: the open side of transitions.dev's modal. */
+@keyframes t-modal-in {
+  from { opacity: 0; transform: scale(var(--modal-scale)); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes t-overlay-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.ui-confirm-overlay, .ff-overlay {
+  animation: t-overlay-in var(--modal-open-dur) var(--modal-ease);
+}
+.ui-confirm, .ff-dialog {
+  transform-origin: center;
+  animation: t-modal-in var(--modal-open-dur) var(--modal-ease);
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-confirm-overlay, .ff-overlay, .ui-confirm, .ff-dialog { animation: none !important; }
+}
+
+/* 05 Menu dropdown open — the notifications panel toggles via the [hidden]
+   attribute, so the grow-from-trigger + fade runs as a mount animation when it
+   is shown (the close is instant with the attribute). Origin top-right matches
+   its anchor under the bell. */
+@keyframes t-dropdown-in {
+  from { opacity: 0; transform: scale(var(--dropdown-pre-scale)); }
+  to   { opacity: 1; transform: scale(1); }
+}
+.notif-panel {
+  transform-origin: top right;
+  animation: t-dropdown-in var(--dropdown-open-dur) var(--dropdown-ease);
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .notif-panel { animation: none !important; }
+}
+
+/* 15 Shimmer text — a loading label that shimmers instead of a spinner. The
+   ::before layer duplicates the string via data-text and clips a moving
+   gradient onto the glyphs. Colors come from the theme tokens above. */
+.t-shimmer {
+  position: relative;
+  display: inline-block;
+  color: var(--shimmer-base);
+}
+.t-shimmer::before {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(
+    90deg,
+    transparent          0%,
+    transparent         40%,
+    var(--shimmer-highlight) 50%,
+    transparent         60%,
+    transparent        100%
+  );
+  background-size: var(--shimmer-band) 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: t-shimmer var(--shimmer-dur) var(--shimmer-ease) infinite;
+}
+@keyframes t-shimmer {
+  0%   { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-shimmer::before { animation: none !important; }
+}
+
+/* 22 Toast open / close — rises from the bottom edge with a fade, a slight
+   scale and a cross-blur; opening runs on the slower open clock, dismissing on
+   the faster close clock. .is-open is toggled by showToast() in ui-helpers.js.
+   Replaces the old slide-from-right keyframe entrance. */
+.toast.t-toast {
+  opacity: 0;
+  transform: translateY(var(--toast-distance)) scale(var(--toast-scale));
+  filter: blur(var(--toast-blur));
+  will-change: transform, opacity, filter;
+  transition:
+    opacity var(--toast-close) var(--toast-ease),
+    transform var(--toast-close) var(--toast-ease),
+    filter var(--toast-close) var(--toast-ease);
+}
+.toast.t-toast.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  filter: blur(0);
+  transition:
+    opacity var(--toast-open) var(--toast-ease),
+    transform var(--toast-open) var(--toast-ease),
+    filter var(--toast-open) var(--toast-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast.t-toast { transition: none !important; }
+}
+
+/* 36 Number subtle change — dashboard counters cross-fade only the digits that
+   changed, shifting up when the value rises and down when it falls. Wired by
+   OverviewPage.animateCount() in overview.js. */
+.t-subtle-number { display: inline-flex; align-items: baseline; font-variant-numeric: tabular-nums; }
+.t-subtle-slot { position: relative; display: inline-block; }
+.t-subtle-new { display: inline-block; }
+.t-subtle-old { position: absolute; inset: 0; text-align: center; pointer-events: none; }
+.t-subtle-number.is-animating .t-subtle-new {
+  animation: t-subtle-in var(--subtle-dur) var(--subtle-ease) both;
+}
+.t-subtle-number.is-animating .t-subtle-old {
+  animation: t-subtle-out var(--subtle-dur) var(--subtle-ease) both;
+}
+@keyframes t-subtle-in {
+  from {
+    transform: translateY(calc(var(--subtle-distance) * var(--subtle-dir, 1)));
+    opacity: 0;
+    filter: blur(var(--subtle-blur));
+  }
+}
+@keyframes t-subtle-out {
+  to {
+    transform: translateY(calc(var(--subtle-distance) * var(--subtle-dir, 1) * -1));
+    opacity: 0;
+    filter: blur(var(--subtle-blur));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-subtle-number .t-subtle-new { animation: none !important; }
+  .t-subtle-number .t-subtle-old { display: none; }
+}
+
+/* 39 Button press and hover — press dips on the quick 80ms clock and releases
+   on the slightly slower 150ms smooth-out, so the button sinks under the
+   pointer and springs back; icon-only buttons dip a touch deeper. This refines
+   the earlier hardcoded press (0.96 / 150ms) to transitions.dev's tuning. */
+.btn:not(:disabled):active,
+.btn-primary:not(:disabled):active,
+.btn-secondary:not(:disabled):active,
+.btn-ghost:not(:disabled):active,
+.btn-danger:not(:disabled):active,
+.btn-submit:not(:disabled):active,
+.t-press:not(:disabled):active {
+  scale: var(--press-scale);
+  transition-duration: var(--press-dur);
+  transition-timing-function: var(--press-ease);
+}
+.tri-x:not(:disabled):active,
+.t-press--icon:not(:disabled):active { scale: var(--press-icon-scale); }
+@media (prefers-reduced-motion: reduce) {
+  .btn:active, .btn-primary:active, .btn-secondary:active, .btn-ghost:active,
+  .btn-danger:active, .btn-submit:active,
+  .t-press:active, .t-press--icon:active, .tri-x:active { scale: none; }
+}
+
+/* 41 Focus ring — a keyboard-only ring via :focus-visible, so a mouse click
+   stays clean while Tab users always see where they are. No transition on
+   purpose (it marks position and must not trail a fast Tab); the negative
+   offset sits it on the control edge, so nothing shifts. Color follows theme.
+   More specific per-control :focus-visible rules elsewhere still win. */
+.t-focus-ring { outline: none; }
+.t-focus-ring:focus-visible,
+.btn:focus-visible, .btn-primary:focus-visible, .btn-secondary:focus-visible,
+.btn-ghost:focus-visible, .btn-danger:focus-visible, .btn-submit:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* 44 Drawer / sheet — the findings detail drawer (.tri-overlay / .tri-drawer).
+   The overlay now fades in and the panel slides from the right edge, both on
+   the sheet open clock, for one cohesive motion (the backdrop previously
+   popped in). Drag-to-dismiss from the snippet is not wired — see PR notes. */
+@keyframes t-sheet-in-right { from { transform: translateX(100%); } }
+/* overflow:hidden keeps the panel's off-edge start from adding a transient
+   horizontal scrollbar; the drawer body scrolls internally (.tri-dbody). */
+.tri-overlay { overflow: hidden; animation: t-overlay-in var(--sheet-open-dur) var(--sheet-open-ease); }
+.tri-drawer { animation: t-sheet-in-right var(--sheet-open-dur) var(--sheet-open-ease); }
+@media (prefers-reduced-motion: reduce) {
+  .tri-overlay, .tri-drawer { animation: none !important; }
+}

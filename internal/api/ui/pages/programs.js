@@ -1217,7 +1217,7 @@
  </dl>
  <section class="tri-sec"><h3>Scope / assets (${assets.length})</h3>${assetsHTML}</section>
  ${metricsHTML}
- <section class="tri-sec" id="pd-policy"><h3>Policy</h3><p class="tri-why fx-muted">Loading policy…</p></section>
+ <section class="tri-sec" id="pd-policy"><h3>Policy</h3><p class="tri-why fx-muted"><span class="t-shimmer" data-text="Loading policy…">Loading policy…</span></p></section>
  <section class="tri-sec"><h3>Discovered subdomains${discTotal ? ' (' + discTotal.toLocaleString() + ')' : ''}</h3>${discoveredHTML}</section>
  ${d.findings ? `<section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>` : ''}
  ${credsHTML}
