@@ -15,10 +15,27 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/hunt"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // huntSvc is the process-wide background run manager.
 var huntSvc = hunt.NewService(huntConcurrency())
+
+// Wire the operator take-over signal: when a run pauses because it hit a
+// bot-challenge/CAPTCHA it must not solve, surface it to the operator (a
+// dashboard notification + the Discord monitoring channel) so they can solve it
+// manually and resume. Best-effort; never solves the challenge itself.
+func init() { huntSvc.OnOperatorNeeded = huntOnOperatorNeeded }
+
+func huntOnOperatorNeeded(runID, message string) {
+	_ = db.CreateNotification(db.Notification{
+		Kind:  "hunt_operator",
+		Title: "Hunt run needs you: solve a bot-challenge",
+		Body:  message,
+		Link:  "/ui/hunt?run=" + runID,
+	})
+	go utils.SendMonitorWebhook("**Hunt run needs operator take-over**\n" + message + "\nRun: " + runID + " - solve the challenge in a browser, then resume the run from the Hunt page.")
+}
 
 // huntConcurrency reads AUTOAR_HUNT_CONCURRENCY (default 2, min 1).
 func huntConcurrency() int {
@@ -252,6 +269,27 @@ func apiHuntStopRun(c *gin.Context) {
 	}
 	audit(c, "hunt.run.stop", id, "")
 	c.JSON(http.StatusOK, gin.H{"status": "stopping"})
+}
+
+// apiHuntResumeRun resumes a run that paused for operator take-over (it hit a
+// bot-challenge the engine would not solve) — or any paused/stopped run. The
+// operator calls this AFTER solving the challenge by hand; the engine picks the
+// re-queued work back up. Launching is the same background start; this is a
+// separate endpoint so the "operator solved it, continue" action audits clearly.
+func apiHuntResumeRun(c *gin.Context) {
+	_ = db.Init()
+	id := c.Param("id")
+	run, err := db.GetRun(id)
+	if err != nil || run == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
+		return
+	}
+	if err := huntSvc.Start(id); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	audit(c, "hunt.run.resume", id, run.Status)
+	c.JSON(http.StatusOK, gin.H{"status": "resumed"})
 }
 
 // apiHuntAddInput attaches one onboarding input to a run. Admin-only.

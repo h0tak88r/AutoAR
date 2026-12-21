@@ -60,6 +60,10 @@ var mcpMemberTools = map[string]bool{
 	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true,
 	"programs": true, "cves": true, "corpus": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
+	// autonomous Hunt Runs (a feature; dashboard hunt routes are member-open).
+	// Includes the operator take-over resume — a human solves the bot-challenge,
+	// the agent never does.
+	"hunt_runs": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every

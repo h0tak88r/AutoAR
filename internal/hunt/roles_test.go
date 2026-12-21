@@ -2,6 +2,7 @@ package hunt
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -176,6 +177,76 @@ func TestAgentWorkerUnstructuredOutput(t *testing.T) {
 	facts, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeFact})
 	if len(facts) != 1 {
 		t.Errorf("unstructured output should be kept as 1 fact, got %d", len(facts))
+	}
+}
+
+// TestAgentWorkerPausesOnChallenge: the real worker signals operator-needed when
+// it hits a human-verification wall — both when the agent explicitly reports it
+// (blocked_by_challenge) and when it dumps an unstructured challenge page it
+// could not get past. It records no findings/facts from a check that was walled.
+func TestAgentWorkerPausesOnChallenge(t *testing.T) {
+	cases := []struct {
+		name, raw, wantKind string
+	}{
+		{
+			"explicit blocked_by_challenge",
+			`{"final":"{\"blocked_by_challenge\":\"Cloudflare Turnstile cf-turnstile widget on /login\",\"tool_calls\":2}"}`,
+			"turnstile",
+		},
+		{
+			"unstructured challenge page",
+			"<html><head><title>Just a moment...</title></head><body>Verify you are human. Please complete the security check to access the site.</body></html>",
+			"cloudflare",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			newTestDB(t)
+			run, _ := db.CreateRun(db.HuntRun{Target: "app.example.com"})
+			intent, _ := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeIntent, Title: "login flow"})
+			w := &AgentWorker{runFn: func(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller aiagent.Caller) (string, []aiagent.LogEntry, error) {
+				return c.raw, nil, nil
+			}}
+			_, err := w.Execute(context.Background(), run.ID, intent)
+			var opErr *OperatorNeededError
+			if !errors.As(err, &opErr) {
+				t.Fatalf("expected an OperatorNeededError, got %v", err)
+			}
+			if opErr.Challenge.Kind != c.wantKind {
+				t.Errorf("kind = %q, want %q", opErr.Challenge.Kind, c.wantKind)
+			}
+			// A walled check records nothing — no findings, no facts.
+			if f, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeFinding}); len(f) != 0 {
+				t.Errorf("a challenged check must not record findings, got %d", len(f))
+			}
+			if f, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeFact}); len(f) != 0 {
+				t.Errorf("a challenged check must not record facts, got %d", len(f))
+			}
+		})
+	}
+}
+
+// A finding ABOUT a CAPTCHA (a legitimate vuln report whose evidence mentions
+// reCAPTCHA) must NOT be mistaken for the tool hitting a challenge: the worker
+// records the finding and does not pause.
+func TestAgentWorkerCaptchaFindingDoesNotPause(t *testing.T) {
+	newTestDB(t)
+	run, _ := db.CreateRun(db.HuntRun{Target: "app.example.com"})
+	intent, _ := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeIntent, Title: "signup captcha"})
+	final := `{"final":"{\"findings\":[{\"title\":\"CAPTCHA token reuse on signup\",\"host\":\"app.example.com\",\"class\":\"auth-bypass\",\"severity\":\"medium\",\"body\":\"the g-recaptcha response token can be replayed across sessions\"}],\"tool_calls\":3}"}`
+	w := &AgentWorker{runFn: func(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller aiagent.Caller) (string, []aiagent.LogEntry, error) {
+		return final, nil, nil
+	}}
+	calls, err := w.Execute(context.Background(), run.ID, intent)
+	if err != nil {
+		t.Fatalf("a captcha finding must not pause the run: %v", err)
+	}
+	if calls != 3 {
+		t.Errorf("tool calls = %d, want 3", calls)
+	}
+	findings, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Kind: db.NodeFinding})
+	if len(findings) != 1 {
+		t.Fatalf("the captcha-bypass finding should be recorded, got %d", len(findings))
 	}
 }
 

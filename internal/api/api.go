@@ -665,6 +665,7 @@ func SetupAPI() *gin.Engine {
 			hunts.POST("/runs", apiHuntCreateRun)
 			hunts.POST("/runs/:id/start", apiHuntStartRun)
 			hunts.POST("/runs/:id/stop", apiHuntStopRun)
+			hunts.POST("/runs/:id/resume", apiHuntResumeRun)
 			hunts.POST("/runs/:id/inputs", apiHuntAddInput)
 			hunts.PATCH("/runs/:id/inputs/:iid", apiHuntSetInput)
 			hunts.DELETE("/runs/:id/inputs/:iid", apiHuntDeleteInput)
