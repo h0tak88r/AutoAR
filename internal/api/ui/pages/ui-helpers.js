@@ -155,7 +155,9 @@
  info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/>'),
  };
  const el = document.createElement('div');
- el.className = `toast ${type}`;
+ // t-toast carries the transitions.dev toast motion (22); .is-open is toggled
+ // below to run the open/close transition.
+ el.className = `toast t-toast ${type}`;
  // Every toast has a close button. Success/info hide after 4s; errors and
  // warnings stay 15s (long enough to read, so a failure is not mistaken for
  // success) and never while the pointer is over them.
@@ -169,12 +171,22 @@
  container.appendChild(el);
  // Keep at most 4 on screen: the oldest goes first.
  while (container.children.length > 4) container.firstElementChild.remove();
- el.querySelector('.toast-close').addEventListener('click', () => el.remove());
+ // Rise in on the next frame (so the resting → .is-open transition runs), and
+ // slide out on dismiss by dropping .is-open before the element leaves the DOM.
+ const raf = window.requestAnimationFrame || ((f) => setTimeout(f, 16));
+ raf(() => el.classList.add('is-open'));
+ const CLOSE_MS = 250; // matches --toast-close
+ const dismiss = () => {
+ if (!el.isConnected) return;
+ el.classList.remove('is-open');
+ setTimeout(() => el.remove(), CLOSE_MS);
+ };
+ el.querySelector('.toast-close').addEventListener('click', dismiss);
  let hovered = false;
  el.addEventListener('mouseenter', () => { hovered = true; });
  el.addEventListener('mouseleave', () => { hovered = false; });
  const ttl = sticky ? 15000 : 4000;
- const tryHide = () => { if (!el.isConnected) return; if (hovered) { setTimeout(tryHide, 1500); } else { el.remove(); } };
+ const tryHide = () => { if (!el.isConnected) return; if (hovered) { setTimeout(tryHide, 1500); } else { dismiss(); } };
  setTimeout(tryHide, ttl);
  }
 

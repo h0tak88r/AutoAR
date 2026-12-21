@@ -1519,7 +1519,7 @@
  <section class="tri-sec"><h3>Platform &amp; collaborators</h3><div id="fx-collab">${collabSectionHTML(f, (collabOf(f).collaborators || []).map((p) => ({ ...p })))}</div></section>
  ${f.notes ? `<section class="tri-sec"><h3>Evidence</h3><p class="tri-why">${esc(f.notes)}</p></section>` : ''}
  <section class="tri-sec"><h3>Comments</h3>
- <div class="fx-comments" id="fx-comment-list"><p class="tri-why fx-muted">Loading…</p></div>
+ <div class="fx-comments" id="fx-comment-list"><p class="tri-why fx-muted"><span class="t-shimmer" data-text="Loading…">Loading…</span></p></div>
  ${edit ? `<div class="fx-comment-add">
  <textarea id="fx-comment-input" rows="2" maxlength="8000" placeholder="Add a comment — a retest result, a program reply, an escalation idea…"></textarea>
  <button type="button" class="btn btn-secondary" data-act="comment-add">Comment</button>
