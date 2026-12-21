@@ -893,6 +893,11 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/scope-autopilot", apiScopeAutopilotStatus)
 		apiGroup.POST("/scope-autopilot/config", apiScopeAutopilotConfig)
 		apiGroup.POST("/scope-autopilot/plan", apiScopeAutopilotPlan)
+		// Continuous re-scan + periodic digest (Monitor extension) — a feature,
+		// not Settings/Money/secrets, so members configure it too (like the
+		// scope-autopilot config route above).
+		apiGroup.GET("/rescan-digest", apiRescanDigestStatus)
+		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
 		// AI finding validation & reporting

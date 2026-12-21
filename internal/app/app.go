@@ -269,6 +269,12 @@ func StartAPI() error {
 		// operator's own in-scope testing traffic through it and record each
 		// exchange to the captured_traffic store. Off by default.
 		api.StartRecordingProxy()
+
+		// Continuous re-scan + periodic digest (Monitor extension): re-run a
+		// subdomain monitor target's scan on an interval and/or when a new asset
+		// is detected, and post a periodic change digest to Discord. Both OFF by
+		// default (Settings / RESCAN_DIGEST=off kill switch).
+		api.StartRescanDigest()
 	}
 
 	// Ensure database is closed on exit

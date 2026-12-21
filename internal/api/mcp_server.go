@@ -114,6 +114,9 @@ var mcpTools = []mcpTool{
 	{Name: "scope_autopilot_status",
 		Description: "Scope autopilot: when HackerOne/Bugcrowd/YesWeHack add an asset, the AI plans AutoAR scans for it, they launch (capped), and the AI reviews the results to Discord. Returns the config and recent runs (program, asset, scan type, status, findings, insight).",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 30)")})},
+	{Name: "rescan_digest_status",
+		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to the monitoring Discord channel. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. Read-only — configure it on the dashboard.",
+		InputSchema: obj(nil)},
 	{Name: "get_finding",
 		Description: "Load one finding by id, with its scanner evidence and the AI review (incl. the AI's draft report).",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
@@ -722,6 +725,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			runs = mcpAutopilotRunsView(runs)
 		}
 		return mcpText(mcpJSON(map[string]any{"config": loadAutopilotConfig(), "runs": runs}))
+	case "rescan_digest_status":
+		return mcpText(mcpJSON(rescanDigestStatus()))
 	case "validate_findings":
 		var ids []int64
 		if raw, ok := args["ids"].([]any); ok {

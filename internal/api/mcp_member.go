@@ -62,7 +62,7 @@ var mcpMemberTools = map[string]bool{
 	// recon tooling
 	"apk_recon": true,
 	// pipelines and intel
-	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true,
+	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true, "rescan_digest_status": true,
 	"programs": true, "cves": true, "corpus": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
 	"knowledge_pack": true,
