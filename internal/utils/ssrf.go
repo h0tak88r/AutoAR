@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/noisegov"
 )
 
 // SSRF guard for outbound fetches of operator/user-supplied URLs (URL monitor,
@@ -148,10 +151,39 @@ func newPublicTransport(tr *http.Transport, proxyFunc func(*http.Request) (*url.
 // supplied by the caller (ValidatePublicHTTPURL) and re-validates EVERY
 // redirect hop, so a public URL that 302s to a private/metadata IP is refused;
 // its transport (NewPublicTransport) also enforces public IPs at connect time.
+//
+// The SSRF-guarded transport is additionally wrapped by the process-wide noise
+// governor (noisegov), so every outbound request this client makes — the "http"
+// hunt capability's requests, the triage PoC replayer, and the JS/API/URL
+// monitors — is per-host rate-limited, in-flight capped, jittered, and backed
+// off on 429/503. Governance sits below the redirect handling, so each redirect
+// hop is throttled too. Loopback/private hosts are not governed (and are also
+// refused by the SSRF guard), so local development is unaffected.
 func NewPublicHTTPClient(timeout time.Duration) *http.Client {
+	return newPublicHTTPClient(timeout, NewPublicTransport())
+}
+
+// NewPublicHTTPClientInsecureTLS is NewPublicHTTPClient but with TLS
+// certificate verification disabled. Use it only to download public target
+// content (HTML/JS) from in-scope hosts that may present expired, self-signed,
+// or mismatched certificates; it sends nothing sensitive. The request is still
+// SSRF-guarded and noise-governed. Prefer this helper over mutating a returned
+// client's transport: the transport is wrapped by the governor and is no longer
+// a bare *http.Transport.
+func NewPublicHTTPClientInsecureTLS(timeout time.Duration) *http.Client {
+	tr := NewPublicTransport()
+	// #nosec G402 -- deliberate: fetches only public target content, sends no
+	// secrets, and in-scope hosts with bad certs must stay reachable.
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	return newPublicHTTPClient(timeout, tr)
+}
+
+// newPublicHTTPClient wraps an SSRF-guarded transport with the noise governor
+// and the redirect revalidation shared by the public client constructors.
+func newPublicHTTPClient(timeout time.Duration, tr *http.Transport) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: NewPublicTransport(),
+		Transport: noisegov.WrapTransport(tr),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("too many redirects")
