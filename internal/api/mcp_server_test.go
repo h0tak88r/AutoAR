@@ -409,10 +409,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + provision_accounts (gated+capped live test-account provisioning)
 	// + hunt_runs (autonomous Hunt Runs + operator take-over resume)
 	// + captcha_solve (auto-solve CAPTCHAs via third-party service)
-	// + stealth_profile (browser-like HTTP client profiles) = 59.
+	// + stealth_profile (browser-like HTTP client profiles)
+	// + dual_graph (asset map + exploration graph) = 60.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 59 {
-		t.Errorf("advertised tools = %d, want 59", len(mcpTools))
+	if len(mcpTools) != 60 {
+		t.Errorf("advertised tools = %d, want 60", len(mcpTools))
 	}
 }
 

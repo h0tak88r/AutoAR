@@ -678,6 +678,17 @@ func SetupAPI() *gin.Engine {
 			hunts.PATCH("/runs/:id/inputs/:iid", apiHuntSetInput)
 			hunts.DELETE("/runs/:id/inputs/:iid", apiHuntDeleteInput)
 		}
+		// Asset graph (dual-graph layer 1): what exists on the target.
+		assets := apiGroup.Group("/assets/graph")
+		{
+			assets.GET("/nodes", apiAssetGraphNodes)
+			assets.GET("/full", apiAssetGraphFull)
+			assets.GET("/nodes/:id/neighbors", apiAssetGraphNeighbors)
+			assets.GET("/stats", apiAssetGraphStats)
+			assets.POST("/nodes", apiAssetGraphUpsertNode)
+			assets.POST("/edges", apiAssetGraphUpsertEdge)
+			assets.DELETE("/nodes/:id", apiAssetGraphDeleteNode)
+		}
 		// External MCP servers the agent may use (admin-only management; the
 		// agent passthrough is gated by each server's enabled flag).
 		mcps := apiGroup.Group("/mcp")
