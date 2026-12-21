@@ -1255,6 +1255,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpReportTemplates(getStr("action"), args)
 	case "admin":
 		return mcpAdmin(getStr("action"), args)
+	case "fix_pr":
+		return mcpFixPR(args)
 	case "money_overview":
 		accts, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey)
 		if err != nil {
