@@ -127,7 +127,7 @@ func TestMCPMemberGating(t *testing.T) {
 			t.Errorf("member should be allowed to use %q", name)
 		}
 	}
-	denied := []string{"admin", "report_templates", "money", "settings", "credentials", "accounts", "found_secrets", "test_accounts"}
+	denied := []string{"admin", "report_templates", "money", "settings", "credentials", "accounts", "found_secrets", "test_accounts", "provision_accounts"}
 	for _, name := range denied {
 		if mcpToolAllowed(mcpRoleMember, name) {
 			t.Errorf("member must NOT be allowed to use %q", name)

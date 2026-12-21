@@ -8,10 +8,18 @@ package hunt
 // a worker can use it. A connector must be (1) attached to the run as an enabled
 // connector input, and (2) for a SENSITIVE capability — one that spends money or
 // creates an account/identity — additionally unlocked by an operator via the
-// AUTOAR_HUNT_ALLOW_SENSITIVE env flag. The sensitive capabilities have NO live
-// execution adapter in this build: they are the parity surface (so the engine
-// knows about them and the UI can show them), gated off, pending an explicit,
-// supervised integration. Nothing here creates an account or buys a number.
+// AUTOAR_HUNT_ALLOW_SENSITIVE env flag.
+//
+// ONE sensitive capability now has a live execution adapter: gmail_create_account
+// (test-account provisioning), in provision.go. That adapter is itself gated and
+// capped beyond this layer — explicit per-run operator approval, an in-scope
+// check, and a HARD CAP of 5 accounts per target/run — so it creates the handful
+// of attacker/victim/admin logins authorized IDOR/ATO/identity testing needs, and
+// never mass accounts. It also pauses (never solves) on a CAPTCHA/bot challenge.
+// The remaining sensitive capability (temp_number, which spends money) still has
+// NO live adapter: it is parity surface (so the engine knows about it and the UI
+// can show it), gated off, pending an explicit, supervised integration. Nothing
+// here buys a number.
 
 import (
 	"os"
@@ -44,7 +52,8 @@ type Capability struct {
 	// Settings), not something a member supplies in the onboarding form.
 	NeedsSecret bool `json:"needs_secret"`
 	// Live reports whether an execution adapter exists yet. Safe connectors are
-	// live via the agent's existing tool belt; sensitive ones are not.
+	// live via the agent's existing tool belt; of the sensitive ones only
+	// gmail_create_account is live (provision.go — gated, capped at 5/run).
 	Live bool `json:"live"`
 }
 
@@ -54,7 +63,7 @@ var capabilities = []Capability{
 	{CapFileIngest, "File ingest", "Read operator-supplied context files — scope docs, HAR captures, notes.", false, false, true},
 	{CapMCP, "MCP servers", "Call MCP servers the operator attached to the run.", false, true, true},
 	{CapGmailRead, "Gmail (read)", "Read a connected mailbox for verification codes and confirmation links.", false, true, false},
-	{CapGmailCreateAcct, "Gmail (create account)", "Register a test account on the target, using a connected mailbox for verification.", true, true, false},
+	{CapGmailCreateAcct, "Gmail (create account)", "Provision the handful of test accounts (attacker/victim/admin) authorized IDOR/ATO testing needs via the target's normal signup flow, using a connected mailbox for verification. Gated: operator approval + in-scope + a hard cap of 5 per target/run.", true, true, true},
 	{CapTempNumber, "Temp phone number", "Buy a temporary phone number for SMS verification.", true, true, false},
 }
 

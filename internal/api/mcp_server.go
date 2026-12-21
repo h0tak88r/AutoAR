@@ -528,6 +528,17 @@ var mcpTools = []mcpTool{
 			"limit":     intProp("max rows (action=list; default 100)"),
 			"offset":    intProp("rows to skip (action=list)"),
 		}, "action")},
+	{Name: "provision_accounts",
+		Description: "Admin-only control surface for the gated+capped LIVE test-account provisioning adapter — it registers the HANDFUL of test accounts (attacker/victim/admin) authorized IDOR/ATO/identity testing needs on an in-scope target via its OWN signup flow, and stores each login in test_accounts. This is NOT mass creation: a HARD CAP of 5 accounts per target/run (the 6th is rejected), disabled unless AUTOAR_HUNT_ALLOW_SENSITIVE=1, requires explicit per-run operator approval, and refuses out-of-scope targets. On a CAPTCHA / bot challenge it PAUSES (needs_operator) and never solves or bypasses it. action=status (run_id[, host]: where the run stands against every gate and cap budget) | approve (run_id: grant this run's per-run approval) | revoke (run_id) | run (run_id, host, role, login_url: provision ONE account now).",
+		InputSchema: obj(map[string]any{
+			"action":    strProp("status | approve | revoke | run"),
+			"run_id":    strProp("the Hunt Run id (required for every action)"),
+			"host":      strProp("in-scope target host to provision on, e.g. app.example.com (action=run; action=status defaults to the run's target)"),
+			"role":      strProp("attacker | victim | admin | user (default) | other (action=run)"),
+			"login_url": strProp("signup / login URL when known (action=run)"),
+			"approver":  strProp("who is approving (action=approve)"),
+			"note":      strProp("free context (action=approve / run)"),
+		}, "action")},
 }
 
 // mcpResult builds a tools/call result.
@@ -591,6 +602,9 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"test_accounts": {
 		"add": "add_test_account", "list": "list_test_accounts", "reveal": "reveal_test_account", "delete": "delete_test_account",
+	},
+	"provision_accounts": {
+		"status": "provision_status", "approve": "provision_approve", "revoke": "provision_revoke", "run": "provision_run",
 	},
 	"security_lab": {
 		"ssrf": "ssrf_payloads", "xss": "xss_payloads", "dorks": "recon_dorks",
@@ -1131,6 +1145,14 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpRevealTestAccount(int64(getInt("id", 0)))
 	case "delete_test_account":
 		return mcpDeleteTestAccount(int64(getInt("id", 0)))
+	case "provision_status":
+		return mcpProvisionStatus(args)
+	case "provision_approve":
+		return mcpProvisionApprove(args)
+	case "provision_revoke":
+		return mcpProvisionRevoke(args)
+	case "provision_run":
+		return mcpProvisionRun(args)
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":

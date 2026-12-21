@@ -405,10 +405,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + apk_recon (static APK recon)
 	// + submit_finding (gated one-click submission)
 	// + waf_bypass (WAF-bypass PoC helper)
-	// + rescan_digest_status (continuous re-scan + digest) = 55.
+	// + rescan_digest_status (continuous re-scan + digest)
+	// + provision_accounts (gated+capped live test-account provisioning) = 56.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 55 {
-		t.Errorf("advertised tools = %d, want 55", len(mcpTools))
+	if len(mcpTools) != 56 {
+		t.Errorf("advertised tools = %d, want 56", len(mcpTools))
 	}
 }
 
