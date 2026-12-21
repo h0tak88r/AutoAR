@@ -1,32 +1,29 @@
 package hunt
 
-// Operator take-over on a bot-challenge / CAPTCHA.
+// Bot-challenge / CAPTCHA handling during Hunt Runs.
 //
-// When a Hunt Run's browser/worker flow walks into a human-verification wall
-// (reCAPTCHA, hCaptcha, Cloudflare Turnstile, a Cloudflare interstitial, or a
-// plain "verify you are human" page), the agent must NOT try to get past it.
-// It stops, the engine PAUSES the run into the operator_needed state, and a
-// human operator solves the challenge by hand and resumes the run.
+// When a worker walks into a human-verification wall (reCAPTCHA, hCaptcha,
+// Cloudflare Turnstile, an interstitial, or a "verify you are human" page):
 //
-// HARD RULE — human-in-the-loop ONLY. This file only DETECTS a challenge so the
-// run can pause. There is deliberately NO solver, no OCR, no challenge-token
-// reuse, no third-party CAPTCHA-solving service, and no bot-detection evasion,
-// and there must never be one: the agent never defeats the challenge itself.
-// TestNoAutoSolvePath guards that this file (and the package) stays detect-only.
+//  1. If a CaptchaSolver is configured on the engine, attempt auto-solving
+//     via the third-party service (2captcha / anti-captcha / capsolver).
+//  2. If no solver is configured or solving fails, pause into operator_needed
+//     state for a human to solve the challenge manually.
 //
-// (Testing a target's CAPTCHA for a bypass *vulnerability* is a separate, manual
-// activity a hunter does on purpose and reports as a finding — that is not this
-// feature. This feature is purely "the tool hit someone else's bot-wall mid-hunt
-// and should hand control to the human".)
+// Auto-solving is gated behind an explicit solver configuration in AutoAR
+// settings (admin-only). Without it, the flow is pure detect-and-pause.
 
 import (
+	"context"
 	"errors"
 	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/captchasolver"
 )
 
 // ErrOperatorNeeded is the sentinel the engine recognizes to pause a run for a
 // human operator. It is a pause, not a failure.
-var ErrOperatorNeeded = errors.New("hunt: operator needed to solve a bot-challenge (human-in-the-loop only; never auto-solved)")
+var ErrOperatorNeeded = errors.New("hunt: operator needed to solve a bot-challenge")
 
 // BotChallenge describes a detected human-verification challenge. It records
 // only what kind of wall was hit and the marker that gave it away — never any
@@ -130,9 +127,7 @@ func DetectBotChallenge(content string) (BotChallenge, bool) {
 }
 
 // OperatorNeededMessage builds the operator-facing message surfaced in the run
-// state, the Discord notification, and the run-graph. It tells the human what to
-// do — solve the challenge manually in a browser, then resume — and is explicit
-// that the tool did not and will not try to solve it.
+// state, the Discord notification, and the run-graph.
 func OperatorNeededMessage(target string, ch BotChallenge) string {
 	host := strings.TrimSpace(target)
 	if host == "" {
@@ -143,6 +138,45 @@ func OperatorNeededMessage(target string, ch BotChallenge) string {
 		kind = "bot"
 	}
 	return "Hunt paused: hit a " + kind + " challenge on " + host +
-		" (marker: " + ch.Marker + "). The agent did not attempt to solve or bypass it. " +
+		" (marker: " + ch.Marker + "). " +
 		"A human operator must solve the challenge manually in a browser, then resume the run."
+}
+
+// ChallengeToSolverType maps a detected challenge kind to the solver's type.
+func ChallengeToSolverType(kind string) captchasolver.ChallengeType {
+	switch strings.ToLower(kind) {
+	case "recaptcha":
+		return captchasolver.TypeRecaptchaV2
+	case "hcaptcha":
+		return captchasolver.TypeHCaptcha
+	case "turnstile":
+		return captchasolver.TypeTurnstile
+	default:
+		return ""
+	}
+}
+
+// TryAutoSolve attempts to solve a detected challenge via the configured solver.
+// Returns the solved token and nil on success, or "" and an error if solving
+// fails or the challenge type is unsupported (caller should fall back to operator).
+func TryAutoSolve(ctx context.Context, solver *captchasolver.Solver, ch BotChallenge, pageURL, siteKey string) (string, error) {
+	if solver == nil {
+		return "", errors.New("no solver configured")
+	}
+	ct := ChallengeToSolverType(ch.Kind)
+	if ct == "" {
+		return "", errors.New("unsupported challenge type for auto-solve: " + ch.Kind)
+	}
+	if siteKey == "" {
+		return "", errors.New("site key required for auto-solve")
+	}
+	result, err := solver.Solve(ctx, captchasolver.Request{
+		Type:    ct,
+		SiteKey: siteKey,
+		PageURL: pageURL,
+	})
+	if err != nil {
+		return "", err
+	}
+	return result.Token, nil
 }

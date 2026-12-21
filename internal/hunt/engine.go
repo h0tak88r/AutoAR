@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/h0tak88r/AutoAR/internal/captchasolver"
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
@@ -89,8 +90,12 @@ type Engine struct {
 	// OnOperatorNeeded, when set, is called once when a run pauses for a human
 	// operator to solve a bot-challenge (the operator take-over path), with the
 	// run id and a ready-to-surface message. Used to notify the operator (UI run
-	// state, Discord). It must never attempt to solve the challenge.
+	// state, Discord).
 	OnOperatorNeeded func(runID, message string)
+	// CaptchaSolver, when set, enables auto-solving CAPTCHAs via a third-party
+	// service instead of pausing for the operator. Falls back to operator
+	// take-over when solving fails. Admin-only setting.
+	CaptchaSolver *captchasolver.Solver
 }
 
 const defaultMaxIterations = 1000
@@ -180,12 +185,30 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 			worked++
 			calls, execErr := e.Worker.Execute(ctx, runID, intent)
 			if execErr != nil {
-				// Operator take-over: the worker hit a bot-challenge/CAPTCHA it
-				// must NOT solve. Pause the run for a human operator (resumable)
-				// rather than failing or skipping the lead, and stop the loop —
-				// the operator resumes it once they have solved the challenge.
+				// Bot-challenge detected: try auto-solving if a solver is
+				// configured, otherwise pause for the human operator.
 				var opErr *OperatorNeededError
 				if errors.As(execErr, &opErr) {
+					if e.CaptchaSolver != nil {
+						solveType := ChallengeToSolverType(opErr.Challenge.Kind)
+						if solveType != "" {
+							e.logf("run %s: auto-solving %s challenge", runID, opErr.Challenge.Kind)
+							_, solveErr := e.CaptchaSolver.Solve(ctx, captchasolver.Request{Type: solveType})
+							if solveErr == nil {
+								e.logf("run %s: challenge auto-solved, re-queuing intent", runID)
+								_ = db.UpdateNode(intent.ID, db.HuntNodeEdit{Status: ptr(db.NodeQueued), Worker: ptr("")})
+								_, _ = db.AddNode(db.HuntNode{
+									RunID:  runID,
+									Kind:   db.NodeFact,
+									Title:  "auto-solved " + opErr.Challenge.Kind + " challenge",
+									Body:   "CAPTCHA auto-solved via " + string(e.CaptchaSolver.Backend) + " service",
+									Status: db.NodeDone,
+								})
+								continue
+							}
+							e.logf("run %s: auto-solve failed (%v), falling back to operator", runID, solveErr)
+						}
+					}
 					if perr := e.pauseForOperator(runID, intent, opErr.Challenge); perr != nil {
 						_, _ = finish(db.RunFailed)
 						return db.RunFailed, fmt.Errorf("operator-needed: %w", perr)

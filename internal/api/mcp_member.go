@@ -88,6 +88,7 @@ var mcpAdminOnlyTools = map[string]string{
 	"report_templates":   "report template edits (admin-only per the dashboard policy)",
 	"fix_pr":             "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
 	"submit_finding":     "files a report to YWH/BC/Intigriti on the operator's behalf using the Settings submission token (gated, confirm-required)",
+	"captcha_solve":      "auto-solve CAPTCHAs via third-party service (uses solver API key from settings)",
 }
 
 type mcpMemberToken struct {
