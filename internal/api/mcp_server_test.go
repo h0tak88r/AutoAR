@@ -69,16 +69,21 @@ func TestMCPProtocol(t *testing.T) {
 		t.Errorf("serverInfo wrong: %v", res["serverInfo"])
 	}
 
-	// tools/list — the submission-free guarantee is structural: no tool name
-	// may contain submit.
+	// tools/list — the only submission-shaped tool allowed is submit_finding,
+	// and it must be admin-only and gated (classified in mcpAdminOnlyTools, never
+	// on the member allowlist; it refuses to file without confirm=true). Any
+	// OTHER submit/send_report/publish-named tool is still forbidden.
 	_, out = mcpCall(t, r, tok, "tools/list", map[string]any{}, 2)
 	tools := out["result"].(map[string]any)["tools"].([]any)
 	if len(tools) < 10 {
 		t.Errorf("tools/list returned %d tools", len(tools))
 	}
+	if _, ok := mcpAdminOnlyTools["submit_finding"]; !ok || mcpMemberTools["submit_finding"] {
+		t.Errorf("submit_finding must be classified admin-only and kept off the member allowlist")
+	}
 	for _, tl := range tools {
 		name := tl.(map[string]any)["name"].(string)
-		if containsSubmit(name) {
+		if containsSubmit(name) && name != "submit_finding" {
 			t.Errorf("tool %q violates the no-submission rule", name)
 		}
 		// Strict clients (Claude Code) drop the whole list on one bad schema:
@@ -386,10 +391,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// was removed with the AI template writer — + 10 findings/platform
 	// umbrellas + 1 security_lab umbrella + money + tasks + coverage +
 	// found_secrets + blind_xss + poc_blocklist + program_import + test_accounts = 39,
-	// then + report_templates + admin for full-platform MCP parity = 41).
+	// then + report_templates + admin for full-platform MCP parity = 41,
+	// then + submit_finding (gated one-click submission) = 42).
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 41 {
-		t.Errorf("advertised tools = %d, want 41", len(mcpTools))
+	if len(mcpTools) != 42 {
+		t.Errorf("advertised tools = %d, want 42", len(mcpTools))
 	}
 }
 

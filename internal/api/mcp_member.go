@@ -73,6 +73,7 @@ var mcpAdminOnlyTools = map[string]string{
 	"money":            "money management: balances, accounts, transactions",
 	"admin":            "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
 	"report_templates": "report template edits (admin-only per the dashboard policy)",
+	"submit_finding":   "files a report to YWH/BC/Intigriti on the operator's behalf using the Settings submission token (gated, confirm-required)",
 }
 
 type mcpMemberToken struct {
