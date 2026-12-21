@@ -87,11 +87,7 @@
     live: true, timer: null, seq: 0, focusKey: '', drag: null,
   };
 
-  function esc(v) {
-    if (typeof window.esc === 'function') return window.esc(v);
-    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 13) : '');
   const root = () => document.getElementById('view-coverage');
   const toast = (msg, kind) => { if (window.showToast) window.showToast(msg, kind || 'success'); };

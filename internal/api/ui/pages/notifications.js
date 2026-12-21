@@ -4,7 +4,7 @@
 (function () {
   let pollTimer = null;
 
-  function esc(s) { return window.esc ? window.esc(s) : String(s == null ? '' : s); }
+  const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   function rel(unix) {
     const s = Math.max(0, Math.floor(Date.now() / 1000 - (Number(unix) || 0)));
     if (s < 60) return 'just now';

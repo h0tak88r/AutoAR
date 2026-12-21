@@ -16,6 +16,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	scopemod "github.com/h0tak88r/AutoAR/internal/scanner/scope"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/sw33tLie/bbscope/pkg/scope"
 )
 
@@ -322,8 +323,8 @@ func apiFetchScope(c *gin.Context) {
 	rawTargets := scopemod.ExtractRawTargets(programs)
 
 	// Merging multiple accounts can yield duplicate domains/targets — dedupe.
-	rootDomains = uniqueStrings(rootDomains)
-	rawTargets = uniqueStrings(rawTargets)
+	rootDomains = utils.UniqueStrings(rootDomains)
+	rawTargets = utils.UniqueStrings(rawTargets)
 
 	c.JSON(http.StatusOK, gin.H{
 		"platform":      req.Platform,
@@ -351,8 +352,8 @@ func nativeScopeRespond(c *gin.Context, platformID string, req scopeFetchRequest
 		}
 	}
 	rawTargets := scopemod.ExtractRawTargets(programs)
-	rootDomains = uniqueStrings(rootDomains)
-	rawTargets = uniqueStrings(rawTargets)
+	rootDomains = utils.UniqueStrings(rootDomains)
+	rawTargets = utils.UniqueStrings(rawTargets)
 	c.JSON(http.StatusOK, gin.H{
 		"platform":      platformID,
 		"programs":      len(programs),

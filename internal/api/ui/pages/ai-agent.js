@@ -278,17 +278,7 @@
     appendMsg('owner', msg);
     const done = appendThinking();
     try {
-      const res = await fetch(window.API + '/api/ai/agent/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(await window.buildAuthHeaders()) },
-        body: JSON.stringify({ session_id: sid, message: msg }),
-      });
-      if (!res.ok) {
-        let e = res.statusText || 'HTTP ' + res.status;
-        try { e = (await res.json()).error || e; } catch (_) { /* keep status text */ }
-        throw new Error(e);
-      }
-      const data = await res.json();
+      const data = await window.apiPost('/api/ai/agent/chat', { session_id: sid, message: msg });
       done();
       if (sid === sessionId) appendMsg('agent', data.reply || '(empty reply)', data.tool_log);
       else window.showToast('success', 'Agent replied', 'The reply was saved to the chat you left.');

@@ -633,15 +633,6 @@ function escFallback(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => HTML_ESC_MAP[c]);
 }
 
-function esc(s) {
-  return callPageMethod('HtmlEscapePage', 'esc', [s], escFallback(s));
-}
-
-/** Escape for HTML attribute values (e.g. data-r2-prefix). */
-function escAttr(s) {
-  return callPageMethod('HtmlEscapePage', 'escAttr', [s], escFallback(s));
-}
-
 function fmtDate(d) {
   return callPageMethod('UIHelpers', 'fmtDate', [d], '—');
 }

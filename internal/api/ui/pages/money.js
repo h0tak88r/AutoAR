@@ -89,11 +89,7 @@
     return `${currencySymbol(cur)}${NFC.format(num(v))}`;
   }
 
-  function esc(v) {
-    return String(v === null || v === undefined ? '' : v).replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    }[c]));
-  }
+  const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
 
   function first(obj, keys) {
     if (!obj || typeof obj !== 'object') return undefined;

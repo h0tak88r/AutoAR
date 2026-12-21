@@ -2,6 +2,8 @@ package urls
 
 import (
 	"testing"
+
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 func TestContainsAnyEmptySubs(t *testing.T) {
@@ -35,69 +37,69 @@ func TestContainsAnyExactSubstring(t *testing.T) {
 }
 
 func TestUniqueStringsEmpty(t *testing.T) {
-	got := uniqueStrings(nil)
+	got := utils.UniqueStrings(nil)
 	if len(got) != 0 {
-		t.Errorf("uniqueStrings(nil) len = %d, want 0", len(got))
+		t.Errorf("utils.UniqueStrings(nil) len = %d, want 0", len(got))
 	}
-	got = uniqueStrings([]string{})
+	got = utils.UniqueStrings([]string{})
 	if len(got) != 0 {
-		t.Errorf("uniqueStrings([]) len = %d, want 0", len(got))
+		t.Errorf("utils.UniqueStrings([]) len = %d, want 0", len(got))
 	}
 }
 
 func TestUniqueStringsNoDupes(t *testing.T) {
 	in := []string{"a", "b", "c"}
-	got := uniqueStrings(in)
+	got := utils.UniqueStrings(in)
 	if len(got) != 3 {
-		t.Fatalf("uniqueStrings() len = %d, want 3", len(got))
+		t.Fatalf("utils.UniqueStrings() len = %d, want 3", len(got))
 	}
 	for i, v := range []string{"a", "b", "c"} {
 		if got[i] != v {
-			t.Errorf("uniqueStrings()[%d] = %q, want %q", i, got[i], v)
+			t.Errorf("utils.UniqueStrings()[%d] = %q, want %q", i, got[i], v)
 		}
 	}
 }
 
 func TestUniqueStringsDedup(t *testing.T) {
 	in := []string{"a", "b", "a", "c", "b"}
-	got := uniqueStrings(in)
+	got := utils.UniqueStrings(in)
 	want := []string{"a", "b", "c"}
 	if len(got) != len(want) {
-		t.Fatalf("uniqueStrings() len = %d, want %d: %v", len(got), len(want), got)
+		t.Fatalf("utils.UniqueStrings() len = %d, want %d: %v", len(got), len(want), got)
 	}
 	for i, v := range want {
 		if got[i] != v {
-			t.Errorf("uniqueStrings()[%d] = %q, want %q", i, got[i], v)
+			t.Errorf("utils.UniqueStrings()[%d] = %q, want %q", i, got[i], v)
 		}
 	}
 }
 
 func TestUniqueStringsWhitespace(t *testing.T) {
 	in := []string{" a ", "a", "  b  "}
-	got := uniqueStrings(in)
+	got := utils.UniqueStrings(in)
 	if len(got) != 2 {
-		t.Errorf("uniqueStrings() len = %d, want 2: %v", len(got), got)
+		t.Errorf("utils.UniqueStrings() len = %d, want 2: %v", len(got), got)
 	}
 }
 
 func TestUniqueStringsEmptyFiltered(t *testing.T) {
 	in := []string{"", "a", ""}
-	got := uniqueStrings(in)
+	got := utils.UniqueStrings(in)
 	if len(got) != 1 || got[0] != "a" {
-		t.Errorf("uniqueStrings() = %v, want [a]", got)
+		t.Errorf("utils.UniqueStrings() = %v, want [a]", got)
 	}
 }
 
 func TestUniqueStringsPreservesOrder(t *testing.T) {
 	in := []string{"z", "a", "m", "a", "z", "b"}
-	got := uniqueStrings(in)
+	got := utils.UniqueStrings(in)
 	want := []string{"z", "a", "m", "b"}
 	if len(got) != len(want) {
-		t.Fatalf("uniqueStrings() len = %d, want %d: %v", len(got), len(want), got)
+		t.Fatalf("utils.UniqueStrings() len = %d, want %d: %v", len(got), len(want), got)
 	}
 	for i, v := range want {
 		if got[i] != v {
-			t.Errorf("uniqueStrings()[%d] = %q, want %q", i, got[i], v)
+			t.Errorf("utils.UniqueStrings()[%d] = %q, want %q", i, got[i], v)
 		}
 	}
 }

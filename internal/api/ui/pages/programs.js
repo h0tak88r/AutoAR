@@ -271,14 +271,7 @@
  }).join('');
  }
 
- function esc(s) {
- return String(s ?? '')
- .replace(/&/g, '&amp;')
- .replace(/"/g, '&quot;')
- .replace(/'/g, '&#39;')
- .replace(/</g, '&lt;')
- .replace(/>/g, '&gt;');
- }
+ const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
 
  // Program URLs come from platforms and aggregators (HackAdvisor "link"):
  // only http(s) may become an href — a javascript: URL survives HTML

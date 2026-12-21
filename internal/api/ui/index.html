@@ -772,6 +772,7 @@
  <select id="fx-view" aria-label="Saved view" title="Saved views (filters + grouping + sort)"><option value="">View: default</option></select>
  <button type="button" class="btn btn-ghost btn-sm" id="fx-view-save" title="Save the current filters, grouping and sort as a named view">Save view</button>
  <button type="button" class="btn btn-ghost btn-sm" id="fx-view-del" title="Delete the selected saved view" style="display:none">Delete view</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="fx-export-csv" title="Export the current filtered findings as CSV"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export CSV</button>
  </div>
  </div>
  <div class="fx-pager fx-pager-top" id="fx-pager-top"></div>
@@ -817,6 +818,7 @@
  <tbody id="ports-rows"><tr><td colspan="4" style="color:var(--text-muted)">No port data yet — run a port-surface scan (top-100 ports over all live hosts).</td></tr></tbody>
  </table>
  </div>
+ <div class="fx-pager" id="ports-pager"></div>
  </div><!-- /view-ports -->
 
 
@@ -891,6 +893,8 @@
  <h1 class="view-title">Monitor</h1>
  <div class="view-subtitle">URL, subdomain and open-port change detection</div>
  </div>
+
+ <div id="monitor-toolbar"></div>
 
  <!-- URL Monitor Targets -->
  <div class="card" style="margin-bottom:20px">
@@ -1446,6 +1450,7 @@
 
 <!-- Page modules -->
 <script defer src="/ui/pages/app-config-state.js"></script>
+<script defer src="/ui/pages/html-escape.js"></script>
 <script defer src="/ui/pages/targets.js"></script>
 <script defer src="/ui/pages/programs.js"></script>
 <script defer src="/ui/pages/program-assets.js"></script>
@@ -1492,7 +1497,6 @@
 <script defer src="/ui/pages/polling.js"></script>
 <script defer src="/ui/pages/dashboard-bootstrap.js"></script>
 <script defer src="/ui/pages/domain-r2-actions.js"></script>
-<script defer src="/ui/pages/scan-detail-pagination.js"></script>
 <script defer src="/ui/pages/scan-results-utils.js"></script>
 <script defer src="/ui/pages/format-utils.js"></script>
 <script defer src="/ui/pages/navigation-ui.js"></script>
@@ -1500,12 +1504,9 @@
 <script defer src="/ui/pages/scan-detail-asm.js"></script>
 <script defer src="/ui/pages/router-core.js"></script>
 <script defer src="/ui/pages/router-navigation.js"></script>
-<script defer src="/ui/pages/category-display.js"></script>
-<script defer src="/ui/pages/domain-actions.js"></script>
 <script defer src="/ui/pages/module-registry.js"></script>
 <script defer src="/ui/pages/findings-rows.js"></script>
 <script defer src="/ui/pages/clipboard-utils.js"></script>
-<script defer src="/ui/pages/html-escape.js"></script>
 <script defer src="/ui/pages/app-core-actions.js"></script>
 <script defer src="/ui/pages/notifications.js"></script>
 <script defer src="/ui/pages/sidebar-customize.js"></script>

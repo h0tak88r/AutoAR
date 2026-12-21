@@ -304,7 +304,14 @@
  let matchesUser = true;
  if (uf === '__mine__') matchesUser = by === ((window.state._me && window.state._me.username) || '').toLowerCase();
  else if (uf !== 'all') matchesUser = by === uf.toLowerCase();
- return matchesSearch && matchesType && matchesStatus && matchesUser;
+ let matchesDate = true;
+ const df = sUI.dateFilter || 'all';
+ if (df !== 'all') {
+ const scanDate = new Date(s.started_at || s.StartedAt || s.created_at || s.CreatedAt || 0).getTime();
+ const ms = { '24h': 86400000, '7d': 604800000, '30d': 2592000000, '90d': 7776000000 };
+ matchesDate = !isNaN(scanDate) && scanDate >= Date.now() - (ms[df] || 0);
+ }
+ return matchesSearch && matchesType && matchesStatus && matchesUser && matchesDate;
  };
  const scanUsers = [...new Set([...active_scans, ...recent_scans].map((s) => s.created_by || s.CreatedBy || '').filter(Boolean))].sort();
  const myName = window.state._me && window.state._me.username;
@@ -351,6 +358,13 @@
  ${myName ? `<option value="__mine__" ${sUI.userFilter === '__mine__' ? 'selected' : ''}>My scans</option>` : ''}
  ${scanUsers.length ? `<optgroup label="By user">${scanUsers.map((u) => `<option value="${window.esc(u)}" ${sUI.userFilter === u ? 'selected' : ''}>${window.esc(u)}</option>`).join('')}</optgroup>` : ''}
  </select>
+ <select id="scan-date-filter" class="input scans-toolbar-select" title="Filter by scan age">
+ <option value="all" ${(sUI.dateFilter || 'all') === 'all' ? 'selected' : ''}>Any Time</option>
+ <option value="24h" ${sUI.dateFilter === '24h' ? 'selected' : ''}>Last 24h</option>
+ <option value="7d" ${sUI.dateFilter === '7d' ? 'selected' : ''}>Last 7 days</option>
+ <option value="30d" ${sUI.dateFilter === '30d' ? 'selected' : ''}>Last 30 days</option>
+ <option value="90d" ${sUI.dateFilter === '90d' ? 'selected' : ''}>Last 90 days</option>
+ </select>
  </div>`;
  if (filteredActive.length) {
  html += `<div class="card" style="margin-bottom:20px"><div class="card-header"><div class="card-title"> Active Scans <span class="badge badge-running">${filteredActive.length}</span></div></div><div class="card-body">${filteredActive.map((s) => scanItemHtml(s)).join('')}</div></div>`;
@@ -360,7 +374,7 @@
  const delProgress = typeof scanActions.deleteProgressText === 'function' ? scanActions.deleteProgressText() : '';
  html += `<div class="card"><div class="card-header" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px"><div class="card-title"> Recent Scans ${filteredRecent.length !== recent_scans.length ? `<span style="font-size:12px;color:var(--text-muted);font-weight:400;margin-left:8px">(${filteredRecent.length} filtered)</span>` : ''}</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span id="scan-delete-progress" class="scan-delete-progress" role="status" aria-live="polite">${window.esc(delProgress)}</span>${!window.isAdminUser || window.isAdminUser() ? `<button type="button" class="btn btn-ghost btn-sm" data-scan-bulk onclick="deleteSelectedScans()"${delBusy ? ' disabled' : ''}>Delete selected</button><button type="button" class="btn btn-ghost btn-sm is-warn" data-scan-bulk onclick="deleteScansNoFindings()"${delBusy ? ' disabled' : ''}>Delete no findings</button><button type="button" class="btn btn-ghost btn-sm is-danger" data-scan-bulk onclick="clearAllScans()"${delBusy ? ' disabled' : ''}>Clear all</button>` : ''}</div></div><div class="card-body">`;
  if (!filteredRecent.length && !filteredActive.length) {
- if (sUI.search || sUI.typeFilter !== 'all' || sUI.statusFilter !== 'all') html += window.emptyState('', 'No matches found', 'Adjust your filters or search term to see more scans.');
+ if (sUI.search || sUI.typeFilter !== 'all' || sUI.statusFilter !== 'all' || (sUI.dateFilter && sUI.dateFilter !== 'all')) html += window.emptyState('', 'No matches found', 'Adjust your filters or search term to see more scans.');
  else html += scanErr ? window.emptyState('[!]', 'Scans unavailable', 'Fix the error above or check that the API is reachable.') : window.emptyState('', 'No scans yet', 'Start one with New scan at the top of the page, or from the CLI.', { label: 'New scan', onclick: 'openLaunchWizard()' });
  } else if (!filteredRecent.length && recent_scans.length > 0) {
  html += '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:13px">No completed scans match the current filter</div>';
@@ -378,6 +392,8 @@
  if (statusSel) statusSel.onchange = (e) => { window.state.scanListUI.statusFilter = e.target.value; renderScans(); };
  const userSel = container.querySelector('#scan-user-filter');
  if (userSel) userSel.onchange = (e) => { window.state.scanListUI.userFilter = e.target.value; renderScans(); };
+ const dateSel = container.querySelector('#scan-date-filter');
+ if (dateSel) dateSel.onchange = (e) => { window.state.scanListUI.dateFilter = e.target.value; renderScans(); };
  const launchBtn = container.querySelector('#launch-btn');
  const launchType = container.querySelector('#launch-type');
  const launchTargetMode = container.querySelector('#launch-target-mode');

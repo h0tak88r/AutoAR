@@ -90,10 +90,6 @@
  ],
  };
 
- function esc(s) {
- return window.esc(s);
- }
-
  function launchTypeSpec() {
  const sel = document.getElementById('launch-type');
  return sel ? LAUNCH_SCAN_TYPES[sel.value] : null;

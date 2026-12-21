@@ -116,21 +116,11 @@
  }
 
  try {
- const headers = await window.buildAuthHeaders({ 'Content-Type': 'application/json' });
- const res = await fetch(`/api/report-templates`, {
- method: 'POST',
- headers,
- body: JSON.stringify({ name, content })
- });
- if (!res.ok) {
- const data = await res.json();
- throw new Error(data.error || 'Failed to save template');
- }
+ await window.apiPost('/api/report-templates', { name, content });
 
  if (originalName && originalName !== name) {
  try {
- const delHeaders = await window.buildAuthHeaders();
- await fetch(`/api/report-templates/${encodeURIComponent(originalName)}`, { method: 'DELETE', headers: delHeaders });
+ await window.apiDelete(`/api/report-templates/${encodeURIComponent(originalName)}`);
  } catch (_) {}
  }
 
@@ -209,15 +199,7 @@
  async function deleteReportTemplate(name) {
  if (!await window.uiConfirm(`Are you sure you want to delete the template "${name}"?`)) return;
  try {
- const headers = await window.buildAuthHeaders();
- const res = await fetch(`/api/report-templates/${encodeURIComponent(name)}`, {
- method: 'DELETE',
- headers
- });
- if (!res.ok) {
- const data = await res.json();
- throw new Error(data.error || 'Failed to delete template');
- }
+ await window.apiDelete(`/api/report-templates/${encodeURIComponent(name)}`);
  window.showToast('success', 'Template Deleted', `Template "${name}" removed`);
  renderReportTemplates();
  } catch (err) {

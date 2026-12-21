@@ -58,11 +58,7 @@
   };
   const viewOf = () => VIEWS.find((v) => v.id === state.view) || VIEWS[0];
 
-  function esc(v) {
-    if (typeof window.esc === 'function') return window.esc(v);
-    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
+  const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 13) : '');
   const root = () => document.getElementById('view-tasks');
 

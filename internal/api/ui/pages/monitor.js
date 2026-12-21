@@ -335,14 +335,19 @@
  if (!box) return;
  wirePortMonitorOnce();
  const targets = window.state.portMonitorTargets || [];
+ const filtered = targets.filter((t) => monitorMatchesSearch(t.target || ''));
  { const c = targetsChip(targets); setAccChip('monitor-ports-chip', c.text, c.on); }
- if (!targets.length) {
+ if (!filtered.length) {
+ if (targets.length) {
+ box.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:13px">No port monitors match the search</div>';
+ } else {
  box.innerHTML = window.state.portMonitorError
  ? window.emptyState('!', 'Could not load port monitors', window.state.portMonitorError)
  : window.emptyState('', 'No port monitors yet', 'Add a domain, host or IP above to watch its open ports.');
+ }
  return;
  }
- box.innerHTML = `<div class="pm-list">${targets.map((t) => pmTargetHtml(t)).join('')}</div>`;
+ box.innerHTML = `<div class="pm-list">${filtered.map((t) => pmTargetHtml(t)).join('')}</div>`;
  }
 
  function syncMonitorUrlPatternVisibility() {
@@ -750,14 +755,71 @@
  return { text: `${running}/${list.length} running`, on: running > 0 };
  }
 
+ function monitorUi() {
+ if (!window.state.monitorFilterUi) window.state.monitorFilterUi = { search: '', typeFilter: 'all' };
+ return window.state.monitorFilterUi;
+ }
+
+ function renderMonitorToolbar() {
+ const tb = document.getElementById('monitor-toolbar');
+ if (!tb) return;
+ const mUI = monitorUi();
+ tb.innerHTML = `<div class="scans-toolbar">
+ <div class="scans-toolbar-search">
+ <span class="scans-toolbar-search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg></span>
+ <input type="text" id="monitor-search-input" class="search-input" placeholder="Search targets…" value="${esc(mUI.search)}" autocomplete="off" />
+ </div>
+ <select id="monitor-type-filter" class="input scans-toolbar-select">
+ <option value="all"${mUI.typeFilter === 'all' ? ' selected' : ''}>All Types</option>
+ <option value="url"${mUI.typeFilter === 'url' ? ' selected' : ''}>URL</option>
+ <option value="subdomain"${mUI.typeFilter === 'subdomain' ? ' selected' : ''}>Subdomain</option>
+ <option value="port"${mUI.typeFilter === 'port' ? ' selected' : ''}>Port</option>
+ <option value="hunter"${mUI.typeFilter === 'hunter' ? ' selected' : ''}>Hunter</option>
+ <option value="changes"${mUI.typeFilter === 'changes' ? ' selected' : ''}>Changes</option>
+ </select>
+ </div>`;
+ const searchIn = tb.querySelector('#monitor-search-input');
+ if (searchIn) searchIn.oninput = (e) => {
+ const pos = e.target.selectionStart;
+ monitorUi().search = e.target.value;
+ renderMonitor();
+ const inp = document.getElementById('monitor-search-input');
+ if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+ };
+ const typeSel = tb.querySelector('#monitor-type-filter');
+ if (typeSel) typeSel.onchange = (e) => { monitorUi().typeFilter = e.target.value; renderMonitor(); };
+ }
+
+ function monitorMatchesSearch(text) {
+ const q = monitorUi().search.toLowerCase();
+ if (!q) return true;
+ return (text || '').toLowerCase().includes(q);
+ }
+
+ function monitorSectionVisible(section) {
+ const f = monitorUi().typeFilter;
+ return f === 'all' || f === section;
+ }
+
  function renderMonitor() {
  wireMonitorAccordionsOnce();
+ renderMonitorToolbar();
 
  const urlContainer = document.getElementById('monitor-url-container');
  const subContainer = document.getElementById('monitor-sub-container');
  const hunterContainer = document.getElementById('monitor-hunter-container');
  const feedContainer = document.getElementById('monitor-changes-feed');
  if (!urlContainer || !subContainer || !hunterContainer || !feedContainer) return;
+
+ // Show/hide accordion cards based on type filter.
+ const sectionMap = { url: 'acc-panel-url', subdomain: 'acc-panel-sub', port: 'acc-panel-ports', hunter: 'acc-panel-hunter', changes: 'acc-panel-changes' };
+ Object.entries(sectionMap).forEach(([key, panelId]) => {
+ const panel = document.getElementById(panelId);
+ if (panel) {
+ const card = panel.closest('.card');
+ if (card) card.style.display = monitorSectionVisible(key) ? '' : 'none';
+ }
+ });
 
  if (typeof document.querySelectorAll === 'function') {
  document.querySelectorAll('#view-monitor .monitor-quick-launch, #view-monitor .monitor-ai-suggest, #monitor-clear-history-btn')
@@ -766,13 +828,16 @@
  const rowActions = (pauseResume, del) => (`${pauseResume}\n ${del}`);
 
  const targets = window.state.monitorTargets;
+ const filteredTargets = targets.filter((t) => monitorMatchesSearch(t.URL || t.url || ''));
  { const c = targetsChip(targets); setAccChip('monitor-url-chip', c.text, c.on); }
- if (!targets.length) {
- urlContainer.innerHTML = window.emptyState('', 'No URL monitors yet', 'Use Quick launch above, or CLI: autoar monitor updates add -u <url>');
+ if (!filteredTargets.length) {
+ urlContainer.innerHTML = targets.length
+ ? '<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:13px">No URL monitors match the search</div>'
+ : window.emptyState('', 'No URL monitors yet', 'Use Quick launch above, or CLI: autoar monitor updates add -u <url>');
  } else {
  urlContainer.innerHTML = `<table class="data-table">
  <thead><tr><th>URL</th><th>Strategy</th><th>Status</th><th>Changes</th><th>Last Run</th><th>Actions</th></tr></thead>
- <tbody>${targets.map((t) => {
+ <tbody>${filteredTargets.map((t) => {
  const id = t.ID ?? t.id;
  const running = !!(t.IsRunning || t.is_running);
  const pauseResume = running
@@ -793,13 +858,16 @@
  }
 
  const subTargets = window.state.subMonitorTargets;
+ const filteredSubTargets = subTargets.filter((t) => monitorMatchesSearch(t.Domain || t.domain || ''));
  { const c = targetsChip(subTargets); setAccChip('monitor-sub-chip', c.text, c.on); }
- if (!subTargets.length) {
- subContainer.innerHTML = window.emptyState('', 'No subdomain monitors yet', 'Use Quick launch above, or CLI: autoar monitor subdomains manage add -d <domain>');
+ if (!filteredSubTargets.length) {
+ subContainer.innerHTML = subTargets.length
+ ? '<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:13px">No subdomain monitors match the search</div>'
+ : window.emptyState('', 'No subdomain monitors yet', 'Use Quick launch above, or CLI: autoar monitor subdomains manage add -d <domain>');
  } else {
  subContainer.innerHTML = `<table class="data-table">
  <thead><tr><th>Domain</th><th>Interval</th><th>Status</th><th>Last Run</th><th>Actions</th></tr></thead>
- <tbody>${subTargets.map((t) => {
+ <tbody>${filteredSubTargets.map((t) => {
  const id = t.ID ?? t.id;
  const running = !!(t.IsRunning || t.is_running);
  const pauseResume = running
@@ -821,13 +889,16 @@
  renderPortMonitor();
 
  const hunterTargets = window.state.hunterMonitorTargets;
+ const filteredHunterTargets = hunterTargets.filter((t) => monitorMatchesSearch(t.Username || t.username || ''));
  { const c = targetsChip(hunterTargets); setAccChip('monitor-hunter-chip', c.text, c.on); }
- if (!hunterTargets.length) {
- hunterContainer.innerHTML = window.emptyState('', 'No hunters tracked yet', 'Add a HackerOne username above to get notified of new resolved reports or reputation gains.');
+ if (!filteredHunterTargets.length) {
+ hunterContainer.innerHTML = hunterTargets.length
+ ? '<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:13px">No hunter monitors match the search</div>'
+ : window.emptyState('', 'No hunters tracked yet', 'Add a HackerOne username above to get notified of new resolved reports or reputation gains.');
  } else {
  hunterContainer.innerHTML = `<table class="data-table">
  <thead><tr><th>Username</th><th>Reputation</th><th>Rank</th><th>Signal</th><th>Status</th><th>Last Checked</th><th>Actions</th></tr></thead>
- <tbody>${hunterTargets.map((t) => {
+ <tbody>${filteredHunterTargets.map((t) => {
  const id = t.ID ?? t.id;
  const username = t.Username || t.username || '';
  const reputation = t.LastReputation ?? t.last_reputation;
@@ -853,11 +924,14 @@
  }
 
  const changes = window.state.monitorChanges;
+ const filteredChanges = changes.filter((c) => monitorMatchesSearch(c.Domain || c.domain || ''));
  setAccChip('monitor-changes-chip', changes.length ? `${changes.length} recent` : 'none', changes.length > 0);
- if (!changes.length) {
- feedContainer.innerHTML = window.emptyState('', 'No changes recorded', 'Changes will appear here once monitors run.');
+ if (!filteredChanges.length) {
+ feedContainer.innerHTML = changes.length
+ ? '<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:13px">No changes match the search</div>'
+ : window.emptyState('', 'No changes recorded', 'Changes will appear here once monitors run.');
  } else {
- feedContainer.innerHTML = changes.map(c => changeItemHtml(c)).join('');
+ feedContainer.innerHTML = filteredChanges.map(c => changeItemHtml(c)).join('');
  }
  }
 

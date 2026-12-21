@@ -118,5 +118,4 @@
  });
 
  window.loadScopeAutopilot = load;
- window.ScopeAutopilotPage = { render, groupEvents };
 })();

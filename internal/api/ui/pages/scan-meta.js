@@ -145,7 +145,6 @@
   }
 
   window.scanTitle = scanTitle;
-  window.prettyScanTarget = prettyScanTarget;
   window.scanDescription = descOf;
   window.editScanMeta = editScanMeta;
   window.applyLaunchMeta = applyLaunchMeta;

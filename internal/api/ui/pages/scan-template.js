@@ -6,10 +6,7 @@
 
   const cache = new Map(); // scanId → template info; a scan's template never changes
 
-  function esc(v) {
-    if (typeof window.esc === 'function') return window.esc(v);
-    return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
+  const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
 
   // hasTemplate: only nuclei runs record "template=" in their command.
   function hasTemplate(scan) {

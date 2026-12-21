@@ -180,7 +180,7 @@ func CollectURLs(domain string, threads int, skipSubdomainEnum bool) (*Result, e
 		logger.GetLogger().Infof("[OK] Found %d URLs from external APIs", len(externalURLs))
 		// Merge external URLs with existing URLs
 		existingURLs, _ := readLines(allFile)
-		allURLs := uniqueStrings(append(existingURLs, externalURLs...))
+		allURLs := utils.UniqueStrings(append(existingURLs, externalURLs...))
 		_ = utils.WriteLines(allFile, allURLs)
 	}
 
@@ -214,11 +214,11 @@ func CollectURLs(domain string, threads int, skipSubdomainEnum bool) (*Result, e
 		}
 	}
 
-	jsURLs = uniqueStrings(jsURLs)
+	jsURLs = utils.UniqueStrings(jsURLs)
 	_ = utils.WriteLines(jsFile, jsURLs)
 
 	// 5) Merge js-urls.txt back into all-urls.txt and deduplicate
-	allURLs = uniqueStrings(append(allURLs, jsURLs...))
+	allURLs = utils.UniqueStrings(append(allURLs, jsURLs...))
 	_ = utils.WriteLines(allFile, allURLs)
 
 	total := len(allURLs)
@@ -359,19 +359,6 @@ func readLines(path string) ([]string, error) {
 // writeLines writes lines to a file (one per line). If lines is nil, creates/empties the file.
 
 // uniqueStrings returns a deduplicated slice preserving order.
-func uniqueStrings(in []string) []string {
-	seen := make(map[string]bool, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		s = strings.TrimSpace(s)
-		if s == "" || seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
-}
 
 // collectExternalURLs collects URLs from external APIs (VirusTotal, Wayback, URLScan, OTX, Common Crawl)
 // If skipSubdomainEnum is true, queries are made for the specific subdomain instead of *.domain patterns
@@ -404,7 +391,7 @@ func collectExternalURLs(domain string, skipSubdomainEnum bool) []string {
 		allURLs = append(allURLs, urls...)
 	}
 
-	return uniqueStrings(allURLs)
+	return utils.UniqueStrings(allURLs)
 }
 
 // collectVirusTotalURLs fetches URLs from VirusTotal API
@@ -745,7 +732,7 @@ func runKatana(liveFile, domain string) []string {
 		logger.GetLogger().Infof("[WARN] Katana timed out after 4m for %s", domain)
 	}
 
-	results := uniqueStrings(crawledURLs)
+	results := utils.UniqueStrings(crawledURLs)
 	logger.GetLogger().Infof("[OK] Katana: found %d URLs for %s", len(results), domain)
 	return results
 }

@@ -2534,12 +2534,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
 }
 
-.auth-logo {
-  font-size: 36px;
-  text-align: center;
-  margin-bottom: 8px;
-}
-
 .auth-title {
   margin: 0;
   text-align: center;
@@ -2965,71 +2959,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   color: var(--text-secondary);
 }
 
-/* Collapsible sections */
-.collapsible-section {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  overflow: hidden;
-  margin-bottom: 16px;
-}
-
-.collapsible-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 20px;
-  background: var(--bg-card);
-  cursor: pointer;
-  transition: background var(--transition);
-  user-select: none;
-}
-
-.collapsible-header:hover {
-  background: var(--bg-card-hover);
-}
-
-.collapsible-header.active {
-  border-bottom: 1px solid var(--border);
-}
-
-.collapsible-icon {
-  font-size: 14px;
-  transition: transform var(--transition);
-  color: var(--text-muted);
-}
-
-.collapsible-header.active .collapsible-icon {
-  transform: rotate(90deg);
-}
-
-.collapsible-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.collapsible-badge {
-  background: var(--accent-cyan-dim);
-  color: var(--accent-cyan);
-  padding: 2px 8px;
-  border-radius: 10px;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.collapsible-content {
-  max-height: 0;
-  overflow: hidden;
-  transition: max-height var(--transition-slow);
-}
-
-.collapsible-content.expanded {
-  max-height: 2000px;
-}
-
 /* Tab navigation */
 .tab-nav {
   display: flex;
@@ -3105,15 +3034,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   width: 40%;
 }
 
-/* Animated counters */
-.counter-animate {
-  animation: counterPulse 600ms ease;
-}
-
-@keyframes counterPulse {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.1); }
-}
 
 /* Scan progress bar enhanced */
 .scan-progress-enhanced {
@@ -3726,10 +3646,6 @@ input[type="search"]::-webkit-search-results-decoration {
 .dashboard-empty .empty-desc {
   font-size: 13px;
   color: var(--text-muted);
-}
-
-.cname-cell:hover .cname-tooltip {
-  display: block !important;
 }
 
 /* ── Keyhacks Tab ─────────────────────────────────────────────────────────── */
@@ -5384,47 +5300,8 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .btn-ghost.is-warn { color: var(--accent-amber); border-color: var(--accent-amber-dim); }
 .btn-ghost.is-warn:hover { color: var(--accent-amber); border-color: var(--accent-amber); background: var(--accent-amber-dim); }
 
-/* ── Credentials manager ─────────────────────────────────────────────────── */
 .btn-xs { padding: 3px 8px !important; font-size: 11px !important; line-height: 1.4; }
 .empty-sub { margin: 8px auto 0; font-size: 13px; color: var(--text-muted); max-width: 620px; line-height: 1.5; }
-.cred-toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
-.cred-hint { font-size: 12px; color: var(--text-muted); max-width: 640px; line-height: 1.5; }
-.cred-chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; }
-.cred-program { border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; margin-bottom: 14px; overflow: hidden; background: rgba(255,255,255,0.015); }
-.cred-program-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: rgba(255,255,255,0.03); flex-wrap: wrap; }
-.cred-prog-title { font-weight: 650; font-size: 14px; color: var(--text-primary); }
-.cred-prog-sub { font-size: 11.5px; color: var(--text-muted); margin-left: 8px; font-family: var(--mono, monospace); }
-.cred-auto { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-muted); cursor: pointer; user-select: none; }
-.cred-auto input { accent-color: var(--accent-green, #2ecc71); width: 15px; height: 15px; cursor: pointer; }
-.cred-table { width: 100%; border-collapse: collapse; }
-.cred-table th { text-align: left; font-size: 10.5px; letter-spacing: .05em; color: var(--text-muted); text-transform: uppercase; padding: 8px 14px; border-top: 1px solid rgba(255,255,255,0.06); }
-.cred-table td { padding: 9px 14px; font-size: 13px; border-top: 1px solid rgba(255,255,255,0.05); vertical-align: middle; }
-.cred-acct { font-weight: 600; color: var(--text-primary); }
-.cred-mono { font-family: var(--mono, monospace); font-size: 12px; color: var(--text-muted); }
-.cred-updated { font-size: 11.5px; color: var(--text-muted); }
-.cred-actions { text-align: right; white-space: nowrap; }
-.cred-actions .btn { margin-left: 4px; }
-.cred-del { color: var(--accent-red, #e74c3c) !important; }
-.cred-err { color: var(--accent-red, #e74c3c); cursor: help; }
-.cred-reveal { padding: 4px 0; display: flex; flex-direction: column; gap: 6px; }
-.cred-reveal code { background: rgba(255,255,255,0.06); padding: 2px 7px; border-radius: 5px; font-size: 12.5px; user-select: all; }
-.cred-reveal-k { display: inline-block; width: 52px; font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
-.cred-raw { margin-top: 4px; }
-.cred-raw summary { font-size: 11.5px; color: var(--text-muted); cursor: pointer; }
-.cred-raw pre { max-height: 240px; overflow: auto; background: rgba(0,0,0,0.25); padding: 10px; border-radius: 8px; font-size: 11.5px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
-.cred-h1panel { border: 1px solid rgba(255,255,255,0.10); border-radius: 12px; margin-bottom: 16px; padding: 12px 14px; background: rgba(255,255,255,0.02); }
-.cred-h1title { font-weight: 650; font-size: 13px; color: var(--text-primary); margin-bottom: 10px; }
-.cred-h1title .cred-hint { display: block; font-weight: 400; margin-top: 4px; }
-.cred-h1row { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 8px 0; border-top: 1px solid rgba(255,255,255,0.05); }
-.cred-h1row:first-of-type { border-top: none; }
-.cred-h1meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.cred-h1actions { white-space: nowrap; }
-.cred-h1actions .btn { margin-left: 4px; }
-.cred-h1form { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
-.cred-h1form textarea.search-input { width: 100%; resize: vertical; font-family: var(--mono, monospace); font-size: 11.5px; }
-.cred-h1form input.search-input { width: 100%; }
-.cred-h1form .btn { align-self: flex-start; }
-
 /* ══ Settings page: side-nav shell ═══════════════════════════════════════════
    The eight sections used to be a wrapping row of pill tabs above a single
    900px column: at this count the row broke onto two lines and the active pill

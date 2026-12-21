@@ -2230,6 +2230,7 @@ Report: https://yeswehack.com/reports/12345
  if (t.closest('[data-fx-delfiltered]')) { deleteFiltered(); return; }
  if (t.closest('#fx-view-save')) { saveCurrentView(); return; }
  if (t.closest('#fx-view-del')) { deleteCurrentView(); return; }
+ if (t.closest('#fx-export-csv')) { exportCSV(); return; }
  const se = t.closest('[data-fx-stageedit]');
  if (se) { editStage(se.dataset.fxStageedit); return; }
  const sv = t.closest('[data-fx-sevedit]');
@@ -2257,7 +2258,6 @@ Report: https://yeswehack.com/reports/12345
  }
 
  window.loadFindingsPage = loadFindingsPage;
- window.loadTriage = loadFindingsPage; // old /triage deep links and callers
  window.triageScan = triageScan;
  window.FindingsPage = { collabTags, collabSectionHTML, collabsHTML, sharesOf, money, PSTATUS, trafficFromEvidence, loadFindingsPage, openDetail, bulkAddFindings, openAccountsCard, programRef, focusScan, focusProgram, focusTarget, triageScan, importScan, openReport, aiInfo, goToPage, editReportLink, setStatus, setStage, submitFinding, remind, editRemind, remindSelect, bulkRemind, deleteOne, bulkDelete, deleteFiltered, activeFilter, applyProgramSearch, renderComments, loadComments, render: () => render(document.getElementById('fx-results')), state };
 })();

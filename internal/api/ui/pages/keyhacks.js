@@ -31,9 +31,7 @@
  return div.innerHTML;
  }
 
- function escAttr(s) {
- return (window.escAttr ? window.escAttr(s) : String(s || '').replace(/"/g, '&quot;'));
- }
+ const escAttr = window.escAttr || ((s) => String(s || '').replace(/"/g, '&quot;'));
 
  function detectKeyProvidersInText(raw) {
  const txt = String(raw || '');

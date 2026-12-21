@@ -246,7 +246,7 @@ launch:
 		return fmt.Errorf("root pipeline stopped: %w", stopErr)
 	}
 
-	allSubs = uniqueStrings(allSubs)
+	allSubs = utils.UniqueStrings(allSubs)
 	stdLog(scanID, "[INFO] collection complete: %d live host(s) to scan (%d root(s) skipped as new-roots-only)", len(allSubs), skipped)
 
 	if collectOnly {
@@ -390,7 +390,7 @@ func gatherAllPlatformRoots() []string {
 	if existing, err := db.ListDomains(); err == nil {
 		roots = append(roots, existing...)
 	}
-	return uniqueStrings(roots)
+	return utils.UniqueStrings(roots)
 }
 
 // resolvePipelineTemplate turns the request's template field into a concrete

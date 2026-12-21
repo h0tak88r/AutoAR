@@ -8,10 +8,7 @@
   const REFRESH_MS = 5000;
   const timers = new Map(); // scanId → interval id
 
-  function esc(v) {
-    if (typeof window.esc === 'function') return window.esc(v);
-    return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
+  const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
 
   const LEVELS = { error: 'error', fatal: 'error', panic: 'error', warning: 'warn', warn: 'warn', info: 'info', debug: 'debug' };
 

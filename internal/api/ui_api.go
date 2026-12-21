@@ -26,7 +26,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
 	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/brain"
-	"github.com/h0tak88r/AutoAR/internal/config"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/scanner/apidocs"
@@ -187,7 +186,7 @@ func buildConfigPayload() gin.H {
 		"max_concurrent_scans": scanSlots.Limit(),
 		// Hosted per-person tenant instance: the UI hides operator-only,
 		// corpus-wide features (the global Nuclei sweep) the server also refuses.
-		"tenant": config.IsTenant(),
+		"tenant": isTenant(),
 		// Whether the AI provider picked in Settings ▸ AI Providers has a key.
 		// Provider details (which one, models) are admin-only: GET /api/ai/providers.
 		"ai_available":         brain.Available(),
@@ -1233,10 +1232,13 @@ func apiRunGlobalNuclei(c *gin.Context) {
 // (path/ID or raw YAML) against every live host. When targeted, it runs only
 // against hosts whose fingerprint matches the template's technology tags.
 // Returns the scan id.
-// isTenant reports whether this is a hosted per-person tenant instance; the
-// operator-only, corpus-wide features are gated on it. One wrapper keeps the
-// config import in a single api file.
-func isTenant() bool { return config.IsTenant() }
+func isTenant() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AUTOAR_TENANT"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
 
 func launchGlobalNuclei(template, name, actor string, targeted bool) (string, string, error) {
 	// Tenant instances don't get the corpus-wide sweep (manual "Run Nuclei
@@ -1702,7 +1704,7 @@ func apiImportSubdomains(c *gin.Context) {
 
 	total := 0
 	for domain, subs := range byDomain {
-		deduped := uniqueStrings(subs)
+		deduped := utils.UniqueStrings(subs)
 		if err := db.BatchInsertSubdomains(domain, deduped, false); err != nil {
 			log.Printf("[subdomains/import] failed to insert %d subs for %s: %v", len(deduped), domain, err)
 			continue
@@ -1716,20 +1718,6 @@ func apiImportSubdomains(c *gin.Context) {
 		"domains":  len(byDomain),
 		"message":  fmt.Sprintf("Imported %d subdomains across %d domains", total, len(byDomain)),
 	})
-}
-
-func uniqueStrings(in []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		s = strings.TrimSpace(s)
-		if s == "" || seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
 }
 
 // DELETE /api/domains/:domain — remove domain row, subdomains, related scans/artifacts, monitor rows, subdomain monitor target; R2 cleanup for those scans.

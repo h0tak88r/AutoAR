@@ -219,7 +219,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 		// any of them, so most hits are unrelated: keep a hit only when its
 		// description names the domain (high) or its namespace contains the
 		// brand (low, listed for review, never pulled).
-		for _, q := range uniqueStrings([]string{brand, root}) {
+		for _, q := range utils.UniqueStrings([]string{brand, root}) {
 			if q == "" {
 				continue
 			}
@@ -390,18 +390,6 @@ func appendUnique(list []string, s string) []string {
 		}
 	}
 	return append(list, s)
-}
-
-func uniqueStrings(in []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, s := range in {
-		if !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 func firstNonEmpty(vals ...string) string {

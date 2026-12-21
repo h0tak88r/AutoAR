@@ -312,10 +312,6 @@
 
  // Report fields come from the page that fired the payload (attacker- or
  // victim-controlled), and some land in attributes: escape quotes too.
- function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
- }
-
  // Only an inline raster image renders as the screenshot (never a URL the
  // capture chose, which the browser would fetch).
  function safeScreenshot(v) {
