@@ -139,6 +139,7 @@ var memberAdminOnlyPrefixes = []string{
 	"/api/test-accounts", // the hunter's own logins on targets (passwords)
 	"/api/accounts",
 	"/api/config/reveal",
+	"/api/proxies", // outbound proxy pool: endpoints carry proxy credentials (geo-routing)
 }
 
 // memberAdminOnlyPath reports whether a member is refused this route. Members

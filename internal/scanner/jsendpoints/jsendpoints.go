@@ -41,6 +41,12 @@ const (
 // sends nothing sensitive, and in-scope hosts with expired/self-signed/
 // mismatched certs must still be reachable.
 func newFetchClient() *http.Client {
+	// Master's NewPublicHTTPClientInsecureTLS routes through the shared
+	// newPublicHTTPClient, so this client keeps #58's BB header injection and
+	// master's noise governor while skipping TLS verification for in-scope
+	// hosts with expired/self-signed/mismatched certs. (It replaces #58's
+	// manual UnwrapTransport approach, which can no longer reach the inner
+	// *http.Transport through the noisegov wrapper.)
 	return utils.NewPublicHTTPClientInsecureTLS(15 * time.Second)
 }
 
