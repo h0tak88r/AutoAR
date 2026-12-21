@@ -1637,6 +1637,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	if res, handled := callKnowledgePackTool(name, getStr, getInt); handled {
 		return res
 	}
+	// Static binary recon (see mcp_binrecon.go).
+	if res, handled := callBinaryReconTool(name, getStr, getInt); handled {
+		return res
+	}
 	return mcpErr(fmt.Errorf("unknown tool %q", name))
 }
 

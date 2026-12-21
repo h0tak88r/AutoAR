@@ -64,6 +64,8 @@ var mcpMemberTools = map[string]bool{
 	"programs": true, "cves": true, "corpus": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
 	"knowledge_pack": true,
+	// static binary recon: reads an operator-supplied path, no secrets/money/settings
+	"binary_recon": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
