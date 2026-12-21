@@ -25,7 +25,19 @@ var huntSvc = hunt.NewService(huntConcurrency())
 // bot-challenge/CAPTCHA it must not solve, surface it to the operator (a
 // dashboard notification + the Discord monitoring channel) so they can solve it
 // manually and resume. Best-effort; never solves the challenge itself.
-func init() { huntSvc.OnOperatorNeeded = huntOnOperatorNeeded }
+func init() {
+	huntSvc.OnOperatorNeeded = huntOnOperatorNeeded
+	huntSvc.Logf = func(format string, args ...any) {
+		utils.GetLogger().Infof("[hunt-engine] "+format, args...)
+	}
+	huntSvc.OnDone = func(runID, status string, err error) {
+		if err != nil {
+			utils.GetLogger().Errorf("[hunt-engine] run %s finished: status=%s err=%v", runID, status, err)
+		} else {
+			utils.GetLogger().Infof("[hunt-engine] run %s finished: status=%s", runID, status)
+		}
+	}
+}
 
 func huntOnOperatorNeeded(runID, message string) {
 	_ = db.CreateNotification(db.Notification{

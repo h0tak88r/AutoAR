@@ -212,7 +212,7 @@ const workerSystem = `You are a WORKER agent on an authorized, scope-bound bug-b
 
 const workerRules = `
 RULES:
-- Scope first: call platform scope_check on the host; if it is out of scope or has no program, stop and report that as a fact.
+- Scope: the target is already confirmed in scope for the program. Only call scope_check if you need to test a DIFFERENT host not listed in the scope line above.
 - Reproduce, never reason-only: send real requests (curl -sk -i), read the real responses. Record negative results too (what you ruled out) — they are facts.
 - Non-destructive and authorized only: no DoS/high-rate loops, no data beyond the minimum proof, follow the program's rules. Testing on this target is authorized.
 - Only report a finding you actually observed evidence for. Put the evidence (the requests you ran and the key response lines) in the finding's body.
@@ -509,8 +509,40 @@ func truncateMarker(s string) string {
 }
 
 func workerBrief(runID string, intent *db.HuntNode) string {
+	run, _ := db.GetRun(runID)
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "Run the following check on the target. Do ONLY this check.\n\nCheck: %s\n", intent.Title)
+	if run != nil {
+		fmt.Fprintf(&b, "TARGET: %s\n", run.Target)
+		if run.Program != "" {
+			fmt.Fprintf(&b, "PROGRAM: %s (%s) — this target is confirmed IN SCOPE, do not re-check scope.\n", run.Program, run.Platform)
+		}
+		if run.Scope != "" {
+			fmt.Fprintf(&b, "SCOPE: %s\n", run.Scope)
+		}
+		if run.Instructions != "" {
+			fmt.Fprintf(&b, "INSTRUCTIONS: %s\n", run.Instructions)
+		}
+		// Load test accounts for the target so the worker has credentials.
+		if accts, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Target: run.Target, Limit: 10}); err == nil && len(accts) > 0 {
+			b.WriteString("\nTEST ACCOUNTS (use these for authenticated testing):\n")
+			for _, a := range accts {
+				fmt.Fprintf(&b, "- Role: %s, Login: %s, Host: %s", a.Role, a.Login, a.Host)
+				if a.Note != "" {
+					fmt.Fprintf(&b, " (%s)", a.Note)
+				}
+				b.WriteString("\n")
+			}
+		}
+		// Load run inputs (files/creds/connectors).
+		if inputs, err := db.ListRunInputs(runID, ""); err == nil && len(inputs) > 0 {
+			b.WriteString("\nRUN INPUTS:\n")
+			for _, inp := range inputs {
+				fmt.Fprintf(&b, "- [%s] %s: %s\n", inp.Kind, inp.Name, inp.Detail)
+			}
+		}
+	}
+	fmt.Fprintf(&b, "\nRun the following check. Do ONLY this check.\n\nCheck: %s\n", intent.Title)
 	if intent.Host != "" {
 		fmt.Fprintf(&b, "Host: %s\n", intent.Host)
 	}
