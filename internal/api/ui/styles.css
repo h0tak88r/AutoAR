@@ -2495,18 +2495,33 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 /* ── Responsive ─────────────────────────────────────────────────────────────── */
 
 @media (max-width: 768px) {
-  .sidebar { width: 60px; }
-  .logo-text, .logo-version, .nav-item span:not(.nav-icon), .nav-badge,
-  .nav-section-label, .sidebar-footer .status-text { display: none; }
-  .nav-item { justify-content: center; padding: 10px; }
-  .nav-item.active::before { display: none; }
+  .sidebar {
+    position: fixed; left: 0; top: 0; bottom: 0; z-index: 200;
+    width: var(--sidebar-width); transform: translateX(-100%);
+    transition: transform .2s ease;
+  }
+  .sidebar.mobile-open { transform: translateX(0); }
+  .sidebar-scrim {
+    display: none; position: fixed; inset: 0; z-index: 199;
+    background: rgba(0,0,0,.45);
+  }
+  .sidebar.mobile-open ~ .sidebar-scrim { display: block; }
+  .topbar { padding-left: 50px; }
+  #mobile-menu-btn { display: flex !important; }
   .r2-browser { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
+  .fx-toolbar { flex-wrap: wrap; }
+  .topbar-actions { gap: 4px; }
+  #global-search-btn kbd { display: none; }
 }
 
 @media (max-width: 480px) {
-  .content { padding: 16px; }
+  .content { padding: 12px; }
   .stats-grid { grid-template-columns: 1fr; }
+  .topbar { font-size: 13px; }
+  .view-title { font-size: 18px; }
+  .gs-box { border-radius: 0; }
+  #global-search-overlay { padding-top: 0; }
 }
 
 /* ── Supabase login gate ─────────────────────────────────────────────────────── */
@@ -6322,6 +6337,38 @@ button.r2-download-btn { cursor: pointer; padding: 0; font: inherit; }
 .sb-bprog { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
 .sb-grp-paid { margin-left: 8px; }
 
+/* ── Global Search (Ctrl+K command palette) ──────────────────────────── */
+#global-search-overlay {
+  display: none; position: fixed; inset: 0; z-index: 9999;
+  background: rgba(0,0,0,.55); align-items: flex-start; justify-content: center;
+  padding-top: 12vh;
+}
+#global-search-overlay.gs-open { display: flex; }
+.gs-box {
+  width: 560px; max-width: 94vw; background: var(--bg-card);
+  border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0,0,0,.35); overflow: hidden;
+}
+.gs-input {
+  width: 100%; padding: 14px 16px; font-size: 15px; border: 0;
+  background: transparent; color: var(--text-primary); outline: none;
+  border-bottom: 1px solid var(--border);
+}
+.gs-results { max-height: 340px; overflow-y: auto; }
+.gs-item {
+  display: flex; align-items: center; gap: 10px; padding: 9px 16px;
+  text-decoration: none; color: var(--text-primary); cursor: pointer;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+}
+.gs-item:hover, .gs-item.gs-active { background: var(--bg-card-hover); }
+.gs-icon { font-size: 16px; flex: 0 0 24px; text-align: center; }
+.gs-text { flex: 1; min-width: 0; }
+.gs-title { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gs-sub { display: block; font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gs-kind { font-size: 10px; text-transform: uppercase; color: var(--text-muted); padding: 2px 6px; background: var(--bg-sunken); border-radius: 4px; flex: 0 0 auto; }
+.gs-empty { padding: 20px; text-align: center; color: var(--text-muted); }
+.gs-hint { padding: 8px 16px; font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border); text-align: center; }
+
 /* ── Port Monitor (Monitor page) ─────────────────────────────────────────────
    One block per watched target: header with actions, a four-figure summary,
    then its hosts with open ports as chips. Theme tokens only, so the light,
@@ -6739,3 +6786,4 @@ button.fx-owner:hover { border-color: var(--border-bright); background: var(--bg
 @media (prefers-reduced-motion: reduce) {
   .tri-overlay, .tri-drawer { animation: none !important; }
 }
+

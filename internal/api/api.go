@@ -592,6 +592,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/backup/config", requireAdmin(), apiBackupConfig)
 
 		apiGroup.GET("/dashboard/stats", apiDashboardStats)
+		apiGroup.GET("/search", apiGlobalSearch)
 		apiGroup.GET("/domains", apiListDomains)
 		apiGroup.POST("/domains", apiAddDomain)           // single add
 		apiGroup.POST("/domains/bulk", apiAddDomainsBulk) // batch add

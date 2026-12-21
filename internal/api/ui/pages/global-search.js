@@ -1,0 +1,118 @@
+(() => {
+  'use strict';
+
+  const ICONS = {
+    finding: '🔍', program: '📋', domain: '🌐', cve: '⚠️', scan: '📡',
+  };
+
+  let overlay, input, resultsList, debounceTimer;
+
+  function create() {
+    overlay = document.createElement('div');
+    overlay.id = 'global-search-overlay';
+    overlay.innerHTML = `
+      <div class="gs-box">
+        <input class="gs-input" type="text" placeholder="Search findings, programs, domains, CVEs…" autocomplete="off" />
+        <div class="gs-results"></div>
+        <div class="gs-hint">↑↓ navigate · Enter open · Esc close · Ctrl+K to toggle</div>
+      </div>`;
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    document.body.appendChild(overlay);
+    input = overlay.querySelector('.gs-input');
+    resultsList = overlay.querySelector('.gs-results');
+    input.addEventListener('input', () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(search, 200);
+    });
+    input.addEventListener('keydown', onKey);
+  }
+
+  function open() {
+    if (!overlay) create();
+    overlay.classList.add('gs-open');
+    input.value = '';
+    resultsList.innerHTML = '';
+    input.focus();
+  }
+
+  function close() {
+    if (overlay) overlay.classList.remove('gs-open');
+  }
+
+  function isOpen() { return overlay && overlay.classList.contains('gs-open'); }
+
+  async function search() {
+    const q = input.value.trim();
+    if (!q) { resultsList.innerHTML = ''; return; }
+    try {
+      const data = await window.apiFetch('/api/search?q=' + encodeURIComponent(q));
+      render(data.results || []);
+    } catch (e) {
+      resultsList.innerHTML = '<div class="gs-empty">Search failed</div>';
+    }
+  }
+
+  let selectedIdx = -1;
+
+  function render(items) {
+    selectedIdx = -1;
+    if (!items.length) {
+      resultsList.innerHTML = '<div class="gs-empty">No results</div>';
+      return;
+    }
+    resultsList.innerHTML = items.map((r, i) =>
+      `<a class="gs-item" href="${window.esc(r.link)}" data-idx="${i}">
+        <span class="gs-icon">${ICONS[r.kind] || '📄'}</span>
+        <span class="gs-text">
+          <span class="gs-title">${window.esc(r.title)}</span>
+          <span class="gs-sub">${window.esc(r.sub || '')}</span>
+        </span>
+        <span class="gs-kind">${window.esc(r.kind)}</span>
+      </a>`
+    ).join('');
+    resultsList.querySelectorAll('.gs-item').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        close();
+        const href = el.getAttribute('href');
+        if (href.startsWith('/ui/hunt')) {
+          window.location.href = href;
+        } else {
+          const view = href.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
+          window.navigateTo(view);
+        }
+      });
+    });
+  }
+
+  function onKey(e) {
+    const items = resultsList.querySelectorAll('.gs-item');
+    if (e.key === 'Escape') { close(); e.preventDefault(); return; }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      selectedIdx = Math.min(selectedIdx + 1, items.length - 1);
+      highlight(items);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      selectedIdx = Math.max(selectedIdx - 1, 0);
+      highlight(items);
+    } else if (e.key === 'Enter' && selectedIdx >= 0 && items[selectedIdx]) {
+      e.preventDefault();
+      items[selectedIdx].click();
+    }
+  }
+
+  function highlight(items) {
+    items.forEach((el, i) => el.classList.toggle('gs-active', i === selectedIdx));
+    if (items[selectedIdx]) items[selectedIdx].scrollIntoView({ block: 'nearest' });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+      e.preventDefault();
+      isOpen() ? close() : open();
+    }
+  });
+
+  window.globalSearchOpen = open;
+})();

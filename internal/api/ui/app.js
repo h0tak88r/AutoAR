@@ -9,23 +9,25 @@
 const APP_CONFIG_STATE = window.AppConfigState || {};
 // ── Utilities ─────────────────────────────────────────────────────────────────
 
-function resolvePageMethod(pageKey, name) {
-  const page = window[pageKey];
-  return page && typeof page[name] === 'function' ? page[name] : null;
-}
+// ModuleRegistry: central lookup for page modules. Pages register via
+// ModuleRegistry.register('Key', { methods... }) or the legacy window['Key']
+// assignment — both work. callPageMethod uses it, so the 170+ forwarding
+// stubs below can be removed gradually as pages register directly.
+const ModuleRegistry = {
+  _m: {},
+  register(key, mod) { this._m[key] = mod; window[key] = mod; },
+  get(key) { return this._m[key] || window[key]; },
+};
+window.ModuleRegistry = ModuleRegistry;
 
 function callPageMethod(pageKey, name, args = [], fallback) {
-  const fn = resolvePageMethod(pageKey, name);
+  const mod = ModuleRegistry.get(pageKey);
+  const fn = mod && typeof mod[name] === 'function' ? mod[name] : null;
   return fn ? fn(...args) : fallback;
 }
 
-function clipboardUtilsPageMethod(name) {
-  return resolvePageMethod('ClipboardUtilsPage', name);
-}
-
 async function copyToClipboard(text) {
-  const fn = clipboardUtilsPageMethod('copyToClipboard');
-  if (fn) return fn(text);
+  return callPageMethod('ClipboardUtilsPage', 'copyToClipboard', [text]);
 }
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -194,10 +196,8 @@ async function loadSubdomains(page = 1, search = '') {
   return callPageMethod('DashboardDataPage', 'loadSubdomains', [page, search]);
 }
 
-/** Copy every subdomain string matching the current search (paginates at API max page size). */
 async function copyAllSubdomainsMatching() {
-  const fn = domainsPageMethod('copyAllSubdomainsMatching');
-  if (fn) return fn();
+  return callPageMethod('DomainsPage', 'copyAllSubdomainsMatching');
 }
 
 async function loadScans() {
@@ -476,68 +476,38 @@ async function copyAllScanResults(scanId) {
   return callPageMethod('ScanResultsUtilsPage', 'copyAllScanResults', [scanId]);
 }
 
-function scanDetailPageMethod(name) {
-  return resolvePageMethod('ScanDetailPage', name);
-}
-
-function domainsPageMethod(name) {
-  return resolvePageMethod('DomainsPage', name);
-}
-
-/** Render scan results with enhanced filtering and module display */
 async function renderScanDetailView(scanId) {
-  const fn = scanDetailPageMethod('renderScanDetailView');
-  if (fn) return fn(scanId);
+  return callPageMethod('ScanDetailPage', 'renderScanDetailView', [scanId]);
 }
-
 async function loadReconUnifiedTable(scanId, files, containerId, scan) {
-  const fn = scanDetailPageMethod('loadReconUnifiedTable');
-  if (fn) return fn(scanId, files, containerId, scan);
+  return callPageMethod('ScanDetailPage', 'loadReconUnifiedTable', [scanId, files, containerId, scan]);
 }
-
 function wireScanDetailFilters(scanId, files) {
-  const fn = scanDetailPageMethod('wireScanDetailFilters');
-  if (fn) return fn(scanId, files);
+  return callPageMethod('ScanDetailPage', 'wireScanDetailFilters', [scanId, files]);
 }
-
 async function loadScanFilePreview(scanId, fileName, opts) {
-  const fn = scanDetailPageMethod('loadScanFilePreview');
-  if (fn) return fn(scanId, fileName, opts);
+  return callPageMethod('ScanDetailPage', 'loadScanFilePreview', [scanId, fileName, opts]);
 }
-
 function clearScanDetailRefreshTimer() {
-  const fn = scanDetailPageMethod('clearScanDetailRefreshTimer');
-  if (fn) return fn();
+  return callPageMethod('ScanDetailPage', 'clearScanDetailRefreshTimer');
 }
-
 function scheduleScanDetailRefresh(scanId, ms) {
-  const fn = scanDetailPageMethod('scheduleScanDetailRefresh');
-  if (fn) return fn(scanId, ms);
+  return callPageMethod('ScanDetailPage', 'scheduleScanDetailRefresh', [scanId, ms]);
 }
-
 function refreshScanDetailIfRunning(scanId) {
-  const fn = scanDetailPageMethod('doScanDetailRefresh');
-  if (fn) return fn(scanId);
+  return callPageMethod('ScanDetailPage', 'doScanDetailRefresh', [scanId]);
 }
-
 function renderDomainGrid() {
-  const fn = domainsPageMethod('renderDomainGrid');
-  if (fn) return fn();
+  return callPageMethod('DomainsPage', 'renderDomainGrid');
 }
-
 function renderSubdomainView(domain) {
-  const fn = domainsPageMethod('renderSubdomainView');
-  if (fn) return fn(domain);
+  return callPageMethod('DomainsPage', 'renderSubdomainView', [domain]);
 }
-
 function renderSubdomainsPage() {
-  const fn = domainsPageMethod('renderSubdomainsPage');
-  if (fn) return fn();
+  return callPageMethod('DomainsPage', 'renderSubdomainsPage');
 }
-
 function backToDomains() {
-  const fn = domainsPageMethod('backToDomains');
-  if (fn) return fn();
+  return callPageMethod('DomainsPage', 'backToDomains');
 }
 
 

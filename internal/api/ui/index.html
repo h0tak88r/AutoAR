@@ -207,9 +207,14 @@
  <div class="main">
 
  <!-- Top bar -->
+ <div class="sidebar-scrim" id="sidebar-scrim"></div>
  <header class="topbar">
+ <button id="mobile-menu-btn" class="btn btn-ghost" style="display:none;position:absolute;left:12px;top:50%;transform:translateY(-50%);padding:6px 8px;z-index:5" aria-label="Menu">
+   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
+ </button>
  <div class="topbar-title" id="topbar-title">Overview</div>
  <div class="topbar-actions">
+ <button class="btn btn-ghost" id="global-search-btn" title="Search (Ctrl+K)" onclick="window.globalSearchOpen()" style="font-size:12px;padding:4px 12px;margin-right:8px;border:1px solid var(--border);border-radius:6px;color:var(--text-muted)">Search <kbd style="font-size:10px;opacity:.6;margin-left:4px">Ctrl+K</kbd></button>
  <div class="notif-wrap" id="notif-wrap" style="display:none">
  <button class="btn btn-ghost notif-bell" id="notif-bell" title="Notifications" aria-label="Notifications">
  <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -1510,6 +1515,7 @@
 <script defer src="/ui/pages/app-core-actions.js"></script>
 <script defer src="/ui/pages/notifications.js"></script>
 <script defer src="/ui/pages/sidebar-customize.js"></script>
+<script defer src="/ui/pages/global-search.js"></script>
 
 <!-- Local auth: no external SDK needed -->
 <script defer src="/ui/app.js"></script>

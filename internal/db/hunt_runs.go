@@ -423,17 +423,49 @@ func GetRun(id string) (*HuntRun, error) {
 	return out, err
 }
 
-// ListRuns returns runs, most recently updated first.
+// HuntRunFilter constrains which runs ListRuns returns.
+type HuntRunFilter struct {
+	Status  string // exact match (empty = any)
+	Program string // substring match, case-insensitive (empty = any)
+	Since   int64  // only runs updated at or after this unix epoch (0 = any)
+	Limit   int
+}
+
+// ListRuns returns runs, most recently updated first, filtered by f.
 func ListRuns(limit int) ([]*HuntRun, error) {
+	return ListRunsFiltered(HuntRunFilter{Limit: limit})
+}
+
+// ListRunsFiltered returns runs matching the filter, newest first.
+func ListRunsFiltered(f HuntRunFilter) ([]*HuntRun, error) {
 	c, err := huntRunsDB()
 	if err != nil {
 		return nil, err
 	}
-	if limit <= 0 || limit > 1000 {
-		limit = 100
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 100
 	}
+	var clauses []string
+	var args []any
+	if f.Status != "" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, f.Status)
+	}
+	if f.Program != "" {
+		clauses = append(clauses, "LOWER(program) LIKE ?")
+		args = append(args, "%"+strings.ToLower(f.Program)+"%")
+	}
+	if f.Since > 0 {
+		clauses = append(clauses, "updated_at >= ?")
+		args = append(args, f.Since)
+	}
+	where := ""
+	if len(clauses) > 0 {
+		where = " WHERE " + strings.Join(clauses, " AND ")
+	}
+	args = append(args, f.Limit)
 	var out []*HuntRun
-	err = c.query(`SELECT `+huntRunCols+` FROM hunt_runs ORDER BY updated_at DESC, id DESC LIMIT ?`,
+	err = c.query(`SELECT `+huntRunCols+` FROM hunt_runs`+where+` ORDER BY updated_at DESC, id DESC LIMIT ?`,
 		func(r rowScanner) error {
 			var h HuntRun
 			if err := scanRun(r, &h); err != nil {
@@ -441,7 +473,7 @@ func ListRuns(limit int) ([]*HuntRun, error) {
 			}
 			out = append(out, &h)
 			return nil
-		}, limit)
+		}, args...)
 	return out, err
 }
 

@@ -2,6 +2,8 @@ package db
 
 import (
 	"fmt"
+	"os"
+	"strings"
 )
 
 // GetSetting retrieves a setting value by key.
@@ -27,6 +29,28 @@ func GetAllSettings() (map[string]string, error) {
 		return nil, err
 	}
 	return dbInstance.GetAllSettings()
+}
+
+// Resolve returns the first non-empty value from: env var, DB setting, default.
+func Resolve(key, defaultVal string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	if v, err := GetSetting(key); err == nil && v != "" {
+		return v
+	}
+	return defaultVal
+}
+
+// ResolveInt is Resolve for integer values.
+func ResolveInt(key string, defaultVal int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+			return n
+		}
+	}
+	return GetSettingInt(key, defaultVal)
 }
 
 // GetSettingOr returns the setting value or the provided default if not found.

@@ -163,6 +163,18 @@
  }
 
  window.wireR2BrowserOnce();
+
+ // Mobile sidebar hamburger
+ const menuBtn = document.getElementById('mobile-menu-btn');
+ const scrim = document.getElementById('sidebar-scrim');
+ const sidebar = document.querySelector('.sidebar');
+ if (menuBtn && sidebar) {
+   const toggle = () => sidebar.classList.toggle('mobile-open');
+   const close = () => sidebar.classList.remove('mobile-open');
+   menuBtn.addEventListener('click', toggle);
+   if (scrim) scrim.addEventListener('click', close);
+   sidebar.querySelectorAll('.nav-item').forEach((el) => el.addEventListener('click', close));
+ }
  }
 
  window.ShellWiringPage = { wireShellOnce };

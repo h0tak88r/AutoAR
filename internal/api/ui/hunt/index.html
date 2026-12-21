@@ -142,8 +142,25 @@
   <!-- RUNS LIST -->
   <section id="view-runs">
     <div class="hx-panel">
-      <div class="hx-row" style="align-items:center">
-        <strong style="flex:0 0 auto">Recent runs</strong>
+      <div class="hx-row" style="align-items:center;gap:8px">
+        <strong style="flex:0 0 auto">Runs</strong>
+        <select id="filter-status" style="flex:0 0 auto;width:auto;padding:5px 8px;font-size:12px">
+          <option value="">All statuses</option>
+          <option value="running">Running</option>
+          <option value="pending">Pending</option>
+          <option value="paused">Paused</option>
+          <option value="operator_needed">Operator needed</option>
+          <option value="done">Done</option>
+          <option value="failed">Failed</option>
+          <option value="stopped">Stopped</option>
+        </select>
+        <input id="filter-program" placeholder="Program…" style="flex:0 0 140px;padding:5px 8px;font-size:12px" />
+        <select id="filter-date" style="flex:0 0 auto;width:auto;padding:5px 8px;font-size:12px">
+          <option value="">All time</option>
+          <option value="86400">Last 24h</option>
+          <option value="604800">Last 7d</option>
+          <option value="2592000">Last 30d</option>
+        </select>
         <span class="sp" style="flex:1"></span>
         <button class="ghost" style="flex:0 0 auto" id="refresh-runs">Refresh</button>
       </div>
@@ -284,11 +301,28 @@
   }
   document.querySelectorAll('.hx-tab').forEach((t) => t.addEventListener('click', () => { if (t.dataset.tab !== 'run' || activeRun) show(t.dataset.tab); }));
 
-  // ── runs list ──
+  // ── runs list (filtered) ──
+  function buildRunsQuery() {
+    const params = new URLSearchParams();
+    params.set('limit', '100');
+    const st = $('#filter-status').value;
+    if (st) params.set('status', st);
+    const pg = $('#filter-program').value.trim();
+    if (pg) params.set('program', pg);
+    const ds = $('#filter-date').value;
+    if (ds) params.set('since', String(Math.floor(Date.now() / 1000) - parseInt(ds, 10)));
+    return '/runs?' + params.toString();
+  }
+  let filterDebounce = null;
+  function onFilterChange() { clearTimeout(filterDebounce); filterDebounce = setTimeout(loadRuns, 200); }
+  $('#filter-status').addEventListener('change', onFilterChange);
+  $('#filter-date').addEventListener('change', onFilterChange);
+  $('#filter-program').addEventListener('input', onFilterChange);
+
   async function loadRuns() {
     clearErr();
     try {
-      const { runs } = await api('/runs?limit=100');
+      const { runs } = await api(buildRunsQuery());
       const tb = $('#runs-table tbody'); tb.innerHTML = '';
       $('#runs-empty').classList.toggle('hide', runs && runs.length);
       (runs || []).forEach((r) => {

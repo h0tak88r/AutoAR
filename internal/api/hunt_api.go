@@ -117,15 +117,23 @@ func apiHuntCapabilities(c *gin.Context) {
 }
 
 // apiHuntListRuns lists recent runs, each flagged with whether it is in flight.
+// Supports optional query params: status, program, since (unix epoch), limit.
 func apiHuntListRuns(c *gin.Context) {
 	_ = db.Init()
-	limit := 100
+	f := db.HuntRunFilter{Limit: 100}
 	if v := c.Query("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			limit = n
+			f.Limit = n
 		}
 	}
-	runs, err := db.ListRuns(limit)
+	f.Status = c.Query("status")
+	f.Program = c.Query("program")
+	if v := c.Query("since"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			f.Since = n
+		}
+	}
+	runs, err := db.ListRunsFiltered(f)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
