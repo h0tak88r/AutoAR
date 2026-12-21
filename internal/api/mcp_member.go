@@ -56,6 +56,8 @@ var mcpMemberTools = map[string]bool{
 	// scans
 	"list_scans": true, "scan_detail": true, "scan_results": true, "clientside_results": true,
 	"run_scan": true, "scan_control": true, "scope_check": true,
+	// recon tooling
+	"apk_recon": true,
 	// pipelines and intel
 	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true,
 	"programs": true, "cves": true, "corpus": true, "coverage": true,

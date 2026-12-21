@@ -386,10 +386,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// was removed with the AI template writer — + 10 findings/platform
 	// umbrellas + 1 security_lab umbrella + money + tasks + coverage +
 	// found_secrets + blind_xss + poc_blocklist + program_import + test_accounts = 39,
-	// then + report_templates + admin for full-platform MCP parity = 41).
+	// then + report_templates + admin for full-platform MCP parity = 41,
+	// then + apk_recon (static APK recon) = 42).
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 41 {
-		t.Errorf("advertised tools = %d, want 41", len(mcpTools))
+	if len(mcpTools) != 42 {
+		t.Errorf("advertised tools = %d, want 42", len(mcpTools))
 	}
 }
 
