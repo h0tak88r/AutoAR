@@ -388,10 +388,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// found_secrets + blind_xss + poc_blocklist + program_import + test_accounts = 39,
 	// then + report_templates + admin for full-platform MCP parity = 41,
 	// then + identity_diff (IDOR/BOLA/BFLA engine)
-	// + raw_http + race_http (smuggling + race engine) = 44.
+	// + raw_http + race_http (smuggling + race engine)
+	// + captured_traffic (recording proxy) = 45.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 44 {
-		t.Errorf("advertised tools = %d, want 44", len(mcpTools))
+	if len(mcpTools) != 45 {
+		t.Errorf("advertised tools = %d, want 45", len(mcpTools))
 	}
 }
 
