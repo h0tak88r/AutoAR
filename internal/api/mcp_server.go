@@ -1592,6 +1592,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	if res, handled := callSecurityLabTool(name, getStr, getInt); handled {
 		return res
 	}
+	// Offensive knowledge pack: ATT&CK + WSTG + CWE (see mcp_knowledgepack.go).
+	if res, handled := callKnowledgePackTool(name, getStr, getInt); handled {
+		return res
+	}
 	return mcpErr(fmt.Errorf("unknown tool %q", name))
 }
 
