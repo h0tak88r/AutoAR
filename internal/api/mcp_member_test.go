@@ -29,7 +29,7 @@ func TestMCPEveryToolClassified(t *testing.T) {
 			t.Errorf("member allowlist names %q, which is not an advertised tool", name)
 		}
 	}
-	for _, must := range []string{"settings", "money", "accounts", "credentials", "found_secrets", "test_accounts"} {
+	for _, must := range []string{"settings", "money", "accounts", "credentials", "found_secrets", "test_accounts", "provision_accounts"} {
 		if mcpMemberTools[must] {
 			t.Errorf("%s must never be on the member allowlist", must)
 		}

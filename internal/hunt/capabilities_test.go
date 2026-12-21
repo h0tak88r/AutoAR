@@ -15,6 +15,9 @@ func TestCapabilityCatalog(t *testing.T) {
 	if !gca.Sensitive {
 		t.Error("gmail_create_account must be marked sensitive")
 	}
+	if !gca.Live {
+		t.Error("gmail_create_account must now be live (it has a gated+capped provisioning adapter)")
+	}
 	tn, _ := CapabilityByID(CapTempNumber)
 	if !tn.Sensitive || tn.Live {
 		t.Error("temp_number must be sensitive and not live")
@@ -59,15 +62,17 @@ func TestCheckCapabilityGate(t *testing.T) {
 		t.Errorf("gmail_read should be denied for no adapter, got allowed=%v reason=%q", d.Allowed, d.Reason)
 	}
 
-	// Sensitive, enabled, approval NOT set → denied for approval.
+	// Sensitive, enabled, env NOT set → denied for the sensitive unlock.
 	enableConnector(t, run.ID, CapGmailCreateAcct)
+	enableConnector(t, run.ID, CapTempNumber)
 	envLookup = func(string) string { return "" }
 	if d := CheckCapability(run.ID, CapGmailCreateAcct); d.Allowed || !strings.Contains(d.Reason, "operator approval") {
-		t.Errorf("sensitive cap without approval should be denied for approval, got allowed=%v reason=%q", d.Allowed, d.Reason)
+		t.Errorf("sensitive cap without the env unlock should be denied, got allowed=%v reason=%q", d.Allowed, d.Reason)
 	}
 
-	// Sensitive, enabled, approval SET → still denied because it has no live
-	// adapter (defence in depth: approval alone never creates an account).
+	// Env set now. gmail_create_account has a live adapter (provision.go), so the
+	// capability gate allows it — the provisioning layer applies the extra
+	// per-run approval / in-scope / cap gates on top (see provision_test.go).
 	envLookup = func(k string) string {
 		if k == AllowSensitiveEnv {
 			return "1"
@@ -75,7 +80,14 @@ func TestCheckCapabilityGate(t *testing.T) {
 		return ""
 	}
 	t.Cleanup(func() { envLookup = defaultEnvLookup })
-	if d := CheckCapability(run.ID, CapGmailCreateAcct); d.Allowed || !strings.Contains(d.Reason, "no execution adapter") {
-		t.Errorf("sensitive cap with approval but no adapter must still be denied, got allowed=%v reason=%q", d.Allowed, d.Reason)
+	if d := CheckCapability(run.ID, CapGmailCreateAcct); !d.Allowed {
+		t.Errorf("gmail_create_account with env unlock + enabled connector should be allowed (live adapter), got %q", d.Reason)
+	}
+
+	// temp_number is still sensitive with NO live adapter: with the env unlock and
+	// the connector enabled it must still be denied for the missing adapter
+	// (defence in depth — the unlock alone never spends money).
+	if d := CheckCapability(run.ID, CapTempNumber); d.Allowed || !strings.Contains(d.Reason, "no execution adapter") {
+		t.Errorf("temp_number with env unlock but no adapter must still be denied, got allowed=%v reason=%q", d.Allowed, d.Reason)
 	}
 }
