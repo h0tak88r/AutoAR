@@ -27,6 +27,11 @@ func argInt(args map[string]any, k string, def int) int {
 	return def
 }
 
+func argBool(args map[string]any, k string) bool {
+	b, _ := args[k].(bool)
+	return b
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Coverage
 // ─────────────────────────────────────────────────────────────────────────────

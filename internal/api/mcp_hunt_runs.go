@@ -14,6 +14,7 @@ package api
 // this tool is on the member allowlist (see mcp_member.go) to match.
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -22,11 +23,19 @@ import (
 
 var mcpHuntRunsTool = mcpTool{
 	Name:        "hunt_runs",
-	Description: "Autonomous Hunt Runs: the operator-supervised engine that drives one scope-bound audit of a target. action=list (recent runs, each with its status and whether it is live) | status (one run by id: status, budget used/total, node counts, and — when the run paused for operator take-over — the latest operator-needed message) | start (launch a created or paused run in the background) | stop (pause a running run; resumable) | resume (continue a run that paused itself on a bot-challenge/CAPTCHA, AFTER a human has solved the challenge manually in a browser). The engine and the agent NEVER solve or bypass a bot-challenge — when a run is operator_needed a human solves it, then resume continues the run.",
+	Description: "Autonomous Hunt Runs: the operator-supervised engine that drives one scope-bound audit of a target. action=create (create a new run; requires target; optionally set program, platform, instructions, scope, budget_tool_calls, goals; set start=true to launch immediately) | list (recent runs, each with its status and whether it is live) | status (one run by id: status, budget used/total, node counts, and — when the run paused for operator take-over — the latest operator-needed message) | start (launch a created or paused run in the background) | stop (pause a running run; resumable) | resume (continue a run that paused itself on a bot-challenge/CAPTCHA, AFTER a human has solved the challenge manually in a browser). The engine and the agent NEVER solve or bypass a bot-challenge — when a run is operator_needed a human solves it, then resume continues the run.",
 	InputSchema: obj(map[string]any{
-		"action": strProp("list | status | start | stop | resume"),
-		"id":     strProp("run id (status | start | stop | resume)"),
-		"limit":  intProp("max rows (action=list; default 50, max 200)"),
+		"action":            strProp("create | list | status | start | stop | resume"),
+		"id":                strProp("run id (status | start | stop | resume)"),
+		"limit":             intProp("max rows (action=list; default 50, max 200)"),
+		"target":            strProp("target host or URL (action=create; required)"),
+		"program":           strProp("program handle (action=create)"),
+		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create)"),
+		"instructions":      strProp("hunt instructions for the planner (action=create)"),
+		"scope":             strProp("scope description or in-scope list (action=create)"),
+		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500)"),
+		"goals":             strProp("JSON array of goal titles, e.g. [\"IDOR on /api/*\",\"auth bypass\"] (action=create)"),
+		"start":             boolProp("launch immediately after creation (action=create; default false)"),
 	}, "action"),
 }
 
@@ -43,6 +52,51 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 	action := strings.ToLower(argStr(args, "action"))
 	id := strings.TrimSpace(argStr(args, "id"))
 	switch action {
+	case "create":
+		target := strings.TrimSpace(argStr(args, "target"))
+		if target == "" {
+			return mcpErr(fmt.Errorf("target is required (action=create)"))
+		}
+		budget := int64(argInt(args, "budget_tool_calls", 500))
+		if budget < 0 {
+			budget = 500
+		}
+		run, err := db.CreateRun(db.HuntRun{
+			Target:          target,
+			Program:         strings.TrimSpace(argStr(args, "program")),
+			Platform:        strings.TrimSpace(argStr(args, "platform")),
+			Instructions:    strings.TrimSpace(argStr(args, "instructions")),
+			Scope:           strings.TrimSpace(argStr(args, "scope")),
+			BudgetToolCalls: budget,
+		})
+		if err != nil {
+			return mcpErr(err)
+		}
+		if goalsRaw := strings.TrimSpace(argStr(args, "goals")); goalsRaw != "" {
+			var goals []string
+			if json.Unmarshal([]byte(goalsRaw), &goals) != nil {
+				goals = strings.Split(goalsRaw, ",")
+			}
+			for _, g := range goals {
+				g = strings.TrimSpace(g)
+				if g == "" {
+					continue
+				}
+				if _, gerr := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeGoal, Title: g}); gerr != nil {
+					return mcpErr(gerr)
+				}
+			}
+		}
+		auditActor(actor, "hunt.run.create", run.ID, run.Target)
+		if argBool(args, "start") {
+			if serr := huntSvc.Start(run.ID); serr != nil {
+				return mcpText(fmt.Sprintf("run %s created but start failed: %v\n%s", run.ID, serr, mcpJSON(run)))
+			}
+			auditActor(actor, "hunt.run.start", run.ID, "")
+			return mcpText(fmt.Sprintf("run %s created and started\n%s", run.ID, mcpJSON(run)))
+		}
+		return mcpText(fmt.Sprintf("run %s created (pending — call start to launch)\n%s", run.ID, mcpJSON(run)))
+
 	case "list":
 		limit := argInt(args, "limit", 50)
 		if limit <= 0 || limit > 200 {
