@@ -79,6 +79,7 @@ var mcpAdminOnlyTools = map[string]string{
 	"money":            "money management: balances, accounts, transactions",
 	"admin":            "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
 	"report_templates": "report template edits (admin-only per the dashboard policy)",
+	"fix_pr":           "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
 }
 
 type mcpMemberToken struct {
