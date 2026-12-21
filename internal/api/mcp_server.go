@@ -211,6 +211,19 @@ var mcpTools = []mcpTool{
 			"limit":        intProp("rows to list (default 40, max 200)"),
 			"js_urls":      map[string]any{"type": "boolean", "description": "also list the collected JS file URLs (up to 200)"},
 		}, "scan_id")},
+	{Name: "identity_diff",
+		Description: "Identity-diff two captured HTTP exchanges for IDOR / BOLA / BFLA. Give exchange A and exchange B — each a raw request (and its response) — as the attacker/victim pair (A = request with one identity aimed at the other party's object; B = that object's owner reading their own). Returns: identity-sameness (same or different auth identity, by Authorization + session cookies, reported as booleans + short non-reversible fingerprints), endpoint-sameness (same method + path template, object ids/query ignored), which object-id parameters differ (names/paths), a JSON response field diff classified per key-path as same/different/only-in-A/only-in-B with COUNTS, and a conservative verdict none|possible|likely with a one-line rationale. PRIVACY: never returns tokens, cookies, passwords or actual field values — only names, key-paths, counts, booleans and fingerprints (member-safe). Pass exchanges inline, or finding_a/finding_b to diff two findings' captured traffic. show_object_ids=true additionally reveals id-like, non-secret object-reference values (the ids under test), never tokens/PII.",
+		InputSchema: obj(map[string]any{
+			"request_a":       strProp("exchange A: raw HTTP request (request line, headers, body) — the request whose authorization you are testing"),
+			"response_a":      strProp("exchange A: raw HTTP response (status line, headers, body)"),
+			"request_b":       strProp("exchange B: raw HTTP request — the baseline (the object owner reading their own object)"),
+			"response_b":      strProp("exchange B: raw HTTP response"),
+			"label_a":         strProp("optional label for A, e.g. \"account A (attacker)\""),
+			"label_b":         strProp("optional label for B, e.g. \"account B (victim)\""),
+			"finding_a":       intProp("optional: finding id to take exchange A's captured request/response from instead of inline"),
+			"finding_b":       intProp("optional: finding id for exchange B's captured traffic"),
+			"show_object_ids": boolProp("also show id-like, non-secret object-reference values (the ids under test); never tokens, cookies or PII. Default false"),
+		})},
 	{Name: "run_scan",
 		Description: "Launch a whitelisted scan and get its scan id. Types — " + mcpScanTypeHelp() + ". Dashboard spellings (dns-takeover, js-endpoints) work too. Per-target types run the dashboard's own /scan handlers with the same target validation. Intrusive options (DoS tests, write tests, server file paths) are not exposed. No submissions, no shell.",
 		InputSchema: obj(map[string]any{
@@ -951,6 +964,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 
 	case "clientside_results":
 		return mcpClientSideResults(args)
+
+	case "identity_diff":
+		return mcpIdentityDiff(role, args)
 
 	case "scope_check":
 		sc := triageScopeFor(getStr("host"))
