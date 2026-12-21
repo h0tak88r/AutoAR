@@ -391,10 +391,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// then + identity_diff (IDOR/BOLA/BFLA engine)
 	// + raw_http + race_http (smuggling + race engine)
 	// + captured_traffic (recording proxy)
-	// + retest_finding (the retester) = 46.
+	// + retest_finding (the retester)
+	// + knowledge_pack reference tool = 47.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 46 {
-		t.Errorf("advertised tools = %d, want 46", len(mcpTools))
+	if len(mcpTools) != 47 {
+		t.Errorf("advertised tools = %d, want 47", len(mcpTools))
 	}
 }
 

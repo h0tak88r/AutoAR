@@ -287,7 +287,7 @@ type agentCall struct {
 var agentTools = []brain.ToolDef{
 	{Name: "bash", Description: "Run a shell command in your private workspace (python3, curl, nmap, sqlmap, jq, git, dig).",
 		Parameters: objSchema(map[string]any{"command": strSchema("the shell command")}, "command")},
-	{Name: "platform", Description: "Call an AutoAR platform tool (list_findings, get_finding, scope_check, run_scan, corpus_filter, cve_lookup, …).",
+	{Name: "platform", Description: "Call an AutoAR platform tool (list_findings, get_finding, scope_check, run_scan, corpus_filter, cve_lookup, knowledge_pack, …).",
 		Parameters: objSchema(map[string]any{"tool": strSchema("platform tool name"),
 			"args": map[string]any{"type": "object", "description": "the tool's arguments"}}, "tool")},
 	{Name: "discord", Description: "Send a message to the owner's Discord monitor channel.",

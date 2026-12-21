@@ -1,0 +1,250 @@
+[
+  {
+    "class": "idor",
+    "name": "Insecure Direct Object Reference / Broken Object Level Authorization",
+    "aliases": ["bola", "broken-object-level-authorization", "bfla", "broken-function-level-authorization"],
+    "wstg": ["WSTG-ATHZ-04", "WSTG-ATHZ-02", "WSTG-ATHZ-03"],
+    "cwe": ["CWE-639", "CWE-284", "CWE-285", "CWE-566"],
+    "attack": ["T1190"],
+    "checklist": [
+      "Register two accounts (A = attacker, B = victim) and capture an object reference that belongs to B.",
+      "Replay B's object id while authenticated as A; a 200 with B's private data confirms the bug.",
+      "Walk every sibling endpoint of a vulnerable path (read, export, delete, share) — the sibling rule.",
+      "Decode non-sequential ids (base64, UUID, hashids, ObjectId) to separate guessable from unguessable.",
+      "Test write-side BOLA (PUT/PATCH/DELETE) and function-level access (BFLA), not just reads."
+    ],
+    "false_positives": [
+      "Both requests used the same account — you proved access to your own data, not cross-user access.",
+      "The data returned is also visible unauthenticated or is public by design.",
+      "The id is a high-entropy, unleakable secret (HMAC-signed, random UUIDv4) with no oracle — weak but not practically exploitable."
+    ]
+  },
+  {
+    "class": "ssrf",
+    "name": "Server-Side Request Forgery",
+    "aliases": ["server-side-request-forgery"],
+    "wstg": ["WSTG-INPV-19"],
+    "cwe": ["CWE-918"],
+    "attack": ["T1190", "T1552.005"],
+    "checklist": [
+      "Find server-side fetch features (url / webhook / import-by-url / link-preview / html-to-pdf params).",
+      "Point the fetch at a collaborator host; a server-sourced callback confirms SSRF.",
+      "Escalate to cloud metadata (169.254.169.254 IMDSv1, ECS task role, GCP, Azure) and read a credential response.",
+      "Bypass allowlists with alternate IP encodings, userinfo-@, parser differentials, and 30x redirects."
+    ],
+    "false_positives": [
+      "DNS-only callback with no HTTP response and no internal reach — informational, not a reportable SSRF.",
+      "The fetch resolves only attacker-controlled public URLs with no route to internal or cloud services.",
+      "A client-side (browser) fetch mistaken for a server-side one."
+    ]
+  },
+  {
+    "class": "sqli",
+    "name": "SQL Injection",
+    "aliases": ["sql-injection", "sqlinjection", "nosqli"],
+    "wstg": ["WSTG-INPV-05"],
+    "cwe": ["CWE-89"],
+    "attack": ["T1190"],
+    "checklist": [
+      "Probe with quote / boolean / arithmetic / time oracles; re-test the baseline to reject noise.",
+      "Fingerprint the DBMS from the differential before exploiting.",
+      "Prove a data read with a one-row UNION or error-based dump (version(), one credential row) — not just an error string.",
+      "For blind, extract a known value via boolean or a statistically-gated time delay."
+    ],
+    "false_positives": [
+      "A database error string with no controllable boolean/time differential (WAF echo, generic 500).",
+      "Time delay explained by network jitter rather than an injected SLEEP — baseline never measured.",
+      "Input handled by a parameterized query / ORM that never reaches raw SQL."
+    ]
+  },
+  {
+    "class": "xss",
+    "name": "Cross-Site Scripting",
+    "aliases": ["cross-site-scripting", "stored-xss", "reflected-xss", "dom-xss"],
+    "wstg": ["WSTG-INPV-01", "WSTG-INPV-02", "WSTG-CLNT-01"],
+    "cwe": ["CWE-79"],
+    "attack": ["T1059.007", "T1189", "T1539"],
+    "checklist": [
+      "Classify reflected / stored / DOM and find the exact context input lands in (attribute, tag, script, URL).",
+      "Break out of that context with a minimal payload; confirm script executes, not just reflects.",
+      "Prove real impact (session cookie or token exfil to a collaborator), not only alert(1).",
+      "For DOM XSS, trace source to sink in the JS (location / postMessage -> innerHTML / eval)."
+    ],
+    "false_positives": [
+      "Self-XSS that only fires in the victim's own console/paste — no cross-user delivery.",
+      "Reflection inside an HTML-encoded or CSP-blocked context so no script runs.",
+      "alert(1) with no demonstrated impact on a page no other user loads."
+    ]
+  },
+  {
+    "class": "auth-bypass",
+    "name": "Authentication Bypass",
+    "aliases": ["authentication-bypass", "broken-authentication", "privilege-escalation"],
+    "wstg": ["WSTG-ATHN-04", "WSTG-SESS-01", "WSTG-SESS-03"],
+    "cwe": ["CWE-287", "CWE-288", "CWE-290", "CWE-306"],
+    "attack": ["T1190", "T1078", "T1212"],
+    "checklist": [
+      "Map every auth entry point (login, SSO, API tokens, password reset, remember-me).",
+      "Force-browse protected endpoints with no or another session; test identity headers the server trusts.",
+      "Forge or confuse tokens (JWT alg:none, RS256->HS256 confusion, weak HMAC, kid injection).",
+      "Test password-reset token binding and OTP throttling."
+    ],
+    "false_positives": [
+      "The 'bypassed' endpoint only returns data already available to that role — no privilege gain.",
+      "JWT alg:none accepted by a decoder but rejected by the server on verification.",
+      "A protected page renders but every data API behind it still enforces auth."
+    ]
+  },
+  {
+    "class": "ssti",
+    "name": "Server-Side Template Injection",
+    "aliases": ["server-side-template-injection", "template-injection"],
+    "wstg": ["WSTG-INPV-18"],
+    "cwe": ["CWE-1336", "CWE-94"],
+    "attack": ["T1190", "T1059", "T1505.003"],
+    "checklist": [
+      "Inject a template arithmetic probe ({{7*7}}, ${7*7}, #{7*7}) and look for 49 in the output.",
+      "Identify the engine from the probe differential before weaponizing.",
+      "Escalate from expression evaluation to command execution or file read where in scope.",
+      "Separate SSTI from reflected XSS — the server must evaluate the expression, not just echo it."
+    ],
+    "false_positives": [
+      "{{7*7}} echoed literally (not evaluated) — that is reflection/XSS, not SSTI.",
+      "A sandboxed template engine where no sink reaches code or command execution.",
+      "Math rendered by a client-side JS framework rather than the server."
+    ]
+  },
+  {
+    "class": "xxe",
+    "name": "XML External Entity Injection",
+    "aliases": ["xml-external-entity", "xml-injection"],
+    "wstg": ["WSTG-INPV-07"],
+    "cwe": ["CWE-611", "CWE-776"],
+    "attack": ["T1190", "T1005"],
+    "checklist": [
+      "Find XML entry points (SOAP, SAML, DOCX/XLSX/SVG upload, REST accepting application/xml).",
+      "Inject an external entity that reads a local file (file:///etc/passwd) and observe it reflected.",
+      "If no reflection, use an out-of-band (blind) XXE via an external DTD to a collaborator.",
+      "Test SSRF-via-XXE against internal and cloud-metadata endpoints."
+    ],
+    "false_positives": [
+      "The parser rejects the DOCTYPE/entity (DTDs disabled) — not exploitable.",
+      "Blind DNS-only lookup with no file content and no internal reach.",
+      "Local entity expansion that causes no data egress reported as file disclosure."
+    ]
+  },
+  {
+    "class": "race",
+    "name": "Race Condition",
+    "aliases": ["race-condition", "toctou"],
+    "wstg": ["WSTG-BUSL-04"],
+    "cwe": ["CWE-362", "CWE-367"],
+    "attack": ["T1190"],
+    "checklist": [
+      "Find a limited action tied to state or balance (coupon redeem, withdraw, vote, invite).",
+      "Send N parallel requests with a single-packet / last-byte-sync burst.",
+      "Confirm the limit was exceeded (two redemptions of a one-time coupon, double credit).",
+      "Quantify the overshoot and tie it to real value or money."
+    ],
+    "false_positives": [
+      "The duplicate requests were serialized by a lock — only one succeeded.",
+      "Overshoot with no value (two reads of the same page) — no impact.",
+      "An apparent double-submit later reconciled or rolled back by the backend."
+    ]
+  },
+  {
+    "class": "business-logic",
+    "name": "Business Logic Flaw",
+    "aliases": ["business-logic-flaw", "logic-flaw", "workflow-bypass"],
+    "wstg": ["WSTG-BUSL-01", "WSTG-BUSL-02", "WSTG-BUSL-03", "WSTG-BUSL-06"],
+    "cwe": ["CWE-840", "CWE-841", "CWE-639"],
+    "attack": ["T1190"],
+    "checklist": [
+      "Map the intended workflow and state machine; mark the money / quota / role transitions.",
+      "Tamper client-controlled values (price, quantity, currency, plan, coupon) and replay.",
+      "Skip, repeat or reorder steps (edit-after-lock, step-skip, terminal-state reversal).",
+      "Follow the money: refunds, wallet rounding, discount stacking, idempotency reuse."
+    ],
+    "false_positives": [
+      "The server re-validates the value — the manipulated price/quantity is rejected on the backend.",
+      "A 'skipped' step is re-enforced server-side before any effect.",
+      "The logic is odd but yields no value, access or money to the attacker."
+    ]
+  },
+  {
+    "class": "cache",
+    "name": "Web Cache Poisoning / Deception",
+    "aliases": ["web-cache-poisoning", "web-cache-deception", "cache-poisoning", "cache-deception"],
+    "wstg": [],
+    "cwe": ["CWE-525", "CWE-524", "CWE-444"],
+    "attack": ["T1190", "T1539"],
+    "checklist": [
+      "Identify the cache (Age / X-Cache headers, CDN) and the cache key before claiming impact.",
+      "Poisoning: find an unkeyed input (X-Forwarded-Host, X-Forwarded-Scheme) that changes the response, then prove a victim with a clean request is served the poisoned copy.",
+      "Deception: request a sensitive page with a static-looking suffix (/account/wallet.css) and check it is cached and served to others.",
+      "Confirm the poisoned/leaked response actually reaches a different user, not only your own session."
+    ],
+    "false_positives": [
+      "The response varies but your input is part of the cache key — no other user is served it.",
+      "Reflected header with Cache-Control: no-store — nothing is cached.",
+      "A page that looks cached but carries a per-user token the CDN never stores."
+    ]
+  },
+  {
+    "class": "smuggling",
+    "name": "HTTP Request Smuggling",
+    "aliases": ["http-request-smuggling", "request-smuggling", "desync"],
+    "wstg": [],
+    "cwe": ["CWE-444"],
+    "attack": ["T1190"],
+    "checklist": [
+      "Detect a front-end/back-end parsing mismatch with CL.TE / TE.CL / TE.TE timing probes.",
+      "Confirm with a differential-response test, not a single delay (reject network noise).",
+      "Smuggle a prefix that captures another user's request or reaches a restricted endpoint.",
+      "Keep probes low-volume and never a DoS; stop once the desync is proven."
+    ],
+    "false_positives": [
+      "A timing delay with no confirming differential response — likely jitter, not a desync.",
+      "The front-end normalizes both headers so no mismatch survives.",
+      "End-to-end HTTP/2 with no downgrade, where classic CL/TE smuggling does not apply."
+    ]
+  },
+  {
+    "class": "oauth",
+    "name": "OAuth 2.0 / OIDC Weaknesses",
+    "aliases": ["oidc", "oauth2", "sso"],
+    "wstg": [],
+    "cwe": ["CWE-601", "CWE-352", "CWE-287"],
+    "attack": ["T1190", "T1528", "T1550.001"],
+    "checklist": [
+      "Map the flow (response_type, redirect_uri, state, scope, PKCE).",
+      "Test redirect_uri allowlist bypass (subdomain / suffix / path-traversal / open-redirect chain) to steal the code or token.",
+      "Check state for CSRF and session-binding; test prompt=none zero-click code theft.",
+      "Prove account takeover on a test account, not just a leaked authorization code."
+    ],
+    "false_positives": [
+      "A redirect_uri 'bypass' that lands on a page which never leaks the code (no Referer or fragment egress).",
+      "Missing state but no linkable sensitive action — no account-linking CSRF impact.",
+      "A leaked authorization code already consumed or expired, never exchanged for a token."
+    ]
+  },
+  {
+    "class": "saml",
+    "name": "SAML Weaknesses",
+    "aliases": ["saml-sso"],
+    "wstg": [],
+    "cwe": ["CWE-347", "CWE-290", "CWE-287"],
+    "attack": ["T1606.002", "T1550"],
+    "checklist": [
+      "Decode the SAMLResponse (base64) and inspect the assertion, signature coverage and NameID.",
+      "Test XML signature wrapping (XSW): inject an assertion the app trusts but the signature does not cover.",
+      "Test signature stripping (remove the signature) and NameID comment injection (admin<!---->@company.com).",
+      "Confirm you can sign in as another user on a test account, not just that the XML parsed."
+    ],
+    "false_positives": [
+      "The IdP or SP rejects the modified assertion on signature verification — no bypass.",
+      "Comment injection changes the displayed NameID but the app keys on a signed attribute.",
+      "A self-signed assertion accepted only in a local test harness, not by the real SP."
+    ]
+  }
+]
