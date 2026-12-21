@@ -68,6 +68,10 @@ test-*
 # Synthetic QNB statement fixture (fake data) for money_qnb_test.go.
 !internal/api/testdata/
 !internal/api/testdata/qnb_statement_sample.xls
+# captchatest package: its directory name contains "test", so the *test*
+# rule above would ignore the whole package — re-include its source.
+!internal/captchatest/
+!internal/captchatest/*.go
 tmp_*
 
 # Secrets and API keys (but allow keyhack module and scripts)
