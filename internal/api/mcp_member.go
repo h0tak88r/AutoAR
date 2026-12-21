@@ -60,6 +60,8 @@ var mcpMemberTools = map[string]bool{
 	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true,
 	"programs": true, "cves": true, "corpus": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
+	// static binary recon: reads an operator-supplied path, no secrets/money/settings
+	"binary_recon": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
