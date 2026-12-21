@@ -264,6 +264,12 @@ func StartAPI() error {
 		// Scope autopilot: new in-scope assets (H1/BC/YWH) get AI-planned
 		// scans and an AI review of their results on Discord.
 		api.StartScopeAutopilot()
+
+		// Continuous re-scan + periodic digest (Monitor extension): re-run a
+		// subdomain monitor target's scan on an interval and/or when a new asset
+		// is detected, and post a periodic change digest to Discord. Both OFF by
+		// default (Settings / RESCAN_DIGEST=off kill switch).
+		api.StartRescanDigest()
 	}
 
 	// Ensure database is closed on exit
