@@ -977,6 +977,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(fmt.Errorf("CVE not tracked"))
 		}
+		// Retroactive PoC-author blocklist: drop now-blocked proofs / un-confirm.
+		cveRadarFilterProofs(rec)
 		return mcpText(mcpJSON(rec))
 
 	case "port_lookup":
@@ -1528,6 +1530,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%d CVE(s) (total %d)\n", len(rows), total)
 		for _, r := range rows {
+			// Retroactive PoC-author blocklist: drop now-blocked proofs / un-confirm.
+			cveRadarFilterProofs(r)
 			run := runs[r.CVEID]
 			line := fmt.Sprintf("%s | CVSS %.1f | %s | poc=%t | run=%s", r.CVEID, r.CVSSScore, firstNonEmptyStr(r.AttackVector, "vector ?"),
 				r.PoCPublished, db.CVERunState(r, run))
