@@ -14,12 +14,59 @@
  if (el) el.style.display = hidden ? 'none' : '';
  }
 
+ // Counter update with the transitions.dev "number subtle change" motion (36):
+ // only the digits that changed cross-fade, shifting up when the value rises
+ // and down when it falls. Defensive — any trouble falls back to plain text, so
+ // a counter can never be left blank.
+ function animateCount(el, val) {
+ const str = String(val);
+ try {
+ const prev = el.dataset.count;
+ if (prev === str) return; // unchanged → leave the rendered digits as they are
+ el.dataset.count = str;
+ // Nothing to animate for the first paint or a non-numeric value ("—").
+ if (prev === undefined || prev === '' || !/\d/.test(str) || !/\d/.test(prev)) {
+ el.textContent = str;
+ return;
+ }
+ const num = (s2) => parseFloat(String(s2).replace(/[^\d.-]/g, '')) || 0;
+ const number = document.createElement('span');
+ number.className = 't-subtle-number';
+ number.style.setProperty('--subtle-dir', num(str) >= num(prev) ? '1' : '-1');
+ number.setAttribute('aria-label', str);
+ const sameLength = prev.length === str.length;
+ [...str].forEach((ch, i) => {
+ if (sameLength && prev[i] === ch) { number.append(ch); return; }
+ const slot = document.createElement('span');
+ slot.className = 't-subtle-slot';
+ if (sameLength) {
+ const old = document.createElement('span');
+ old.className = 't-subtle-old';
+ old.setAttribute('aria-hidden', 'true');
+ old.textContent = prev[i];
+ slot.appendChild(old);
+ }
+ const fresh = document.createElement('span');
+ fresh.className = 't-subtle-new';
+ fresh.textContent = ch;
+ slot.appendChild(fresh);
+ number.appendChild(slot);
+ });
+ el.replaceChildren(number);
+ void number.offsetHeight; // force a reflow so the animation restarts
+ number.classList.add('is-animating');
+ } catch (_) {
+ el.textContent = str;
+ try { el.dataset.count = str; } catch (__) { /* ignore */ }
+ }
+ }
+
  function renderStats() {
  const s = window.state.stats;
  if (!s) return;
  const set = (id, val) => {
  const el = document.getElementById(id);
- if (el) el.textContent = val;
+ if (el) animateCount(el, val);
  };
  set('stat-domains', s.domains ?? 0);
  set('stat-subdomains', s.subdomains ?? 0);
@@ -120,6 +167,7 @@
 
  window.OverviewPage = {
  renderStats,
+ animateCount,
  renderOverviewActiveScans,
  startMetricsPolling,
  updateMetricsUI,

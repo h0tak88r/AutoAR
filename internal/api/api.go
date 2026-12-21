@@ -616,6 +616,12 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/notify", apiFindingNotify)
 		apiGroup.GET("/findings/:id/submit", apiFindingSubmitPreview)
 		apiGroup.POST("/findings/:id/submit", apiFindingSubmit)
+		// One-click API submission to YWH / Bugcrowd / Intigriti. Open to members
+		// like its HackerOne sibling above (dashboard users file their own
+		// reports); the hard gate is confirm=true — it never auto-submits. The
+		// MCP surface of this (submit_finding) is admin-only so member agent
+		// tokens can't file on the operator's behalf.
+		apiGroup.POST("/findings/:id/submit-api", apiFindingSubmitAPI)
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
 		apiGroup.POST("/findings/:id/collab", apiSetFindingCollab)
@@ -667,6 +673,7 @@ func SetupAPI() *gin.Engine {
 			hunts.POST("/runs", apiHuntCreateRun)
 			hunts.POST("/runs/:id/start", apiHuntStartRun)
 			hunts.POST("/runs/:id/stop", apiHuntStopRun)
+			hunts.POST("/runs/:id/resume", apiHuntResumeRun)
 			hunts.POST("/runs/:id/inputs", apiHuntAddInput)
 			hunts.PATCH("/runs/:id/inputs/:iid", apiHuntSetInput)
 			hunts.DELETE("/runs/:id/inputs/:iid", apiHuntDeleteInput)
@@ -889,6 +896,11 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/scope-autopilot", apiScopeAutopilotStatus)
 		apiGroup.POST("/scope-autopilot/config", apiScopeAutopilotConfig)
 		apiGroup.POST("/scope-autopilot/plan", apiScopeAutopilotPlan)
+		// Continuous re-scan + periodic digest (Monitor extension) — a feature,
+		// not Settings/Money/secrets, so members configure it too (like the
+		// scope-autopilot config route above).
+		apiGroup.GET("/rescan-digest", apiRescanDigestStatus)
+		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
 		// AI finding validation & reporting

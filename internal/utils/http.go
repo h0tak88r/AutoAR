@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"runtime"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/noisegov"
 )
 
 // defaultTransport returns a tuned *http.Transport suitable for the shared
@@ -47,10 +49,13 @@ func defaultTransport() *http.Transport {
 }
 
 // GlobalHTTPClient is the process-wide shared HTTP client.
-// It uses a connection-pooled transport tuned for concurrent scan workloads.
+// It uses a connection-pooled transport tuned for concurrent scan workloads,
+// wrapped by the noise governor (noisegov) so any scanner that uses this client
+// is automatically per-host rate-limited, in-flight capped, jittered, and
+// backed off on 429/503. Loopback/private hosts bypass governance.
 // Callers should not mutate the client or its transport after initialisation.
 // Use CreateCustomHTTPClient when a non-default timeout or transport is needed.
 var GlobalHTTPClient = &http.Client{
 	Timeout:   30 * time.Second,
-	Transport: defaultTransport(),
+	Transport: noisegov.WrapTransport(defaultTransport()),
 }

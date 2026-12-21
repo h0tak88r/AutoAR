@@ -69,16 +69,21 @@ func TestMCPProtocol(t *testing.T) {
 		t.Errorf("serverInfo wrong: %v", res["serverInfo"])
 	}
 
-	// tools/list — the submission-free guarantee is structural: no tool name
-	// may contain submit.
+	// tools/list — the only submission-shaped tool allowed is submit_finding,
+	// and it must be admin-only and gated (classified in mcpAdminOnlyTools, never
+	// on the member allowlist; it refuses to file without confirm=true). Any
+	// OTHER submit/send_report/publish-named tool is still forbidden.
 	_, out = mcpCall(t, r, tok, "tools/list", map[string]any{}, 2)
 	tools := out["result"].(map[string]any)["tools"].([]any)
 	if len(tools) < 10 {
 		t.Errorf("tools/list returned %d tools", len(tools))
 	}
+	if _, ok := mcpAdminOnlyTools["submit_finding"]; !ok || mcpMemberTools["submit_finding"] {
+		t.Errorf("submit_finding must be classified admin-only and kept off the member allowlist")
+	}
 	for _, tl := range tools {
 		name := tl.(map[string]any)["name"].(string)
-		if containsSubmit(name) {
+		if containsSubmit(name) && name != "submit_finding" {
 			t.Errorf("tool %q violates the no-submission rule", name)
 		}
 		// Strict clients (Claude Code) drop the whole list on one bad schema:
@@ -151,6 +156,7 @@ func TestMCPFindingsTools(t *testing.T) {
 		"name": "create_finding",
 		"arguments": map[string]any{
 			"title": "MCP test finding", "platform": "h1", "severity": "high", "host": "a.example.com",
+			"request": "GET /x HTTP/1.1\r\nHost: a.example.com\r\n\r\n", "response": "HTTP/1.1 200 OK\r\n\r\nproof",
 		},
 	}, 1)
 	res := out["result"].(map[string]any)
@@ -386,10 +392,25 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// was removed with the AI template writer — + 10 findings/platform
 	// umbrellas + 1 security_lab umbrella + money + tasks + coverage +
 	// found_secrets + blind_xss + poc_blocklist + program_import + test_accounts = 39,
-	// then + report_templates + admin for full-platform MCP parity = 41).
+	// then + report_templates + admin for full-platform MCP parity = 41,
+	// then + identity_diff (IDOR/BOLA/BFLA engine)
+	// + raw_http + race_http (smuggling + race engine)
+	// + captured_traffic (recording proxy)
+	// + retest_finding (the retester)
+	// + knowledge_pack reference tool
+	// + binary_recon (static binary recon MVP)
+	// + fix_pr (remediation fix-PR drafter)
+	// + captcha_bypass_test (CAPTCHA enforcement tester)
+	// + bulk_scan (per-platform docker sweep)
+	// + apk_recon (static APK recon)
+	// + submit_finding (gated one-click submission)
+	// + waf_bypass (WAF-bypass PoC helper)
+	// + rescan_digest_status (continuous re-scan + digest)
+	// + provision_accounts (gated+capped live test-account provisioning)
+	// + hunt_runs (autonomous Hunt Runs + operator take-over resume) = 57.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 41 {
-		t.Errorf("advertised tools = %d, want 41", len(mcpTools))
+	if len(mcpTools) != 57 {
+		t.Errorf("advertised tools = %d, want 57", len(mcpTools))
 	}
 }
 

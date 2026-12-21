@@ -20,32 +20,34 @@ test('role navigation is restored when an admin signs in after a member', () => 
   vm.runInNewContext(load('dashboard-bootstrap.js'), { window, document, console });
   const nav = window.DashboardBootstrapPage.applyRoleNav;
   const shown = (id) => document.getElementById(id).style.display === '';
-  // Every page but Money Management is open to members.
+  // Every page but Settings and Money Management is open to members.
   const memberPages = ['nav-targets', 'nav-cve-radar', 'nav-ports', 'nav-blind-xss', 'nav-tasks', 'nav-coverage',
     'nav-monitor', 'nav-r2', 'nav-report-templates', 'nav-programs', 'nav-section-workspace', 'nav-group-system',
     'sidebar-metrics', 'discovered-assets-panel'];
   nav({ role: 'member' });
   memberPages.forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));
   assert.equal(document.getElementById('nav-money').style.display, 'none');
+  assert.equal(document.getElementById('nav-settings').style.display, 'none', 'settings hidden from a member');
   // The actions on those pages are the member's too.
   ['retry-cnames-btn', 'import-subs-btn', 'plookup-sync-btn', 'report-templates-import-btn',
     'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));
   nav({ role: 'admin' });
-  memberPages.concat(['nav-money', 'retry-cnames-btn', 'report-templates-add-btn']).forEach((id) => assert.ok(shown(id), `${id} hidden from an admin`));
+  memberPages.concat(['nav-money', 'nav-settings', 'retry-cnames-btn', 'report-templates-add-btn']).forEach((id) => assert.ok(shown(id), `${id} hidden from an admin`));
   nav({ role: 'member' });
   assert.equal(document.getElementById('nav-money').style.display, 'none');
+  assert.equal(document.getElementById('nav-settings').style.display, 'none');
   assert.ok(shown('report-templates-add-btn'));
   assert.ok(shown('nav-targets'));
 });
 
-test('the member-hidden view list is exactly Money Management', () => {
+test('the member-hidden view list is exactly Settings and Money Management', () => {
   const window = {};
   vm.runInNewContext(load('dashboard-bootstrap.js'), { window, document: { getElementById: () => null }, console });
-  assert.deepEqual([...window.MEMBER_HIDDEN_VIEWS], ['money']);
-  // Deep links use the same list (router-navigation.js), with Money as the
-  // fallback when the bootstrap has not run.
+  assert.deepEqual([...window.MEMBER_HIDDEN_VIEWS], ['money', 'settings']);
+  // Deep links use the same list (router-navigation.js), with Settings and
+  // Money as the fallback when the bootstrap has not run.
   const router = load('router-navigation.js');
-  assert.match(router, /const memberHidden = window\.MEMBER_HIDDEN_VIEWS \|\| \['money'\];/);
+  assert.match(router, /const memberHidden = window\.MEMBER_HIDDEN_VIEWS \|\| \['money', 'settings'\];/);
   assert.doesNotMatch(router, /\['r2', 'report-templates', 'monitor', 'money'\]/);
 });
 

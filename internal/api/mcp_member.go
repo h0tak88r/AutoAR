@@ -52,27 +52,42 @@ var mcpMemberTools = map[string]bool{
 	"list_findings":   true, "get_finding": true, "create_finding": true, "update_finding": true,
 	"bulk_add_findings": true, "set_finding_label": true, "set_finding_reminder": true,
 	"import_scan_findings": true, "send_finding_to_discord": true, "write_finding_report": true,
-	"review_findings": true,
+	"review_findings": true, "retest_finding": true,
 	// scans
 	"list_scans": true, "scan_detail": true, "scan_results": true, "clientside_results": true,
-	"run_scan": true, "scan_control": true, "scope_check": true,
+	"run_scan": true, "bulk_scan": true, "scan_control": true, "scope_check": true,
+	// identity-diff for IDOR/BOLA/BFLA — leaks no token or value, only
+	// names/paths/counts/booleans/fingerprints, so it is member-safe.
+	"identity_diff": true,
+	// recon tooling
+	"apk_recon": true,
 	// pipelines and intel
-	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true,
+	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true, "rescan_digest_status": true,
 	"programs": true, "cves": true, "corpus": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
+	"knowledge_pack": true,
+	// static binary recon: reads an operator-supplied path, no secrets/money/settings
+	"binary_recon": true,
+	// autonomous Hunt Runs (a feature; dashboard hunt routes are member-open).
+	// Includes the operator take-over resume — a human solves the bot-challenge,
+	// the agent never does.
+	"hunt_runs": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
 // advertised tool to be in exactly one of the two sets).
 var mcpAdminOnlyTools = map[string]string{
-	"settings":         "dashboard settings and stored API keys",
-	"accounts":         "bug-bounty platform logins (reveal returns passwords/TOTP)",
-	"credentials":      "program test credentials (reveal returns secrets)",
-	"found_secrets":    "keys and tokens leaked by targets (reveal returns the value)",
-	"test_accounts":    "test logins held on targets (reveal returns passwords)",
-	"money":            "money management: balances, accounts, transactions",
-	"admin":            "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
-	"report_templates": "report template edits (admin-only per the dashboard policy)",
+	"settings":           "dashboard settings and stored API keys",
+	"accounts":           "bug-bounty platform logins (reveal returns passwords/TOTP)",
+	"credentials":        "program test credentials (reveal returns secrets)",
+	"found_secrets":      "keys and tokens leaked by targets (reveal returns the value)",
+	"test_accounts":      "test logins held on targets (reveal returns passwords)",
+	"provision_accounts": "LIVE test-account provisioning on a target (creates identities; gated + capped at 5/run)",
+	"money":              "money management: balances, accounts, transactions",
+	"admin":              "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
+	"report_templates":   "report template edits (admin-only per the dashboard policy)",
+	"fix_pr":             "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
+	"submit_finding":     "files a report to YWH/BC/Intigriti on the operator's behalf using the Settings submission token (gated, confirm-required)",
 }
 
 type mcpMemberToken struct {

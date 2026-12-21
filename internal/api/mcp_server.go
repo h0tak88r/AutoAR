@@ -32,9 +32,10 @@ import (
 // Streamable-HTTP transport, stateless subset: every POST /mcp carries one
 // JSON-RPC 2.0 message and gets one JSON response. Auth is a dedicated
 // bearer token (settings: mcp_token) — rotated from the admin API; it grants
-// read + whitelisted launch actions ONLY. By design there is no submission
-// tool and no shell: the human-only-submission rule is enforced by the tool
-// surface itself.
+// read + whitelisted launch actions ONLY. There is no shell. The one tool that
+// files a report externally (submit_finding) is admin-only and gated: it never
+// auto-submits — every call must carry confirm=true — so the
+// human-decides-every-submission rule stays enforced by the tool surface.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const mcpTokenKey = "mcp_token"
@@ -113,9 +114,18 @@ var mcpTools = []mcpTool{
 	{Name: "scope_autopilot_status",
 		Description: "Scope autopilot: when HackerOne/Bugcrowd/YesWeHack add an asset, the AI plans AutoAR scans for it, they launch (capped), and the AI reviews the results to Discord. Returns the config and recent runs (program, asset, scan type, status, findings, insight).",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 30)")})},
+	{Name: "rescan_digest_status",
+		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to the monitoring Discord channel. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. Read-only — configure it on the dashboard.",
+		InputSchema: obj(nil)},
 	{Name: "get_finding",
 		Description: "Load one finding by id, with its scanner evidence and the AI review (incl. the AI's draft report).",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
+	{Name: "retest_finding",
+		Description: "Re-run a finding's stored PoC: replay its captured request / curl (falling back to the matched URL as a GET), compare the new response against the stored evidence signal (the extracted match tokens, else the stored status code), and record a timestamped verdict — still_reproducible | fixed | cannot_confirm — with a reproduction count (attempts N, reproduced M). The original evidence is never overwritten; each retest is appended to the finding's retest history, and reproduction_count accrues the reproduced count. A finding that no longer reproduces from an active state is auto-moved to the fixed state. Use after a program says it patched, or before re-submitting a stale finding. Replays go through the SSRF-guarded client; attempts are capped.",
+		InputSchema: obj(map[string]any{
+			"id":           intProp("finding id"),
+			"max_attempts": intProp("how many times to replay the PoC (default 3, max 10)"),
+		}, "id")},
 	{Name: "import_scan_findings",
 		Description: "Pull a finished scan's vulnerability hits into Findings now (queued). ai_review=true (default) also has the AI review medium+ hits; include_info also imports info-level nuclei detections.",
 		InputSchema: obj(map[string]any{
@@ -211,6 +221,19 @@ var mcpTools = []mcpTool{
 			"limit":        intProp("rows to list (default 40, max 200)"),
 			"js_urls":      map[string]any{"type": "boolean", "description": "also list the collected JS file URLs (up to 200)"},
 		}, "scan_id")},
+	{Name: "identity_diff",
+		Description: "Identity-diff two captured HTTP exchanges for IDOR / BOLA / BFLA. Give exchange A and exchange B — each a raw request (and its response) — as the attacker/victim pair (A = request with one identity aimed at the other party's object; B = that object's owner reading their own). Returns: identity-sameness (same or different auth identity, by Authorization + session cookies, reported as booleans + short non-reversible fingerprints), endpoint-sameness (same method + path template, object ids/query ignored), which object-id parameters differ (names/paths), a JSON response field diff classified per key-path as same/different/only-in-A/only-in-B with COUNTS, and a conservative verdict none|possible|likely with a one-line rationale. PRIVACY: never returns tokens, cookies, passwords or actual field values — only names, key-paths, counts, booleans and fingerprints (member-safe). Pass exchanges inline, or finding_a/finding_b to diff two findings' captured traffic. show_object_ids=true additionally reveals id-like, non-secret object-reference values (the ids under test), never tokens/PII.",
+		InputSchema: obj(map[string]any{
+			"request_a":       strProp("exchange A: raw HTTP request (request line, headers, body) — the request whose authorization you are testing"),
+			"response_a":      strProp("exchange A: raw HTTP response (status line, headers, body)"),
+			"request_b":       strProp("exchange B: raw HTTP request — the baseline (the object owner reading their own object)"),
+			"response_b":      strProp("exchange B: raw HTTP response"),
+			"label_a":         strProp("optional label for A, e.g. \"account A (attacker)\""),
+			"label_b":         strProp("optional label for B, e.g. \"account B (victim)\""),
+			"finding_a":       intProp("optional: finding id to take exchange A's captured request/response from instead of inline"),
+			"finding_b":       intProp("optional: finding id for exchange B's captured traffic"),
+			"show_object_ids": boolProp("also show id-like, non-secret object-reference values (the ids under test); never tokens, cookies or PII. Default false"),
+		})},
 	{Name: "run_scan",
 		Description: "Launch a whitelisted scan and get its scan id. Types — " + mcpScanTypeHelp() + ". Dashboard spellings (dns-takeover, js-endpoints) work too. Per-target types run the dashboard's own /scan handlers with the same target validation. Intrusive options (DoS tests, write tests, server file paths) are not exposed. No submissions, no shell.",
 		InputSchema: obj(map[string]any{
@@ -233,6 +256,14 @@ var mcpTools = []mcpTool{
 			"name":        strProp("short human title shown on the dashboard, e.g. 'Smarty CVE-2026-82531 sweep' (always set one; nuclei defaults to the template's info.name)"),
 			"description": strProp("optional notes: why this scan was launched, what to look for"),
 		}, "type")},
+	{Name: "bulk_scan",
+		Description: "Run the docker exposure scan (run_scan type=docker) across EVERY in-scope, non-paused target of a whole platform at once — one scan per distinct in-scope root domain. platform is cantina | hackerone (h1) | bugcrowd (bc) | yeswehack (ywh) | intigriti (it) | bizone | immunefi | sa; add program to limit it to one program's targets. Targets come from the synced scope inventory (in-scope, present, web assets), each gated through scope_check so out-of-scope, excluded and paused/closed programs are skipped. Reuses the normal run_scan path, so every scan shares the scan-slot pool / queue (AUTOAR_MAX_CONCURRENT_SCANS) and nothing runs unbounded; the batch itself is capped and the extra reported. Returns the enqueued scan ids. For one target use run_scan type=docker.",
+		InputSchema: obj(map[string]any{
+			"platform":  strProp("platform to sweep: cantina | hackerone (h1) | bugcrowd (bc) | yeswehack (ywh) | intigriti (it) | bizone | immunefi | sa"),
+			"program":   strProp("optional program handle: only that program's in-scope targets"),
+			"limit":     intProp("optional cap on how many scans to enqueue this call (1..the built-in batch cap); lower it to scan fewer at a time"),
+			"no_verify": boolProp("docker: never let TruffleHog test found keys against their provider (for programs that forbid using leaked credentials) — applied to every enqueued scan"),
+		}, "platform")},
 	{Name: "pocday_status",
 		Description: "PoC-day pipeline state: recent runs (CVE → template source official/PR/AI → hosts targeted → hits, with PoC→result timing), queue, host-fingerprint coverage, PoC firehose stats and the AI template budget.",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 20)")})},
@@ -279,6 +310,14 @@ var mcpTools = []mcpTool{
 			"platform": strProp("h1 | bc | ywh filter (action=submissions)"),
 			"status":   strProp("status filter (action=submissions)"),
 		}, "action")},
+	{Name: "submit_finding",
+		Description: "Admin-only, gated one-click submission of a finding to YesWeHack, Bugcrowd or Intigriti via that platform's researcher API, using the admin-configured submission token in Settings (YWH_SUBMIT_API_TOKEN / BUGCROWD_SUBMIT_API_TOKEN / INTIGRITI_SUBMIT_API_TOKEN, each a {file:...}/{env:...} reference resolved only at submit time — the raw token is never stored, logged or returned). Submitting files the report on the operator's behalf, so this NEVER auto-submits: call once without confirm to see exactly what would be filed, then resend with confirm=true to actually submit. On success the report is recorded in the Submissions view and the finding is marked submitted. HackerOne is not here — it submits through the account-token flow. Returns a clear error when no token is configured or confirm is not set.",
+		InputSchema: obj(map[string]any{
+			"id":       intProp("finding id to submit"),
+			"platform": strProp("ywh | bc | it (defaults to the finding's platform)"),
+			"program":  strProp("program handle to file against (defaults to the finding's program)"),
+			"confirm":  boolProp("must be true to actually submit — without it the call only previews and refuses"),
+		}, "id")},
 	{Name: "money",
 		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due).",
 		InputSchema: obj(map[string]any{
@@ -441,6 +480,13 @@ var mcpTools = []mcpTool{
 			"limit":   intProp("max rows / hosts (list default 200; gaps default 200)"),
 			"offset":  intProp("rows to skip (action=list)"),
 		}, "action")},
+	{Name: "apk_recon",
+		Description: "Static APK recon for an operator-supplied Android app — the same static analysis the dashboard's APK auditor does, shaped for the agent instead of the browser. Give ONE of path (an absolute .apk/.xapk/.apkm on the AutoAR host) or base64 (the APK bytes inline). Unzips and parses the binary AndroidManifest, dex string pools and text resources and returns: package/version/min+targetSdk, debuggable/allowBackup, permissions + the dangerous subset, components (activities/services/receivers/providers) with exported inference (explicit android:exported, or implicit when an intent-filter is present) and their permissions, deep-link handlers (scheme/host/path per exported component — the injectable entry points), embedded endpoints (every http(s) URL), and embedded secrets (AWS/Google/Stripe/GitHub/SendGrid/Mailgun/Slack/JWT/private-key/hardcoded password|token) REDACTED to a prefix + length. Static only — no device automation and no live ADB (a follow-up); nothing in the APK is executed and the APK is treated as untrusted data. To verify a redacted secret, read its raw value from the named file. Use it to map a mobile target's attack surface: exported components, deep links and leaked keys the web app never exposes.",
+		InputSchema: obj(map[string]any{
+			"path":   strProp("absolute path to a .apk / .xapk / .apkm / .apks on the host running AutoAR"),
+			"base64": strProp("the APK bytes inline, base64-encoded (a data: URL prefix and whitespace are tolerated) — use when the file is not on the host"),
+			"name":   strProp("optional display name for the app/file (defaults to the path's base name or upload.apk)"),
+		})},
 	{Name: "found_secrets",
 		Description: "Credentials, keys and tokens the TARGET leaked and a hunt found (a key in a JS bundle, a token from a debug endpoint) — not the test logins a program gives you; those are `credentials`. A leaked key is informational until it is shown to work, so each row tracks that: status unverified | valid | invalid | revoked | reported, and `access` = what it was shown to reach. action=add (kind, name, secret, plus host/location/login; the same value on the same host is stored once; audited, value never echoed) | list (REDACTED: a 4-char prefix and the length only; filters target, program, status, kind) | reveal (the full value for one id; audited) | update (id + status / access / finding_id / note / name / location) | delete (one id; audited). Store only what the proof needs, never a dump.",
 		InputSchema: obj(map[string]any{
@@ -481,6 +527,17 @@ var mcpTools = []mcpTool{
 			"target":    strProp("a domain and everything under it (action=list)"),
 			"limit":     intProp("max rows (action=list; default 100)"),
 			"offset":    intProp("rows to skip (action=list)"),
+		}, "action")},
+	{Name: "provision_accounts",
+		Description: "Admin-only control surface for the gated+capped LIVE test-account provisioning adapter — it registers the HANDFUL of test accounts (attacker/victim/admin) authorized IDOR/ATO/identity testing needs on an in-scope target via its OWN signup flow, and stores each login in test_accounts. This is NOT mass creation: a HARD CAP of 5 accounts per target/run (the 6th is rejected), disabled unless AUTOAR_HUNT_ALLOW_SENSITIVE=1, requires explicit per-run operator approval, and refuses out-of-scope targets. On a CAPTCHA / bot challenge it PAUSES (needs_operator) and never solves or bypasses it. action=status (run_id[, host]: where the run stands against every gate and cap budget) | approve (run_id: grant this run's per-run approval) | revoke (run_id) | run (run_id, host, role, login_url: provision ONE account now).",
+		InputSchema: obj(map[string]any{
+			"action":    strProp("status | approve | revoke | run"),
+			"run_id":    strProp("the Hunt Run id (required for every action)"),
+			"host":      strProp("in-scope target host to provision on, e.g. app.example.com (action=run; action=status defaults to the run's target)"),
+			"role":      strProp("attacker | victim | admin | user (default) | other (action=run)"),
+			"login_url": strProp("signup / login URL when known (action=run)"),
+			"approver":  strProp("who is approving (action=approve)"),
+			"note":      strProp("free context (action=approve / run)"),
 		}, "action")},
 }
 
@@ -545,6 +602,9 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"test_accounts": {
 		"add": "add_test_account", "list": "list_test_accounts", "reveal": "reveal_test_account", "delete": "delete_test_account",
+	},
+	"provision_accounts": {
+		"status": "provision_status", "approve": "provision_approve", "revoke": "provision_revoke", "run": "provision_run",
 	},
 	"security_lab": {
 		"ssrf": "ssrf_payloads", "xss": "xss_payloads", "dorks": "recon_dorks",
@@ -659,6 +719,17 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		attachValidations(f)
 		attachProgramURLs(f)
 		return mcpText(mcpJSON(f))
+	case "retest_finding":
+		id := int64(getInt("id", 0))
+		if id == 0 {
+			return mcpErr(fmt.Errorf("id is required"))
+		}
+		rec, f, err := retestFinding(id, getInt("max_attempts", 0))
+		if err != nil {
+			return mcpErr(err)
+		}
+		auditActor("mcp", "finding.retest", fmt.Sprintf("#%d", id), fmt.Sprintf("%s %d/%d", rec.Verdict, rec.Reproduced, rec.Attempts))
+		return mcpText(mcpJSON(map[string]any{"retest": rec, "finding": f}))
 	case "scope_autopilot_status":
 		runs, err := db.ListAutopilotRuns(getInt("limit", 30))
 		if err != nil {
@@ -668,6 +739,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			runs = mcpAutopilotRunsView(runs)
 		}
 		return mcpText(mcpJSON(map[string]any{"config": loadAutopilotConfig(), "runs": runs}))
+	case "rescan_digest_status":
+		return mcpText(mcpJSON(rescanDigestStatus()))
 	case "validate_findings":
 		var ids []int64
 		if raw, ok := args["ids"].([]any); ok {
@@ -704,6 +777,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		if f.Platform == "" {
 			f.Platform = "other"
+		}
+		// PoC-gated severity: a High/Critical or reportable finding needs a PoC.
+		if err := db.CheckPoCGate(f.Severity, f.Status, f.Evidence, f.PocRef); err != nil {
+			return mcpErr(err)
 		}
 		if err := db.CreateFinding(f); err != nil {
 			return mcpErr(err)
@@ -952,6 +1029,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "clientside_results":
 		return mcpClientSideResults(args)
 
+	case "identity_diff":
+		return mcpIdentityDiff(role, args)
+	case "apk_recon":
+		return mcpAPKRecon(args)
+
 	case "scope_check":
 		sc := triageScopeFor(getStr("host"))
 		return mcpText(mcpJSON(sc))
@@ -961,6 +1043,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(fmt.Errorf("CVE not tracked"))
 		}
+		// Retroactive PoC-author blocklist: drop now-blocked proofs / un-confirm.
+		cveRadarFilterProofs(rec)
 		return mcpText(mcpJSON(rec))
 
 	case "port_lookup":
@@ -1061,6 +1145,14 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpRevealTestAccount(int64(getInt("id", 0)))
 	case "delete_test_account":
 		return mcpDeleteTestAccount(int64(getInt("id", 0)))
+	case "provision_status":
+		return mcpProvisionStatus(args)
+	case "provision_approve":
+		return mcpProvisionApprove(args)
+	case "provision_revoke":
+		return mcpProvisionRevoke(args)
+	case "provision_run":
+		return mcpProvisionRun(args)
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":
@@ -1235,6 +1327,14 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "sync_platform_reports":
 		results := syncPlatformReports()
 		return mcpText(mcpJSON(results))
+	case "submit_finding":
+		// Admin-only and gated: submitting externally sends on the operator's
+		// behalf. mcpToolAllowed already blocks members, but keep a hard guard
+		// here so no in-process path can reach it as a member.
+		if role != mcpRoleAdmin {
+			return mcpErr(fmt.Errorf("submit_finding is admin-only"))
+		}
+		return mcpSubmitFinding(args)
 	case "money_import_relay":
 		return mcpMoneyImportRelay(args["payload"])
 	case "money_import_qnb_statement":
@@ -1255,6 +1355,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpReportTemplates(getStr("action"), args)
 	case "admin":
 		return mcpAdmin(getStr("action"), args)
+	case "fix_pr":
+		return mcpFixPR(args)
 	case "money_overview":
 		accts, err := loadMoneyJSON[MoneyAccount](moneyAccountsKey)
 		if err != nil {
@@ -1512,6 +1614,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%d CVE(s) (total %d)\n", len(rows), total)
 		for _, r := range rows {
+			// Retroactive PoC-author blocklist: drop now-blocked proofs / un-confirm.
+			cveRadarFilterProofs(r)
 			run := runs[r.CVEID]
 			line := fmt.Sprintf("%s | CVSS %.1f | %s | poc=%t | run=%s", r.CVEID, r.CVSSScore, firstNonEmptyStr(r.AttackVector, "vector ?"),
 				r.PoCPublished, db.CVERunState(r, run))
@@ -1560,6 +1664,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpText(cve + " queued at the front of the PoC-day queue. CVE scan approval is on: once a template is found the run stops at awaiting_approval and nothing is scanned until the operator approves it on the CVE Radar page (agents cannot approve) — check pocday_status")
 		}
 		return mcpText(cve + " queued at the front of the PoC-day queue — check pocday_status for progress")
+	case "bulk_scan":
+		return mcpBulkScan(role, args)
 	case "run_scan":
 		private, _ := args["private"].(bool)
 		if private && role != mcpRoleAdmin {
@@ -1590,6 +1696,14 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	}
 	// Security Lab reference libraries + keyhack (see mcp_securitylab.go).
 	if res, handled := callSecurityLabTool(name, getStr, getInt); handled {
+		return res
+	}
+	// Offensive knowledge pack: ATT&CK + WSTG + CWE (see mcp_knowledgepack.go).
+	if res, handled := callKnowledgePackTool(name, getStr, getInt); handled {
+		return res
+	}
+	// Static binary recon (see mcp_binrecon.go).
+	if res, handled := callBinaryReconTool(name, getStr, getInt); handled {
 		return res
 	}
 	return mcpErr(fmt.Errorf("unknown tool %q", name))

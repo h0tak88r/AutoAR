@@ -31,18 +31,22 @@ import (
 )
 
 // Run statuses. pending: created, not started. running: the loop is working it.
-// paused: the operator held it (resumable). done: goals closed or budget spent.
-// failed: the loop errored out. stopped: the operator ended it.
+// paused: the operator held it (resumable). operator_needed: the loop hit a
+// bot-challenge/CAPTCHA and paused itself to wait for a human operator to solve
+// it and resume (resumable, same as paused — the engine never solves it). done:
+// goals closed or budget spent. failed: the loop errored out. stopped: the
+// operator ended it.
 const (
-	RunPending = "pending"
-	RunRunning = "running"
-	RunPaused  = "paused"
-	RunDone    = "done"
-	RunFailed  = "failed"
-	RunStopped = "stopped"
+	RunPending        = "pending"
+	RunRunning        = "running"
+	RunPaused         = "paused"
+	RunOperatorNeeded = "operator_needed"
+	RunDone           = "done"
+	RunFailed         = "failed"
+	RunStopped        = "stopped"
 )
 
-var runStatuses = []string{RunPending, RunRunning, RunPaused, RunDone, RunFailed, RunStopped}
+var runStatuses = []string{RunPending, RunRunning, RunPaused, RunOperatorNeeded, RunDone, RunFailed, RunStopped}
 
 // Node kinds. goal: an objective (one per vuln class, "…with a live PoC").
 // intent: a scoped check a worker runs. fact: an observation (including a

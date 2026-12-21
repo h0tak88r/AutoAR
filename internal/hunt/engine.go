@@ -86,6 +86,11 @@ type Engine struct {
 	MaxIterations int
 	// Logf, when set, receives one line per significant step.
 	Logf func(format string, args ...any)
+	// OnOperatorNeeded, when set, is called once when a run pauses for a human
+	// operator to solve a bot-challenge (the operator take-over path), with the
+	// run id and a ready-to-surface message. Used to notify the operator (UI run
+	// state, Discord). It must never attempt to solve the challenge.
+	OnOperatorNeeded func(runID, message string)
 }
 
 const defaultMaxIterations = 1000
@@ -175,6 +180,18 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 			worked++
 			calls, execErr := e.Worker.Execute(ctx, runID, intent)
 			if execErr != nil {
+				// Operator take-over: the worker hit a bot-challenge/CAPTCHA it
+				// must NOT solve. Pause the run for a human operator (resumable)
+				// rather than failing or skipping the lead, and stop the loop —
+				// the operator resumes it once they have solved the challenge.
+				var opErr *OperatorNeededError
+				if errors.As(execErr, &opErr) {
+					if perr := e.pauseForOperator(runID, intent, opErr.Challenge); perr != nil {
+						_, _ = finish(db.RunFailed)
+						return db.RunFailed, fmt.Errorf("operator-needed: %w", perr)
+					}
+					return db.RunOperatorNeeded, nil
+				}
 				// A failed check does not fail the run: record it as blocked and
 				// move on, the way a human hunter parks a stuck lead.
 				_ = db.UpdateNode(intent.ID, db.HuntNodeEdit{Status: ptr(db.NodeBlocked)})
@@ -224,6 +241,46 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 	}
 	e.logf("run %s hit the iteration cap (%d)", runID, maxIter)
 	return finish(db.RunDone)
+}
+
+// pauseForOperator moves the run into the operator_needed state after the worker
+// hit a bot-challenge it must not solve. It records the challenge as a fact on
+// the run-graph (so the exploration view shows why the run paused), re-queues the
+// intent that was blocked (so resume re-runs it once the operator has solved the
+// challenge), sets the run status, and fires the OnOperatorNeeded signal. It
+// never touches the challenge itself.
+func (e *Engine) pauseForOperator(runID string, intent *db.HuntNode, ch BotChallenge) error {
+	target := ""
+	if run, _ := db.GetRun(runID); run != nil {
+		target = run.Target
+	}
+	msg := OperatorNeededMessage(target, ch)
+
+	// Record the pause reason on the graph.
+	fact, err := db.AddNode(db.HuntNode{
+		RunID:  runID,
+		Kind:   db.NodeFact,
+		Title:  "operator needed: " + ch.Kind + " challenge",
+		Body:   msg,
+		Status: db.NodeDone,
+	})
+	if err != nil {
+		return err
+	}
+	if intent != nil {
+		_, _ = db.AddEdge(runID, intent.ID, fact.ID, db.EdgeYields)
+		// Re-queue the blocked intent and clear its worker so resume re-claims it.
+		_ = db.UpdateNode(intent.ID, db.HuntNodeEdit{Status: ptr(db.NodeQueued), Worker: ptr("")})
+	}
+
+	if err := db.SetRunStatus(runID, db.RunOperatorNeeded); err != nil {
+		return err
+	}
+	e.logf("run %s: operator needed (%s challenge) — paused for a human; agent did not attempt to solve it", runID, ch.Kind)
+	if e.OnOperatorNeeded != nil {
+		e.OnOperatorNeeded(runID, msg)
+	}
+	return nil
 }
 
 func ptr[T any](v T) *T { return &v }

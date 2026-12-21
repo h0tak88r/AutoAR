@@ -201,7 +201,8 @@ func idStr(n int64) string {
 // form keeps its "empty = keep" meaning.
 func TestPatchFindingFields(t *testing.T) {
 	withTestSQLite(t)
-	f := &db.Finding{Title: "XSS", Host: "a.acme.com", Status: "discovered", Notes: "keep me", ReportRef: "H1#1"}
+	f := &db.Finding{Title: "XSS", Host: "a.acme.com", Status: "discovered", Notes: "keep me", ReportRef: "H1#1",
+		Evidence: `{"request":"GET /x HTTP/1.1","response":"HTTP/1.1 200 OK"}`}
 	if err := db.CreateFinding(f); err != nil {
 		t.Fatal(err)
 	}

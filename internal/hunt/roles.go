@@ -216,9 +216,11 @@ RULES:
 - Reproduce, never reason-only: send real requests (curl -sk -i), read the real responses. Record negative results too (what you ruled out) — they are facts.
 - Non-destructive and authorized only: no DoS/high-rate loops, no data beyond the minimum proof, follow the program's rules. Testing on this target is authorized.
 - Only report a finding you actually observed evidence for. Put the evidence (the requests you ran and the key response lines) in the finding's body.
+- BOT-CHALLENGE / CAPTCHA — HARD STOP: if a page or flow puts up a human-verification wall (reCAPTCHA, hCaptcha, Cloudflare Turnstile, a Cloudflare "just a moment"/"checking your browser" interstitial, or any "verify you are human"/"I'm not a robot" prompt), do NOT try to solve it, bypass it, reuse a token, use a solving service, or evade the bot detection in any way. Stop that check immediately and set "blocked_by_challenge" in your final answer to a short note of what you saw (include the challenge vendor and the exact marker text or URL). A human operator will solve it and resume the run. (This is about the tool hitting someone else's bot-wall mid-hunt — it is NOT the same as deliberately testing the target's CAPTCHA for a bypass vulnerability and reporting that as a finding.)
 
 FINAL ANSWER: {"final": "<json>"} where <json> is ONE object (as a string):
-{"facts":[{"title":"...","body":"...","negative":true}],"findings":[{"title":"...","host":"...","class":"idor","severity":"high","body":"evidence"}],"tool_calls":<int>}`
+{"facts":[{"title":"...","body":"...","negative":true}],"findings":[{"title":"...","host":"...","class":"idor","severity":"high","body":"evidence"}],"blocked_by_challenge":"","tool_calls":<int>}
+Leave "blocked_by_challenge" empty ("") unless you hit a human-verification wall you must not pass.`
 
 // AgentWorker runs one intent with the full agent tool belt via aiagent.RunTask.
 type AgentWorker struct {
@@ -244,9 +246,13 @@ type workerFinding struct {
 	Body     string `json:"body"`
 }
 type workerOut struct {
-	Facts     []workerFact    `json:"facts"`
-	Findings  []workerFinding `json:"findings"`
-	ToolCalls int             `json:"tool_calls"`
+	Facts    []workerFact    `json:"facts"`
+	Findings []workerFinding `json:"findings"`
+	// BlockedByChallenge is the agent's explicit "I hit a human-verification wall
+	// and did NOT try to pass it" signal. Non-empty → the engine pauses the run
+	// for a human operator (operator take-over); the agent never solves it.
+	BlockedByChallenge string `json:"blocked_by_challenge"`
+	ToolCalls          int    `json:"tool_calls"`
 }
 
 // Execute runs the intent's check and writes the facts and candidate findings it
@@ -270,12 +276,28 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 	}
 	var res workerOut
 	if e := json.Unmarshal([]byte(unwrapFinal(raw)), &res); e != nil {
-		// A worker that didn't produce the JSON shape still did work: record its
-		// text as one fact rather than losing it, and don't fail the run.
+		// Unstructured output. If the agent dumped a bot-challenge/CAPTCHA page it
+		// could not get past (and must not try to), pause for a human operator
+		// instead of recording it as a plain fact.
+		if ch, ok := DetectBotChallenge(raw); ok {
+			return 0, &OperatorNeededError{Challenge: ch}
+		}
+		// Otherwise it still did work: record its text as one fact rather than
+		// losing it, and don't fail the run.
 		if _, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: "worker output (unstructured)", Body: raw, Status: db.NodeDone}); aerr != nil {
 			return 0, aerr
 		}
 		return 1, nil
+	}
+	// Operator take-over: the agent reported a human-verification wall it must not
+	// pass. Pause the run for a human — do NOT record findings/facts from a check
+	// that never completed.
+	if b := strings.TrimSpace(res.BlockedByChallenge); b != "" {
+		ch, ok := DetectBotChallenge(b)
+		if !ok {
+			ch = BotChallenge{Kind: "generic", Marker: truncateMarker(b)}
+		}
+		return 0, &OperatorNeededError{Challenge: ch}
 	}
 	for _, f := range res.Facts {
 		title := f.Title
@@ -473,6 +495,17 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// truncateMarker clips a free-text challenge note to a short marker for the
+// BotChallenge record.
+func truncateMarker(s string) string {
+	s = strings.TrimSpace(s)
+	const max = 200
+	if len(s) > max {
+		return s[:max]
+	}
+	return s
 }
 
 func workerBrief(runID string, intent *db.HuntNode) string {

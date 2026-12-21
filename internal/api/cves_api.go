@@ -86,6 +86,9 @@ func apiListCVEs(c *gin.Context) {
 	flaggedTotal, _ := db.CountFlaggedCVEs()
 	hide := scanRefHider(c)
 	for _, r := range rows {
+		// Retroactive PoC-author blocklist: drop proofs from a now-blocked
+		// author/link and un-confirm a CVE whose proofs were all blocked.
+		cveRadarFilterProofs(r)
 		r.RunState = db.CVERunState(r, runs[r.CVEID])
 		hide(&r.ScanID)
 	}
@@ -107,6 +110,9 @@ func apiGetCVE(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "cve not found"})
 		return
 	}
+	// Retroactive PoC-author blocklist: drop proofs from a now-blocked
+	// author/link and un-confirm a CVE whose proofs were all blocked.
+	cveRadarFilterProofs(rec)
 	scanRefHider(c)(&rec.ScanID)
 	c.JSON(http.StatusOK, rec)
 }

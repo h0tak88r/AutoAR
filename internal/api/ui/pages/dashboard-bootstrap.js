@@ -4,14 +4,14 @@
  // full nav back. An unknown identity is treated as a viewer (UX only — the
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
- // Member-restricted views: only Money Management. Members see every other
-// page and use every feature on it — scans (they stop, edit and delete any),
-// Findings, triage, Programs, Platforms, assets, CVE Radar, Monitor, R2,
+ // Member-restricted views: Settings and Money Management. Members see every
+// other page and use every feature on it — scans (they stop, edit and delete
+// any), Findings, triage, Programs, Platforms, assets, CVE Radar, Monitor, R2,
 // Report Templates, Tasks, Coverage, Blind XSS (captured cookies and storage
 // masked) and the AI agent. An admin's private scans, and everything that
-// came from them, never reach a member. Settings shows members only its Users
-// tab (their own password); stored keys and platform logins stay the admin's.
-const MEMBER_HIDDEN_VIEWS = ['money'];
+// came from them, never reach a member. Settings is hidden from members
+// entirely; stored keys and platform logins stay the admin's.
+const MEMBER_HIDDEN_VIEWS = ['money', 'settings'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not
@@ -31,11 +31,10 @@ window.canControlScan = (s) => !!s;
 function applyRoleNav(me) {
  const isAdmin = !!(me && me.role === 'admin');
  const show = (el, on) => { if (el) el.style.display = on ? '' : 'none'; };
- // Every page but Money Management is open to members. Reset every
- // role-controlled item on each login, so a member signing in after an
- // admin (or the other way round) gets the right nav in place. Settings
- // stays reachable for everyone: non-admins only get its Users tab (change
- // own password).
+ // Every page but Settings and Money Management is open to members. Reset
+ // every role-controlled item on each login, so a member signing in after an
+ // admin (or the other way round) gets the right nav in place. Settings is
+ // admin-only (hidden from members via MEMBER_HIDDEN_VIEWS below).
  ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics',
  'nav-group-system', 'nav-section-workspace', 'nav-programs', 'discovered-assets-panel'].forEach((id) => show(document.getElementById(id), true));
  // Re-show the views an earlier build hid from members, then hide the

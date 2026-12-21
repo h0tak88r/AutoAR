@@ -77,7 +77,10 @@
   .pill.done, .pill.verified { background: var(--accent-emerald-dim); color: var(--accent-emerald); }
   .pill.failed, .pill.rejected { background: var(--accent-red-dim); color: var(--accent-red); }
   .pill.paused, .pill.pending, .pill.queued { background: var(--accent-amber-dim); color: var(--accent-amber); }
+  .pill.operator_needed { background: var(--accent-amber-dim); color: var(--accent-amber); }
   .pill.blocked { background: var(--bg-sunken); color: var(--hx-muted); }
+  .op-banner { margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--accent-amber); background: var(--accent-amber-dim); color: var(--hx-text); font-size: 13px; }
+  .op-banner .ttl { font-weight: 600; color: var(--accent-amber); }
   .sev-critical { color: var(--sev-critical); } .sev-high { color: var(--sev-high); } .sev-medium { color: var(--sev-medium); } .sev-low { color: var(--sev-low); }
   .conn { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--hx-border); }
   .conn input[type=checkbox] { width: auto; margin-top: 3px; }
@@ -193,9 +196,11 @@
       <div style="margin-top:10px">
         <button id="btn-start" class="ghost">Start</button>
         <button id="btn-stop" class="ghost">Stop</button>
+        <button id="btn-resume" class="hide">Resume</button>
         <button id="btn-refresh-graph" class="ghost">Refresh</button>
         <label style="display:inline-flex;align-items:center;gap:6px;margin-left:10px"><input type="checkbox" id="auto" style="width:auto" /> auto-refresh</label>
       </div>
+      <div id="op-banner" class="op-banner hide"></div>
     </div>
     <div class="hx-panel">
       <div class="hx-board-tabs" id="board-tabs">
@@ -399,12 +404,18 @@
         ' · ' + Object.entries(d.counts || {}).map(([k, v]) => v + ' ' + k).join(', ');
       $('#btn-start').disabled = d.live;
       $('#btn-stop').disabled = !d.live;
+      // Operator take-over: the run paused itself on a bot-challenge/CAPTCHA and
+      // is waiting for a human to solve it and resume. Surface the banner and the
+      // Resume button; the engine never solves the challenge itself.
+      const operatorNeeded = !d.live && r.status === 'operator_needed';
+      $('#btn-resume').classList.toggle('hide', !(operatorNeeded || (!d.live && r.status === 'paused')));
       // The graph (goals/intents/facts) plus the two linked stores, in parallel.
       const [g, cov, fnd] = await Promise.all([
         api('/runs/' + id + '/graph'),
         api('/runs/' + id + '/coverage'),
         api('/runs/' + id + '/findings'),
       ]);
+      renderOperatorBanner(operatorNeeded, g.nodes || []);
       renderPlan(g.nodes || []);
       renderObservations(g.nodes || []);
       renderChecks(cov.coverage || []);
@@ -474,9 +485,25 @@
     });
     $('#ct-findings').textContent = rows.length;
   }
+  // The operator take-over banner: the latest "operator needed" fact the engine
+  // wrote when it paused for a bot-challenge. A human solves the challenge in a
+  // browser, then clicks Resume.
+  function renderOperatorBanner(show, nodes) {
+    const b = $('#op-banner');
+    if (!show) { b.classList.add('hide'); b.innerHTML = ''; return; }
+    let msg = 'This run paused on a bot-challenge / CAPTCHA. Solve it manually in a browser, then click Resume. The tool will not solve or bypass the challenge.';
+    const facts = nodes.filter((n) => n.kind === 'fact' && (n.title || '').indexOf('operator needed:') === 0);
+    if (facts.length) {
+      const last = facts.sort(byTime)[facts.length - 1];
+      if (last.body) msg = last.body;
+    }
+    b.innerHTML = '<span class="ttl">Operator needed</span> — ' + esc(msg);
+    b.classList.remove('hide');
+  }
   $('#btn-refresh-graph').addEventListener('click', refreshRun);
   $('#btn-start').addEventListener('click', async () => { try { await api('/runs/' + encodeURIComponent(activeRun) + '/start', { method: 'POST' }); refreshRun(); } catch (e) { showErr(e.message); } });
   $('#btn-stop').addEventListener('click', async () => { try { await api('/runs/' + encodeURIComponent(activeRun) + '/stop', { method: 'POST' }); refreshRun(); } catch (e) { showErr(e.message); } });
+  $('#btn-resume').addEventListener('click', async () => { try { await api('/runs/' + encodeURIComponent(activeRun) + '/resume', { method: 'POST' }); refreshRun(); } catch (e) { showErr(e.message); } });
   function stopAuto() { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } $('#auto').checked = false; }
   $('#auto').addEventListener('change', (e) => {
     if (e.target.checked) autoTimer = setInterval(refreshRun, 4000);

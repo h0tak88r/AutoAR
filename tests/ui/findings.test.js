@@ -142,7 +142,7 @@ test('data-* attributes only carry whitelisted values', async () => {
   ok('data-v', ['', 'true_positive', 'likely', 'needs_manual_review', 'needs_more_impact', 'false_positive', 'error']);
   ok('data-sev', ['', 'critical', 'high', 'medium', 'low', 'info']);
   ok('data-s', ['', 'in', 'out', 'paused', 'related', 'guess']);
-  ok('data-st', ['discovered', 'validated', 'drafted', 'approved', 'submitted', 'resolved', 'dup', 'rejected', 'wontfix']);
+  ok('data-st', ['discovered', 'validated', 'drafted', 'approved', 'submitted', 'resolved', 'dup', 'rejected', 'wontfix', 'fixed']);
   ok('data-mod', ['nuclei', 'zerodays', 'misconfig', 'dns-takeover', 'exposure', 'dalfox', 'sqlmap', 'depconf', 'buckets', 'firebase', 'mcp-server', 'backup', 'aem', 'manual', 'other']);
 });
 
