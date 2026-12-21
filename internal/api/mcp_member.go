@@ -59,6 +59,8 @@ var mcpMemberTools = map[string]bool{
 	// identity-diff for IDOR/BOLA/BFLA — leaks no token or value, only
 	// names/paths/counts/booleans/fingerprints, so it is member-safe.
 	"identity_diff": true,
+	// recon tooling
+	"apk_recon": true,
 	// pipelines and intel
 	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true,
 	"programs": true, "cves": true, "corpus": true, "coverage": true,

@@ -396,10 +396,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + binary_recon (static binary recon MVP)
 	// + fix_pr (remediation fix-PR drafter)
 	// + captcha_bypass_test (CAPTCHA enforcement tester)
-	// + bulk_scan (per-platform docker sweep) = 51.
+	// + bulk_scan (per-platform docker sweep)
+	// + apk_recon (static APK recon) = 52.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 51 {
-		t.Errorf("advertised tools = %d, want 51", len(mcpTools))
+	if len(mcpTools) != 52 {
+		t.Errorf("advertised tools = %d, want 52", len(mcpTools))
 	}
 }
 

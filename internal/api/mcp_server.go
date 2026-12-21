@@ -468,6 +468,13 @@ var mcpTools = []mcpTool{
 			"limit":   intProp("max rows / hosts (list default 200; gaps default 200)"),
 			"offset":  intProp("rows to skip (action=list)"),
 		}, "action")},
+	{Name: "apk_recon",
+		Description: "Static APK recon for an operator-supplied Android app — the same static analysis the dashboard's APK auditor does, shaped for the agent instead of the browser. Give ONE of path (an absolute .apk/.xapk/.apkm on the AutoAR host) or base64 (the APK bytes inline). Unzips and parses the binary AndroidManifest, dex string pools and text resources and returns: package/version/min+targetSdk, debuggable/allowBackup, permissions + the dangerous subset, components (activities/services/receivers/providers) with exported inference (explicit android:exported, or implicit when an intent-filter is present) and their permissions, deep-link handlers (scheme/host/path per exported component — the injectable entry points), embedded endpoints (every http(s) URL), and embedded secrets (AWS/Google/Stripe/GitHub/SendGrid/Mailgun/Slack/JWT/private-key/hardcoded password|token) REDACTED to a prefix + length. Static only — no device automation and no live ADB (a follow-up); nothing in the APK is executed and the APK is treated as untrusted data. To verify a redacted secret, read its raw value from the named file. Use it to map a mobile target's attack surface: exported components, deep links and leaked keys the web app never exposes.",
+		InputSchema: obj(map[string]any{
+			"path":   strProp("absolute path to a .apk / .xapk / .apkm / .apks on the host running AutoAR"),
+			"base64": strProp("the APK bytes inline, base64-encoded (a data: URL prefix and whitespace are tolerated) — use when the file is not on the host"),
+			"name":   strProp("optional display name for the app/file (defaults to the path's base name or upload.apk)"),
+		})},
 	{Name: "found_secrets",
 		Description: "Credentials, keys and tokens the TARGET leaked and a hunt found (a key in a JS bundle, a token from a debug endpoint) — not the test logins a program gives you; those are `credentials`. A leaked key is informational until it is shown to work, so each row tracks that: status unverified | valid | invalid | revoked | reported, and `access` = what it was shown to reach. action=add (kind, name, secret, plus host/location/login; the same value on the same host is stored once; audited, value never echoed) | list (REDACTED: a 4-char prefix and the length only; filters target, program, status, kind) | reveal (the full value for one id; audited) | update (id + status / access / finding_id / note / name / location) | delete (one id; audited). Store only what the proof needs, never a dump.",
 		InputSchema: obj(map[string]any{
@@ -996,6 +1003,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 
 	case "identity_diff":
 		return mcpIdentityDiff(role, args)
+	case "apk_recon":
+		return mcpAPKRecon(args)
 
 	case "scope_check":
 		sc := triageScopeFor(getStr("host"))
