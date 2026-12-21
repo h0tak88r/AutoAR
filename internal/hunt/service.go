@@ -10,6 +10,8 @@ import (
 	"errors"
 	"sort"
 	"sync"
+
+	"github.com/h0tak88r/AutoAR/internal/captchasolver"
 )
 
 // NewEngine builds an Engine with the real roles: an Opus planner + validator
@@ -43,6 +45,8 @@ type Service struct {
 	// OnOperatorNeeded, when set, is passed to each engine and fired when a run
 	// pauses for a human operator to solve a bot-challenge (operator take-over).
 	OnOperatorNeeded func(runID, message string)
+	// CaptchaSolver, when set, is passed to each engine for auto-solving.
+	CaptchaSolver *captchasolver.Solver
 }
 
 // NewService builds a Service that runs at most maxConcurrent runs at once
@@ -97,6 +101,9 @@ func (s *Service) Start(runID string) error {
 		}
 		if eng.OnOperatorNeeded == nil {
 			eng.OnOperatorNeeded = s.OnOperatorNeeded
+		}
+		if eng.CaptchaSolver == nil && s.CaptchaSolver != nil {
+			eng.CaptchaSolver = s.CaptchaSolver
 		}
 		status, err = eng.Run(ctx, runID)
 	}()

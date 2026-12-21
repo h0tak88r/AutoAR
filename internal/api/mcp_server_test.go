@@ -407,10 +407,12 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + waf_bypass (WAF-bypass PoC helper)
 	// + rescan_digest_status (continuous re-scan + digest)
 	// + provision_accounts (gated+capped live test-account provisioning)
-	// + hunt_runs (autonomous Hunt Runs + operator take-over resume) = 57.
+	// + hunt_runs (autonomous Hunt Runs + operator take-over resume)
+	// + captcha_solve (auto-solve CAPTCHAs via third-party service)
+	// + stealth_profile (browser-like HTTP client profiles) = 59.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 57 {
-		t.Errorf("advertised tools = %d, want 57", len(mcpTools))
+	if len(mcpTools) != 59 {
+		t.Errorf("advertised tools = %d, want 59", len(mcpTools))
 	}
 }
 

@@ -123,6 +123,7 @@ function applyRoleNav(me) {
  }
 
  window.wireShellOnce();
+ if (window.SidebarCustomize) window.SidebarCustomize.init();
  const backBtn = document.getElementById('scan-detail-back');
  if (backBtn && !backBtn.dataset.wired) {
  backBtn.dataset.wired = '1';

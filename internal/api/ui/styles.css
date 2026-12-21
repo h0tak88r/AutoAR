@@ -413,6 +413,46 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   50% { opacity: 0.5; }
 }
 
+/* ── Pinned items section ─────────────────────────────────────────────────── */
+.nav-pinned { display: none; }
+.nav-pinned.has-pins {
+  display: block;
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.nav-pinned .nav-section-label { display: flex; align-items: center; gap: 6px; }
+.nav-pinned .nav-section-label svg { width: 10px; height: 10px; opacity: 0.5; }
+
+/* ── Pin button on nav items (admin only) ────────────────────────────────── */
+.nav-pin-btn {
+  display: none;
+  margin-left: auto;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+  padding: 2px;
+  border-radius: 4px;
+  line-height: 1;
+  flex-shrink: 0;
+  transition: color .15s;
+}
+.nav-pin-btn:hover { color: var(--accent-cyan); }
+.nav-pin-btn.pinned { color: var(--accent-cyan); }
+.nav-item:hover .nav-pin-btn,
+.nav-pin-btn.pinned { display: flex; }
+.sidebar.collapsed .nav-pin-btn { display: none !important; }
+
+/* ── Drag reorder (admin only) ───────────────────────────────────────────── */
+.nav-item.dragging { opacity: 0.4; }
+.nav-item.drag-over {
+  border-top: 2px solid var(--accent-cyan);
+  margin-top: -2px;
+}
+.sidebar-nav.reorder-mode .nav-item { cursor: grab; }
+.sidebar-nav.reorder-mode .nav-item:active { cursor: grabbing; }
+
 .sidebar-footer {
   padding: 12px 16px;
   border-top: 1px solid var(--border);
