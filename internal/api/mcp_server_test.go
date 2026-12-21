@@ -409,8 +409,8 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + provision_accounts (gated+capped live test-account provisioning)
 	// + hunt_runs (autonomous Hunt Runs + operator take-over resume) = 57.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 57 {
-		t.Errorf("advertised tools = %d, want 57", len(mcpTools))
+	if len(mcpTools) != 58 {
+		t.Errorf("advertised tools = %d, want 58", len(mcpTools))
 	}
 }
 

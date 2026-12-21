@@ -72,6 +72,8 @@ var mcpMemberTools = map[string]bool{
 	// Includes the operator take-over resume — a human solves the bot-challenge,
 	// the agent never does.
 	"hunt_runs": true,
+	// dual-graph: asset map + exploration history (read/write both layers)
+	"graph": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
