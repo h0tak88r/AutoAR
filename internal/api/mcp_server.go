@@ -233,6 +233,14 @@ var mcpTools = []mcpTool{
 			"name":        strProp("short human title shown on the dashboard, e.g. 'Smarty CVE-2026-82531 sweep' (always set one; nuclei defaults to the template's info.name)"),
 			"description": strProp("optional notes: why this scan was launched, what to look for"),
 		}, "type")},
+	{Name: "bulk_scan",
+		Description: "Run the docker exposure scan (run_scan type=docker) across EVERY in-scope, non-paused target of a whole platform at once — one scan per distinct in-scope root domain. platform is cantina | hackerone (h1) | bugcrowd (bc) | yeswehack (ywh) | intigriti (it) | bizone | immunefi | sa; add program to limit it to one program's targets. Targets come from the synced scope inventory (in-scope, present, web assets), each gated through scope_check so out-of-scope, excluded and paused/closed programs are skipped. Reuses the normal run_scan path, so every scan shares the scan-slot pool / queue (AUTOAR_MAX_CONCURRENT_SCANS) and nothing runs unbounded; the batch itself is capped and the extra reported. Returns the enqueued scan ids. For one target use run_scan type=docker.",
+		InputSchema: obj(map[string]any{
+			"platform":  strProp("platform to sweep: cantina | hackerone (h1) | bugcrowd (bc) | yeswehack (ywh) | intigriti (it) | bizone | immunefi | sa"),
+			"program":   strProp("optional program handle: only that program's in-scope targets"),
+			"limit":     intProp("optional cap on how many scans to enqueue this call (1..the built-in batch cap); lower it to scan fewer at a time"),
+			"no_verify": boolProp("docker: never let TruffleHog test found keys against their provider (for programs that forbid using leaked credentials) — applied to every enqueued scan"),
+		}, "platform")},
 	{Name: "pocday_status",
 		Description: "PoC-day pipeline state: recent runs (CVE → template source official/PR/AI → hosts targeted → hits, with PoC→result timing), queue, host-fingerprint coverage, PoC firehose stats and the AI template budget.",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 20)")})},
@@ -1560,6 +1568,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpText(cve + " queued at the front of the PoC-day queue. CVE scan approval is on: once a template is found the run stops at awaiting_approval and nothing is scanned until the operator approves it on the CVE Radar page (agents cannot approve) — check pocday_status")
 		}
 		return mcpText(cve + " queued at the front of the PoC-day queue — check pocday_status for progress")
+	case "bulk_scan":
+		return mcpBulkScan(role, args)
 	case "run_scan":
 		private, _ := args["private"].(bool)
 		if private && role != mcpRoleAdmin {
