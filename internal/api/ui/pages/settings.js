@@ -145,6 +145,7 @@
  ${navBtn('status', 'System', 'Version, storage &amp; backups')}
  ${navBtn('audit', 'Audit', 'Activity log')}
  ${isAdmin ? navBtn('mcp', 'MCP Server', 'AI control surface token') : ''}
+ ${isAdmin ? navBtn('connectors', 'Hunt Connectors', 'MCPs, browser, interceptor, SMS') : ''}
  </nav>
  </aside>
  <div class="settings-panes">
@@ -193,6 +194,52 @@
  </div>
  <div class="settings-item">
  <div class="settings-value" id="mcp-member-list" style="width:100%">loading…</div>
+ </div>
+ </div>
+ </div>` : ''}
+ ${isAdmin ? `
+ <div class="settings-section" data-tab="connectors">
+ <div class="settings-section-header">Hunt Connectors</div>
+ <div class="settings-section-description">
+ Configure the connectors that Hunt Run agents can use: MCP servers, browser extensions, intercepting proxies, phone/SMS services. Each connector needs its credentials or endpoint configured here before a run can use it.
+ </div>
+ <div class="settings-section-body">
+ <div class="settings-item">
+ <div class="settings-label"><div class="settings-title">Add Connector</div></div>
+ <div class="settings-value">
+ <select id="conn-kind" class="form-control premium-input" data-no-dirty="1" style="max-width:200px">
+   <option value="">Select type…</option>
+   <option value="mcp_server">MCP Server</option>
+   <option value="chrome_extension">Chrome Extension</option>
+   <option value="interceptor">Interceptor (Caido/Burp)</option>
+   <option value="temp_phone">Temp Phone / SMS</option>
+   <option value="gmail">Gmail</option>
+   <option value="custom">Custom</option>
+ </select>
+ </div>
+ </div>
+ <div id="conn-form" style="display:none">
+ <div class="settings-item">
+   <div class="settings-label"><div class="settings-title">Label</div><div class="settings-hint">A short name for this connector</div></div>
+   <div class="settings-value"><input type="text" id="conn-label" class="form-control premium-input" data-no-dirty="1" placeholder="e.g. My Caido proxy"></div>
+ </div>
+ <div class="settings-item" id="conn-endpoint-row">
+   <div class="settings-label"><div class="settings-title">Endpoint / URL</div><div class="settings-hint">Server address or connection URL</div></div>
+   <div class="settings-value"><input type="text" id="conn-endpoint" class="form-control premium-input" data-no-dirty="1" placeholder="e.g. http://localhost:8080"></div>
+ </div>
+ <div class="settings-item" id="conn-token-row">
+   <div class="settings-label"><div class="settings-title">Auth Token / API Key</div><div class="settings-hint">Authentication credential (stored encrypted)</div></div>
+   <div class="settings-value"><input type="password" id="conn-token" class="form-control premium-input" data-no-dirty="1" placeholder="Token or API key"></div>
+ </div>
+ <div class="settings-item">
+   <div class="settings-value">
+     <button class="btn btn-primary" onclick="window.SettingsPage.saveConnector()">Save Connector</button>
+   </div>
+ </div>
+ </div>
+ <div class="settings-item">
+ <div class="settings-label"><div class="settings-title">Configured Connectors</div></div>
+ <div class="settings-value" id="conn-list" style="width:100%">Loading…</div>
  </div>
  </div>
  </div>` : ''}
@@ -706,6 +753,8 @@
  loadProxyPool();
  if (window.BackupUI && isAdmin) window.BackupUI.renderCard('backup-card');
  loadMCPStatus();
+ loadConnectors();
+ wireConnectorForm();
  // Populate the Users tab (identity + admin-only user manager), async.
  loadUsersPanel();
  // Populate the admin-only Audit activity log, async.
@@ -2790,6 +2839,9 @@
  createMCPMember,
  revokeMCPMember,
  copyMCPMemberToken,
+ loadConnectors,
+ saveConnector,
+ deleteConnector,
  };
 
  // ── MCP Server tab (admin-only) ──────────────────────────────────────────
@@ -2910,5 +2962,94 @@
  out.select();
  window.showToast('error', 'Copy blocked', 'The token is selected, press ⌘C / Ctrl+C.');
  }
+ }
+
+ // ── Hunt Connectors ──
+
+ const CONN_KINDS = {
+   mcp_server: { label: 'MCP Server', fields: ['endpoint', 'token'], placeholders: { endpoint: 'stdio:command or http://host:port/sse', token: 'Bearer token or API key' } },
+   chrome_extension: { label: 'Chrome Extension', fields: ['endpoint'], placeholders: { endpoint: 'ws://localhost:9222 (Chrome DevTools protocol)' } },
+   interceptor: { label: 'Interceptor', fields: ['endpoint', 'token'], placeholders: { endpoint: 'http://localhost:8080 (Caido/Burp API)', token: 'API token' } },
+   temp_phone: { label: 'Temp Phone / SMS', fields: ['endpoint', 'token'], placeholders: { endpoint: 'Provider API URL', token: 'API key' } },
+   gmail: { label: 'Gmail', fields: ['token'], placeholders: { token: 'OAuth token or app password' } },
+   custom: { label: 'Custom', fields: ['endpoint', 'token'], placeholders: { endpoint: 'Server URL', token: 'Auth token' } },
+ };
+
+ function connKindChanged() {
+   const kind = document.getElementById('conn-kind').value;
+   const form = document.getElementById('conn-form');
+   if (!kind) { form.style.display = 'none'; return; }
+   form.style.display = '';
+   const cfg = CONN_KINDS[kind] || CONN_KINDS.custom;
+   const ep = document.getElementById('conn-endpoint-row');
+   const tk = document.getElementById('conn-token-row');
+   ep.style.display = cfg.fields.includes('endpoint') ? '' : 'none';
+   tk.style.display = cfg.fields.includes('token') ? '' : 'none';
+   if (cfg.placeholders.endpoint) document.getElementById('conn-endpoint').placeholder = cfg.placeholders.endpoint;
+   if (cfg.placeholders.token) document.getElementById('conn-token').placeholder = cfg.placeholders.token;
+ }
+
+ // Wire the select change after render.
+ function wireConnectorForm() {
+   const sel = document.getElementById('conn-kind');
+   if (sel) sel.addEventListener('change', connKindChanged);
+ }
+
+ async function loadConnectors() {
+   try {
+     const r = await window.apiFetch('/api/hunt/connectors');
+     const list = document.getElementById('conn-list');
+     if (!list) return;
+     const conns = r.connectors || [];
+     if (!conns.length) {
+       list.innerHTML = '<span style="color:var(--text-muted);font-size:12px">No connectors configured yet. Add one above.</span>';
+       return;
+     }
+     const rows = conns.map(c => {
+       const kind = CONN_KINDS[c.kind] || { label: c.kind };
+       return '<tr><td>' + escValue(c.label || c.id) + '</td><td>' + escValue(kind.label) +
+         '</td><td style="font-size:11px;color:var(--text-muted)">' + escValue(c.endpoint ? c.endpoint.substring(0, 40) : '—') +
+         '</td><td>' + (c.auth_token ? '<span style="color:var(--accent-emerald);font-size:11px">configured</span>' : '<span style="color:var(--text-muted);font-size:11px">none</span>') +
+         '</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + escValue(c.id) + '">Delete</button></td></tr>';
+     }).join('');
+     list.innerHTML = '<table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Type</th><th>Endpoint</th><th>Auth</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+     list.querySelectorAll('[data-conn-del]').forEach(b => b.addEventListener('click', () => deleteConnector(b.getAttribute('data-conn-del'))));
+   } catch (e) {
+     const list = document.getElementById('conn-list');
+     if (list) list.textContent = 'failed to load: ' + e.message;
+   }
+ }
+
+ async function saveConnector() {
+   const kind = document.getElementById('conn-kind').value;
+   const label = (document.getElementById('conn-label').value || '').trim();
+   const endpoint = (document.getElementById('conn-endpoint').value || '').trim();
+   const token = (document.getElementById('conn-token').value || '').trim();
+   if (!kind) { window.showToast('error', 'Missing type', 'Select a connector type.'); return; }
+   if (!label) { window.showToast('error', 'Missing label', 'Give this connector a name.'); return; }
+   const id = kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, '');
+   try {
+     await window.apiPost('/api/hunt/connectors', { id, kind, label, endpoint, auth_token: token, enabled: true });
+     window.showToast('success', 'Saved', label + ' connector saved.');
+     document.getElementById('conn-label').value = '';
+     document.getElementById('conn-endpoint').value = '';
+     document.getElementById('conn-token').value = '';
+     document.getElementById('conn-kind').value = '';
+     document.getElementById('conn-form').style.display = 'none';
+     loadConnectors();
+   } catch (e) {
+     window.showToast('error', 'Save failed', e.message);
+   }
+ }
+
+ async function deleteConnector(id) {
+   if (!confirm('Delete connector ' + id + '?')) return;
+   try {
+     await window.apiDelete('/api/hunt/connectors/' + id);
+     window.showToast('success', 'Deleted', 'Connector removed.');
+     loadConnectors();
+   } catch (e) {
+     window.showToast('error', 'Delete failed', e.message);
+   }
  }
 })();

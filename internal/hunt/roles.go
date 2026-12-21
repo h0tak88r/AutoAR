@@ -163,7 +163,7 @@ func (p *AgentPlanner) Plan(ctx context.Context, runID string) (int, error) {
 				continue
 			}
 		}
-		gn, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeGoal, Title: g.Title, Class: g.Class})
+		gn, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeGoal, Title: g.Title, Class: g.Class, Model: DefaultModels().Planner})
 		if err != nil {
 			return 0, err
 		}
@@ -185,7 +185,7 @@ func (p *AgentPlanner) Plan(ctx context.Context, runID string) (int, error) {
 		if title == "" || haveIntent[strings.ToLower(title)] {
 			continue
 		}
-		node, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeIntent, Title: title, Host: it.Host, Class: it.Class})
+		node, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeIntent, Title: title, Host: it.Host, Class: it.Class, Model: DefaultModels().Planner})
 		if err != nil {
 			return 0, err
 		}
@@ -284,7 +284,7 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 		}
 		// Otherwise it still did work: record its text as one fact rather than
 		// losing it, and don't fail the run.
-		if _, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: "worker output (unstructured)", Body: raw, Status: db.NodeDone}); aerr != nil {
+		if _, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: "worker output (unstructured)", Body: raw, Status: db.NodeDone, Model: DefaultModels().Worker}); aerr != nil {
 			return 0, aerr
 		}
 		return 1, nil
@@ -304,7 +304,7 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 		if f.Negative && title != "" {
 			title = "ruled out: " + title
 		}
-		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: title, Body: f.Body, Status: db.NodeDone})
+		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: title, Body: f.Body, Status: db.NodeDone, Model: DefaultModels().Worker})
 		if aerr != nil {
 			return 0, aerr
 		}
@@ -317,7 +317,7 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 		if host == "" {
 			host = intent.Host
 		}
-		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFinding, Title: f.Title, Host: host, Class: f.Class, Severity: f.Severity, Body: f.Body})
+		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFinding, Title: f.Title, Host: host, Class: f.Class, Severity: f.Severity, Body: f.Body, Model: DefaultModels().Worker})
 		if aerr != nil {
 			return 0, aerr
 		}

@@ -131,6 +131,7 @@ type HuntNode struct {
 	Class     string `json:"class,omitempty"`    // vuln class, as in hunt_coverage
 	Severity  string `json:"severity,omitempty"` // for a finding node
 	Worker    string `json:"worker,omitempty"`   // which worker claimed it
+	Model     string `json:"model,omitempty"`    // which AI model processed this node
 	FindingID int64  `json:"finding_id,omitempty"`
 	AssetID   string `json:"asset_id,omitempty"` // links to asset_nodes.id (dual-graph cross-layer)
 	CreatedAt int64  `json:"created_at"`
@@ -175,11 +176,13 @@ var huntRunsSchemaPG = []string{
 		vclass TEXT NOT NULL DEFAULT '',
 		severity TEXT NOT NULL DEFAULT '',
 		worker TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT '',
 		finding_id BIGINT NOT NULL DEFAULT 0,
 		asset_id TEXT NOT NULL DEFAULT '',
 		created_at BIGINT NOT NULL DEFAULT 0,
 		updated_at BIGINT NOT NULL DEFAULT 0
 	)`,
+	`ALTER TABLE hunt_nodes ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_nodes_run ON hunt_nodes(run_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_nodes_queue ON hunt_nodes(run_id, kind, status, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_nodes_asset ON hunt_nodes(asset_id)`,
@@ -247,6 +250,7 @@ var huntRunsSchemaSQLite = []string{
 		vclass TEXT NOT NULL DEFAULT '',
 		severity TEXT NOT NULL DEFAULT '',
 		worker TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT '',
 		finding_id INTEGER NOT NULL DEFAULT 0,
 		asset_id TEXT NOT NULL DEFAULT '',
 		created_at INTEGER NOT NULL DEFAULT 0,
@@ -352,11 +356,11 @@ func scanRun(r rowScanner, h *HuntRun) error {
 		&h.Status, &h.BudgetToolCalls, &h.UsedToolCalls, &h.Session, &h.CreatedAt, &h.UpdatedAt)
 }
 
-const huntNodeCols = `id, run_id, kind, status, title, body, host, vclass, severity, worker, finding_id, asset_id, created_at, updated_at`
+const huntNodeCols = `id, run_id, kind, status, title, body, host, vclass, severity, worker, model, finding_id, asset_id, created_at, updated_at`
 
 func scanNode(r rowScanner, h *HuntNode) error {
 	return r.Scan(&h.ID, &h.RunID, &h.Kind, &h.Status, &h.Title, &h.Body, &h.Host, &h.Class,
-		&h.Severity, &h.Worker, &h.FindingID, &h.AssetID, &h.CreatedAt, &h.UpdatedAt)
+		&h.Severity, &h.Worker, &h.Model, &h.FindingID, &h.AssetID, &h.CreatedAt, &h.UpdatedAt)
 }
 
 const huntEdgeCols = `id, run_id, from_id, to_id, kind, created_at`
@@ -556,9 +560,9 @@ func AddNode(in HuntNode) (*HuntNode, error) {
 	}
 	now := time.Now().UTC().Unix()
 	in.CreatedAt, in.UpdatedAt = now, now
-	err = c.exec(`INSERT INTO hunt_nodes (`+huntNodeCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	err = c.exec(`INSERT INTO hunt_nodes (`+huntNodeCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		in.ID, in.RunID, in.Kind, in.Status, in.Title, in.Body, in.Host, in.Class, in.Severity,
-		in.Worker, in.FindingID, in.AssetID, in.CreatedAt, in.UpdatedAt)
+		in.Worker, in.Model, in.FindingID, in.AssetID, in.CreatedAt, in.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -589,6 +593,7 @@ type HuntNodeEdit struct {
 	Body      *string
 	Severity  *string
 	Worker    *string
+	Model     *string
 	FindingID *int64
 	AssetID   *string
 }
@@ -617,6 +622,10 @@ func UpdateNode(id string, e HuntNodeEdit) error {
 	if e.Worker != nil {
 		sets = append(sets, "worker = ?")
 		args = append(args, strings.TrimSpace(*e.Worker))
+	}
+	if e.Model != nil {
+		sets = append(sets, "model = ?")
+		args = append(args, strings.TrimSpace(*e.Model))
 	}
 	if e.FindingID != nil {
 		sets = append(sets, "finding_id = ?")

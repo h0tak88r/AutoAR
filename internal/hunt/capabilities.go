@@ -37,6 +37,8 @@ const (
 	CapGmailRead       = "gmail_read"
 	CapGmailCreateAcct = "gmail_create_account"
 	CapTempNumber      = "temp_number"
+	CapInterceptor     = "interceptor"
+	CapChromeExt       = "chrome_extension"
 )
 
 // Capability describes one connector the engine can expose to a worker.
@@ -65,6 +67,8 @@ var capabilities = []Capability{
 	{CapGmailRead, "Gmail (read)", "Read a connected mailbox for verification codes and confirmation links.", false, true, false},
 	{CapGmailCreateAcct, "Gmail (create account)", "Provision the handful of test accounts (attacker/victim/admin) authorized IDOR/ATO testing needs via the target's normal signup flow, using a connected mailbox for verification. Gated: operator approval + in-scope + a hard cap of 5 per target/run.", true, true, true},
 	{CapTempNumber, "Temp phone number", "Buy a temporary phone number for SMS verification.", true, true, false},
+	{CapInterceptor, "Interceptor", "Route traffic through an intercepting proxy (Caido, Burp Suite) for deeper request analysis.", false, true, false},
+	{CapChromeExt, "Chrome extension", "Connect the operator's Chrome browser via the Claude-in-Chrome or Batch Write extension for OAuth flows and authenticated browsing.", false, true, false},
 }
 
 // Capabilities returns a copy of the connector catalog.

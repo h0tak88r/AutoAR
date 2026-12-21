@@ -679,6 +679,9 @@ func SetupAPI() *gin.Engine {
 			hunts.PATCH("/runs/:id/inputs/:iid", apiHuntSetInput)
 			hunts.DELETE("/runs/:id/inputs/:iid", apiHuntDeleteInput)
 		}
+		apiGroup.GET("/hunt/connectors", auth, apiHuntListConnectors)
+		apiGroup.POST("/hunt/connectors", auth, requireAdmin(), apiHuntSaveConnector)
+		apiGroup.DELETE("/hunt/connectors/:id", auth, requireAdmin(), apiHuntDeleteConnector)
 		// Asset graph (dual-graph layer 1): what exists on the target.
 		assets := apiGroup.Group("/assets/graph")
 		{

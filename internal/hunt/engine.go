@@ -59,15 +59,15 @@ type Models struct {
 	CyberFallback string
 }
 
-// DefaultModels is the roster from the engine plan: Opus orchestrator + proof,
-// a cheap worker model, Opus 4.6 for cyber-classifier fallback. The worker
-// value is a placeholder the subscription-rotation client resolves.
+// DefaultModels is the roster from the engine plan: Opus (via admin subscription)
+// orchestrates and proves; DeepSeek V4.1 Flash does the cheap high-volume
+// worker checks; Opus 4.6 handles cyber-classifier refusal fallback.
 func DefaultModels() Models {
 	return Models{
-		Planner:       "claude-opus-5-5",
-		Worker:        "subscription:rotate",
-		Validator:     "claude-opus-5-5",
-		Compactor:     "subscription:rotate",
+		Planner:       "subscription:claude-opus+mythos",
+		Worker:        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+		Validator:     "subscription:claude-opus+mythos",
+		Compactor:     "deepseek-ai/DeepSeek-V4.1-Flash-1214",
 		CyberFallback: "claude-opus-4-6",
 	}
 }

@@ -7,9 +7,11 @@ package api
 // are open to any authenticated user.
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -357,5 +359,74 @@ func apiHuntDeleteInput(c *gin.Context) {
 		return
 	}
 	audit(c, "hunt.input.delete", c.Param("iid"), "")
+	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
+}
+
+// ── Hunt connector configuration ──
+
+const connectorSettingPrefix = "hunt_conn_"
+
+type ConnectorConfig struct {
+	ID          string            `json:"id"`
+	Label       string            `json:"label"`
+	Kind        string            `json:"kind"`
+	Endpoint    string            `json:"endpoint,omitempty"`
+	AuthToken   string            `json:"auth_token,omitempty"`
+	Extra       map[string]string `json:"extra,omitempty"`
+	Enabled     bool              `json:"enabled"`
+	Description string            `json:"description,omitempty"`
+}
+
+func apiHuntListConnectors(c *gin.Context) {
+	all, err := db.GetAllSettings()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	var out []ConnectorConfig
+	for k, v := range all {
+		if !strings.HasPrefix(k, connectorSettingPrefix) {
+			continue
+		}
+		var cc ConnectorConfig
+		if json.Unmarshal([]byte(v), &cc) == nil {
+			out = append(out, cc)
+		}
+	}
+	caps := hunt.Capabilities()
+	c.JSON(http.StatusOK, gin.H{"connectors": out, "capabilities": caps})
+}
+
+func apiHuntSaveConnector(c *gin.Context) {
+	var cc ConnectorConfig
+	if err := c.ShouldBindJSON(&cc); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	cc.ID = strings.TrimSpace(cc.ID)
+	if cc.ID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id is required"})
+		return
+	}
+	raw, _ := json.Marshal(cc)
+	if err := db.SetSetting(connectorSettingPrefix+cc.ID, string(raw)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	audit(c, "hunt.connector.save", cc.ID, cc.Kind)
+	c.JSON(http.StatusOK, gin.H{"status": "saved", "connector": cc})
+}
+
+func apiHuntDeleteConnector(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "id required"})
+		return
+	}
+	if err := db.SetSetting(connectorSettingPrefix+id, ""); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	audit(c, "hunt.connector.delete", id, "")
 	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
 }
