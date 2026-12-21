@@ -394,10 +394,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + retest_finding (the retester)
 	// + knowledge_pack reference tool
 	// + binary_recon (static binary recon MVP)
-	// + fix_pr (remediation fix-PR drafter) = 49.
+	// + fix_pr (remediation fix-PR drafter)
+	// + captcha_bypass_test (CAPTCHA enforcement tester) = 50.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 49 {
-		t.Errorf("advertised tools = %d, want 49", len(mcpTools))
+	if len(mcpTools) != 50 {
+		t.Errorf("advertised tools = %d, want 50", len(mcpTools))
 	}
 }
 
