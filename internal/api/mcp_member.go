@@ -82,6 +82,7 @@ var mcpAdminOnlyTools = map[string]string{
 	"admin":            "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
 	"report_templates": "report template edits (admin-only per the dashboard policy)",
 	"fix_pr":           "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
+	"submit_finding":   "files a report to YWH/BC/Intigriti on the operator's behalf using the Settings submission token (gated, confirm-required)",
 }
 
 type mcpMemberToken struct {

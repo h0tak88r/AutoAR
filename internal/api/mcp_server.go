@@ -32,9 +32,10 @@ import (
 // Streamable-HTTP transport, stateless subset: every POST /mcp carries one
 // JSON-RPC 2.0 message and gets one JSON response. Auth is a dedicated
 // bearer token (settings: mcp_token) — rotated from the admin API; it grants
-// read + whitelisted launch actions ONLY. By design there is no submission
-// tool and no shell: the human-only-submission rule is enforced by the tool
-// surface itself.
+// read + whitelisted launch actions ONLY. There is no shell. The one tool that
+// files a report externally (submit_finding) is admin-only and gated: it never
+// auto-submits — every call must carry confirm=true — so the
+// human-decides-every-submission rule stays enforced by the tool surface.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const mcpTokenKey = "mcp_token"
@@ -306,6 +307,14 @@ var mcpTools = []mcpTool{
 			"platform": strProp("h1 | bc | ywh filter (action=submissions)"),
 			"status":   strProp("status filter (action=submissions)"),
 		}, "action")},
+	{Name: "submit_finding",
+		Description: "Admin-only, gated one-click submission of a finding to YesWeHack, Bugcrowd or Intigriti via that platform's researcher API, using the admin-configured submission token in Settings (YWH_SUBMIT_API_TOKEN / BUGCROWD_SUBMIT_API_TOKEN / INTIGRITI_SUBMIT_API_TOKEN, each a {file:...}/{env:...} reference resolved only at submit time — the raw token is never stored, logged or returned). Submitting files the report on the operator's behalf, so this NEVER auto-submits: call once without confirm to see exactly what would be filed, then resend with confirm=true to actually submit. On success the report is recorded in the Submissions view and the finding is marked submitted. HackerOne is not here — it submits through the account-token flow. Returns a clear error when no token is configured or confirm is not set.",
+		InputSchema: obj(map[string]any{
+			"id":       intProp("finding id to submit"),
+			"platform": strProp("ywh | bc | it (defaults to the finding's platform)"),
+			"program":  strProp("program handle to file against (defaults to the finding's program)"),
+			"confirm":  boolProp("must be true to actually submit — without it the call only previews and refuses"),
+		}, "id")},
 	{Name: "money",
 		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due).",
 		InputSchema: obj(map[string]any{
@@ -1291,6 +1300,14 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "sync_platform_reports":
 		results := syncPlatformReports()
 		return mcpText(mcpJSON(results))
+	case "submit_finding":
+		// Admin-only and gated: submitting externally sends on the operator's
+		// behalf. mcpToolAllowed already blocks members, but keep a hard guard
+		// here so no in-process path can reach it as a member.
+		if role != mcpRoleAdmin {
+			return mcpErr(fmt.Errorf("submit_finding is admin-only"))
+		}
+		return mcpSubmitFinding(args)
 	case "money_import_relay":
 		return mcpMoneyImportRelay(args["payload"])
 	case "money_import_qnb_statement":

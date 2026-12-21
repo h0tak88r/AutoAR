@@ -69,16 +69,21 @@ func TestMCPProtocol(t *testing.T) {
 		t.Errorf("serverInfo wrong: %v", res["serverInfo"])
 	}
 
-	// tools/list — the submission-free guarantee is structural: no tool name
-	// may contain submit.
+	// tools/list — the only submission-shaped tool allowed is submit_finding,
+	// and it must be admin-only and gated (classified in mcpAdminOnlyTools, never
+	// on the member allowlist; it refuses to file without confirm=true). Any
+	// OTHER submit/send_report/publish-named tool is still forbidden.
 	_, out = mcpCall(t, r, tok, "tools/list", map[string]any{}, 2)
 	tools := out["result"].(map[string]any)["tools"].([]any)
 	if len(tools) < 10 {
 		t.Errorf("tools/list returned %d tools", len(tools))
 	}
+	if _, ok := mcpAdminOnlyTools["submit_finding"]; !ok || mcpMemberTools["submit_finding"] {
+		t.Errorf("submit_finding must be classified admin-only and kept off the member allowlist")
+	}
 	for _, tl := range tools {
 		name := tl.(map[string]any)["name"].(string)
-		if containsSubmit(name) {
+		if containsSubmit(name) && name != "submit_finding" {
 			t.Errorf("tool %q violates the no-submission rule", name)
 		}
 		// Strict clients (Claude Code) drop the whole list on one bad schema:
@@ -397,10 +402,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + fix_pr (remediation fix-PR drafter)
 	// + captcha_bypass_test (CAPTCHA enforcement tester)
 	// + bulk_scan (per-platform docker sweep)
-	// + apk_recon (static APK recon) = 52.
+	// + apk_recon (static APK recon)
+	// + submit_finding (gated one-click submission) = 53.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 52 {
-		t.Errorf("advertised tools = %d, want 52", len(mcpTools))
+	if len(mcpTools) != 53 {
+		t.Errorf("advertised tools = %d, want 53", len(mcpTools))
 	}
 }
 
