@@ -13,9 +13,11 @@ async function renderPage(role, reportDetail) {
   const detail = { style: {}, innerHTML: '' };
   const payloads = [{ id: 'p1', name: 'support form', fire_count: 2, paused: false }];
   const reports = [{ id: 'r1', payload_id: 'p1', uri: 'https://app.example.com/x" onmouseover="alert(1)', created_at: 1765760400 }];
+  const escFn = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const window = {
     state: { _me: { role, username: role } },
     isAdminUser: () => role === 'admin',
+    esc: escFn,
     apiFetch: async (url) => {
       if (url.startsWith('/api/bxss/payloads')) return payloads;
       if (url.startsWith('/api/bxss/reports/')) return reportDetail;
@@ -26,7 +28,7 @@ async function renderPage(role, reportDetail) {
   const document = {
     getElementById: (id) => (id === 'view-blind-xss' ? view : id === 'bxss-report-detail' ? detail : null),
   };
-  vm.runInNewContext(src, { window, document, location: { origin: 'https://asm.example.com' }, console, setTimeout });
+  vm.runInNewContext(src, { window, document, location: { origin: 'https://asm.example.com' }, console, setTimeout, esc: escFn });
   await window.loadBlindXSSPage();
   return view.innerHTML;
 }

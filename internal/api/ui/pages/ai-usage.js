@@ -236,4 +236,5 @@
   }
 
   window.loadAIUsage = loadAIUsage;
+  window.AIUsagePage = { loadAIUsage, usd, compact, render };
 })();

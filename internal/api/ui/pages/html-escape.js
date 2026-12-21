@@ -17,6 +17,8 @@
  .replace(/</g, '&lt;');
  }
 
+ window.esc = esc;
+ window.escAttr = escAttr;
  window.HtmlEscapePage = {
  esc,
  escAttr,

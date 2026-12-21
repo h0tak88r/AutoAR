@@ -416,13 +416,13 @@ func formatStatusChange(platform string, prog db.CatalogProgram, oldStatus, newS
 	var emoji string
 	switch newStatus {
 	case "paused":
-		emoji = "⏸️"
+		emoji = "\u23F8\uFE0F"
 	case "active":
-		emoji = "▶️"
+		emoji = "\u25B6\uFE0F"
 	case "closed":
-		emoji = "🔒"
+		emoji = "\U0001F512"
 	default:
-		emoji = "🔄"
+		emoji = "\U0001F504"
 	}
 	return fmt.Sprintf("%s **[%s] Program %s → %s:** %s — %s", emoji, platform, oldStatus, newStatus, prog.Company, prog.URL)
 }

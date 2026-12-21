@@ -2,7 +2,7 @@
   'use strict';
 
   const ICONS = {
-    finding: '🔍', program: '📋', domain: '🌐', cve: '⚠️', scan: '📡',
+    finding: '\u{1F50D}', program: '\u{1F4CB}', domain: '\u{1F310}', cve: '\u26A0\uFE0F', scan: '\u{1F4E1}',
   };
 
   let overlay, input, resultsList, debounceTimer;
@@ -62,7 +62,7 @@
     }
     resultsList.innerHTML = items.map((r, i) =>
       `<a class="gs-item" href="${window.esc(r.link)}" data-idx="${i}">
-        <span class="gs-icon">${ICONS[r.kind] || '📄'}</span>
+        <span class="gs-icon">${ICONS[r.kind] || '\u{1F4C4}'}</span>
         <span class="gs-text">
           <span class="gs-title">${window.esc(r.title)}</span>
           <span class="gs-sub">${window.esc(r.sub || '')}</span>
