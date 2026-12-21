@@ -313,13 +313,14 @@ func huntRunsDB() (triageConn, error) {
 	huntRunsMu.Lock()
 	defer huntRunsMu.Unlock()
 	if huntRunsReadyOn != dbInstance {
+		// Migration: add asset_id column BEFORE schema loop runs the index
+		// on it. The ALTER is a no-op once the column exists.
+		_ = c.exec(`ALTER TABLE hunt_nodes ADD COLUMN asset_id TEXT NOT NULL DEFAULT ''`)
 		for _, q := range schema {
 			if err := c.exec(q); err != nil {
 				return nil, fmt.Errorf("hunt runs schema: %w", err)
 			}
 		}
-		// Migration: add asset_id column (dual-graph cross-layer link).
-		_ = c.exec(`ALTER TABLE hunt_nodes ADD COLUMN asset_id TEXT NOT NULL DEFAULT ''`)
 		huntRunsReadyOn = dbInstance
 	}
 	return c, nil

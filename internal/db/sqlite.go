@@ -506,6 +506,10 @@ func (s *SQLiteDB) InitSchema() error {
 	if _, idxErr := s.db.Exec(`CREATE INDEX IF NOT EXISTS scan_artifacts_r2_key_idx ON scan_artifacts (r2_key);`); idxErr != nil {
 		logger.GetLogger().Warnf("[WARN] Could not create scan artifact r2_key index: %v", idxErr)
 	}
+	// Migrate bbp_catalog_programs: add status column for pause/unpause tracking.
+	if _, merr := s.db.Exec(`ALTER TABLE bbp_catalog_programs ADD COLUMN status TEXT NOT NULL DEFAULT 'active'`); merr != nil && !strings.Contains(strings.ToLower(merr.Error()), "duplicate column") {
+		logger.GetLogger().Warnf("[WARN] Failed to add bbp_catalog_programs.status column: %v", merr)
+	}
 	if os.Getenv("AUTOAR_SILENT") != "true" {
 		logger.GetLogger().Info("[OK] Database schema initialized")
 	}
@@ -2703,15 +2707,20 @@ func sqliteUpsertCatalogProgram(q sqliteCatalogQ, c CatalogProgram) (int64, erro
 	if c.OffersBounty {
 		ob = 1
 	}
+	status := c.Status
+	if status == "" {
+		status = "active"
+	}
 	var id int64
 	err := q.QueryRow(`
-		INSERT INTO bbp_catalog_programs (source, company, handle, url, rewards, safe_harbor, offers_bounty, updated_at)
-		VALUES (?,?,?,?,?,?,?,datetime('now'))
+		INSERT INTO bbp_catalog_programs (source, company, handle, url, rewards, safe_harbor, offers_bounty, status, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,datetime('now'))
 		ON CONFLICT (source, handle) DO UPDATE SET
 			company=excluded.company, url=excluded.url, rewards=excluded.rewards,
-			safe_harbor=excluded.safe_harbor, offers_bounty=excluded.offers_bounty, updated_at=datetime('now')
+			safe_harbor=excluded.safe_harbor, offers_bounty=excluded.offers_bounty,
+			status=excluded.status, updated_at=datetime('now')
 		RETURNING id
-	`, c.Source, c.Company, c.Handle, c.URL, c.Rewards, c.SafeHarbor, ob).Scan(&id)
+	`, c.Source, c.Company, c.Handle, c.URL, c.Rewards, c.SafeHarbor, ob, status).Scan(&id)
 	return id, err
 }
 
@@ -2818,7 +2827,7 @@ func (s *SQLiteDB) tryCatalogSyncLock(owner string, ttl time.Duration) (func(), 
 func (s *SQLiteDB) SearchCatalogByKeyword(q string, limit int) ([]CatalogProgram, error) {
 	q = escapeLike(q)
 	rows, err := s.db.Query(`
-		SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, updated_at
+		SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, status, updated_at
 		FROM bbp_catalog_programs
 		WHERE lower(company) LIKE '%'||lower(?)||'%' ESCAPE '\' OR lower(handle) LIKE '%'||lower(?)||'%' ESCAPE '\'
 		ORDER BY offers_bounty DESC, company LIMIT ?
@@ -2831,7 +2840,7 @@ func (s *SQLiteDB) SearchCatalogByKeyword(q string, limit int) ([]CatalogProgram
 	for rows.Next() {
 		var c CatalogProgram
 		var ob int
-		if err := rows.Scan(&c.ID, &c.Source, &c.Company, &c.Handle, &c.URL, &c.Rewards, &c.SafeHarbor, &ob, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Source, &c.Company, &c.Handle, &c.URL, &c.Rewards, &c.SafeHarbor, &ob, &c.Status, &c.UpdatedAt); err != nil {
 			continue
 		}
 		c.OffersBounty = ob != 0
@@ -2855,7 +2864,7 @@ func (s *SQLiteDB) SearchCatalogByDomain(q string, limit int) ([]CatalogDomainMa
 	}
 	args = append(args, limit)
 	rows, err := s.db.Query(`
-		SELECT p.id, p.source, p.company, p.handle, p.url, p.rewards, p.safe_harbor, p.offers_bounty, p.updated_at,
+		SELECT p.id, p.source, p.company, p.handle, p.url, p.rewards, p.safe_harbor, p.offers_bounty, p.status, p.updated_at,
 		       d.domain, d.in_scope
 		FROM bbp_catalog_domains d JOIN bbp_catalog_programs p ON d.program_id = p.id
 		WHERE lower(d.domain) IN (?`+strings.Repeat(",?", len(cands)-1)+`)
@@ -2869,12 +2878,34 @@ func (s *SQLiteDB) SearchCatalogByDomain(q string, limit int) ([]CatalogDomainMa
 	for rows.Next() {
 		var m CatalogDomainMatch
 		var ob, in int
-		if err := rows.Scan(&m.ID, &m.Source, &m.Company, &m.Handle, &m.URL, &m.Rewards, &m.SafeHarbor, &ob, &m.UpdatedAt, &m.MatchedDomain, &in); err != nil {
+		if err := rows.Scan(&m.ID, &m.Source, &m.Company, &m.Handle, &m.URL, &m.Rewards, &m.SafeHarbor, &ob, &m.Status, &m.UpdatedAt, &m.MatchedDomain, &in); err != nil {
 			continue
 		}
 		m.OffersBounty = ob != 0
 		m.InScope = in != 0
 		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteDB) CatalogProgramsBySource(source string) (map[string]CatalogProgram, error) {
+	rows, err := s.db.Query(`
+		SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, status, updated_at
+		FROM bbp_catalog_programs WHERE source = ?
+	`, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]CatalogProgram{}
+	for rows.Next() {
+		var c CatalogProgram
+		var ob int
+		if err := rows.Scan(&c.ID, &c.Source, &c.Company, &c.Handle, &c.URL, &c.Rewards, &c.SafeHarbor, &ob, &c.Status, &c.UpdatedAt); err != nil {
+			continue
+		}
+		c.OffersBounty = ob != 0
+		out[c.Handle] = c
 	}
 	return out, rows.Err()
 }

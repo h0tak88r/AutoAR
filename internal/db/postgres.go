@@ -614,6 +614,8 @@ func (p *PostgresDB) InitSchema() error {
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_accounts ADD COLUMN IF NOT EXISTS money_share INTEGER NOT NULL DEFAULT 100`)
 	// Migrate users: per-user session revocation cutoff (unix seconds).
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_valid_after BIGINT NOT NULL DEFAULT 0`)
+	// Migrate bbp_catalog_programs: add status column for pause/unpause tracking.
+	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_catalog_programs ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`)
 
 	// Deduplicate legacy artifact rows before enforcing uniqueness.
 	_, _ = p.pool.Exec(p.ctx, `
@@ -2678,15 +2680,20 @@ type pgCatalogQ interface {
 }
 
 func pgUpsertCatalogProgram(ctx context.Context, q pgCatalogQ, c CatalogProgram) (int64, error) {
+	status := c.Status
+	if status == "" {
+		status = "active"
+	}
 	var id int64
 	err := q.QueryRow(ctx, `
-		INSERT INTO bbp_catalog_programs (source, company, handle, url, rewards, safe_harbor, offers_bounty, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+		INSERT INTO bbp_catalog_programs (source, company, handle, url, rewards, safe_harbor, offers_bounty, status, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
 		ON CONFLICT (source, handle) DO UPDATE SET
 			company = EXCLUDED.company, url = EXCLUDED.url, rewards = EXCLUDED.rewards,
-			safe_harbor = EXCLUDED.safe_harbor, offers_bounty = EXCLUDED.offers_bounty, updated_at = NOW()
+			safe_harbor = EXCLUDED.safe_harbor, offers_bounty = EXCLUDED.offers_bounty,
+			status = EXCLUDED.status, updated_at = NOW()
 		RETURNING id
-	`, c.Source, c.Company, c.Handle, c.URL, c.Rewards, c.SafeHarbor, c.OffersBounty).Scan(&id)
+	`, c.Source, c.Company, c.Handle, c.URL, c.Rewards, c.SafeHarbor, c.OffersBounty, status).Scan(&id)
 	return id, err
 }
 
@@ -2797,7 +2804,7 @@ func (p *PostgresDB) tryCatalogSyncLock(owner string, ttl time.Duration) (func()
 
 func (p *PostgresDB) SearchCatalogByKeyword(q string, limit int) ([]CatalogProgram, error) {
 	rows, err := p.pool.Query(p.ctx, `
-		SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, updated_at
+		SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, status, updated_at
 		FROM bbp_catalog_programs
 		WHERE company ILIKE '%'||$1||'%' ESCAPE '\' OR handle ILIKE '%'||$1||'%' ESCAPE '\'
 		ORDER BY offers_bounty DESC, company LIMIT $2
@@ -2809,7 +2816,7 @@ func (p *PostgresDB) SearchCatalogByKeyword(q string, limit int) ([]CatalogProgr
 	var out []CatalogProgram
 	for rows.Next() {
 		var c CatalogProgram
-		if err := rows.Scan(&c.ID, &c.Source, &c.Company, &c.Handle, &c.URL, &c.Rewards, &c.SafeHarbor, &c.OffersBounty, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Source, &c.Company, &c.Handle, &c.URL, &c.Rewards, &c.SafeHarbor, &c.OffersBounty, &c.Status, &c.UpdatedAt); err != nil {
 			continue
 		}
 		out = append(out, c)
@@ -2827,7 +2834,7 @@ func (p *PostgresDB) SearchCatalogByDomain(q string, limit int) ([]CatalogDomain
 		return nil, nil
 	}
 	rows, err := p.pool.Query(p.ctx, `
-		SELECT p.id, p.source, p.company, p.handle, p.url, p.rewards, p.safe_harbor, p.offers_bounty, p.updated_at,
+		SELECT p.id, p.source, p.company, p.handle, p.url, p.rewards, p.safe_harbor, p.offers_bounty, p.status, p.updated_at,
 		       d.domain, d.in_scope
 		FROM bbp_catalog_domains d JOIN bbp_catalog_programs p ON d.program_id = p.id
 		WHERE lower(d.domain) = ANY($1)
@@ -2840,10 +2847,30 @@ func (p *PostgresDB) SearchCatalogByDomain(q string, limit int) ([]CatalogDomain
 	var out []CatalogDomainMatch
 	for rows.Next() {
 		var m CatalogDomainMatch
-		if err := rows.Scan(&m.ID, &m.Source, &m.Company, &m.Handle, &m.URL, &m.Rewards, &m.SafeHarbor, &m.OffersBounty, &m.UpdatedAt, &m.MatchedDomain, &m.InScope); err != nil {
+		if err := rows.Scan(&m.ID, &m.Source, &m.Company, &m.Handle, &m.URL, &m.Rewards, &m.SafeHarbor, &m.OffersBounty, &m.Status, &m.UpdatedAt, &m.MatchedDomain, &m.InScope); err != nil {
 			continue
 		}
 		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresDB) CatalogProgramsBySource(source string) (map[string]CatalogProgram, error) {
+	rows, err := p.pool.Query(p.ctx, `
+		SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, status, updated_at
+		FROM bbp_catalog_programs WHERE source = $1
+	`, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]CatalogProgram{}
+	for rows.Next() {
+		var c CatalogProgram
+		if err := rows.Scan(&c.ID, &c.Source, &c.Company, &c.Handle, &c.URL, &c.Rewards, &c.SafeHarbor, &c.OffersBounty, &c.Status, &c.UpdatedAt); err != nil {
+			continue
+		}
+		out[c.Handle] = c
 	}
 	return out, rows.Err()
 }

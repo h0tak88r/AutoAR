@@ -29,29 +29,80 @@ var (
 	scopeWorkers = 4
 )
 
+// ProgramWithStatus wraps a bbscope ProgramData with the platform status.
+type ProgramWithStatus struct {
+	scope.ProgramData
+	Status string // active, paused, closed, draft
+}
+
+// intigritiStatus maps the API's statusId to a human-readable status.
+func intigritiStatus(rec gjson.Result) string {
+	if v := rec.Get("status.value"); v.Exists() {
+		switch strings.ToLower(v.String()) {
+		case "open", "running":
+			return "active"
+		case "suspended", "paused":
+			return "paused"
+		case "closed":
+			return "closed"
+		case "draft":
+			return "draft"
+		}
+	}
+	switch rec.Get("statusId").Int() {
+	case 1:
+		return "draft"
+	case 2:
+		return "active"
+	case 3:
+		return "paused"
+	case 4:
+		return "closed"
+	}
+	return "active"
+}
+
+// ProgramsWithStatus returns programs with their platform status.
+func ProgramsWithStatus(token string) ([]ProgramWithStatus, error) {
+	pds, statuses, err := programsInternal(token)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProgramWithStatus, len(pds))
+	for i, pd := range pds {
+		out[i] = ProgramWithStatus{ProgramData: pd, Status: statuses[i]}
+	}
+	return out, nil
+}
+
 // Programs returns every program the token can see (bounty and VDP), each with
 // its in/out-of-scope assets.
 func Programs(token string) ([]scope.ProgramData, error) {
+	pds, _, err := programsInternal(token)
+	return pds, err
+}
+
+func programsInternal(token string) ([]scope.ProgramData, []string, error) {
 	if strings.TrimSpace(token) == "" {
-		return nil, errors.New("intigriti: empty token")
+		return nil, nil, errors.New("intigriti: empty token")
 	}
 	client := &http.Client{Timeout: 30 * time.Second, Transport: Transport}
 
 	// 1. The program list, paginated (no status filter — the account check
 	// uses the same unfiltered endpoint).
-	type prog struct{ id, url string }
+	type prog struct{ id, url, status string }
 	var progs []prog
 	offset, limit := 0, 500
 	for {
-		body, status, err := get(client, token, fmt.Sprintf("%s/external/researcher/v1/programs?limit=%d&offset=%d", APIBase, limit, offset))
+		body, httpStatus, err := get(client, token, fmt.Sprintf("%s/external/researcher/v1/programs?limit=%d&offset=%d", APIBase, limit, offset))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if status == http.StatusUnauthorized {
-			return nil, errors.New("intigriti: token rejected (401)")
+		if httpStatus == http.StatusUnauthorized {
+			return nil, nil, errors.New("intigriti: token rejected (401)")
 		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("intigriti programs list: HTTP %d", status)
+		if httpStatus != http.StatusOK {
+			return nil, nil, fmt.Errorf("intigriti programs list: HTTP %d", httpStatus)
 		}
 		total := int(gjson.Get(body, "maxCount").Int())
 		recs := gjson.Get(body, "records").Array()
@@ -60,7 +111,7 @@ func Programs(token string) ([]scope.ProgramData, error) {
 		}
 		for _, r := range recs {
 			if id := r.Get("id").String(); id != "" {
-				progs = append(progs, prog{id: id, url: programURL(r)})
+				progs = append(progs, prog{id: id, url: programURL(r), status: intigritiStatus(r)})
 			}
 		}
 		offset += len(recs)
@@ -99,15 +150,17 @@ func Programs(token string) ([]scope.ProgramData, error) {
 	// Keep only the programs whose scope resolved; a few failures don't sink
 	// the whole sync (the list already succeeded).
 	var result []scope.ProgramData
-	for _, pd := range out {
+	var statuses []string
+	for i, pd := range out {
 		if pd.Url != "" {
 			result = append(result, pd)
+			statuses = append(statuses, progs[i].status)
 		}
 	}
 	if len(result) == 0 && firstErr != nil {
-		return nil, firstErr
+		return nil, nil, firstErr
 	}
-	return result, nil
+	return result, statuses, nil
 }
 
 // programScope fetches one program's in/out-of-scope assets.

@@ -265,6 +265,7 @@ type DB interface {
 	ClearCatalogSource(source string) error
 	SearchCatalogByKeyword(q string, limit int) ([]CatalogProgram, error)
 	SearchCatalogByDomain(q string, limit int) ([]CatalogDomainMatch, error)
+	CatalogProgramsBySource(source string) (map[string]CatalogProgram, error)
 	CatalogCounts() (programs int, domains int, err error)
 
 	// UpdateScanStats updates the counts for findings/files and errors.
@@ -342,6 +343,7 @@ type CatalogProgram struct {
 	Rewards      string    `json:"rewards"`
 	SafeHarbor   string    `json:"safe_harbor"`
 	OffersBounty bool      `json:"offers_bounty"`
+	Status       string    `json:"status"` // active, paused, closed, draft
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 

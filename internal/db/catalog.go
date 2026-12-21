@@ -277,6 +277,15 @@ func ReplaceCatalogSource(source string, progs []CatalogSourceProgram) error {
 	return nil
 }
 
+// CatalogProgramsBySource returns every program for a source, keyed by handle.
+// Used by the catalog sync to detect status changes before a replace.
+func CatalogProgramsBySource(source string) (map[string]CatalogProgram, error) {
+	if err := Init(); err != nil {
+		return nil, err
+	}
+	return dbInstance.CatalogProgramsBySource(source)
+}
+
 // CatalogSourceCount returns how many programs a source currently holds.
 func CatalogSourceCount(source string) (int, error) {
 	if err := Init(); err != nil {

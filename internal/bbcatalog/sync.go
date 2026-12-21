@@ -17,6 +17,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/intigriti"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	scopemod "github.com/h0tak88r/AutoAR/internal/scanner/scope"
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -213,8 +214,9 @@ func Sync() (SyncResult, error) {
 		// Buffer every account's fetch; only a source with real data is
 		// replaced, so a fully-expired platform keeps its last-known-good rows.
 		var buffered []bbscope.ProgramData
-		vis := map[string]map[string]bool{} // handle -> set of labels
-		complete := true                    // no enabled account failed or returned empty
+		statusByHandle := map[string]string{} // handle → platform status
+		vis := map[string]map[string]bool{}   // handle -> set of labels
+		complete := true                      // no enabled account failed or returned empty
 		for _, a := range accts {
 			if pl.code == "bc" {
 				// The account's Hacker API token (scope then comes from the
@@ -237,12 +239,32 @@ func Sync() (SyncResult, error) {
 				res.Errors = append(res.Errors, pl.code+"/"+a.Label+": skipped — "+detail+" (refresh this account to include its programs)")
 				continue
 			}
-			// BBPOnly:false includes vulnerability-disclosure (non-paying)
-			// programs in the catalog, not just paid bounties.
-			progs, err := scopemod.FetchScope(scopemod.Options{
-				Platform: pl.plat, Username: a.Username, Token: a.Token, Email: a.Email, Password: a.Password,
-				Categories: "all", Concurrency: 5, BBPOnly: false, IncludeOOS: true,
-			})
+
+			var progs []bbscope.ProgramData
+			var err error
+
+			if pl.code == "it" {
+				// Intigriti: use our own client to get status info.
+				pws, itErr := intigriti.ProgramsWithStatus(a.Token)
+				if itErr != nil {
+					err = itErr
+				} else {
+					for _, pw := range pws {
+						progs = append(progs, pw.ProgramData)
+						if h := handleFromURL(pw.Url); h != "" {
+							statusByHandle[h] = pw.Status
+						}
+					}
+				}
+			} else {
+				// BBPOnly:false includes vulnerability-disclosure (non-paying)
+				// programs in the catalog, not just paid bounties.
+				progs, err = scopemod.FetchScope(scopemod.Options{
+					Platform: pl.plat, Username: a.Username, Token: a.Token, Email: a.Email, Password: a.Password,
+					Categories: "all", Concurrency: 5, BBPOnly: false, IncludeOOS: true,
+				})
+			}
+
 			if err != nil {
 				complete = false
 				res.Errors = append(res.Errors, pl.code+"/"+a.Label+": "+err.Error())
@@ -280,7 +302,8 @@ func Sync() (SyncResult, error) {
 		if len(buffered) == 0 {
 			continue
 		}
-		if replaceSource(pl.code, platformCatalogPrograms(buffered), &res) && complete {
+		catalogList := platformCatalogProgramsWithStatus(buffered, statusByHandle)
+		if replaceSourceWithNotify(pl.code, catalogList, &res) && complete {
 			// The raw inventory is replaced only when the exact same platform
 			// result passed the catalog shrink guard AND every enabled account
 			// succeeded. A partial multi-account fetch may still refresh the web
@@ -295,6 +318,13 @@ func Sync() (SyncResult, error) {
 // platformCatalogPrograms turns bbscope programs into catalog rows, merging
 // duplicates (the same program seen by several accounts) by handle.
 func platformCatalogPrograms(buffered []bbscope.ProgramData) []db.CatalogSourceProgram {
+	return platformCatalogProgramsWithStatus(buffered, nil)
+}
+
+// platformCatalogProgramsWithStatus is like platformCatalogPrograms but applies
+// per-handle status from statusByHandle (Intigriti provides real status;
+// bbscope platforms default to "active").
+func platformCatalogProgramsWithStatus(buffered []bbscope.ProgramData, statusByHandle map[string]string) []db.CatalogSourceProgram {
 	idx := map[string]int{}
 	var list []db.CatalogSourceProgram
 	for _, pd := range buffered {
@@ -310,13 +340,110 @@ func platformCatalogPrograms(buffered []bbscope.ProgramData) []db.CatalogSourceP
 			list[i].Domains = mergeCatalogDomains(list[i].Domains, doms)
 			continue
 		}
+		status := "active"
+		if statusByHandle != nil {
+			if s, ok := statusByHandle[handle]; ok && s != "" {
+				status = s
+			}
+		}
 		idx[handle] = len(list)
 		list = append(list, db.CatalogSourceProgram{
-			Program: db.CatalogProgram{Company: titleize(handle), Handle: handle, URL: scopemod.PublicProgramURL(pd.Url), OffersBounty: true},
+			Program: db.CatalogProgram{Company: titleize(handle), Handle: handle, URL: scopemod.PublicProgramURL(pd.Url), OffersBounty: true, Status: status},
 			Domains: doms,
 		})
 	}
 	return list
+}
+
+// replaceSourceWithNotify wraps replaceSource with change detection: it
+// snapshots old programs, runs the replace, then sends Discord notifications
+// for any status changes (paused/unpaused), new programs, or removed programs.
+func replaceSourceWithNotify(code string, list []db.CatalogSourceProgram, res *SyncResult) bool {
+	old, err := db.CatalogProgramsBySource(code)
+	if err != nil {
+		logger.GetLogger().Warnf("[CATALOG-SYNC] could not snapshot %s for change detection: %v", code, err)
+		old = nil
+	}
+
+	ok := replaceSource(code, list, res)
+	if !ok || old == nil {
+		return ok
+	}
+
+	newByHandle := map[string]db.CatalogSourceProgram{}
+	for _, p := range list {
+		newByHandle[p.Program.Handle] = p
+	}
+
+	var msgs []string
+	platformName := platformDisplayName(code)
+
+	// Detect status changes and new programs.
+	for handle, sp := range newByHandle {
+		newStatus := sp.Program.Status
+		if newStatus == "" {
+			newStatus = "active"
+		}
+		if oldProg, existed := old[handle]; existed {
+			oldStatus := oldProg.Status
+			if oldStatus == "" {
+				oldStatus = "active"
+			}
+			if oldStatus != newStatus {
+				msgs = append(msgs, formatStatusChange(platformName, sp.Program, oldStatus, newStatus))
+			}
+		} else {
+			msgs = append(msgs, fmt.Sprintf("**[%s] New program:** %s — %s", platformName, sp.Program.Company, sp.Program.URL))
+		}
+	}
+
+	// Detect removed programs.
+	for handle, oldProg := range old {
+		if _, stillExists := newByHandle[handle]; !stillExists {
+			msgs = append(msgs, fmt.Sprintf("**[%s] Program removed:** %s — %s", platformName, oldProg.Company, oldProg.URL))
+		}
+	}
+
+	for _, msg := range msgs {
+		logger.GetLogger().Infof("[CATALOG-SYNC] %s", msg)
+		utils.SendMonitorWebhook(msg)
+	}
+
+	return ok
+}
+
+func formatStatusChange(platform string, prog db.CatalogProgram, oldStatus, newStatus string) string {
+	var emoji string
+	switch newStatus {
+	case "paused":
+		emoji = "⏸️"
+	case "active":
+		emoji = "▶️"
+	case "closed":
+		emoji = "🔒"
+	default:
+		emoji = "🔄"
+	}
+	return fmt.Sprintf("%s **[%s] Program %s → %s:** %s — %s", emoji, platform, oldStatus, newStatus, prog.Company, prog.URL)
+}
+
+func platformDisplayName(code string) string {
+	switch code {
+	case "h1":
+		return "HackerOne"
+	case "bc":
+		return "Bugcrowd"
+	case "it":
+		return "Intigriti"
+	case "ywh":
+		return "YesWeHack"
+	case "as93":
+		return "AS93"
+	case "bbsa":
+		return "BugBountySA"
+	default:
+		return strings.ToUpper(code)
+	}
 }
 
 // platformProgramScopeAssets consumes the raw bbscope scope elements BEFORE
