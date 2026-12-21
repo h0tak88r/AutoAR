@@ -811,8 +811,32 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 	if err != nil {
 		return err
 	}
-	if f, err := GetFinding(id); err != nil || f == nil {
+	cur, err := GetFinding(id)
+	if err != nil || cur == nil {
 		return ErrFindingNotFound
+	}
+	// PoC-gated severity. Only an edit that actually touches the gate-relevant
+	// fields is checked — labeling a finding High/Critical or reportable, or
+	// removing its proof — so editing notes / report / owner on an existing
+	// finding is never blocked by a severity it already had.
+	if e.Severity != nil || e.Status != nil || e.Evidence != nil || e.PocRef != nil {
+		resSeverity, resStatus := cur.Severity, cur.Status
+		resEvidence, resPoc := cur.Evidence, cur.PocRef
+		if e.Severity != nil {
+			resSeverity = strings.ToLower(strings.TrimSpace(*e.Severity))
+		}
+		if e.Status != nil {
+			resStatus = strings.TrimSpace(*e.Status)
+		}
+		if e.Evidence != nil {
+			resEvidence = strings.TrimSpace(*e.Evidence)
+		}
+		if e.PocRef != nil {
+			resPoc = strings.TrimSpace(*e.PocRef)
+		}
+		if err := CheckPoCGate(resSeverity, resStatus, resEvidence, resPoc); err != nil {
+			return err
+		}
 	}
 	set("updated_at", time.Now().UTC().Unix())
 	args = append(args, id)

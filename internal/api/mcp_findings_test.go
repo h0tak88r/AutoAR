@@ -65,7 +65,8 @@ func TestMCPFindingsFullCRUD(t *testing.T) {
 	withTestSQLite(t)
 	out := mcpOK(t, mcpCallTool("create_finding", map[string]any{"title": "SSRF in /fetch", "host": "api.acme.com",
 		"severity": "HIGH", "cvss": float64(8.6), "cve": "cve-2026-1", "matched_at": "https://api.acme.com/fetch?u=",
-		"notes": "found by hand", "report_md": "## SSRF"}))
+		"notes": "found by hand", "report_md": "## SSRF",
+		"request": "GET /fetch?u=http://169.254.169.254/ HTTP/1.1\r\nHost: api.acme.com\r\n\r\n", "response": "HTTP/1.1 200 OK\r\n\r\niam-role creds"}))
 	var id int64
 	fmt.Sscanf(out, "created finding #%d", &id)
 	f, err := db.GetFinding(id)

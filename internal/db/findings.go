@@ -52,6 +52,12 @@ type Finding struct {
 	// handle). "" = unassigned. Set from the Findings grid; group/filter on it.
 	Owner string `json:"owner,omitempty"`
 
+	// ReproductionCount is how many times a retest has reproduced this finding,
+	// summed across every retest run (see finding_retests). 0 = never retested,
+	// or every retest failed to reproduce it (a fixed finding stays at its old
+	// total). The per-run attempts/reproduced split lives on the retest record.
+	ReproductionCount int64 `json:"reproduction_count"`
+
 	// ProgramMatch says how Program was found for a scan hit: in / out /
 	// paused (the catalog lists the host or a covering wildcard), related
 	// (only the root domain is listed — the host is not explicitly in
@@ -146,7 +152,7 @@ type FindingFilter struct {
 	ExcludePrivate bool
 }
 
-const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner`
+const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner, f.reproduction_count`
 
 // The AI review joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
@@ -183,9 +189,9 @@ const findingUnreviewedCond = `f.status = 'discovered' AND COALESCE(t.human_verd
 // ClosedFindingStatuses are the "not pursuing" outcomes the dashboard hides
 // by default: they stay in the table so a scan that sees the hit again
 // keeps it closed instead of reporting it as new.
-var ClosedFindingStatuses = []string{"rejected", "dup", "wontfix"}
+var ClosedFindingStatuses = []string{"rejected", "dup", "wontfix", "fixed"}
 
-const closedStatusList = `'rejected','dup','wontfix'`
+const closedStatusList = `'rejected','dup','wontfix','fixed'`
 
 // findingAIErrorCond is an untouched finding whose AI review failed.
 const findingAIErrorCond = `f.status = 'discovered' AND t.status = 'error' AND COALESCE(t.human_verdict, '') = ''`
@@ -220,6 +226,7 @@ func findingStageExpr() string {
 	v := "(" + findingEffectiveVerdict + ")"
 	return `CASE
 		WHEN f.status IN ('submitted', 'resolved', 'dup', 'wontfix') THEN 'reported'
+		WHEN f.status = 'fixed' THEN 'not_reportable'
 		WHEN ` + v + ` IN ('false_positive', 'needs_more_impact') THEN 'not_reportable'
 		WHEN (` + findingReportableCond + `) OR ` + v + ` IN ('true_positive', 'likely') THEN 'reportable'
 		ELSE 'not_reviewed' END`
@@ -250,7 +257,8 @@ var findingSchema = []string{
 		matched_at TEXT NOT NULL DEFAULT '',
 		evidence TEXT NOT NULL DEFAULT '',
 		last_seen BIGINT NOT NULL DEFAULT 0,
-		remind_at BIGINT NOT NULL DEFAULT 0
+		remind_at BIGINT NOT NULL DEFAULT 0,
+		reproduction_count BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status)`,
 	`CREATE INDEX IF NOT EXISTS idx_findings_updated ON findings(updated_at)`,
@@ -287,7 +295,8 @@ var findingSchemaSQLite = []string{
 		matched_at TEXT NOT NULL DEFAULT '',
 		evidence TEXT NOT NULL DEFAULT '',
 		last_seen BIGINT NOT NULL DEFAULT 0,
-		remind_at BIGINT NOT NULL DEFAULT 0
+		remind_at BIGINT NOT NULL DEFAULT 0,
+		reproduction_count BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status)`,
 	`CREATE INDEX IF NOT EXISTS idx_findings_updated ON findings(updated_at)`,
@@ -303,6 +312,7 @@ func findingsMigrate(c triageConn) {
 	_ = c.exec(`ALTER TABLE findings ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0`)
 	_ = c.exec(`ALTER TABLE findings ADD COLUMN remind_at BIGINT NOT NULL DEFAULT 0`)
 	_ = c.exec(`ALTER TABLE findings ADD COLUMN owner TEXT NOT NULL DEFAULT ''`)
+	_ = c.exec(`ALTER TABLE findings ADD COLUMN reproduction_count BIGINT NOT NULL DEFAULT 0`)
 	// One finding per scanner hit; manual findings (fkey '') are exempt.
 	_ = c.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_fkey ON findings(fkey) WHERE fkey <> ''`)
 	_ = c.exec(`CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id)`)
@@ -359,6 +369,10 @@ func findingDB() (triageConn, []string, error) {
 var ValidFindingStatuses = map[string]bool{
 	"discovered": true, "validated": true, "drafted": true, "approved": true,
 	"submitted": true, "resolved": true, "dup": true, "rejected": true, "wontfix": true,
+	// fixed: a retest confirmed the vulnerability no longer reproduces. A closed
+	// outcome — the finding stays in the table (so a re-scan does not reopen it)
+	// but drops out of the active view. See finding_retests / retest_finding.
+	"fixed": true,
 }
 
 // MaxFindingEvidence caps the stored evidence of one finding, in bytes.
@@ -397,6 +411,16 @@ func UpdateFindingStatus(id int64, status, reportRef, notes string) error {
 	}
 	if err := ValidReportRef(reportRef); err != nil {
 		return err
+	}
+	// PoC-gated severity: moving a finding into a reportable status needs proof.
+	if pocGatedStatuses[status] {
+		cur, err := GetFinding(id)
+		if err != nil || cur == nil {
+			return ErrFindingNotFound
+		}
+		if err := CheckPoCGate(cur.Severity, status, cur.Evidence, cur.PocRef); err != nil {
+			return err
+		}
 	}
 	c, _, err := findingDB()
 	if err != nil {
@@ -611,7 +635,7 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 	dest := []any{&f.ID, &f.Title, &f.CVE, &f.Host, &f.Program, &f.Platform,
 		&f.Severity, &f.CVSS, &f.Source, &f.Status, &f.ReportRef, &f.PocRef, &f.Notes, &f.ReportMD,
 		&f.FirstSeen, &f.UpdatedAt, &f.FKey, &f.ScanID, &f.Module, &f.TemplateID, &f.MatchedAt, &f.LastSeen,
-		&f.ProgramMatch, &f.RemindAt, &f.Owner, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
+		&f.ProgramMatch, &f.RemindAt, &f.Owner, &f.ReproductionCount, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
 		&ai.Scope, &ai.ScopeProgram, &ai.HumanVerdict, &ai.NotifiedAt, &ai.NotifyNote, &ai.Provider, &ai.Model,
 		&ai.ReplayStatus, &ai.UpdatedAt, &hasReport}
 	if detail {

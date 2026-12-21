@@ -52,7 +52,7 @@ var mcpMemberTools = map[string]bool{
 	"list_findings":   true, "get_finding": true, "create_finding": true, "update_finding": true,
 	"bulk_add_findings": true, "set_finding_label": true, "set_finding_reminder": true,
 	"import_scan_findings": true, "send_finding_to_discord": true, "write_finding_report": true,
-	"review_findings": true,
+	"review_findings": true, "retest_finding": true,
 	// scans
 	"list_scans": true, "scan_detail": true, "scan_results": true, "clientside_results": true,
 	"run_scan": true, "scan_control": true, "scope_check": true,

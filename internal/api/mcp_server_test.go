@@ -151,6 +151,7 @@ func TestMCPFindingsTools(t *testing.T) {
 		"name": "create_finding",
 		"arguments": map[string]any{
 			"title": "MCP test finding", "platform": "h1", "severity": "high", "host": "a.example.com",
+			"request": "GET /x HTTP/1.1\r\nHost: a.example.com\r\n\r\n", "response": "HTTP/1.1 200 OK\r\n\r\nproof",
 		},
 	}, 1)
 	res := out["result"].(map[string]any)
@@ -389,10 +390,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// then + report_templates + admin for full-platform MCP parity = 41,
 	// then + identity_diff (IDOR/BOLA/BFLA engine)
 	// + raw_http + race_http (smuggling + race engine)
-	// + captured_traffic (recording proxy) = 45.
+	// + captured_traffic (recording proxy)
+	// + retest_finding (the retester) = 46.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 45 {
-		t.Errorf("advertised tools = %d, want 45", len(mcpTools))
+	if len(mcpTools) != 46 {
+		t.Errorf("advertised tools = %d, want 46", len(mcpTools))
 	}
 }
 
