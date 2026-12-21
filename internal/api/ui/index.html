@@ -56,6 +56,9 @@
  </div>
 
  <nav class="sidebar-nav" aria-label="Primary navigation">
+ <div class="nav-pinned" id="nav-pinned">
+ <div class="nav-section-label"><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 2l-4 4-4-1.5L5.5 7 10 11.5l-5.5 7L6 20l7-5.5L17.5 19 20 16.5 18.5 12.5 22.5 8.5z"/></svg> Pinned</div>
+ </div>
  <div class="nav-section">
  <div class="nav-section-label">Command center</div>
  <div class="nav-item active" id="nav-overview" data-label="Overview">
@@ -78,10 +81,10 @@
  <span>AI Agent</span>
  </div>
 
- <a class="nav-item" id="nav-huntruns-ext" href="/ui/hunt/" data-label="Hunt Runs" style="text-decoration:none;color:inherit">
+ <div class="nav-item" id="nav-huntruns-ext" data-label="Hunt Runs" data-href="/ui/hunt/">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span>
  <span>Hunt Runs</span>
- </a>
+ </div>
 
  <div class="nav-item" id="nav-monitor" data-label="Monitor">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></span>
@@ -1505,6 +1508,7 @@
 <script defer src="/ui/pages/html-escape.js"></script>
 <script defer src="/ui/pages/app-core-actions.js"></script>
 <script defer src="/ui/pages/notifications.js"></script>
+<script defer src="/ui/pages/sidebar-customize.js"></script>
 
 <!-- Local auth: no external SDK needed -->
 <script defer src="/ui/app.js"></script>
