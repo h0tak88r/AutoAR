@@ -403,10 +403,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + captcha_bypass_test (CAPTCHA enforcement tester)
 	// + bulk_scan (per-platform docker sweep)
 	// + apk_recon (static APK recon)
-	// + submit_finding (gated one-click submission) = 53.
+	// + submit_finding (gated one-click submission)
+	// + waf_bypass (WAF-bypass PoC helper) = 54.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 53 {
-		t.Errorf("advertised tools = %d, want 53", len(mcpTools))
+	if len(mcpTools) != 54 {
+		t.Errorf("advertised tools = %d, want 54", len(mcpTools))
 	}
 }
 
