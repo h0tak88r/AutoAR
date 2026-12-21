@@ -524,10 +524,14 @@ func workerBrief(runID string, intent *db.HuntNode) string {
 			fmt.Fprintf(&b, "INSTRUCTIONS: %s\n", run.Instructions)
 		}
 		// Load test accounts for the target so the worker has credentials.
+		// Reveal secrets: the worker needs actual PATs/passwords to authenticate.
 		if accts, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Target: run.Target, Limit: 10}); err == nil && len(accts) > 0 {
 			b.WriteString("\nTEST ACCOUNTS (use these for authenticated testing):\n")
 			for _, a := range accts {
 				fmt.Fprintf(&b, "- Role: %s, Login: %s, Host: %s", a.Role, a.Login, a.Host)
+				if a.Secret != "" {
+					fmt.Fprintf(&b, ", Password/Secret: %s", a.Secret)
+				}
 				if a.Note != "" {
 					fmt.Fprintf(&b, " (%s)", a.Note)
 				}
