@@ -1,0 +1,136 @@
+package api
+
+// The `hunt_runs` MCP tool: the autonomous Hunt Run engine over MCP, so an
+// agent orchestrator or a teammate can list runs, read a run's state, and drive
+// its lifecycle — including the operator take-over resume.
+//
+// Operator take-over: when a run hits a bot-challenge / CAPTCHA it pauses itself
+// into the operator_needed state. The agent must NEVER try to solve or bypass
+// the challenge — a human solves it in a browser and then calls action=resume.
+// There is no "solve" action here by design.
+//
+// Member-allowed: Hunt Runs are a feature, and the dashboard's hunt routes are
+// open to any authenticated user (secrets/money/settings stay admin-only), so
+// this tool is on the member allowlist (see mcp_member.go) to match.
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+var mcpHuntRunsTool = mcpTool{
+	Name:        "hunt_runs",
+	Description: "Autonomous Hunt Runs: the operator-supervised engine that drives one scope-bound audit of a target. action=list (recent runs, each with its status and whether it is live) | status (one run by id: status, budget used/total, node counts, and — when the run paused for operator take-over — the latest operator-needed message) | start (launch a created or paused run in the background) | stop (pause a running run; resumable) | resume (continue a run that paused itself on a bot-challenge/CAPTCHA, AFTER a human has solved the challenge manually in a browser). The engine and the agent NEVER solve or bypass a bot-challenge — when a run is operator_needed a human solves it, then resume continues the run.",
+	InputSchema: obj(map[string]any{
+		"action": strProp("list | status | start | stop | resume"),
+		"id":     strProp("run id (status | start | stop | resume)"),
+		"limit":  intProp("max rows (action=list; default 50, max 200)"),
+	}, "action"),
+}
+
+func init() {
+	mcpTools = append(mcpTools, mcpHuntRunsTool)
+	mcpRoleTools["hunt_runs"] = mcpHuntRuns
+}
+
+// mcpHuntRuns handles the hunt_runs tool. role/actor/base beyond the member
+// allowlist that already gated the call are unused: hunt reads and controls are
+// the same for every role (as on the dashboard).
+func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
+	_ = db.Init()
+	action := strings.ToLower(argStr(args, "action"))
+	id := strings.TrimSpace(argStr(args, "id"))
+	switch action {
+	case "list":
+		limit := argInt(args, "limit", 50)
+		if limit <= 0 || limit > 200 {
+			limit = 50
+		}
+		runs, err := db.ListRuns(limit)
+		if err != nil {
+			return mcpErr(err)
+		}
+		type row struct {
+			*db.HuntRun
+			Live bool `json:"live"`
+		}
+		out := make([]row, 0, len(runs))
+		for _, r := range runs {
+			out = append(out, row{HuntRun: r, Live: huntSvc.IsRunning(r.ID)})
+		}
+		return mcpText(fmt.Sprintf("%d run(s):\n%s", len(out), mcpJSON(out)))
+
+	case "status":
+		if id == "" {
+			return mcpErr(fmt.Errorf("id is required (action=status)"))
+		}
+		run, err := db.GetRun(id)
+		if err != nil {
+			return mcpErr(err)
+		}
+		if run == nil {
+			return mcpErr(fmt.Errorf("run not found"))
+		}
+		nodes, _ := db.ListNodes(db.HuntNodeFilter{RunID: run.ID, Limit: 5000})
+		counts := map[string]int{}
+		for _, n := range nodes {
+			counts[n.Kind]++
+		}
+		res := map[string]any{"run": run, "live": huntSvc.IsRunning(run.ID), "counts": counts}
+		if run.Status == db.RunOperatorNeeded {
+			res["operator_needed"] = true
+			if msg := latestOperatorNeededMessage(nodes); msg != "" {
+				res["operator_message"] = msg
+			}
+		}
+		return mcpText(mcpJSON(res))
+
+	case "start", "resume":
+		if id == "" {
+			return mcpErr(fmt.Errorf("id is required (action=%s)", action))
+		}
+		run, err := db.GetRun(id)
+		if err != nil {
+			return mcpErr(err)
+		}
+		if run == nil {
+			return mcpErr(fmt.Errorf("run not found"))
+		}
+		if err := huntSvc.Start(id); err != nil {
+			return mcpErr(err)
+		}
+		auditActor(actor, "hunt.run."+action, id, run.Status)
+		verb := "started"
+		if action == "resume" {
+			verb = "resumed"
+		}
+		return mcpText(fmt.Sprintf("run %s %s", id, verb))
+
+	case "stop":
+		if id == "" {
+			return mcpErr(fmt.Errorf("id is required (action=stop)"))
+		}
+		if !huntSvc.Stop(id) {
+			return mcpText(fmt.Sprintf("run %s is not running", id))
+		}
+		auditActor(actor, "hunt.run.stop", id, "")
+		return mcpText(fmt.Sprintf("run %s stopping (paused, resumable)", id))
+
+	default:
+		return mcpErr(fmt.Errorf("hunt_runs: action must be one of list | status | start | stop | resume"))
+	}
+}
+
+// latestOperatorNeededMessage returns the body of the most recent
+// "operator needed" fact the engine wrote when it paused for a bot-challenge.
+func latestOperatorNeededMessage(nodes []*db.HuntNode) string {
+	msg := ""
+	for _, n := range nodes {
+		if n.Kind == db.NodeFact && strings.HasPrefix(n.Title, "operator needed:") && n.Body != "" {
+			msg = n.Body // nodes are oldest-first; keep the last match
+		}
+	}
+	return msg
+}

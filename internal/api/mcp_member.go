@@ -68,6 +68,10 @@ var mcpMemberTools = map[string]bool{
 	"knowledge_pack": true,
 	// static binary recon: reads an operator-supplied path, no secrets/money/settings
 	"binary_recon": true,
+	// autonomous Hunt Runs (a feature; dashboard hunt routes are member-open).
+	// Includes the operator take-over resume — a human solves the bot-challenge,
+	// the agent never does.
+	"hunt_runs": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every

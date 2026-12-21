@@ -40,6 +40,9 @@ type Service struct {
 	// is released), with the terminal status and any error. Used for tests and
 	// for post-run notification.
 	OnDone func(runID, status string, err error)
+	// OnOperatorNeeded, when set, is passed to each engine and fired when a run
+	// pauses for a human operator to solve a bot-challenge (operator take-over).
+	OnOperatorNeeded func(runID, message string)
 }
 
 // NewService builds a Service that runs at most maxConcurrent runs at once
@@ -91,6 +94,9 @@ func (s *Service) Start(runID string) error {
 		eng := s.newEngine("engine")
 		if eng.Logf == nil {
 			eng.Logf = s.Logf
+		}
+		if eng.OnOperatorNeeded == nil {
+			eng.OnOperatorNeeded = s.OnOperatorNeeded
 		}
 		status, err = eng.Run(ctx, runID)
 	}()
