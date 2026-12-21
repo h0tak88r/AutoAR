@@ -494,7 +494,7 @@
       renderGraph(g.nodes || [], g.edges || []);
       renderObservations(g.nodes || []);
       renderChecks(cov.coverage || []);
-      renderFindings(fnd.findings || []);
+      renderFindings(fnd.findings || [], fnd.candidates || []);
     } catch (e) { showErr(e.message); }
   }
 
@@ -555,9 +555,25 @@
     });
     $('#ct-checks').textContent = rows.length;
   }
-  function renderFindings(rows) {
+  function renderFindings(rows, candidates) {
     const tb = $('#findings-table tbody'); tb.innerHTML = '';
-    $('#findings-empty').classList.toggle('hide', rows.length);
+    const total = rows.length + (candidates ? candidates.length : 0);
+    $('#findings-empty').classList.toggle('hide', total);
+    // Show candidates first (awaiting validation)
+    if (candidates) candidates.forEach((c) => {
+      const tr = el('tr', 'fx-link candidate-row');
+      const sev = c.severity ? '<span class="sev-' + esc(c.severity) + '">' + esc(c.severity) + '</span>' : '—';
+      const st = c.status === 'queued' ? 'awaiting validation' : c.status === 'rejected' ? 'rejected' : c.status;
+      const badge = c.status === 'queued' ? ' candidate' : '';
+      tr.innerHTML =
+        '<td>' + esc(c.title) + '<span class="muted" style="margin-left:6px;font-size:11px">' + esc(badge) + '</span></td>' +
+        '<td>' + sev + '</td>' +
+        '<td><span class="fx-stage ' + (c.status === 'queued' ? 'stage-pending' : '') + '">' + esc(st) + '</span></td>' +
+        '<td class="muted">—</td>' +
+        '<td class="muted">' + esc(c.host || '—') + '</td>';
+      tb.appendChild(tr);
+    });
+    // Then validated findings
     rows.forEach((f) => {
       const tr = el('tr', 'fx-link');
       const sev = f.severity ? '<span class="sev-' + esc(f.severity) + '">' + esc(f.severity) + '</span>' : '—';
@@ -570,7 +586,7 @@
       tr.addEventListener('click', () => { window.open('/ui/findings#finding-' + f.id, '_blank'); });
       tb.appendChild(tr);
     });
-    $('#ct-findings').textContent = rows.length;
+    $('#ct-findings').textContent = total;
   }
   // ── Graph visualization ──
   function renderGraph(nodes, edges) {

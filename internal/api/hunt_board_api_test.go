@@ -60,15 +60,26 @@ func TestHuntRunBoardEndpoints(t *testing.T) {
 		t.Fatalf("findings = %d %s", w.Code, w.Body.String())
 	}
 	var fres struct {
-		Findings []*db.Finding `json:"findings"`
-		Total    int           `json:"total"`
+		Findings   []*db.Finding `json:"findings"`
+		Candidates []struct {
+			ID     string `json:"id"`
+			Title  string `json:"title"`
+			Status string `json:"status"`
+		} `json:"candidates"`
+		Total int `json:"total"`
 	}
 	decodeJSON(t, w.Body.Bytes(), &fres)
-	if fres.Total != 1 || len(fres.Findings) != 1 || fres.Findings[0].ID != fin.ID {
+	if len(fres.Findings) != 1 || fres.Findings[0].ID != fin.ID {
 		t.Fatalf("linked findings = %+v, want exactly finding #%d", fres, fin.ID)
 	}
 	if fres.Findings[0].Title != "IDOR on invoices" {
 		t.Errorf("finding title = %q, want the real stored one", fres.Findings[0].Title)
+	}
+	if len(fres.Candidates) != 1 || fres.Candidates[0].Title != "unconfirmed, not linked" {
+		t.Errorf("candidates = %+v, want 1 unlinked candidate", fres.Candidates)
+	}
+	if fres.Total != 2 {
+		t.Errorf("total = %d, want 2 (1 finding + 1 candidate)", fres.Total)
 	}
 
 	// Coverage — scoped to the run's target (host + subdomains), out-of-scope excluded.

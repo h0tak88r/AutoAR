@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/aiagent"
@@ -218,9 +219,12 @@ RULES:
 - Only report a finding you actually observed evidence for. Put the evidence (the requests you ran and the key response lines) in the finding's body.
 - BOT-CHALLENGE / CAPTCHA — HARD STOP: if a page or flow puts up a human-verification wall (reCAPTCHA, hCaptcha, Cloudflare Turnstile, a Cloudflare "just a moment"/"checking your browser" interstitial, or any "verify you are human"/"I'm not a robot" prompt), do NOT try to solve it, bypass it, reuse a token, use a solving service, or evade the bot detection in any way. Stop that check immediately and set "blocked_by_challenge" in your final answer to a short note of what you saw (include the challenge vendor and the exact marker text or URL). A human operator will solve it and resume the run. (This is about the tool hitting someone else's bot-wall mid-hunt — it is NOT the same as deliberately testing the target's CAPTCHA for a bypass vulnerability and reporting that as a finding.)
 
+CRITICAL: recording coverage via the coverage tool is NOT enough. Every real finding MUST also appear in the "findings" array of your FINAL ANSWER below — that is what creates a candidate for validation and payout. The coverage tool records what was tested, not what was found.
+
 FINAL ANSWER: {"final": "<json>"} where <json> is ONE object (as a string):
 {"facts":[{"title":"...","body":"...","negative":true}],"findings":[{"title":"...","host":"...","class":"idor","severity":"high","body":"evidence"}],"blocked_by_challenge":"","tool_calls":<int>}
-Leave "blocked_by_challenge" empty ("") unless you hit a human-verification wall you must not pass.`
+Leave "blocked_by_challenge" empty ("") unless you hit a human-verification wall you must not pass.
+If you called coverage with result "finding" for any cell, that cell's finding MUST also appear in "findings" above.`
 
 // AgentWorker runs one intent with the full agent tool belt via aiagent.RunTask.
 type AgentWorker struct {
@@ -270,7 +274,7 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 	system := workerSystem + aiagent.ToolMenu() + workerRules
 	// Workers run on a plain context → the provider rotation chain, and as the
 	// member+sandboxed-shell Validator caller (safe tool set + curl/python).
-	raw, _, err := fn(ctx, "hunt-work-"+intent.ID, system, workerBrief(runID, intent), iters, "hunt-work", aiagent.Validator)
+	raw, toolLog, err := fn(ctx, "hunt-work-"+intent.ID, system, workerBrief(runID, intent), iters, "hunt-work", aiagent.Validator)
 	if err != nil {
 		return 0, err
 	}
@@ -325,11 +329,100 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 			return 0, aerr
 		}
 	}
+	// Reconcile: if the worker called coverage with result "finding" but
+	// omitted the finding from its structured output, create a finding node
+	// so the validator can pick it up.
+	reconcileCoverageFindings(runID, intent, res.Findings, toolLog)
+
 	calls := res.ToolCalls
 	if calls <= 0 {
 		calls = 1
 	}
 	return calls, nil
+}
+
+// reconcileCoverageFindings scans the Worker's tool log for coverage calls
+// that recorded result "finding" and creates finding nodes for any that the
+// structured output missed. Best-effort: errors are logged but do not fail
+// the check, since the Worker's own facts are already recorded.
+func reconcileCoverageFindings(runID string, intent *db.HuntNode, declared []workerFinding, toolLog []aiagent.LogEntry) {
+	for _, entry := range toolLog {
+		if entry.Tool != "coverage" {
+			continue
+		}
+		if !strings.Contains(entry.Output, `"finding"`) && !strings.Contains(entry.Summary, "finding") {
+			continue
+		}
+		// Parse the coverage call's summary/output to extract host, area, class.
+		host, area, class := parseCoverageFinding(entry)
+		if host == "" || class == "" {
+			continue
+		}
+		// Skip if the Worker already declared a matching finding.
+		found := false
+		for _, d := range declared {
+			dh := d.Host
+			if dh == "" {
+				dh = intent.Host
+			}
+			if strings.EqualFold(dh, host) && strings.EqualFold(d.Class, class) {
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		title := class + " in " + area
+		if area == "" {
+			title = class + " on " + host
+		}
+		body := "Auto-reconciled from coverage tool call (worker did not include in structured output).\n\n" + entry.Output
+		node, err := db.AddNode(db.HuntNode{
+			RunID:    runID,
+			Kind:     db.NodeFinding,
+			Title:    title,
+			Host:     host,
+			Class:    class,
+			Severity: "medium",
+			Body:     body,
+			Model:    DefaultModels().Worker,
+		})
+		if err != nil {
+			log.Printf("[hunt] reconcile coverage→finding for %s/%s: %v", host, class, err)
+			continue
+		}
+		if _, err := db.AddEdge(runID, intent.ID, node.ID, db.EdgeYields); err != nil {
+			log.Printf("[hunt] reconcile edge for %s: %v", node.ID, err)
+		}
+		log.Printf("[hunt] reconciled coverage→finding: %s %s/%s (node %s)", host, area, class, node.ID)
+	}
+}
+
+// parseCoverageFinding extracts host, area, class from a coverage tool call log entry.
+func parseCoverageFinding(entry aiagent.LogEntry) (host, area, class string) {
+	// The tool log may have the args in Summary or Output as JSON-ish text.
+	src := entry.Summary + "\n" + entry.Output
+	// Try JSON parse of common shapes.
+	var obj struct {
+		Host  string `json:"host"`
+		Area  string `json:"area"`
+		Class string `json:"class"`
+	}
+	if json.Unmarshal([]byte(entry.Output), &obj) == nil && obj.Host != "" {
+		return obj.Host, obj.Area, obj.Class
+	}
+	// Try extracting from summary text like "coverage host=x area=y class=z result=finding"
+	for _, part := range strings.Fields(src) {
+		if strings.HasPrefix(part, "host=") {
+			host = strings.TrimPrefix(part, "host=")
+		} else if strings.HasPrefix(part, "area=") {
+			area = strings.TrimPrefix(part, "area=")
+		} else if strings.HasPrefix(part, "class=") {
+			class = strings.TrimPrefix(part, "class=")
+		}
+	}
+	return host, area, class
 }
 
 // ---- Validator -----------------------------------------------------------

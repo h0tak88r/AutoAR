@@ -214,23 +214,41 @@ func apiHuntRunFindings(c *gin.Context) {
 	}
 	seen := map[int64]bool{}
 	rows := make([]*db.Finding, 0)
+	type candidate struct {
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Host     string `json:"host"`
+		Class    string `json:"class"`
+		Severity string `json:"severity"`
+		Status   string `json:"status"`
+		Body     string `json:"body"`
+		Model    string `json:"model,omitempty"`
+	}
+	candidates := make([]candidate, 0)
 	for _, n := range nodes {
-		if n.FindingID == 0 || seen[n.FindingID] {
+		if n.FindingID == 0 {
+			candidates = append(candidates, candidate{
+				ID: n.ID, Title: n.Title, Host: n.Host,
+				Class: n.Class, Severity: n.Severity,
+				Status: n.Status, Body: n.Body, Model: n.Model,
+			})
+			continue
+		}
+		if seen[n.FindingID] {
 			continue
 		}
 		seen[n.FindingID] = true
 		f, err := db.GetFinding(n.FindingID)
 		if err != nil || f == nil {
-			continue // a linked finding that was since deleted — skip, don't fail
+			continue
 		}
 		rows = append(rows, f)
 	}
-	// Enrich with the same joins the global list uses, so the tab is identical.
 	attachValidations(rows...)
 	attachProgramURLs(rows...)
 	attachCommentCounts(rows...)
 	attachCollabs(rows...)
-	c.JSON(http.StatusOK, gin.H{"findings": rows, "total": len(rows)})
+	c.JSON(http.StatusOK, gin.H{"findings": rows, "candidates": candidates, "total": len(rows) + len(candidates)})
 }
 
 // apiHuntRunCoverage returns the coverage cells in this run's scope (the run's
