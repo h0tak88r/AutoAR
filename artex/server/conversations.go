@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/sidequestion"
 )
 
@@ -230,12 +231,13 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 // removeConversationSpill removes the command-output spill directory of a deleted
-// conversation's chat session (<data>/spill/sessions/conv-<id>).
+// conversation's chat session (<data>/spill/sessions/conv-<id>) and its home.
 func (s *Server) removeConversationSpill(id int64) {
 	dir := agent.SessionSpillDir(s.m.dir, s.convBusyKey(id))
 	if err := os.RemoveAll(dir); err != nil {
 		log.Printf("[conv %d] remove the spill directory %s: %v", id, dir, err)
 	}
+	removeRunHome(scopeguard.Owner{ConversationID: id})
 }
 
 const maxConversationDeleteBatch = 100

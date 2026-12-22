@@ -111,16 +111,19 @@ func agentProcessEnv(p ExecPrivilege) []string {
 // withExecKeep adds envExecKeep to the configured environment of an MCP stdio
 // server that runs as the executor, so the drop shim keeps those variables.
 func withExecKeep(p ExecPrivilege, env map[string]string) map[string]string {
-	if !p.Enabled || len(env) == 0 {
+	if !p.Enabled || len(env) == 0 && p.Home == "" {
 		return env
 	}
 	names := make([]string, 0, len(env))
-	out := make(map[string]string, len(env)+1)
+	out := make(map[string]string, len(env)+2)
 	for k, v := range env {
 		names = append(names, k)
 		out[k] = v
 	}
 	sort.Strings(names)
 	out[envExecKeep] = strings.Join(names, ",")
+	if p.Home != "" {
+		out[envExecHome] = p.Home // for the shim
+	}
 	return out
 }

@@ -310,3 +310,12 @@ func TestOneTurnQueuePerHost(t *testing.T) {
 		t.Errorf("queues: %v", asked)
 	}
 }
+
+// A port nobody listens on must not look like a server that answers 502.
+func TestUnreachableHostIsNamed(t *testing.T) {
+	s, _ := newSlot(t, true)
+	got := proxied(t, s, "http://shop.test:9/")
+	if !strings.HasPrefix(got, "502 ") || !strings.Contains(got, "shop.test:9 is in scope but could not be reached") {
+		t.Errorf("got %q", got)
+	}
+}

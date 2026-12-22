@@ -124,17 +124,19 @@ func logDegradedBanner(cause error, escaped bool) {
 // SecurityPostureCheck describes the startup snapshot for target approvals and egress enforcement.
 type SecurityPostureCheck struct {
 	EgressMode                   string
+	ScopeGuard                   bool // the scope guard restricts agent commands itself
 	UngatedActiveTasks           int
 	TargetGateOptedOut           bool
 	TargetGatePostureUnavailable bool
 }
 
 // SecurityStartupWarnings builds loud operator warnings when egress enforcement
-// or target gating is disabled. Returns nil when both protections are active.
+// (egress-guard or the scope guard) or target gating is disabled. Returns nil when
+// both protections are active.
 func SecurityStartupWarnings(c SecurityPostureCheck) []string {
 	var warnings []string
 	mode := strings.ToLower(strings.TrimSpace(c.EgressMode))
-	if mode != "enforce" {
+	if mode != "enforce" && !c.ScopeGuard {
 		if mode == "" {
 			mode = "unset/off"
 		}

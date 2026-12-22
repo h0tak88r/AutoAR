@@ -25,14 +25,19 @@ import (
 // The nat chain runs before Docker's own rules for its DNS server (priority
 // -100). A process whose group is no slot gets no redirect, and the filter chain
 // then rejects it. An agent's own servers on loopback stay reachable; the ports
-// of the engine, the slots and Docker's DNS server do not.
+// of the engine, the slots and Docker's DNS server do not, nor do the servers of
+// other slots, which could pass a connection on into another scope. The mark of a
+// connection is the slot that opened it, and only processes of that slot answer.
+// The client learns it from its next attempt, a second later (set foreign).
 func ruleset(cfg Config) string {
-	var slots strings.Builder
+	var slots, same strings.Builder
 	for p := firstSlot; p <= lastSlot; p++ {
 		if p > firstSlot {
 			slots.WriteString(", ")
+			same.WriteString(", ")
 		}
 		fmt.Fprintf(&slots, "%d : %d", p, p)
+		fmt.Fprintf(&same, "%d . %d", p, p)
 	}
 	engine := []string{fmt.Sprintf("%d-%d", firstSlot, lastSlot)}
 	for _, p := range append([]uint16{cfg.ProxyAddr.Port()}, cfg.Ports...) {
@@ -40,7 +45,7 @@ func ruleset(cfg Config) string {
 			engine = append(engine, fmt.Sprint(p))
 		}
 	}
-	return strings.NewReplacer("$UID", fmt.Sprint(cfg.UID), "$SLOTS", slots.String(),
+	return strings.NewReplacer("$UID", fmt.Sprint(cfg.UID), "$SLOTS", slots.String(), "$SAME", same.String(),
 		"$RANGE", engine[0], "$ENGINE", strings.Join(engine, ", ")).Replace(`
 add table inet artex_scope
 delete table inet artex_scope
@@ -48,6 +53,19 @@ table inet artex_scope {
 	map slots {
 		type gid : inet_service
 		elements = { $SLOTS }
+	}
+	map marks {
+		type gid : mark
+		elements = { $SLOTS }
+	}
+	set same {
+		type gid . mark
+		elements = { $SAME }
+	}
+	set foreign {
+		type mark . inet_service
+		flags dynamic,timeout
+		timeout 3s
 	}
 	chain nat_agents {
 		udp dport 53 redirect to :meta skgid map @slots
@@ -61,6 +79,9 @@ table inet artex_scope {
 		meta skuid $UID jump nat_agents
 	}
 	chain filter_agents {
+		ct direction reply ct mark != 0 meta skgid . ct mark != @same add @foreign { ct mark . tcp sport } reject with tcp reset
+		ct direction original ct mark . tcp dport @foreign reject with tcp reset
+		ct state new ct mark set meta skgid map @marks
 		ct status dnat ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport $RANGE accept
 		ct status dnat ip6 daddr ::1 meta l4proto { tcp, udp } th dport $RANGE accept
 		oifname "lo" meta nfproto ipv4 ip daddr != 127.0.0.11 tcp dport != { $ENGINE } accept
@@ -94,6 +115,15 @@ func installFirewall(cfg Config) error {
 		return errors.New("the container may not set its own firewall rules: it needs the capability NET_ADMIN (cap_add in docker-compose.yml)")
 	}
 	return fmt.Errorf("nft refused the firewall rules (Linux 5.2 or newer with nftables is needed): %s", clip(first, 300))
+}
+
+// linkSlots lets two slots of the same hunt reach each other's servers.
+func linkSlots(a, b int) error {
+	out, err := exec.Command("nft", "add", "element", "inet", "artex_scope", "same", fmt.Sprintf("{ %d . %d, %d . %d }", a, b, b, a)).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nft: %s", clip(strings.TrimSpace(string(out)), 300))
+	}
+	return nil
 }
 
 func clip(s string, n int) string {

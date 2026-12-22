@@ -52,7 +52,11 @@ func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {
 	}
 	gid, groups := p.groups()
 	c.SysProcAttr.Credential = &syscall.Credential{Uid: p.UID, Gid: gid, Groups: groups}
-	if home := execHomeEnv(); home != nil {
+	home := execHomeEnv()
+	if p.Home != "" {
+		home = homeEnv(p.Home)
+	}
+	if home != nil {
 		if c.Env == nil {
 			c.Env = os.Environ()
 		}
@@ -67,6 +71,10 @@ func execHomeEnv() []string {
 	if home == "" {
 		return nil
 	}
+	return homeEnv(home)
+}
+
+func homeEnv(home string) []string {
 	return []string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, ".cache")}
 }
 
@@ -322,6 +330,9 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 	}
 	if err := prepareExecHome(*p, dataDir); err != nil {
 		return fmt.Errorf("prepare the executor home: %w", err)
+	}
+	if err := prepareRunHomes(dataDir); err != nil {
+		return fmt.Errorf("prepare the homes of the runs: %w", err)
 	}
 	scriptDir, err := prepareExecScriptDir(*p, dataDir)
 	if err != nil {

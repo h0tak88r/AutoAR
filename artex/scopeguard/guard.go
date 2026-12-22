@@ -160,6 +160,13 @@ func (g *Guard) GID(o Owner) (uint32, error) {
 			log.Printf("[scope] port %d is not free, trying the next one: %v", port, err)
 			continue
 		}
+		for other, t := range g.slots {
+			if other.ID() == o.ID() { // the browser of a hunt has a slot of its own
+				if err := linkSlots(port, t.port); err != nil {
+					log.Printf("[scope] %s: its slots cannot reach each other's servers: %v", o.ID(), err)
+				}
+			}
+		}
 		g.slots[o] = s
 		return uint32(port), nil
 	}

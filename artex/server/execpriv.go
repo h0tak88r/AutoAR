@@ -53,6 +53,8 @@ type ExecPrivilege struct {
 	// process instead of GID, which it then keeps for access to files. It tells
 	// the guard which run a connection belongs to.
 	NetGID uint32
+	// Home, set along with NetGID, replaces the shared executor home (runhome.go).
+	Home string
 	// Tag, when set, is one more group of a process and all its children, by
 	// which killTagged finds them (run_browser.go).
 	Tag uint32
@@ -68,6 +70,9 @@ func (p ExecPrivilege) forOwner(o scopeguard.Owner) ExecPrivilege {
 	if g := scopeGuardFor.Load(); g != nil && p.Enabled {
 		if gid, err := g.GID(o); err == nil {
 			p.NetGID = gid
+			if !o.Browser { // it has the hunt's ID, and a directory of its own
+				p.Home = runHome(o, gid)
+			}
 		}
 	}
 	return p
