@@ -113,7 +113,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         </div>
         <p className="text-sm text-muted-foreground">
           {t(
-            "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.",
+            "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.",
           )}
         </p>
         {stored && (

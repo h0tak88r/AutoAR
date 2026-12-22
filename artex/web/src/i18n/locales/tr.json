@@ -2865,7 +2865,7 @@
   "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.": "Dreamer’ı etkinleştirip kaydettiğinizde Dreamer görev kayıtlarını inceler ve tekrar onay istemeden doğrulanmamış olgular veya açık niyetler ekler. Bu kayıtlar görevin sonraki adımlarını etkileyebilir.",
   "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Dreamer’ı kapatıp kaydettiğinizde yeni kayıt eklenmez. Mevcut adaylar, olgular ve niyetler korunur.",
   "Enable Dreamer for this hunt": "Bu görev için Dreamer’ı etkinleştir",
-  "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Varsayılan olarak kapalıdır. Yalnızca görev etkinken, denemeler arasında en az beş dakika olacak şekilde günde en fazla 48 kez çalışır.",
+  "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Yalnızca görev etkinken, denemeler arasında en az beş dakika olacak şekilde günde en fazla 48 kez çalışır.",
   "Attempts today: {count}": "Bugünkü denemeler: {count}",
   "Dreamer tokens: {input} input / {output} output": "Dreamer tokenları: {input} girdi / {output} çıktı",
   "Last completed pass: {time}": "Son tamamlanan işlem: {time}",

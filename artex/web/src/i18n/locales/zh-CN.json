@@ -2865,7 +2865,7 @@
   "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.": "启用并保存后，Dreamer 会回顾任务记录，自动添加未经验证的事实或待处理的意图，无需逐条确认。这些记录可能影响任务的后续操作。",
   "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "关闭并保存后，Dreamer 会停止添加新记录，已有的候选信息、事实和意图会保留。",
   "Enable Dreamer for this hunt": "为此任务启用 Dreamer",
-  "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "默认关闭。仅在任务运行时整理，两次尝试至少间隔五分钟，每天最多 48 次。",
+  "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "仅在任务运行时整理，两次尝试至少间隔五分钟，每天最多 48 次。",
   "Attempts today: {count}": "今日尝试：{count} 次",
   "Dreamer tokens: {input} input / {output} output": "Dreamer 用量：输入 {input} / 输出 {output} token",
   "Last completed pass: {time}": "上次完成整理：{time}",
