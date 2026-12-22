@@ -12,7 +12,7 @@ upstream v0.7.2.
   access outside a task. Members keep every hunting feature. They do not see how custom tools and traffic hooks are
   written, and browse only the files of tasks and chats. The passwords of test accounts, in the usual encodings too,
   are hidden from them in activity, model records, traffic, commands, approvals, chats and finding evidence, also after
-  the account was changed or deleted (migration `0039`). Members sync assets, but only an admin sees and sets the
+  the account was changed or deleted (migration `0039`). So is an API token in the note of an account. Members sync assets, but only an admin sees and sets the
   address and the key of the data source. Agents can change the configuration only in a chat turn an admin sent.
 - **Tasks:** each task stores who started it and in which role, and why the engine paused it (migration `0037`).
 - **Models:** requests to `AUTOAR_URL` carry the task, the agent and the role of the person the work is for: in a
@@ -118,6 +118,15 @@ upstream v0.7.2.
   itself and what an answer it recorded names as owned by a declared test account, by login or by user id
   (`traffic/delete_owner.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording
   is off, and to tools other than commands.
+- **What a program demands of every request:** `POST /api/tasks` takes `identity` (headers, the end of the User-Agent,
+  requests per second; migration `0042`). The recording proxy's gate, WebFetch, HTTP tools and asset probes put it on each
+  request and keep the rate for the whole hunt (`intercept/identity.go`, `server/request_identity.go`, `egress/window.go`).
+- **Questions to the operator:** in AutoAR mode `ask_operator` refuses to ask for a command to be run by hand. A worker that
+  recorded a sign-in only a person gets past is sent to `ask_operator` once per host, at the end of its run
+  (`agent/fact_person.go`, `steerHooks.Stop`). A hunt whose planner waits with no check left is listed with the questions
+  (`db/autoar_updates.go`).
+- **Hosts that do not answer:** the note of the scope guard after a command names them, since the 502 is the engine's own.
+- **Saved output:** `Read` and `Grep` open the run's own spill directory, which the answer to a large output points to.
 - **Built-in rules:** seed v8 replaces the patterns of ten deny rules that matched words, and adds two (`db/autoar_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.
 - **Wording:** every page, note and error a person reads says "hunt" where upstream says "task". Code, addresses, API fields,
