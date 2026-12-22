@@ -41,8 +41,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   page has a button with the steps and a token. What it records is stored as in the original. It does not record AutoAR itself, whose
   requests carry the sign-in; nothing is lost after Stop or a closed tab; its window keeps what is typed and shows why a start failed.
 - **Wording**: pages, notes and errors a person reads say "hunt" where the original says "task".
-- The check for new ARTEX releases is off. The original's installers, compose files and benchmarks are not included; Ghidra and the
-  world model are in AutoAR's `docker-compose.yml`.
+- The check for new ARTEX releases is off. The original's installers and benchmarks are not included, and its compose files are not used:
+  Ghidra and the world model are in AutoAR's `docker-compose.yml`.
 
 ## Below the agents
 
@@ -61,7 +61,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Identity** (`server/request_identity.go`, `intercept/identity.go`, `egress/window.go`): the header, User-Agent and rate a program demands,
   on every request of a task.
 - **Pace** (`egress/pace.go`): a burst passes without jitter, for race tests.
-- **Rewrite rules and hooks** (`traffic/rewrite_flow.go`): a request they changed has to be in scope once more before it leaves.
+- **Rewrite rules and hooks** (`traffic/rewrite_flow.go`): a request they changed, also one of WebFetch, has to be in scope and pass the
+  check of deletions before it leaves.
 - **Ghidra and the world model** (`server/scopeguard.go`): their addresses are closed to every scope.
 - **bbot** (`Dockerfile`): the programs of its modules are linked into the home of the user who starts it, screenshots use the Chromium of
   Playwright, and the modules `legba` and `medusa`, which guess passwords, are left out.

@@ -23,6 +23,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
+	"github.com/Autumn-27/artex/traffic"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -177,6 +178,9 @@ func (s *Server) startScopeGuard() {
 		}
 	})
 	deletes := s.watchDeletes()
+	if tr := s.m.Traffic(); tr != nil {
+		tr.SetOwnerCheck(s.checkRewritten(never))
+	}
 	agent.SetNetworkGuard(&agent.NetworkGuard{
 		ShellEnv: func(ctx context.Context) []string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
@@ -277,6 +281,21 @@ func (s *Server) checkRaw(ctx context.Context, o scopeguard.Owner, p *sandbox.Eg
 		return err
 	}
 	return guardPace(ctx, u.Hostname())
+}
+
+// checkRewritten is checkRaw for a request of WebFetch that a rewrite rule or a hook
+// changed on its way out.
+func (s *Server) checkRewritten(never []netip.Prefix) traffic.OwnerCheck {
+	return func(ctx context.Context, owner, method string, u *url.URL, h http.Header, body []byte) error {
+		task, chat := egress.ParseOwner(owner)
+		o := scopeguard.Owner{ConversationID: chat}
+		o.TaskID, _ = strconv.ParseInt(task, 10, 64)
+		p, err := s.scopePolicy(o, never)
+		if err != nil {
+			return err
+		}
+		return s.checkRaw(ctx, o, p, method, u.String(), h, body, 1)
+	}
 }
 
 // publicName reports whether host is a name or an address of the Internet. Any other, such

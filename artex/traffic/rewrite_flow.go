@@ -503,9 +503,13 @@ func (s *sink) Request(f *mproxy.Flow) {
 		r.Method, r.URL, r.Header, r.Body = res.Request.Method, res.Request.URL, res.Request.Header, res.Request.Body
 		// The scope guard let the address through that the client asked for. The one a
 		// rule or a hook made of it can be one the program excludes.
-		if cc := f.ConnContext; cc != nil && r.URL.String() != asked {
+		if cc := f.ConnContext; cc != nil && cc.ClientConn != nil {
 			if gate := s.t.requestGate(cc.ClientConn); gate != nil {
-				s.t.guardRequest(f, gate)
+				if r.URL.String() != asked {
+					s.t.guardRequest(f, gate)
+				}
+			} else if owner, ok := s.owners.Load(cc.ClientConn.Id); ok {
+				s.t.checkOwner(f, owner.(string))
 			}
 		}
 	}

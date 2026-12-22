@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -365,6 +366,35 @@ func TestCheckRaw(t *testing.T) {
 			t.Errorf("%+v: %v, headers %v", c, err, h)
 		}
 		if c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
+// What a rewrite rule or a hook makes of a WebFetch is held to the hunt it runs for.
+func TestRewrittenWebFetchStaysInScope(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"rewritten","goal":"`+gateTestGoal+`","scope":[{"kind":"ip","value":"203.0.113.7","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", `{"enabled":true,"action":"block","kind":"fuzzy_url","pattern":"203.0.113.7/legal"}`); code >= 300 {
+		t.Fatalf("rule: %d %v", code, out)
+	}
+	check := g.s.checkRewritten(nil)
+	for _, c := range []struct{ owner, url, refused string }{
+		{"task-" + id, "http://203.0.113.7/a", ""},
+		{id + ".signature", "http://203.0.113.7/a", ""}, // as in the signed mark of a task
+		{"task-" + id, "http://203.0.113.7/legal/terms", "/legal/terms"},
+		{"task-" + id, "http://203.0.113.8/a", "203.0.113.8"},
+		{"task-999999999", "http://203.0.113.7/a", "no longer exists"},
+		{"chat-0", "http://203.0.113.7/a", "no hunt or chat"},
+	} {
+		u, err := url.Parse(c.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = check(t.Context(), c.owner, "GET", u, http.Header{}, nil)
+		if (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
 			t.Errorf("%+v: %v", c, err)
 		}
 	}
