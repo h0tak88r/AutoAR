@@ -274,6 +274,34 @@ test('a notice opens one key, with the way back to all', async () => {
   assert.ok(gone.text().includes('This key is not here any more') && gone.byLabel('Show all keys'));
 });
 
+test('the menu entry opens the whole list, also while one key is open', async () => {
+  const start = (url) => {
+    const location = new URL(url, 'https://autoar.example');
+    const went = [];
+    const el = { style: {}, classList: { add() {}, remove() {}, contains: () => false, toggle() {} } };
+    const document = { getElementById: () => el, querySelectorAll: () => [] };
+    const window = { state: { view: 'overview', _me: { role: 'admin' } }, VIEWS: ['overview', 'leaked-keys'], viewTitle: (v) => v, startPolling() {},
+      refreshCurrentView: () => went.push(location.pathname + location.search) };
+    const history = { pushState: (s, t, u) => { location.href = new URL(u, location).href; } };
+    const ctx = { window, document, location, history, console, setTimeout };
+    vm.runInNewContext(read('pages/router-core.js'), ctx);
+    vm.runInNewContext(read('pages/router-navigation.js'), ctx);
+    window.navigateTo = window.RouterNavigationPage.navigateTo;
+    return { window, went };
+  };
+  // What the page does with the address once the user is known.
+  const line = /window\.navigateTo\(\(window\.viewForPath[^\n]*'overview'(?:, (\{[^}]*\}))?\);\n \}\n \/\/ A 401/.exec(read('pages/dashboard-bootstrap.js'));
+  assert.ok(line);
+  const p = start('/leaked-keys?id=2');
+  p.window.navigateTo('leaked-keys', line[1] ? vm.runInNewContext(`(${line[1]})`) : undefined);
+  p.window.navigateTo('leaked-keys');
+  p.window.navigateTo('leaked-keys');
+  assert.deepEqual(p.went, ['/leaked-keys?id=2', '/leaked-keys', '/leaked-keys']);
+  const back = start('/leaked-keys?id=2');
+  back.window.navigateTo('leaked-keys', { noHistory: true });
+  assert.deepEqual(back.went, ['/leaked-keys?id=2']);
+});
+
 test('long places and notes are cut, and open on demand', async () => {
   const p = await page({ keys: [key({ location: 'https://shop.example.com/' + 'a'.repeat(400) + '/END' })] });
   assert.ok(!p.text().includes('/END'));

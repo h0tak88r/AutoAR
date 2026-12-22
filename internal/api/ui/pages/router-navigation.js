@@ -22,7 +22,9 @@
  const target = window.pathForView ? window.pathForView(view) : '/ui';
  // Inside /hunts the frame's own history moves the address, not this.
  const here = view === 'hunt-engine' && window.viewForPath(location.pathname) === view;
- if (!here && location.pathname !== target) {
+ // /leaked-keys?id=2 shows one key; the menu entry opens them all.
+ const oneKey = view === 'leaked-keys' && !!location.search && !opts.fromAddress;
+ if (!here && (location.pathname !== target || oneKey)) {
  try { history.pushState({ view }, '', target); } catch (e) { /* ignore */ }
  }
  }
