@@ -81,7 +81,9 @@ func (a *autoarMode) start(s *Server) {
 	agent.SetHuntingRules(true)
 	intercept.SetHuntLeases(true)
 	mcphttp.SetTrustedOrigin(a.origin)
-	go reapOrphans(s.ctx) // agent commands run as children of this process
+	if s.ctx != nil { // tests start a bare Server
+		go reapOrphans(s.ctx) // agent commands run as children of this process
+	}
 	if a.origin == nil {
 		log.Printf("[autoar] %s is not set: models and tools served by AutoAR are refused when its address is private", AutoARURLEnv)
 	}

@@ -19,6 +19,8 @@ upstream v0.7.2.
   chat turn its author, otherwise whoever started the task. That
   origin is the one private model address, and the one loopback MCP address, that is allowed. Context summaries use
   the worker's model, and the background reviewer has an agent row, `dreamer`, so a model can be chosen for it.
+- **Tool arguments:** a number, list or switch that a model wrote as text, and `null` for a parameter it leaves out, get the
+  type the tool's schema asks for instead of a refusal and a second model call (`llmrec/arguments.go`).
 - **Limits for members:** only an admin approves a call to a connector AutoAR marks sensitive; a replayed request of a
   member reaches public addresses only; test account passwords are masked in the files they read or download, and a
   text with the mask in it cannot be saved (`server/autoar_members.go`).

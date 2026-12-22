@@ -995,14 +995,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
-	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.masked(s.listGoals))             // goal management: list all goals of this task
-	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
-	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.unmasked(s.editGoal))                // goal management: edit a goal (revives the task)
-	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
-	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.masked(s.listConstraints)) // constraint management: list this task's operation constraints
-	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
-	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.unmasked(s.editConstraint))    // constraint management: edit a constraint
-	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
+	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.masked(s.listGoals))                      // goal management: list all goals of this task
+	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                                 // goal management: human-added goal (revives the task)
+	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.unmasked(s.editGoal))             // goal management: edit a goal (revives the task)
+	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)                      // goal management: hard-delete a goal (no revival)
+	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.masked(s.listConstraints))          // constraint management: list this task's operation constraints
+	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)                     // constraint management: add a constraint (planner not notified)
+	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.unmasked(s.editConstraint)) // constraint management: edit a constraint
+	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint)          // constraint management: delete a constraint
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)

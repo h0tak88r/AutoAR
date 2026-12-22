@@ -107,7 +107,9 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 			}
 		}
 		for _, l := range out.Secrets {
-			storeHuntSecret(l, huntTaskProgram(programs, l.TaskID))
+			if err := storeHuntSecret(l, huntTaskProgram(programs, l.TaskID)); err != nil {
+				return fmt.Errorf("leaked secret %d: %w", l.ID, err)
+			}
 		}
 		if out.SecretsTo != secretsAfter {
 			secretsAfter = out.SecretsTo
@@ -123,8 +125,13 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 }
 
 // storeHuntSecret puts a leaked value into Found Secrets, which only the admin
-// reads. The log never holds the value.
-func storeHuntSecret(l huntLeakedSecret, p *huntProgram) {
+// reads. One that Found Secrets never takes is left out; any other failure is
+// returned, so that the next round brings it again. The log never holds the value.
+func storeHuntSecret(l huntLeakedSecret, p *huntProgram) error {
+	if strings.TrimSpace(l.Secret) == "" || strings.TrimSpace(l.Name) == "" || len(strings.TrimSpace(l.Secret)) > 16000 {
+		log.Printf("[hunt-engine] leaked secret %d of task %d has no name or no usable value, left out", l.ID, l.TaskID)
+		return nil
+	}
 	host, _ := huntSurface(l.Location, nil, p)
 	in := db.FoundSecret{Kind: l.Kind, Name: l.Name, Host: host, Location: l.Location, Login: l.Login, Secret: l.Secret, Note: l.Note,
 		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(l.TaskID)}
@@ -135,12 +142,12 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) {
 	}
 	id, created, err := db.AddFoundSecret(in)
 	if err != nil {
-		log.Printf("[hunt-engine] leaked secret %d of task %d was not stored: %v", l.ID, l.TaskID, err)
-		return
+		return err
 	}
 	if created {
 		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt engine task "+strconv.FormatInt(l.TaskID, 10))
 	}
+	return nil
 }
 
 // huntTaskProgram is the program a task was started for, or nil.
