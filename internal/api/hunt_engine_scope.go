@@ -560,6 +560,10 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		}
 		if !huntHasFold(hosts, w) {
 			words = append(words, w+" itself is not listed in scope, only its subdomains are")
+			if !under(w, wilds) {
+				// The engine's domain_suffix rule covers w too.
+				rule("block", "fuzzy_url", "://"+w, "only its subdomains are in scope (AutoAR)")
+			}
 		}
 	}
 	for _, h := range hosts {
