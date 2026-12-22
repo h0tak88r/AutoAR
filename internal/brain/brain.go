@@ -867,9 +867,9 @@ func scrubKey(err error, key string) error {
 }
 
 func truncate(s string, n int) string {
-	s = strings.TrimSpace(s)
+	s = strings.ToValidUTF8(strings.TrimSpace(s), "")
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return strings.ToValidUTF8(s[:n], "") + "…" // the cut can leave half a character
 }

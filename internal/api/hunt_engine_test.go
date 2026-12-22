@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -742,7 +743,7 @@ func TestHuntEngineSetup(t *testing.T) {
 	for _, p := range e.profiles {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
 	}
-	st := loadHuntSetup()
+	st, _ := loadHuntSetup()
 	if st.Default == e.profileID("AutoAR brainstorm") {
 		t.Fatal("wrong remembered default")
 	}
@@ -833,13 +834,55 @@ func TestHuntEngineSetupAfterForgetting(t *testing.T) {
 	}
 	t.Setenv("HUNT_WORKER_MODEL", "newer")
 	huntProvision(t)
-	if len(e.profiles) != 3 || len(e.mcp) != 1 || e.profile("AutoAR worker")["model"] != "newer" || len(loadHuntSetup().Agents) != len(e.agents) {
+	if len(e.profiles) != 3 || len(e.mcp) != 1 || e.profile("AutoAR worker")["model"] != "newer" {
 		t.Fatalf("profiles %v, servers %v", e.profiles, e.mcp)
+	}
+	if st, err := loadHuntSetup(); err != nil || len(st.Agents) != len(e.agents) {
+		t.Fatalf("remembered %v, %v", st.Agents, err)
 	}
 	writes := e.writes
 	huntProvision(t)
 	if e.writes != writes {
 		t.Fatal("the setup does not settle")
+	}
+}
+
+// settingsDown is a database whose settings cannot be read for a moment.
+type settingsDown struct {
+	db.DB
+	key string
+}
+
+func (d settingsDown) GetSetting(key string) (string, error) {
+	if key == d.key {
+		return "", errors.New("connection reset")
+	}
+	return d.DB.GetSetting(key)
+}
+
+// Not being able to read what AutoAR remembers is not the same as remembering
+// nothing: an admin's change must survive it.
+func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntProvision(t)
+	e.profile("AutoAR planner")["model"] = "admin-model"
+	e.server("autoar")["enabled"] = false
+	saved, _ := db.GetSetting(huntSetupKey)
+	writes := e.writes
+
+	up := &db.SQLiteDB{}
+	if err := up.Init(); err != nil {
+		t.Fatal(err)
+	}
+	db.SetDB(settingsDown{up, huntSetupKey})
+	cl, _ := huntengine.NewClient()
+	if err := provisionHuntEngine(context.Background(), cl); err == nil {
+		t.Error("an unreadable setup must be an error")
+	}
+	db.SetDB(up)
+	if now, _ := db.GetSetting(huntSetupKey); e.writes != writes || now != saved || e.profile("AutoAR planner")["model"] != "admin-model" {
+		t.Errorf("%d writes to the engine, planner %v, remembered setup changed: %v", e.writes-writes, e.profile("AutoAR planner")["model"], now != saved)
 	}
 }
 
