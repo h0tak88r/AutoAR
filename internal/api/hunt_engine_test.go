@@ -983,7 +983,8 @@ func TestHuntFindingsSyncSurvivesTimeZone(t *testing.T) {
 	old := huntNotifyChannel
 	huntNotifyChannel = func(string) {}
 	t.Cleanup(func() { huntNotifyChannel = old })
-	f := huntTestFinding(1, "ts", "2026-12-22T03:30:35+02:00", "verification_status", "verified", "evidence", "seen")
+	f := huntTestFinding(1, "ts", "2026-12-22T03:30:35+02:00", "verification_status", "verified", "evidence", "seen",
+		"assets", []any{}) // without an address nothing else would recognise it
 	e.findings = []map[string]any{f}
 	huntSync(t)
 	f["ts"] = "2026-12-22T01:30:35Z"
