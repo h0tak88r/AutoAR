@@ -156,15 +156,15 @@ the stored policy, and the engine puts them on every request. When the policy le
 fills in the one of your platform account; without one the hunt does not start and says so. For Bugcrowd, Intigriti and
 private programs write the finished line, such as `X-Bug-Bounty: acme-hunter`, into the instructions.
 
-**The browser.** Worker, Penetration Testing and Vulnerability Retest have a headless Chromium with Playwright's tools: the
-original's MCP server `browser`, switched on. Each run has its own, which ends with the run or after 15 minutes without use.
-One needs about 300 MB, and at most 6 run at once (`AUTOAR_HUNT_MAX_BROWSERS`). A page in scope may load scripts, styles,
-fonts and images from other public hosts; opening or posting to a host out of scope stays refused.
-
 **bbot.** The skill `bbot-recon` and its program are in the image. As in the original, no agent sees the skill until an admin
 turns it on for one on the Agents page. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they
 answer "no response" and the run ends without them, unless you list them in `AUTOAR_HUNT_ALLOW_HOSTS`. Its two modules that guess
 passwords are not included, and its port scan needs rights an agent does not have.
+
+**The browser.** Worker, Penetration Testing and Vulnerability Retest have a headless Chromium with Playwright's tools: the
+original's MCP server `browser`, switched on. Each run has its own, which ends with the run or after 15 minutes without use.
+One needs about 300 MB, and at most 6 run at once (`AUTOAR_HUNT_MAX_BROWSERS`). A page in scope may load scripts, styles,
+fonts and images from other public hosts; opening or posting to a host out of scope stays refused.
 
 ## Callback addresses for blind bugs
 
