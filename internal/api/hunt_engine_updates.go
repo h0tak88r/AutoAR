@@ -476,10 +476,13 @@ func notifyHuntWaiting(ctx context.Context, cl *huntengine.Client, questions []h
 		if now = append(now, key); slices.Contains(told, key) {
 			continue
 		}
+		session := "intent:" + strconv.FormatInt(q.IntentID, 10) // the worker's own session, where it is answered
+		if q.IntentID == 0 {
+			session = "main:0" // the hunt itself waits, its planner reads the answer
+		}
 		send = append(send, db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you",
 			Body: clipRunes(q.Task, 100) + ": " + clipRunes(redactHuntText(hide.Replace(q.Question)), 400),
-			// The worker's own session, where it is answered.
-			Link: huntPagePrefix + huntTaskPath(strconv.FormatInt(q.TaskID, 10)) + "&tab=sessions&session=intent:" + strconv.FormatInt(q.IntentID, 10)})
+			Link: huntPagePrefix + huntTaskPath(strconv.FormatInt(q.TaskID, 10)) + "&tab=sessions&session=" + session})
 	}
 	fresh := 0
 	for _, a := range pending.Pending {
