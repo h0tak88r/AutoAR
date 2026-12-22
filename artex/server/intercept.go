@@ -422,6 +422,12 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "decision must be allowed or denied")
 		return
 	}
+	if req.Decision == "allowed" {
+		if err := s.mayApprove(r, id); err != nil {
+			writeErr(w, approveStatus(err), err.Error())
+			return
+		}
+	}
 	// On a target request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
 	if err := s.m.interceptor.Decide(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
@@ -495,7 +501,14 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
-		if err := s.m.interceptor.Decide(id, req.Decision == "allowed", approver, addr); err != nil {
+		var err error
+		if req.Decision == "allowed" {
+			err = s.mayApprove(r, id)
+		}
+		if err == nil {
+			err = s.m.interceptor.Decide(id, req.Decision == "allowed", approver, addr)
+		}
+		if err != nil {
 			res.OK, res.Error = false, err.Error()
 		} else {
 			decided++

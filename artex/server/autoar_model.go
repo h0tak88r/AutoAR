@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -388,6 +389,13 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 		r.Header.Del("Range") // the parts of a masked answer are elsewhere
 		held := &heldResponse{ResponseWriter: w, code: http.StatusOK}
 		h(held, r)
+		w.Header().Del("Accept-Ranges")
+		if held.full {
+			w.Header().Del("Content-Disposition")
+			w.Header().Del("Content-Length")
+			writeErr(w, 413, "this is too large to check for passwords, ask an admin")
+			return
+		}
 		body, kind := held.body.Bytes(), w.Header().Get("Content-Type")
 		switch {
 		case strings.HasPrefix(kind, "application/json"):
@@ -414,10 +422,18 @@ type heldResponse struct {
 	http.ResponseWriter
 	code int
 	body bytes.Buffer
+	full bool // more than heldMax: the answer is not sent
 }
 
-func (h *heldResponse) WriteHeader(code int)        { h.code = code }
-func (h *heldResponse) Write(p []byte) (int, error) { return h.body.Write(p) }
+const heldMax = 64 << 20
+
+func (h *heldResponse) WriteHeader(code int) { h.code = code }
+func (h *heldResponse) Write(p []byte) (int, error) {
+	if h.full = h.full || h.body.Len()+len(p) > heldMax; h.full {
+		return 0, errors.New("the answer is too large")
+	}
+	return h.body.Write(p)
+}
 
 // zip returns the archive raw with the secrets in its files masked.
 func (m *textMasker) zip(raw []byte) ([]byte, error) {

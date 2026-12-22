@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/net/http/httpguts"
+	"net"
 )
 
 // Replay sends an edited HTTP request through the local recording proxy, so the
@@ -108,6 +109,8 @@ type ReplayRequest struct {
 	Headers    []ReplayHeader
 	Body       []byte
 	ApplyRules bool
+	// Dial, when set, decides on the address and opens it (PinUpstream).
+	Dial PinDial
 }
 
 // ReplayResult is the response as received by the client side of the proxy.
@@ -241,7 +244,7 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		header["User-Agent"] = []string{""}
 	}
 
-	client, closeIdle, err := t.replayClient()
+	client, closeIdle, err := t.replayClient(req.Dial)
 	if err != nil {
 		return ReplayResult{}, err
 	}
@@ -303,8 +306,9 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 
 // replayClient builds a one-shot client that goes through the local proxy and
 // trusts its CA. The system roots stay trusted too, so a passthrough host (whose
-// real certificate reaches the client) still verifies.
-func (t *Traffic) replayClient() (*http.Client, func(), error) {
+// real certificate reaches the client) still verifies. With dial the connection
+// is pinned to it.
+func (t *Traffic) replayClient(dial PinDial) (*http.Client, func(), error) {
 	proxyURL, err := url.Parse(t.ProxyAddr())
 	if err != nil {
 		return nil, nil, fmt.Errorf("proxy address: %w", err)
@@ -328,9 +332,35 @@ func (t *Traffic) replayClient() (*http.Client, func(), error) {
 		TLSClientConfig:    &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		DisableCompression: true,
 	}
+	if dial != nil {
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			var d net.Dialer
+			c, err := d.DialContext(ctx, network, addr) // to the recording proxy
+			if err != nil {
+				return nil, err
+			}
+			release, err := t.PinUpstream(ctx, c.LocalAddr(), dial)
+			if err != nil {
+				_ = c.Close()
+				return nil, err
+			}
+			return &pinnedConn{Conn: c, release: sync.OnceFunc(release)}, nil
+		}
+	}
 	client := &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return client, transport.CloseIdleConnections, nil
+}
+
+// pinnedConn releases its pin when it closes.
+type pinnedConn struct {
+	net.Conn
+	release func()
+}
+
+func (c *pinnedConn) Close() error {
+	c.release()
+	return c.Conn.Close()
 }

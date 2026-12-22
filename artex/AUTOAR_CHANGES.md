@@ -18,6 +18,9 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
   chat turn its author, otherwise whoever started the task. That
   origin is the one private model address, and the one loopback MCP address, that is allowed. Context summaries use
   the worker's model, and the background reviewer has an agent row, `dreamer`, so a model can be chosen for it.
+- **Limits for members:** only an admin approves a call to a connector AutoAR marks sensitive; a replayed request of a
+  member reaches public addresses only; test account passwords are masked in the files they read or download, and a
+  text with the mask in it cannot be saved (`server/autoar_members.go`).
 - **Creating a task:** `POST /api/tasks` also takes `constraints` and `scope`, and stores them with the test accounts before the
   first agent starts; a refused entry leaves no task behind (`server/autoar_create.go`).
 - **Restarts:** running tasks resume about 20 seconds after a start, one after the other. A task resumed 3 times within

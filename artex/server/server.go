@@ -947,7 +947,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "PUT /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
-	s.handle(mux, "PATCH /api/tasks/{id}", perm.Authenticated, s.updateTaskMetadata)
+	s.handle(mux, "PATCH /api/tasks/{id}", perm.Authenticated, s.unmasked(s.updateTaskMetadata))
 	s.handle(mux, "PATCH /api/tasks/{id}/category", perm.Authenticated, s.updateTaskCategory)
 	// task-level asset interception/allow rules
 	s.handle(mux, "GET /api/tasks/{id}/intercept-rules", perm.Authenticated, s.taskInterceptListRules)
@@ -980,22 +980,22 @@ func (s *Server) apiRoutes() *apiMux {
 
 	// workspace file manager (over workDir)
 	s.handle(mux, "GET /api/workspace/list", perm.Authenticated, s.wsList)
-	s.handle(mux, "GET /api/workspace/read", perm.Authenticated, s.wsRead)
-	s.handle(mux, "POST /api/workspace/write", perm.Authenticated, s.wsWrite)
+	s.handle(mux, "GET /api/workspace/read", perm.Authenticated, s.masked(s.wsRead))
+	s.handle(mux, "POST /api/workspace/write", perm.Authenticated, s.unmasked(s.wsWrite))
 	s.handle(mux, "POST /api/workspace/mkdir", perm.Authenticated, s.wsMkdir)
 	s.handle(mux, "DELETE /api/workspace/delete", perm.Authenticated, s.wsDelete)
-	s.handle(mux, "GET /api/workspace/download", perm.Authenticated, s.wsDownload)
+	s.handle(mux, "GET /api/workspace/download", perm.Authenticated, s.masked(s.wsDownload))
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.masked(s.listGoals))             // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
-	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
+	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.unmasked(s.editGoal))                // goal management: edit a goal (revives the task)
 	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
 	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.masked(s.listConstraints)) // constraint management: list this task's operation constraints
 	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
-	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
+	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.unmasked(s.editConstraint))    // constraint management: edit a constraint
 	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
@@ -1040,7 +1040,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
 	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
 	s.handle(mux, "POST /api/exploration/findings/{id}/retests", perm.Authenticated, s.startFindingRetest)
-	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.patchFinding)
+	s.handle(mux, "PATCH /api/exploration/findings/{id}", perm.Authenticated, s.unmasked(s.patchFinding))
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
@@ -4226,14 +4226,16 @@ func (s *Server) replayTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	res, err := tr.Replay(ctx, traffic.ReplayRequest{
-		Method:     body.Method,
-		URL:        body.URL,
-		Headers:    body.Headers,
-		Body:       payload,
-		ApplyRules: body.ApplyRules,
-	})
+	req := traffic.ReplayRequest{Method: body.Method, URL: body.URL, Headers: body.Headers, Body: payload, ApplyRules: body.ApplyRules}
+	var private atomic.Pointer[privateAddress]
+	if isMember(r) {
+		req.Dial = s.publicDial(&private)
+	}
+	res, err := tr.Replay(ctx, req)
 	switch {
+	case private.Load() != nil:
+		writeErr(w, 403, private.Load().Error())
+		return
 	case errors.Is(err, traffic.ErrReplayTooLarge):
 		writeErr(w, 413, err.Error())
 		return
