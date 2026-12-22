@@ -390,14 +390,6 @@ function TaskDetailInner() {
     }
   }
 
-  // The row of tabs is wider than most screens: keep the open one in sight.
-  const tabsRef = React.useRef<HTMLDivElement>(null);
-  const hasTask = task !== null;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tab and hasTask say when to look again.
-  React.useEffect(() => {
-    tabsRef.current?.querySelector("[data-state=active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [tab, hasTask]);
-
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
@@ -469,6 +461,7 @@ function TaskDetailInner() {
         ref={publishHeaderHeight}
         className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6"
       >
+        {/* Wraps on a phone: AutoAR is used there too, and Pause must stay in reach. */}
         <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           {!isFramed() && <SidebarTrigger className="-ml-1" />}
           <Button asChild variant="ghost" size="icon" className="size-7">
@@ -563,7 +556,7 @@ function TaskDetailInner() {
         <QuestionBanner taskId={id} openSession={tab === "sessions" ? session : ""} />
         <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
-        <div ref={tabsRef} className="no-scrollbar min-w-0 overflow-x-auto">
+        <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
             {TABS.map((tabItem) => (
               <TabsTrigger key={tabItem.value} value={tabItem.value}>

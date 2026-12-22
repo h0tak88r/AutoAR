@@ -38,13 +38,13 @@ with sync_playwright() as p:
         page.reload()
         selected(second)
     for args in [
-        ('/function/tasks','Current tasks','Archived','tab=archived'),
-        ('/function/tasks/detail?id=t-acme-web','Sessions','Findings','tab=findings'),
+        ('/function/tasks','Current hunts','Archived','tab=archived'),
+        ('/function/tasks/detail?id=t-acme-web','Exploration graph','Findings','tab=findings'),
         ('/function/findings/detail?id=f-1','Overview','Exploration graph','tab=lineage'),
-        ('/function/findings','All findings','By task','view=grouped'),
+        ('/function/findings','All findings','By hunt','view=grouped'),
         ('/function/assets','Companies','Root domains','tab=root_domain'),
         ('/system/llm','Model profiles','Retry & backoff','tab=retry'),
-        ('/system/intercept','Interception rules','Model config','tab=judge'),
+        ('/system/intercept/rules','Interception rules','Model config','tab=judge'),
         ('/system/tools','System tools','Custom tools','tab=custom'),
         ('/system/notify','Channels','Delivery log','tab=deliveries'),
     ]:
@@ -66,7 +66,7 @@ with sync_playwright() as p:
     run('task → finding → browser back/forward → contextual return',task_finding)
     def invalid_tab():
         page.goto(base+'/function/tasks/detail?id=t-acme-web&tab=invalid',wait_until='domcontentloaded')
-        selected('Sessions')
+        selected('Exploration graph')
     run('invalid tab fallback', invalid_tab)
     def chats():
         page.goto(base+'/chat?c=1',wait_until='domcontentloaded')

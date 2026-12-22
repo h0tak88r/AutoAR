@@ -14,12 +14,12 @@ cases = [
     ('/system/llm', 'Create'),
     ('/system/mcp', 'Add MCP'),
     ('/system/notify', 'Add channel'),
-    ('/system/intercept', 'Create rule'),
+    ('/system/intercept/rules', 'Create rule'),
     ('/system/intercept/assets', 'Create rule'),
     ('/function/assets', 'Add company'),
     ('/system/tools?tab=custom', 'Create custom tool'),
     ('/system/skills', 'Create skill'),
-    ('/function/tasks', 'New task'),
+    ('/function/tasks', 'New hunt'),
 ]
 with sync_playwright() as p:
     browser = p.chromium.launch(channel='chromium', headless=True, args=['--no-sandbox'])
@@ -216,7 +216,7 @@ with sync_playwright() as p:
     run('category management resumes new draft', categories)
 
     def templates(page):
-        open_sheet(page, '/function/tasks', 'New task')
+        open_sheet(page, '/function/tasks', 'New hunt')
         page.get_by_role('button', name='Manage templates', exact=True).click()
         sheets = page.locator('[data-slot=sheet-content]')
         manager = sheets.last
@@ -237,12 +237,12 @@ with sync_playwright() as p:
         page.locator('#name').fill('parent remains usable')
         page.keyboard.press('Escape')
         expect(sheets).to_have_count(0)
-        page.get_by_role('button', name='New task', exact=True).click()
+        page.get_by_role('button', name='New hunt', exact=True).click()
         page.get_by_role('button', name='Manage templates', exact=True).click()
         expect(page.locator('#task-template-name')).to_have_value('draft-template')
     run('nested template draft, parent lifetime and forwarded combobox ref', templates)
     def empty_and_seed(page):
-        open_sheet(page, '/function/tasks', 'New task')
+        open_sheet(page, '/function/tasks', 'New hunt')
         page.get_by_role('button', name='Manage templates', exact=True).click()
         sheets = page.locator('[data-slot=sheet-content]')
         manager = sheets.last
@@ -268,7 +268,7 @@ with sync_playwright() as p:
         expect(sheets).to_have_count(1)
         sheets.last.get_by_role('button', name='Close', exact=True).last.click()
         expect(sheets).to_have_count(0)
-        page.get_by_role('button', name='New task', exact=True).click()
+        page.get_by_role('button', name='New hunt', exact=True).click()
         page.get_by_role('button', name='Save as template', exact=True).click()
         expect(page.locator('#task-template-name')).to_have_value('keep-seed-draft')
         manager.get_by_role('button', name='Close', exact=True).last.click()
@@ -277,7 +277,7 @@ with sync_playwright() as p:
     run('empty template and abandoned seed preserve normal draft', empty_and_seed)
 
     def pending_save(page, origin):
-        open_sheet(page, '/function/tasks', 'New task')
+        open_sheet(page, '/function/tasks', 'New hunt')
         page.locator('#description').fill('seed description')
         page.locator('#goal').fill('seed goal')
         page.get_by_role('button', name='Manage templates', exact=True).click()
@@ -342,7 +342,7 @@ with sync_playwright() as p:
         page.get_by_role('button', name='Category management', exact=True).click()
         expect(page.locator('#task-category-name')).to_have_value(original)
     run('cleared category restores default selection', cleared_category)
-    for path, trigger in [('/function/assets','Add company'),('/system/intercept','Create rule'),('/system/intercept/assets','Create rule')]:
+    for path, trigger in [('/function/assets','Add company'),('/system/intercept/rules','Create rule'),('/system/intercept/assets','Create rule')]:
         def canceled(page, path=path, trigger=trigger):
             sheet = open_sheet(page,path,trigger)
             field = sheet.locator('input:not([type=hidden]):not([type=checkbox])').first
