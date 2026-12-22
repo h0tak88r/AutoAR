@@ -37,12 +37,14 @@ type slot struct {
 	hooks Hooks
 	port  int
 	conns chan net.Conn // to the HTTP proxy
+	plain chan net.Conn // to servePlain
 	audit *sandbox.EgressLogger
 
 	mu       sync.Mutex
 	names    map[netip.Addr]resolved // what this slot's DNS server answered
 	refusals map[string]Refusal      // by host:port, the latest
 	told     map[string]bool         // hosts Hooks.Refused has heard of
+	live     map[*liveConn]struct{}  // nil while no connection is open
 	policy   *sandbox.EgressPolicy
 	policyAt time.Time
 }
@@ -65,7 +67,7 @@ func (g *Guard) listen(o Owner, port int) (*slot, error) {
 		ln.Close()
 		return nil, err
 	}
-	s := &slot{g: g, owner: o, hooks: g.hooks, port: port, conns: make(chan net.Conn),
+	s := &slot{g: g, owner: o, hooks: g.hooks, port: port, conns: make(chan net.Conn), plain: make(chan net.Conn),
 		names: map[netip.Addr]resolved{}, refusals: map[string]Refusal{}, told: map[string]bool{}}
 	twin := o
 	twin.Browser = !o.Browser
@@ -76,6 +78,7 @@ func (g *Guard) listen(o Owner, port int) (*slot, error) {
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(s.serveProxy), ReadHeaderTimeout: 30 * time.Second}
 	go func() { _ = srv.Serve(chanListener{s.conns, ln.Addr()}) }()
+	go func() { _ = s.plainServer().Serve(chanListener{s.plain, ln.Addr()}) }()
 	go s.accept(ln)
 	go s.serveDNS(pc)
 	addr6 := net.JoinHostPort("::1", strconv.Itoa(port))
@@ -352,8 +355,11 @@ func (s *slot) dial(ctx context.Context, t target) (net.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialWait)
 	defer cancel()
-	to := netip.AddrPortFrom(addr, uint16(t.port)).String()
-	return s.hooks.Dial(ctx, "tcp", to)
+	c, err := s.hooks.Dial(ctx, "tcp", netip.AddrPortFrom(addr, uint16(t.port)).String())
+	if err != nil {
+		return nil, err
+	}
+	return s.watch(c, t), nil
 }
 
 func (s *slot) recorder() Recorder {
@@ -368,7 +374,7 @@ func (s *slot) pace(ctx context.Context, host string) error {
 	if s.hooks.Pace == nil {
 		return nil
 	}
-	return s.hooks.Pace(ctx, strings.ToLower(host))
+	return s.hooks.Pace(ctx, strings.TrimSuffix(strings.ToLower(host), "."))
 }
 
 // record opens a connection to the recording proxy for t. Whatever the proxy
@@ -377,6 +383,12 @@ func (s *slot) pace(ctx context.Context, host string) error {
 // turn, which its first request uses. refused hears of a name that led to an
 // address no scope opens.
 func (s *slot) record(ctx context.Context, t target, ready net.Conn, refused func(msg string)) (net.Conn, error) {
+	return s.recordTo(ctx, t, ready, false, refused)
+}
+
+// recordTo is record; with only set, the connection leads to t and nowhere else,
+// as that of a program that connected to t by itself.
+func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool, refused func(msg string)) (net.Conn, error) {
 	rec := s.recorder()
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "tcp", s.g.cfg.ProxyAddr.String())
@@ -409,7 +421,7 @@ func (s *slot) record(ctx context.Context, t target, ready net.Conn, refused fun
 		if err != nil {
 			return nil, err
 		}
-		if strings.EqualFold(host, t.host) && port == t.port {
+		if only || strings.EqualFold(host, t.host) && port == t.port {
 			mu.Lock()
 			up := ready
 			ready = nil
@@ -507,31 +519,48 @@ func (s *slot) checkRequest(u *url.URL) error {
 // The client's first bytes tell the protocol: HTTP and TLS go through the
 // recording proxy, once the name in the TLS handshake is in scope too.
 func (s *slot) tunnel(c *peeked, t target, ready net.Conn, protocol string) {
-	h := sniff(c, greeting)
-	if h.name != "" && !strings.EqualFold(h.name, t.host) {
-		if err := s.check(h.name, t.port); err != nil {
-			msg := s.refuse(h.name, t.port, protocol, err)
-			ready.Close()
-			if h.tls {
-				tlsAlert(c)
-			} else {
-				httpRefusal(c, http.StatusForbidden, msg)
-			}
-			return
-		}
+	up := newPeeked(ready)
+	ready = up
+	var h hello
+	if clientFirst(c, up) {
+		h = sniff(c, greeting)
 	}
-	up := ready
-	if (h.tls || h.http) && s.recorder() != nil {
-		rc, err := s.connectRecorder(t, func(ctx context.Context) (net.Conn, error) { return s.record(ctx, t, ready, func(string) {}) })
+	var err error
+	host := t.host
+	if h.unclear != "" {
+		err = errors.New(h.unclear)
+	} else if h.name != "" && !strings.EqualFold(h.name, t.host) {
+		host, err = h.name, s.check(h.name, t.port)
+	}
+	if err != nil {
+		msg := s.refuse(host, t.port, protocol, err)
+		ready.Close()
+		if h.tls {
+			tlsAlert(c)
+		} else {
+			httpRefusal(c, http.StatusForbidden, msg)
+		}
+		return
+	}
+	var n int64
+	switch {
+	case h.http && h.valid:
+		s.plain <- &plainConn{peeked: c, t: t, ready: ready}
+		return // forward logs each request
+	case h.tls && s.recorder() != nil:
+		rc, err := s.recordTunnel(t, ready)
 		if err != nil {
 			log.Printf("[scope] %s: the recording proxy did not take a connection to %s: %v", s.owner.ID(), t, err)
 			ready.Close()
 			abort(c)
 			return
 		}
-		up = rc
+		n = relay(c, rc)
+	case h.tls:
+		n = relay(c, ready)
+	default:
+		n = s.relayRaw(c, ready, t, h.http)
 	}
-	n := relay(c, up)
 	s.log(t.host, t.port, t.addrString(), protocol, "allow", n)
 }
 
@@ -540,6 +569,13 @@ func (t target) addrString() string {
 		return t.addr.String()
 	}
 	return ""
+}
+
+// recordTunnel is a tunnel to t through the recording proxy over ready.
+func (s *slot) recordTunnel(t target, ready net.Conn) (net.Conn, error) {
+	return s.connectRecorder(t, func(ctx context.Context) (net.Conn, error) {
+		return s.recordTo(ctx, t, ready, true, func(string) {})
+	})
 }
 
 // connectRecorder asks the recording proxy for a tunnel to t over the connection open makes.
@@ -569,13 +605,18 @@ func (s *slot) connectRecorder(t target, open func(context.Context) (net.Conn, e
 
 // relay copies both ways until both ends are done and reports the bytes sent on.
 func relay(a, b net.Conn) int64 {
+	return relayWith(a, b, func() (int64, error) { return io.Copy(b, a) })
+}
+
+// relayWith is relay with a copy of its own from a to b.
+func relayWith(a, b net.Conn, send func() (int64, error)) int64 {
 	done := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(a, b)
 		_ = closeWrite(a)
 		close(done)
 	}()
-	n, _ := io.Copy(b, a)
+	n, _ := send()
 	_ = closeWrite(b)
 	select {
 	case <-done:
@@ -615,6 +656,10 @@ func (s *slot) serveDirect(c *peeked, dst netip.AddrPort) {
 	}
 	if s.engineAddr(dst) {
 		refused(dst.String(), errors.New("it belongs to the hunt engine"))
+		return
+	}
+	if h.unclear != "" {
+		refused(t.host, errors.New(h.unclear))
 		return
 	}
 	if err := s.check(t.host, t.port); err != nil {
@@ -712,7 +757,7 @@ func (s *slot) serveProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodConnect {
-		s.forward(w, r, t)
+		s.forward(w, r, t, nil)
 		return
 	}
 	if err := s.pace(r.Context(), t.host); err != nil {
@@ -757,8 +802,9 @@ func (s *slot) dialFailed(w http.ResponseWriter, t target, err error) {
 	http.Error(w, fmt.Sprintf("%s is in scope but could not be reached: %v", t, err), http.StatusBadGateway)
 }
 
-// forward sends one plain HTTP request on.
-func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target) {
+// forward sends one plain HTTP request on. from is the connection of a program
+// that connected to t by itself, or nil.
+func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target, from *plainConn) {
 	out := r.Clone(r.Context())
 	out.RequestURI, out.Host = "", r.URL.Host
 	out.Header.Del("Proxy-Connection")
@@ -768,18 +814,26 @@ func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target) {
 	if s.recorder() != nil {
 		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: s.g.cfg.ProxyAddr.String()})
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return s.record(ctx, t, nil, func(msg string) { refused.Store(&msg) })
+			return s.recordTo(ctx, t, from.take(), from != nil, func(msg string) { refused.Store(&msg) })
 		}
 	} else {
 		if err := s.checkRequest(out.URL); err != nil {
 			proxyRefusal(w, err.Error())
 			return
 		}
-		if err := s.pace(r.Context(), t.host); err != nil {
-			http.Error(w, err.Error(), http.StatusTooManyRequests)
-			return
+		ready := from.take()
+		if ready == nil {
+			if err := s.pace(r.Context(), t.host); err != nil {
+				http.Error(w, err.Error(), http.StatusTooManyRequests)
+				return
+			}
 		}
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return s.dial(ctx, t) }
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if ready != nil {
+				return ready, nil
+			}
+			return s.dial(ctx, t)
+		}
 	}
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
