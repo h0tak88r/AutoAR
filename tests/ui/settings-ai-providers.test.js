@@ -29,7 +29,7 @@ const providers = {
   ],
 };
 
-async function renderPanel(others = {}) {
+async function renderPanel() {
   const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
   const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
@@ -38,7 +38,7 @@ async function renderPanel(others = {}) {
     apiFetch: async (url) => (url === '/api/ai/providers' ? providers : null),
   };
   const document = {
-    getElementById: (id) => (id === 'ai-providers-panel' ? host : others[id] || null),
+    getElementById: (id) => (id === 'ai-providers-panel' ? host : null),
     querySelectorAll: () => [],
     createElement: element,
   };
@@ -88,8 +88,18 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   assert.equal((html.match(/data-hunt-model=/g) || []).length, 3);
 });
 
-test('the unsaved-changes bar goes away once the saved row is drawn anew', async () => {
+test('the unsaved-changes bar goes away once a hunt model is saved', async () => {
   const bar = { hidden: false, querySelector: () => null };
-  await renderPanel({ 'settings-dirty-bar': bar, 'settings-container': { querySelectorAll: () => [] } });
+  const save = { dataset: { huntModel: 'hunt_worker_model' }, addEventListener: (_, fn) => { save.click = fn; } };
+  const element = (found) => ({ innerHTML: '', querySelectorAll: () => found, querySelector: () => null, appendChild: () => {} });
+  const elements = { 'settings-dirty-bar': bar, 'settings-container': element([]), 'ai-providers-panel': element([]), 'ai-hunt_worker_model': { value: 'm' } };
+  const document = { getElementById: (id) => elements[id] || null, querySelectorAll: () => [], createElement: () => element([save]) };
+  const window = { state: {}, showToast: () => {}, apiPost: async () => ({}), apiFetch: async () => providers };
+  const ctx = { window, document, console, setTimeout, clearTimeout };
+  vm.runInNewContext(escapeSource, ctx);
+  window.esc = window.HtmlEscapePage.esc;
+  vm.runInNewContext(source, ctx);
+  await window.SettingsPage.loadAIProviders();
+  await save.click();
   assert.equal(bar.hidden, true);
 });

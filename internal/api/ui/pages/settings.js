@@ -1651,7 +1651,6 @@
  const data = await window.apiFetch('/api/ai/providers');
  renderAIProviders(host, data || {});
  renderHuntModels(host, data && data.hunt_models);
- updateDirtyBar(); // the rows are new: a change that was just saved is no longer marked
  } catch (e) {
  host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
  }
@@ -1796,6 +1795,7 @@
  if (refused) throw new Error(refused);
  try { window.state.config = await window.apiFetch('/api/config'); } catch (_) { /* non-fatal */ }
  await loadAIProviders();
+ updateDirtyBar(); // the rows are new, and none of them is marked as changed
  }
 
  async function saveAIKey(id, btn) {
