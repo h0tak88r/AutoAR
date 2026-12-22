@@ -28,7 +28,17 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
 - **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR
   limits that number, and the task gets a note when the worker model takes over.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents
-  (`agent/hunting_rules.go`).
+  (`agent/hunting_rules.go`); goals, planner and worker also get a block of their own there. Upstream's text allowed a
+  worker to prove an access bug on up to three objects of strangers: it now names one object of the second test account
+  (`agent/worker.go`, `agent/promptcatalog.go`).
+- **Brainstorming:** when AutoAR runs the engine, the "dreamer" pass proposes attack ideas instead of notes on the log
+  (`brainstormSystem` in `agent/dreamer.go`), reads the state of the hunt (`BrainstormNodes`), makes no model call while
+  no worker has recorded anything new, and hands its ideas to the planner as hints. Upstream writes intents, which go
+  straight to a worker.
+- **Tools:** once per database, tools a web bounty has no use for are unbound from the worker and the planner, and their
+  interactive shell is switched off (`server/autoar_hunt_tools.go`). The planner carries no Edit, MultiEdit, Glob or Grep.
+- **Skills:** `skills/bounty-checks` is AutoAR's own and is shown to workers. `skills/api-recon` says when it is not needed
+  and that a hunt with test accounts signs in.
 - **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
   has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).
 - **Updates:** the check for new ARTEX releases is always off.

@@ -345,6 +345,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 			s.useBountyReporter()
 			go s.retryReportsLoop()
+			s.autoar.trimTools(s)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)

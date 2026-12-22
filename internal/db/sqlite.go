@@ -1278,7 +1278,8 @@ func (s *SQLiteDB) ListLiveSubdomains(domain string) ([]SubdomainStatus, error) 
 		       COALESCE(s.https_url, ''), 
 		       COALESCE(s.http_status, 0), 
 		       COALESCE(s.https_status, 0),
-		       COALESCE(s.is_live, 0)
+		       COALESCE(s.is_live, 0),
+		       COALESCE(s.techs, '')
 		FROM subdomains s
 		JOIN domains d ON s.domain_id = d.id
 		WHERE d.domain = ? AND s.is_live = 1
@@ -1293,7 +1294,7 @@ func (s *SQLiteDB) ListLiveSubdomains(domain string) ([]SubdomainStatus, error) 
 	for rows.Next() {
 		var s SubdomainStatus
 		var isLiveInt int
-		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &isLiveInt); err != nil {
+		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &isLiveInt, &s.Techs); err != nil {
 			return nil, fmt.Errorf("failed to scan live subdomain status: %v", err)
 		}
 		s.IsLive = isLiveInt != 0

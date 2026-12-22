@@ -1386,7 +1386,8 @@ func (p *PostgresDB) ListLiveSubdomains(domain string) ([]SubdomainStatus, error
 		       COALESCE(s.https_url, ''), 
 		       COALESCE(s.http_status, 0), 
 		       COALESCE(s.https_status, 0),
-		       COALESCE(s.is_live, false)
+		       COALESCE(s.is_live, false),
+		       COALESCE(s.techs, '')
 		FROM subdomains s
 		JOIN domains d ON s.domain_id = d.id
 		WHERE d.domain = $1 AND s.is_live = true
@@ -1400,7 +1401,7 @@ func (p *PostgresDB) ListLiveSubdomains(domain string) ([]SubdomainStatus, error
 	var subs []SubdomainStatus
 	for rows.Next() {
 		var s SubdomainStatus
-		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &s.IsLive); err != nil {
+		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &s.IsLive, &s.Techs); err != nil {
 			return nil, fmt.Errorf("failed to scan live subdomain status: %v", err)
 		}
 		subs = append(subs, s)
