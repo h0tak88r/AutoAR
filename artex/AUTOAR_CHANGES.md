@@ -124,7 +124,8 @@ upstream v0.7.2.
   tool names and prompts keep "task".
 - **Callbacks:** while no DNSLog server is set, `dnslog` create and poll use addresses of AutoAR (`server/autoar_callbacks.go`;
   the endpoint is AutoAR's `internal/api/hunt_callbacks.go`). The scope guard marks what the engine's own browsers load from
-  them (`Hooks.Part` in `scopeguard/parts.go`). A hit the bound request caused counts as evidence of a finding, for XSS only the
-  run of the script (`server/finding_verification.go`, `server/autoar_report.go`).
+  them (`Hooks.Part` in `scopeguard/parts.go`), and an address in a call's input is no host the call talks to
+  (`intercept/watched.go`). A hit the bound request caused counts as evidence of a finding, for XSS only the run of the script
+  (`server/finding_verification.go`, `server/autoar_report.go`).
 - **Connectors:** `POST /api/mcp/test` (admin) tries an MCP server with the address rules of the hunts and never repeats the
   token (`server/autoar_connector.go`). `GET /api/exploration/agents` carries `model_retry_at` while no model answers.
