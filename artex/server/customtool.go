@@ -551,6 +551,7 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	if err := intercept.CheckStatefulTool(ctx, key, nil, cmd, ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	defer intercept.EndStatefulCall(ctx, key, nil, cmd)
 	// Reuse the low-level run Bash also uses (via the Bash CoreTool.Call): it
 	// automatically inherits the safety floor/timeout/proxy env/output overflow. The tool is a peer of Bash sharing that low level, not routed through the Bash tool for the model to call.
 	bashIn, _ := json.Marshal(map[string]any{"command": cmd})
@@ -622,6 +623,7 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if err := intercept.CheckStatefulTool(ctx, key, rawParams, spec.Code, ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	defer intercept.EndStatefulCall(ctx, key, rawParams, spec.Code)
 	var body string
 	var err error
 	if agent.SandboxRequired() {
@@ -793,6 +795,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	defer intercept.EndStatefulCall(ctx, key, nil, rawURL)
 	var bodyReader io.Reader
 	if spec.Body != "" {
 		bodyReader = strings.NewReader(renderTemplate(spec.Body, params, identity))

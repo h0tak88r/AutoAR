@@ -165,6 +165,15 @@ func (s *Server) startScopeGuard() {
 		},
 	})
 	s.m.interceptor.SetNetworkGuarded(func() bool { return true })
+	s.m.interceptor.SetGuardLets(func(conversationID int64) func(string, int) bool {
+		p, err := s.scopePolicy(scopeguard.Owner{ConversationID: conversationID}, never)
+		return func(host string, port int) bool {
+			if a, perr := netip.ParseAddr(host); host == "localhost" || perr == nil && a.Unmap().IsLoopback() {
+				return true // the chat's own servers, which the guard does not see
+			}
+			return err == nil && p.CheckName(context.Background(), host, port) == nil
+		}
+	})
 	deletes := s.watchDeletes()
 	agent.SetNetworkGuard(&agent.NetworkGuard{
 		ShellEnv: func(ctx context.Context) []string {
@@ -200,7 +209,7 @@ func (s *Server) startScopeGuard() {
 		},
 		Refused: func(ctx context.Context, since time.Time) string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
-			return asked.note(o, g.Refusals(o, since)) + deletes.note(s.huntOf(o), since)
+			return s.refusals(ctx, asked, o, g.Refusals(o, since)) + deletes.note(s.huntOf(o), since)
 		},
 	})
 }

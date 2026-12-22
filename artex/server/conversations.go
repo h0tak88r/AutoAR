@@ -545,7 +545,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}()
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
-	finishStatus, finishReason := "failed", "retest failed to start"
+	finishStatus, finishReason, about := "failed", "retest failed to start", msg
 	if c.AgentKey == db.FindingRetestAgentKey {
 		// Read without the run cancellation so an immediate stop still seals pending.
 		r, err := s.m.pg.FindingRetestForConversation(context.Background(), c.ID)
@@ -559,6 +559,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			return
 		}
 		if r != nil {
+			about += " " + string(r.Snapshot)
 			// After the turn nobody waits for what it asked a person to approve.
 			defer func() {
 				if err := s.m.pg.CloseRetestRequests(c.ID); err != nil {
@@ -622,6 +623,8 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	gate := c.TargetGate
 	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{ConversationID: c.ID, Enabled: func() bool { return gate },
 		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: s.m.interceptor})
+	gctx, endTurns := s.retestTurns(gctx, c.ID, about)
+	defer endTurns()
 	// The ledger lists this chat's calls under its agent, and under the task that
 	// triggered it, so the task's usage includes its report writer.
 	gctx = llmrec.WithWorker(gctx, c.AgentKey)

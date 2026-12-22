@@ -1,10 +1,15 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 )
@@ -73,5 +78,51 @@ func TestAccountsIn(t *testing.T) {
 		if got := accountsIn(c.logins, c.text); !slices.Equal(got, c.want) {
 			t.Errorf("%q names %v, want %v", c.text, got, c.want)
 		}
+	}
+}
+
+// A worker that registers an account and saves it takes turns with the workers that
+// use it later.
+func TestSavedAccountTakesTurns(t *testing.T) {
+	g := newGateServer(t)
+	intercept.SetHuntLeases(true)
+	t.Cleanup(func() { intercept.SetHuntLeases(false) })
+	task := g.newTask(t, db.TaskCreateOptions{})
+	n := taskRef(t, task).TaskID
+	e, sg := g.s.engine, g.s.engine.statefulGuardForTask()
+	sg.RecordBaseline(task.ID, "shop.acme.test")
+	run := func(intent int64, text string) context.Context {
+		return e.withHuntAccounts(intercept.WithStatefulActor(intercept.WithStatefulGuard(t.Context(), sg), task.ID, intent), task.ID, text)
+	}
+	change := func(ctx context.Context) error {
+		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		return intercept.CheckStatefulTool(short, "Bash", json.RawMessage(`{"command":"curl -X POST https://shop.acme.test/api/me -d name=x"}`), "", "")
+	}
+	ts := agent.NewToolSet(task.Store, "worker")
+	ts.SetTaskID(n)
+	save := func(ctx context.Context, login string) {
+		t.Helper()
+		if out, failed := callTool(t, ts.SaveTaskCredentialTool(), ctx, `{"domain":"shop.acme.test","username":"`+login+`","password":"pw"}`, nil); failed {
+			t.Fatal(out)
+		}
+	}
+	first := run(1, "register an account and test the profile")
+	save(first, "maya@acme.test")
+	second := run(2, "as maya change the address")
+	if err := change(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := change(second); err == nil {
+		t.Errorf("two workers change maya at once: %+v", sg.LeaseStatuses(task.ID, ""))
+	}
+	// The second account of a run that began with one.
+	save(second, "tomas@acme.test")
+	if err := change(run(3, "as tomas change the address")); err != nil {
+		t.Fatal(err)
+	}
+	sg.ReleaseIntent(task.ID, 1)
+	if err := change(second); err == nil || !strings.Contains(err.Error(), "tomas@acme.test is held by intent #3") {
+		t.Errorf("two workers change tomas at once: %v", err)
 	}
 }

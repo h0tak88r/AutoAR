@@ -91,8 +91,9 @@ upstream v0.7.2.
   scripts, OpenAPI files, forms, `Allow` headers and facts. "Clean" becomes `needs_follow_up` when an access check lacks a known
   write or a second account, or nothing was sent (`agent/coverage_sent.go`); the planner reads what is missing. A call names one route.
 - **Workers on one host:** the mutation lease is per host and test account, read from the text of the intent
-  (`server/hunt_accounts.go`), so workers with different accounts do not wait for each other. Signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
-  has changed nothing for 30 seconds makes room, a blocked call waits for its turn, and an address that a command only
+  (`server/hunt_accounts.go`), so workers with different accounts do not wait for each other. An account the worker saves or
+  signs in to later joins them; a worker of a hunt without accounts holds the whole host. Signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
+  has changed nothing for 30 seconds makes room (a call that still runs keeps the turn), a blocked call waits for its turn, and an address that a command only
   prints or sends needs no baseline (`intercept/hunt_leases.go`).
 - **Scope guard:** with `ARTEX_SANDBOX=off` upstream checks only the text of a tool call. Here every process of a hunt runs
   in a group of its own, and firewall rules in the container (`scopeguard/`, needs `NET_ADMIN`) send its TCP connections and
@@ -122,8 +123,8 @@ upstream v0.7.2.
 - **Retention:** in AutoAR mode the hourly sweep also caps recorded traffic at 10 GB of bodies and trims logs and hunts that
   ended 30 days ago (`server/autoar_retention.go`, `traffic/autoar_cap.go`).
 - **Text checks behind the guard:** a Bash or shell call is no longer read for target hosts, since the guard decides on the
-  connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request nobody waits
-  for (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
+  connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request, which a
+  hunt does not wait for and a retest does (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
 - **Deletions:** the recording proxy decides on each request that deletes (`traffic/deletes.go`); a hunt deletes what it made
   itself and what an answer it recorded names as owned by a declared test account, by login or by user id
   (`traffic/delete_owner.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording

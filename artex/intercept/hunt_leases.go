@@ -2,9 +2,12 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -16,7 +19,8 @@ import (
 //     the account that made it, so workers with different accounts do not wait for
 //     each other,
 //   - requests that only sign in or only ask (GraphQL queries, searches) are free,
-//   - a holder that has changed nothing for a while makes room for the next one,
+//   - a holder that has changed nothing for a while makes room for the next one; a
+//     changing call that still runs keeps the turn, up to the lease's time limit,
 //   - a blocked call waits here for its turn instead of failing at once, which
 //     cost the worker several model calls.
 
@@ -40,20 +44,109 @@ func (l mutationLease) blocks(now time.Time, ttl time.Duration) bool {
 	if nonNegDuration(now.Sub(l.lastBeat)) >= ttl {
 		return false
 	}
-	return !huntLeases.Load() || nonNegDuration(now.Sub(l.lastChange)) < huntLeaseIdle
+	idle := nonNegDuration(now.Sub(l.lastChange))
+	return !huntLeases.Load() || idle < huntLeaseIdle || len(l.calls) > 0 && idle < ttl
+}
+
+// blocker returns the lease of another run that keeps intentID off lane. The lease of
+// a whole host stands for every account on it: its run works with accounts nobody
+// has named yet.
+func (g *StatefulTargetGuard) blocker(taskID, lane string, intentID int64, now time.Time, ttl time.Duration) (string, mutationLease, bool) {
+	for k, l := range g.leases {
+		held, ok := strings.CutPrefix(k, taskID+"\x00")
+		if !ok || l.intentID == 0 || l.intentID == intentID || !l.blocks(now, ttl) {
+			continue
+		}
+		if held == lane || strings.HasPrefix(held, lane+laneSep) || strings.HasPrefix(lane, held+laneSep) {
+			return held, l, true
+		}
+	}
+	return "", mutationLease{}, false
 }
 
 // laneSep stands between the host and the account in the name of a lease.
 const laneSep = " as "
 
-// WithStatefulAccounts names the test accounts the run on ctx works with.
-func WithStatefulAccounts(ctx context.Context, accounts []string) context.Context {
+// retestIntents is where the lease ids of retests begin, above every intent's.
+const retestIntents = 1 << 62
+
+// WithRetestActor lets the retest of conversationID take turns with the workers of
+// the hunt taskID. It has no intent.
+func WithRetestActor(ctx context.Context, taskID string, conversationID int64) context.Context {
+	return WithStatefulActor(ctx, taskID, retestIntents+conversationID)
+}
+
+// runAccounts are the test accounts one run works with.
+type runAccounts struct {
+	mu    sync.Mutex
+	names []string
+	in    func(text string) []string // the accounts of the hunt that a text names now
+}
+
+// WithStatefulAccounts names the test accounts the run on ctx works with. One that it
+// saves or signs in to later joins them; in tells which accounts a text names.
+func WithStatefulAccounts(ctx context.Context, accounts []string, in func(text string) []string) context.Context {
 	a, ok := StatefulActorFromContext(ctx)
 	if !ok {
 		return ctx
 	}
-	a.Accounts = accounts
+	a.accounts = &runAccounts{names: slices.Clone(accounts), in: in}
 	return context.WithValue(ctx, statefulActorKey{}, a)
+}
+
+// AccountOf is the account that a saved login belongs to: a saved session counts as
+// its account.
+func AccountOf(login string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(login), "session:"))
+}
+
+// SavedAccount notes that the run on ctx saved login: it works with it from now on.
+func SavedAccount(ctx context.Context, login string) {
+	if a, ok := StatefulActorFromContext(ctx); ok {
+		a.accounts.join(AccountOf(login))
+	}
+}
+
+func (r *runAccounts) list() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.names)
+}
+
+func (r *runAccounts) join(names ...string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, n := range names {
+		if n != "" && !slices.Contains(r.names, n) {
+			r.names = append(r.names, n)
+		}
+	}
+}
+
+// signsIn lets the accounts join that a call signs in to.
+func (r *runAccounts) signsIn(input json.RawMessage, rendered string) {
+	if r == nil || r.in == nil {
+		return
+	}
+	text := rendered
+	if text == "" {
+		text = string(input)
+		var in struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(input, &in) == nil && in.Command != "" {
+			text = in.Command
+		}
+	}
+	if signInPathRe.MatchString(text) {
+		r.join(r.in(text)...)
+	}
 }
 
 // lanes returns the leases a run needs to change something on hosts: one for each
@@ -74,7 +167,7 @@ func lanes(hosts, accounts []string) []string {
 // waitForLanes is WaitForMutationLease for a run that works with test accounts.
 func (g *StatefulTargetGuard) waitForLanes(ctx context.Context, a StatefulActor, host string, maxWait time.Duration) WaitLeaseResult {
 	began := time.Now()
-	ok, _, st := g.awaitLeases(ctx, a, lanes([]string{host}, a.Accounts), maxWait)
+	ok, _, st := g.awaitLeases(ctx, a, lanes([]string{host}, a.accounts.list()), "", maxWait)
 	return WaitLeaseResult{
 		Acquired:                ok,
 		Host:                    host,
@@ -86,21 +179,35 @@ func (g *StatefulTargetGuard) waitForLanes(ctx context.Context, a StatefulActor,
 	}
 }
 
-// changed notes that the holder of the leases on hosts has just changed something.
-func (g *StatefulTargetGuard) changed(taskID string, hosts []string, intentID int64) {
-	if g == nil {
-		return
-	}
+// changeKey names a tool call: its end has nothing else in common with its start.
+func changeKey(toolName string, input json.RawMessage, rendered string) string {
+	return toolName + "\x00" + string(input) + "\x00" + rendered
+}
+
+// callEnded ends the changing call named call on every lease that a holds for it.
+// changed is whether the time without a change starts now.
+func (g *StatefulTargetGuard) callEnded(a StatefulActor, call string, changed bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, h := range hosts {
-		key := canonicalGuardKey(taskID, h)
-		for k, l := range g.leases {
-			if l.intentID == intentID && (k == key || strings.HasPrefix(k, key+laneSep)) {
-				l.lastChange = g.clockNow()
-				g.leases[k] = l
-			}
+	for k, l := range g.leases {
+		i := slices.Index(l.calls, call)
+		if i < 0 || l.intentID != a.IntentID || !strings.HasPrefix(k, a.TaskID+"\x00") {
+			continue
 		}
+		l.calls = slices.Delete(slices.Clone(l.calls), i, i+1)
+		if changed {
+			l.lastChange = g.clockNow()
+		}
+		g.leases[k] = l
+	}
+}
+
+// EndStatefulCall ends a call that CheckStatefulTool let through and that failed, was
+// cancelled or was refused after that. It does nothing for a call that has ended.
+func EndStatefulCall(ctx context.Context, toolName string, input json.RawMessage, renderedText string) {
+	g := StatefulGuardFromContext(ctx)
+	if a, ok := StatefulActorFromContext(ctx); ok && g != nil {
+		g.callEnded(a, changeKey(toolName, input, renderedText), false)
 	}
 }
 
@@ -125,13 +232,13 @@ func (g *StatefulTargetGuard) targetsOf(taskID string, hosts []string) []string 
 	return others
 }
 
-// awaitLeases waits for its turn on hosts and returns like AcquireMutationLeasesStatus.
-func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, hosts []string, wait time.Duration) (bool, string, LeaseStatus) {
+// awaitLeases waits for its turn on hosts and returns like acquire.
+func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, hosts []string, call string, wait time.Duration) (bool, string, LeaseStatus) {
 	end := time.Now().Add(wait)
 	tick := time.NewTicker(huntLeasePoll)
 	defer tick.Stop()
 	for {
-		ok, host, st := g.AcquireMutationLeasesStatus(a.TaskID, hosts, a.IntentID)
+		ok, host, st := g.acquire(ctx, a.TaskID, hosts, a.IntentID, call)
 		if ok || time.Now().After(end) {
 			return ok, host, st
 		}
@@ -143,12 +250,18 @@ func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, 
 	}
 }
 
+const (
+	signInPath = `log[-_]?in|sign[-_]?in|authenticate|auth|sessions?|(?:oauth2?|connect|auth)/(?:access[-_]?)?token`
+	pathEnd    = `/?(?:["'\s?#;)\\]|$)`
+)
+
 var (
 	// Where one request of a command or script starts.
 	requestStartRe = regexp.MustCompile(`\b(?:curl|wget|fetch)\b|\.(?:get|post|put|patch|delete|head)\s*\(|\bhttp\.Post`)
 	// The end of the path of a request that signs in or searches.
-	askingPathRe = regexp.MustCompile(`(?i)/(?:log[-_]?in|sign[-_]?in|authenticate|auth|sessions?|(?:oauth2?|connect|auth)/(?:access[-_]?)?token|(?:auth|token|sessions?|oauth2?)/refresh|refresh[-_]?token|_?search)/?(?:["'\s?#;)\\]|$)`)
-	graphQLRe    = regexp.MustCompile(`(?i)/graphql/?(?:["'\s?#;)\\]|$)`)
+	askingPathRe = regexp.MustCompile(`(?i)/(?:` + signInPath + `|(?:auth|token|sessions?|oauth2?)/refresh|refresh[-_]?token|_?search)` + pathEnd)
+	signInPathRe = regexp.MustCompile(`(?i)/(?:` + signInPath + `)` + pathEnd)
+	graphQLRe    = regexp.MustCompile(`(?i)/graphql` + pathEnd)
 	// Headers and bodies name other addresses, which are not the request's own.
 	requestValueRe = regexp.MustCompile(`(?:^|\s)(?:-H|--header|-e|--referer|-d|--data[\w-]*|--json|-F|--form[\w-]*)[\s=]*(?:\\"[^"]*"|"[^"]*"|'[^']*'|\S+)`)
 	otherChangeRe  = regexp.MustCompile(`(?i)(?:\b|-\w*X)(?:PUT|PATCH|DELETE)\b|\.(?:put|patch|delete)\s*\(`)

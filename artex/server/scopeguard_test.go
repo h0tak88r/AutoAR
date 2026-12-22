@@ -2,13 +2,16 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 )
@@ -354,5 +357,160 @@ func TestRefusedHostOfAPatternIsPutToTheOperator(t *testing.T) {
 	final, open, _ := strings.Cut(note, "[Scope guard] Nothing was sent to ")
 	if strings.Contains(final, "api-1.") || !strings.Contains(final, "attacker.test") || !strings.HasPrefix(open, "api-1.pattern.test") {
 		t.Errorf("note: %s", note)
+	}
+}
+
+// A retest asks like its hunt, in its own chat, where the finding page points to. It
+// waits for the answer and asks for a host only once.
+func TestRefusedHostOfARetestIsPutToTheOperator(t *testing.T) {
+	g := newGateServer(t)
+	hunt, conv := g.retestOf(t)
+	pg, id := g.m.pg, strconv.FormatInt(hunt, 10)
+	for _, r := range []string{`{"enabled":true,"action":"allow","kind":"domain_suffix","pattern":"pattern.test"}`, `{"enabled":true,"action":"block","kind":"exact_domain","pattern":"no.pattern.test"}`} {
+		if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", r); code >= 300 {
+			t.Fatalf("rule %s: %d %v", r, code, out)
+		}
+	}
+	r, err := pg.FindingRetestForConversation(t.Context(), conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, asks := scopeguard.Owner{ConversationID: conv.ID}, &scopeAsks{}
+	refuse := func(host string) []scopeguard.Refusal {
+		out := scopeguard.Refusal{Host: host, Port: 443, Reason: "no scope row covers it"}
+		g.s.askForHost(asks, owner, out)
+		return []scopeguard.Refusal{out}
+	}
+	asked := func() (out []int64) {
+		t.Helper()
+		pending, err := pg.ListPendingIntercepts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range pending {
+			if p.ConversationID != nil && *p.ConversationID == conv.ID {
+				out = append(out, p.ID)
+			}
+		}
+		return out
+	}
+	refuse("api-0.pattern.test")
+	if n := len(asked()); n != 0 {
+		t.Fatalf("%d requests of a retest that does not run", n)
+	}
+	if _, err := pg.StartFindingRetest(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"no.pattern.test", "attacker.test"} {
+		if note := g.s.refusals(t.Context(), asks, owner, refuse(host)); !strings.Contains(note, host+" is out of scope") || len(asked()) != 0 {
+			t.Errorf("%s: %d requests, %s", host, len(asked()), note)
+		}
+	}
+	for i, c := range []struct {
+		approve    bool
+		note, then string
+	}{
+		{true, "Run the command again", ""},
+		{false, "is out of scope", "is out of scope"},
+	} {
+		host := "api-" + strconv.Itoa(i+1) + ".pattern.test"
+		rs := refuse(host)
+		open := asked()
+		if len(open) != 1 {
+			t.Fatalf("%s: %d requests, want 1", host, len(open))
+		}
+		if page := retestRequest(g.s.listFindingRetests, "GET", r.FindingID, "").Body.String(); !strings.Contains(page, `"waits_for":["`+host+`:443"]`) {
+			t.Errorf("the finding page: %s", page)
+		}
+		note := make(chan string, 1)
+		go func() { note <- g.s.refusals(t.Context(), asks, owner, rs) }()
+		select {
+		case n := <-note:
+			t.Fatalf("%s: did not wait for the operator: %s", host, n)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if _, _, err := pg.ResolveTargetRequest(open[0], c.approve, "ARTEX", "192.0.2.1"); err != nil {
+			// The name of a test does not resolve, so the approval has no address to pin.
+			if _, err = pg.ResolveInterceptBy(open[0], "allowed", "allow", "", "human", "ARTEX", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := <-note; !strings.Contains(n, host) || !strings.Contains(n, c.note) {
+			t.Errorf("%s: %s", host, n)
+		}
+		if c.then != "" {
+			if n := g.s.refusals(t.Context(), asks, owner, rs); !strings.Contains(n, c.then) || len(asked()) != 0 {
+				t.Errorf("%s once more: %s", host, n)
+			}
+		}
+	}
+
+	// Stopped while it waits, and nothing stays open after its end.
+	rs := refuse("api-3.pattern.test")
+	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer stop()
+	if n := g.s.refusals(ctx, asks, owner, rs); !strings.Contains(n, "has not decided") {
+		t.Errorf("a stopped retest: %s", n)
+	}
+	start := time.Now()
+	if n := g.s.refusals(t.Context(), asks, owner, rs); !strings.Contains(n, "has not decided") || time.Since(start) > time.Second {
+		t.Errorf("waited again for %v: %s", time.Since(start), n)
+	}
+	g.s.finishRetest(r.ID, "stopped", "")
+	if err := pg.CloseRetestRequests(conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	refuse("api-4.pattern.test")
+	if n := len(asked()); n != 0 {
+		t.Errorf("%d requests after the end of the retest", n)
+	}
+}
+
+// A chat without a hunt asks a person for the hosts the guard would refuse, whatever
+// the exemption list says, and for none that it lets through.
+func TestChatAsksForWhatTheGuardRefuses(t *testing.T) {
+	t.Setenv(envScopeAllowHosts, "tools.acme.test,oast.acme.test")
+	g := newGateServer(t)
+	g.s.scopeGuard = &scopeguard.Guard{}
+	g.s.startScopeGuard()
+	t.Cleanup(func() { g.s.scopeGuard = nil; g.s.startScopeGuard() })
+	pg := g.m.pg
+	list, raw, err := pg.TargetExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.SetSetting(db.SettingTargetExemptHosts, raw) })
+	with, _ := json.Marshal(append(list, db.TargetExemption{Host: "packages.acme.test", Port: 443}))
+	if err := pg.SetSetting(db.SettingTargetExemptHosts, string(with)); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := pg.CreateConversationGated("chat", "no hunt", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteConversation(chat.ID) })
+	if p, ok, err := pg.ResolveTargetRequest(openTargetRow(t, pg, db.TargetScopeRef{ConversationID: chat.ID}, "pay.acme.test", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
+		t.Fatalf("approve: %+v %v %v", p, ok, err)
+	}
+	scope := intercept.TargetScope{ConversationID: chat.ID, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: g.m.interceptor}
+	for command, want := range map[string]string{
+		"curl https://tools.acme.test/x":                       "",
+		"curl https://abc.oast.acme.test/x":                    "",
+		"curl https://pay.acme.test/x":                         "",
+		"curl http://127.0.0.1:8000/x":                         "",
+		"curl http://localhost:8000/x":                         "",
+		"curl https://packages.acme.test/x":                    "packages.acme.test",
+		"curl https://example.com/x":                           "example.com",
+		"curl https://tools.acme.test/ https://b.example.com/": "b.example.com",
+	} {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		reqs, res := g.m.interceptor.CheckTargets(t.Context(), scope, "Bash", input)
+		got := ""
+		for _, r := range reqs {
+			got += r.Host
+		}
+		if res.Code != "" || got != want {
+			t.Errorf("%s: asks for %q %+v, want %q", command, got, res, want)
+		}
 	}
 }
