@@ -5,6 +5,10 @@
 # always starts):
 #   docker compose --profile localdb up -d postgres autoar-api
 #   Set in .env: DB_TYPE=postgresql  DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
+#
+# Optional hunt engine (profile: hunt) — needs its own database and three settings
+# in .env first, see docs/HUNT_ENGINE.md:
+#   docker compose --profile hunt up -d --build
 
 services:
 
@@ -127,6 +131,11 @@ services:
             - GEMINI_API_KEY=${GEMINI_API_KEY:-}
             - ZHIPU_API_KEY=${ZHIPU_API_KEY:-}
 
+            # Hunt engine (profile: hunt). An empty URL turns it off.
+            - AUTOAR_HUNT_URL=${AUTOAR_HUNT_URL:-}
+            - AUTOAR_HUNT_SECRET=${AUTOAR_HUNT_SECRET:-}
+            - AUTOAR_HUNT_CALLBACK_URL=http://autoar-api:8000
+
         ports:
             - "8000:8000" # Container listens on API_PORT (default 8000); change host side if needed: "9000:8000"
         volumes:
@@ -141,7 +150,60 @@ services:
             retries: 3
             start_period: 40s
 
-
+    # Hunt engine (use with --profile hunt): the modified ARTEX server in artex/.
+    # Its agents run shell commands in this container, so it gets nothing of
+    # AutoAR's: no .env, no results volume, no Docker socket, and no published port
+    # (the dashboard reaches it through autoar-api, which signs every request).
+    hunt:
+        build:
+            context: ./artex
+        image: autoar-hunt:latest
+        container_name: autoar-hunt
+        profiles:
+            - hunt
+        restart: unless-stopped
+        # Reaps the processes that agent commands leave behind.
+        init: true
+        # The engine saves its running hunts on SIGTERM; it needs up to 25 seconds.
+        stop_grace_period: 40s
+        environment:
+            - AUTOAR_URL=http://autoar-api:8000
+            - AUTOAR_HUNT_SECRET=${AUTOAR_HUNT_SECRET:-}
+            - ARTEX_PG_DSN=${AUTOAR_HUNT_DATABASE_URL:-}
+            # Agent commands run in this container as uid 10001, not in worker
+            # containers: those would need the Docker socket.
+            - ARTEX_SANDBOX=off
+        volumes:
+            - hunt-data:/app/data
+            - hunt-keys:/app/keys
+        security_opt:
+            - no-new-privileges:true
+        # What the server needs to start agent commands as uid 10001, hand them
+        # their files and stop them; the commands themselves hold no capability.
+        cap_drop:
+            - ALL
+        cap_add:
+            - CHOWN
+            - DAC_OVERRIDE
+            - FOWNER
+            - KILL
+            - SETGID
+            - SETUID
+        mem_limit: ${AUTOAR_HUNT_MEMORY:-6g}
+        pids_limit: 4096
+        # Chromium crashes on Docker's default 64 MB.
+        shm_size: 1g
+        healthcheck:
+            test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/api/health >/dev/null || exit 1"]
+            interval: 30s
+            timeout: 5s
+            retries: 3
+            start_period: 90s
+        logging:
+            driver: json-file
+            options:
+                max-size: "10m"
+                max-file: "3"
 
     # Optional PostgreSQL for self-hosted stacks (use with --profile localdb)
     postgres:
@@ -174,6 +236,8 @@ services:
 volumes:
     results-data:
     autoar-pgdata:
+    hunt-data:
+    hunt-keys:
 # Usage Examples:
 #
 # 1. Run API Server (default):

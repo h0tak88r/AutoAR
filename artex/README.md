@@ -1,3 +1,8 @@
+> **This is AutoAR's modified copy of ARTEX v0.7.2**, changed since December 2026 and built as the `autoar-hunt`
+> image. To set it up, read [docs/HUNT_ENGINE.md](../docs/HUNT_ENGINE.md); what changed and who holds the copyright is
+> in [NOTICE.md](../NOTICE.md). The rest of this page is ARTEX's own README: its install steps, compose files and
+> links are for the original project, and some of the files it names are not in this copy.
+
 <div align="center">
 
 <img src="web/public/logo.svg" width="84" alt="ARTEX logo" />

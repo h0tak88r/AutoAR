@@ -1,14 +1,12 @@
 # syntax=docker/dockerfile:1
 #
-# Multi-stage build: `docker compose up -d --build` (or `docker build .`) produces
-# the complete image from source. No prebuilt binary in the build context is needed,
-# so a fresh `git clone` builds — dist/ is git-ignored and is no longer required.
+# AutoAR's hunt engine (ghcr.io/h0tak88r/autoar-hunt), built from source with this
+# directory as the context: docker build -t autoar-hunt:dev artex/
 #
-#   frontend (web) -> Go binary with embedded UI (build) -> runtime image
+#   web app (web) -> Go binary with the embedded web app (build) -> runtime image
 #
-# The Go binary is produced by build.sh with the same flags the release workflow's
-# binaries job uses, so the image binary and the published release binary come from
-# one source.
+# The runtime holds only what an authorized web hunt needs. Password crackers,
+# login brute-forcers and LAN tools are left out on purpose; do not add them.
 
 # ---------------------------------------------------------------- frontend ---
 # Pinned to the Node 22 line the CI/release workflows use. On the build platform
@@ -136,7 +134,8 @@ RUN set -eux; \
     git clone --quiet --depth 1 --branch "$SQLMAP_VERSION" https://github.com/sqlmapproject/sqlmap /opt/sqlmap; \
     commit="$(git -C /opt/sqlmap rev-parse HEAD)"; \
     if [ "$commit" != "$SQLMAP_COMMIT" ]; then echo "sqlmap commit mismatch: want $SQLMAP_COMMIT got $commit" >&2; exit 1; fi; \
-    rm -rf /opt/sqlmap/.git
+    rm -rf /opt/sqlmap/.git; \
+    mkdir /opt/nuclei; mv /out/nuclei /opt/nuclei/nuclei
 
 # -------------------------------------------------------- nuclei templates ---
 # nuclei ships no templates in the binary: on first run it clones
@@ -165,13 +164,14 @@ RUN set -eux; \
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
-# Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
+# ping loses its file capability: compose drops NET_RAW from the container, and a
+# program whose file capability is outside that set cannot start at all. ping works
+# without it through Docker's unprivileged ICMP sockets.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
-      dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-      arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
-      python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
-      hashcat hydra john ncrack openssh-client ssh-audit sshpass \
+      ca-certificates ripgrep curl wget vim-tiny git jq unzip xz-utils file \
+      dnsutils iputils-ping netcat-openbsd whois nmap iproute2 \
+      openssh-client openssl sqlite3 xxd \
+    && cp /bin/ping /tmp/ping && mv /tmp/ping /bin/ping \
     && rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts
 RUN pip install --no-cache-dir --break-system-packages \
@@ -208,6 +208,7 @@ RUN set -eux; \
 # Pinned, checksum-verified recon binaries and the sqlmap checkout from the tools stage,
 # plus the baked nuclei template set (see the tools stage for why it is baked).
 COPY --from=tools /out/ /usr/local/bin/
+COPY --from=tools /opt/nuclei /opt/nuclei
 COPY --from=tools /opt/sqlmap /opt/sqlmap
 COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
 # Bundled ffuf wordlists (curated, offline-first): the agent gets a working
@@ -224,14 +225,21 @@ ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
     DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
     WORDLISTS_DIR=/opt/wordlists \
     FFUF_WORDLISTS_DIR=/opt/wordlists
+# The two nuclei variables do not reach agent processes, whose environment is an
+# allowlist (server/execenv_unix.go), so /usr/local/bin/nuclei is a wrapper that sets
+# them again; the check runs with an empty environment to prove it.
 # -duc is what keeps this a check rather than an update: `nuclei -tl` runs the
 # automatic nuclei/templates update check first, so it could replace the pinned set
 # with the latest release inside the layer we are about to inspect.
 RUN set -eux; \
     ln -s /opt/sqlmap/sqlmap.py /usr/local/bin/sqlmap; \
+    printf '%s\n' '#!/bin/sh' \
+      "export NUCLEI_TEMPLATES_DIR=$NUCLEI_TEMPLATES_DIR DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true" \
+      'exec /opt/nuclei/nuclei "$@"' > /usr/local/bin/nuclei; \
+    chmod 0755 /usr/local/bin/nuclei; \
     nuclei -version >/dev/null; httpx -version; subfinder -version; katana -version; \
     ffuf -V >/dev/null; dalfox --version >/dev/null; sqlmap --version >/dev/null; \
-    templates="$(nuclei -tl -silent -duc | wc -l)"; \
+    templates="$(env -i PATH="$PATH" HOME=/tmp nuclei -tl -silent -duc | wc -l)"; \
     echo "nuclei templates visible at build time: $templates"; \
     test "$templates" -gt 10000; \
     echo "bundled wordlists:"; ls -l /opt/wordlists/; \
@@ -239,51 +247,8 @@ RUN set -eux; \
     test -f /opt/wordlists/api.txt; \
     test -f /opt/wordlists/subdomains.txt; \
     test -f /opt/wordlists/params.txt; \
-    wc -l /opt/wordlists/*.txt
-
-# bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
-# (same license as ARTEX; standalone CLI dependency, not linked code). Own venv to
-# isolate it from the image python, installed from a fully hashed lock
-# (requirements-bbot.lock, 60 packages, generated for CPython 3.12). Module
-# dependencies are preinstalled (--install-all-deps) so scans never need pip at
-# runtime, which would fail under a program's egress allowlist. The lock pins the
-# base install; bbot's module extras are still resolved by --install-all-deps.
-#
-# orjson <= 3.13.0 is unpatched (CVE-2026-111182, CVE-2026-111186,
-# CVE-2026-111189). Trail of Bits' meteorjson fork keeps the 3.13 API and fixes
-# the reported flaws; meteorjson-orjson installs a .pth import hook so bbot's
-# `import orjson` resolves to meteorjson. orjson itself is removed after bbot's
-# own dependency install; the assertion below fails the build if the hook is not
-# in effect.
-ARG BBOT_VERSION=3.1.0
-COPY requirements-bbot.lock /tmp/requirements-bbot.lock
-COPY requirements-bbot-meteorjson.lock /tmp/requirements-bbot-meteorjson.lock
-# arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
-RUN set -eux; \
-    python -m venv /opt/bbot; \
-    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
-    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot-meteorjson.lock; \
-    rm -f /tmp/requirements-bbot.lock /tmp/requirements-bbot-meteorjson.lock; \
-    /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
-    ln -s /opt/bbot/bin/bbot /usr/local/bin/bbot; \
-    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
-      apt-get update; \
-      apt-get install -y --no-install-recommends chromium; \
-      rm -rf /var/lib/apt/lists/*; \
-      bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
-      sed -i 's/linux-x64/linux-arm64/g' "$bbot_dir/modules/retirejs.py"; \
-    fi; \
-    bbot -y --install-all-deps; \
-    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
-      printf '\nmodules:\n  gowitness:\n    chrome_path: /usr/bin/chromium\n' >> /root/.config/bbot/bbot.yml; \
-    fi; \
-    bbot --version >/dev/null; \
-    /opt/bbot/bin/pip uninstall -y orjson; \
-    /opt/bbot/bin/python -c 'import orjson, meteorjson; assert orjson is meteorjson, orjson.__file__'; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs >/dev/null 2>&1 || true; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
-    ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
-
+    wc -l /opt/wordlists/*.txt; \
+    find /tmp -mindepth 1 -delete
 
 # Preinstall Playwright MCP and CLI (globally) so no network download is needed at runtime.
 # @playwright/mcp: the seeded browser MCP runs the playwright-mcp binary directly.
@@ -332,20 +297,34 @@ RUN chmod 0711 /app \
     && chmod +x /app/artex /app/start.sh \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
-# No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
+# No setuid or setgid programs (su, passwd, mount, chrome_sandbox, ...): an
 # agent process runs as the executor and must not regain root through one, even
-# when the container runs without docker-compose.yml's no-new-privileges.
+# when the container runs without compose's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.
 ARG ARTEX_VERSION=dev
 ARG ARTEX_REVISION=
-LABEL org.opencontainers.image.title="ARTEX" \
+LABEL org.opencontainers.image.title="AutoAR hunt engine" \
+      org.opencontainers.image.description="Modified copy of ARTEX, the engine behind AutoAR's hunts" \
+      org.opencontainers.image.source="https://github.com/h0tak88r/AutoAR" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${ARTEX_VERSION}" \
       org.opencontainers.image.revision="${ARTEX_REVISION}"
-# persistence points: data/ (traffic index, task files, transcripts) and keys/ (jwt.key, secret.key, via ARTEX_JWT_KEY_DIR)
+# The license travels with the image.
+COPY LICENSE /app/LICENSE
+# start.sh keeps the skills here, on the data volume, so the ones created or edited
+# in the web app survive an image update; /app/skills is the shipped set it copies from.
+# The key directory is outside data/, which the file manager browses.
+ENV ARTEX_SKILL_DIR=/app/data/skills \
+    ARTEX_JWT_KEY_DIR=/app/keys
+# data/: traffic index, task files, transcripts, skills. keys/: jwt.key, secret.key.
 VOLUME ["/app/data", "/app/keys"]
-EXPOSE 8787 8788
+EXPOSE 8787
+# start_period covers the first start, which creates the whole database schema.
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=90s \
+  CMD curl -fsS http://127.0.0.1:8787/api/health >/dev/null || exit 1
 ENTRYPOINT ["/app/start.sh"]
-CMD ["-addr", ":8787", "-proxy", ":8788"]
+# The recording proxy is for the agents in this container only: loopback.
+CMD ["-addr", ":8787", "-proxy", "127.0.0.1:8788"]

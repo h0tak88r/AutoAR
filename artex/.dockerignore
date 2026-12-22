@@ -15,13 +15,16 @@ config.json
 jwt.key
 *.db
 transcripts
-bench/kv
-bench/debug
-bench/__pycache__
-bench/.env
-bench/scheduler.py
-bench/entrypoint_v2.sh
-bench/seed_v2.sh
+# Not needed to build the image.
+docs
+deploy
+extension
+*.md
+!LICENSE
+Dockerfile*
+docker-compose*.yml
+# Runs bbot, which the image does not carry.
+skills/bbot-recon
 # operator-pulled upstream wordlists (wordlists/fetch-seclists.sh scratch space):
 # never bake into the image, the checkout already git-ignores them
 wordlists/.cache

@@ -3,7 +3,7 @@
 **Reconnaissance, vulnerability scanning, findings, and reporting for authorized security testing.**
 
 [![Go](https://img.shields.io/github/go-mod/go-version/h0tak88r/AutoAR?logo=go&logoColor=white)](https://golang.org/)
-[![License](https://img.shields.io/github/license/h0tak88r/AutoAR?color=green)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-green)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/h0tak88r/AutoAR)](https://github.com/h0tak88r/AutoAR/commits/master)
 [![Stars](https://img.shields.io/github/stars/h0tak88r/AutoAR?style=social)](https://github.com/h0tak88r/AutoAR/stargazers)
 
@@ -82,6 +82,13 @@ An admin can make a scan **private** with the **Private** switch when launching 
 The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, coverage, tasks. It reads the bundled skill guides and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
 
 An admin's agent also has a shell and workspace files. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
+
+### Hunt engine
+
+An optional engine that runs whole hunts on a program: a planner splits the goal, workers test it with real tools
+inside the program's scope, risky actions wait for approval, and findings land in Findings with their requests and
+responses. It runs in its own container and is off by default. It is a modified copy of
+[ARTEX](https://github.com/BaaRai/ARTEX). Setup, models, access and backups: [docs/HUNT_ENGINE.md](docs/HUNT_ENGINE.md).
 
 ### Tasks
 
@@ -901,6 +908,7 @@ AutoAR's Docker stack includes a dedicated PostgreSQL container. This is the **r
 | ----------------- | ---------------- | -------- |
 | `autoar-api` (no profile) | `autoar-api` | API server + dashboard (uses an external/remote DB) |
 | `localdb` | `postgres` | Start the bundled PostgreSQL container |
+| `hunt` | `hunt` | Start the [hunt engine](docs/HUNT_ENGINE.md); needs its own database and settings first |
 
 **Example:**
 ```bash
@@ -1047,7 +1055,7 @@ The application version is defined in [internal/version/version.go](internal/ver
 1. Update `const Version` and commit the change.
 2. Run `./scripts/tag-release.sh vX.Y.Z` from the repository root.
 
-The script pushes the current branch and an annotated tag. The [release workflow](.github/workflows/release.yml) builds Linux binaries, attaches archives, generates release notes, and publishes `ghcr.io/<owner>/autoar` for the tag.
+The script pushes the current branch and an annotated tag. The [release workflow](.github/workflows/release.yml) builds Linux binaries, attaches archives, generates release notes, and publishes `ghcr.io/<owner>/autoar` and `ghcr.io/<owner>/autoar-hunt` for the tag.
 
 To rebuild the image for an existing tag after a failed Docker job, run the **Release** workflow manually with that tag. This does not move the tag or recreate the GitHub release.
 
@@ -1074,7 +1082,9 @@ The authors of AutoAR assume no liability for misuse of this tool.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+GNU Affero General Public License v3.0 (AGPL-3.0) — see [LICENSE](LICENSE). The hunt engine in `artex/` is a
+modified copy of ARTEX, also AGPL-3.0; [NOTICE.md](NOTICE.md) lists the copyright holders. Releases up to v6.2.1 were
+published under the MIT license and stay available under it.
 
 ---
 
