@@ -27,8 +27,38 @@ func TestMaskSecrets(t *testing.T) {
 		"qWeRtYuIoPaSdFgHjKlZxCvBnM":       "the value %s works",
 		"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY": "aws secret value %s",
 		"tr0ub4dor":                            "https://admin:%s@staging.example.com/",
+		"p@55word":                             "https://bob:%s@staging.example.com/login",
+		"moonlight":                            "run curl -u alice:%s https://example.com/",
+		"moonlight2":                           `curl --user "alice:%s" https://example.com/`,
 		"sid=0a1b2c; theme=dark":               "Cookie: %s",
+		"sid=short1; theme=dark":               "curl -b '%s' https://example.com/",
+		"sid=short2":                           "curl --cookie %s https://example.com/",
 		"0f8fad5b-d9cb-469f-a165-70867728950e": "X-Api-Key: %s",
+	}
+	body := "a8Kd02mQzX7vLp4RtYw9BnC3sE6uHj1oFgIe" // the random part of the shapes below
+	hex := "3f9a1c7e5b2d8f406a1c3e5b7d9f0a2c"
+	for _, token := range []string{
+		j("AKI", "A", "Z7Q3M5N8P2R4T6V8"),                    // AWS
+		j("github", "_pat_", "11ABCDE0Y0", body, "_", body),  // GitHub
+		j("xox", "b-", "1234567890123-1234567890123-", body), // Slack
+		j("sk", "_live_", body),                              // Stripe
+		j("AI", "za", "Sy", body[:33]),                       // Google
+		j("GOC", "SPX-", "a8Kd-2mQzX7v_p4RtYw9BnC3sE6u"),     // Google OAuth client
+		j("71234", "56789:AAH", body[:32]),                   // Telegram bot
+		j("SG", ".", body[:22], ".", body, body[:7]),         // SendGrid
+		j("S", "K", hex),                                     // Twilio
+		j("dop", "_v1_", hex, hex),                           // DigitalOcean
+		j("np", "m_", body),                                  // npm
+	} {
+		out := MaskSecrets("use " + token + " for account A")
+		for _, part := range []string{body[:8], hex[:8], "Z7Q3M5", "a8Kd-2m"} {
+			if strings.Contains(out, part) {
+				t.Errorf("not hidden: %q", out)
+			}
+		}
+		if !strings.HasSuffix(out, " for account A") {
+			t.Errorf("hid the text after it: %q", out)
+		}
 	}
 	for secret, format := range hidden {
 		in := strings.Replace(format, "%s", secret, 1)
@@ -53,6 +83,7 @@ func TestMaskSecrets(t *testing.T) {
 		"object 0f8fad5b-d9cb-469f-a165-70867728950e belongs to account B",
 		"https://app.example.com/account/settings/notifications?tab=email",
 		"look at the password reset flow and token handling",
+		"curl -b cookies.txt -u alice https://example.com:8443/api?to=bob@example.com",
 	}
 	for _, s := range kept {
 		if out := MaskSecrets(s); out != s {

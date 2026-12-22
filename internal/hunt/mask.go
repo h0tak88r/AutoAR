@@ -27,7 +27,10 @@ var (
 	// "password Hunter2!" with nothing in between; the value must look like one.
 	spacedRE  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|passcode)(\s+)([^\s"',;]{4,})`)
 	loginRE   = regexp.MustCompile(`([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})(\s*[:/|]\s*)([^\s,;]{4,})`)
-	urlUserRE = regexp.MustCompile(`(://[^\s/:@]*:)([^\s/@]+)(@)`)
+	urlUserRE = regexp.MustCompile(`(://[^\s/:@]*:)([^\s/]+)(@)`) // a password may hold an @ itself
+	// curl's -u name:password and -b cookies.
+	curlRE    = regexp.MustCompile(`(\s(?:-u|--user|--proxy-user)(?:\s+|=)?["']?[^\s"':]+:)([^\s"']+)`)
+	curlJarRE = regexp.MustCompile(`(\s(?:-b|--cookie)(?:\s+|=)?)("[^"\r\n]*=[^"\r\n]*"|'[^'\r\n]*=[^'\r\n]*'|[^\s"'=]+=[^\s"']+)`)
 	longRE    = regexp.MustCompile(`[A-Za-z0-9_-]{24,}={0,2}`)
 	base64RE  = regexp.MustCompile(`[A-Za-z0-9+/]{32,}={0,2}`)
 	uuidRE    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -43,6 +46,10 @@ func MaskSecrets(s string) string {
 	s = headerRE.ReplaceAllString(s, "${1}${2}"+maskedSecret)
 	s = jwtRE.ReplaceAllString(s, maskedSecret)
 	s = urlUserRE.ReplaceAllString(s, "${1}"+maskedSecret+"${3}")
+	if strings.Contains(s, "curl") {
+		s = curlRE.ReplaceAllString(s, "${1}"+maskedSecret)
+		s = curlJarRE.ReplaceAllString(s, "${1}"+maskedSecret)
+	}
 	s = prefixRE.ReplaceAllString(s, maskedSecret)
 	s = maskValue(schemeRE, s, 3, func(v string) bool { return len(v) >= 16 || hasDigit(v) })
 	s = maskValue(assignRE, s, 4, func(v string) bool { return !strings.HasPrefix(v, maskedSecret) })
