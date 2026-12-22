@@ -36,6 +36,9 @@ upstream v0.7.2.
   request and response, or with theoretical wording, more than 600 words or a never-submit bug; after 3 refusals it is
   saved as a lead. It hides sessions and passwords, and computes the CVSS score and the severity from the vector. A
   duplicate must name a finding that stays open. Findings without a current report get another run after 10 minutes.
+- **Proof and duplicates:** a proof is refused when another request of the same session explains it
+  (`server/autoar_proof_order.go`). Of two findings about one bug the one that proves more is reported and the other
+  one closed (`server/autoar_duplicates.go`). The next test of a lead goes to the planner as a hint.
 - **Models shown:** the ledger of model calls keeps the model each reply names and the session (migration `0038`).
   `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that answered a session last.
 - **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR
@@ -53,7 +56,7 @@ upstream v0.7.2.
 - **Skills:** `skills/bounty-checks` is AutoAR's own and is shown to workers. `skills/api-recon` says when it is not needed
   and that a hunt with test accounts signs in.
 - **Handed to AutoAR:** workers are asked to record what they tested (`record_coverage`) and get `record_leaked_secret`,
-  whose values are stored encrypted (table `leaked_secrets`) and hidden from members. `GET /api/autoar/updates` gives
+  whose values are stored encrypted (table `leaked_secrets`), once per value and host with what they open, and hidden from members. `GET /api/autoar/updates` gives
   AutoAR both, and the questions agents asked a person.
 - **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
   has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).

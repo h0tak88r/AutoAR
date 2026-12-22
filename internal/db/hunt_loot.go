@@ -310,6 +310,26 @@ func AddFoundSecret(in FoundSecret) (int64, bool, error) {
 	return cur.ID, false, err
 }
 
+// FoundSecretOnHost is the row with this value on this host, whatever kind and
+// login it was stored with, or nil.
+func FoundSecretOnHost(host, secret string) (same *FoundSecret, err error) {
+	c, err := foundSecretDB()
+	if err != nil {
+		return nil, err
+	}
+	err = c.query(`SELECT `+foundSecretCols+` FROM found_secrets WHERE host = ? ORDER BY id DESC`, func(r rowScanner) error {
+		var s FoundSecret
+		if err := scanFoundSecret(r, &s); err != nil {
+			return err
+		}
+		if s.Secret == strings.TrimSpace(secret) {
+			same = &s // the oldest one, read last
+		}
+		return nil
+	}, HostOf(host))
+	return same, err
+}
+
 // FoundSecretEdit is a partial update; nil fields are left alone.
 type FoundSecretEdit struct {
 	Name      *string

@@ -74,7 +74,7 @@ func TestAutoarUpdates(t *testing.T) {
 
 	tool := s.toolRecordLeakedSecret()
 	record := func(ctx context.Context) string {
-		res, err := tool.Call(ctx, json.RawMessage(`{"kind":"api_key","name":"key in app.js","location":"https://app.example.test/app.js","secret":"leaked-value-1234"}`), nil)
+		res, err := tool.Call(ctx, json.RawMessage(`{"kind":"api_key","name":"key in app.js","location":"https://app.example.test/app.js","secret":"leaked-value-1234","reach":"not_tried"}`), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,5 +124,65 @@ func TestAutoarUpdates(t *testing.T) {
 	}
 	if q := mine(); len(q) != 0 {
 		t.Errorf("an answered question is still listed: %+v", q)
+	}
+}
+
+// One row per value and host, and what the value opens is stated.
+func TestRecordLeakedSecretOnce(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	ctx := findingTaskContext(t, s, f.NodeID)
+	a, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(location, reach, opened string) string {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"kind": "api_key", "name": "key in app.js", "location": location, "secret": "leaked-value-1234", "reach": reach, "opened": opened})
+		res, err := s.toolRecordLeakedSecret().Call(ctx, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Flatten()
+	}
+	rows := func() (out []db.LeakedSecret) {
+		t.Helper()
+		all, _, err := s.m.pg.LeakedSecrets(t.Context(), 0, 0, 10000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range all {
+			if l.TaskID == *a.TaskID {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for _, step := range []struct {
+		location, reach, opened, want string
+		rows                          int
+	}{
+		{"https://shop.example.test/app.js", "public", "", "no leak", 0},
+		{"https://shop.example.test/app.js", "opens", "", "needs opened", 0},
+		{"https://shop.example.test/app.js", "maybe", "", "reach must be", 0},
+		{"https://shop.example.test/app.js", "not_tried", "", "stored for the operator", 1},
+		{"line 3 of https://SHOP.example.test/config.json", "not_tried", "", "already stored", 1},
+		{"https://shop.example.test/app.js", "opens", "GET /v1/orders returned all orders", "what it opens is added", 1},
+		{"https://shop.example.test/app.js", "refused", "", "already stored", 1},
+		{"https://other.example.test/app.js", "not_tried", "", "stored for the operator", 2},
+	} {
+		var first int64
+		if r := rows(); len(r) > 0 {
+			first = r[0].ID
+		}
+		if out := record(step.location, step.reach, step.opened); !strings.Contains(out, step.want) {
+			t.Errorf("%s at %s: %s", step.reach, step.location, out)
+		}
+		got := rows()
+		if len(got) != step.rows {
+			t.Fatalf("%s at %s: %d rows, want %d", step.reach, step.location, len(got), step.rows)
+		}
+		if step.opened != "" && step.reach == "opens" && (got[0].Opened != step.opened || got[0].ID <= first) {
+			t.Errorf("AutoAR does not read it again: %+v", got[0])
+		}
 	}
 }
