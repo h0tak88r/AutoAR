@@ -556,7 +556,7 @@ func (s *slot) tunnel(c *peeked, t target, ready net.Conn, protocol string) {
 	case h.http && h.valid:
 		s.plain <- &plainConn{peeked: c, t: t, ready: ready}
 		return // forward logs each request
-	case h.tls && s.recorder() != nil:
+	case h.tls && s.recorder() != nil && (h.web || !tlsOnly[t.port]):
 		rc, err := s.recordTunnel(t, ready)
 		if err != nil {
 			log.Printf("[scope] %s: the recording proxy did not take a connection to %s: %v", s.owner.ID(), t, err)

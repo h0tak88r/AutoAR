@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // hello is what the first bytes of a connection say.
@@ -19,8 +22,15 @@ type hello struct {
 	valid     bool   // the HTTP request can be read
 	unclear   string // TLS that hides which host it is for: the reason to refuse it
 	closed    bool   // the client left without sending anything
+	web       bool   // the TLS handshake offers HTTP
 	name      string // the host in the TLS handshake or the Host header
 }
+
+// tlsOnly are the ports of mail, directory, chat and queue servers that speak TLS
+// from the first byte. The recording proxy waits for an HTTP request there, which
+// never comes, so a client that does not offer HTTP is connected directly.
+var tlsOnly = map[int]bool{465: true, 563: true, 636: true, 853: true, 989: true, 990: true, 992: true, 993: true, 995: true,
+	3269: true, 5061: true, 5223: true, 5671: true, 6697: true, 8883: true}
 
 // sniff looks at the first bytes of c without taking them. A client that stays
 // silent for wait expects the server to speak first.
@@ -59,7 +69,9 @@ func sniffTLS(c *peeked) hello {
 	// The recording proxy reads the handshake with the same parser.
 	_ = tls.Server(&peekConn{Conn: c.Conn, r: c.r}, &tls.Config{
 		GetConfigForClient: func(i *tls.ClientHelloInfo) (*tls.Config, error) {
-			h = hello{tls: true, name: i.ServerName}
+			h = hello{tls: true, name: i.ServerName, web: slices.ContainsFunc(i.SupportedProtos, func(p string) bool {
+				return p == "h2" || strings.HasPrefix(p, "http/")
+			})}
 			return nil, errors.New("only looking")
 		},
 	}).Handshake()
@@ -79,7 +91,7 @@ func sniffHTTP(r *bufio.Reader) hello {
 				return hello{}
 			}
 			if req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(b))); err == nil {
-				h := hello{http: true, valid: req.Method != "PRI", name: strings.Trim(req.Host, "[]")}
+				h := hello{http: true, valid: servable(req), name: strings.Trim(req.Host, "[]")}
 				if host, _, err := net.SplitHostPort(req.Host); err == nil {
 					h.name = host
 				}
@@ -88,13 +100,30 @@ func sniffHTTP(r *bufio.Reader) hello {
 			if bytes.Contains(b, []byte("\n\r\n")) || bytes.Contains(b, []byte("\n\n")) {
 				return hello{http: true} // malformed on purpose, as some tests are
 			}
-		} else if len(b) > 8<<10 {
-			return hello{}
+		} else if len(b) > 8<<10 || bytes.ContainsFunc(b, func(r rune) bool { return r < ' ' && r != '\t' && r != '\r' }) {
+			return hello{} // AMQP, Java RMI and others begin with letters too
 		}
 		if _, err := r.Peek(len(b) + 1); err != nil {
 			return hello{http: bytes.Contains(b, []byte(" HTTP/"))}
 		}
 	}
+}
+
+// servable reports whether net/http passes r on to servePlain. It answers other
+// requests by itself, and an agent would take that for the target's answer.
+func servable(r *http.Request) bool {
+	if r.ProtoMajor != 1 || r.Host == "" && r.ProtoMinor > 0 {
+		return false
+	}
+	if e := r.Header.Get("Expect"); e != "" && !strings.EqualFold(e, "100-continue") {
+		return false
+	}
+	for k, vs := range r.Header {
+		if !httpguts.ValidHeaderFieldName(k) || slices.ContainsFunc(vs, func(v string) bool { return !httpguts.ValidHeaderFieldValue(v) }) {
+			return false
+		}
+	}
+	return httpguts.ValidHostHeader(r.Host)
 }
 
 // peekConn reads the buffered bytes of r without taking them and writes nowhere.

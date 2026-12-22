@@ -1,0 +1,116 @@
+package scopeguard
+
+import (
+	"crypto/tls"
+	"io"
+	"net"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+// serveOn puts a server on addr of the small internet; the slot knows it as shop.test.
+func serveOn(t *testing.T, s *slot, w *world, addr string, handle func(net.Conn)) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handle(c)
+		}
+	}()
+	w.mu.Lock()
+	w.listen[addr] = ln.Addr().String()
+	w.mu.Unlock()
+	s.remember("shop.test", []netip.Addr{netip.MustParseAddr("203.0.113.10")})
+}
+
+// exchange sends once and returns the first answer.
+func exchange(t *testing.T, s *slot, dst, send string) (string, time.Duration) {
+	t.Helper()
+	start := time.Now()
+	c := connect(t, s, dst)
+	_, _ = io.WriteString(c, send)
+	b := make([]byte, 4096)
+	n, _ := c.Read(b)
+	return string(b[:n]), time.Since(start)
+}
+
+// net/http answers some requests by itself. Its answer must not pass for one of
+// the target.
+func TestOddRequestsReachTheTarget(t *testing.T) {
+	for _, req := range []string{
+		"GET /x HTTP/1.1\r\n\r\n",
+		"GET /x HTTP/1.1\r\nHost: \r\n\r\n",
+		"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\n",
+		"GET /x HTTP/1.1\r\nHost: shop.test\r\nExpect: x\r\n\r\n",
+		"GET /x HTTP/2.0\r\nHost: shop.test\r\n\r\n",
+	} {
+		s, w := newSlot(t, true)
+		k := addSink(t, s, w, "")
+		if got, _ := exchange(t, s, "203.0.113.10:9000", req); got != "ok" || k.String() != req {
+			t.Errorf("%q: the target got %q, the client %q", req, k.String(), got)
+		}
+	}
+}
+
+// Clients of these protocols speak first, begin with letters and wait.
+func TestQueueProtocolsPassAtOnce(t *testing.T) {
+	for _, send := range []string{"AMQP\x00\x00\x09\x01", "JRMI\x00\x02K", "l\x00\x00\x00\x01\x00\x00\x00",
+		"CONNECT {\"verbose\":false}\r\nPING\r\n", "CONNECT\naccept-version:1.2\nhost:/\n\n\x00"} {
+		s, w := newSlot(t, true)
+		addSink(t, s, w, "")
+		got, took := exchange(t, s, "203.0.113.10:9000", send)
+		if got != "ok" || took > 3*time.Second {
+			t.Errorf("%q: got %q after %v, refused: %v", send, got, took, s.refusalsSince(time.Time{}))
+		}
+	}
+	// The first line opens no way to another host.
+	for _, send := range []string{"CONNECT\nGET /x HTTP/1.1\r\nHost: outside.test\r\n\r\n", "CONNECT {\r\nGET /x HTTP/1.1\r\nHost: outside.test\r\n\r\n",
+		"GET /\x00", "GET /\x00 HTTP/1.1\r\nHost: outside.test\r\n\r\n"} {
+		s, w := newSlot(t, true)
+		k := addSink(t, s, w, "")
+		c := connect(t, s, "203.0.113.10:9000")
+		_, _ = io.WriteString(c, send)
+		time.Sleep(300 * time.Millisecond)
+		_, _ = io.WriteString(c, " HTTP/1.1\r\nHost: outside.test\r\n\r\n")
+		_, _ = io.Copy(io.Discard, c)
+		if strings.Contains(k.String(), "outside.test") || len(s.refusalsSince(time.Time{})) == 0 {
+			t.Errorf("%q: the target got %q", send, k.String())
+		}
+	}
+}
+
+// A mail server speaks first inside TLS too.
+func TestMailOverTLS(t *testing.T) {
+	for _, c := range []struct {
+		sni  string
+		want string
+	}{{"shop.test", "* OK IMAP ready\r\n"}, {"outside.test", ""}} {
+		s, w := newSlot(t, true)
+		cert := httptest.NewTLSServer(nil)
+		defer cert.Close()
+		serveOn(t, s, w, "203.0.113.10:993", func(c net.Conn) {
+			tc := tls.Server(c, &tls.Config{Certificates: cert.TLS.Certificates})
+			defer tc.Close()
+			_, _ = io.WriteString(tc, "* OK IMAP ready\r\n")
+			_, _ = io.Copy(tc, tc)
+		})
+		tc := tls.Client(connect(t, s, "203.0.113.10:993"), &tls.Config{ServerName: c.sni, InsecureSkipVerify: true})
+		_ = tc.SetDeadline(time.Now().Add(4 * time.Second))
+		b := make([]byte, 100)
+		n, err := tc.Read(b)
+		if string(b[:n]) != c.want {
+			t.Errorf("%s: got %q, %v", c.sni, b[:n], err)
+		}
+	}
+}
