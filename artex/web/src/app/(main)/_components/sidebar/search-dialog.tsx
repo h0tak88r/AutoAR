@@ -83,8 +83,8 @@ function groupBy(items: SearchItem[]) {
   }));
 }
 
-// trigger={false} leaves out the button; the keyboard shortcut still works.
-export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
+// compact is the icon in the thin row of AutoAR's frame.
+export function SearchDialog({ compact = false }: { compact?: boolean }) {
   const { role } = useCurrentUser();
   const items = getAvailableItems(searchItems).filter((item) => canOpen(item.url, role));
   const [open, setOpen] = React.useState(false);
@@ -144,7 +144,18 @@ export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
 
   return (
     <>
-      {trigger && (
+      {compact ? (
+        <Button
+          onClick={() => handleOpenChange(true)}
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground"
+          aria-label={t("Search")}
+          title={`${t("Search")} (⌘J)`}
+        >
+          <Search />
+        </Button>
+      ) : (
         <Button
           onClick={() => handleOpenChange(true)}
           variant="link"

@@ -13,7 +13,7 @@
 export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
 
 // AutoAR is in English, so its hunt pages are too until the reader picks another
-// language under Preferences. The browser language is not used.
+// language. The browser language is not used.
 export const DEFAULT_LOCALE: Locale = "en";
 
 export const LOCALES: { code: Locale; label: string }[] = [

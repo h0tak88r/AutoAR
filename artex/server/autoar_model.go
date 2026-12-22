@@ -214,13 +214,14 @@ func (s *Server) configTool(name, desc string, schema map[string]any, run func(c
 				return actool.Errorf(name + " changes the engine's configuration: only an admin can do this, in their own chat"), nil
 			}
 		}
+		defer s.noteTypedKeys()
 		return run(ctx, in)
 	})
 }
 
-// secretMasker hides the passwords of test accounts from members. It returns nil
-// for everybody else and when no task has a password. taskID names the task
-// whose data is shown, "" for data of no single task (captured traffic).
+// secretMasker hides the passwords of test accounts and the keys admins typed from
+// members. It returns nil for everybody else and when there are none. taskID names
+// the task whose data is shown, "" for data of no single task (captured traffic).
 //
 // The passwords of every task count: a task shows what it inherits from others,
 // and traffic is recorded without its task.
@@ -244,21 +245,36 @@ func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
 		}
 		forms = append(forms, secretForms(c.Username, c.Password)...)
 	}
-	return newTextMasker(forms)
+	typed, err := s.typedKeys(false)
+	if err != nil {
+		log.Printf("[autoar] the keys in tools, skills and prompts could not be read, hiding the texts from a member: %v", err)
+		return &textMasker{}
+	}
+	return newTextMasker(forms, typed...)
 }
 
-// newTextMasker replaces the longest form first: one password can begin with
-// another.
-func newTextMasker(forms []string) *textMasker {
-	if len(forms) == 0 {
+// newTextMasker hides forms and the typed keys. It replaces the longest form first:
+// one password can begin with another.
+func newTextMasker(forms []string, typed ...typedKey) *textMasker {
+	if len(forms)+len(typed) == 0 {
 		return nil
 	}
-	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	var weak []string
+	for _, k := range typed {
+		if k.Weak {
+			weak = append(weak, secretForms("", k.Value)...)
+		} else {
+			forms = append(forms, secretForms("", k.Value)...)
+		}
+	}
+	longest := func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }
+	slices.SortFunc(forms, longest)
+	slices.SortFunc(weak, longest)
 	var pairs []string
 	for _, form := range slices.Compact(forms) {
 		pairs = append(pairs, form, secretMask)
 	}
-	return &textMasker{replacer: strings.NewReplacer(pairs...)}
+	return &textMasker{replacer: strings.NewReplacer(pairs...), weak: weakKey(slices.Compact(weak))}
 }
 
 // secretForms returns password as it appears in commands, requests and records:
@@ -295,7 +311,10 @@ var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
 
 // textMasker replaces secrets in text. A nil one changes nothing; one without a
 // replacer hides every text, because the secrets are not known.
-type textMasker struct{ replacer *strings.Replacer }
+type textMasker struct {
+	replacer *strings.Replacer
+	weak     *regexp.Regexp // weakKey
+}
 
 func (m *textMasker) Replace(text string) string {
 	switch {
@@ -303,6 +322,8 @@ func (m *textMasker) Replace(text string) string {
 		return text
 	case m.replacer == nil:
 		return secretMask
+	case m.weak != nil:
+		text = m.weak.ReplaceAllString(text, "${1}"+secretMask)
 	}
 	return m.replacer.Replace(text)
 }
@@ -397,7 +418,7 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 		if held.full {
 			w.Header().Del("Content-Disposition")
 			w.Header().Del("Content-Length")
-			writeErr(w, 413, "this is too large to check for passwords, ask an admin")
+			writeErr(w, 413, "this is too large to check for passwords and keys, ask an admin")
 			return
 		}
 		body, kind := held.body.Bytes(), w.Header().Get("Content-Type")

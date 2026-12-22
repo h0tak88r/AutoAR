@@ -9,10 +9,10 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { useCompanyStore } from "@/stores/company/company-store";
 
 import { AdminGate } from "./admin-gate";
-import { MoreMenu } from "./more-menu";
+import { CompanySwitcher } from "./sidebar/company-switcher";
+import { LanguageSelect } from "./sidebar/language-select";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
@@ -29,23 +29,6 @@ function isFullBleed(pathname: string) {
   // strip the trailing slash before the prefix test, or the list page would be mistaken for a detail page and lose the global header.
   const normalized = p.replace(/\/+$/, "");
   return normalized.startsWith("/function/tasks/");
-}
-
-// CompanyFilterNotice stands in for the sidebar's company switcher inside AutoAR:
-// a company picked earlier still narrows the lists, and must stay visible and removable.
-function CompanyFilterNotice() {
-  const companyId = useCompanyStore((s) => s.companyId);
-  const companyName = useCompanyStore((s) => s.companyName);
-  const setCompany = useCompanyStore((s) => s.setCompany);
-  if (companyId === null) return null;
-  return (
-    <div className="flex shrink-0 items-center justify-center gap-2 border-b bg-muted/50 px-4 py-1 text-xs">
-      {t("Showing only {name}", { name: companyName || `#${companyId}` })}
-      <button type="button" className="font-medium underline underline-offset-2" onClick={() => setCompany(null)}>
-        {t("Show all companies")}
-      </button>
-    </div>
-  );
 }
 
 export function MainContent({ children, framed }: { children: ReactNode; framed: boolean }) {
@@ -80,15 +63,15 @@ export function MainContent({ children, framed }: { children: ReactNode; framed:
     <>
       {isolationBanner}
       <TargetGatePostureBanner />
-      {framed && <CompanyFilterNotice />}
     </>
   );
   // Inside AutoAR its menu and top bar are on screen, so ours is one thin row with
-  // the pages its menu leaves out. The page search still opens with ⌘J / Ctrl+J.
+  // what they do not have: the company, the page search and the language.
   const framedBar = framed && (
-    <header className="flex h-9 shrink-0 items-center justify-end border-b px-4 lg:px-6">
-      <MoreMenu />
-      <SearchDialog trigger={false} />
+    <header className="flex h-9 shrink-0 items-center justify-end gap-1 border-b px-4 lg:px-6">
+      <CompanySwitcher compact />
+      <SearchDialog compact />
+      <LanguageSelect compact />
     </header>
   );
 

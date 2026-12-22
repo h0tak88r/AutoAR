@@ -38,6 +38,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
@@ -45,6 +46,7 @@ import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { type ReadState, watchFreshRead } from "@/lib/query/fresh-read";
 import { queryKeys } from "@/lib/query/keys";
 import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
+import { isAdmin } from "@/lib/roles";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -139,6 +141,7 @@ function SkillsOverview({
   missing: MissingSkill[];
   onSelect: (name: string) => void;
 }) {
+  const admin = isAdmin(useCurrentUser().role);
   const agg = React.useMemo(() => {
     const totalCalls = skills.reduce((n, s) => n + s.calls, 0);
     const used = skills.filter((s) => s.calls > 0);
@@ -164,7 +167,9 @@ function SkillsOverview({
     return (
       <div className="flex h-full items-center justify-center">
         <p className="text-sm text-muted-foreground">
-          {t('No skills yet — click "Create" or "Upload archive" on the left to get started')}
+          {admin
+            ? t('No skills yet — click "Create" or "Upload archive" on the left to get started')
+            : t("(no Skills)")}
         </p>
       </div>
     );
@@ -308,6 +313,7 @@ function readPending(query: { isError: boolean; error: Error | null; refetch: ()
 }
 
 export default function SkillsPage() {
+  const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(skillsPageReducer, initialSkillsPageState);
   const { expanded, selected, editor, inlineCreate, newSkill, detailMcps, pendingDelete } = state;
 
@@ -337,7 +343,7 @@ export default function SkillsPage() {
   const queryClient = useQueryClient();
   const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
   const agents = agentsQuery.data ?? [];
-  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
+  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers, enabled: admin });
   const mcpOptions = mcpQuery.data ?? [];
   const missing = useQuery({ queryKey: queryKeys.missingSkills(), queryFn: () => api.missingSkills() }).data ?? [];
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
@@ -712,44 +718,49 @@ export default function SkillsPage() {
                 {node.name}
               </span>
               {/* Absolute so a long name can never push the actions out of view */}
-              <span className="absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded bg-muted pl-1 group-hover:flex">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-5"
-                  title={t("New file")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    startCreate(skill, node.path, "file");
-                  }}
-                >
-                  <FilePlusIcon className="size-3 text-muted-foreground" />
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-5"
-                  title={t("New folder")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    startCreate(skill, node.path, "dir");
-                  }}
-                >
-                  <FolderPlusIcon className="size-3 text-muted-foreground" />
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-5"
-                  title={t("Delete folder")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "dir", skill, path: node.path } });
-                  }}
-                >
-                  <Trash2Icon className="size-3 text-destructive" />
-                </Button>
-              </span>
+              {admin && (
+                <span className="absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded bg-muted pl-1 group-hover:flex">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="size-5"
+                    title={t("New file")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startCreate(skill, node.path, "file");
+                    }}
+                  >
+                    <FilePlusIcon className="size-3 text-muted-foreground" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="size-5"
+                    title={t("New folder")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      startCreate(skill, node.path, "dir");
+                    }}
+                  >
+                    <FolderPlusIcon className="size-3 text-muted-foreground" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="size-5"
+                    title={t("Delete folder")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dispatch({
+                        type: "pendingDeleteChanged",
+                        pendingDelete: { kind: "dir", skill, path: node.path },
+                      });
+                    }}
+                  >
+                    <Trash2Icon className="size-3 text-destructive" />
+                  </Button>
+                </span>
+              )}
             </div>
             {open && (
               <>
@@ -785,25 +796,27 @@ export default function SkillsPage() {
           <span className="min-w-0 flex-1 truncate font-mono text-xs" title={node.path}>
             {node.name}
           </span>
-          <span
-            className={cn(
-              "absolute inset-y-0 right-1 hidden items-center rounded pl-1 group-hover:flex",
-              isSelected ? "bg-accent" : "bg-muted",
-            )}
-          >
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-5"
-              title={t("Delete file")}
-              onClick={(e) => {
-                e.stopPropagation();
-                dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "file", skill, path: node.path } });
-              }}
+          {admin && (
+            <span
+              className={cn(
+                "absolute inset-y-0 right-1 hidden items-center rounded pl-1 group-hover:flex",
+                isSelected ? "bg-accent" : "bg-muted",
+              )}
             >
-              <Trash2Icon className="size-3 text-destructive" />
-            </Button>
-          </span>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-5"
+                title={t("Delete file")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "file", skill, path: node.path } });
+                }}
+              >
+                <Trash2Icon className="size-3 text-destructive" />
+              </Button>
+            </span>
+          )}
         </div>
       );
     });
@@ -855,35 +868,37 @@ export default function SkillsPage() {
       <div className="flex flex-1 overflow-hidden">
         {/* ── left file tree ── */}
         <div className="flex w-64 shrink-0 flex-col border-r">
-          <div className="flex flex-col gap-2 border-b p-2">
-            <Button
-              size="sm"
-              variant="outline"
-              className="w-full"
-              onClick={() => dispatch({ type: "newSkillOpenChanged", open: true })}
-            >
-              <PlusIcon className="size-3.5" />
-              {t("Create skill")}
-            </Button>
-            <input
-              ref={uploadRef}
-              type="file"
-              accept=".zip,application/zip"
-              className="hidden"
-              onChange={onUploadPick}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              className="w-full"
-              disabled={upload.isPending}
-              onClick={() => uploadRef.current?.click()}
-              title={t("Upload a .zip archive containing SKILL.md")}
-            >
-              <UploadIcon className="size-3.5" />
-              {upload.isPending ? t("Uploading…") : t("Upload archive")}
-            </Button>
-          </div>
+          {admin && (
+            <div className="flex flex-col gap-2 border-b p-2">
+              <Button
+                size="sm"
+                variant="outline"
+                className="w-full"
+                onClick={() => dispatch({ type: "newSkillOpenChanged", open: true })}
+              >
+                <PlusIcon className="size-3.5" />
+                {t("Create skill")}
+              </Button>
+              <input
+                ref={uploadRef}
+                type="file"
+                accept=".zip,application/zip"
+                className="hidden"
+                onChange={onUploadPick}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                className="w-full"
+                disabled={upload.isPending}
+                onClick={() => uploadRef.current?.click()}
+                title={t("Upload a .zip archive containing SKILL.md")}
+              >
+                <UploadIcon className="size-3.5" />
+                {upload.isPending ? t("Uploading…") : t("Upload archive")}
+              </Button>
+            </div>
+          )}
           {/* Radix viewport wraps children in a display:table div that grows with
               content — force it to block so long names truncate instead of
               widening the rows past the sidebar. */}
@@ -938,49 +953,54 @@ export default function SkillsPage() {
                           {s.calls}
                         </span>
                       )}
-                      <span
-                        className={cn(
-                          "absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded pl-1 group-hover:flex",
-                          isSkillSelected ? "bg-accent" : "bg-muted",
-                        )}
-                      >
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-5"
-                          title={t("New file")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            startCreate(s.name, "", "file");
-                          }}
+                      {admin && (
+                        <span
+                          className={cn(
+                            "absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded pl-1 group-hover:flex",
+                            isSkillSelected ? "bg-accent" : "bg-muted",
+                          )}
                         >
-                          <FilePlusIcon className="size-3 text-muted-foreground" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-5"
-                          title={t("New folder")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            startCreate(s.name, "", "dir");
-                          }}
-                        >
-                          <FolderPlusIcon className="size-3 text-muted-foreground" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-5"
-                          title={t("Delete skill")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            dispatch({ type: "pendingDeleteChanged", pendingDelete: { kind: "skill", skill: s.name } });
-                          }}
-                        >
-                          <Trash2Icon className="size-3 text-destructive" />
-                        </Button>
-                      </span>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-5"
+                            title={t("New file")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startCreate(s.name, "", "file");
+                            }}
+                          >
+                            <FilePlusIcon className="size-3 text-muted-foreground" />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-5"
+                            title={t("New folder")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startCreate(s.name, "", "dir");
+                            }}
+                          >
+                            <FolderPlusIcon className="size-3 text-muted-foreground" />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-5"
+                            title={t("Delete skill")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              dispatch({
+                                type: "pendingDeleteChanged",
+                                pendingDelete: { kind: "skill", skill: s.name },
+                              });
+                            }}
+                          >
+                            <Trash2Icon className="size-3 text-destructive" />
+                          </Button>
+                        </span>
+                      )}
                     </div>
 
                     {/* expanded: recursive file tree */}
@@ -999,7 +1019,7 @@ export default function SkillsPage() {
               ) : (
                 skills.length === 0 && (
                   <p className="p-3 text-xs text-muted-foreground">
-                    {t('No skills yet — click "Create" to get started')}
+                    {admin ? t('No skills yet — click "Create" to get started') : t("(no Skills)")}
                   </p>
                 )
               )}
@@ -1117,36 +1137,38 @@ export default function SkillsPage() {
 
                 {/* ── left: linked MCP + visibility ── */}
                 <div className="space-y-5 lg:min-w-0 lg:flex-1">
-                  <div className="space-y-2">
-                    <Label className="text-xs text-muted-foreground">
-                      {t("Linked MCP")}
-                      <span className="ml-1 font-normal">
-                        {" "}
-                        {t("(tools are disclosed/unlocked only when the skill loads)")}
-                      </span>
-                    </Label>
-                    {!mcpQuery.data ? (
-                      readPending(mcpQuery)
-                    ) : mcpOptions.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t('No MCP servers yet; add one on the "MCP" page.')}
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-x-4 gap-y-2">
-                        {mcpOptions.map((m) => (
-                          <div key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                            <Checkbox
-                              aria-label={m.name}
-                              checked={detailMcps.includes(m.name)}
-                              disabled={!skillsFresh}
-                              onCheckedChange={(on) => toggleSkillMcp(selectedSkill.name, m.name, !!on)}
-                            />
-                            {m.name}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  {admin && (
+                    <div className="space-y-2">
+                      <Label className="text-xs text-muted-foreground">
+                        {t("Linked MCP")}
+                        <span className="ml-1 font-normal">
+                          {" "}
+                          {t("(tools are disclosed/unlocked only when the skill loads)")}
+                        </span>
+                      </Label>
+                      {!mcpQuery.data ? (
+                        readPending(mcpQuery)
+                      ) : mcpOptions.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          {t('No MCP servers yet; add one on the "MCP" page.')}
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-x-4 gap-y-2">
+                          {mcpOptions.map((m) => (
+                            <div key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                              <Checkbox
+                                aria-label={m.name}
+                                checked={detailMcps.includes(m.name)}
+                                disabled={!skillsFresh}
+                                onCheckedChange={(on) => toggleSkillMcp(selectedSkill.name, m.name, !!on)}
+                              />
+                              {m.name}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="space-y-2">
                     <Label className="text-xs text-muted-foreground">{t("Visibility (granted per agent)")}</Label>
@@ -1158,6 +1180,7 @@ export default function SkillsPage() {
                             aria-label={a.name}
                             checked={(visibility[selectedSkill.name] ?? []).includes(a.id)}
                             disabled={
+                              !admin ||
                               !canToggleVisibility(
                                 selectedSkill.name,
                                 (visibility[selectedSkill.name] ?? []).includes(a.id),
@@ -1184,20 +1207,23 @@ export default function SkillsPage() {
                 <span className="font-medium text-foreground">{selected.skill}</span>
                 <span>/</span>
                 <span className="font-mono">{selected.path}</span>
-                <Button
-                  size="sm"
-                  className="ml-auto"
-                  onClick={saveFile}
-                  disabled={!dirty || fileLoading || fileSave.isPending}
-                >
-                  {fileSave.isPending ? t("Saving…") : t("Save")}
-                </Button>
+                {admin && (
+                  <Button
+                    size="sm"
+                    className="ml-auto"
+                    onClick={saveFile}
+                    disabled={!dirty || fileLoading || fileSave.isPending}
+                  >
+                    {fileSave.isPending ? t("Saving…") : t("Save")}
+                  </Button>
+                )}
               </div>
               {fileLoading ? (
                 readPending(fileQuery)
               ) : (
                 <Textarea
                   className="flex-1 resize-none font-mono text-xs"
+                  readOnly={!admin}
                   value={fileContent}
                   onChange={(e) => dispatch({ type: "fileEdited", content: e.target.value })}
                 />

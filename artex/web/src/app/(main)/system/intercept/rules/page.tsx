@@ -20,6 +20,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -27,6 +28,7 @@ import { formatTokens } from "@/lib/format";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import { isAdmin } from "@/lib/roles";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
 import { initialInterceptPageState, interceptPageReducer, type RuleForm } from "./_state/intercept-page.reducer";
@@ -158,13 +160,15 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 const FOLLOW_ACTIVE = "0"; // profile_id 0 = follow the active/default profile
 
+// Members read it, without the model: the profiles are on the LLM page.
 function JudgeCard() {
+  const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(judgeCardReducer, initialJudgeCardState);
   const { cfg } = state;
 
   const queryClient = useQueryClient();
   const configQuery = useQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig });
-  const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
+  const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles, enabled: admin });
   const profiles = profilesQuery.data ?? [];
   const profilesSeen = useReadState(queryKeys.llmProfiles()).seen;
   const [seeded, setSeeded] = React.useState(false);
@@ -245,7 +249,7 @@ function JudgeCard() {
           <span className="text-xs text-muted-foreground">{cfg.enabled ? t("Enabled") : t("Disabled")}</span>
           <Switch
             checked={cfg.enabled}
-            disabled={loading}
+            disabled={!admin || loading}
             onCheckedChange={(v) => dispatch({ type: "configChanged", patch: { enabled: v } })}
           />
         </div>
@@ -295,22 +299,27 @@ function JudgeCard() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm font-medium">{t("Approval prompt")}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {t("The model decides ALLOW / ASK / DENY based on this; directly editable")}
-                  </p>
+                  {admin && (
+                    <p className="text-xs text-muted-foreground">
+                      {t("The model decides ALLOW / ASK / DENY based on this; directly editable")}
+                    </p>
+                  )}
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 text-xs"
-                  onClick={() => restoreRequest.mutate()}
-                  disabled={saving}
-                >
-                  {t("Restore default template")}
-                </Button>
+                {admin && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={() => restoreRequest.mutate()}
+                    disabled={saving}
+                  >
+                    {t("Restore default template")}
+                  </Button>
+                )}
               </div>
               <Textarea
                 className="min-h-[22rem] flex-1 resize-none font-mono text-xs leading-relaxed"
+                readOnly={!admin}
                 value={cfg.prompt}
                 onChange={(e) => dispatch({ type: "configChanged", patch: { prompt: e.target.value } })}
                 placeholder={t("Leave empty to use the built-in template")}
@@ -329,26 +338,29 @@ function JudgeCard() {
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("Judge model and policy")}
                 </p>
-                <Field label={t("Approval model")}>
-                  <Select
-                    value={String(cfg.profile_id || 0)}
-                    onValueChange={(v) => dispatch({ type: "configChanged", patch: { profile_id: Number(v) } })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={FOLLOW_ACTIVE}>{t("Follow active profile")}</SelectItem>
-                      {profiles.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name} ({p.model})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
+                {admin && (
+                  <Field label={t("Approval model")}>
+                    <Select
+                      value={String(cfg.profile_id || 0)}
+                      onValueChange={(v) => dispatch({ type: "configChanged", patch: { profile_id: Number(v) } })}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={FOLLOW_ACTIVE}>{t("Follow active profile")}</SelectItem>
+                        {profiles.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.name} ({p.model})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
                 <Field label={t("Judge mode")}>
                   <Select
+                    disabled={!admin}
                     value={cfg.mode ?? "closed"}
                     onValueChange={(v) =>
                       dispatch({ type: "configChanged", patch: { mode: v as JudgeConfig["mode"] } })
@@ -369,6 +381,7 @@ function JudgeCard() {
                   <Input
                     type="number"
                     min={1}
+                    readOnly={!admin}
                     value={cfg.timeout_seconds}
                     onChange={(e) => {
                       const n = parseInt(e.target.value, 10);
@@ -378,6 +391,7 @@ function JudgeCard() {
                 </Field>
                 <Field label={t("When the model fails (error / timeout / unparsable)")}>
                   <Select
+                    disabled={!admin}
                     value={cfg.fail_action}
                     onValueChange={(v) =>
                       dispatch({ type: "configChanged", patch: { fail_action: v as JudgeConfig["fail_action"] } })
@@ -405,6 +419,7 @@ function JudgeCard() {
                   <Input
                     type="number"
                     min={5}
+                    readOnly={!admin}
                     value={cfg.ask_timeout_seconds}
                     onChange={(e) => {
                       const n = parseInt(e.target.value, 10);
@@ -414,6 +429,7 @@ function JudgeCard() {
                 </Field>
                 <Field label={t("Default action after timeout")}>
                   <Select
+                    disabled={!admin}
                     value={cfg.ask_timeout_action}
                     onValueChange={(v) =>
                       dispatch({
@@ -437,11 +453,13 @@ function JudgeCard() {
         </div>
       )}
 
-      <div className="flex justify-end">
-        <Button size="sm" onClick={() => saveRequest.mutate()} disabled={saving || loading}>
-          {saving ? t("Saving…") : t("Save config")}
-        </Button>
-      </div>
+      {admin && (
+        <div className="flex justify-end">
+          <Button size="sm" onClick={() => saveRequest.mutate()} disabled={saving || loading}>
+            {saving ? t("Saving…") : t("Save config")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -449,6 +467,7 @@ function JudgeCard() {
 // ---- page ----
 
 export default function InterceptPage() {
+  const admin = isAdmin(useCurrentUser().role);
   const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge"]);
   const [state, dispatch] = React.useReducer(interceptPageReducer, initialInterceptPageState);
   const { open, editing, form, regexWarn } = state.editor;
@@ -642,15 +661,17 @@ export default function InterceptPage() {
             </>
           )}
         </div>
-        <Button
-          variant={scopeTools.length === 0 ? "default" : "outline"}
-          size="sm"
-          className="shrink-0"
-          onClick={openScope}
-        >
-          <ListFilterIcon className="h-4 w-4" />
-          {t("Adjust scope")}
-        </Button>
+        {admin && (
+          <Button
+            variant={scopeTools.length === 0 ? "default" : "outline"}
+            size="sm"
+            className="shrink-0"
+            onClick={openScope}
+          >
+            <ListFilterIcon className="h-4 w-4" />
+            {t("Adjust scope")}
+          </Button>
+        )}
       </div>
 
       <Tabs value={tab} onValueChange={setTab} className="flex-1">
@@ -665,10 +686,12 @@ export default function InterceptPage() {
             <p className="text-xs text-muted-foreground">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
-            <Button onClick={openNew} size="sm" className="shrink-0">
-              <PlusIcon className="h-4 w-4" />
-              {t("Create rule")}
-            </Button>
+            {admin && (
+              <Button onClick={openNew} size="sm" className="shrink-0">
+                <PlusIcon className="h-4 w-4" />
+                {t("Create rule")}
+              </Button>
+            )}
           </div>
 
           <Card>
@@ -683,10 +706,12 @@ export default function InterceptPage() {
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                   <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
                   <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
-                  <Button size="sm" variant="outline" onClick={openNew}>
-                    <PlusIcon className="h-4 w-4" />
-                    {t("Create the first rule")}
-                  </Button>
+                  {admin && (
+                    <Button size="sm" variant="outline" onClick={openNew}>
+                      <PlusIcon className="h-4 w-4" />
+                      {t("Create the first rule")}
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <Table>
@@ -699,7 +724,7 @@ export default function InterceptPage() {
                       <TableHead>{t("Pattern")}</TableHead>
                       <TableHead className="w-[72px]">{t("Policy")}</TableHead>
                       <TableHead className="w-[64px] text-center">{t("Enabled")}</TableHead>
-                      <TableHead className="w-[80px]" />
+                      {admin && <TableHead className="w-[80px]" />}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -732,30 +757,32 @@ export default function InterceptPage() {
                           <ActionBadge action={rule.action} />
                         </TableCell>
                         <TableCell className="text-center">
-                          <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
+                          <Switch checked={rule.enabled} disabled={!admin} onCheckedChange={() => handleToggle(rule)} />
                         </TableCell>
-                        <TableCell>
-                          <div className="flex items-center justify-end gap-0.5">
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7"
-                              onClick={() => dispatch({ type: "editRuleOpened", rule })}
-                              disabled={!rulesFresh}
-                            >
-                              <PencilIcon className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-destructive hover:text-destructive"
-                              disabled={!rulesRead.seen}
-                              onClick={() => handleDelete(rule.id)}
-                            >
-                              <Trash2Icon className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </TableCell>
+                        {admin && (
+                          <TableCell>
+                            <div className="flex items-center justify-end gap-0.5">
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7"
+                                onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                                disabled={!rulesFresh}
+                              >
+                                <PencilIcon className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-7 w-7 text-destructive hover:text-destructive"
+                                disabled={!rulesRead.seen}
+                                onClick={() => handleDelete(rule.id)}
+                              >
+                                <Trash2Icon className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>

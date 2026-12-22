@@ -867,6 +867,19 @@ func (d *DB) ListPromptVersions(agentID int64) ([]PromptVersion, error) {
 	}, `SELECT version,template_text,COALESCE(note,''),created_at FROM agent_prompts WHERE agent_id=$1 ORDER BY version DESC`, agentID)
 }
 
+// TypedTexts are the texts an admin can type into agents and tools: descriptions,
+// prompts in all their versions, the messages of triggers.
+func (d *DB) TypedTexts() ([]string, error) {
+	return queryList(d, func(rows *sql.Rows) (text string, err error) {
+		err = rows.Scan(&text)
+		return text, err
+	}, `
+		SELECT concat_ws(E'\n', description, wrapup_prompt, task_timeout_wrapup_prompt) FROM agents
+		UNION ALL SELECT concat_ws(E'\n', template_text, note) FROM agent_prompts
+		UNION ALL SELECT concat_ws(E'\n', interval_message, finding_message, goal_message, task_timeout_message, tool_call_message, task_create_message) FROM agent_triggers
+		UNION ALL SELECT concat_ws(E'\n', description, schema) FROM tools`)
+}
+
 // ---------- MCP servers ----------
 
 type MCPServer struct {

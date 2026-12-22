@@ -410,9 +410,22 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   50% { opacity: 0.5; }
 }
 
-/* The Hunt group has more entries than the others, and its head repeats the
-   approvals count while the submenu is closed or hidden. */
-.nav-group-head.expanded + #hunt-subnav { max-height: 460px; }
+/* The Hunt group is long, so it has headings of its own that fold in the same way.
+   A folded head shows the approvals that wait below it. */
+.nav-group-head.expanded + #hunt-subnav { max-height: 1600px; }
+#hunt-subnav .nav-group-head.expanded + .nav-subitems { visibility: inherit; } /* hidden with the whole group */
+.nav-subhead {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px 6px 26px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.nav-subhead:hover { background: var(--bg-card); color: var(--text-primary); }
 .nav-badge:not([hidden]) + .nav-caret { margin-left: 0; }
 .nav-group-head.expanded .nav-badge { display: none; }
 .nav-group-head.expanded .nav-badge + .nav-caret { margin-left: auto; }
@@ -2442,6 +2455,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 /* Visible keyboard focus ring for the sidebar nav (items are divs, not buttons) */
 .nav-item:focus-visible,
+.nav-subhead:focus-visible,
 .nav-subitem:focus-visible {
   outline: 2px solid var(--accent-cyan);
   outline-offset: -2px;

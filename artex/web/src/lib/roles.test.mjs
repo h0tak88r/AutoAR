@@ -10,20 +10,26 @@ test("members open every page except the engine's settings", () => {
     "/chat/",
     "/dashboard",
     "/systemic",
+    "/system/agents/",
+    "/system/agents/detail/",
+    "/system/skills/",
+    "/system/tools",
+    "/system/intercept",
+    "/system/intercept/approvals/",
+    "/system/intercept/rules/",
+    "/system/intercept/assets",
   ]) {
     assert.equal(canOpen(path, "member"), true, path);
   }
-  for (const path of ["/system/intercept", "/system/intercept/", "/system/intercept/approvals/"]) {
-    assert.equal(canOpen(path, "member"), true, path);
-  }
   for (const path of [
+    "/system",
     "/system/settings/",
     "/system/llm",
     "/system/mcp/",
-    "/system/skills/",
-    "/system/agents/detail/",
-    "/system/intercept/rules/",
-    "/system/intercept/assets",
+    "/system/notify/",
+    "/system/chat-bridge/",
+    "/system/logs/",
+    "/system/toolsmith/",
   ]) {
     assert.equal(isAdminPage(path), true, path);
     assert.equal(canOpen(path, "member"), false, path);

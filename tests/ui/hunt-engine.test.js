@@ -31,23 +31,36 @@ function element(dataset = {}) {
   };
 }
 
-// The real menu entries, read out of index.html.
-function menuItems() {
-  return Array.from(html.matchAll(/<div class="nav-subitem"([^>]*data-hunt-path="([^"]+)"[^>]*)>/g), (m) => {
-    const el = element({ huntPath: m[2], label: /data-label="([^"]+)"/.exec(m[1])[1] });
-    el.admin = m[1].includes('data-hunt-admin');
-    return el;
+// The real menu, read out of index.html: each group with its entries.
+function menuGroups() {
+  const nav = html.slice(html.indexOf('id="hunt-subnav"'), html.indexOf('id="nav-monitor"'));
+  return nav.split('<div class="nav-group-head nav-subhead').slice(1).map((part) => {
+    const head = element();
+    head.admin = part.slice(0, part.indexOf('>')).includes('data-hunt-admin');
+    if (part.startsWith(' expanded')) head.classList.add('expanded');
+    const label = /role="menu" aria-label="([^"]+)"/.exec(part)[1].replace('&amp;', '&');
+    const list = { previousElementSibling: head, getAttribute: () => label };
+    const items = Array.from(part.matchAll(/<div class="nav-subitem"([^>]*data-hunt-path="([^"]+)"[^>]*)>([^<]+)/g), (m) => {
+      const el = element({ huntPath: m[2], label: /data-label="([^"]+)"/.exec(m[1])[1] });
+      assert.equal(m[3], el.dataset.label);
+      el.admin = m[1].includes('data-hunt-admin');
+      if (el.admin) el.dataset.huntAdmin = '';
+      el.parentElement = list;
+      return el;
+    });
+    return { label, head, items };
   });
 }
 
 function harness({ url = '/ui', role = 'admin', status = { enabled: true, reachable: true, pending_approvals: 0 } } = {}) {
   const els = {};
-  for (const id of ['nav-group-hunt', 'hunt-approvals-badge', 'hunt-head-badge',
+  for (const id of ['nav-group-hunt', 'hunt-approvals-badge', 'hunt-guardrails-badge', 'hunt-head-badge',
     'hunt-state', 'hunt-models', 'view-hunt-engine', 'topbar-title']) els[id] = element();
-  const menu = menuItems();
+  const groups = menuGroups();
+  const menu = groups.flatMap((g) => g.items);
   const timers = new Map();
   let timerId = 0;
-  const h = { els, menu, status, pushes: [], replaced: [], posts: [], loads: [], frame: null, statusCalls: 0 };
+  const h = { els, menu, groups, status, pushes: [], replaced: [], posts: [], loads: [], frame: null, statusCalls: 0 };
   const loc = { origin: ORIGIN };
   const setURL = (u) => { const x = new URL(u, ORIGIN); Object.assign(loc, { href: x.href, pathname: x.pathname, search: x.search, hash: x.hash }); };
   setURL(url);
@@ -70,7 +83,7 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
   const document = {
     title: 'AutoAR Dashboard', hidden: false, documentElement: element(),
     getElementById: (id) => els[id] || null,
-    querySelectorAll: (sel) => (sel.includes('data-hunt-admin') ? menu.filter((el) => el.admin) : menu),
+    querySelectorAll: (sel) => (sel.includes('data-hunt-admin') ? [...groups.map((g) => g.head), ...menu].filter((el) => el.admin) : menu),
     createElement: makeFrame,
   };
   const window = {
@@ -96,6 +109,7 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     message: (data, over = {}) => h.onmessage({ origin: ORIGIN, source: h.frame && h.frame.contentWindow, data, ...over }),
     route: (p, title) => h.message({ type: 'autoar-hunt:route', path: p, title }),
     item: (label) => menu.find((el) => el.dataset.label === label),
+    open: () => groups.filter((g) => g.head.classList.contains('expanded')).map((g) => g.label),
     address: () => loc.pathname + loc.search + loc.hash,
   });
   return h;
@@ -115,8 +129,10 @@ test('Hunt is always in the menu, with what waits for approval', async () => {
   const h = harness({ status: { enabled: true, reachable: false, pending_approvals: 3 } });
   h.page.init();
   await flush();
-  assert.equal(h.els['hunt-approvals-badge'].textContent, '3');
-  assert.equal(h.els['hunt-head-badge'].hidden, false);
+  for (const id of ['hunt-approvals-badge', 'hunt-guardrails-badge', 'hunt-head-badge']) {
+    assert.equal(h.els[id].textContent, '3', id);
+    assert.equal(h.els[id].hidden, false, id);
+  }
   h.status = new Error('offline');
   assert.equal(await h.page.loadStatus(), null);
   assert.equal(h.els['hunt-head-badge'].hidden, false, 'a failed status check changes nothing');
@@ -154,16 +170,47 @@ test('the page says when no AI model answers, until one does', async () => {
   assert.match(html, /<div class="hunt-models" id="hunt-models" role="status" hidden><\/div>/);
 });
 
-test('members get every entry but the settings of Hunt', async () => {
-  const shown = async (role) => {
+test("the menu has every page of ARTEX, in ARTEX's groups and order", () => {
+  const artex = fs.readFileSync(path.join(root, 'artex/web/src/navigation/sidebar/sidebar-items.ts'), 'utf8');
+  const theirs = artex.slice(artex.indexOf('export const sidebarItems')).split('label: t("').slice(1).map((part) => [
+    part.slice(0, part.indexOf('"')),
+    // AutoAR has a page called Findings.
+    ...Array.from(part.matchAll(/title: t\("([^"]+)"\), url: "([^"]+)"/g), (m) => `${m[1] === 'Findings' ? 'Hunt findings' : m[1]} ${m[2]}/`),
+  ]);
+  const ours = menuGroups().map((g) => [g.label, ...g.items.map((el) => `${el.dataset.label} ${el.dataset.huntPath}`)]);
+  assert.deepEqual(ours, theirs);
+  assert.equal(ours.flat().length, 6 + 23);
+});
+
+test('members get every page but the ones with settings and secrets', async () => {
+  const hidden = async (role) => {
     const h = harness({ role });
     h.page.init();
     await flush();
-    return h.menu.filter((el) => el.style.display !== 'none').map((el) => el.dataset.label);
+    const off = (el) => el.style.display === 'none';
+    assert.deepEqual([...h.page.pages()].map((p) => p.title), h.menu.filter((el) => !off(el)).map((el) => el.dataset.label), 'the search finds what the menu shows');
+    return [...h.menu.filter(off).map((el) => el.dataset.label), ...h.groups.filter((g) => off(g.head)).map((g) => g.label)];
   };
-  const everyone = ['Hunts', 'Hunt findings', 'Traffic', 'Assets', 'Chat', 'Approvals'];
-  assert.deepEqual(await shown('member'), everyone);
-  assert.deepEqual(await shown('admin'), [...everyone, 'Models', 'Tools (MCP)', 'Skills', 'Agents', 'Hunt settings']);
+  assert.deepEqual(await hidden('admin'), []);
+  assert.deepEqual(await hidden('member'), ['LLM', 'MCP', 'Notifications', 'Chat bot', 'Logs', 'System Settings', 'Administration']);
+});
+
+test('a group unfolds for its page, and the longest path names the entry', async () => {
+  const h = await opened();
+  assert.deepEqual(h.open(), ['Overview', 'Engagements']);
+  for (const [p, label] of [['/system/intercept/rules/', 'Interception Rules'], ['/system/intercept/assets/', 'Asset Interception'],
+    ['/system/intercept/approvals/', 'Approval Records'], ['/system/intercept/', 'Approval Records']]) {
+    h.route(p, 'x');
+    assert.deepEqual(h.menu.filter((el) => el.classList.contains('active')).map((el) => el.dataset.label), [label], p);
+  }
+  assert.deepEqual(h.open(), ['Overview', 'Engagements', 'Guardrails']);
+  // Folded by hand, it stays so while the page is the same.
+  const guardrails = h.groups.find((g) => g.label === 'Guardrails').head;
+  guardrails.classList.remove('expanded');
+  h.route('/system/intercept/?page=2', 'x');
+  assert.equal(guardrails.classList.contains('expanded'), false);
+  h.item('LLM Recording').click();
+  assert.deepEqual(h.open(), ['Overview', 'Engagements', 'Evidence']);
 });
 
 test('a shared link opens that engine page', async () => {
@@ -190,10 +237,24 @@ test('the address, title and menu follow the frame without new history entries',
   h.route('/function/findings/?q=1', 'Findings');
   assert.equal(h.address(), '/hunts/function/findings/?q=1');
   assert.equal(h.pushes.length, 0);
-  assert.equal(h.els['topbar-title'].textContent, 'Hunt findings', 'a page of the menu has the name the menu gives it');
+  assert.equal(h.els['topbar-title'].textContent, 'Hunt findings');
   assert.equal(h.document.title, 'Hunt findings - AutoAR');
   assert.equal(h.item('Hunt findings').classList.contains('active'), true);
   assert.equal(h.item('Hunts').classList.contains('active'), false);
+});
+
+test('every page of the menu is called what the menu calls it', async () => {
+  const h = await opened();
+  const title = () => [h.els['topbar-title'].textContent, h.document.title];
+  for (const el of h.menu) {
+    const name = [el.dataset.label, `${el.dataset.label} - AutoAR`];
+    el.click();
+    assert.deepEqual(title(), name, 'before the page is there');
+    h.route(`${el.dataset.huntPath}?page=2`, "ARTEX's name");
+    assert.deepEqual(title(), name);
+  }
+  h.route('/function/findings/detail/?id=45', 'Finding #45');
+  assert.deepEqual(title(), ['Finding #45', 'Finding #45 - AutoAR']);
 });
 
 test('a menu click moves the loaded frame instead of reloading it', async () => {

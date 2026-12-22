@@ -35,11 +35,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
+import { isAdmin } from "@/lib/roles";
 import type { Agent } from "@/lib/types";
 
 import { createAgentDialogReducer, initialCreateAgentDialogState } from "./_state/create-agent-dialog.reducer";
@@ -57,6 +59,7 @@ function AgentGridCard({
   onOpen: () => void;
   onDeleted: () => void;
 }) {
+  const admin = isAdmin(useCurrentUser().role);
   async function del() {
     if (!canDelete) return;
     try {
@@ -98,7 +101,7 @@ function AgentGridCard({
           <span className="rounded border px-1.5 py-0.5">{t("Tools {count}", { count: agent.tool_count ?? 0 })}</span>
         </div>
       </button>
-      {!agent.builtin && (
+      {admin && !agent.builtin && (
         <AlertDialog>
           <AlertDialogTrigger asChild>
             <Button
@@ -213,6 +216,7 @@ function CreateAgentDialog({ onCreated }: { onCreated: (key: string) => void }) 
 }
 
 export default function AgentsPage() {
+  const admin = isAdmin(useCurrentUser().role);
   const [editKey, setEditKey] = React.useState<string | null>(null);
 
   const queryClient = useQueryClient();
@@ -234,12 +238,14 @@ export default function AgentsPage() {
             {t("Prompts/configs for built-in agents, plus creating and managing custom conversational agents")}
           </p>
         </div>
-        <CreateAgentDialog
-          onCreated={(key) => {
-            reload();
-            setEditKey(key);
-          }}
-        />
+        {admin && (
+          <CreateAgentDialog
+            onCreated={(key) => {
+              reload();
+              setEditKey(key);
+            }}
+          />
+        )}
       </div>
 
       <Card>
