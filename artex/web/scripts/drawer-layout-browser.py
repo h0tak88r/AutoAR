@@ -1,12 +1,12 @@
 """Run with Playwright/Chromium against an isolated NEXT_PUBLIC_MOCK=1 build.
-ARTEX_TEST_URL=http://127.0.0.1:18944 python3 scripts/drawer-layout-browser.py
+ARTEX_TEST_URL=http://127.0.0.1:18944/hunt python3 scripts/drawer-layout-browser.py
 """
 import json
 import os
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
-base = os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18944')
+base = os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18944/hunt')
 results = []
 with sync_playwright() as p:
     browser = p.chromium.launch(channel='chromium', headless=True, args=['--no-sandbox'])

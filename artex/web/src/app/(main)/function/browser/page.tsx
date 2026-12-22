@@ -249,7 +249,7 @@ export default function SharedBrowserPage() {
   // What the view shows before the first frame arrives.
   let placeholder: React.ReactNode;
   if (MOCK) {
-    placeholder = <span>{t("The live browser view needs the ARTEX backend.")}</span>;
+    placeholder = <span>{t("The live browser view needs the AutoAR Hunt backend.")}</span>;
   } else if (status.running) {
     placeholder = <span>{t("Waiting for the first frame…")}</span>;
   } else {

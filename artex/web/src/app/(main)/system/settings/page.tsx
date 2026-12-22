@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { EngineCredit } from "@/components/engine-credit";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -334,6 +335,7 @@ export default function SystemSettingsPage() {
       <div>
         <h1 className="text-xl font-semibold tracking-tight">{t("System settings")}</h1>
         <p className="text-muted-foreground text-sm">{t("Global runtime switches")}</p>
+        <EngineCredit className="mt-1" />
       </div>
       {!loaded && settingsQuery.isError && (
         <ReadErrorNotice error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />

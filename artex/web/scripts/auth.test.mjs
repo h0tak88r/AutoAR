@@ -6,65 +6,30 @@ import { sep } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const output = ts.transpileModule(readFileSync(new URL("../src/lib/auth.ts", import.meta.url), "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-test("HTTPS marks the session cookie Secure while local HTTP remains usable", () => {
-  for (const protocol of ["https:", "http:"]) {
-    const storage = new Map();
-    const document = { cookie: "" };
-    const exports = {};
-    vm.runInNewContext(output, {
-      exports,
-      document,
-      window: { location: { protocol } },
-      localStorage: { setItem: (k, v) => storage.set(k, v) },
-    });
-    exports.auth.setToken("synthetic-session");
-    assert.equal(storage.get("artex_token"), "synthetic-session");
-    assert.equal(document.cookie.includes("; Secure"), protocol === "https:");
-    assert.ok(document.cookie.includes("SameSite=Lax"));
-  }
-});
-
-test("the route-guard cookie is a marker and never carries the session token", () => {
-  const storage = new Map();
-  const document = { cookie: "" };
-  const exports = {};
-  vm.runInNewContext(output, {
-    exports,
-    document,
-    window: { location: { protocol: "https:" } },
-    localStorage: { setItem: (k, v) => storage.set(k, v) },
-  });
-  exports.auth.setToken("synthetic.session.token");
-  assert.equal(storage.get("artex_token"), "synthetic.session.token");
-  assert.ok(document.cookie.startsWith("artex_token=1;"), document.cookie);
-  assert.ok(!document.cookie.includes("synthetic"), document.cookie);
-});
-
 // --- one 401 / 403 handler for every API call (src/lib/api-fetch.ts) ---
 
 const transpile = (file) =>
   ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
+const TOKEN_KEY = "autoar_local_token";
 const sources = {
-  "@/lib/auth": output,
+  "@/lib/auth": transpile("../src/lib/auth.ts"),
+  "@/lib/base-path": transpile("../src/lib/base-path.ts"),
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
 // browser loads the API client against a fake browser with a stored session.
 // respond(url, init) returns { status, body } for each request.
-function browser(respond, protocol = "https:") {
-  const storage = new Map([["artex_token", "synthetic-session"]]);
-  const window = { location: { protocol, href: "/tasks" } };
+function browser(respond, env = {}) {
+  const storage = new Map([[TOKEN_KEY, "synthetic-session"]]);
+  // framed: AutoAR's page is the top window.
+  const top = { location: { href: "/hunts/tasks" } };
+  const window = { location: { href: "/hunt/tasks" }, top };
   const downloads = [];
   const revokedObjectURLs = [];
   const document = {
-    cookie: "artex_token=1",
     body: {
       appendChild(link) {
         downloads.push(link);
@@ -92,8 +57,7 @@ function browser(respond, protocol = "https:") {
         exports: loaded[name],
         require,
         window,
-        // Empty base keeps sseUrl same-origin; the test checks the constructor arguments.
-        process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
+        process: { env },
         document,
         FormData,
         URLSearchParams,
@@ -107,8 +71,9 @@ function browser(respond, protocol = "https:") {
         },
         localStorage: {
           getItem: (k) => storage.get(k) ?? null,
-          setItem: (k, v) => storage.set(k, v),
-          removeItem: (k) => storage.delete(k),
+          // AutoAR owns its token: nothing here may write or delete it.
+          setItem: (k) => assert.fail(`unexpected write of ${k}`),
+          removeItem: (k) => assert.fail(`unexpected removal of ${k}`),
         },
         fetch: async (url, init) => {
           requests.push({ url, init });
@@ -155,17 +120,20 @@ function browser(respond, protocol = "https:") {
   };
 }
 
-test("clearSession drops the token and the cookie and goes to /login", () => {
-  for (const protocol of ["https:", "http:"]) {
-    const b = browser(() => assert.fail("no request expected"), protocol);
-    b.clearSession();
-    assert.equal(b.storage.has("artex_token"), false);
-    assert.ok(b.document.cookie.startsWith("artex_token=;"), b.document.cookie);
-    assert.ok(b.document.cookie.includes("max-age=0"));
-    assert.ok(b.document.cookie.includes("SameSite=Lax"));
-    assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
-    assert.equal(b.window.location.href, "/login");
-  }
+test("goToLogin moves the whole tab to AutoAR's login, also from inside a frame", () => {
+  const b = browser(() => assert.fail("no request expected"));
+  b.goToLogin();
+  assert.equal(b.window.top.location.href, "/ui/");
+  assert.equal(b.window.location.href, "/hunt/tasks");
+  assert.equal(b.storage.get(TOKEN_KEY), "synthetic-session");
+});
+
+test("the token is AutoAR's", () => {
+  const b = browser(() => assert.fail("no request expected"));
+  assert.equal(b.getToken(), "synthetic-session");
+  b.storage.clear();
+  b.storage.set("artex_token", "old");
+  assert.equal(b.getToken(), null);
 });
 
 test("HAR export keeps the active company and other traffic filters", async () => {
@@ -179,7 +147,7 @@ test("HAR export keeps the active company and other traffic filters", async () =
       until: "2026-06-01T09:00:00Z",
     });
     const url = new URL(b.requests[0].url, "https://console.test");
-    assert.equal(url.pathname, "/api/traffic/export/har");
+    assert.equal(url.pathname, "/hunt/api/traffic/export/har");
     assert.equal(url.searchParams.get("company"), company == null ? null : String(company));
     assert.equal(url.searchParams.get("host"), "api.example.test");
     assert.equal(url.searchParams.get("method"), "GET");
@@ -199,11 +167,11 @@ test("apiFetch sends the bearer token and keeps the caller's headers", async () 
     headers: { "Content-Type": "application/json" },
   });
   assert.equal(r.status, 200);
-  assert.equal(b.requests[0].url, "/api/intercept/tool-config");
+  assert.equal(b.requests[0].url, "/hunt/api/intercept/tool-config");
   assert.equal(b.requests[0].init.method, "PUT");
   assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
   assert.equal(b.requests[0].init.headers["Content-Type"], "application/json");
-  assert.equal(b.window.location.href, "/tasks");
+  assert.equal(b.window.top.location.href, "/hunts/tasks");
 });
 
 test("apiFetch keeps credentials same-origin and refuses redirects, even if the caller asks otherwise", async () => {
@@ -213,18 +181,21 @@ test("apiFetch keeps credentials same-origin and refuses redirects, even if the 
   assert.equal(b.requests[0].init.redirect, "error");
 });
 
-test("clearToken expires the cookie with the attributes setToken writes", () => {
-  for (const protocol of ["https:", "http:"]) {
-    const b = browser(() => assert.fail("no request expected"), protocol);
-    b.auth.clearToken();
-    assert.equal(b.storage.has("artex_token"), false);
-    assert.ok(b.document.cookie.startsWith("artex_token=;"), b.document.cookie);
-    assert.ok(b.document.cookie.includes("max-age=0"));
-    assert.ok(b.document.cookie.includes("path=/"));
-    assert.ok(b.document.cookie.includes("SameSite=Lax"));
-    assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
-    assert.equal(b.window.location.href, "/tasks");
-  }
+test("AutoAR's own API is called without the /hunt prefix, with the same token", async () => {
+  const b = browser(() => ({ status: 200, body: '{"programs":[{"handle":"acme"}]}' }));
+  const programs = await b.api.huntPrograms("a c&me");
+  assert.equal(programs.length, 1);
+  const url = new URL(b.requests[0].url, "https://console.test");
+  assert.equal(url.pathname, "/api/hunt/engine/programs");
+  assert.equal(url.searchParams.get("q"), "a c&me");
+  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+
+  const c = browser(() => ({ status: 201, body: '{"id":3,"path":"/function/tasks/detail/?id=3"}' }));
+  const created = await c.api.createHuntTask({ name: "", goal: "g", platform: "h1", handle: "acme", targets: [] });
+  assert.equal(created.path, "/function/tasks/detail/?id=3");
+  assert.equal(c.requests[0].url, "/api/hunt/engine/tasks");
+  assert.equal(c.requests[0].init.method, "POST");
+  assert.equal(JSON.parse(c.requests[0].init.body).handle, "acme");
 });
 
 // http() and every API call that used to call fetch itself.
@@ -239,25 +210,31 @@ const callers = {
   report: (b) => b.api.report(),
   chatUpload: (b) => b.api.chatUpload("task", "1", []),
   uploadSkill: (b) => b.api.uploadSkill({ name: "s.zip" }),
-  changePassword: (b) => b.api.changePassword("old", "new"),
+  me: (b) => b.api.me(),
   interceptGetToolConfig: (b) => b.api.interceptGetToolConfig(),
   interceptSetToolConfig: (b) => b.api.interceptSetToolConfig([]),
+  huntProgram: (b) => b.api.huntProgram("h1", "acme"),
+  createHuntTask: (b) => b.api.createHuntTask({}),
 };
 
 for (const [name, call] of Object.entries(callers)) {
-  test(`${name}: a 401 clears the session and redirects to /login`, async () => {
+  test(`${name}: a 401 goes to AutoAR's login`, async () => {
     const b = browser(() => ({ status: 401, body: '{"error":"token is invalid or expired"}' }));
     await assert.rejects(call(b), /^Error: Unauthorized$/);
     assert.equal(b.requests.length, 1);
-    assert.ok(b.requests[0].url.startsWith("/api/"), b.requests[0].url);
+    assert.ok(
+      b.requests[0].url.startsWith(
+        name.includes("untProgram") || name.includes("untTask") ? "/api/hunt/engine/" : "/hunt/api/",
+      ),
+      b.requests[0].url,
+    );
     assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
-    assert.equal(b.storage.has("artex_token"), false);
-    assert.ok(b.document.cookie.includes("max-age=0"), b.document.cookie);
-    assert.equal(b.window.location.href, "/login");
+    assert.equal(b.storage.get(TOKEN_KEY), "synthetic-session");
+    assert.equal(b.window.top.location.href, "/ui/");
   });
 
   test(`${name}: a 403 throws ForbiddenError and keeps the session`, async () => {
-    const b = browser(() => ({ status: 403, body: '{"error":"Forbidden"}' }));
+    const b = browser(() => ({ status: 403, body: '{"error":"Members cannot do this"}' }));
     const err = await call(b).then(
       () => assert.fail("expected a rejection"),
       (e) => e,
@@ -265,19 +242,28 @@ for (const [name, call] of Object.entries(callers)) {
     assert.ok(err instanceof b.ForbiddenError, String(err));
     assert.ok(err instanceof b.ApiError);
     assert.equal(err.status, 403);
-    assert.equal(err.message, "Forbidden");
-    assert.equal(b.storage.get("artex_token"), "synthetic-session");
-    assert.equal(b.window.location.href, "/tasks");
+    assert.equal(err.message, "Members cannot do this");
+    assert.equal(b.storage.get(TOKEN_KEY), "synthetic-session");
+    assert.equal(b.window.top.location.href, "/hunts/tasks");
   });
 }
 
-test("a 403 without a JSON body keeps the status-based message http() used", async () => {
-  const b = browser(() => ({ status: 403, body: "" }));
-  await assert.rejects(b.http("/tasks", { method: "POST", body: "{}" }), (e) => {
-    assert.ok(e instanceof b.ForbiddenError);
-    assert.equal(e.message, "POST /tasks: 403");
-    return true;
-  });
+test("a 403 that explains nothing gets a clear message", async () => {
+  for (const body of ["", '{"error":"Forbidden"}', "<html>403</html>"]) {
+    const b = browser(() => ({ status: 403, body }));
+    await assert.rejects(b.http("/settings?x=1", { method: "POST", body: "{}" }), (e) => {
+      assert.ok(e instanceof b.ForbiddenError);
+      assert.equal(e.message, "Only an admin can do this (POST /settings).");
+      return true;
+    });
+  }
+});
+
+test("allowedOr replaces only a refusal", async () => {
+  const refused = browser(() => ({ status: 403, body: "" }));
+  assert.equal(await refused.allowedOr(refused.api.settings(), null), null);
+  const broken = browser(() => ({ status: 500, body: '{"error":"down"}' }));
+  await assert.rejects(broken.allowedOr(broken.api.settings(), null), { message: "down" });
 });
 
 test("other errors from http() are unchanged", async () => {
@@ -289,55 +275,20 @@ test("other errors from http() are unchanged", async () => {
     assert.equal(e.message, "already running");
     return true;
   });
-  assert.equal(b.window.location.href, "/tasks");
+  assert.equal(b.window.top.location.href, "/hunts/tasks");
 });
 
-test("openSSE wires the token getter and clearSession into SSEStream", () => {
+test("openSSE reads the stream below /hunt with the token getter and the login redirect", () => {
   const b = browser(() => assert.fail("no request expected"));
-  b.openSSE("/events");
+  b.openSSE("/api/events");
   assert.equal(b.sseCalls.length, 1);
   const [url, getToken, unauthorized] = b.sseCalls[0];
-  assert.equal(url, "/events");
+  assert.equal(url, "/hunt/api/events");
   assert.equal(getToken, b.getToken);
-  assert.equal(unauthorized, b.clearSession);
-});
+  assert.equal(unauthorized, b.goToLogin);
 
-test("a 401 from /auth/login keeps the session and reports the server message", async () => {
-  const b = browser(() => ({ status: 401, body: '{"error":"Incorrect username or password"}' }));
-  const err = await b.api.login("ARTEX", "wrong").then(
-    () => assert.fail("login should fail"),
-    (e) => e,
-  );
-  assert.ok(err instanceof b.ApiError, String(err));
-  assert.equal(err.status, 401);
-  assert.equal(err.message, "Incorrect username or password");
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
-  assert.equal(b.window.location.href, "/tasks");
-  assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
-});
-
-test("a 401 from /auth/login without a JSON body falls back to Unauthorized", async () => {
-  const b = browser(() => ({ status: 401, body: "<html>401</html>" }));
-  const err = await b.api.login("ARTEX", "wrong").then(
-    () => assert.fail("login should fail"),
-    (e) => e,
-  );
-  assert.ok(err instanceof b.ApiError && err.status === 401 && err.message === "Unauthorized", String(err));
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
-  assert.equal(b.window.location.href, "/tasks");
-});
-
-test("changePassword keeps the session on a wrong current password", async () => {
-  const b = browser(() => ({ status: 403, body: '{"error":"Current password is wrong"}' }));
-  const err = await b.api.changePassword("old", "new").then(
-    () => assert.fail("change-password should fail"),
-    (e) => e,
-  );
-  assert.ok(err instanceof b.ForbiddenError, String(err));
-  assert.equal(err.status, 403);
-  assert.equal(err.message, "Current password is wrong");
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
-  assert.equal(b.window.location.href, "/tasks");
+  const direct = browser(() => assert.fail("no request expected"), { NEXT_PUBLIC_SSE_BASE: "http://localhost:8787" });
+  assert.equal(direct.sseUrl("/api/events"), "http://localhost:8787/api/events");
 });
 
 test("FormData uploads leave Content-Type to the browser", async () => {

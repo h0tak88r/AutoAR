@@ -19,8 +19,8 @@ import zhTW from "./locales/zh-TW.json";
 
 export type Locale = "tr" | "en" | "fr" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
 
-// Used when nothing is saved and the browser language is not one of LOCALES,
-// and for the static prerender, which has no browser.
+// AutoAR is in English, so its hunt pages are too until the reader picks another
+// language under Preferences. The browser language is not used.
 export const DEFAULT_LOCALE: Locale = "en";
 
 export const LOCALES: { code: Locale; label: string }[] = [
@@ -63,20 +63,7 @@ function detectLocale(): Locale {
     const match = LOCALES.find((l) => l.code === saved);
     if (match) return match.code;
   } catch {
-    /* storage blocked: fall through to the browser language */
-  }
-  for (const lang of window.navigator.languages ?? [window.navigator.language]) {
-    const tag = lang?.toLowerCase();
-    if (!tag) continue;
-    const base = tag.split("-")[0];
-    if (base === "zh") {
-      return /^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag) ? "zh-TW" : "zh-CN";
-    }
-    // Prefer a full BCP 47 match, then the available locale for that language.
-    const match =
-      LOCALES.find((l) => l.code.toLowerCase() === tag) ??
-      LOCALES.find((l) => l.code.toLowerCase().split("-")[0] === base);
-    if (match) return match.code;
+    /* storage blocked: fall through to the default */
   }
   return DEFAULT_LOCALE;
 }
@@ -103,7 +90,7 @@ export function setLocale(next: Locale) {
   try {
     window.localStorage.setItem(STORAGE_KEY, next);
   } catch {
-    /* storage blocked: fall back to browser-language detection on reload */
+    /* storage blocked: the page reloads in the default language */
   }
   window.location.reload();
 }

@@ -11,11 +11,8 @@ The registered locales are English (`en`), Turkish (`tr`), French (`fr`), Brazil
 Portuguese (`pt-BR`), Simplified Chinese (`zh-CN`), Traditional Chinese (Taiwan,
 `zh-TW`) and Vietnamese (`vi`). The Preferences language control renders
 `LOCALES` directly. A saved
-`artex.locale` browser preference takes priority over browser language detection;
-otherwise an exact language tag, then its base language, is matched. Chinese tags
-with the Traditional script or the Taiwan, Hong Kong or Macao locale use
-`zh-TW`; the other Chinese tags use `zh-CN`. Static export
-and unsupported languages retain the English default. Switching language saves
+`artex.locale` browser preference is used when it names one of them; otherwise the
+pages are in English, like the rest of AutoAR. The browser language is not used. Switching language saves
 the preference and reloads the page, following the existing module-level design.
 
 To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES`,
@@ -25,7 +22,7 @@ To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES
 Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
 checker covers every locale, checks literal call sites, requires matching keys
 including dynamic entries, and validates placeholders. Runtime tests exercise
-language detection, persistence, English fallback and prototype-safe lookups.
+the default, persistence, English fallback and prototype-safe lookups.
 
 The initial Simplified Chinese dictionary reuses Chinese wording from this
 repository's parent of commit `e233c02` (the English translation migration), with

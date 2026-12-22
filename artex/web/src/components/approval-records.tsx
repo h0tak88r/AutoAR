@@ -38,6 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { withBasePath } from "@/lib/base-path";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type {
@@ -78,7 +79,7 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
   }
   return href ? (
     <a
-      href={href}
+      href={withBasePath(href)}
       className="text-primary underline-offset-4 hover:underline"
       aria-label={t("Locate the source of approval #{id}: {label}", { id: row.id, label })}
       aria-busy={locating}
@@ -90,7 +91,7 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
         setLocating(true);
         try {
           await api.interceptExecution(row.id, row.conversation_id ?? undefined);
-          window.location.assign(href);
+          window.location.assign(withBasePath(href));
         } catch (error) {
           toast.error((error as Error).message || t("Unable to locate the corresponding execution"));
           setLocating(false);

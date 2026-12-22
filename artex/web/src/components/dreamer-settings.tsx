@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
@@ -150,9 +152,9 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
           <Button variant="outline" onClick={() => sync()} disabled={!!pending}>
             {t("Reload")}
           </Button>
-          <a className="text-sm underline" href={`/function/tasks/detail/?id=${id}&tab=broadcast`}>
+          <Link prefetch={false} className="text-sm underline" href={`/function/tasks/detail/?id=${id}&tab=broadcast`}>
             {t("View Dreamer candidates")}
-          </a>
+          </Link>
         </div>
       </CardContent>
     </Card>

@@ -1,12 +1,13 @@
 import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
-// Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
+// Real backend client. Paths are relative to the engine's /hunt/api (AutoAR's own /api for the hunt* calls).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
 // are passed through and formatted at the call site.
 
 import { t } from "@/i18n";
-import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
-import { clearSession } from "@/lib/auth";
+import { ApiError, apiFetch, autoarFetch, errorMessage } from "@/lib/api-fetch";
+import { getToken, goToLogin } from "@/lib/auth";
+import { withBasePath } from "@/lib/base-path";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
@@ -57,6 +58,10 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   FrontierKey,
+  HuntProgram,
+  HuntProgramDetail,
+  HuntTaskInput,
+  HuntTestAccount,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -130,6 +135,7 @@ import type {
   TrafficStreamDirection,
   TrafficStreamPage,
   UsageStats,
+  UserRole,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -156,15 +162,8 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
   return false;
 }
 
-export async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  if (MOCK) {
-    const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
-    if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
-      window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
-    }
-    return result;
-  }
-  const r = await apiFetch(path, {
+async function sendJSON(send: typeof apiFetch, path: string, init?: RequestInit): Promise<Response> {
+  const r = await send(path, {
     ...init,
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
@@ -174,6 +173,18 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (!r.ok) {
     throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
   }
+  return r;
+}
+
+export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  if (MOCK) {
+    const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+    if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
+      window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+    }
+    return result;
+  }
+  const r = await sendJSON(apiFetch, path, init);
   // The global posture banner reads the committed state immediately after task
   // changes, including the target-gate switch supplied by the task UI.
   if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
@@ -183,23 +194,16 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   return r.json();
 }
 
-// sseUrl builds a URL for Server-Sent Events streams.
-//
-// Production (static export / Docker): the Go backend serves the web UI *and* the
-// SSE streams on the same port, so we default to a same-origin (relative) URL.
-// This is what makes reverse-proxy deploys work: a page loaded from
-// https://<domain>/ connects to https://<domain>/api/..., which the proxy forwards
-// to the backend — no need to expose :8787 publicly. Hardcoding :8787 here used to
-// break exactly that (https://<domain>:8787/... is unreachable when only 443 is open).
-//
-// Dev (next dev): SSE must NOT go through the Next.js `/api` rewrite — that proxy
-// buffers the streamed response, so event frames never reach the browser (the
-// EventSource opens but receives 0 messages). So in dev only we connect straight
-// to the Go backend on :8787, whose CORS is open.
-//
-// Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
-// openSSE sends Authorization on both same-origin and direct development streams;
-// a reusable session token never becomes part of the URL.
+// autoar calls AutoAR's own API (path without /api) and returns its JSON.
+async function autoar<T>(path: string, init?: RequestInit): Promise<T> {
+  if (MOCK) return mockHandle<T>(init?.method ?? "GET", `/autoar${path}`, init?.body ?? null);
+  return (await sendJSON(autoarFetch, path, init)).json();
+}
+
+// sseUrl builds the URL of an SSE stream; path starts with /api/. Streams are
+// same-origin like every other request. NEXT_PUBLIC_SSE_BASE replaces the /hunt
+// prefix, for example "http://localhost:8787" to read from an engine directly.
+// openSSE sends the token in the Authorization header, never in the URL.
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return `# ARTEX Penetration Test Report — Acme Corp
@@ -224,19 +228,12 @@ function mockReport(_task?: string): string {
 }
 
 export function sseUrl(path: string): string {
-  const base =
-    process.env.NEXT_PUBLIC_SSE_BASE ??
-    (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:8787`
-      : "");
-  if (!base) {
-    return path;
-  }
-  return `${base}${path}`;
+  const base = process.env.NEXT_PUBLIC_SSE_BASE;
+  return base ? `${base}${path}` : withBasePath(path);
 }
 
 export function openSSE(path: string): SSEStream {
-  return new SSEStream(sseUrl(path), getToken, clearSession);
+  return new SSEStream(sseUrl(path), getToken, goToLogin);
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -353,13 +350,32 @@ export const api = {
       observed_at: string;
     }>("/target-gate/posture", { signal }),
 
-  // ---- auth ----
-  authStatus: () => get<{ initialized: boolean }>("/auth/status"),
-  login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
-  initPassword: (password: string, setupToken: string) =>
-    post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
-  changePassword: (oldPassword: string, newPassword: string) =>
-    post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
+  // ---- signed-in user ----
+  me: () => get<{ username: string; role: UserRole }>("/me"),
+
+  // ---- AutoAR: programs and tasks started from one ----
+  huntPrograms: (q: string, signal?: AbortSignal) =>
+    autoar<{ programs: HuntProgram[] }>(`/hunt/engine/programs?${new URLSearchParams({ q, limit: "20" })}`, {
+      signal,
+    }).then((r) => arr(r.programs)),
+  huntProgram: (platform: string, handle: string, signal?: AbortSignal) =>
+    autoar<HuntProgramDetail>(`/hunt/engine/programs/${encodeURIComponent(platform)}/${encodeURIComponent(handle)}`, {
+      signal,
+    }).then((r) => ({
+      ...r,
+      in_scope: arr(r.in_scope),
+      out_of_scope: arr(r.out_of_scope),
+      policy_notes: arr(r.policy_notes),
+    })),
+  huntTestAccounts: (handle: string, signal?: AbortSignal) =>
+    autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/test-accounts?${new URLSearchParams({ program: handle })}`, {
+      signal,
+    }).then((r) => arr(r.accounts)),
+  createHuntTask: (input: HuntTaskInput) =>
+    autoar<{ id: string | number; path: string }>("/hunt/engine/tasks", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

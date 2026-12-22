@@ -872,6 +872,7 @@ export interface TokenUsage {
 
 export interface SessionTokenUsage {
   session: string;
+  model?: string; // the model that gave the last answer, when the engine reports it
   input_tokens: number;
   output_tokens: number;
   cache_read_tokens: number;
@@ -2056,4 +2057,48 @@ export interface SharedBrowserInput {
 export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
+}
+
+// ---- AutoAR ----
+
+// UserRole is the signed-in user's role in AutoAR; "service" is AutoAR itself.
+export type UserRole = "admin" | "member" | "service";
+
+export interface HuntProgram {
+  platform: string;
+  handle: string;
+  name: string;
+  in_scope: number;
+  paused: boolean;
+}
+
+export interface HuntProgramDetail {
+  platform: string;
+  handle: string;
+  name: string;
+  url: string;
+  in_scope: string[];
+  out_of_scope: string[];
+  policy_notes: string[];
+}
+
+export interface HuntTestAccount {
+  id: number;
+  host: string;
+  login: string;
+  role: string;
+  note: string;
+}
+
+// Empty targets means every in-scope asset of the program.
+export interface HuntTaskInput {
+  name: string;
+  goal: string;
+  platform: string;
+  handle: string;
+  targets: string[];
+  instructions: string;
+  test_account_ids: number[];
+  workers: number;
+  timeout_minutes: number;
 }

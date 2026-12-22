@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 
+import { ArrowLeft } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
+import { EngineCredit } from "@/components/engine-credit";
 import {
   Sidebar,
   SidebarContent,
@@ -15,6 +17,9 @@ import {
 } from "@/components/ui/sidebar";
 import { APP_CONFIG } from "@/config/app-config";
 import { useCurrentUser } from "@/hooks/use-current-user";
+import { t } from "@/i18n";
+import { AUTOAR_HOME } from "@/lib/base-path";
+import { canOpen } from "@/lib/roles";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
@@ -23,7 +28,10 @@ import { NavMain } from "./nav-main";
 import { NavUser } from "./nav-user";
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
-  const currentUser = useCurrentUser();
+  const { username, role } = useCurrentUser();
+  const items = sidebarItems
+    .map((group) => ({ ...group, items: group.items.filter((item) => item.subItems || canOpen(item.url, role)) }))
+    .filter((group) => group.items.length > 0);
   const { sidebarVariant, sidebarCollapsible, isSynced } = usePreferencesStore(
     useShallow((s) => ({
       sidebarVariant: s.sidebarVariant,
@@ -42,25 +50,33 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           <SidebarMenuItem>
             <SidebarMenuButton asChild>
               <Link prefetch={false} href="/function/tasks">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <picture className="contents">
-                  <source srcSet="/logo.webp" type="image/webp" />
-                  <img src="/logo.png" alt="ARTEX" width={40} height={40} className="shrink-0" />
-                </picture>
+                <span
+                  aria-hidden="true"
+                  className="flex size-4 shrink-0 items-center justify-center rounded-sm bg-linear-135 from-sidebar-primary to-chart-2 font-bold font-mono text-[7px] text-sidebar-primary-foreground tracking-tighter"
+                >
+                  88
+                </span>
                 <span className="font-semibold text-base">{APP_CONFIG.name}</span>
               </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild tooltip={t("Back to AutoAR")}>
+              <a href={AUTOAR_HOME}>
+                <ArrowLeft />
+                <span>{t("Back to AutoAR")}</span>
+              </a>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
         <CompanySwitcher />
       </SidebarHeader>
       <SidebarContent>
-        <NavMain items={sidebarItems} />
-        {/* <NavDocuments items={data.documents} /> */}
-        {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
+        <NavMain items={items} />
       </SidebarContent>
       <SidebarFooter>
-        <NavUser user={currentUser} />
+        <NavUser username={username} role={role} />
+        <EngineCredit className="px-2 pb-1 text-[10px] group-data-[collapsible=icon]:hidden" />
       </SidebarFooter>
     </Sidebar>
   );

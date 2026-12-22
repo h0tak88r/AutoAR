@@ -5,7 +5,8 @@ import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { auth } from "@/lib/auth";
+import { getToken, goToLogin } from "@/lib/auth";
+import { isFramed } from "@/lib/autoar";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
@@ -29,20 +30,12 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  // Client-side auth gate — replaces the Next proxy/middleware that static export
-  // disables. No token → bounce to /login; render nothing until confirmed so no
-  // protected UI (or its API calls) flashes for a logged-out visitor.
+  // Without a token, go to AutoAR's login. Nothing renders until this is settled,
+  // so no page (or its API calls) flashes for a signed-out visitor.
   const [authed, setAuthed] = React.useState(false);
   React.useEffect(() => {
-    if (auth.getToken()) {
-      setAuthed(true);
-    } else {
-      // When the client-side guard sees a logged-out state, the cookie must be cleared too: otherwise proxy.ts, going
-      // by "cookie exists" alone, would bounce us from /login back to the main UI and ping-pong with this guard
-      // in an infinite redirect → blank screen (triggered when cookie and localStorage disagree).
-      auth.clearToken();
-      window.location.href = "/login";
-    }
+    if (getToken()) setAuthed(true);
+    else goToLogin();
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
@@ -58,6 +51,8 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   );
 
   if (!authed) return null;
+  // Inside AutoAR its own menu is on screen, so ours stays away.
+  const framed = isFramed();
 
   return (
     <SidebarProvider
@@ -68,7 +63,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
         } as React.CSSProperties
       }
     >
-      <AppSidebar variant={variant} collapsible={collapsible} />
+      {!framed && <AppSidebar variant={variant} collapsible={collapsible} />}
       <SidebarInset
         className={cn(
           "[html[data-content-layout=centered]_&>*]:mx-auto",
@@ -79,7 +74,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
           "min-w-0 overflow-x-hidden",
         )}
       >
-        <MainContent>{children}</MainContent>
+        <MainContent framed={framed}>{children}</MainContent>
       </SidebarInset>
     </SidebarProvider>
   );

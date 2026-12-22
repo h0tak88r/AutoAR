@@ -1,8 +1,12 @@
-import { redirect } from "next/navigation";
+"use client";
 
-import { t } from "@/i18n";
+import { useEffect } from "react";
 
+import { useRouter } from "next/navigation";
+
+// "/" opens the task list. A client-side move, because the static export has no server to redirect.
 export default function Home() {
-  redirect("/function/tasks");
-  return <>{t("Coming Soon")}</>;
+  const router = useRouter();
+  useEffect(() => router.replace("/function/tasks/"), [router]);
+  return null;
 }

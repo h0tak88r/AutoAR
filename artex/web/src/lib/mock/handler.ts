@@ -1097,9 +1097,31 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── auth: let the demo go straight to the main UI ──
-  if (path === "/auth/status") return { initialized: true };
-  if (path === "/auth/login" || path === "/auth/init") return { token: "mock-demo" };
-  if (path === "/auth/change-password") return { ok: true };
+  // The demo is an admin; set localStorage["artex.mock.role"] to "member" to see the member's pages.
+  if (path === "/me") {
+    const member = typeof window !== "undefined" && localStorage.getItem("artex.mock.role") === "member";
+    return { username: "demo", role: member ? "member" : "admin" };
+  }
+
+  // ── AutoAR's own API (api.ts sends it here as /autoar/...) ──
+  if (path === "/autoar/hunt/engine/programs") {
+    const needle = (q.get("q") ?? "").toLowerCase();
+    return { programs: D.huntPrograms.filter((p) => `${p.name} ${p.handle}`.toLowerCase().includes(needle)) };
+  }
+  if (path.startsWith("/autoar/hunt/engine/programs/") && seg.length === 6) {
+    const program = D.huntPrograms.find((p) => p.platform === seg[4] && p.handle === seg[5]);
+    if (!program) throw new Error("program not found");
+    return D.huntProgramDetail(program);
+  }
+  if (path === "/autoar/hunt/engine/test-accounts") return { accounts: D.huntTestAccounts };
+  if (path === "/autoar/hunt/engine/tasks" && m === "POST") {
+    const created = route("POST", "/tasks", ["tasks"], new URLSearchParams(), {
+      name: b.name,
+      description: b.instructions || String(b.handle ?? ""),
+      goal: b.goal,
+    }) as Task;
+    return { id: created.id, path: `/function/tasks/detail/?id=${encodeURIComponent(created.id)}` };
+  }
   if (path === "/target-gate/posture" && m === "GET") return getMockTargetGatePosture(mockTasks);
 
   // ── task cold archives ──
@@ -2410,7 +2432,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── LLM ──
-  if (path === "/llm/records" && m === "GET") return { records: mockLLMRecords, total: mockLLMRecords.length };
+  if (path === "/llm/records" && m === "GET") {
+    const records = mockLLMRecords.filter(
+      (r) => r.session_id.includes(q.get("session") ?? "") && (!q.get("model") || r.model === q.get("model")),
+    );
+    return { records, total: records.length };
+  }
   if (path === "/llm/records" && m === "DELETE") return { deleted: 0 };
   if (path === "/llm/records/tasks") {
     const counts = new Map<string, number>();

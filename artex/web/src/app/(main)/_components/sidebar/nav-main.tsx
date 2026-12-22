@@ -120,14 +120,8 @@ export function NavMain({ items }: NavMainProps) {
   const iconsOnly = state === "collapsed" && !isMobile;
   const { closed, toggle } = useClosedGroups();
   const rawPath = usePathname();
-  // Route segments contain Chinese, so the pathname may be percent-encoded; decode it before comparing against nav urls so highlighting hits.
-  const path = (() => {
-    try {
-      return decodeURIComponent(rawPath);
-    } catch {
-      return rawPath;
-    }
-  })();
+  // The static export serves routes with a trailing slash; the nav urls have none.
+  const path = rawPath.replace(/\/+$/, "");
 
   const isItemActive = (item: NavMainItem) => {
     if (hasSubItems(item)) {

@@ -23,6 +23,7 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { Progress } from "@/components/ui/progress";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { allowedOr } from "@/lib/api-fetch";
 import { formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type { Activity } from "@/lib/types";
@@ -165,7 +166,7 @@ export default function DashboardPage() {
         const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
           api.findings(undefined, company),
           api.stats(),
-          api.settings(),
+          allowedOr(api.settings(), null),
           api.interceptPending(),
           api.activity(undefined, { limit: 30 }),
           api.tokenStats(),
@@ -207,10 +208,10 @@ export default function DashboardPage() {
           api.traffic(0, 50),
           api.assetCounts(),
           api.agents(),
-          api.mcpServers(),
+          allowedOr(api.mcpServers(), []),
           api.skills(),
           api.tools(),
-          api.llmProfiles(),
+          allowedOr(api.llmProfiles(), []),
           api.usageStats(365),
         ]);
         if (!alive) return;
@@ -548,9 +549,11 @@ export default function DashboardPage() {
                 <span>{t("Recording")}</span>
               </>
             ) : (
-              <Link href="/system/settings" className="text-amber-500 hover:underline">
-                {t("Capture is off · required for provable findings")}
-              </Link>
+              settings && (
+                <Link prefetch={false} href="/system/settings" className="text-amber-500 hover:underline">
+                  {t("Capture is off · required for provable findings")}
+                </Link>
+              )
             )}
           </CardContent>
         </Card>
@@ -1142,36 +1145,38 @@ export default function DashboardPage() {
               </Badge>
             </div>
 
-            <div className="rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="flex items-center justify-between">
-                <div className="text-[10px] text-muted-foreground">{t("Traffic capture")}</div>
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "text-[10px]",
-                    settings?.traffic_capture
-                      ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
-                      : "border-amber-500/30 bg-amber-500/10 text-amber-500",
-                  )}
-                >
-                  {settings?.traffic_capture ? t("On") : t("Off")}
-                </Badge>
+            {settings && (
+              <div className="rounded-lg border bg-muted/20 px-3 py-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-[10px] text-muted-foreground">{t("Traffic capture")}</div>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "text-[10px]",
+                      settings.traffic_capture
+                        ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
+                        : "border-amber-500/30 bg-amber-500/10 text-amber-500",
+                    )}
+                  >
+                    {settings.traffic_capture ? t("On") : t("Off")}
+                  </Badge>
+                </div>
+                {!settings.traffic_capture && (
+                  <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
+                    {t(
+                      "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
+                    )}{" "}
+                    <Link prefetch={false} href="/system/settings" className="underline">
+                      {t("Enable in settings")}
+                    </Link>
+                  </p>
+                )}
               </div>
-              {settings && !settings.traffic_capture && (
-                <p className="mt-1.5 text-[10px] leading-relaxed text-amber-500">
-                  {t(
-                    "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
-                  )}{" "}
-                  <Link href="/system/settings" className="underline">
-                    {t("Enable in settings")}
-                  </Link>
-                </p>
-              )}
-            </div>
+            )}
 
             {activeProfile && (
               <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-[10px] text-muted-foreground">{t("Active model")}</div>
+                <div className="text-[10px] text-muted-foreground">{t("Default model")}</div>
                 <span className="font-mono text-[10px]">{activeProfile.model}</span>
               </div>
             )}
@@ -1187,7 +1192,7 @@ export default function DashboardPage() {
                 {pending.slice(0, 3).map((p) => (
                   <Link
                     key={p.id}
-                    href="/system/intercept/approvals"
+                    href="/system/intercept"
                     className="flex items-center justify-between rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 hover:bg-amber-500/10"
                   >
                     <div className="min-w-0">
@@ -1199,7 +1204,7 @@ export default function DashboardPage() {
                 ))}
                 {pendingCount > 3 && (
                   <Link
-                    href="/system/intercept/approvals"
+                    href="/system/intercept"
                     className="text-center text-[10px] text-muted-foreground hover:text-foreground"
                   >
                     {t("{count} more…", { count: pendingCount - 3 })}
