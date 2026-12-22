@@ -102,7 +102,8 @@ the engine, which lets it reach only:
   with its sub-domains). Add hosts here that every hunt may use, for example `crt.sh` or `pypi.org`.
 
 It does not matter how a command connects: without the proxy, by address, over IPv6, after a redirect, or from a process
-left behind. A paused or finished hunt reaches nothing. Private addresses, cloud metadata, AutoAR and the database stay
+left behind. A paused or finished hunt reaches nothing, and its open connections end within seconds. Hunts do not reach each
+other's local servers and have a home directory each. Private addresses, cloud metadata, AutoAR and the database stay
 closed, unless the scope lists the private network itself. A refusal is shown to the agent, in the hunt's activity and in
 `/app/data/egress-audit/<hunt>/egress.jsonl`.
 
@@ -110,7 +111,12 @@ All agents together send at most 5 requests per second to one host. An admin can
 `quiet` or `aggressive` in the engine's settings.
 
 What this changes for the tools: UDP and ping do not work, and every request must name an allowed host, so a test with a
-foreign `Host` header has to use AutoAR's `raw_http`. Connections other than HTTP count towards the limit once each.
+foreign `Host` header is one you make yourself, with AutoAR's `raw_http`; agents of a hunt do not have that tool.
+Connections other than HTTP count towards the limit once each.
+
+Leave traffic capture on in the engine's settings, as AutoAR sets it. Without it the guard cannot read requests inside TLS:
+it still decides which addresses and TLS names a hunt reaches, but not on the `Host` header, and it does not slow down
+further requests on an open TLS connection.
 
 The engine sets the guard up with firewall rules inside its own container, which needs the capability `NET_ADMIN` and
 Linux 5.2 or newer; the rules do not touch the host. If that fails, hunts are refused with the reason.

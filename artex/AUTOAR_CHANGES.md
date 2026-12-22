@@ -60,5 +60,8 @@ upstream v0.7.2.
   DNS queries to the engine and reject the rest. The engine lets through the approved scope only (`server/scopeguard.go`),
   checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
   tools and asset probes. A chat reaches only hosts approved in it. The shared browser is not used. No hunt starts without
-  the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too.
+  the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too. Bytes that are neither
+  proper HTTP nor TLS are searched for host names (`scopeguard/screen.go`). Every hunt has its own home directory
+  (`server/runhome.go`). While the noise profile is off, `egress.SetFallback` keeps the limit.
+- **Recording proxy:** an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`).
 - **Updates:** the check for new ARTEX releases is always off.
