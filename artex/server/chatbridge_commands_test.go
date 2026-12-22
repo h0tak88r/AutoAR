@@ -207,7 +207,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	// Excerpts are off by default: the chat hears that there is an answer,
 	// not what it says.
 	s.bridgeRelayAnswer(req, task.ID, answer, nil)
-	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "answered. Read it in ARTEX") || strings.Contains(got[0], "admin") {
+	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "answered. Read it in AutoAR") || strings.Contains(got[0], "admin") {
 		t.Fatalf("relay without excerpts = %q", got)
 	}
 
@@ -220,7 +220,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 		t.Fatalf("relayed %d messages, want 1: %q", len(got), got)
 	}
 	msg := got[0]
-	if !strings.HasPrefix(msg, "Task #"+task.ID+", main agent:") || !strings.Contains(msg, "Next I will map the admin panel.") {
+	if !strings.HasPrefix(msg, "Hunt #"+task.ID+", main agent:") || !strings.Contains(msg, "Next I will map the admin panel.") {
 		t.Fatalf("relay = %q", msg)
 	}
 	for _, leak := range []string{"Correct-Horse-9", "abcdef123456", "GET /admin"} {
