@@ -1993,7 +1993,7 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {
 	fr, _ := t.Store.ReadyFrontier(20)
-	for _, in := range fr {
+	for _, in := range e.freeAccountsFirst(t, fr) {
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
 			return in, token
 		}
