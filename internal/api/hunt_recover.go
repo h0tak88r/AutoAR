@@ -2,9 +2,9 @@ package api
 
 // Built-in Hunt Runs after a restart: a run lives in this process, so when the
 // process ends every run marked running is interrupted. It is paused with its
-// checks back in the queue. While no separate hunt engine is configured, those
-// runs also continue by themselves, one after the other (compare
-// scan_resume.go).
+// checks back in the queue. While no separate hunt engine is configured, the
+// runs that worked within the last hours also continue by themselves, one after
+// the other (compare scan_resume.go).
 
 import (
 	"time"
