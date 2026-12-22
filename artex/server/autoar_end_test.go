@@ -165,7 +165,7 @@ func TestHoldForModelReopensTheCheck(t *testing.T) {
 	if err != nil || n.State != "open" {
 		t.Fatalf("state %v %v", n, err)
 	}
-	if note := lastNote(t, e, task); note != "No model answers. The hunt waits and tries again in 1 minutes. Last error: 502 no provider answered." {
+	if note := lastNote(t, e, task); note != "No model answers. The hunt waits and tries again in 1 min. Last error: 502 no provider answered." {
 		t.Fatalf("note %q", note)
 	}
 }

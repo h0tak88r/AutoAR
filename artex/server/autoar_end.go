@@ -112,7 +112,7 @@ func (e *Engine) holdForModel(t *Task, intentID int64, token string, cause error
 		e.pauseHunt(t, "Paused: no model has answered for 24 hours. Last error: "+huntError(cause)+" Resume the hunt when the models work again; it goes on where it stopped.")
 	case wait > 0:
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", IsError: true,
-			Summary: fmt.Sprintf("No model answers. The hunt waits and tries again in %d minutes. Last error: %s", int(wait.Minutes()), huntError(cause))})
+			Summary: fmt.Sprintf("No model answers. The hunt waits and tries again in %d min. Last error: %s", int(wait.Minutes()), huntError(cause))})
 	}
 	return true
 }
