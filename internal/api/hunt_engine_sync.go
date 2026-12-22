@@ -501,7 +501,9 @@ var (
 	huntBearer       = regexp.MustCompile(`(?i)\b(bearer[ \t]+)[A-Za-z0-9._~+/=-]{12,}`)
 	huntJWT          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
 	huntSecretField  = regexp.MustCompile(`(?i)((?:\\?["']|\b|\\[nrt])(?:password|passwd|passwort|pwd|pass|client_secret|secret|access_token|refresh_token|id_token|auth_token|api_key|apikey|session_token|otp)(?:\\?["'])?\s*(?:=|:|%3D)\s*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&"',;}\\]+)`)
-	huntURL          = regexp.MustCompile("(?i)https?://[^\\s\"'<>`)\\]}]+")
+	// A stand-in such as <ATTACKER_TOKEN> or $TOKEN: it says whose session goes there and is no secret.
+	huntPlaceholder = regexp.MustCompile(`^(?:[A-Za-z]+[ \t]+)?(?:[A-Za-z0-9_.-]+=)?(?:<[A-Za-z][A-Za-z0-9 _-]{0,39}>|\$\{?[A-Z][A-Z0-9_]{0,39}\}?)$`)
+	huntURL         = regexp.MustCompile("(?i)https?://[^\\s\"'<>`)\\]}]+")
 )
 
 func huntHeaderNames() string {
@@ -541,9 +543,18 @@ func redactHuntText(s string) string {
 		if !sensitiveHeaders[strings.ToLower(strings.Trim(m[1], " \t>"))] {
 			return line
 		}
+		if huntPlaceholder.MatchString(m[2]) {
+			return line
+		}
 		return m[1] + ": (hidden, " + strconv.Itoa(len(m[2])) + " characters)"
 	})
-	s = huntInlineHeader.ReplaceAllString(s, "${1}(hidden)")
+	s = huntInlineHeader.ReplaceAllStringFunc(s, func(header string) string {
+		name := huntInlineHeader.FindStringSubmatch(header)[1]
+		if huntPlaceholder.MatchString(strings.TrimSpace(header[len(name):])) {
+			return header
+		}
+		return name + "(hidden)"
+	})
 	s = huntCookieOption.ReplaceAllString(s, "${1}(hidden)")
 	s = huntBearer.ReplaceAllString(s, "${1}(hidden)")
 	s = huntJWT.ReplaceAllString(s, "(hidden)")
