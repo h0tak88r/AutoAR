@@ -2312,6 +2312,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 
 			ids := make([]int64, len(items))
 			errs, unproven, ask := map[string]string{}, map[string]string{}, map[string]int64{}
+			person := false
 			for i, it := range items {
 				if isRouteExhaustionClaim(it.Summary + " " + it.Detail) {
 					claimTxt := it.Summary + " " + it.Detail + " " + it.Evidence
@@ -2326,6 +2327,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 					continue
 				}
 				ids[i] = id
+				person = person || t.signInNeedsPerson(it, id)
 				if missed != nil {
 					unproven[strconv.Itoa(i)], ask[missed.key] = missed.why, id
 				}
@@ -2348,6 +2350,9 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			}
 			if len(unproven) > 0 {
 				out["unproven"], out["unproven_instruction"] = unproven, unprovenInstruction
+			}
+			if person {
+				out["sign_in_instruction"] = signInInstruction
 			}
 			result, err := jsonResult(out)
 			result.IsError = len(errs) > 0
