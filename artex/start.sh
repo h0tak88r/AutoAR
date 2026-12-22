@@ -86,6 +86,16 @@ forward() {
 }
 trap forward INT TERM
 
+# Commands the agents started outlive a crash of artex, and the new run neither knows
+# nor stops them: it starts the same work again. In AutoAR's image nothing but agent
+# commands runs as uid 10001.
+stop_leftovers() {
+	[ -n "${AUTOAR_URL:-}" ] && [ -d /proc/self ] || return 0
+	for p in /proc/[0-9]*; do
+		if grep -qs '^Uid:[[:space:]]*10001[[:space:]]' "$p/status"; then kill -KILL "${p#/proc/}" 2>/dev/null; fi
+	done
+}
+
 delay=1
 while :; do
 	# A stop that arrived after the last check (e.g. during the backoff below) must not start artex again.
@@ -119,6 +129,7 @@ while :; do
 			;;
 		*)
 			echo "[artex] abnormal exit (code=$code), restarting in ${delay}s" >&2
+			stop_leftovers
 			# Sleep in the background and wait on it: a trap runs only after a foreground command
 			# returns, but it interrupts wait at once, and forward() kills the sleep. A stop during
 			# the backoff (up to 60 seconds, past docker stop's 10-second grace period) then exits now.

@@ -118,3 +118,23 @@ func hasWork(t *Task) bool {
 	}
 	return false
 }
+
+// stopFinishedTaskProcesses stops what the agents of a finished task left
+// running: a background scan would go on against the target, and nothing else
+// ends it while the container runs. Pausing and deleting a task already do this.
+func (s *Server) stopFinishedTaskProcesses(ctx context.Context, taskID string) {
+	waitCtx, cancel := context.WithTimeout(ctx, finishedSandboxQuietWait)
+	defer cancel()
+	if err := s.waitTaskQuiescent(waitCtx, taskID); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[autoar] task %s stayed busy for %v after finishing; its processes keep running", taskID, finishedSandboxQuietWait)
+		}
+		return
+	}
+	// Like a pause: nobody can start the task again until its processes are gone.
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	if s.canReapTaskSandbox(taskID) {
+		_ = s.engine.killLocalTask(taskID) // logs its error
+	}
+}
