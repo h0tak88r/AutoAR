@@ -73,6 +73,7 @@
  case 'tasks': window.loadTasksPage(); break;
  case 'coverage': window.loadCoveragePage(); break;
  case 'blind-xss': window.loadBlindXSSPage(); break;
+ case 'announcements': window.loadAnnouncementsPage(); break;
  case 'r2': window.loadR2(state.r2.prefix); break;
  case 'settings': window.loadConfig(); break;
  case 'scan-detail':

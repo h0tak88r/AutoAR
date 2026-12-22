@@ -544,7 +544,7 @@ func SetupAPI() *gin.Engine {
 	// section is bookmarkable/shareable with working back/forward (the client
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss"} {
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss", "announcements"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 
