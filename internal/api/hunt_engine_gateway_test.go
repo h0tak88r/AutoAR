@@ -204,6 +204,13 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"ok":true`) || outage() != nil {
 		t.Fatalf("test = %s, outage %+v", w.Body, outage())
 	}
+	// The test also says whether the hunts' own model answers there.
+	t.Setenv("OPENCODE_API_KEY", "")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/ai/test", strings.NewReader(`{"provider":"opencode"}`)))
+	if s := w.Body.String(); !strings.Contains(s, `"ok":false,"result"`) || !strings.Contains(s, `"hunts":{"error":"`) || !strings.Contains(s, `"model":"deepseek-v4.1-flash","ok":false}`) {
+		t.Fatalf("test of a provider of the workers = %s", s)
+	}
 	woken := func(times int) {
 		t.Helper()
 		hits := 0

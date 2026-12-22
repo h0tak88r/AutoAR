@@ -459,7 +459,7 @@ autoar catalog-sync        Run one program-catalog sync pass
 
 ## AI-assisted security workflows
 
-AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-chat`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
+AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-flash`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
 
 ### What the AI powers
 
@@ -477,7 +477,7 @@ Scan evidence sent to the model is treated as untrusted (it comes from the targe
 1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys).
 2. Open **Settings → AI Providers**, paste it into **DeepSeek (official)** and click **Save key**. The key is stored in the database (it survives redeploys) and is never sent back to the browser.
 3. Click **Test connection** — it sends a one-word prompt and shows the model, latency and reply.
-4. Optional: change the model (**Load models** lists what your key can use, e.g. `deepseek-reasoner`), or pick a different **Active provider**.
+4. Optional: change the model (**Load models** lists what your key can use), or pick a different **Active provider**.
 
 ### Setting it up (env seed)
 
@@ -485,18 +485,18 @@ Scan evidence sent to the model is treated as untrusted (it comes from the targe
 AI_PROVIDER=deepseek        # deepseek | opencode | opencode-go | commandcode | openrouter | zai | gemini
 AI_FALLBACK=                # optional, e.g. commandcode,opencode-go — tried in order when the active provider fails
 DEEPSEEK_API_KEY=sk-...
-DEEPSEEK_MODEL=             # optional; defaults to deepseek-chat
+DEEPSEEK_MODEL=             # optional; defaults to deepseek-flash
 ```
 
 Env values are copied into the settings DB on first boot; after that the DB (i.e. the dashboard) is the source of truth.
 
 | Provider (`AI_PROVIDER`) | Key | Model override | Default model |
 | ------------------------ | --- | -------------- | ------------- |
-| `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-chat` |
-| `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4-flash-free` |
+| `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-flash` |
+| `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4.1-flash-free` |
 | `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `subq-savant-1.4-free` |
-| `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `subquadratic/subq-savant-1.4:free` |
-| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-4.5-air:free` |
+| `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `recursive/flint-v1.1:free` |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
 | `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | the CLI's default |
@@ -700,13 +700,13 @@ YWH_TOKEN=...            # YesWeHack JWT
 
 # AI analysis — only ONE key is needed
 #  Recommended (free): OpenCode Zen (no credit card required)
-#    Sign up at https://opencode.ai/zen · uses deepseek-v4-flash-free automatically
+#    Sign up at https://opencode.ai/zen · uses deepseek-v4.1-flash-free automatically
 DEEPSEEK_API_KEY=sk-...   # Default AI provider (official DeepSeek API); or set it in Settings ▸ AI Providers
 # OPENCODE_MODEL=         # Optional override; see https://opencode.ai/zen/v1/models
 
 # Optional: OpenRouter for premium / alternative models
 OPENROUTER_API_KEY=...
-# OPENROUTER_MODEL=        # Optional override; defaults to z-ai/glm-4.5-air:free
+# OPENROUTER_MODEL=        # Optional override; defaults to z-ai/glm-5.3:free
 
 # Optional fallback: direct Gemini API
 GEMINI_API_KEY=...

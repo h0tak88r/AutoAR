@@ -25,6 +25,12 @@ func (p Provider) WithEndpoint(url string) Provider {
 	return p
 }
 
+// WithModel returns the provider asking for model instead of the one in Settings.
+func (p Provider) WithModel(model string) Provider {
+	p.model = model
+	return p
+}
+
 // WithSession names the conversation of the next call, for a provider that asks for
 // one: it keeps a conversation on the server that has its prompt cached.
 func (p Provider) WithSession(id string) Provider {

@@ -108,6 +108,7 @@ type Provider struct {
 	endpoint  string            // chat endpoint; for Gemini a format string taking the model
 	modelsURL string            // OpenAI-style GET /models listing ("" = unsupported)
 	headers   map[string]string // extra request headers
+	model     string            // asked for instead of the setting (WithModel)
 	maxOutput int               // ceiling for max_tokens (0 = never send max_tokens)
 	jsonMode  bool              // accepts response_format {"type":"json_object"}
 	tools     bool              // native function calling (OpenAI "tools")
@@ -126,7 +127,7 @@ var providers = []Provider{
 		Name:         "DeepSeek (official)",
 		KeyEnv:       "DEEPSEEK_API_KEY",
 		ModelEnv:     "DEEPSEEK_MODEL",
-		DefaultModel: "deepseek-chat",
+		DefaultModel: "deepseek-flash",
 		KeyURL:       "https://platform.deepseek.com/api_keys",
 		endpoint:     "https://api.deepseek.com/chat/completions",
 		modelsURL:    "https://api.deepseek.com/models",
@@ -142,7 +143,7 @@ var providers = []Provider{
 		Name:         "OpenCode Zen",
 		KeyEnv:       "OPENCODE_API_KEY",
 		ModelEnv:     "OPENCODE_MODEL",
-		DefaultModel: "deepseek-v4-flash-free",
+		DefaultModel: "deepseek-v4.1-flash-free",
 		KeyURL:       "https://opencode.ai/zen",
 		endpoint:     "https://opencode.ai/zen/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/v1/models",
@@ -170,7 +171,7 @@ var providers = []Provider{
 		Name:         "Command Code",
 		KeyEnv:       "COMMANDCODE_API_KEY",
 		ModelEnv:     "COMMANDCODE_MODEL",
-		DefaultModel: "subquadratic/subq-savant-1.4:free",
+		DefaultModel: "recursive/flint-v1.1:free",
 		KeyURL:       "https://commandcode.ai",
 		endpoint:     "https://api.commandcode.ai/provider/v1/chat/completions",
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
@@ -180,7 +181,7 @@ var providers = []Provider{
 		Name:         "OpenRouter",
 		KeyEnv:       "OPENROUTER_API_KEY",
 		ModelEnv:     "OPENROUTER_MODEL",
-		DefaultModel: "z-ai/glm-4.5-air:free",
+		DefaultModel: "z-ai/glm-5.3:free",
 		KeyURL:       "https://openrouter.ai/keys",
 		endpoint:     "https://openrouter.ai/api/v1/chat/completions",
 		modelsURL:    "https://openrouter.ai/api/v1/models",
@@ -293,6 +294,9 @@ func (p Provider) Key() string { return strings.TrimSpace(os.Getenv(p.KeyEnv)) }
 
 // Model returns the configured model override, or the provider default.
 func (p Provider) Model() string {
+	if p.model != "" {
+		return p.model
+	}
 	if m := strings.TrimSpace(os.Getenv(p.ModelEnv)); m != "" {
 		return m
 	}

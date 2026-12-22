@@ -29,16 +29,20 @@ const providers = {
   ],
 };
 
-async function renderPanel(data = providers) {
+// answer is what a click on a Test button gets; the panel then returns the toast.
+async function renderPanel(data = providers, answer) {
   const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
+  let press, toast, badge = true;
+  const button = { dataset: { aiTest: 'openrouter' }, addEventListener: (_, fn) => { press = fn; } };
   const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
     state: {},
-    showToast: () => {},
+    showToast: (...args) => { toast = args; },
     apiFetch: async (url) => (url === '/api/ai/providers' ? data : null),
+    apiPost: async () => answer,
   };
   const document = {
-    getElementById: (id) => (id === 'ai-providers-panel' ? host : null),
+    getElementById: (id) => (id === 'ai-providers-panel' ? host : id === 'ai-out-openrouter' ? { remove: () => { badge = false; } } : null),
     querySelectorAll: () => [],
     createElement: element,
   };
@@ -46,7 +50,12 @@ async function renderPanel(data = providers) {
   vm.runInNewContext(escapeSource, ctx);
   window.esc = window.HtmlEscapePage.esc;
   vm.runInNewContext(source, ctx);
+  if (answer) host.querySelectorAll = (sel) => (sel === '[data-ai-test]' ? [button] : []);
   await window.SettingsPage.loadAIProviders();
+  if (answer) {
+    await press();
+    return { toast: toast.join(' | '), badge };
+  }
   return host.innerHTML;
 }
 
@@ -66,7 +75,20 @@ test('a provider that hunts leave alone says why, until a test succeeds', async 
   const tags = html.match(/<span [^>]*id="ai-out-[^>]*>[^<]*<\/span>/g) || [];
   assert.equal(tags.length, 1);
   assert.match(tags[0], /id="ai-out-openrouter" title="HTTP 402: &quot;empty&quot; &lt;b&gt;\. Hunts try it again with the next call, or at once after a successful Test\.">no credit</);
-  assert.match(source, /if \(res && res\.ok\) \{\s*document\.getElementById\(`ai-out-\$\{id\}`\)\?\.remove\(\)/);
+});
+
+test('Test says apart whether the hunts can use the provider: they have their own model', async () => {
+  const result = { name: 'OpenRouter', model: 'free', latency_ms: 5, reply: 'pong' };
+  const works = { ok: true, model: 'flash' }, empty = { ok: false, model: 'flash', error: 'no credit' };
+  const used = { ok: false, error: 'used up.', result };
+  for (const [answer, toast, badge] of [
+    [{ ok: true, result }, 'success | OpenRouter works | free replied in 5 ms: "pong".', false],
+    [{ ok: true, result, hunts: works }, 'success | OpenRouter works | free replied in 5 ms: "pong". Hunts use flash: it replied.', false],
+    [{ ok: true, result, hunts: empty }, 'warning | OpenRouter works, but not for the hunts | free replied in 5 ms: "pong". Hunts use flash: no credit.', true],
+    [{ ...used, hunts: works }, 'warning | OpenRouter works for the hunts only | used up. Hunts use flash: it replied.', false],
+    [{ ...used, hunts: empty }, 'error | OpenRouter failed | used up. Hunts use flash: no credit.', true],
+    [used, 'error | OpenRouter failed | used up.', true],
+  ]) assert.deepEqual(await renderPanel(providers, answer), { toast, badge });
 });
 
 test('the Claude Code row takes a setup-token token and says it is admin only', async () => {

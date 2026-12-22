@@ -1,6 +1,7 @@
 package huntllm
 
 import (
+	"context"
 	"path"
 	"slices"
 	"strings"
@@ -105,6 +106,20 @@ func (g *Gateway) StillOut() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.allOut = true
+}
+
+// Test asks provider id for the model the workers use there, and has them use it again
+// when it answers. model is "" when they do not ask this provider.
+func (g *Gateway) Test(ctx context.Context, id string) (model string, err error) {
+	for _, s := range workerChain() {
+		if p, ok := g.provider(id); ok && s.provider == id {
+			if _, err = p.WithModel(s.model).Test(ctx); err == nil {
+				g.Retry(id)
+			}
+			return s.model, err
+		}
+	}
+	return "", nil
 }
 
 // Retry asks the provider again with the next call: a person has seen it work.

@@ -1,6 +1,7 @@
 package huntllm
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -88,6 +89,37 @@ func TestEmptyAccountIsLeftAloneAndTriedAgain(t *testing.T) {
 	call(1, "commandcode")
 	if got := r.toldList(); got != "+commandcode +workers +opencode commandcode/credit +commandcode commandcode/credit +commandcode" {
 		t.Fatalf("told = %s", got)
+	}
+}
+
+// Settings can hold another model for this provider, a free one that is used up for
+// example. The hunts wait for theirs, so the test of a provider asks for that one.
+func TestProviderIsTestedWithTheHuntsModel(t *testing.T) {
+	var empty atomic.Bool
+	r := newRig(t, map[string]http.HandlerFunc{"opencode": func(w http.ResponseWriter, q *http.Request) {
+		if empty.Load() {
+			status(402, `{"error":{"message":"insufficient credits"}}`)(w, q)
+			return
+		}
+		status(200, okReply)(w, q)
+	}})
+	t.Setenv("OPENCODE_MODEL", "used-up-free")
+	empty.Store(true)
+	r.post(t, "member", workerReq)
+	if m, err := r.Test(context.Background(), "opencode"); m != "deepseek-v4.1-flash" || err == nil || len(r.Outages()) != 1 {
+		t.Fatalf("without credit: %q, %v, outages %+v", m, err, r.Outages())
+	}
+	empty.Store(false)
+	if m, err := r.Test(context.Background(), "opencode"); m != "deepseek-v4.1-flash" || err != nil || len(r.Outages()) != 0 {
+		t.Fatalf("with credit: %q, %v, outages %+v", m, err, r.Outages())
+	}
+	if !strings.Contains(r.bodies["opencode"], `"model":"deepseek-v4.1-flash"`) {
+		t.Fatalf("asked for another model: %s", r.bodies["opencode"])
+	}
+	for _, id := range []string{"gemini", "opencode-go", brain.ClaudeCodeID} {
+		if m, err := r.Test(context.Background(), id); m != "" || err != nil {
+			t.Errorf("%s is no provider of the workers: %q, %v", id, m, err)
+		}
 	}
 }
 

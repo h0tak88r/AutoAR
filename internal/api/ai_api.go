@@ -102,6 +102,12 @@ func providerFromRequest(c *gin.Context, id string) (brain.Provider, bool) {
 	return p, ok
 }
 
+// providerModel is the model AI features ask provider id for.
+func providerModel(id string) string {
+	p, _ := brain.ProviderByID(id)
+	return p.Model()
+}
+
 // POST /api/ai/test (admin) — sends a one-word prompt to prove key + model work.
 func apiAITest(c *gin.Context) {
 	var body struct {
@@ -113,14 +119,23 @@ func apiAITest(c *gin.Context) {
 		return
 	}
 	res, err := p.Test(c.Request.Context())
+	out := gin.H{"ok": err == nil, "result": res}
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "result": res})
-		return
+		out["error"] = err.Error()
 	}
 	if gw := huntLLM.Load(); gw != nil {
-		gw.Retry(p.ID)
+		// The hunts' workers have a model of their own at this provider: it decides
+		// whether the hunts go on.
+		switch model, herr := gw.Test(c.Request.Context(), p.ID); {
+		case model == "" && err == nil:
+			gw.Retry(p.ID)
+		case model != "" && herr == nil:
+			out["hunts"] = gin.H{"ok": true, "model": model}
+		case model != "":
+			out["hunts"] = gin.H{"ok": false, "model": model, "error": herr.Error()}
+		}
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "result": res})
+	c.JSON(http.StatusOK, out)
 }
 
 // GET /api/ai/models?provider=ID (admin) — model IDs the provider offers.

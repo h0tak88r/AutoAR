@@ -232,8 +232,8 @@ func buildConfigPayload() gin.H {
 		"shodan_keys_set":     shodanKeyCount > 0,
 		"shodan_keys_count":   shodanKeyCount,
 		// Models — fall back to defaults when env is unset so the UI always shows something.
-		"opencode_model":   utils.GetEnv("OPENCODE_MODEL", "deepseek-v4-flash-free"),
-		"openrouter_model": utils.GetEnv("OPENROUTER_MODEL", "z-ai/glm-4.5-air:free"),
+		"opencode_model":   providerModel("opencode"),
+		"openrouter_model": providerModel("openrouter"),
 		// Models of the hunt engine's agents.
 		"hunt_planner_model":    huntPlanner,
 		"hunt_brainstorm_model": huntBrainstorm,

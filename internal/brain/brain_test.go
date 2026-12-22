@@ -70,8 +70,8 @@ func TestDeepSeekRequestShape(t *testing.T) {
 	if gotAuth != "Bearer sk-test" {
 		t.Fatalf("Authorization = %q", gotAuth)
 	}
-	if gotBody.Model != "deepseek-chat" {
-		t.Fatalf("model = %q, want default deepseek-chat", gotBody.Model)
+	if gotBody.Model != "deepseek-flash" {
+		t.Fatalf("model = %q, want default deepseek-flash", gotBody.Model)
 	}
 	if len(gotBody.Messages) != 2 || gotBody.Messages[0].Role != "system" || gotBody.Messages[0].Content != "be terse" {
 		t.Fatalf("system prompt must be a real system message, got %+v", gotBody.Messages)
@@ -241,8 +241,8 @@ func TestDeepSeekNativeToolCalls(t *testing.T) {
 // A model that rejects "tools" (400) is retried once without them and
 // remembered, so the agent keeps working on the text protocol.
 func TestToolsRejectedFallsBackToText(t *testing.T) {
-	noToolModels.Delete("deepseek|deepseek-chat")
-	t.Cleanup(func() { noToolModels.Delete("deepseek|deepseek-chat") })
+	noToolModels.Delete("deepseek|deepseek-flash")
+	t.Cleanup(func() { noToolModels.Delete("deepseek|deepseek-flash") })
 	var calls int32
 	var lastHadTools bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1884,13 +1884,15 @@
  async function testAIProvider(id, btn) {
  try {
  const res = await withBusy(btn, 'Testing…', () => window.apiPost('/api/ai/test', { provider: id }));
- const r = (res && res.result) || {};
- if (res && res.ok) {
- document.getElementById(`ai-out-${id}`)?.remove(); // hunts use it again too
- window.showToast('success', `${r.name || id} works`, `${r.model} replied in ${r.latency_ms} ms: "${r.reply}"`);
- } else {
- window.showToast('error', `${r.name || id} failed`, (res && res.error) || 'Unknown error');
- }
+ const r = (res && res.result) || {}, name = r.name || id;
+ const hunts = res && res.hunts; // the hunts' own model at this provider
+ const ok = !!(res && res.ok), forHunts = hunts ? hunts.ok : ok;
+ if (forHunts) document.getElementById(`ai-out-${id}`)?.remove(); // hunts use it again too
+ const title = ok === forHunts ? `${name} ${ok ? 'works' : 'failed'}` : `${name} works${ok ? ', but not for the hunts' : ' for the hunts only'}`;
+ const dot = (text) => String(text || 'Unknown error').replace(/\.?\s*$/, '.');
+ const own = ok ? `${r.model} replied in ${r.latency_ms} ms: "${r.reply}".` : dot(res && res.error);
+ const theirs = hunts ? ` Hunts use ${hunts.model}: ${hunts.ok ? 'it replied.' : dot(hunts.error)}` : '';
+ window.showToast(ok && forHunts ? 'success' : ok || forHunts ? 'warning' : 'error', title, own + theirs);
  } catch (e) {
  window.showToast('error', 'Test failed', e.message || String(e));
  }
