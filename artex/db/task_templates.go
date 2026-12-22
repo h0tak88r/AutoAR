@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	MaxTaskTemplateNameRunes = 120
-	MaxTaskTemplateTextRunes = 16000
+	MaxTaskTemplateNameRunes    = 120
+	MaxTaskTemplateTextRunes    = 16000
+	maxTaskTemplateProgramRunes = 200 // platform, handle and name each
 )
 
 var (
@@ -22,6 +23,13 @@ var (
 	ErrTaskTemplateNameConflict = errors.New("task template name already exists")
 	ErrTaskTemplateNotFound     = errors.New("task template not found")
 )
+
+// TaskTemplateProgram names the AutoAR program a template is for.
+type TaskTemplateProgram struct {
+	Platform string `json:"platform"`
+	Handle   string `json:"handle"`
+	Name     string `json:"name"`
+}
 
 // TaskTemplate is a reusable task preset (description/goal + optional category
 // and task-level intercept/allow rules).
@@ -33,6 +41,7 @@ type TaskTemplate struct {
 	Goal           string                   `json:"goal"`
 	CategoryID     *int64                   `json:"category_id"`
 	InterceptRules []TaskInterceptRuleInput `json:"intercept_rules"`
+	Program        *TaskTemplateProgram     `json:"program"`
 	CreatedAt      time.Time                `json:"created_at"`
 	UpdatedAt      time.Time                `json:"updated_at"`
 }
@@ -44,10 +53,11 @@ type TaskTemplateInput struct {
 	Goal           string
 	CategoryID     *int64
 	InterceptRules []TaskInterceptRuleInput
+	Program        *TaskTemplateProgram
 }
 
 // TaskTemplatePatch changes only fields flagged as set. Name/Description/Goal use
-// non-nil pointers; CategoryID/InterceptRules use explicit Set flags (so a nil
+// non-nil pointers; CategoryID/InterceptRules/Program use explicit Set flags (so a nil
 // CategoryID can mean "clear" when SetCategoryID is true).
 type TaskTemplatePatch struct {
 	Name              *string
@@ -57,15 +67,22 @@ type TaskTemplatePatch struct {
 	SetCategoryID     bool
 	InterceptRules    []TaskInterceptRuleInput
 	SetInterceptRules bool
+	Program           *TaskTemplateProgram
+	SetProgram        bool
 }
 
-const taskTemplateCols = `id, name, nkey, description, goal, category_id, intercept_rules, created_at, updated_at`
+const taskTemplateCols = `id, name, nkey, description, goal, category_id, intercept_rules, program, created_at, updated_at`
 
 func scanTaskTemplate(row interface{ Scan(...any) error }) (TaskTemplate, error) {
 	var t TaskTemplate
-	var rulesRaw []byte
-	if err := row.Scan(&t.ID, &t.Name, &t.NKey, &t.Description, &t.Goal, &t.CategoryID, &rulesRaw, &t.CreatedAt, &t.UpdatedAt); err != nil {
+	var rulesRaw, programRaw []byte
+	if err := row.Scan(&t.ID, &t.Name, &t.NKey, &t.Description, &t.Goal, &t.CategoryID, &rulesRaw, &programRaw, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return t, err
+	}
+	if len(programRaw) > 0 {
+		if err := json.Unmarshal(programRaw, &t.Program); err != nil {
+			return t, err
+		}
 	}
 	t.InterceptRules = []TaskInterceptRuleInput{}
 	if len(rulesRaw) > 0 {
@@ -88,6 +105,22 @@ func marshalTemplateRules(rules []TaskInterceptRuleInput) ([]byte, error) {
 	return json.Marshal(rules)
 }
 
+// marshalTemplateProgram is the program as JSONB text, nil (NULL) for none.
+func marshalTemplateProgram(p *TaskTemplateProgram) ([]byte, error) {
+	if p == nil {
+		return nil, nil
+	}
+	if p.Platform == "" || p.Handle == "" {
+		return nil, fmt.Errorf("%w: a program needs a platform and a handle", ErrTaskTemplateInvalid)
+	}
+	for _, v := range []string{p.Platform, p.Handle, p.Name} {
+		if utf8.RuneCountInString(v) > maxTaskTemplateProgramRunes {
+			return nil, fmt.Errorf("%w: program exceeds %d characters", ErrTaskTemplateInvalid, maxTaskTemplateProgramRunes)
+		}
+	}
+	return json.Marshal(p)
+}
+
 // taskTemplateName normalizes display whitespace while preserving the user's case.
 func taskTemplateName(name string) string { return strings.Join(strings.Fields(name), " ") }
 
@@ -103,7 +136,7 @@ func normalizeTaskTemplateInput(in TaskTemplateInput) (TaskTemplateInput, string
 		return in, "", fmt.Errorf("%w: name is required", ErrTaskTemplateInvalid)
 	case utf8.RuneCountInString(in.Name) > MaxTaskTemplateNameRunes:
 		return in, "", fmt.Errorf("%w: name exceeds %d characters", ErrTaskTemplateInvalid, MaxTaskTemplateNameRunes)
-	case in.Description == "":
+	case in.Description == "" && in.Program == nil: // a program says what the hunt is about
 		return in, "", fmt.Errorf("%w: description is required", ErrTaskTemplateInvalid)
 	case utf8.RuneCountInString(in.Description) > MaxTaskTemplateTextRunes:
 		return in, "", fmt.Errorf("%w: description exceeds %d characters", ErrTaskTemplateInvalid, MaxTaskTemplateTextRunes)
@@ -116,7 +149,7 @@ func normalizeTaskTemplateInput(in TaskTemplateInput) (TaskTemplateInput, string
 }
 
 func normalizeTaskTemplatePatch(patch TaskTemplatePatch) (TaskTemplatePatch, *string, error) {
-	if patch.Name == nil && patch.Description == nil && patch.Goal == nil && !patch.SetCategoryID && !patch.SetInterceptRules {
+	if patch.Name == nil && patch.Description == nil && patch.Goal == nil && !patch.SetCategoryID && !patch.SetInterceptRules && !patch.SetProgram {
 		return patch, nil, fmt.Errorf("%w: no fields supplied", ErrTaskTemplateInvalid)
 	}
 	var nkey *string
@@ -134,7 +167,7 @@ func normalizeTaskTemplatePatch(patch TaskTemplatePatch) (TaskTemplatePatch, *st
 	}
 	if patch.Description != nil {
 		description := strings.TrimSpace(*patch.Description)
-		if description == "" {
+		if description == "" && patch.Program == nil {
 			return patch, nil, fmt.Errorf("%w: description is required", ErrTaskTemplateInvalid)
 		}
 		if utf8.RuneCountInString(description) > MaxTaskTemplateTextRunes {
@@ -170,11 +203,15 @@ func (d *DB) CreateTaskTemplate(in TaskTemplateInput) (*TaskTemplate, error) {
 	if err != nil {
 		return nil, err
 	}
+	programJSON, err := marshalTemplateProgram(in.Program)
+	if err != nil {
+		return nil, err
+	}
 	t, err := scanTaskTemplate(d.QueryRow(`
-INSERT INTO task_templates(name, nkey, description, goal, category_id, intercept_rules)
-VALUES ($1,$2,$3,$4,$5,$6)
+INSERT INTO task_templates(name, nkey, description, goal, category_id, intercept_rules, program)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (nkey) DO NOTHING
-RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.CategoryID, rulesJSON))
+RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.CategoryID, rulesJSON, programJSON))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskTemplateNameConflict
 	}
@@ -237,13 +274,18 @@ func (d *DB) PatchTaskTemplate(id int64, patch TaskTemplatePatch) (*TaskTemplate
 	if err != nil {
 		return nil, err
 	}
+	programJSON, err := marshalTemplateProgram(patch.Program)
+	if err != nil {
+		return nil, err
+	}
 	t, err := scanTaskTemplate(d.QueryRow(`UPDATE task_templates
 SET name=CASE WHEN $2 THEN $3::text ELSE name END,
     nkey=CASE WHEN $2 THEN $4::text ELSE nkey END,
     description=CASE WHEN $5 THEN $6::text ELSE description END,
     goal=CASE WHEN $7 THEN $8::text ELSE goal END,
     category_id=CASE WHEN $9 THEN $10::bigint ELSE category_id END,
-    intercept_rules=CASE WHEN $11 THEN $12::jsonb ELSE intercept_rules END
+    intercept_rules=CASE WHEN $11 THEN $12::jsonb ELSE intercept_rules END,
+    program=CASE WHEN $13 THEN $14::jsonb ELSE program END
 WHERE id=$1
 RETURNING `+taskTemplateCols,
 		id,
@@ -252,6 +294,7 @@ RETURNING `+taskTemplateCols,
 		patch.Goal != nil, patch.Goal,
 		patch.SetCategoryID, patch.CategoryID,
 		patch.SetInterceptRules, rulesJSON,
+		patch.SetProgram, programJSON,
 	))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskTemplateNotFound

@@ -368,6 +368,18 @@ func TestCreateTaskWithScope(t *testing.T) {
 		t.Errorf("constraints = %v", list)
 	}
 
+	// A program can have no entry that opens a host by itself. The goal opens none then.
+	goal := "Audit https://elsewhere.test/login for authentication flaws and record verified reproduction evidence of each one."
+	for scope, want := range map[string]int{`,"scope":[]`: 0, ``: 1} {
+		_, made := g.do(t, "POST", "/api/tasks", `{"description":"empty scope","goal":"`+goal+`","target_gate":true`+scope+`}`)
+		id, _ := made["id"].(string)
+		g.cleanupTask(t, id)
+		n, _ := strconv.ParseInt(id, 10, 64)
+		if grants, err := g.m.pg.TaskEgressGrants(n); err != nil || len(grants) != want {
+			t.Errorf("sent %q: hosts opened %+v, %v, want %d", scope, grants, err, want)
+		}
+	}
+
 	count := func() (n int) {
 		t.Helper()
 		if err := g.m.pg.QueryRow(`SELECT count(*) FROM tasks`).Scan(&n); err != nil {
