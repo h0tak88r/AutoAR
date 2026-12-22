@@ -43,7 +43,7 @@ function menuItems() {
 function harness({ url = '/ui', role = 'admin', status = { enabled: true, reachable: true, pending_approvals: 0, old_runs: 0 } } = {}) {
   const els = {};
   for (const id of ['nav-hunt-section', 'nav-huntruns-ext', 'nav-hunt-old', 'nav-group-hunt', 'hunt-approvals-badge',
-    'hunt-head-badge', 'hunt-state', 'view-hunt-engine', 'topbar-title']) els[id] = element();
+    'hunt-head-badge', 'hunt-state', 'hunt-models', 'view-hunt-engine', 'topbar-title']) els[id] = element();
   const menu = menuItems();
   const timers = new Map();
   let timerId = 0;
@@ -132,6 +132,18 @@ test('the Hunt group replaces Hunt Runs only while an engine is set up', async (
     assert.equal(off.els['nav-hunt-old'].style.display, 'none');
     assert.equal(off.els['hunt-approvals-badge'].hidden, true);
   }
+});
+
+test('the page says when no AI model answers, until one does', async () => {
+  const why = 'No AI model answers, so the hunts wait. DeepSeek has no credit left.';
+  const h = await opened({ status: { enabled: true, reachable: true, models: why } });
+  assert.equal(h.els['hunt-models'].textContent, why);
+  assert.equal(h.els['hunt-models'].hidden, false);
+  assert.ok(h.frame, 'the hunts stay on the page');
+  h.status.models = '';
+  await h.page.loadStatus();
+  assert.equal(h.els['hunt-models'].hidden, true);
+  assert.match(html, /<div class="hunt-models" id="hunt-models" role="status" hidden><\/div>/);
 });
 
 test('a failed status check keeps the menu as it was', async () => {

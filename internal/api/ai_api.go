@@ -25,6 +25,8 @@ type aiProviderView struct {
 	Fallback      bool   `json:"fallback"` // listed in AI_FALLBACK
 	DefaultChoice bool   `json:"default_choice"`
 	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
+
+	HuntOutage *huntllm.Outage `json:"hunt_outage,omitempty"` // why hunts leave it alone
 }
 
 // huntModelView is one model of the hunt engine in the same panel, or the limit
@@ -47,6 +49,10 @@ func apiAIProviders(c *gin.Context) {
 		fallbackIDs = append(fallbackIDs, p.ID)
 	}
 	out := make([]aiProviderView, 0, len(list))
+	outages := map[string]huntllm.Outage{}
+	if gw := huntLLM.Load(); gw != nil {
+		outages = gw.Outages()
+	}
 	for _, p := range list {
 		out = append(out, aiProviderView{
 			ID:            p.ID,
@@ -62,6 +68,9 @@ func apiAIProviders(c *gin.Context) {
 			DefaultChoice: p.ID == brain.DefaultProviderID,
 			AdminOnly:     p.AdminOnly(),
 		})
+		if o, ok := outages[p.ID]; ok {
+			out[len(out)-1].HuntOutage = &o
+		}
 	}
 	planner, brainstorm, worker := huntllm.Models()
 	c.JSON(http.StatusOK, gin.H{
@@ -106,6 +115,9 @@ func apiAITest(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "result": res})
 		return
+	}
+	if gw := huntLLM.Load(); gw != nil {
+		gw.Retry(p.ID)
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "result": res})
 }

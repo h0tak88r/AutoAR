@@ -2,6 +2,7 @@ package huntllm
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -25,10 +26,7 @@ type Outage struct {
 }
 
 // The worker chain as a whole, next to the ids of its providers.
-const (
-	Workers    = "workers"
-	workersOut = Workers + "/out"
-)
+const Workers = "workers"
 
 // outageShort is how long all providers may fail for a passing reason before
 // anybody is told.
@@ -82,14 +80,14 @@ func (g *Gateway) Outages() map[string]Outage {
 // every worker model, or the Claude plan.
 func (g *Gateway) Trouble() string {
 	g.mu.Lock()
-	out := g.told[workersOut]
+	out := g.allOut
 	g.mu.Unlock()
 	if out != "" {
 		return "No AI model answers, so the hunts wait. " + out
 	}
 	if planner, _, _ := Models(); isClaude(planner) {
-		if p, off := g.claudePaused(planner); off {
-			return fallbackText(planner, p.reason)
+		if id, off := g.claudePaused(planner); id != "" {
+			return fallbackText(planner, off.reason)
 		}
 	}
 	return ""
@@ -108,33 +106,38 @@ func (g *Gateway) Retry(id string) {
 		}
 	}
 	g.mu.Unlock()
-	g.answered(id)
 	if worker {
-		g.answered(Workers)
+		g.answered(id, Workers)
+	} else {
+		g.answered(id)
 	}
 }
 
-// answered ends the outage of a provider, or of Workers. Recovered hears of it,
-// and of the first answer since the start, when it is not known what was told.
-func (g *Gateway) answered(id string) {
-	g.mu.Lock()
-	news := !g.well[id]
-	g.well[id] = true
-	if p, ok := g.paused[id]; ok && !g.now().Before(p.until) {
-		delete(g.paused, id)
-	}
-	for k := range g.told {
-		if strings.HasPrefix(k, id+"/") {
-			delete(g.told, k)
+// answered ends the outage of a provider, and then of what it is a part of.
+// Recovered hears of it, and of the first answer since the start, when the gateway
+// does not know what was told before.
+func (g *Gateway) answered(ids ...string) {
+	for _, id := range ids {
+		g.mu.Lock()
+		if p, ok := g.paused[id]; ok && g.now().Before(p.until) {
+			g.mu.Unlock()
+			return // the answer to a call from before the outage
 		}
-	}
-	if id == Workers {
-		news = news || !g.outSince.IsZero()
-		g.outSince = time.Time{}
-	}
-	g.mu.Unlock()
-	if news && g.Recovered != nil {
-		g.Recovered(id)
+		delete(g.paused, id)
+		news := !g.well[id]
+		g.well[id] = true
+		for k := range g.told {
+			if path.Dir(k) == id {
+				delete(g.told, k)
+			}
+		}
+		if id == Workers {
+			g.outSince, g.allOut = time.Time{}, ""
+		}
+		g.mu.Unlock()
+		if news && g.Recovered != nil {
+			g.Recovered(id)
+		}
 	}
 }
 
@@ -142,11 +145,13 @@ func (g *Gateway) answered(id string) {
 func (g *Gateway) tell(id, what, title, body string) {
 	key := id + "/" + what
 	g.mu.Lock()
-	_, known := g.told[key]
-	g.told[key], g.well[id] = body, false
+	known := g.told[key]
+	g.told[key], g.well[id] = true, false
 	g.mu.Unlock()
-	if !known && g.Tell != nil {
-		g.Tell(key, title, body)
+	if !known && g.Tell != nil && !g.Tell(key, title, body) {
+		g.mu.Lock()
+		delete(g.told, key)
+		g.mu.Unlock()
 	}
 }
 
@@ -191,7 +196,11 @@ func (g *Gateway) tellAllOut(lost []stopped) {
 			body += " Add credit or save a working key in Settings, AI Providers, and press Test there."
 		}
 	}
-	g.tell(Workers, "out", "The hunts wait: no AI model answers", body+" The hunts go on by themselves once a model answers.")
+	body += " The hunts go on by themselves once a model answers."
+	g.mu.Lock()
+	g.allOut = body
+	g.mu.Unlock()
+	g.tell(Workers, "out", "The hunts wait: no AI model answers", body)
 }
 
 func fallbackText(model, why string) string {

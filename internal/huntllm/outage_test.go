@@ -90,6 +90,18 @@ func TestEmptyAccountIsLeftAloneAndTriedAgain(t *testing.T) {
 	}
 }
 
+// AutoAR may not want another notice yet: then a later call brings it.
+func TestOutageIsToldLaterWhenItIsTooSoon(t *testing.T) {
+	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(402, `{}`), "opencode": status(200, okReply)})
+	for i, soon := range []bool{true, true, false, false} {
+		r.tooSoon.Store(soon)
+		r.post(t, "member", workerReq)
+		if got := len(r.noticeList()); got != min(max(i-1, 0), 1) {
+			t.Fatalf("call %d: %d notices", i, got)
+		}
+	}
+}
+
 func TestRefusedKeyIsTold(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{"openrouter": status(401, `{"error":{"message":"No user for secret-openrouter"}}`), "deepseek": status(200, okReply)})
 	r.post(t, "member", workerReq)
@@ -125,10 +137,10 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 	})
 	forward := r.clock()
 	for range 3 {
+		forward(pauseAccount)
 		if a := r.post(t, "member", workerReq); a.status != 503 {
 			t.Fatalf("answer = %+v", a)
 		}
-		forward(pauseAccount)
 	}
 	n := r.noticeList()
 	if len(n) != 1 || n[0] != "The hunts wait: no AI model answers | OpenRouter refuses AutoAR's key; Command Code has no credit left; DeepSeek (official) has no credit left. "+
@@ -137,6 +149,10 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 	}
 	if got := r.Trouble(); !strings.HasPrefix(got, "No AI model answers, so the hunts wait. OpenRouter refuses") {
 		t.Fatalf("trouble = %q", got)
+	}
+	r.answered("deepseek", Workers) // the answer to a call from before the outage
+	if r.Trouble() == "" || r.toldList() != "workers/out" {
+		t.Fatalf("told = %s, trouble %q", r.toldList(), r.Trouble())
 	}
 	paid.Store(true)
 	r.Retry("deepseek")
@@ -196,7 +212,7 @@ func TestPlanLimitIsToldOnceUntilClaudeAnswers(t *testing.T) {
 				t.Fatalf("answer = %+v", a)
 			}
 		}
-		if got := strings.NewReplacer("+commandcode ", "", "+workers ", "").Replace(r.toldList()); got != want {
+		if got := strings.NewReplacer("+commandcode ", "", "+workers ", "", " +claudecode/"+DefaultPlannerModel, "").Replace(r.toldList()); got != want {
 			t.Fatalf("round %d: told %q, want %q", i, got, want)
 		}
 		if got := r.Trouble(); (i == 2) != (got == "") || i != 2 && !strings.Contains(got, "usage limit is reached until") {

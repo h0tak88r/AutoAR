@@ -110,8 +110,7 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 			}
 			if !errors.As(err, &f) {
 				if err == nil {
-					g.answered(p.ID)
-					g.answered(Workers)
+					g.answered(p.ID, Workers)
 					g.tellLost(lost, p.Name)
 				}
 				return tried, err // answered, cancelled, or cut off halfway

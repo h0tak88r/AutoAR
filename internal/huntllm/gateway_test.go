@@ -31,6 +31,7 @@ type rig struct {
 	bodies   map[string]string
 	notices  []string
 	told     []string // keys of outages, "+" and the provider when it answers again
+	tooSoon  atomic.Bool
 	usage    chan brain.Usage
 }
 
@@ -85,11 +86,15 @@ func newRig(t *testing.T, handlers map[string]http.HandlerFunc) *rig {
 		defer r.mu.Unlock()
 		r.notices = append(r.notices, title+" | "+body)
 	}
-	r.Tell = func(key, title, body string) {
+	r.Tell = func(key, title, body string) bool {
+		if r.tooSoon.Load() {
+			return false
+		}
 		r.Notify(title, body)
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.told = append(r.told, key)
+		return true
 	}
 	r.Recovered = func(id string) {
 		r.mu.Lock()

@@ -1706,6 +1706,15 @@
  }
  }
 
+ // Why hunts leave a provider alone. Only the admin sees Settings, so it quotes the provider.
+ const OUTAGES = { credit: 'no credit', key: 'key refused', limit: 'limit reached', down: 'not answering' };
+ function outageTag(p) {
+ const o = p.hunt_outage;
+ if (!o) return '';
+ const next = new Date(o.until) > new Date() ? `at ${new Date(o.until).toLocaleString()}` : 'with the next call';
+ return `<span class="badge badge-failed" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. Hunts try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
+ }
+
  function renderAIProviders(host, data) {
  const list = Array.isArray(data.providers) ? data.providers : [];
  // Admin-only providers (Claude Code on the admin's own plan) serve only AI
@@ -1725,6 +1734,7 @@
  p.admin_only ? '<span class="badge badge-running" title="Used only for AI you start yourself as an admin: AI review, validate, report, manual triage, agent chat. Members, MCP and background jobs keep the providers above.">admin only</span>' : '',
  p.fallback ? `<span class="badge badge-running">fb ${fallbackIds.indexOf(p.id) + 1}</span>` : '',
  badge(p.key_set, 'key', 'no key'),
+ outageTag(p),
  ].join(' ');
  return `
  <div class="ai-prov-row">
@@ -1966,6 +1976,7 @@
  const res = await withBusy(btn, 'Testing…', () => window.apiPost('/api/ai/test', { provider: id }));
  const r = (res && res.result) || {};
  if (res && res.ok) {
+ document.getElementById(`ai-out-${id}`)?.remove(); // hunts use it again too
  window.showToast('success', `${r.name || id} works`, `${r.model} replied in ${r.latency_ms} ms: "${r.reply}"`);
  } else {
  window.showToast('error', `${r.name || id} failed`, (res && res.error) || 'Unknown error');

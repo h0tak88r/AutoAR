@@ -133,6 +133,7 @@ type huntStatus struct {
 	PendingApprovals int               `json:"pending_approvals"`
 	Agents           []huntStatusAgent `json:"agents"`
 	OldRuns          int               `json:"old_runs"`
+	Models           string            `json:"models"` // what the hunts do without: no AI model, or the Claude plan
 }
 
 const (
@@ -180,6 +181,9 @@ func huntEngineStatus() huntStatus {
 		st.Error = "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment."
 	default:
 		st.Enabled = true
+		if gw := huntLLM.Load(); gw != nil {
+			st.Models = gw.Trouble()
+		}
 		huntAskStatus(cl, &st)
 	}
 	huntStatusVal, huntStatusAt, huntStatusURL = st, time.Now(), key

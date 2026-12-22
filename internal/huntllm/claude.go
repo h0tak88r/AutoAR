@@ -37,18 +37,19 @@ func (g *Gateway) claudeBlocked(model string) string {
 	case err != nil:
 		return "the claude program is not installed"
 	}
-	off, _ := g.claudePaused(model)
+	_, off := g.claudePaused(model)
 	return off.reason
 }
 
-// claudePaused returns the pause of the plan, or of this model on it.
-func (g *Gateway) claudePaused(model string) (off pause, yes bool) {
+// claudePaused returns the pause of the plan, or of this model on it, and its id;
+// "" is none.
+func (g *Gateway) claudePaused(model string) (string, pause) {
 	for _, id := range []string{brain.ClaudeCodeID, brain.ClaudeCodeID + "/" + model} {
-		if off, yes = g.pausedNow(id, g.claudeKey()); yes {
-			return off, true
+		if off, yes := g.pausedNow(id, g.claudeKey()); yes {
+			return id, off
 		}
 	}
-	return pause{}, false
+	return "", pause{}
 }
 
 // claude answers with the admin's plan. It returns ("", nil) when the answer was

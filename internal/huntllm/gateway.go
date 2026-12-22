@@ -37,9 +37,10 @@ type Gateway struct {
 	// Notify tells AutoAR's users that a Claude agent runs on the worker model for a
 	// passing reason. It is called at most once an hour.
 	Notify func(title, body string)
-	// Tell reports an outage once; key is "<provider id or Workers>/<what>".
+	// Tell reports an outage once; key is "<provider id or Workers>/<what>". When it
+	// returns false, the next call that meets the outage reports it again.
 	// Recovered is called when that provider answers again.
-	Tell      func(key, title, body string)
+	Tell      func(key, title, body string) bool
 	Recovered func(id string)
 
 	provider    func(id string) (brain.Provider, bool)
@@ -56,9 +57,10 @@ type Gateway struct {
 	paused     map[string]pause     // provider id, or "claude" + model
 	dropped    map[string]stringSet // provider id -> request fields it rejects
 	notifiedAt time.Time
-	told       map[string]string // key of Tell -> what it said, until the provider answers
-	well       stringSet         // providers that answered last time
-	outSince   time.Time         // since when no worker model answers
+	told       stringSet // keys of Tell, until the provider answers
+	well       stringSet // providers that answered last time
+	outSince   time.Time // since when no worker model answers
+	allOut     string    // why, once that is an outage
 }
 
 type stringSet map[string]bool
@@ -77,7 +79,7 @@ func New() *Gateway {
 		now:         time.Now,
 		paused:      map[string]pause{},
 		dropped:     map[string]stringSet{},
-		told:        map[string]string{},
+		told:        stringSet{},
 		well:        stringSet{},
 	}
 }
@@ -231,7 +233,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		defer stop()
 		why, err = g.claude(ctx, req, out)
 		if err == nil && why == "" {
-			g.answered(brain.ClaudeCodeID)
+			g.answered(brain.ClaudeCodeID, brain.ClaudeCodeID+"/"+req.model)
 			return
 		}
 	}
@@ -265,15 +267,15 @@ func (g *Gateway) notifyFallback(req *request, why string) {
 	log.Printf("[hunt-llm] %s: %s answered by the worker model: %s", req.feature, req.model, why)
 	const title = "Hunt planner is running on the worker model"
 	body := fallbackText(req.model, why)
-	switch off, yes := g.claudePaused(req.model); {
-	case yes && off.reason == why:
+	switch id, off := g.claudePaused(req.model); {
+	case id != "" && off.reason == why:
 		what := off.kind
 		if what == BadKey {
 			body += " Save a new token in Settings, AI Providers."
 		} else if off.until.Sub(g.now()) > 24*time.Hour {
 			what = "week" // a longer limit is news even after a short one
 		}
-		g.tell(brain.ClaudeCodeID, what, title, body)
+		g.tell(id, what, title, body)
 		return
 	case brain.ClaudeCodeReady() != nil:
 		g.tell(brain.ClaudeCodeID, "setup", title, body)
