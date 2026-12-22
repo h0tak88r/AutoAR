@@ -55,6 +55,8 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"ARTEX_SECRET_KEY":  "",
 		"ANTHROPIC_API_KEY": "sk-ant-test",
 		"OPENAI_API_KEY":    "=leading-equals",
+		// AutoAR's shared secret: it signs who a request is from.
+		"AUTOAR_HUNT_SECRET": "synthetic-autoar-secret-0123456789",
 		// The Bedrock gateway reads a bearer token and supports multiline headers.
 		"ARTEX_LLM_API_KEY":        "synthetic-gateway-token",
 		"ARTEX_LLM_CUSTOM_HEADERS": "X-Example-Secret: synthetic-header-value\nX-Example-Route: demo",
