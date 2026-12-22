@@ -376,6 +376,14 @@ export function pendingScopeApprovals(
     const grant = enforceableGrant(entry.value);
     if (grant !== null) grants.push(grant);
   }
+  // The target gate and the scope guard let the subdomains of a granted domain through.
+  const domains = egress.filter((entry) => entry.kind === "domain").map((entry) => entry.value);
+  const isOpen = ({ kind, domain }: TaskScopeRow) => {
+    const host = (domain ?? "").toLowerCase();
+    return (
+      (kind === "root_domain" || kind === "subdomain") && domains.some((d) => host === d || host.endsWith(`.${d}`))
+    );
+  };
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
   for (const row of rows) {
@@ -383,7 +391,7 @@ export function pendingScopeApprovals(
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
+    if (approved.has(key) || isOpen(row) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
     seen.add(key);
     pending.push({
       key,
