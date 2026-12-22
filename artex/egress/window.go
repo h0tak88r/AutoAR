@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Window keeps a rate that holds for a whole hunt, whatever the host: in no span of
-// one second (longer below one request a second) more requests than allowed go out.
+// Window keeps a rate that holds for a whole hunt, whatever the host: no second (longer
+// below one request a second) sees more requests than allowed.
 type Window struct {
 	rate float64
 	span time.Duration
@@ -20,14 +20,15 @@ type Window struct {
 	waiting int
 }
 
-// windowSlack makes the span a little longer than asked for: requests do not reach the
-// target as evenly as they leave, and programs often write "below" a rate.
-const windowSlack = 1.05
+// windowMargin makes the span longer than asked for. A turn is taken before the
+// connection is made, which takes one host 5 ms and another 400: without a margin five
+// requests arrived within a second that may have three.
+const windowMargin = 250 * time.Millisecond
 
 // NewWindow allows perSecond requests a second.
 func NewWindow(perSecond float64) *Window {
 	n := math.Max(1, math.Floor(perSecond))
-	return &Window{rate: perSecond, max: int(n), span: time.Duration(n / perSecond * windowSlack * float64(time.Second))}
+	return &Window{rate: perSecond, max: int(n), span: time.Duration(n/perSecond*float64(time.Second)) + windowMargin}
 }
 
 // Wait returns when the next request may go out. It fails at once when that is

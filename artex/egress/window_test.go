@@ -9,7 +9,8 @@ import (
 )
 
 // The rate of a program holds for the whole hunt: three at once are fine for "3 a
-// second", a fourth waits, and no second ever has more than three.
+// second", a fourth waits, and no second ever has more than three, also when one
+// connection takes 200 ms longer than another.
 func TestWindowKeepsTheRateOfAHunt(t *testing.T) {
 	w := NewWindow(3)
 	var mu sync.Mutex
@@ -27,7 +28,7 @@ func TestWindowKeepsTheRateOfAHunt(t *testing.T) {
 	}
 	wg.Wait()
 	for i := range len(sent) - 3 {
-		if d := sent[i+3].Sub(sent[i]); d < 990*time.Millisecond {
+		if d := sent[i+3].Sub(sent[i]); d < 1200*time.Millisecond {
 			t.Errorf("requests %d to %d went out within %v", i+1, i+4, d)
 		}
 	}
@@ -49,7 +50,7 @@ func TestWindowGivesUp(t *testing.T) {
 	}
 	// The one that left holds no turn.
 	start := time.Now()
-	if err := w.Wait(ctx, time.Minute); err != nil || time.Since(start) > 2100*time.Millisecond {
+	if err := w.Wait(ctx, time.Minute); err != nil || time.Since(start) > 2350*time.Millisecond {
 		t.Fatalf("waited %v, %v", time.Since(start), err)
 	}
 	busy, stop := context.WithCancel(ctx)
