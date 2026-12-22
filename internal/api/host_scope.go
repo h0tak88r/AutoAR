@@ -39,7 +39,7 @@ func triageScopeFor(host string) triage.Scope {
 // program on a known platform is the same program as its synced copy
 // ("manual acme" from HackerOne is "h1 acme"): the import usually adds the
 // policy's exclusions, so the two are judged together. What the platform has
-// removed since is not in scope any more, whatever the copy says.
+// removed is not in scope any more, whatever the copy says.
 func inventoryScopeFor(host string) (triage.Scope, bool) {
 	rows, err := db.ProgramScopeAssetsCoveringHost(host)
 	if err != nil || len(rows) == 0 {
@@ -71,7 +71,9 @@ func inventoryScopeFor(host string) (triage.Scope, bool) {
 			}
 		}
 		if platform != r.Platform && r.InScope {
-			if gone, err := db.RemovedProgramAssets(platform, r.Handle); err != nil || removedSince(gone, r) {
+			at := r
+			at.Asset, at.AssetType = host, "url" // the host, when it is a wildcard that covers it
+			if removed, err := removedScopeOf(platform, r.Handle); err != nil || removed.covers(at) {
 				continue
 			}
 		}
@@ -108,4 +110,41 @@ func inventoryScopeFor(host string) (triage.Scope, bool) {
 		return triage.Scope{Status: "paused", Program: paused.label + " (" + programPauseStates()[paused.key] + ")"}, true
 	}
 	return triage.Scope{Status: "out", Program: byProgram[order[0]].label}, true
+}
+
+// removedScope is what a platform had in a program and no longer lists. A copy of the
+// program that was made by hand does not bring it back.
+type removedScope struct {
+	at     map[string]int64 // asset key → when that was noticed
+	listed bool             // the platform still lists the program
+}
+
+func removedScopeOf(platform, handle string) (r removedScope, err error) {
+	r.at, r.listed, err = db.RemovedProgramAssets(platform, handle)
+	return r, err
+}
+
+// gone tells whether the platform removed an asset that a copy of that date has. While
+// the platform lists the program the date does not matter: one more host added to a copy
+// does not make its others new. A program that left altogether may have been added again.
+func (r removedScope) gone(key string, copied int64) bool {
+	at, ok := r.at[key]
+	return ok && (r.listed || copied <= at)
+}
+
+// covers tells an in-scope entry of a copy that is gone, itself or with a wildcard over it.
+func (r removedScope) covers(a db.ProgramScopeAsset) bool {
+	if !a.InScope || !strings.HasPrefix(a.Platform, importedPlatform) {
+		return false
+	}
+	if r.gone(db.ProgramScopeAssetKey(a), a.LastSeenAt) {
+		return true
+	}
+	parent, _, _, _ := huntAssetHost(a.Asset)
+	for more := true; more; {
+		if _, parent, more = strings.Cut(parent, "."); more && r.gone("*."+parent, a.LastSeenAt) {
+			return true
+		}
+	}
+	return false
 }

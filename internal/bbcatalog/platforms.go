@@ -1,12 +1,12 @@
 package bbcatalog
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +32,8 @@ var (
 	ErrToken = errors.New("the platform refused this account's token")
 	// ErrNoAccount means that AutoAR has no account on the platform.
 	ErrNoAccount = errors.New("AutoAR has no account on this platform")
+	// ErrPaused is Bugcrowd showing no scope because the program is paused.
+	ErrPaused = errors.New("Bugcrowd hides the scope while the program is paused")
 )
 
 // Program is one program of a platform. A list leaves its scope empty.
@@ -290,7 +292,7 @@ func scopeBC(a *accounts.Account, p *Program) error {
 	}
 	p.InScope, p.OutOfScope = elements(s.InScope), elements(s.OutOfScope)
 	if hidden {
-		return errors.New("Bugcrowd hides the scope while the program is paused")
+		return ErrPaused
 	}
 	return nil
 }
@@ -300,53 +302,52 @@ func findBC(a *accounts.Account, handle string) (Program, error) {
 	if err != nil {
 		return Program{}, err
 	}
-	if bugcrowd.IsAPIToken(token) {
-		return findInList("bc", listBC, a, handle)
+	if !bugcrowd.IsAPIToken(token) {
+		return programAt("https://bugcrowd.com/engagements/" + handle), nil
 	}
-	return programAt("https://bugcrowd.com/engagements/" + handle), nil
+	bcListsMu.Lock()
+	kept := bcLists[token]
+	bcListsMu.Unlock()
+	if p, err := inList(kept.programs, nil, handle); err == nil && time.Since(kept.at) < bcListKeep {
+		return p, nil
+	}
+	list, err := listBC(a)
+	if err == nil {
+		bcListsMu.Lock()
+		bcLists[token] = bcList{list, time.Now()}
+		bcListsMu.Unlock()
+	}
+	return inList(list, err, handle)
 }
 
-func findIT(a *accounts.Account, handle string) (Program, error) {
-	return findInList("it", listIT, a, handle)
-}
+// Bugcrowd's list is several requests, a second apart, and only its ids are needed:
+// it serves the hunts of half an hour.
+const bcListKeep = 30 * time.Minute
 
-// listKeep is how long an account's list serves to find a program in it.
-const listKeep = 30 * time.Minute
-
-type keptList struct {
+type bcList struct {
 	programs []Program
 	at       time.Time
 }
 
 var (
-	listsMu sync.Mutex
-	lists   = map[string]keptList{} // platform and token → the last complete list
+	bcListsMu sync.Mutex
+	bcLists   = map[string]bcList{} // token → its last complete list
 )
 
-// findInList finds a program in the account's list, for the platforms that ask
-// for their own ids. A program that is not in a complete list is not visible.
-func findInList(code string, list func(*accounts.Account) ([]Program, error), a *accounts.Account, handle string) (Program, error) {
-	in := func(programs []Program) int {
-		return slices.IndexFunc(programs, func(p Program) bool { return strings.EqualFold(p.handle(), handle) })
+// findIT asks for the list every time: that is one request, and only the list says
+// that a program is suspended.
+func findIT(a *accounts.Account, handle string) (Program, error) {
+	list, err := listIT(a)
+	return inList(list, err, handle)
+}
+
+// inList finds a program in an account's list, for the platforms that ask for their own
+// ids. A program that is not in a complete list is not visible.
+func inList(list []Program, err error, handle string) (Program, error) {
+	for _, p := range list {
+		if strings.EqualFold(p.handle(), handle) {
+			return p, nil
+		}
 	}
-	key := code + "|" + a.Token
-	listsMu.Lock()
-	kept := lists[key]
-	listsMu.Unlock()
-	if i := in(kept.programs); i >= 0 && time.Since(kept.at) < listKeep {
-		return kept.programs[i], nil
-	}
-	programs, err := list(a)
-	if err == nil {
-		listsMu.Lock()
-		lists[key] = keptList{programs, time.Now()}
-		listsMu.Unlock()
-	}
-	if i := in(programs); i >= 0 {
-		return programs[i], nil
-	}
-	if err != nil {
-		return Program{}, err
-	}
-	return Program{}, ErrNotVisible
+	return Program{}, cmp.Or(err, ErrNotVisible)
 }

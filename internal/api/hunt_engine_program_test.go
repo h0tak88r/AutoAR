@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
+	"github.com/h0tak88r/AutoAR/internal/bbcatalog/fakeplatform"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/yeswehack"
 )
@@ -204,6 +206,48 @@ func TestHuntKnownHostsThatMatter(t *testing.T) {
 	}
 }
 
+// Platforms file some of their exclusions under "other" or "api". One that names a host
+// or a page is as good as any; one that only says something is told in words.
+func TestHuntExclusionsOfAnyType(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		f, e := freshHuntSetup(t)
+		for _, code := range []string{"h1", "bc", "it"} {
+			f.Set(code+"|acme", []fakeplatform.Asset{{Name: "*.acme.example", Type: "wildcard"}, {Name: "www.acme.example", Type: "url"},
+				{Name: "blog.acme.example", Type: "other", Out: true}, {Name: "https://shop.acme.example/", Type: "OTHER", Out: true},
+				{Name: "https://pay.acme.example", Type: "api", Out: true}, {Name: "https://www.acme.example/contact", Type: "other", Out: true},
+				{Name: "ir.acme.example, jobs.acme.example", Type: "other", Out: true}, {Name: "Any third party", Type: "other", Out: true}}, f.Account(t, code, "main"))
+			if err := bbcatalog.RefreshProgram(code, "acme"); err != nil {
+				t.Fatal(err)
+			}
+			invalidateHostProgramCache()
+			for target, want := range map[string]int{"blog.acme.example": 400, "shop.acme.example": 400, "pay.acme.example": 400, "jobs.acme.example": 400,
+				"https://www.acme.example/contact": 400, "www.acme.example": 201, "eu.acme.example": 201} {
+				if status, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": code, "handle": "acme", "targets": []string{target}}); status != want {
+					t.Errorf("%s, a hunt on %s: %d %s", code, target, status, raw)
+				}
+			}
+			for host, want := range map[string]string{"blog.acme.example": "out", "shop.acme.example": "out", "pay.acme.example": "out", "ir.acme.example": "out", "eu.acme.example": "in"} {
+				if sc := triageScopeFor(host); sc.Status != want {
+					t.Errorf("%s: scope check of %s = %+v", code, host, sc)
+				}
+			}
+			status, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": code, "handle": "acme"})
+			if status != 201 {
+				t.Fatalf("%s: %d %s", code, status, raw)
+			}
+			task := e.created[len(e.created)-1]
+			want := []string{"allow domain_suffix acme.example", "allow exact_domain www.acme.example", "block exact_domain blog.acme.example", "block exact_domain ir.acme.example",
+				"block exact_domain jobs.acme.example", "block exact_domain pay.acme.example", "block exact_domain shop.acme.example", "block fuzzy_url ://acme.example", "block fuzzy_url www.acme.example/contact"}
+			if got := huntRules(task); got != strings.Join(want, "\n")+"\n" || !strings.Contains(fmt.Sprint(task), "Any third party") {
+				t.Errorf("%s: the hunt is %v\nrules %q", code, task, got)
+			}
+			if err := db.ReplaceProgramScopeFor(code, "acme", nil); err != nil { // the next one's scope check
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
 // The rules of a YesWeHack program come with its scope, and a hunt gets them.
 func TestHuntReadsTheRulesOfYesWeHack(t *testing.T) {
 	huntTestDB(t)
@@ -224,6 +268,63 @@ func TestHuntReadsTheRulesOfYesWeHack(t *testing.T) {
 	if id, missing := p.identity(""); id.UserAgent != "-BugBounty-pages-31337" || len(missing) > 0 || !strings.Contains(strings.Join(p.Notes, "\n"), "Do not test the contact form.") {
 		t.Errorf("identity %+v, missing %q, notes %q", id, missing, p.Notes)
 	}
+}
+
+// "api-*.acme.example" excludes the names of that form, not all of acme.example, which is
+// how the catalog has it: a program with such an exclusion had nothing left to hunt.
+func TestHuntExcludedWildcardInsideAName(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		f, e := freshHuntSetup(t)
+		main := f.Account(t, "h1", "main")
+		scope := []fakeplatform.Asset{{Name: "*.acme.example", Type: "WILDCARD"}, {Name: "api-*.acme.example", Type: "WILDCARD", Out: true},
+			{Name: "*-dev.acme.example", Type: "OTHER", Out: true}, {Name: "*.vpn-*.acme.example", Type: "WILDCARD", Out: true}}
+		hunt := func(targets ...string) (int, string) {
+			t.Helper()
+			code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", "targets": targets})
+			return code, raw
+		}
+		read := func() {
+			t.Helper()
+			f.Set("h1|acme", scope, main)
+			if err := bbcatalog.RefreshProgram("h1", "acme"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read()
+		if code, raw := hunt(); code != 201 {
+			t.Fatalf("%d %s", code, raw)
+		}
+		want := "allow domain_suffix acme.example\nblock fuzzy_domain -dev.acme.example\nblock fuzzy_domain .vpn-\nblock fuzzy_domain api-\nblock fuzzy_url ://acme.example\n"
+		if got := huntRules(e.created[0]); got != want {
+			t.Errorf("the hunt's rules are\n%s", got)
+		}
+		for target, status := range map[string]int{"eu.acme.example": 201, "api-1.acme.example": 400, "shop-dev.acme.example": 400, "a.vpn-2.acme.example": 400} {
+			if code, raw := hunt(target); code != status {
+				t.Errorf("a hunt on %s: %d %s", target, code, raw)
+			}
+			if got := triageScopeFor(target).Status; (got == "in") != (status == 201) {
+				t.Errorf("the scope check says %q of %s", got, target)
+			}
+		}
+		// No rule can tell api-5.acme.example from a listed api-1.other.example.
+		scope = append(scope, fakeplatform.Asset{Name: "api-1.other.example", Type: "URL"})
+		read()
+		if code, raw := hunt(); code != 201 {
+			t.Fatalf("%d %s", code, raw)
+		}
+		if got := huntRules(e.created[len(e.created)-1]); !strings.Contains(got, "block domain_suffix acme.example\n") || !strings.Contains(got, "allow exact_domain api-1.other.example\n") {
+			t.Errorf("the rules leave api-5.acme.example open\n%s", got)
+		}
+		if code, raw := hunt("eu.acme.example"); code != 400 {
+			t.Errorf("a hunt below the closed domain: %d %s", code, raw)
+		}
+		// The whole domain excluded beside such a name is excluded.
+		scope = append(scope[:4:4], fakeplatform.Asset{Name: "*.acme.example", Type: "WILDCARD", Out: true})
+		read()
+		if code, raw := hunt(); code != 400 {
+			t.Errorf("all of it excluded: %d %s", code, raw)
+		}
+	})
 }
 
 // "api-*.acme.example" is a name below acme.example, never the domain api-acme.example.

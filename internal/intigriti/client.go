@@ -54,29 +54,17 @@ func (e *Error) Error() string {
 // ErrFirewall is a page of a firewall in front of the API: it wants no requests at all.
 var ErrFirewall = errors.New("intigriti: a firewall page answered instead of the API")
 
-// intigritiStatus maps the API's statusId to a human-readable status.
+// intigritiStatus is a program's status by the platform's word for it. The number that
+// comes with the word is not read: nothing here says for sure what the numbers mean, and
+// a program that is taken for suspended is not hunted.
 func intigritiStatus(rec gjson.Result) string {
-	if v := rec.Get("status.value"); v.Exists() {
-		switch strings.ToLower(v.String()) {
-		case "open", "running":
-			return "active"
-		case "suspended", "paused":
-			return "paused"
-		case "closed":
-			return "closed"
-		case "draft":
-			return "draft"
-		}
-	}
-	switch rec.Get("statusId").Int() {
-	case 1:
-		return "draft"
-	case 2:
-		return "active"
-	case 3:
+	switch strings.ToLower(rec.Get("status.value").String()) {
+	case "suspended", "paused":
 		return "paused"
-	case 4:
+	case "closed":
 		return "closed"
+	case "draft":
+		return "draft"
 	}
 	return "active"
 }

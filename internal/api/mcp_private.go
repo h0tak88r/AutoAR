@@ -244,13 +244,13 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 }
 
 // memberHiddenNotificationKinds are notifications a member never sees: money,
-// platform credentials, the keys targets leaked and the accounts of the AI providers
-// are the admin's.
-var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", leakedKeyNotifKind, huntModelNotifKind}
+// platform credentials, the keys targets leaked, the accounts of the AI providers and
+// the state of the server are the admin's.
+var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", "health", leakedKeyNotifKind, huntModelNotifKind}
 
 // notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts
 // and other pages have an id of their own.
-var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)/?\?(?:[^#]*&)?id=(\d+)`)
+var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)(?:/|/?\?(?:[^#]*&)?id=)(\d+)`)
 
 // notificationsFor is the notification feed of an admin or a member, for the
 // bell and for MCP. A member's has no money, credential or leaked key notices and

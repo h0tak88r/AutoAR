@@ -94,9 +94,9 @@ the instructions, and what the policy demands of every request. MCP `hunt_runs a
 **The scope is today's.** Before a hunt starts, AutoAR reads the program's scope again from HackerOne, Bugcrowd, Intigriti or
 YesWeHack, unless it did so in the last 30 minutes. If that fails or takes longer than 20 seconds, the hunt goes by the stored
 scope and the answer says how old that is. A stored scope older than 7 days is not used: the message names its date and the
-account to renew. A program the platform shows to none of your accounts cannot be hunted. A program of another platform goes by
-what is stored, one you added by hand by what you wrote. The form shows when the scope was read. A hunt keeps the scope it
-started with.
+account to renew. A program that is paused, or that the platform shows to none of your accounts, cannot be hunted. A program of
+another platform goes by what is stored, one you added by hand by what you wrote, without what its platform has removed since.
+The form shows when the scope was read. A hunt keeps the scope it started with.
 
 The rest of ARTEX's form stays as it is: templates, files, linked hunts, companies, rules, accounts you type, mode and the
 advanced settings. Nothing you add there widens the program's scope: AutoAR refuses an allow rule, an account, a company or a

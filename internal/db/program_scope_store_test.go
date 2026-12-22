@@ -113,6 +113,49 @@ func TestReplaceProgramScopeWritesOnlyChanges(t *testing.T) {
 	})
 }
 
+// An exclusion that names a host counts for that host whatever type the platform gives
+// it, also one that an earlier version stored under that type.
+func TestExclusionOfAnyTypeCoversItsHost(t *testing.T) {
+	scopeStoreTestDBs(t, func(t *testing.T) {
+		if err := ReplaceProgramScopeFor("h1", "acme", []ProgramScopeAsset{{Asset: "*.example.com", AssetType: "WILDCARD", InScope: true},
+			{Asset: "https://blog.example.com/", AssetType: "OTHER"}, {Asset: "https://api.example.com/v1", AssetType: "API"},
+			{Asset: "Any third party", AssetType: "OTHER"}, {Asset: "192.0.2.7", AssetType: "OTHER"}}); err != nil {
+			t.Fatal(err)
+		}
+		c, err := programScopeAssetsDB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.exec(`INSERT INTO program_scope_assets (platform, handle, asset, asset_key, asset_type, type_class, in_scope)
+			VALUES ('manual', 'acme', 'Vpn.example.com', 'vpn.example.com', 'OTHER', 'other', 0),
+			('manual', 'acme', 'dev-*.example.com', 'dev-*.example.com', 'OTHER', 'other', 0)`); err != nil {
+			t.Fatal(err)
+		}
+		for host, want := range map[string]int{"blog.example.com": 1, "api.example.com": 1, "vpn.example.com": 1, "dev-2.example.com": 1, "www.example.com": 0} {
+			rows, err := ProgramScopeAssetsCoveringHost(host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := 0
+			for _, a := range rows {
+				if !a.InScope {
+					out++
+				}
+			}
+			if out != want || len(rows) != want+1 {
+				t.Errorf("%s is covered by %+v, want %d exclusion(s) and the wildcard", host, rows, want)
+			}
+		}
+		classes := map[string]int{}
+		for _, a := range listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "h1", Scope: "out"}).Assets {
+			classes[a.AssetType+" "+a.TypeClass]++
+		}
+		if classes["OTHER web"] != 1 || classes["API web"] != 1 || classes["OTHER other"] != 2 {
+			t.Errorf("classes = %v", classes)
+		}
+	})
+}
+
 // An excluded host is excluded whole, also when a page of it is listed in scope.
 func TestExcludedHostWinsOverItsPageInScope(t *testing.T) {
 	scopeStoreTestDBs(t, func(t *testing.T) {
@@ -223,6 +266,95 @@ func TestBackfillLeavesReadProgramsAlone(t *testing.T) {
 		}
 		if in, err := AllProgramInScopeAssets("h1", "unread"); err != nil || len(in) != 1 {
 			t.Errorf("a program that was never read: %+v, %v", in, err)
+		}
+	})
+}
+
+// Programs added by hand live in the catalog. The inventory says the same of them after
+// every change and after a start, and keeps what an import wrote there itself.
+func TestInventoryFollowsManualPrograms(t *testing.T) {
+	scopeStoreTestDBs(t, func(t *testing.T) {
+		has := func(when, platform string, want ...string) {
+			t.Helper()
+			var got []string
+			for _, a := range listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: platform}).Assets {
+				name := a.Asset
+				if !a.InScope {
+					name = "-" + name
+				}
+				got = append(got, name)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: %s has %q, want %q", when, platform, got, want)
+			}
+		}
+		domains := func(names ...string) (out []CatalogDomain) {
+			for _, n := range names {
+				host, excluded := strings.CutPrefix(n, "-")
+				out = append(out, CatalogDomain{Domain: host, InScope: !excluded})
+			}
+			return out
+		}
+		acme := CatalogProgram{Handle: "Acme"}
+		add := func(platform string, names ...string) {
+			t.Helper()
+			if _, _, err := AddManualCatalogProgram(platform, acme, domains(names...)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add("h1", "a.example.com", "b.example.com")
+		has("added", "manual:h1", "a.example.com", "b.example.com")
+		add("h1", "c.example.com", "-b.example.com")
+		has("one more, and one excluded", "manual:h1", "-b.example.com", "a.example.com", "c.example.com")
+		if _, err := SetManualCatalogScope("h1", acme, domains("a.example.com")); err != nil {
+			t.Fatal(err)
+		}
+		has("replaced by less", "manual:h1", "a.example.com")
+		if err := MergeProgramScopeInventory([]ProgramScopeAsset{{Platform: "manual:h1", Handle: "acme", Asset: "b.example.com", AssetType: "URL", InScope: true},
+			{Platform: "manual:bc", Handle: "gone", Asset: "gone.example.com", AssetType: "URL", InScope: true}}); err != nil { // as earlier versions left it
+			t.Fatal(err)
+		}
+		if _, err := BackfillProgramScopeAssets(); err != nil {
+			t.Fatal(err)
+		}
+		has("after a start", "manual:h1", "a.example.com")
+		has("after a start", "manual:bc")
+		if err := DeleteManualCatalogProgram("h1", "acme"); err != nil {
+			t.Fatal(err)
+		}
+		has("deleted", "manual:h1")
+
+		// An import writes its complete scope itself. Its catalog program has the hosts only,
+		// and the whole host of a page that is excluded.
+		if err := ReplaceProgramScopeFor("manual", "acme", []ProgramScopeAsset{
+			{Asset: "https://www.example.com/", AssetType: "URL", InScope: true}, {Asset: "https://www.example.com/contact", AssetType: "URL"},
+			{Asset: "*.example.com", AssetType: "WILDCARD", InScope: true}, {Asset: "https://pay.example.com/v2", AssetType: "URL", InScope: true},
+			{Asset: "com.acme.app", AssetType: "ANDROID", InScope: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetManualCatalogScope("", acme, domains("-www.example.com", "*.example.com", "pay.example.com")); err != nil {
+			t.Fatal(err)
+		}
+		has("imported", "manual", "*.example.com", "-https://www.example.com/contact", "com.acme.app", "https://pay.example.com/v2", "https://www.example.com/")
+		add("", "-pay.example.com", "-vpn.example.com")
+		want := []string{"*.example.com", "-https://www.example.com/contact", "-pay.example.com", "-vpn.example.com", "com.acme.app", "https://www.example.com/"}
+		has("two more exclusions", "manual", want...)
+		if _, err := BackfillProgramScopeAssets(); err != nil {
+			t.Fatal(err)
+		}
+		has("after a start", "manual", want...)
+
+		// An import for a known platform has its hosts under "manual:h1": its own rows keep
+		// their date.
+		if err := MergeProgramScopeInventory([]ProgramScopeAsset{{Platform: "manual", Handle: "other", Asset: "other.example.com", AssetType: "URL", InScope: true, SeenAt: 1000}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BackfillProgramScopeAssets(); err != nil {
+			t.Fatal(err)
+		}
+		if reads, err := ProgramScopeReads("manual"); err != nil || reads["other"].ReadAt != 1000 {
+			t.Errorf("reads = %+v, %v", reads, err)
 		}
 	})
 }

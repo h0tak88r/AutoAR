@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
@@ -32,6 +33,7 @@ func StoreProgram(code string, p Program) error {
 		return fmt.Errorf("no program in %q", p.Url)
 	}
 	public := scopemod.PublicProgramURL(p.Url)
+	p.OutOfScope = oneHostEach(p.OutOfScope)
 	var assets []db.ProgramScopeAsset
 	add := func(elements []bbscope.ScopeElement, inScope bool) {
 		for _, el := range elements {
@@ -54,11 +56,32 @@ func StoreProgram(code string, p Program) error {
 	for _, e := range scopemod.CatalogEntries(p.ProgramData) {
 		domains = append(domains, db.CatalogDomain{Domain: e.Domain, InScope: e.InScope})
 	}
-	if err := db.SaveCatalogProgram(db.CatalogProgram{Source: code, Company: titleize(handle), Handle: handle,
-		URL: public, OffersBounty: true, Status: p.Status}, domains); err != nil {
+	// The inventory first: it says what the hosts of the catalog leave out.
+	if err := db.ReplaceProgramScopeFor(code, handle, assets); err != nil {
 		return err
 	}
-	return db.ReplaceProgramScopeFor(code, handle, assets)
+	return db.SaveCatalogProgram(db.CatalogProgram{Source: code, Company: titleize(handle), Handle: handle,
+		URL: public, OffersBounty: true, Status: p.Status}, domains)
+}
+
+// oneHostEach makes an entry of every host in one that lists several and says nothing
+// else ("blog.acme.com, careers.acme.com"): no rule and no look-up takes such a list.
+func oneHostEach(entries []bbscope.ScopeElement) []bbscope.ScopeElement {
+	var out []bbscope.ScopeElement
+	for _, e := range entries {
+		names := strings.FieldsFunc(e.Target, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) })
+		if slices.ContainsFunc(names, func(name string) bool {
+			t, ok := scopemod.ParseTarget(strings.TrimRight(name, "/*"))
+			return !ok || t.HasPath && !t.IsIP
+		}) {
+			names = []string{e.Target}
+		}
+		for _, name := range names {
+			e.Target = name
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // StoreHackerOne is StoreProgram for a scope the H1 sweep read.
@@ -241,24 +264,28 @@ func syncPlatform(code string, res *SyncResult) {
 		res.Programs++
 		res.Domains += len(p.InScope) + len(p.OutOfScope)
 	}
-	var held []Program
+	var held []*Listed
 	for _, l := range programs {
 		p, ok := readListed(code, l, fails)
 		if !ok {
 			failed++
 			continue
 		}
-		before, now := of(l).Assets, len(p.InScope)+len(p.OutOfScope)
+		before, now := of(l).Assets, len(p.InScope)+len(oneHostEach(p.OutOfScope))
 		had, got = had+before, got+now
 		if now > 0 && !replaceAllowed(before, now) {
-			held = append(held, p) // believed when the platform as a whole did not shrink like that
+			held = append(held, l) // believed when the platform as a whole did not shrink like that
 			continue
 		}
 		store(p)
 	}
 	if replaceAllowed(had, got) {
-		for _, p := range held {
-			store(p)
+		for _, l := range held { // read again: a hunt may have stored a newer scope since
+			if p, ok := readListed(code, l, fails); ok {
+				store(p)
+			} else {
+				failed++
+			}
 		}
 	} else if len(held) > 0 {
 		failed += len(held)
@@ -315,9 +342,9 @@ func (e *AccountError) Unwrap() error { return e.Err }
 func CanRefresh(code string) bool { return platforms[code].scope != nil }
 
 // RefreshProgram reads one program's scope from its platform now, with the first
-// account that can, and stores it. ErrNotVisible means that every account was told
-// that the program is not there; an *AccountError names the first account that got
-// no such answer.
+// account that can, and stores it. ErrNotVisible means that the accounts which saw
+// the program were told that it is not there, or all of them when none is known to
+// have seen it; an *AccountError names the first account that got no such answer.
 func RefreshProgram(code, handle string) error {
 	accts := accounts.For(code)
 	if len(accts) == 0 {
@@ -334,10 +361,18 @@ func RefreshProgram(code, handle string) error {
 	}
 	// The accounts that see the program first.
 	sees := programLabels(code, handle)
+	if len(sees) == 0 { // in no list any more: those that saw it last
+		if in, err := db.AllProgramInScopeAssets(code, handle); err != nil {
+			return err
+		} else if len(in) > 0 {
+			sees = in[0].Accounts
+		}
+	}
 	sort.SliceStable(accts, func(i, j int) bool {
 		return slices.Contains(sees, visibilityName(accts[i])) && !slices.Contains(sees, visibilityName(accts[j]))
 	})
 	var failed *AccountError
+	gone := false // for an account that saw it
 	for i := range accts {
 		a := &accts[i]
 		p, err := platforms[code].find(a, handle)
@@ -351,7 +386,10 @@ func RefreshProgram(code, handle string) error {
 			return nil
 		}
 		logger.GetLogger().Warnf("[CATALOG-SYNC] %s/%s %s: %v", code, visibilityName(*a), handle, err)
-		if failed == nil && !errors.Is(err, ErrNotVisible) {
+		saw := slices.Contains(sees, visibilityName(*a))
+		if errors.Is(err, ErrNotVisible) {
+			gone = gone || saw
+		} else if failed == nil && (saw || !gone) {
 			failed = &AccountError{Account: visibilityName(*a), Err: err}
 		}
 	}

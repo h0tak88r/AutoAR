@@ -288,7 +288,7 @@ func TestMemberNotificationsFiltered(t *testing.T) {
 		{Kind: "money_statement", Title: "QNB statement due", Link: "/money"},
 		{Kind: "credentials", Title: "creds claimed"},
 		{Kind: "reminder", Title: "private reminder", Link: "/findings?id=" + strconv.FormatInt(priv.ID, 10)},
-		{Kind: "health", Title: "disk ok"},
+		{Kind: "port_change", Title: "a port opened"},
 	} {
 		if err := db.CreateNotification(n); err != nil {
 			t.Fatal(err)
@@ -300,7 +300,7 @@ func TestMemberNotificationsFiltered(t *testing.T) {
 			t.Errorf("member saw %q", hidden)
 		}
 	}
-	if !strings.Contains(text, "disk ok") || !strings.HasPrefix(text, "1 unread") {
+	if !strings.Contains(text, "a port opened") || !strings.HasPrefix(text, "1 unread") {
 		t.Fatalf("member notifications: %s", text)
 	}
 	admin := mcpCallToolRole(mcpRoleAdmin, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
@@ -320,7 +320,7 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	for _, n := range []db.Notification{
 		{Kind: "money_statement", Title: "QNB statement due"}, {Kind: "money_budget", Title: "Monthly budget exceeded"},
 		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/hunts/function/tasks/detail/?id=1"},
-		{Kind: "hunt_model", Title: "An AI provider stopped working for the hunts"},
+		{Kind: "hunt_model", Title: "An AI provider stopped working for the hunts"}, {Kind: "health", Title: "System health: degraded", Link: "/settings"},
 		{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"},
 	} {
 		if err := db.CreateNotification(n); err != nil {
@@ -347,8 +347,8 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	if _, unread := feed(env.member); unread != 0 {
 		t.Errorf("%d unread for the member after reading all", unread)
 	}
-	if titles, unread := feed(env.admin); len(titles) != 6 || unread != 5 {
-		t.Errorf("the admin sees %q, %d unread, want 6 and 5", titles, unread)
+	if titles, unread := feed(env.admin); len(titles) != 7 || unread != 6 {
+		t.Errorf("the admin sees %q, %d unread, want 7 and 6", titles, unread)
 	}
 	req(t, r, http.MethodPost, "/api/notifications/read", env.admin, map[string]bool{"all": true})
 	if _, unread := feed(env.admin); unread != 0 {
@@ -383,6 +383,9 @@ func TestMemberNotificationLinkToAFinding(t *testing.T) {
 		"/ui/findings/?tab=notes&id=" + id:                                          false,
 		"/triage?id=" + id:                                                          false,
 		"https://autoar.example.com/findings?id=" + id:                              false,
+		"/findings/" + id:                                                           false,
+		"/findings/" + id + "0":                                                     true,
+		"https://autoar.example.com/findings/" + id + "?from=bell":                  false,
 	} {
 		if err := db.CreateNotification(db.Notification{Kind: "agent", Title: "a notice", Link: link}); err != nil {
 			t.Fatal(err)
@@ -475,7 +478,7 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 
 	// "All" reaches a member's older notices too, and still none of the admin's.
 	for range 210 {
-		create(db.Notification{Kind: "health", Title: "disk ok"})
+		create(db.Notification{Kind: "port_change", Title: "a port opened"})
 	}
 	for _, all := range []func(){
 		func() {
@@ -490,7 +493,7 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 		if _, now := feed(env.admin); now != before-2 {
 			t.Errorf("%d unread for the admin, want %d", now, before-2)
 		}
-		create(db.Notification{Kind: "health", Title: "disk ok"}) // for the next round
+		create(db.Notification{Kind: "port_change", Title: "a port opened"}) // for the next round
 	}
 }
 

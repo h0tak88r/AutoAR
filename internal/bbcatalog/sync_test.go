@@ -333,6 +333,9 @@ func TestListProgramsAccounts(t *testing.T) {
 		if got := programLabels("h1", "private-one"); len(got) > 0 {
 			t.Errorf("one no longer sees private-one, stored %v", got)
 		}
+		if err := RefreshProgram("h1", "private-one"); !errors.Is(err, ErrNotVisible) { // but only one saw it
+			t.Errorf("a hunt on private-one: %v", err)
+		}
 		// Of its own accord nothing else changes either: the other platforms' labels stay.
 		if err := SaveProgramVisibility("ywh", "Public", []string{"three"}); err != nil {
 			t.Fatal(err)
@@ -417,6 +420,47 @@ func TestShrunkenAnswers(t *testing.T) {
 		if syncPlatform("it", res); len(inventory(t, "it", "p3")) != 0 {
 			t.Fatal("CATALOG_SYNC_FORCE=true must override the guard")
 		}
+	})
+}
+
+// One excluded entry that lists several hosts keeps each of them out. The next answer has
+// fewer entries than are stored, and is still not taken for one that shrank.
+func TestExclusionThatListsHosts(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		f := fakeplatform.New(t)
+		f.Set("it|acme", hosts("*.acme.com", "-a.acme.com, https://b.acme.com/*;c-*.acme.com\nd.acme.com, 192.0.2.0/24 g.acme.com", "-e.acme.com and the rest", "-https://f.acme.com/a,b.html"),
+			f.Account(t, "it", "main"))
+		want := []string{"*.acme.com", "-192.0.2.0/24", "-a.acme.com", "-c-*.acme.com", "-d.acme.com", "-e.acme.com and the rest", "-g.acme.com", "-https://b.acme.com/*", "-https://f.acme.com/a,b.html"}
+		for pass := 1; pass < 3; pass++ {
+			res := newResult()
+			syncPlatform("it", res)
+			if got := inventory(t, "it", "acme"); !slices.Equal(got, want) || res.Sources["it"] != 1 {
+				t.Errorf("pass %d: %+v, inventory = %q", pass, res, got)
+			}
+		}
+	})
+}
+
+// The program that shrank waits for the end of the sync. What a hunt read of it in the
+// meantime is newer.
+func TestShrunkProgramIsReadAgain(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		f := fakeplatform.New(t)
+		main := f.Account(t, "it", "main")
+		for _, h := range []string{"shrunk", "p1", "p2"} {
+			before(t, "it", h, many(h, 10), "main")
+			f.Set("it|"+h, many(h, 10), main)
+		}
+		f.Set("it|shrunk", hosts("a.example.com", "b.example.com"))
+		f.Break("it|p2", func(w http.ResponseWriter, r *http.Request) {
+			f.Set("it|shrunk", hosts("a.example.com", "-b.example.com"))
+			if err := RefreshProgram("it", "shrunk"); err != nil {
+				t.Error(err)
+			}
+			fakeplatform.Status(500)(w, r)
+		})
+		syncPlatform("it", newResult())
+		wantScope(t, "it", "shrunk", "a.example.com", "-b.example.com")
 	})
 }
 
@@ -600,8 +644,14 @@ func TestRefreshProgram(t *testing.T) {
 					t.Errorf("a program that is gone: %v", err)
 				}
 				f.Expire(one)
+				if err := RefreshProgram(code, "acme"); !errors.Is(err, ErrNotVisible) {
+					t.Errorf("gone for two, and one never saw it: %v", err)
+				}
+				if err := SaveProgramVisibility(code, "Acme", []string{"one", "two"}); err != nil {
+					t.Fatal(err)
+				}
 				if err := RefreshProgram(code, "acme"); !errors.As(err, &ae) || ae.Account != "one" || !errors.Is(err, ErrToken) {
-					t.Errorf("gone for two, one was not asked: %v", err)
+					t.Errorf("gone for two, and one that saw it too was not asked: %v", err)
 				}
 				wantScope(t, code, "acme", "new.example.com")
 			})
@@ -650,7 +700,7 @@ func TestSyncAfterAGapSendsNoMessage(t *testing.T) {
 				f.Set("it|"+h, hosts(fmt.Sprintf("changed%d.example.com", i)), main)
 			}
 			if i < 30 {
-				f.Pause("it|" + h)
+				f.Pause("it|"+h, true)
 			}
 		}
 		if err := db.MergeProgramScopeInventory(old); err != nil {
@@ -685,7 +735,7 @@ func TestSyncTellsWhatLeft(t *testing.T) {
 		f.Set("it|new", hosts("new.example.com"), main) // the watch tells about this one
 		f.Set("it|same", hosts("other.example.com"))    // and about this
 		f.Remove("it|goes")
-		f.Pause("it|stops")
+		f.Pause("it|stops", true)
 		pass := func() []string {
 			res := newResult()
 			if syncPlatform("it", res); len(res.Errors) > 0 {

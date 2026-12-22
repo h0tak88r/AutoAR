@@ -185,7 +185,7 @@ func NotificationLinks() (links []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	err = c.query(`SELECT DISTINCT link FROM notifications WHERE link LIKE '%id=%'`, func(r rowScanner) error {
+	err = c.query(`SELECT DISTINCT link FROM notifications WHERE link LIKE '%id=%' OR link LIKE '%findings/%'`, func(r rowScanner) error {
 		var l string
 		if err := r.Scan(&l); err != nil {
 			return err

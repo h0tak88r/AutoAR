@@ -302,20 +302,26 @@ func allProgramAssets(platform, handle string, inScope int) ([]ProgramScopeAsset
 }
 
 // RemovedProgramAssets are the assets a program had and its platform no longer
-// lists: asset key -> when that was noticed.
-func RemovedProgramAssets(platform, handle string) (map[string]int64, error) {
+// lists: asset key -> when that was noticed. When there are any, listed is whether
+// the platform still lists something of the program.
+func RemovedProgramAssets(platform, handle string) (gone map[string]int64, listed bool, err error) {
 	c, err := programScopeAssetsDB()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	out := map[string]int64{}
-	err = c.query(`SELECT asset_key, updated_at FROM program_scope_assets WHERE platform = ? AND handle = ? AND present = 0`,
+	program := []any{strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle))}
+	gone = map[string]int64{}
+	if err := c.query(`SELECT asset_key, updated_at FROM program_scope_assets WHERE platform = ? AND handle = ? AND present = 0`,
 		func(r rowScanner) error {
 			var key string
 			var at int64
 			err := r.Scan(&key, &at)
-			out[key] = at
+			gone[key] = at
 			return err
-		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
-	return out, err
+		}, program...); err != nil || len(gone) == 0 {
+		return gone, false, err
+	}
+	err = c.query(`SELECT id FROM program_scope_assets WHERE platform = ? AND handle = ? AND present = 1 LIMIT 1`,
+		func(rowScanner) error { listed = true; return nil }, program...)
+	return gone, listed, err
 }

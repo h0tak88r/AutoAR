@@ -501,7 +501,7 @@ func TestHuntEngineScopeRules(t *testing.T) {
 	p := &huntProgram{
 		In: web(true, "*.acme.com", "*.api.other.com", "one.third.com", "x.acme.com", "fifth.com", "dev-*.sixth.com", "192.0.2.4", "*.api-2.seventh.com", "*.eighth.com"),
 		Out: web(false, "careers.acme.com", "*.internal.acme.com", "acme.com", "third.com", "*.fifth.com",
-			"https://shop.acme.com/admin/*", "test-*.acme.com", "192.0.2.128/25", "api-*.eighth.com"),
+			"https://shop.acme.com/admin/*", "test-*.acme.com", "192.0.2.128/25", "api-*.eighth.com", "*-old.acme.com", "*.vpn-*.acme.com"),
 	}
 	rules, grants, words := p.engineScope()
 	has := func(action, kind, pattern string) bool {
@@ -515,13 +515,14 @@ func TestHuntEngineScopeRules(t *testing.T) {
 		{"block", "fuzzy_url", "://acme.com"}, {"block", "fuzzy_url", "://third.com"}, {"block", "fuzzy_url", "://api.other.com"}, {"block", "fuzzy_url", ".fifth.com"},
 		{"block", "fuzzy_url", "shop.acme.com/admin"}, {"block", "fuzzy_domain", "test-"}, {"block", "cidr", "192.0.2.128/25"},
 		{"block", "fuzzy_url", "://api-"}, // "api-" anywhere in a name would stop the hosts below api-2.seventh.com
+		{"block", "fuzzy_domain", "-old.acme.com"}, {"block", "fuzzy_domain", ".vpn-"},
 	} {
 		if !has(r[0], r[1], r[2]) {
 			t.Errorf("missing rule %v in %+v", r, rules)
 		}
 	}
 	for _, r := range rules {
-		if r.Action == "block" && (r.Pattern == "acme.com" || r.Pattern == "third.com" || r.Pattern == "fifth.com") {
+		if r.Action == "block" && (r.Pattern == "acme.com" || r.Pattern == ".acme.com" || r.Pattern == ".eighth.com" || r.Pattern == "third.com" || r.Pattern == "fifth.com") {
 			t.Errorf("rule %+v would stop in-scope hosts", r)
 		}
 	}

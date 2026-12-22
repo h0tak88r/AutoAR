@@ -23,9 +23,19 @@ const (
 // huntScopeWait is how long a hunt waits for the platform. Tests shorten it.
 var huntScopeWait = 20 * time.Second
 
-// huntProgramNow reads the program for a new hunt, its scope from the platform
+// huntProgramNow is huntProgramRead for a program that takes reports, which its
+// platform may have just told.
+func huntProgramNow(platform, handle string) (*huntProgram, string, *huntError) {
+	p, note, herr := huntProgramRead(platform, handle)
+	if herr == nil && p.Inactive != "" {
+		return nil, "", huntRefuse(http.StatusConflict, "%s is %s right now, so it cannot be hunted.", p.Name, p.Inactive)
+	}
+	return p, note, herr
+}
+
+// huntProgramRead reads the program for a new hunt, its scope from the platform
 // first when AutoAR can. note says how old the scope is when it could not.
-func huntProgramNow(platform, handle string) (p *huntProgram, note string, herr *huntError) {
+func huntProgramRead(platform, handle string) (p *huntProgram, note string, herr *huntError) {
 	if p, herr = huntProgramFor(platform, handle); herr != nil || p.source == "" {
 		return p, "", herr // added by hand: the scope is the operator's word
 	}
@@ -45,6 +55,10 @@ func huntProgramNow(platform, handle string) (p *huntProgram, note string, herr 
 		return p, "", herr
 	}
 	log.Printf("[hunt-engine] read the scope of %s now: %v", p.label(), err)
+	if errors.Is(err, bbcatalog.ErrPaused) {
+		p.Inactive = "paused"
+		return p, "", nil
+	}
 	if errors.Is(err, bbcatalog.ErrNotVisible) {
 		return nil, "", huntRefuse(http.StatusConflict, "%s says that %s is not there, or not visible to any of your accounts, so it cannot be hunted.", name, p.Name)
 	}
@@ -73,7 +87,7 @@ func huntProgramNow(platform, handle string) (p *huntProgram, note string, herr 
 		p.Name, name, stored, todo, name, account)
 }
 
-// huntProgramFor is loadHuntProgram for a program that can be hunted.
+// huntProgramFor is loadHuntProgram with the refusals in words.
 func huntProgramFor(platform, handle string) (*huntProgram, *huntError) {
 	p, err := loadHuntProgram(platform, handle)
 	if errors.Is(err, errHuntNoProgram) {
@@ -82,9 +96,6 @@ func huntProgramFor(platform, handle string) (*huntProgram, *huntError) {
 	if err != nil {
 		log.Printf("[hunt-engine] read scope of %s %s: %v", platform, handle, err)
 		return nil, huntRefuse(http.StatusInternalServerError, "The program's scope could not be read, so nothing was started.")
-	}
-	if p.Inactive != "" {
-		return nil, huntRefuse(http.StatusConflict, "%s is %s right now, so it cannot be hunted.", p.Name, p.Inactive)
 	}
 	return p, nil
 }

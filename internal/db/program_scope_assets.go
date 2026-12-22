@@ -71,6 +71,18 @@ func NormalizeProgramAssetType(raw string) string {
 	}
 }
 
+// ProgramAssetClass is the class an asset counts as. An exclusion that names a host is
+// one of that host, also when the platform files it under "other" or "api".
+func ProgramAssetClass(a ProgramScopeAsset) string {
+	class := NormalizeProgramAssetType(a.AssetType)
+	if !a.InScope && (class == ProgramAssetOther || class == ProgramAssetAPI) {
+		if t, ok := scopemod.ParseTarget(a.Asset); ok && !t.IsIP {
+			return ProgramAssetWeb
+		}
+	}
+	return class
+}
+
 func IsProgramAssetClass(s string) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
 	for _, class := range programAssetClasses {
@@ -203,11 +215,11 @@ func programAssetKey(asset string) string {
 // its path ("www.acme.com/contact"): it excludes that page, not the site around it.
 func ProgramScopeAssetKey(a ProgramScopeAsset) string {
 	raw := programAssetKey(a.Asset)
-	if NormalizeProgramAssetType(a.AssetType) != ProgramAssetWeb || midLabelWildcard(a.Asset) {
+	if ProgramAssetClass(a) != ProgramAssetWeb || midLabelWildcard(a.Asset) {
 		return raw
 	}
 	entries := scopemod.CatalogEntries(bbscope.ProgramData{InScope: []bbscope.ScopeElement{{
-		Target: a.Asset, Category: a.AssetType,
+		Target: a.Asset, Category: "url",
 	}}})
 	if len(entries) != 1 {
 		// CatalogEntries deliberately rejects IPs, public suffixes and some
@@ -296,7 +308,6 @@ func normalizeProgramScopeAssets(input []ProgramScopeAsset, now int64, authorita
 		in.ProgramURL = strings.TrimSpace(in.ProgramURL)
 		in.Asset = strings.TrimSpace(in.Asset)
 		in.AssetType = strings.TrimSpace(in.AssetType)
-		in.TypeClass = NormalizeProgramAssetType(in.AssetType)
 		in.Accounts = normalizeAccountLabels(in.Accounts)
 		if in.Platform == "" || in.Handle == "" || in.Asset == "" {
 			continue
@@ -332,7 +343,6 @@ func normalizeProgramScopeAssets(input []ProgramScopeAsset, now int64, authorita
 		}
 		if cur.AssetType == "" || (!in.InScope && in.AssetType != "") {
 			cur.AssetType = in.AssetType
-			cur.TypeClass = NormalizeProgramAssetType(in.AssetType)
 		}
 		if in.FirstSeenAt < cur.FirstSeenAt {
 			cur.FirstSeenAt = in.FirstSeenAt
@@ -345,7 +355,9 @@ func normalizeProgramScopeAssets(input []ProgramScopeAsset, now int64, authorita
 	}
 	out := make([]ProgramScopeAsset, 0, len(order))
 	for _, key := range order {
-		out = append(out, byKey[key])
+		a := byKey[key]
+		a.TypeClass = ProgramAssetClass(a)
+		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool { return programAssetIdentity(out[i]) < programAssetIdentity(out[j]) })
 	return out
@@ -896,9 +908,11 @@ func BackfillProgramScopeAssets() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	labelsFor := func(source, handle string) []string {
-		return visibility[strings.ToLower(source)+"|"+strings.ToLower(handle)]
+	labels := map[string][]string{} // the setting has the platforms' spelling of a handle
+	for key, l := range visibility {
+		labels[strings.ToLower(key)] = l
 	}
+	labelsFor := func(source, handle string) []string { return labels[strings.ToLower(source+"|"+handle)] }
 	// What the sync read of a program is complete and newer than the snapshots
 	// (in-scope assets only) and the catalog (hosts only): only a program it never
 	// read is taken from them.
@@ -917,20 +931,6 @@ func BackfillProgramScopeAssets() (int, error) {
 		name, url string
 	}
 	metadata := map[string]programMetadata{}
-	// The catalog knows hosts only: a page a program excludes is there as its whole
-	// host. The inventory has the page, so that host is not copied into it.
-	pageOf := map[string]bool{}
-	if err := c.query(`SELECT platform, handle, asset_key FROM program_scope_assets WHERE in_scope = 0 AND type_class = 'web' AND asset_key LIKE '%/%'`, func(r rowScanner) error {
-		var platform, handle, key string
-		if err := r.Scan(&platform, &handle, &key); err != nil {
-			return err
-		}
-		host, _, _ := strings.Cut(key, "/")
-		pageOf[platform+"|"+handle+"|"+host] = true
-		return nil
-	}); err != nil {
-		return 0, err
-	}
 	if err := c.query(`SELECT program_key, assets, updated_at FROM program_asset_snapshots`, func(r rowScanner) error {
 		var key, raw string
 		var updated int64
@@ -960,8 +960,11 @@ func BackfillProgramScopeAssets() (int, error) {
 	}); err != nil {
 		return 0, err
 	}
+	// Programs added by hand keep a name of their own in the inventory ("manual:h1"), which
+	// no read of the platform touches: copyManualPrograms brings them.
 	if err := c.query(`SELECT p.source, p.handle, p.company, p.url, p.updated_at, d.domain, d.in_scope
-		FROM bbp_catalog_programs p LEFT JOIN bbp_catalog_domains d ON d.program_id = p.id`, func(r rowScanner) error {
+		FROM bbp_catalog_programs p LEFT JOIN bbp_catalog_domains d ON d.program_id = p.id
+		WHERE p.source <> 'manual' AND p.source NOT LIKE 'manual:%'`, func(r rowScanner) error {
 		var source, handle, company, programURL string
 		var updated any
 		var domain sql.NullString
@@ -970,15 +973,8 @@ func BackfillProgramScopeAssets() (int, error) {
 			return err
 		}
 		platform := strings.ToLower(strings.TrimSpace(source))
-		// Keep manual and manual:<platform> as distinct inventory namespaces.
-		// Folding manual:h1 into h1 would let the next authoritative HackerOne
-		// sync mark these operator-maintained assets removed.
 		metadata[platform+"|"+strings.ToLower(strings.TrimSpace(handle))] = programMetadata{name: company, url: programURL}
 		if !domain.Valid || strings.TrimSpace(domain.String) == "" {
-			return nil
-		}
-		own, _, _ := strings.Cut(platform, ":") // "manual:h1" is the catalog's copy of "manual"
-		if !truthy(inScope) && pageOf[own+"|"+strings.ToLower(strings.TrimSpace(handle))+"|"+strings.ToLower(strings.TrimSpace(domain.String))] {
 			return nil
 		}
 		rawType := "URL"
@@ -1013,7 +1009,7 @@ func BackfillProgramScopeAssets() (int, error) {
 	if err := MergeProgramScopeInventory(input); err != nil {
 		return 0, err
 	}
-	return len(assets), nil
+	return len(assets), copyManualPrograms("")
 }
 
 func programAssetSQLTime(v any) int64 {
@@ -1127,7 +1123,7 @@ func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 	}
 	var out []ProgramScopeAsset
 	err = c.query(`SELECT `+programScopeAssetCols+`, asset_key FROM program_scope_assets
-		WHERE present = 1 AND type_class = 'web' AND (asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)
+		WHERE present = 1 AND (type_class = 'web' OR in_scope = 0) AND (asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)
 		OR (in_scope = 0 AND (asset_key LIKE ?`+strings.Repeat(" OR asset_key LIKE ?", len(keys)-1)+`)))
 		ORDER BY platform, handle LIMIT 200`,
 		func(r rowScanner) error {
@@ -1146,7 +1142,7 @@ func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 	if len(labels) >= 2 {
 		suffix := "%." + strings.Join(labels[len(labels)-2:], ".")
 		err = c.query(`SELECT `+programScopeAssetCols+`, asset_key FROM program_scope_assets
-			WHERE present = 1 AND type_class = 'web' AND asset_key LIKE ? AND asset_key LIKE '%*%' LIMIT 500`,
+			WHERE present = 1 AND (type_class = 'web' OR in_scope = 0) AND asset_key LIKE ? AND asset_key LIKE '%*%' LIMIT 500`,
 			func(r rowScanner) error {
 				var key string
 				a, err := scanProgramScopeAssetWith(r, &key)

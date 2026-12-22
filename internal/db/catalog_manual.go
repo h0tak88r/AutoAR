@@ -1,8 +1,13 @@
 package db
 
 import (
+	"cmp"
+	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
+	"time"
 )
 
 // Hand-added bug-bounty programs — the ones no platform API returns: private
@@ -57,6 +62,7 @@ type CatalogProgramRow struct {
 	Domains int    `json:"domains"`
 	InScope int    `json:"-"` // how many of Domains are in scope; only the lists fill it in
 	Changed int64  `json:"-"` // when the program was last written; only CatalogProgramsNamed fills it in
+	Status  string `json:"-"` // active, paused, closed; only CatalogProgramsNamed fills it in
 }
 
 // CatalogProgramsNamed returns every catalog program whose handle is handle
@@ -71,7 +77,7 @@ func CatalogProgramsNamed(handle string) ([]CatalogProgramRow, error) {
 		return nil, err
 	}
 	var out []CatalogProgramRow
-	err = c.query(`SELECT p.id, p.source, p.handle, p.company, p.url, p.updated_at,
+	err = c.query(`SELECT p.id, p.source, p.handle, p.company, p.url, p.updated_at, p.status,
 			(SELECT COUNT(*) FROM bbp_catalog_domains d WHERE d.program_id = p.id)
 		FROM bbp_catalog_programs p
 		WHERE lower(p.handle) = ?
@@ -79,7 +85,7 @@ func CatalogProgramsNamed(handle string) ([]CatalogProgramRow, error) {
 		var row CatalogProgramRow
 		var n int64
 		var changed any
-		if err := r.Scan(&row.ID, &row.Source, &row.Handle, &row.Company, &row.URL, &changed, &n); err != nil {
+		if err := r.Scan(&row.ID, &row.Source, &row.Handle, &row.Company, &row.URL, &changed, &row.Status, &n); err != nil {
 			return err
 		}
 		row.Domains, row.Changed = int(n), programAssetSQLTime(changed)
@@ -275,7 +281,7 @@ func AddManualCatalogProgram(platform string, p CatalogProgram, domains []Catalo
 	if err := ReplaceCatalogDomains(id, merged); err != nil {
 		return id, 0, err
 	}
-	return id, added, nil
+	return id, added, copyManualPrograms(p.Handle)
 }
 
 // SetManualCatalogScope upserts a hand-added program and REPLACES its scope
@@ -294,11 +300,96 @@ func SetManualCatalogScope(platform string, p CatalogProgram, domains []CatalogD
 	if err != nil {
 		return 0, err
 	}
-	return id, ReplaceCatalogDomains(id, domains)
+	if err := ReplaceCatalogDomains(id, domains); err != nil {
+		return id, err
+	}
+	return id, copyManualPrograms(p.Handle)
 }
 
 // DeleteManualCatalogProgram removes a hand-added program and its scope; a
 // program that is not there is not an error.
 func DeleteManualCatalogProgram(platform, handle string) error {
-	return DeleteCatalogProgram(ManualCatalogSourceFor(platform), handle)
+	if err := DeleteCatalogProgram(ManualCatalogSourceFor(platform), handle); err != nil {
+		return err
+	}
+	return copyManualPrograms(handle)
+}
+
+// copyManualPrograms makes the inventory say what the catalog says of the programs added
+// by hand, which live there: of one handle, or of all for "". So what such a program
+// loses or excludes counts at once, and a start puts nothing back.
+func copyManualPrograms(handle string) error {
+	type program struct {
+		source, handle string
+		assets         map[string]ProgramScopeAsset // by key
+		stored         bool                         // it is in the catalog
+		changed        int64
+	}
+	handle = strings.ToLower(strings.TrimSpace(handle))
+	return withProgramAssetsTx(func(tx triageConn) error {
+		programs := map[string]*program{}
+		at := func(source, handle string) *program {
+			source, handle = strings.ToLower(strings.TrimSpace(source)), strings.ToLower(strings.TrimSpace(handle))
+			p := programs[source+"|"+handle]
+			if p == nil {
+				p = &program{source: source, handle: handle, assets: map[string]ProgramScopeAsset{}}
+				programs[source+"|"+handle] = p
+			}
+			return p
+		}
+		// The catalog knows hosts only: a page that an import excludes is there as its
+		// whole host. The import's own rows have the page, so that host is not copied.
+		pageOf := map[string]bool{}
+		if err := tx.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
+				WHERE (platform = ? OR platform LIKE ?) AND present = 1 AND (? = '' OR handle = ?)`, func(r rowScanner) error {
+			a, err := scanProgramScopeAsset(r)
+			if err != nil {
+				return err
+			}
+			p, key := at(a.Platform, a.Handle), ProgramScopeAssetKey(a)
+			if p.source == ManualCatalogSource { // an import wrote these: they have pages and apps too
+				p.assets[key] = a
+				if host, _, page := strings.Cut(key, "/"); page && !a.InScope && a.TypeClass == ProgramAssetWeb {
+					pageOf[p.handle+"|"+host] = true
+				}
+			}
+			return nil
+		}, ManualCatalogSource, ManualCatalogSource+":%", handle, handle); err != nil {
+			return err
+		}
+		if err := tx.query(`SELECT p.source, p.handle, p.company, p.url, p.updated_at, d.domain, d.in_scope
+			FROM bbp_catalog_programs p LEFT JOIN bbp_catalog_domains d ON d.program_id = p.id
+			WHERE (p.source = ? OR p.source LIKE ?) AND (? = '' OR lower(p.handle) = ?)`, func(r rowScanner) error {
+			a := ProgramScopeAsset{AssetType: "URL"}
+			var updated, in any
+			var domain sql.NullString
+			if err := r.Scan(&a.Platform, &a.Handle, &a.ProgramName, &a.ProgramURL, &updated, &domain, &in); err != nil {
+				return err
+			}
+			p := at(a.Platform, a.Handle)
+			p.stored, p.changed = true, programAssetSQLTime(updated)
+			a.Asset, a.InScope = strings.TrimSpace(domain.String), truthy(in)
+			if strings.HasPrefix(a.Asset, "*.") {
+				a.AssetType = "WILDCARD"
+			}
+			key := ProgramScopeAssetKey(a)
+			if old, ok := p.assets[key]; a.Asset == "" || (ok && old.InScope == a.InScope) || (!a.InScope && pageOf[p.handle+"|"+key]) {
+				return nil
+			}
+			p.assets[key] = a
+			return nil
+		}, ManualCatalogSource, ManualCatalogSource+":%", handle, handle); err != nil {
+			return err
+		}
+		for _, p := range programs {
+			if !p.stored && p.source == ManualCatalogSource {
+				continue // an import for a known platform: its catalog program is "manual:<platform>"
+			}
+			assets := slices.Collect(maps.Values(p.assets))
+			if err := replaceProgramScope(tx, p.source, p.handle, assets, cmp.Or(p.changed, time.Now().UTC().Unix())); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

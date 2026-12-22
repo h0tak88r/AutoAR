@@ -121,8 +121,23 @@ func TestProgramScopeAssetKeyCanonicalizesOnlyWebAssets(t *testing.T) {
 		},
 		{
 			name:  "API class is not treated as a web URL",
-			asset: ProgramScopeAsset{Asset: "HTTPS://API.Acme.com/v1", AssetType: "API"},
+			asset: ProgramScopeAsset{Asset: "HTTPS://API.Acme.com/v1", AssetType: "API", InScope: true},
 			want:  "https://api.acme.com/v1",
+		},
+		{
+			name:  "an excluded API is the address it names",
+			asset: ProgramScopeAsset{Asset: "HTTPS://API.Acme.com/v1", AssetType: "API"},
+			want:  "api.acme.com/v1",
+		},
+		{
+			name:  "an exclusion filed under other is the host it names",
+			asset: ProgramScopeAsset{Asset: "https://Blog.Acme.com/", AssetType: "OTHER"},
+			want:  "blog.acme.com",
+		},
+		{
+			name:  "and one that names none keeps its words",
+			asset: ProgramScopeAsset{Asset: "Any third party, such as Example.com", AssetType: "OTHER"},
+			want:  "any third party, such as example.com",
 		},
 	}
 	for _, tc := range cases {
@@ -271,7 +286,7 @@ func TestProgramScopeInventoryBackfill(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	visibility, _ := json.Marshal(map[string][]string{"h1|acme": {"label-a", "label-b"}})
+	visibility, _ := json.Marshal(map[string][]string{"h1|Acme": {"label-a", "label-b"}}) // as the platform spells it
 	if err := SetSetting("bbp_program_accounts", string(visibility)); err != nil {
 		t.Fatal(err)
 	}

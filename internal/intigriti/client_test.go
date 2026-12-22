@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/tidwall/gjson"
 )
 
 type rewrite struct{ to *url.URL }
@@ -104,6 +106,17 @@ func TestListEndsEarly(t *testing.T) {
 	defer func() { APIBase = old }()
 	if list, err := List("token"); err == nil || len(list) != 1 {
 		t.Fatalf("list = %+v, %v; want the page before it and an error", list, err)
+	}
+}
+
+func TestIntigritiStatus(t *testing.T) {
+	for rec, want := range map[string]string{
+		`{"status":{"id":3,"value":"Open"}}`: "active", `{"status":{"id":4,"value":"Suspended"}}`: "paused",
+		`{"status":{"value":"Closed"}}`: "closed", `{"statusId":3}`: "active", `{}`: "active",
+	} {
+		if got := intigritiStatus(gjson.Parse(rec)); got != want {
+			t.Errorf("%s = %q, want %q", rec, got, want)
+		}
 	}
 }
 

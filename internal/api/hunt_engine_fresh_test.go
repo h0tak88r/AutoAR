@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 )
 
 // huntRules are the hosts a created hunt may and may not reach, as "allow
-// exact_domain app.example.com" lines.
+// exact_domain app.example.com" lines, sorted: the databases order their rows differently.
 func huntRules(task map[string]any) string {
 	var rules []huntRule
 	raw, _ := json.Marshal(task["intercept_rules"])
@@ -24,22 +25,31 @@ func huntRules(task map[string]any) string {
 	for _, r := range rules {
 		out = append(out, r.Action+" "+r.Kind+" "+r.Pattern)
 	}
+	slices.Sort(out)
 	return strings.Join(out, "\n") + "\n"
 }
 
-// readAgo stores a program's scope as a sync that long ago left it: hosts, and
-// "-host" for an excluded one. It returns the time of that sync.
+// readAgo stores a program's scope as a sync that long ago left it, in the inventory and
+// the catalog: hosts, and "-host" for an excluded one. What AutoAR cannot read itself is
+// in the inventory only. It returns the time of that sync.
 func readAgo(t *testing.T, platform, handle string, ago time.Duration, assets ...string) int64 {
 	t.Helper()
 	at := time.Now().Add(-ago)
 	var rows []db.ProgramScopeAsset
+	var domains []db.CatalogDomain
 	for _, a := range assets {
 		name, out := strings.CutPrefix(a, "-")
 		rows = append(rows, db.ProgramScopeAsset{Platform: platform, Handle: handle, ProgramName: handle, Asset: name, AssetType: "URL",
 			InScope: !out, Accounts: []string{"main"}, SeenAt: at.Unix()})
+		domains = append(domains, db.CatalogDomain{Domain: name, InScope: !out})
 	}
 	if err := db.MergeProgramScopeInventory(rows); err != nil {
 		t.Fatal(err)
+	}
+	if bbcatalog.CanRefresh(platform) {
+		if err := db.SaveCatalogProgram(db.CatalogProgram{Source: platform, Handle: handle, Company: handle}, domains); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return at.Unix()
 }
@@ -184,6 +194,12 @@ func TestHuntScopeRefusalNamesTheAccount(t *testing.T) {
 	if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "new"}); code != 201 {
 		t.Errorf("never read, and now it was: %d %s", code, raw)
 	}
+	// The one account that saw a program is told that it is gone. Nobody waits for the others.
+	readAgo(t, "h1", "left", 3*24*time.Hour, "app.left.example") // as "main" saw it
+	f.Account(t, "h1", "main")
+	if code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "left"}); code != 409 || !strings.Contains(fmt.Sprint(out["error"]), "HackerOne says that left is not there") {
+		t.Errorf("gone, with a stranger's expired token: %d %s", code, raw)
+	}
 }
 
 // What AutoAR cannot read again is never refused: a platform it has no reader for
@@ -214,6 +230,65 @@ func TestHuntOnScopeNobodyCanRead(t *testing.T) {
 	if said := fmt.Sprint(mcpHuntEngineRuns(mcpRoleAdmin, "mcp", "create", "", map[string]any{"program": "bizone zone"})); !strings.Contains(said, "created and started") || !strings.Contains(said, "was last read from BI.ZONE on ") {
 		t.Errorf("MCP: %s", said)
 	}
+}
+
+// What the program watch noted of a program is what is in scope there, not what is
+// excluded: that is no read of the program, however new it is.
+func TestHuntOnWhatOnlyTheWatchSaw(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		f, e := freshHuntSetup(t)
+		main := f.Account(t, "bc", "main")
+		for _, h := range []string{"up", "down"} {
+			if err := db.SaveAssetSnapshot("bc|"+h, "digest", []db.ScopeAsset{{Asset: "*." + h + ".example", Type: "website"}}); err != nil {
+				t.Fatal(err)
+			}
+			f.Set("bc|"+h, []fakeplatform.Asset{{Name: "*." + h + ".example", Type: "website"}, {Name: "pay." + h + ".example", Type: "website", Out: true}}, main)
+		}
+		f.Break("bc|down", fakeplatform.Status(http.StatusBadGateway))
+		if _, err := db.BackfillProgramScopeAssets(); err != nil { // as every start does
+			t.Fatal(err)
+		}
+		if code, out, raw := huntReq(t, "member", "GET", "/api/hunt/engine/programs/bc/up", nil); code != 200 || fmt.Sprint(out["scope_read_at"]) != "0" {
+			t.Errorf("the form shows a read that never was: %d %s", code, raw)
+		}
+		if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "bc", "handle": "up"}); code != 201 || !strings.Contains(huntRules(e.created[0]), "block exact_domain pay.up.example\n") {
+			t.Errorf("the exclusion is not known: %d %s", code, raw)
+		}
+		if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "bc", "handle": "down"}); code != 409 || !strings.Contains(raw, "AutoAR has not read it before, so nothing was started") {
+			t.Errorf("a program whose exclusions nobody knows: %d %s", code, raw)
+		}
+	})
+}
+
+// A program that its platform calls suspended (Intigriti), or hides the scope of because
+// it is paused (Bugcrowd), when its scope is read for the hunt: not hunted until it is
+// open again.
+func TestHuntOnAPausedProgram(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		for _, code := range []string{"it", "bc"} {
+			f, e := freshHuntSetup(t)
+			main := f.Account(t, code, "main")
+			readAgo(t, code, "acme", 3*24*time.Hour, "app.acme.example")
+			f.Set(code+"|acme", []fakeplatform.Asset{{Name: "app.acme.example", Type: "url"}}, main)
+			hunt := func() (int, string) {
+				status, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": code, "handle": "acme"})
+				return status, raw
+			}
+			f.Pause(code+"|acme", true)
+			for range 2 { // read now, and with Intigriti read just before
+				if status, raw := hunt(); status != 409 || !strings.Contains(raw, "cme is paused right now, so it cannot be hunted.") {
+					t.Errorf("%s, a paused program: %d %s", code, status, raw)
+				}
+			}
+			f.Pause(code+"|acme", false)
+			if err := bbcatalog.RefreshProgram(code, "acme"); err != nil {
+				t.Fatal(err)
+			}
+			if status, raw := hunt(); status != 201 || len(e.created) != 1 {
+				t.Errorf("%s, open again: %d %s", code, status, raw)
+			}
+		}
+	})
 }
 
 // Right after the first pass over rows of two months ago, a new hunt has today's
@@ -317,6 +392,83 @@ func TestHuntOnACopyOfWhatLeft(t *testing.T) {
 		add()
 		if code := hunt(); code != 201 {
 			t.Errorf("a program added again after that: %d", code)
+		}
+	})
+}
+
+// While the platform lists the program, what it removed stays out of a hunt and of the
+// scope check, whatever a copy made by hand says and however new that is: one more host
+// added to the copy does not make its other hosts new.
+func TestCopyKeepsOutWhatThePlatformRemoved(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		f, e := freshHuntSetup(t)
+		main := f.Account(t, "h1", "main")
+		add := func(handle string, hosts ...string) {
+			t.Helper()
+			var domains []db.CatalogDomain
+			for _, h := range hosts {
+				domains = append(domains, db.CatalogDomain{Domain: h, InScope: true})
+			}
+			if _, _, err := db.AddManualCatalogProgram("h1", db.CatalogProgram{Handle: handle, Company: handle}, domains); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lists := func(handle string, names ...string) {
+			t.Helper()
+			var scope []fakeplatform.Asset
+			for _, n := range names {
+				scope = append(scope, fakeplatform.Asset{Name: n, Type: "URL"})
+			}
+			f.Set("h1|"+handle, scope, main)
+			if err := bbcatalog.RefreshProgram("h1", handle); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(when, handle string, want map[string]string, rules ...string) {
+			t.Helper()
+			slices.Sort(rules)
+			invalidateHostProgramCache()
+			for host, status := range want {
+				if sc := triageScopeFor(host); sc.Status != status {
+					t.Errorf("%s: scope check of %s: %+v, want %s", when, host, sc, status)
+				}
+				code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": handle, "targets": []string{host}})
+				if (code == 201) != (status == "in") {
+					t.Errorf("%s: a hunt on %s: %d %s", when, host, code, raw)
+				}
+			}
+			if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": handle}); code != 201 {
+				t.Fatalf("%s: %d %s", when, code, raw)
+			}
+			if got := strings.Split(strings.TrimSpace(huntRules(e.created[len(e.created)-1])), "\n"); !slices.Equal(got, rules) {
+				t.Errorf("%s: the hunt's rules are %q, want %q", when, got, rules)
+			}
+		}
+		// A copy with single hosts, one of them below a wildcard that is removed.
+		add("acme", "app.acme.example", "old.acme.example", "x.dev.acme.example")
+		lists("acme", "app.acme.example", "old.acme.example", "*.dev.acme.example")
+		lists("acme", "app.acme.example")
+		want := map[string]string{"app.acme.example": "in", "old.acme.example": "unknown", "x.dev.acme.example": "unknown"}
+		check("the platform removed them", "acme", want, "allow exact_domain app.acme.example")
+		// A copy with a wildcard over what is removed.
+		add("wide", "*.wide.example")
+		lists("wide", "app.wide.example", "old.wide.example", "*.dev.wide.example")
+		lists("wide", "app.wide.example")
+		wide := map[string]string{"app.wide.example": "in", "blog.wide.example": "in", "old.wide.example": "unknown", "x.dev.wide.example": "unknown"}
+		wideRules := []string{"allow exact_domain app.wide.example", "allow domain_suffix wide.example", "block fuzzy_url ://wide.example",
+			"block domain_suffix dev.wide.example", "block exact_domain old.wide.example"}
+		check("the platform removed them under the copy's wildcard", "wide", wide, wideRules...)
+
+		time.Sleep(1100 * time.Millisecond) // the dates are whole seconds
+		add("acme", "extra.acme.example")
+		add("wide", "extra.wide.example")
+		want["extra.acme.example"], wide["extra.wide.example"] = "in", "in"
+		for _, when := range []string{"one more host in the copy", "and a restart"} {
+			check(when, "acme", want, "allow exact_domain app.acme.example", "allow exact_domain extra.acme.example")
+			check(when, "wide", wide, append([]string{"allow exact_domain extra.wide.example"}, wideRules...)...)
+			if _, err := db.BackfillProgramScopeAssets(); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 }

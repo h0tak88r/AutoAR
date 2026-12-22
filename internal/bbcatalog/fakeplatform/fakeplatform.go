@@ -116,11 +116,12 @@ func (f *Fake) Remove(program string) {
 	delete(f.scopes, program)
 }
 
-// Pause makes Intigriti list a program as suspended.
-func (f *Fake) Pause(program string) {
+// Pause makes Intigriti list a program as suspended and Bugcrowd hide its scope, or
+// ends that.
+func (f *Fake) Pause(program string, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.paused[program] = true
+	f.paused[program] = on
 }
 
 // Expire makes the platform refuse a token.
@@ -186,6 +187,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	scope, there := f.scopes[program]
+	if platform == "bc" && f.paused[program] {
+		scope = []Asset{{Name: "REDACTED", Type: "website"}}
+	}
 	there = there && sees[program]
 	if page < 2 {
 		f.reads[program]++
