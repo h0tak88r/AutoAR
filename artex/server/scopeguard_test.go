@@ -150,7 +150,7 @@ func TestRefusalNoteOfAnUncheckedHost(t *testing.T) {
 // A dead host is no refusal: it stays a target, and the 502 is not its answer.
 func TestRefusalNoteOfAHostThatIsDown(t *testing.T) {
 	n := refusalNote([]scopeguard.Refusal{{Host: "legacy.test", Port: 8443, Reason: "connection refused", Unreached: true}, {Host: "outside.test", Port: 443, Reason: "r"}})
-	if !strings.Contains(n, "a 502 for these is ours and not an answer of the host:\n- legacy.test:8443: connection refused") ||
+	if !strings.Contains(n, "neither an answer of the host nor a fault of the proxy.\n- legacy.test:8443: connection refused") ||
 		strings.Contains(n, "legacy.test is out of scope") || !strings.Contains(n, "outside.test is out of scope: r") {
 		t.Errorf("got %q", n)
 	}

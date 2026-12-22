@@ -467,7 +467,7 @@ func refusalNote(rs []scopeguard.Refusal) string {
 		note += "\n[Scope guard] Not sent, for a reason that says nothing about the host; try again later:\n" + strings.TrimSuffix(other.String(), "\n")
 	}
 	if dead.Len() > 0 {
-		note += "\n[Scope guard] No connection came about, so a 502 for these is ours and not an answer of the host:\n" + strings.TrimSuffix(dead.String(), "\n")
+		note += "\n[Scope guard] No connection to these came about, for the reason given. A 502 that a command shows for them only says this: it is neither an answer of the host nor a fault of the proxy.\n" + strings.TrimSuffix(dead.String(), "\n")
 	}
 	return note
 }
