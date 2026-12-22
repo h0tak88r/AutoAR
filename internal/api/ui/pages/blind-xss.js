@@ -58,14 +58,14 @@
     <h2 style="margin:0;font-size:18px;font-weight:600">Blind XSS</h2>
     <button class="btn btn-primary btn-sm" id="bxss-new-payload">+ New Payload</button>
    </div>
-   <div style="display:grid;grid-template-columns:340px 1fr;gap:16px;min-height:400px">
-    <div>
+   <div style="display:flex;flex-wrap:wrap;gap:16px;min-height:400px">
+    <div style="flex:1 1 340px">
      <div class="card" style="padding:12px">
       <h3 style="margin:0 0 10px;font-size:14px;font-weight:600">Payloads</h3>
       <div id="bxss-payloads-list">${renderPayloadsList()}</div>
      </div>
     </div>
-    <div>
+    <div style="flex:999 1 480px;min-width:0">
      <div class="card" style="padding:12px">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
        <h3 style="margin:0;font-size:14px;font-weight:600">Reports</h3>
