@@ -68,7 +68,7 @@ func (s *Server) mayApprove(r *http.Request, id int64) error {
 }
 
 // unmasked refuses a member's change that contains the mask: the page showed it in
-// the place of a password, and saving it would destroy the password. The answer to
+// the place of a password or key, and saving it would destroy that. The answer to
 // an accepted change is masked: most return the whole record.
 func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
 	h = s.masked(h)
@@ -80,7 +80,7 @@ func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			if bytes.Contains(body, []byte(secretMask)) {
-				writeErr(w, 409, "this text has a hidden password in it ("+secretMask+"), so only an admin can change it")
+				writeErr(w, 409, "this text has a hidden password or key in it ("+secretMask+"), so only an admin can change it")
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))

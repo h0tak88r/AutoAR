@@ -418,7 +418,7 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 		if held.full {
 			w.Header().Del("Content-Disposition")
 			w.Header().Del("Content-Length")
-			writeErr(w, 413, "this is too large to check for passwords, ask an admin")
+			writeErr(w, 413, "this is too large to check for passwords and keys, ask an admin")
 			return
 		}
 		body, kind := held.body.Bytes(), w.Header().Get("Content-Type")
