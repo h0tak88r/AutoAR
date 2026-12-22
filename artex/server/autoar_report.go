@@ -184,7 +184,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	in.Reason, in.Title = maskReportSecrets(in.Reason, secrets), maskReportSecrets(in.Title, secrets)
 
 	save := func(text, status, note string) error {
-		n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, text, version)
+		n, err := s.m.pg.SaveFindingReport(ctx, nodeID, text, version, &db.FindingVerdict{Status: status, PoE: poe, Note: note})
 		if err != nil {
 			return err
 		}
@@ -192,7 +192,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 			return db.ErrFindingNotFound
 		}
 		s.autoar.reports.saved(f.ID)
-		return s.m.pg.SetFindingVerification(f.ID, status, poe, note)
+		return nil
 	}
 
 	switch in.Verdict {

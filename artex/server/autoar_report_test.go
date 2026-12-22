@@ -198,6 +198,20 @@ func TestReportRetry(t *testing.T) {
 	if ids(-time.Hour, time.Hour) != 0 {
 		t.Fatal("a finding with a current report is due again")
 	}
+	// Rejected, then proven by a retest: the reason for the rejection is no report.
+	closed := &db.FindingVerdict{Status: db.VerificationFalsePositive, Note: "Not reported: public data"}
+	if _, err := s.m.pg.SaveFindingReport(t.Context(), f.NodeID, closed.Note, &version, closed); err != nil {
+		t.Fatal(err)
+	}
+	if ids(-time.Hour, -time.Minute) != 0 {
+		t.Fatal("a rejected finding is due again")
+	}
+	if err := s.m.pg.SetFindingVerification(f.FindingID, db.VerificationVerified, 3, "retest"); err != nil {
+		t.Fatal(err)
+	}
+	if ids(-time.Hour, -time.Minute) != 1 {
+		t.Fatal("a rejected finding a retest proved gets no report")
+	}
 	var tries reportTries
 	at := now
 	for _, wait := range []time.Duration{reportRetryAfter, 2 * reportRetryAfter, 4 * reportRetryAfter} {
@@ -205,6 +219,29 @@ func TestReportRetry(t *testing.T) {
 			t.Fatalf("wrong wait %s", wait)
 		}
 		at = at.Add(wait)
+	}
+}
+
+// A report saved without its verdict looks finished: nothing would judge the
+// finding again. Both are stored, or none.
+func TestReportAndVerdictAreOneStep(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	if _, err := s.m.pg.SaveFindingReport(t.Context(), f.NodeID, "text", nil, &db.FindingVerdict{Status: "nonsense"}); err == nil {
+		t.Fatal("an unknown verdict was stored")
+	}
+	stale := int64(99)
+	if _, err := s.m.pg.SaveFindingReport(t.Context(), f.NodeID, "text", &stale, &db.FindingVerdict{Status: db.VerificationVerified, PoE: 3}); err == nil {
+		t.Fatal("a report for other evidence was stored")
+	}
+	got, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil || got.Report != "" || got.VerificationStatus == db.VerificationVerified {
+		t.Fatalf("half a report is stored: %+v %v", got, err)
+	}
+	if _, err := s.m.pg.SaveFindingReport(t.Context(), f.NodeID, "text", nil, &db.FindingVerdict{Status: db.VerificationVerified, PoE: 3, Note: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.m.pg.GetFinding(f.FindingID); got.Report != "text" || got.VerificationStatus != db.VerificationVerified || got.PoELevel != 3 || got.VerificationNote != "n" {
+		t.Fatalf("%+v", got)
 	}
 }
 

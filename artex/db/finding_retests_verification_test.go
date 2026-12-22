@@ -105,3 +105,49 @@ func TestRetestUpgradesFromNotAssessedAndBlocked(t *testing.T) {
 		})
 	}
 }
+
+// The report writer judges from the records only. A retest that really shows the
+// bug takes a rejection back, but not the note that it repeats another finding.
+func TestRetestReproducedReopensRejectedFinding(t *testing.T) {
+	d, fid := retestDB(t)
+	for note, want := range map[string]string{"Not reported: looked like public data": VerificationVerified,
+		"Duplicate: of finding 7. Same missing check": VerificationFalsePositive} {
+		if err := d.SetFindingVerification(fid, VerificationFalsePositive, 0, note); err != nil {
+			t.Fatal(err)
+		}
+		runRetest(t, d, fid, "inconclusive", "the session expired", "completed")
+		if status, _, _ := verificationOf(t, d, fid); status != VerificationFalsePositive {
+			t.Fatalf("an inconclusive retest changed %q to %s", note, status)
+		}
+		runRetest(t, d, fid, "reproduced", "the second account's data came back", "completed")
+		status, _, _ := verificationOf(t, d, fid)
+		if status != want {
+			t.Fatalf("%q after reproduced: %s, want %s", note, status, want)
+		}
+	}
+}
+
+func TestRetestReproducedReopensFixedFinding(t *testing.T) {
+	d, fid := retestDB(t)
+	status := func() string {
+		t.Helper()
+		f, err := d.GetFinding(fid)
+		if err != nil || f == nil {
+			t.Fatal(err)
+		}
+		return f.Status
+	}
+	// Fixed by a person: the retest does not overrule that.
+	if _, err := d.SetFindingStatus(fid, FindingFixed); err != nil {
+		t.Fatal(err)
+	}
+	runRetest(t, d, fid, "reproduced", "still there", "completed")
+	if s := status(); s != FindingFixed {
+		t.Fatalf("a person's status became %s", s)
+	}
+	runRetest(t, d, fid, "fixed", "payload rejected", "completed")
+	runRetest(t, d, fid, "reproduced", "the fix was rolled back", "completed")
+	if s := status(); s != FindingPending {
+		t.Fatalf("a finding a retest closed and a retest reproduced again is %s", s)
+	}
+}

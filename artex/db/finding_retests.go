@@ -254,14 +254,31 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	}
 	// A completed reproduced/fixed retest is an independent proof: it upgrades the
 	// machine verification state, but only from unverified / not_assessed / blocked.
+	// Reproduced also takes back a rejection of the report writer, which judges
+	// from the records only.
 	// A verified finding keeps its POE level and note. An inconclusive, failed or
 	// stopped retest never downgrades anything; its verdict stays in finding_retests.
 	// The human disposition (status) is not touched here.
 	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
 		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
 		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
-			WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
+			WHERE id=$1 AND (verification_status IN ('unverified','not_assessed','blocked') OR ($3 AND verification_status='false_positive' AND verification_note NOT LIKE 'Duplicate: %'))`,
+			findingID, note, verdict == "reproduced"); err != nil {
 			return err
+		}
+	}
+	// A finding an earlier retest closed as fixed is open again when this one
+	// reproduces it. A status a person set stays.
+	if finalStatus == "completed" && verdict == "reproduced" {
+		var reopen bool
+		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM findings f JOIN finding_retests r ON r.finding_id=f.id
+			WHERE f.id=$1 AND f.status='fixed' AND r.id<>$2 AND r.status='completed' AND r.verdict='fixed')`, findingID, id).Scan(&reopen); err != nil {
+			return err
+		}
+		if reopen {
+			if _, _, _, _, err := SetFindingStatusTx(context.Background(), tx, findingID, FindingPending); err != nil {
+				return err
+			}
 		}
 	}
 	if finalStatus == "completed" && verdict == "fixed" {

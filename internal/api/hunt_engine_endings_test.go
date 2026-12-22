@@ -121,6 +121,9 @@ func TestHuntVerdictMovesBothWays(t *testing.T) {
 	want("rejected", "not_reportable", "rejected", 0)
 	f["status"] = "confirmed" // an admin's edit in the hunt
 	want("confirmed by a person", "reportable", "discovered", 1)
+	if got, _ := db.GetFinding(huntAllFindings(t)[0].ID); got.ReportMD != "" {
+		t.Fatalf("the rejection is shown as the report: %s", got.ReportMD)
+	}
 	f["status"] = "pending"
 	want("taken back", "not_reportable", "rejected", 1)
 	huntVerify(f)

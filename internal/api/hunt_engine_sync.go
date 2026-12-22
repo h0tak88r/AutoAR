@@ -730,6 +730,9 @@ func huntFindingRecord(f huntFinding, ev huntEvidence, hide *strings.Replacer) *
 		Source: "autoar-hunt", Module: "hunt", TemplateID: huntClass(f.Class),
 		ReportMD: clipRunes(redactHuntText(strings.TrimSpace(f.Report)), huntReportMax),
 	}
+	if strings.HasPrefix(rec.ReportMD, huntRejectPrefix) || strings.HasPrefix(rec.ReportMD, huntDuplicateStart) {
+		rec.ReportMD = "" // the reason for a rejection, which the label shows
+	}
 	if m := huntReportScore.FindStringSubmatch(rec.ReportMD); m != nil {
 		rec.CVSS, _ = strconv.ParseFloat(m[1], 64)
 	}
