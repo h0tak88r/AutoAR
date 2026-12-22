@@ -321,7 +321,7 @@ func TestCreateTaskWithScope(t *testing.T) {
 	g.cleanupTask(t, id)
 	n, _ := strconv.ParseInt(id, 10, 64)
 	rows, err := g.m.Assets().ListTaskScopeWithSources(n)
-	if err != nil || len(rows) != 1 || rows[0].Value != "shop.acme.test" {
+	if err != nil || len(rows) != 1 || rows[0].Domain != "shop.acme.test" {
 		t.Errorf("scope = %+v, %v", rows, err)
 	}
 	if creds, err := g.m.pg.TaskCredentials(n); err != nil || len(creds) != 1 || creds[0].Password != "pw-1" {
