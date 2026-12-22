@@ -394,6 +394,7 @@ test('old links, notifications, programs and coverage still lead here', async ()
   await settle();
   assert.deepEqual([p.lists().at(-1).target, p.lists().at(-1).program], ['example.com', undefined]);
   assert.equal(p.text('#fx-scope'), 'example.com');
+  assert.equal(p.$('#fx-scope').title, 'Remove the filter: example.com');
   await p.click('#fx-scope');
   assert.equal(p.lists().at(-1).target, undefined);
 });
