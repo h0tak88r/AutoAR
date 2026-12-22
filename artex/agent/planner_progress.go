@@ -191,13 +191,14 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 	}
 	snap.Fingerprint = start.Fingerprint
+	why := PlainError(err.Error())
 	var saveErr error
 	if state == "retrying" {
 		// A provider, storage or timeout error: the store schedules the backoff
 		// from the failures already recorded, then needs_attention.
-		saveErr = ts.RecordPlanningRetry(ctx, snap, err.Error(), now)
+		saveErr = ts.RecordPlanningRetry(ctx, snap, why, now)
 	} else {
-		saveErr = ts.SavePlanningProgress(ctx, snap, state, err.Error(), nextPtr)
+		saveErr = ts.SavePlanningProgress(ctx, snap, state, why, nextPtr)
 	}
 	if saveErr != nil {
 		return false, reason, errors.Join(err, saveErr)
@@ -208,7 +209,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			return false, reason, errors.Join(err, readErr)
 		}
 		raw, _ := json.Marshal(progress)
-		emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Planning " + progress.State + ": goal unfinished and no executable work; " + err.Error(), Detail: string(raw)})
+		emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Planning " + progress.State + ": goal unfinished and no executable work; " + why, Detail: string(raw)})
 	}
 	return false, reason, err
 }

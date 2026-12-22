@@ -103,7 +103,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				rec(activityWithUsage(db.Activity{Kind: "result", IsError: false, Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
 				return finalText, reason, ctx.Err()
 			}
-			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "execution error: " + err.Error(), Detail: err.Error()}, lastUsage))
+			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "execution error: " + PlainError(err.Error())}, lastUsage))
 			return finalText, reason, err
 		}
 		switch ev.Kind {
@@ -190,6 +190,11 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
 				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
+					if ev.Terminal.Reason == harness.ReasonModelError && ev.Terminal.Err != nil && RunInfoFrom(ctx).IntentID == 0 {
+						// The facts of terminalText are for the planner that reads a worker's run.
+						sum = "The model did not answer: " + PlainError(ev.Terminal.Err.Error())
+						detail = sum
+					}
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session
 				code, _, _, hasAbort := AbortReason(ctx)

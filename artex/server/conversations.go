@@ -633,7 +633,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
-				Summary: "(error: " + err.Error() + ")", Detail: err.Error()})
+				Summary: "(error: " + agent.PlainError(err.Error()) + ")"})
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""

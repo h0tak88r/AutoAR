@@ -2440,7 +2440,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 			if mask := s.secretMasker(r, t.ID); mask != nil {
 				reason = mask.Replace(reason)
 			}
-			dto.EndReason = plainError(reason)
+			dto.EndReason = agent.PlainError(reason)
 		}
 	}
 	writeJSON(w, 200, dto)
@@ -5023,7 +5023,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			if err != nil {
 				turnErr = err
 				if ctx.Err() == nil {
-					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "(main agent error: " + err.Error() + ")", MainSeg: segPtr})
+					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "(main agent error: " + agent.PlainError(err.Error()) + ")", MainSeg: segPtr})
 				} else {
 					// Stopped by the user, paused with the task, or the server
 					// is shutting down: report why rather than the bare cancel.
