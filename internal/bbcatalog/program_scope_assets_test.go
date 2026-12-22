@@ -78,7 +78,7 @@ func TestReplaceProgramScopeSourceShrinkGuardPostgres(t *testing.T) {
 		t.Skip("AUTOAR_TEST_PG_URL not set")
 	}
 	db.SetDB(nil)
-	t.Cleanup(func() { db.SetDB(nil) })
+	t.Cleanup(func() { db.Close(); db.SetDB(nil) })
 	t.Setenv("AUTOAR_SILENT", "true")
 	t.Setenv("DB_TYPE", "postgresql")
 	t.Setenv("DB_HOST", url)

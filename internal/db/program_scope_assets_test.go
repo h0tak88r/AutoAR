@@ -45,7 +45,7 @@ func setupProgramScopeAssetTestDB(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		SetDB(nil)
+		closeTestDB()
 		programAssetsReadyOn = nil
 	})
 }
@@ -586,11 +586,10 @@ func TestProgramScopeInventoryPostgres(t *testing.T) {
 		_ = c.exec(`DELETE FROM bbp_catalog_programs`)
 		_ = c.exec(`DELETE FROM program_asset_snapshots`)
 		programAssetsReadyOn = nil
-		SetDB(nil)
+		closeTestDB()
 	}
 	t.Cleanup(cleanup)
 	cleanup()
-	SetDB(nil)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}

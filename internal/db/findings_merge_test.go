@@ -39,7 +39,7 @@ func findingsMergeContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func findingsLegacyContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func findingWorkflowContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func findingEditContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +389,21 @@ func TestFindingProgramMatchPostgres(t *testing.T) {
 	}
 }
 
+// emptyFindings removes the rows that earlier tests left in a shared Postgres
+// database, for the tests that count every finding.
+func emptyFindings(t *testing.T) {
+	t.Helper()
+	c, _, err := findingDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DELETE FROM findings`, `DELETE FROM ai_triage`} {
+		if err := c.exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Findings carry how their program was found; a hit seen again fills a
 // missing program but never replaces one; the backfill helpers only touch
 // findings without a program.
@@ -396,13 +411,14 @@ func findingProgramContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
 	if err := InitSchema(); err != nil {
 		t.Fatal(err)
 	}
+	emptyFindings(t)
 	a := &Finding{Title: "a", Host: "888kiss.aliexpress.com", FKey: "fk-a", ScanID: "s1", Platform: "h1", Program: "alibaba", ProgramMatch: "related"}
 	if _, err := RecordScanFinding(a); err != nil {
 		t.Fatal(err)
@@ -510,13 +526,14 @@ func findingProgramFilterContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
 	if err := InitSchema(); err != nil {
 		t.Fatal(err)
 	}
+	emptyFindings(t)
 	for i, f := range []*Finding{
 		{Title: "a1", Platform: "h1", Program: "alibaba", ReportRef: "https://hackerone.com/reports/1"},
 		{Title: "a2", Platform: "h1", Program: "alibaba"},
@@ -605,13 +622,14 @@ func findingHideClosedContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
 	if err := InitSchema(); err != nil {
 		t.Fatal(err)
 	}
+	emptyFindings(t)
 	for i, st := range []string{"discovered", "discovered", "validated", "rejected", "rejected", "rejected", "dup", "wontfix", "submitted"} {
 		if err := CreateFinding(&Finding{Title: "f" + strconv.Itoa(i), Status: st, FKey: "hc" + strconv.Itoa(i)}); err != nil {
 			t.Fatal(err)

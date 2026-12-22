@@ -32,7 +32,7 @@ func triageRoundTrip(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if c, err := triageDB(); err == nil {
 		_ = c.exec(`DELETE FROM ai_triage`)
 	}

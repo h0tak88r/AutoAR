@@ -28,7 +28,7 @@ func programPoliciesContract(t *testing.T) {
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
 	programPoliciesReadyOn, programAssetsReadyOn = nil, nil
-	t.Cleanup(func() { SetDB(nil); programPoliciesReadyOn, programAssetsReadyOn = nil, nil })
+	t.Cleanup(func() { closeTestDB(); programPoliciesReadyOn, programAssetsReadyOn = nil, nil })
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func programMetricsContract(t *testing.T) {
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
 	programMetricsReadyOn, programAssetsReadyOn = nil, nil
-	t.Cleanup(func() { SetDB(nil); programMetricsReadyOn, programAssetsReadyOn = nil, nil })
+	t.Cleanup(func() { closeTestDB(); programMetricsReadyOn, programAssetsReadyOn = nil, nil })
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}

@@ -39,17 +39,19 @@ func huntStorePostgres(t *testing.T) {
 	t.Cleanup(drop)
 }
 
+// closeTestDB closes what a test opened: a Postgres pool that is only dropped
+// keeps its connections for the life of the test binary, and the package has
+// enough Postgres tests to run the server out of them.
+func closeTestDB() {
+	Close()
+	SetDB(nil)
+}
+
 func huntStoreInit(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	// Close what this test opened: a Postgres pool that is only dropped keeps
-	// its connections for the life of the test binary, and the package has
-	// enough Postgres tests to run the server out of them.
-	t.Cleanup(func() {
-		Close()
-		SetDB(nil)
-	})
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
