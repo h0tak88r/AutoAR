@@ -10,6 +10,8 @@ import (
 
 func installFirewall(Config) error { return errors.New("it needs Linux") }
 
+func linkSlots(int, int) error { return nil }
+
 func killLeftovers(uint32) error { return nil }
 
 func (g *Guard) verify() error { return nil }

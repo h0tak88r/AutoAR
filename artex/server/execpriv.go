@@ -52,14 +52,17 @@ type ExecPrivilege struct {
 	// process instead of GID, which it then keeps for access to files. It tells
 	// the guard which run a connection belongs to.
 	NetGID uint32
+	// Home, set along with NetGID, replaces the shared executor home (runhome.go).
+	Home string
 }
 
 // forRun is p for a process of the run in ctx. Without a run, or when the guard
 // has no group for it, the process keeps GID, which reaches no network.
 func (p ExecPrivilege) forRun(ctx context.Context) ExecPrivilege {
 	if g := scopeGuardFor.Load(); g != nil && p.Enabled {
-		if gid, err := g.GID(guardOwner(agent.RunInfoFrom(ctx))); err == nil {
-			p.NetGID = gid
+		o := guardOwner(agent.RunInfoFrom(ctx))
+		if gid, err := g.GID(o); err == nil {
+			p.NetGID, p.Home = gid, runHome(o, gid)
 		}
 	}
 	return p

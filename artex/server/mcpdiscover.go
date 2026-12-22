@@ -74,7 +74,8 @@ func connectLocalStdioMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivile
 	if m == nil || m.Command == "" {
 		return nil, fmt.Errorf("stdio transport is missing a command")
 	}
-	command, args, err := execDropCommand(priv.forRun(ctx), m.Command, jsonStrSlice(m.Args))
+	priv = priv.forRun(ctx)
+	command, args, err := execDropCommand(priv, m.Command, jsonStrSlice(m.Args))
 	if err != nil {
 		return nil, err
 	}

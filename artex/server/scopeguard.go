@@ -150,6 +150,9 @@ func (s *Server) startScopeGuard() {
 				return nil
 			}
 			env := []string{envExecNetGID + "=" + execIDString(gid)}
+			if home := runHome(o, gid); home != "" {
+				env = append(env, envExecHome+"="+home)
+			}
 			if _, err := os.Stat(filepath.Join(guardBinDir, "nmap")); err == nil {
 				env = append(env, envScanProxy+"=socks5h://"+g.ProxyAddr().String(), "PATH="+guardBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			}
