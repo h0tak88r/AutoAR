@@ -1,0 +1,116 @@
+# Hunt engine
+
+The hunt engine runs whole hunts on a program: a planner splits the goal into steps, workers run them with
+real tools, and every finding keeps the request and response that prove it. It is a modified copy of
+[ARTEX](https://github.com/BaaRai/ARTEX) (source in [`artex/`](../artex/), see [NOTICE](../NOTICE.md)) that runs
+in its own container. You use it from AutoAR: same address, same login, same menu. Its findings are copied into
+AutoAR's Findings.
+
+While it is off, the menu keeps the older built-in Hunt Runs page.
+
+## Turn it on (Docker Compose)
+
+You need about 3 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
+while hunts run.
+
+1. Create its database. It must be separate from AutoAR's; the same Postgres server is fine (version 16 or newer).
+   With the bundled Postgres:
+
+   ```bash
+   pw=$(openssl rand -hex 24)
+   docker compose --profile localdb up -d --wait postgres
+   docker compose exec -T postgres psql -U autoar -d bughunt <<SQL
+   CREATE ROLE artex LOGIN PASSWORD '$pw';
+   CREATE DATABASE artex OWNER artex;
+   SQL
+   ```
+
+2. Add the settings to `.env`:
+
+   ```bash
+   cat >> .env <<ENV
+   AUTOAR_HUNT_URL=http://hunt:8787
+   AUTOAR_HUNT_SECRET=$(openssl rand -hex 32)
+   AUTOAR_HUNT_DATABASE_URL=postgres://artex:$pw@postgres:5432/artex?sslmode=disable
+   ENV
+   chmod 600 .env
+   ```
+
+3. Start both:
+
+   ```bash
+   docker compose --profile hunt up -d --build
+   docker compose --profile hunt ps      # hunt: healthy
+   ```
+
+   The first build takes 10 to 20 minutes. To skip it, use the released image of your AutoAR version:
+   `ghcr.io/h0tak88r/autoar-hunt:v<version>`.
+
+To turn it off, empty `AUTOAR_HUNT_URL`, run `docker compose up -d autoar-api` and `docker compose stop hunt`. The
+hunts stay in the `artex` database.
+
+## Which model does what
+
+| Part of a hunt | Model | AutoAR setting |
+|---|---|---|
+| Goals, planner, chat | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
+| Brainstorming | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
+| Workers and everything else | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
+
+All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan, so
+only in hunts an admin started. In a member's hunt, and when the plan's limit is reached, the worker model does that
+part too. The worker model uses the keys in **Settings ▸ AI Providers**, in this order: OpenRouter, CommandCode,
+OpenCode Zen, DeepSeek. A key that is missing or failing is skipped.
+
+An admin changes the three models in AutoAR's Settings. The hunt pages show the model that really answered.
+
+## Who can see what
+
+- **Members** can use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals.
+- **Admins only**: the engine's settings and stored secrets, choosing test accounts for a hunt, and the Claude plan.
+- Nobody signs in to the engine directly. It publishes no port and accepts only requests signed by AutoAR.
+
+## What the agents can reach
+
+Agent commands run inside the engine's container as an unprivileged user (uid 10001). The container has no Docker
+socket, no AutoAR settings and no provider keys. At every start the engine checks that this user cannot read its keys,
+its environment or its database, and refuses to start if it can. Scope and the hunting rules come from the program in
+AutoAR.
+
+## Backups
+
+AutoAR's own backup does not include the engine. Back up its database, and the two volumes when you want the captured
+traffic and transcripts too:
+
+```bash
+docker compose exec -T postgres pg_dump -U autoar -Fc artex > artex.dump
+docker compose cp hunt:/app/keys ./hunt-keys
+docker compose cp hunt:/app/data ./hunt-data
+```
+
+Keep `hunt-keys` with the dump and as private as a password: without `secret.key` the secrets stored in the database
+cannot be read.
+
+## Updates
+
+Run AutoAR and the engine from the same version, and update them together: `git pull`, then
+`docker compose --profile hunt up -d --build`. The engine updates its database at start, so make a dump first; an older
+version may not read a newer database.
+
+A running hunt survives the update. The engine stops its agents, and after the start it takes up every hunt that was
+running; a step that was cut off is done again. Paused hunts stay paused. Skills you created or edited are kept, and
+untouched ones follow the new version.
+
+## Troubleshooting
+
+`docker compose logs --tail 100 hunt` shows the reason for almost everything below.
+
+| What you see | What to do |
+|---|---|
+| The menu still shows Hunt Runs | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
+| `AUTOAR_HUNT_SECRET is missing or shorter than 32 characters` | Set it in `.env` and recreate both containers |
+| Every hunt page says 401 | The two containers have different secrets, or their clocks differ by more than two minutes |
+| `password authentication failed` or `database "artex" does not exist` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |
+| `agent isolation self-test failed` | The line names what an agent could reach. Often Postgres accepts connections without a password (`trust`): change it to `scram-sha-256` |
+| Hunts start, but nothing happens | No model answers: check the keys in **Settings ▸ AI Providers** |
+| The container restarts under load, exit code 137 | It ran out of memory: raise `AUTOAR_HUNT_MEMORY` or use fewer workers |
