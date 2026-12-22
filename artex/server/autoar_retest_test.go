@@ -210,3 +210,64 @@ func TestRetestSaysWhatItWaitsFor(t *testing.T) {
 	}
 	waits("")
 }
+
+// A retest changes an account of its hunt only when no worker does, and the other way
+// round. It gives everything back when its turn ends, also when it is stopped.
+func TestRetestTakesTurnsWithItsHunt(t *testing.T) {
+	g := newGateServer(t)
+	intercept.SetHuntLeases(true)
+	t.Cleanup(func() { intercept.SetHuntLeases(false) })
+	hunt, conv := g.retestOf(t)
+	id := strconv.FormatInt(hunt, 10)
+	for _, login := range []string{"maya@acme.test", "tomas@acme.test"} {
+		if _, err := g.m.pg.UpsertTaskCredential(hunt, db.TaskCredentialInput{Domain: "shop.acme.test", Username: login, Password: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sg := g.s.engine.statefulGuardForTask()
+	sg.RecordBaseline(id, "shop.acme.test")
+	change := func(ctx context.Context) error {
+		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		return intercept.CheckStatefulTool(short, "Bash", json.RawMessage(`{"command":"curl -X POST https://shop.acme.test/api/me -d name=x"}`), "", "")
+	}
+	worker := func(intent int64, text string) context.Context {
+		return g.s.engine.withHuntAccounts(intercept.WithStatefulActor(intercept.WithStatefulGuard(t.Context(), sg), id, intent), id, text)
+	}
+	if err := change(worker(1, "as maya change the name")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(intercept.WithConvID(t.Context(), conv.ID))
+	var held, free, blocked error
+	setRetestProvider(g.s, retestProvider{complete: func(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		held = change(ctx)
+		sg.ReleaseIntent(id, 1)
+		free = change(ctx)
+		blocked = change(worker(2, "as tomas change the name"))
+		if st := sg.LeaseStatuses(id, ""); len(st) != 2 || !st[0].Retest || st[0].HolderIntentID != 0 {
+			t.Errorf("the planner reads of the retest: %+v", st)
+		}
+		cancel(agent.AbortChatStoppedByUser)
+		return llm.Message{}, "", llm.Usage{}, ctx.Err()
+	}})
+	g.s.runConversationTurn(ctx, cancel, conv, "Please retest", g.s.convBusyKey(conv.ID))
+	if held == nil || !strings.Contains(held.Error(), "held by intent #1") {
+		t.Errorf("the retest changes maya while a worker does: %v", held)
+	}
+	if free != nil {
+		t.Errorf("the retest gets no turn on a free account: %v", free)
+	}
+	if blocked == nil || !strings.Contains(blocked.Error(), "a retest of a finding") {
+		t.Errorf("a worker changes tomas while the retest does: %v", blocked)
+	}
+	if st := sg.LeaseStatuses(id, ""); len(st) != 0 {
+		t.Errorf("a stopped retest still holds %+v", st)
+	}
+	if err := change(worker(2, "as tomas change the name")); err != nil {
+		t.Errorf("after the retest: %v", err)
+	}
+	var status string
+	if err := g.m.pg.QueryRow(`SELECT status FROM finding_retests WHERE conversation_id=$1`, conv.ID).Scan(&status); err != nil || status != "stopped" {
+		t.Errorf("status %q %v", status, err)
+	}
+}

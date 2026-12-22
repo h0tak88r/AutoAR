@@ -248,7 +248,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		}
 		return blocked(waiters[0], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 	}
-	releaseForWait(ctx)
+	ReleaseTurns(ctx)
 	bound := time.NewTimer(scope.WaitBound)
 	defer bound.Stop()
 

@@ -67,6 +67,15 @@ func (g *StatefulTargetGuard) blocker(taskID, lane string, intentID int64, now t
 // laneSep stands between the host and the account in the name of a lease.
 const laneSep = " as "
 
+// retestIntents is where the lease ids of retests begin, above every intent's.
+const retestIntents = 1 << 62
+
+// WithRetestActor lets the retest of conversationID take turns with the workers of
+// the hunt taskID. It has no intent.
+func WithRetestActor(ctx context.Context, taskID string, conversationID int64) context.Context {
+	return WithStatefulActor(ctx, taskID, retestIntents+conversationID)
+}
+
 // runAccounts are the test accounts one run works with.
 type runAccounts struct {
 	mu    sync.Mutex

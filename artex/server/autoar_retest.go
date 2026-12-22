@@ -10,12 +10,13 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/scopeguard"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
 // A retest is a chat. What it needs of the hunt that found the bug, it takes from
-// that hunt: its test accounts and sign-ins here, its scope and records in
-// scopeguard.go.
+// that hunt: its test accounts and sign-ins and its turns with them here, its scope
+// and records in scopeguard.go.
 
 // retestedHunt is the tools on the hunt whose finding the chat of ctx tests again,
 // nil for any other chat and when that hunt is gone.
@@ -62,6 +63,28 @@ func (s *Server) retestAccounts(ctx context.Context) string {
 		return ""
 	}
 	return hunt.TaskCredentialsMessage()
+}
+
+// retestTurns lets a retest take turns with the workers of its hunt when it changes
+// something with their test accounts: those that about, the finding, names, or else all.
+// The function it returns ends its turns.
+func (s *Server) retestTurns(ctx context.Context, conversationID int64, about string) (context.Context, func()) {
+	sg := s.engine.statefulGuardForTask()
+	if sg == nil || !intercept.HuntLeases() {
+		return ctx, func() {}
+	}
+	hunt := s.huntOf(scopeguard.Owner{ConversationID: conversationID})
+	if hunt == 0 {
+		return ctx, func() {}
+	}
+	id := strconv.FormatInt(hunt, 10)
+	ctx, stop := context.WithCancel(ctx)
+	ctx = intercept.WithRetestActor(intercept.WithStatefulGuard(ctx, sg), id, conversationID)
+	ctx = s.engine.withHuntAccounts(ctx, id, about)
+	return ctx, func() {
+		stop() // first, so that no call left behind takes a turn again
+		intercept.ReleaseTurns(ctx)
+	}
 }
 
 // chatMasker is secretMasker for the messages of a chat. A retest works with the

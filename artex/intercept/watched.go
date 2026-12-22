@@ -49,9 +49,9 @@ func (i *Interceptor) guardDecides(toolName string) (hosts, urls bool) {
 	return hosts, hosts && watched != nil && watched()
 }
 
-// releaseForWait gives back the write leases of the call's intent before the call
-// waits for a person: others need them, and the call takes them again when it runs.
-func releaseForWait(ctx context.Context) {
+// ReleaseTurns gives back the write leases of the run on ctx: when it ends, and before
+// a call waits for a person. Others need them, and the call takes them again when it runs.
+func ReleaseTurns(ctx context.Context) {
 	if a, ok := StatefulActorFromContext(ctx); ok {
 		StatefulGuardFromContext(ctx).ReleaseIntent(a.TaskID, a.IntentID)
 	}

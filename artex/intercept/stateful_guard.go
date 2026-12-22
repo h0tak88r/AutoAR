@@ -69,6 +69,7 @@ func StatefulLeaseTTL() time.Duration {
 type LeaseStatus struct {
 	Host                    string    `json:"host"`
 	HolderIntentID          int64     `json:"holder_intent_id"`
+	Retest                  bool      `json:"retest,omitempty"` // a retest of a finding holds it, no intent
 	AcquiredAt              time.Time `json:"acquired_at"`
 	AgeSeconds              int64     `json:"age_seconds"`
 	LastHeartbeat           time.Time `json:"last_heartbeat"`
@@ -199,9 +200,14 @@ func nonNegDuration(d time.Duration) time.Duration {
 func buildLeaseStatus(host string, entry mutationLease, now time.Time, ttl time.Duration) LeaseStatus {
 	heldAge := nonNegDuration(now.Sub(entry.acquiredAt))
 	beatAge := nonNegDuration(now.Sub(entry.lastBeat))
+	holder, retest := entry.intentID, entry.intentID >= retestIntents
+	if retest {
+		holder = 0 // no intent the planner could look up or stop
+	}
 	return LeaseStatus{
 		Host:                    canonicalHost(host),
-		HolderIntentID:          entry.intentID,
+		HolderIntentID:          holder,
+		Retest:                  retest,
 		AcquiredAt:              entry.acquiredAt.UTC(),
 		AgeSeconds:              int64(heldAge / time.Second),
 		LastHeartbeat:           entry.lastBeat.UTC(),
@@ -660,6 +666,9 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 		return nil
 	}
 	for _, h := range hosts {
+		if actor.IntentID >= retestIntents {
+			break // the finding says what the host answered before
+		}
 		if !g.HasBaseline(actor.TaskID, h) {
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
@@ -670,8 +679,16 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts, call, huntLeaseWait)
 	}
 	if !acquired {
-		if st.HolderIntentID == 0 {
+		if st.HolderIntentID == 0 && !st.Retest {
 			return fmt.Errorf("this run has ended, nothing was sent to host %s", conflictHost)
+		}
+		if st.Retest || actor.IntentID >= retestIntents {
+			holder := "a retest of a finding"
+			if !st.Retest {
+				holder = fmt.Sprintf("intent #%d of the hunt", st.HolderIntentID)
+			}
+			return fmt.Errorf("the turn to change something on host %s is held by %s (held %ds); do read-only work on this host and try again later",
+				conflictHost, holder, st.AgeSeconds)
 		}
 		return fmt.Errorf(
 			"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+

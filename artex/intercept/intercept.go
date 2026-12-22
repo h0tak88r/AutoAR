@@ -1292,7 +1292,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		}
 	}
 
-	releaseForWait(ctx)
+	ReleaseTurns(ctx)
 	// timeout stays nil without a rule timeout: the wait then lasts until the
 	// user decides or the worker stops.
 	var timeout <-chan time.Time
