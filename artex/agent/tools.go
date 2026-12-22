@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -142,6 +143,9 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 // One ToolSet is created per planner/worker run; per-run signals live here.
 type ToolSet struct {
 	planningOutcome planningOutcome
+	// unproven holds the facts of this run whose evidence did not hold, by
+	// unprovenKey: sent again with better evidence, a fact replaces the first one.
+	unproven        map[string]int64
 	findingRecorder FindingRecorder
 	// triage, if set, is an advisory decision-model client used for closed-list
 	// judgements (currently the duplicate check in report_finding). nil = the
@@ -2152,16 +2156,23 @@ func normalizeFactSource(s string) (string, error) {
 // defaultIntent is the default intent for batch mode (used when this item gives no
 // intent_id).
 func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
+	id, _, err := t.recordFactItem(it, defaultIntent)
+	return id, err
+}
+
+// recordFactItem is recordOneFact that also reports a claimed observation whose
+// evidence did not hold, the first time it does not.
+func (t *ToolSet) recordFactItem(it factItem, defaultIntent int64) (id int64, missed *unprovenFact, err error) {
 	if strings.TrimSpace(it.Summary) == "" {
-		return 0, fmt.Errorf("summary must not be empty: every fact, including each batch item, requires its own one-sentence summary")
+		return 0, nil, fmt.Errorf("summary must not be empty: every fact, including each batch item, requires its own one-sentence summary")
 	}
 	source, err := normalizeFactSource(it.Source)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	anchors, err := it.factAssetAnchors()
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	intent := pid(it.IntentID)
 	if intent <= 0 {
@@ -2170,7 +2181,7 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if intent > 0 {
 		node, err := t.ts.GetNode(intent)
 		if err != nil || node == nil || node.Kind != db.KindIntent {
-			return 0, fmt.Errorf("intent_id must be an intent of this task (related-task intents are read-only)")
+			return 0, nil, fmt.Errorf("intent_id must be an intent of this task (related-task intents are read-only)")
 		}
 	}
 	// Tie the claim to recorded work before storing it (#124 row 1). A fact the
@@ -2179,7 +2190,15 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	// so prove_goal refuses it even if the model labelled it observed.
 	confidence := strings.TrimSpace(it.Confidence)
 	prov, provActivity, provNote := t.factProvenance(source, it.Evidence, intent)
+	if split := splitJoinedQuotes(it.Evidence); prov == factProvenanceUnverified && source == factSourceToolOutput && split != it.Evidence {
+		if p, act, _ := t.factProvenance(source, split, intent); p == factProvenanceRecorded {
+			prov, provActivity, provNote, it.Evidence = p, act, "", split
+		}
+	}
 	if prov == factProvenanceUnverified {
+		if source != factSourceInference && source != factSourceThirdPartyIntel {
+			missed = &unprovenFact{unprovenKey(intent, it.Summary), provNote}
+		}
 		if source == factSourceTargetResponse || source == factSourceToolOutput || source == factSourceOperatorInput {
 			source = factSourceInference
 		}
@@ -2203,11 +2222,11 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
 	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
-		return 0, fmt.Errorf("invalid fact outcome")
+		return 0, nil, fmt.Errorf("invalid fact outcome")
 	}
 	scope, err := normalizeFactObservationScope(it.ObservationScope)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
 		if strings.TrimSpace(value) != "" {
@@ -2232,16 +2251,21 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if provNote != "" {
 		payload["provenance_note"] = provNote
 	}
+	if key := unprovenKey(intent, it.Summary); t.unproven[key] > 0 {
+		earlier := t.unproven[key]
+		delete(t.unproven, key)
+		return earlier, nil, t.replaceFact(earlier, payload)
+	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
 	t.writes.Facts++
-	return id, nil
+	return id, missed, nil
 }
 
 // runningIntent is the intent this ToolSet works for (the worker's claimed
@@ -2263,7 +2287,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"⚠️Multiple observations from one exploration must be [consolidated into ONE fact], not split into many; whenever they can be merged into one fact, use one: summary = a one-sentence summary of this conclusion, detail = the related details (may contain multiple concrete items). Example: a fingerprinting intent → one fact {summary:'identified the tech stack and response characteristics of site X', detail:'nginx 1.25 / Vue3 / 200 / title=.. / body_len=..'}, rather than one fact each for status code, fingerprint, and title. One intent usually produces exactly one fact; splitting too finely bloats the graph endlessly.\n"+
 		"★facts is the only parameter: facts:[{...}] with one item per [mutually distinct] conclusion, usually exactly one item. Returns an ids array, same length and order as facts. An item without intent_id is linked to the intent you are running.\n"+
 		"⚠️Write only conclusions you [actually saw] in tool output — don't extrapolate. evidence and confidence keep inaccurate conclusions from polluting the graph:\n"+
-		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
+		"  · evidence = the one to three output lines that prove this conclusion best, copied verbatim from ONE tool output, each on a line of its own; the command, labels, comments and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
 		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
 		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
@@ -2287,7 +2311,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			}
 
 			ids := make([]int64, len(items))
-			errs := map[string]string{}
+			errs, unproven, ask := map[string]string{}, map[string]string{}, map[string]int64{}
 			for i, it := range items {
 				if isRouteExhaustionClaim(it.Summary + " " + it.Detail) {
 					claimTxt := it.Summary + " " + it.Detail + " " + it.Evidence
@@ -2296,13 +2320,20 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 						continue
 					}
 				}
-				id, err := t.recordOneFact(it, defaultIntent)
+				id, missed, err := t.recordFactItem(it, defaultIntent)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
 				ids[i] = id
+				if missed != nil {
+					unproven[strconv.Itoa(i)], ask[missed.key] = missed.why, id
+				}
 			}
+			if len(ask) > 0 && t.unproven == nil {
+				t.unproven = map[string]int64{}
+			}
+			maps.Copy(t.unproven, ask)
 
 			if !batch { // single: keep the original return
 				if e, bad := errs["0"]; bad {
@@ -2314,6 +2345,9 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			if len(errs) > 0 {
 				out["errors"] = errs
 				out["retry_instruction"] = "Retry only failed indices with complete facts, including summary. Successful indices were already saved; do not retry them."
+			}
+			if len(unproven) > 0 {
+				out["unproven"], out["unproven_instruction"] = unproven, unprovenInstruction
 			}
 			result, err := jsonResult(out)
 			result.IsError = len(errs) > 0
