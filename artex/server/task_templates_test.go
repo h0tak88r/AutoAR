@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,30 @@ func TestTaskTemplateHTTPCRUD(t *testing.T) {
 	if code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized create status=%d, want %d", code, http.StatusRequestEntityTooLarge)
 	}
+	// A program stays with its template until it is taken off, and stands for the description.
+	path, program := fmt.Sprintf("/api/task-templates/%d", id), map[string]any{"platform": "h1", "handle": "acme", "name": "Acme"}
+	for _, step := range []struct {
+		patch   map[string]any
+		code    int
+		program any
+	}{
+		{map[string]any{"program": program, "description": ""}, http.StatusOK, program},
+		{map[string]any{"goal": "another goal"}, http.StatusOK, program},
+		{map[string]any{"program": map[string]any{"platform": "h1"}}, http.StatusBadRequest, nil},
+		{map[string]any{"program": nil, "description": ""}, http.StatusBadRequest, nil},
+		{map[string]any{"program": nil, "description": "description"}, http.StatusOK, nil},
+	} {
+		code, got := do(http.MethodPatch, path, step.patch)
+		if code != step.code || !reflect.DeepEqual(got["program"], step.program) {
+			t.Fatalf("patch %v: status=%d body=%v", step.patch, code, got)
+		}
+	}
+	code, withProgram := do(http.MethodPost, "/api/task-templates", map[string]any{"name": name + " program", "goal": "goal", "program": program})
+	if code != http.StatusCreated || !reflect.DeepEqual(withProgram["program"], any(program)) {
+		t.Fatalf("create with a program: status=%d body=%v", code, withProgram)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(int64(withProgram["id"].(float64))) })
+
 	code, listed := do(http.MethodGet, "/api/task-templates", nil)
 	if code != http.StatusOK || listed["templates"] == nil {
 		t.Fatalf("list status=%d body=%v", code, listed)

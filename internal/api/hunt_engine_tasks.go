@@ -38,18 +38,38 @@ func huntTaskPath(id string) string {
 }
 
 type huntTaskInput struct {
-	Name           string   `json:"name"`
-	Goal           string   `json:"goal"`
-	Platform       string   `json:"platform"`
-	Handle         string   `json:"handle"`
-	Targets        []string `json:"targets"`
-	Instructions   string   `json:"instructions"`
-	TestAccountIDs []int64  `json:"test_account_ids"`
-	Workers        int      `json:"workers"`
-	TimeoutMinutes int      `json:"timeout_minutes"`
-	Blind          bool     `json:"blind"` // the agents are not told what AutoAR already found or tested
+	huntTaskOptions
+	Name           string           `json:"name"`
+	Description    string           `json:"description"`
+	Goal           string           `json:"goal"`
+	Platform       string           `json:"platform"`
+	Handle         string           `json:"handle"`
+	Targets        []string         `json:"targets"`
+	Instructions   string           `json:"instructions"`
+	InterceptRules []huntRule       `json:"intercept_rules"` // besides the program's own
+	TestAccountIDs []int64          `json:"test_account_ids"`
+	Credentials    []huntCredential `json:"credentials"` // test accounts typed by hand
+	Workers        int              `json:"workers"`
+	TimeoutMinutes int              `json:"timeout_minutes"` // or timeout_seconds
+	Blind          bool             `json:"blind"`           // the agents are not told what AutoAR already found or tested
 	// Limits are what the agents must not do, one per entry. nil = huntLimits.
 	Limits []string `json:"limits"`
+}
+
+// huntTask is the engine's create request (createTaskReq in artex/server/server.go).
+type huntTask struct {
+	huntTaskOptions
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Goal        string           `json:"goal"`
+	Workers     int              `json:"workers,omitempty"`
+	Identity    *huntIdentity    `json:"identity,omitempty"` // the engine puts it on every request
+	Rules       []huntRule       `json:"intercept_rules"`
+	Constraints []huntConstraint `json:"constraints"`
+	Scope       []huntGrant      `json:"scope"` // never null: the engine would look for a host in the goal
+	Credentials []huntCredential `json:"credentials"`
+	StartedBy   string           `json:"started_by"`
+	StartedRole string           `json:"started_by_role"`
 }
 
 // huntError is a refusal or failure with the HTTP status to answer. Its text is
@@ -87,20 +107,26 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		return "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment.")
 	}
 	in.Name = clipRunes(strings.Join(strings.Fields(in.Name), " "), huntNameMax)
-	in.Goal, in.Instructions = strings.TrimSpace(in.Goal), strings.TrimSpace(in.Instructions)
+	in.Description, in.Goal, in.Instructions = strings.TrimSpace(in.Description), strings.TrimSpace(in.Goal), strings.TrimSpace(in.Instructions)
 	if in.Limits == nil {
 		in.Limits = huntLimits
+	}
+	if in.TargetGate == nil {
+		in.TargetGate = new(true)
+	}
+	if in.TimeoutMinutes != 0 {
+		in.TimeoutSeconds = in.TimeoutMinutes * 60
 	}
 	switch {
 	case strings.TrimSpace(in.Platform) == "" || strings.TrimSpace(in.Handle) == "":
 		return "", huntRefuse(http.StatusBadRequest, "Choose a program first.")
-	case len(in.Goal) > huntTextMax || len(in.Instructions) > huntTextMax:
-		return "", huntRefuse(http.StatusBadRequest, "The goal and the instructions can each have at most %d characters.", huntTextMax)
+	case max(len(in.Description), len(in.Goal), len(in.Instructions)) > huntTextMax:
+		return "", huntRefuse(http.StatusBadRequest, "The description, the goal and the instructions can each have at most %d characters.", huntTextMax)
 	case len(strings.Join(in.Limits, "")) > huntTextMax:
 		return "", huntRefuse(http.StatusBadRequest, "The limits can have at most %d characters.", huntTextMax)
 	case len(in.Targets) > huntTargetsMax:
 		return "", huntRefuse(http.StatusBadRequest, "Choose at most %d targets, or none for everything in scope.", huntTargetsMax)
-	case in.TimeoutMinutes < 0 || in.TimeoutMinutes > huntTimeoutMax:
+	case in.TimeoutSeconds < 0 || in.TimeoutSeconds > huntTimeoutMax*60:
 		return "", huntRefuse(http.StatusBadRequest, "The time limit must be between 0 (none) and %d minutes.", huntTimeoutMax)
 	case in.Workers < 0 || in.Workers > huntWorkersMax:
 		return "", huntRefuse(http.StatusBadRequest, "Workers must be between 1 and %d.", huntWorkersMax)
@@ -129,6 +155,9 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if herr != nil {
 		return "", herr
 	}
+	if herr := p.checkTyped(in.InterceptRules, in.Credentials); herr != nil {
+		return "", herr
+	}
 	identity, missing := p.identity(in.Instructions)
 	if len(missing) > 0 {
 		return "", huntRefuse(http.StatusConflict, "%s wants every request to carry \"%s\", and AutoAR does not know what to fill in. Write the finished line in the instructions, or save your username with your platform account in Settings.",
@@ -145,26 +174,26 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		// The rest is still allowed, the operator approves its first request.
 		grants = grants[:huntGrantsMax]
 	}
-	body := map[string]any{
-		"name":            firstNonEmptyStr(in.Name, "Hunt "+p.Name),
-		"description":     fmt.Sprintf("Bug bounty hunt on %s (%s), started from AutoAR.", p.Name, p.label()) + known.brief(in.Blind),
-		"goal":            huntGoal(p, in.Goal, targets, said, elsewhere),
-		"timeout_seconds": in.TimeoutMinutes * 60,
-		"target_gate":     true,  // hosts outside the scope below wait for an approval
-		"turbo":           false, // and nobody approves them automatically
-		"intercept_rules": rules,
-		// With the call, not after it: the first agents start at once.
-		"constraints":     p.constraints(in, identity, words, known.Reported),
-		"scope":           grants,
-		"credentials":     huntCredentials(accounts),
-		"started_by":      user,
-		"started_by_role": role,
+	about := fmt.Sprintf("Bug bounty hunt on %s (%s), started from AutoAR.", p.Name, p.label())
+	if in.Description != "" {
+		about += "\n\n" + in.Description
 	}
-	if in.Workers > 0 {
-		body["workers"] = in.Workers
+	body := huntTask{
+		huntTaskOptions: in.huntTaskOptions,
+		Name:            firstNonEmptyStr(in.Name, "Hunt "+p.Name),
+		Description:     about + known.brief(in.Blind),
+		Goal:            huntGoal(p, in.Goal, targets, said, elsewhere),
+		Workers:         in.Workers,
+		Rules:           append(rules, in.InterceptRules...),
+		// With the call, not after it: the first agents start at once.
+		Constraints: p.constraints(in, identity, words, known.Reported),
+		Scope:       append([]huntGrant{}, grants...),
+		Credentials: append(huntCredentials(accounts), in.Credentials...),
+		StartedBy:   user,
+		StartedRole: role,
 	}
 	if !identity.empty() {
-		body["identity"] = identity // the engine puts it on every request
+		body.Identity = &identity
 	}
 
 	// Not the request's context: a closed browser must not leave half a task.
@@ -173,12 +202,17 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if err := huntMakeReady(ctx, cl); err != nil {
 		return "", huntEngineFailure("The hunt was not started, because the hunt engine could not be set up", err, true)
 	}
+	if herr := p.checkWithEngine(in.huntTaskOptions, func(path string, out any) error {
+		return cl.JSONAs(ctx, user, role, http.MethodGet, path, nil, out)
+	}); herr != nil {
+		return "", herr
+	}
 	var made struct {
 		ID string `json:"id"`
 	}
 	if err := cl.JSONAs(ctx, user, role, http.MethodPost, "/api/tasks", body, &made); err != nil {
 		// The engine's reason helps, unless it repeats a password it was sent.
-		repeats := slices.ContainsFunc(accounts, func(a *db.TargetTestAccount) bool { return a.Secret != "" && strings.Contains(err.Error(), a.Secret) })
+		repeats := slices.ContainsFunc(body.Credentials, func(c huntCredential) bool { return c.Password != "" && strings.Contains(err.Error(), c.Password) })
 		return "", huntEngineFailure("The hunt was not started", err, !repeats)
 	}
 	if n, err := strconv.ParseInt(made.ID, 10, 64); err != nil || n <= 0 {
@@ -203,8 +237,8 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 }
 
 // huntCredentials are the test accounts as the engine's agents get them.
-func huntCredentials(accounts []*db.TargetTestAccount) []map[string]string {
-	out := make([]map[string]string, 0, len(accounts))
+func huntCredentials(accounts []*db.TargetTestAccount) []huntCredential {
+	out := make([]huntCredential, 0, len(accounts))
 	for _, a := range accounts {
 		note := "Test account, role " + a.Role
 		if a.LoginURL != "" {
@@ -213,7 +247,7 @@ func huntCredentials(accounts []*db.TargetTestAccount) []map[string]string {
 		if a.Note != "" {
 			note += ". " + a.Note
 		}
-		out = append(out, map[string]string{"domain": a.Host, "username": a.Login, "password": a.Secret, "note": note})
+		out = append(out, huntCredential{Domain: a.Host, Username: a.Login, Password: a.Secret, Note: note})
 	}
 	return out
 }
@@ -309,14 +343,15 @@ func (p *huntProgram) testAccounts(ids []int64) ([]*db.TargetTestAccount, *huntE
 
 func (p *huntProgram) label() string { return p.id.Platform + " " + p.id.Handle }
 
-// huntGoal is the goal the engine plans from. It always names the targets, which
-// the engine requires. said is what the program adds in words, elsewhere what it
-// lists and no request of a hunt reaches.
+// huntGoal is the goal the engine plans from. The engine refuses one that names no
+// target or has fewer than 80 characters, so the sentence about the targets is long
+// enough for the shortest goal. said is what the program adds in words, elsewhere what
+// it lists and no request of a hunt reaches.
 func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) string {
 	if goal == "" {
 		goal = "Find security bugs with real, demonstrated impact that the program would accept."
 	}
-	goal += "\n\nTargets of " + p.Name + " to test, all in scope: " + huntJoin(targets, 40) + "."
+	goal += "\n\nTargets of " + p.Name + " to test, all of them in the scope of its bug bounty program: " + huntJoin(targets, 40) + "."
 	if len(said) > 0 {
 		goal += "\nThe program adds in its own words: " + strings.Join(said[:min(len(said), 10)], "; ") + "."
 	}

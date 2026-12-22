@@ -1362,6 +1362,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation
 	}
+	// Whether a hunt keeps to its scope without the target gate too (scopeguard.go).
+	out["scope_guard"] = agent.NetworkGuarded()
 	// Opt-in only (ARTEX_UPDATE_CHECK); off, this returns "" without any request.
 	// AutoAR ships its own copy, so the upstream releases never matter there.
 	if s.autoar == nil {
@@ -2235,8 +2237,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Seed exact-host operator scope from the operator-typed Goal before launchTask
-	// starts workers, when no company or manual scope was supplied.
-	s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
+	// starts workers, when no company or manual scope was supplied. A scope that came
+	// with the call is all there is, also an empty one: AutoAR has programs whose
+	// entries open nothing by themselves.
+	if req.Scope == nil {
+		s.seedInitialOperatorScope(t, req.Goal, len(req.CompanyIDs) > 0)
+	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)

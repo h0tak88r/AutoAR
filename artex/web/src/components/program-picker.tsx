@@ -9,20 +9,20 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { HuntProgram } from "@/lib/types";
+import type { HuntProgram, HuntProgramRef } from "@/lib/types";
 
 const SEARCH_DELAY_MS = 250;
 
 type Results = { programs: HuntProgram[]; error: string; loading: boolean };
 
-// ProgramPicker chooses the AutoAR program a task is for. The list sits inside
-// the form rather than in a popover, so it also works on a phone.
+// ProgramPicker chooses the AutoAR program a hunt or a template is for. The list sits
+// inside the form rather than in a popover, so it also works on a phone.
 export function ProgramPicker({
   program,
   onChange,
 }: {
-  program: HuntProgram | null;
-  onChange: (program: HuntProgram | null) => void;
+  program: HuntProgramRef | null;
+  onChange: (program: HuntProgramRef | null) => void;
 }) {
   const [searching, setSearching] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -54,7 +54,7 @@ export function ProgramPicker({
     };
   }, [searching, query]);
 
-  const choose = (next: HuntProgram | null) => {
+  const choose = (next: HuntProgramRef | null) => {
     onChange(next);
     setSearching(false);
     setQuery("");
@@ -64,7 +64,7 @@ export function ProgramPicker({
     return (
       <div className="grid gap-2">
         <Label>{t("Program")}</Label>
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2">
           <div className="min-w-0 flex-1">
             <p className="truncate font-medium text-sm">{program.name || program.handle}</p>
             <p className="truncate text-muted-foreground text-xs">
@@ -119,7 +119,7 @@ export function ProgramPicker({
             key={`${item.platform}/${item.handle}`}
             type="button"
             disabled={item.paused}
-            onClick={() => choose(item)}
+            onClick={() => choose({ platform: item.platform, handle: item.handle, name: item.name })}
             className="flex w-full items-center gap-3 border-b px-3 py-2 text-left last:border-0 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
           >
             <span className="min-w-0 flex-1">

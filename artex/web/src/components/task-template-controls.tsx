@@ -16,6 +16,7 @@ import {
   taskTemplateManagerReducer,
 } from "@/components/_state/task-template-manager.reducer";
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { ProgramPicker } from "@/components/program-picker";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,7 +45,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
+import type { AssetInterceptRuleInput, HuntProgramRef, TaskTemplate } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export type TaskTemplateDrafts = {
@@ -114,7 +115,8 @@ function TaskTemplateManager({
       draft.description.trim() ||
       draft.goal.trim() ||
       draft.categoryID != null ||
-      draft.interceptRules.length
+      draft.interceptRules.length ||
+      draft.program
         ? draft
         : null;
   };
@@ -145,8 +147,9 @@ function TaskTemplateManager({
       intercept_rules: draft.interceptRules
         .map((r) => ({ ...r, pattern: r.pattern.trim() }))
         .filter((r) => r.pattern !== ""),
+      program: draft.program,
     };
-    if (!input.name || !input.description || !input.goal) {
+    if (!input.name || !(input.description || input.program) || !input.goal) {
       toast.error(t("Fill in the template name, description, and goal"));
       return;
     }
@@ -205,7 +208,7 @@ function TaskTemplateManager({
             <SheetTitle>{t("Hunt template management")}</SheetTitle>
             <SheetDescription>
               {t(
-                "Templates store the description, goal, category, and hunt-level intercept/allow rules; edits do not affect already-created hunts.",
+                "Templates store the program, description, goal, category, and hunt-level intercept/allow rules; edits do not affect already-created hunts.",
               )}
             </SheetDescription>
           </SheetHeader>
@@ -231,7 +234,9 @@ function TaskTemplateManager({
                       onClick={() => selectTemplate(template)}
                     >
                       <span className="block truncate font-medium text-sm">{template.name}</span>
-                      <span className="block truncate text-muted-foreground text-xs">{template.description}</span>
+                      <span className="block truncate text-muted-foreground text-xs">
+                        {template.description || template.program?.name}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -249,6 +254,10 @@ function TaskTemplateManager({
                     onChange={(event) => dispatch({ type: "draftChanged", patch: { name: event.target.value } })}
                   />
                 </Field>
+                <ProgramPicker
+                  program={draft.program}
+                  onChange={(program) => dispatch({ type: "draftChanged", patch: { program } })}
+                />
                 <Field>
                   <FieldLabel htmlFor="task-template-description">{t("Description")}</FieldLabel>
                   <Textarea
@@ -369,6 +378,7 @@ interface TaskTemplateControlsProps {
   goal: string;
   categoryID?: number;
   interceptRules?: AssetInterceptRuleInput[];
+  program: HuntProgramRef | null;
   selectedTemplateID: number | null;
   onSelectedTemplateIDChange: (id: number | null) => void;
   onApply: (template: TaskTemplate) => void;
@@ -381,6 +391,7 @@ export function TaskTemplateControls({
   goal,
   categoryID,
   interceptRules,
+  program,
   selectedTemplateID,
   onSelectedTemplateIDChange,
   onApply,
@@ -465,7 +476,7 @@ export function TaskTemplateControls({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={!description.trim() || !goal.trim()}
+              disabled={!(description.trim() || program) || !goal.trim()}
               onClick={() =>
                 dispatch({
                   type: "managerOpened",
@@ -474,6 +485,7 @@ export function TaskTemplateControls({
                     goal,
                     categoryID: categoryID ?? null,
                     interceptRules: interceptRules ?? [],
+                    program,
                   },
                 })
               }
@@ -507,8 +519,10 @@ export function TaskTemplateControls({
                   <LibraryIcon />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-sm">{template.name}</p>
-                    {template.description && (
-                      <p className="truncate text-muted-foreground text-xs">{template.description}</p>
+                    {(template.description || template.program) && (
+                      <p className="truncate text-muted-foreground text-xs">
+                        {template.description || template.program?.name}
+                      </p>
                     )}
                   </div>
                 </ComboboxItem>
@@ -518,7 +532,7 @@ export function TaskTemplateControls({
         </Combobox>
         <FieldDescription>
           {t(
-            "Selecting copies the template's description, goal, category, and hunt-level rules; no link to the template is kept.",
+            "Selecting copies the template's program, description, goal, category, and hunt-level rules; no link to the template is kept.",
           )}
         </FieldDescription>
       </Field>

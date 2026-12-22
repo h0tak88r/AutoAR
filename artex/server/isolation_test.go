@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/agent"
 )
 
 // captureLog collects what the standard logger writes while fn runs.
@@ -101,6 +104,28 @@ func TestHealthReportsIsolation(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Isolation == nil ||
 		body.Isolation.Mode != IsolationDegraded || body.Isolation.Reason != "the server is not root" {
 		t.Fatalf("signed in: %s, want the degraded status", w.Body.String())
+	}
+}
+
+// New hunt lets a person switch a program's target gate off only while the scope guard is on.
+func TestHealthReportsTheScopeGuard(t *testing.T) {
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { agent.SetNetworkGuard(nil) })
+	for _, on := range []bool{false, true} {
+		agent.SetNetworkGuard(nil)
+		if on {
+			agent.SetNetworkGuard(&agent.NetworkGuard{})
+		}
+		r, w := httptest.NewRequest("GET", "/api/health", nil), httptest.NewRecorder()
+		r.Header.Set("Authorization", "Bearer "+tok)
+		s.health(w, r)
+		if !strings.Contains(w.Body.String(), fmt.Sprintf(`"scope_guard":%t`, on)) {
+			t.Errorf("guard on = %t: %s", on, w.Body.String())
+		}
 	}
 }
 

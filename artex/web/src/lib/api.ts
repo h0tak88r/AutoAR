@@ -401,6 +401,7 @@ export const api = {
       };
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
+      scope_guard?: boolean; // hunts are kept to their scope below the agents
     }>("/health"),
   targetGatePosture: (signal?: AbortSignal) =>
     http<{
@@ -432,11 +433,6 @@ export const api = {
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/test-accounts?${new URLSearchParams({ program: handle })}`, {
       signal,
     }).then((r) => arr(r.accounts)),
-  createHuntTask: (input: HuntTaskInput) =>
-    autoar<{ id: string | number; path: string }>("/hunt/engine/tasks", {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>
@@ -445,27 +441,31 @@ export const api = {
       active: r.active ?? "",
     })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
-  createTask: (input: {
-    name?: string;
-    categoryId?: number;
-    description: string;
-    goal: string;
-    llmProfileIds?: number[];
-    llmRotate?: boolean;
-    sourceTaskIds?: string[];
-    companyIds?: number[];
-    timeoutSeconds?: number;
-    seedFirstIntent?: boolean;
-    planHeartbeatSeconds?: number;
-    coverageEnabled?: boolean;
-    taskMode?: "goal" | "coverage";
-    coverageProfile?: CoverageProfile;
-    interceptRules?: AssetInterceptRuleInput[];
-    credentials?: TaskCredentialInput[];
-    targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
-    turbo?: boolean; // omitted = off
-  }) =>
-    post<Task>("/tasks", {
+  // With a program the request goes to AutoAR, which adds the scope and the hunting rules.
+  createTask: (
+    input: {
+      name?: string;
+      categoryId?: number;
+      description: string;
+      goal: string;
+      llmProfileIds?: number[];
+      llmRotate?: boolean;
+      sourceTaskIds?: string[];
+      companyIds?: number[];
+      timeoutSeconds?: number;
+      seedFirstIntent?: boolean;
+      planHeartbeatSeconds?: number;
+      coverageEnabled?: boolean;
+      taskMode?: "goal" | "coverage";
+      coverageProfile?: CoverageProfile;
+      interceptRules?: AssetInterceptRuleInput[];
+      credentials?: TaskCredentialInput[];
+      targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
+      turbo?: boolean; // omitted = off
+    },
+    program?: HuntTaskInput,
+  ) => {
+    const body = {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
@@ -484,7 +484,13 @@ export const api = {
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
-    }),
+      ...program,
+    };
+    type Created = { id: string; path?: string };
+    return program
+      ? autoar<Created>("/hunt/engine/tasks", { method: "POST", body: JSON.stringify(body) })
+      : post<Created>("/tasks", body);
+  },
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
@@ -508,11 +514,11 @@ export const api = {
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
   createTaskTemplate: (
-    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">,
+    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules" | "program">,
   ) => post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
-    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">>,
+    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules" | "program">>,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number, llmRotate?: boolean) =>

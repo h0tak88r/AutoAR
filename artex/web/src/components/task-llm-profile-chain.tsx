@@ -153,7 +153,7 @@ export function TaskLLMProfileChain({
       )}
       <Combobox
         items={itemIDs}
-        itemToStringValue={profileLabel}
+        itemToStringLabel={profileLabel}
         multiple
         value={value}
         onValueChange={handleValueChange}

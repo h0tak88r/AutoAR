@@ -16,14 +16,15 @@ const maxTaskTemplateRequestBytes = 512 << 10
 
 // taskTemplateRequest uses pointers so PATCH can distinguish omitted fields from
 // explicit empty values. Empty values are still rejected by the DB validator.
-// category_id / intercept_rules presence is detected via the raw key set (see
+// category_id / intercept_rules / program presence is detected via the raw key set (see
 // decodeTaskTemplateRequest) so a PATCH can clear category to null.
 type taskTemplateRequest struct {
-	Name           *string                `json:"name"`
-	Description    *string                `json:"description"`
-	Goal           *string                `json:"goal"`
-	CategoryID     *int64                 `json:"category_id"`
-	InterceptRules []taskInterceptRuleReq `json:"intercept_rules"`
+	Name           *string                 `json:"name"`
+	Description    *string                 `json:"description"`
+	Goal           *string                 `json:"goal"`
+	CategoryID     *int64                  `json:"category_id"`
+	InterceptRules []taskInterceptRuleReq  `json:"intercept_rules"`
+	Program        *db.TaskTemplateProgram `json:"program"`
 }
 
 // decodeTaskTemplateRequest decodes the body into req and returns the set of
@@ -131,6 +132,7 @@ func (s *Server) pgCreateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		Goal:           stringValue(req.Goal),
 		CategoryID:     req.CategoryID,
 		InterceptRules: rules,
+		Program:        req.Program,
 	})
 	if err != nil {
 		writeTaskTemplateErr(w, err)
@@ -160,11 +162,12 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	_, catPresent := present["category_id"]
 	_, rulesPresent := present["intercept_rules"]
-	if req.Name == nil && req.Description == nil && req.Goal == nil && !catPresent && !rulesPresent {
-		writeErr(w, http.StatusBadRequest, "at least one of name, description, goal, category_id, or intercept_rules is required")
+	_, programPresent := present["program"]
+	if req.Name == nil && req.Description == nil && req.Goal == nil && !catPresent && !rulesPresent && !programPresent {
+		writeErr(w, http.StatusBadRequest, "at least one of name, description, goal, category_id, intercept_rules, or program is required")
 		return
 	}
-	patch := db.TaskTemplatePatch{Name: req.Name, Description: req.Description, Goal: req.Goal}
+	patch := db.TaskTemplatePatch{Name: req.Name, Description: req.Description, Goal: req.Goal, Program: req.Program, SetProgram: programPresent}
 	if catPresent {
 		patch.SetCategoryID = true
 		patch.CategoryID = req.CategoryID

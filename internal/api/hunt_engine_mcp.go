@@ -33,7 +33,12 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		}
 		in := huntTaskInput{Name: argStr(args, "name"), Goal: mcpHuntGoal(args), Platform: argStr(args, "platform"), Handle: argStr(args, "program"),
 			Targets: mcpStrings(args["targets"]), Instructions: argStr(args, "instructions"), TimeoutMinutes: argInt(args, "timeout_minutes", 0),
-			TestAccountIDs: mcpAccountIDs(args["test_account_ids"]), Blind: argBool(args, "blind")}
+			TestAccountIDs: mcpHuntIDs(args["test_account_ids"]), Blind: argBool(args, "blind"),
+			huntTaskOptions: huntTaskOptions{TaskMode: argStr(args, "mode"), CoverageProfile: argStr(args, "profile"),
+				PlanHeartbeatSeconds: argInt(args, "heartbeat", 0) * 60, Turbo: argBool(args, "turbo")}}
+		for _, id := range mcpHuntIDs(args["linked_hunts"]) {
+			in.SourceTaskIDs = append(in.SourceTaskIDs, strconv.FormatInt(id, 10))
+		}
 		if t := strings.TrimSpace(argStr(args, "target")); t != "" {
 			in.Targets = append([]string{t}, in.Targets...)
 		}
@@ -46,6 +51,13 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		}
 		if s := strings.TrimSpace(argStr(args, "scope")); s != "" {
 			in.Instructions = strings.TrimSpace("Focus on: " + s + "\n" + in.Instructions)
+		}
+		if name := strings.TrimSpace(argStr(args, "category")); name != "" {
+			id, err := mcpHuntCategory(ctx, actor, engineRole, name)
+			if err != nil {
+				return mcpErr(err)
+			}
+			in.CategoryID = &id
 		}
 		tid, herr := createHuntTask(ctx, actor, engineRole, in)
 		if herr != nil {
@@ -146,7 +158,34 @@ func mcpHuntGoal(args map[string]any) string {
 	return strings.Join(parts, "\n")
 }
 
-func mcpAccountIDs(v any) []int64 {
+// mcpHuntCategory is the number of the hunt category with that name.
+func mcpHuntCategory(ctx context.Context, actor, role, name string) (int64, error) {
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		return 0, fmt.Errorf("the hunt engine is set up wrongly")
+	}
+	var out struct {
+		Categories []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"categories"`
+	}
+	if err := cl.JSONAs(ctx, actor, role, http.MethodGet, "/api/task-categories", nil, &out); err != nil {
+		return 0, huntEngineFailure("The hunt categories could not be read", err, true)
+	}
+	names := []string{}
+	for _, c := range out.Categories {
+		if strings.EqualFold(c.Name, name) {
+			return c.ID, nil
+		}
+		names = append(names, c.Name)
+	}
+	return 0, fmt.Errorf("there is no hunt category %q; there are: %s", name, firstNonEmptyStr(strings.Join(names, ", "), "none"))
+}
+
+// mcpHuntIDs reads the ids of accounts or hunts, as numbers or as text. What is neither
+// becomes 0, which is refused later, not left out.
+func mcpHuntIDs(v any) []int64 {
 	raw, _ := v.([]any)
 	var out []int64
 	for _, x := range raw {

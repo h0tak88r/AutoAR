@@ -1138,7 +1138,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/autoar/hunt/engine/tasks" && m === "POST") {
     const created = route("POST", "/tasks", ["tasks"], new URLSearchParams(), {
       name: b.name,
-      description: b.instructions || String(b.handle ?? ""),
+      description: b.description || b.instructions || String(b.handle ?? ""),
       goal: b.goal,
     }) as Task;
     return { id: created.id, path: `/function/tasks/detail/?id=${encodeURIComponent(created.id)}` };
@@ -1395,7 +1395,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const name = normalizedTemplateName(b.name);
     const description = String(b.description ?? "").trim();
     const goal = String(b.goal ?? "").trim();
-    if (!name || !description || !goal) throw new Error("fill in the template name, description and goal");
+    if (!name || !(description || b.program) || !goal) {
+      throw new Error("fill in the template name, description and goal");
+    }
     if (
       mockTaskTemplates.some((template) => normalizedTemplateName(template.name).toLowerCase() === name.toLowerCase())
     ) {
@@ -1407,6 +1409,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       name,
       description,
       goal,
+      program: b.program as TaskTemplate["program"],
       created_at: now,
       updated_at: now,
     };
@@ -1419,7 +1422,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const name = typeof b.name === "string" ? normalizedTemplateName(b.name) : template.name;
     const description = typeof b.description === "string" ? b.description.trim() : template.description;
     const goal = typeof b.goal === "string" ? b.goal.trim() : template.goal;
-    if (!name || !description || !goal) throw new Error("fill in the template name, description and goal");
+    if (!name || !(description || b.program) || !goal) {
+      throw new Error("fill in the template name, description and goal");
+    }
     if (
       mockTaskTemplates.some(
         (item) => item.id !== template.id && normalizedTemplateName(item.name).toLowerCase() === name.toLowerCase(),
@@ -1430,6 +1435,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     template.name = name;
     template.description = description;
     template.goal = goal;
+    template.program = b.program as TaskTemplate["program"];
     template.updated_at = new Date().toISOString();
     mockTaskTemplates.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
     return template;
