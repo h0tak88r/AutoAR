@@ -20,15 +20,18 @@ jobs:
     runs-on: ubuntu-latest
     services:
       # internal/db runs its contract tests twice — once on SQLite, once on
-      # Postgres, which is what prod runs. With no server here the Postgres
-      # half called t.Skip(), so 15 tests never ran and a SQL portability bug
-      # (an ESCAPE clause, an ON CONFLICT the two engines spell differently)
-      # would ship on SQLite-only green.
+      # Postgres, which is what prod runs. Without the Postgres half a SQL
+      # portability bug (an ESCAPE clause, an ON CONFLICT the two engines spell
+      # differently) would ship on SQLite-only green.
+      #
+      # Version 18 is what prod runs, and it has to match the runner's own
+      # pg_dump and pg_restore, which the backup tests use: pg_restore 18 cannot
+      # restore into server 16.
       #
       # The tests DELETE and DROP their own tables, so this has to be a
       # throwaway server — never the VPS's own autoar-pg container.
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -86,14 +89,31 @@ jobs:
       - name: Vet build-tagged scripts
         run: CGO_ENABLED=1 go vet scripts/parse_takeover_tables.go
 
+      # A backup covers two databases, AutoAR's and the hunt engine's, and one
+      # test restores both.
+      - name: Create the second test database
+        run: docker exec ${{ job.services.postgres.id }} createdb -U postgres autoar_test_hunt
+
       - name: Test
+        # Naming the shell turns on pipefail; without it tee hides a failure.
+        shell: bash
         env:
-          # Unsets to "" on a runner without the service, which makes the
-          # Postgres tests skip again rather than fail — the old behaviour.
-          AUTOAR_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/autoar_test?sslmode=disable
+          AUTOAR_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/autoar_test?sslmode=disable
+          AUTOAR_TEST_HUNT_PG_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/autoar_test_hunt?sslmode=disable
         # Packages share a temporary database and rename scope tables in tests.
         # Serial package execution prevents cross-package cleanup interference.
-        run: go test -p=1 ./...
+        run: go test -p=1 -v ./... | tee "$RUNNER_TEMP/go-test.log"
+
+      # The Postgres tests skip themselves when their variable is not set, and a
+      # skip is as green as a pass: this job used to set a name that only one test
+      # file read, and the others never ran. So a skip that names a variable fails.
+      - name: Check that the Postgres tests ran
+        run: |
+          if grep -E '_test\.go:[0-9]+: .*AUTOAR_TEST_' "$RUNNER_TEMP/go-test.log"; then
+            echo "::error::Postgres tests were skipped: a variable they read is not set in the Test step"
+            exit 1
+          fi
+          grep -E -- '--- PASS: .*[Pp]ostgres' "$RUNNER_TEMP/go-test.log"
 
       # The dashboard's JS has its own suite (tests/ui/*.test.js, run by
       # `npm run test:ui`). It was passing but nothing ran it in CI, so a
