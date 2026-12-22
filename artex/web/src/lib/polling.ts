@@ -46,7 +46,8 @@ export function setVisibleInterval(callback: () => unknown | Promise<unknown>, d
   };
 }
 
-function frameHidden(): boolean {
+// frameHidden tells that AutoAR shows another page than this app's frame.
+export function frameHidden(): boolean {
   try {
     return typeof window !== "undefined" && window.frameElement?.getClientRects().length === 0;
   } catch {

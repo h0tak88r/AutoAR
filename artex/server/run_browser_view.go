@@ -173,19 +173,18 @@ func (b *runBrowser) navigate(ctx context.Context, who, action, target string) e
 
 // RunBrowserInfo is one line of the list of browsers.
 type RunBrowserInfo struct {
-	ID             string `json:"id"`
-	TaskID         int64  `json:"task_id,omitempty"`
-	ConversationID int64  `json:"conversation_id,omitempty"`
-	Name           string `json:"name"`  // of the hunt or the chat
-	Agent          string `json:"agent"` // the run, in the words of the live view
-	Title          string `json:"title"`
-	URL            string `json:"url"`
-	Operator       bool   `json:"operator"`
-	OperatorName   string `json:"operator_name,omitempty"`
-	started        time.Time
+	ID           string `json:"id"`
+	Name         string `json:"name"`  // of the hunt or the chat
+	Agent        string `json:"agent"` // the run, in the words of the live view
+	Title        string `json:"title"`
+	URL          string `json:"url"`
+	Operator     bool   `json:"operator"`
+	OperatorName string `json:"operator_name,omitempty"`
+	started      time.Time
 }
 
-// browserList names the browsers that the runs have open now.
+// browserList names the browsers that the runs have open now, and says whether the
+// server has a shared one instead.
 func (s *Server) browserList(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
@@ -202,15 +201,15 @@ func (s *Server) browserList(w http.ResponseWriter, r *http.Request) {
 		if !st.Running {
 			continue
 		}
-		i := RunBrowserInfo{ID: b.id, TaskID: b.owner.TaskID, ConversationID: b.owner.ConversationID, Agent: b.label,
-			Operator: st.Operator, OperatorName: st.OperatorName, started: b.created}
-		if i.TaskID > 0 {
-			if t, ok := s.m.Task(strconv.FormatInt(i.TaskID, 10)); ok {
+		i := RunBrowserInfo{ID: b.id, Agent: b.label, Operator: st.Operator, OperatorName: st.OperatorName, started: b.created}
+		if b.owner.TaskID > 0 {
+			if t, ok := s.m.Task(strconv.FormatInt(b.owner.TaskID, 10)); ok {
 				i.Name = t.lifecycleSnapshot().Name
 			}
-		} else if c, err := s.m.PG().GetConversation(i.ConversationID); err == nil && c != nil {
+		} else if c, err := s.m.PG().GetConversation(b.owner.ConversationID); err == nil && c != nil {
 			i.Name = c.Title
 		}
+		i.Name = cmp.Or(i.Name, i.Agent)
 		for _, t := range st.Tabs {
 			if t.ID == st.Viewed {
 				i.Title, i.URL = t.Title, t.URL
@@ -221,5 +220,5 @@ func (s *Server) browserList(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(items, func(a, b RunBrowserInfo) int {
 		return cmp.Or(a.started.Compare(b.started), strings.Compare(a.ID, b.ID))
 	})
-	writeJSON(w, 200, map[string]any{"items": items})
+	writeJSON(w, 200, map[string]any{"items": items, "shared": s.browser != nil})
 }
