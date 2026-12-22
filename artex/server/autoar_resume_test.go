@@ -173,7 +173,16 @@ func TestRestartLoopPausesTheTask(t *testing.T) {
 			}
 		}
 	}
+	// The dead server's worker does not stay listed as at work.
+	intent := insertNode(t, m, id, "intent", "running", "")
+	if _, err := m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now(), unclaim_token='dead' WHERE id=$1`, intent); err != nil {
+		t.Fatal(err)
+	}
 	state := restart()
+	var intentState string
+	if err := m.pg.QueryRow(`SELECT state FROM exploration_nodes WHERE id=$1`, intent).Scan(&intentState); err != nil || intentState != "open" {
+		t.Fatalf("intent of the paused task is %q (%v), want open", intentState, err)
+	}
 	if !state.Paused || !strings.Contains(state.PauseReason, "restarted 3 times") {
 		t.Fatalf("fourth restart without progress: %+v", state)
 	}

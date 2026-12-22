@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
@@ -124,6 +125,26 @@ func TestWorkingAgents(t *testing.T) {
 	if code := get("member", "/api/llm/answered?session="+worker, &model); code != 200 || model.Model != "answering-model" {
 		t.Fatalf("answered model by session = %d %+v", code, model)
 	}
+	// The judge checks the worker's tool calls under the worker's session.
+	judge := blockingModel{model: "judge-model", entered: make(chan struct{}), release: make(chan struct{})}
+	judged := make(chan struct{})
+	go func() {
+		defer close(judged)
+		ctx := llmrec.WithWorker(transcript.WithSessionID(context.Background(), worker), judgeWorkerLane)
+		_, _, _, _ = llmrec.Wrap(judge, m.pg, "configured", "", "", "", func() bool { return false }).Complete(llmrec.WithTaskID(ctx, task.ID), llm.CompletionRequest{})
+	}()
+	<-judge.entered
+	if got := agents("admin"); len(got) != 2 || got[0].Model != "answering-model" || got[0].Thinking || got[1].Role != "judge" || !got[1].Thinking {
+		t.Fatalf("while the judge checks a call = %+v", got)
+	}
+	close(judge.release)
+	<-judged
+	if code := get("member", "/api/llm/answered?session="+worker, &model); code != 200 || model.Model != "answering-model" {
+		t.Fatalf("the judge's model is shown as the worker's: %d %+v", code, model)
+	}
+	if models, err := m.pg.LastModels(task.Store.ID()); err != nil || models[worker] != "answering-model" {
+		t.Fatalf("last models = %v %v", models, err)
+	}
 	model.Model = "unset"
 	if code := get("member", "/api/llm/answered?session=conv-0", &model); code != 200 || model.Model != "" {
 		t.Fatalf("unknown session = %d %+v", code, model)
@@ -133,5 +154,31 @@ func TestWorkingAgents(t *testing.T) {
 	}
 	if code := get("member", "/api/exploration/agents?task=0", nil); code != 404 {
 		t.Fatalf("unknown task = %d", code)
+	}
+}
+
+// Session ids carry the exploration's id. A judge's call must count for its own
+// task, not for the task whose id equals that number.
+func TestJudgeCallsBelongToTheirTask(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	s := &Server{m: m, autoar: testAutoARMode("")}
+	if _, err := m.pg.Exec(`SELECT nextval(pg_get_serial_sequence('explorations','id'))`); err != nil {
+		t.Fatal(err)
+	}
+	task, _ := resumeTestTask(t, m)
+	session := fmt.Sprintf("exp%d-worker-i1", task.Store.ID())
+	ctx := intercept.WithTargetScope(transcript.WithSessionID(context.Background(), session), intercept.TargetScope{TaskID: task.ID})
+	ctx = llmrec.WithWorker(s.toolModelCaller(ctx, judgeWorkerLane), judgeWorkerLane)
+	_, _, _, _ = llmrec.Wrap(blockingModel{model: "judge-model"}, m.pg, "configured", "", "", "", func() bool { return false }).Complete(ctx, llm.CompletionRequest{})
+	var got string
+	if err := m.pg.QueryRow(`SELECT task_id FROM llm_usage WHERE session_id=$1`, session).Scan(&got); err != nil || got != task.ID {
+		t.Fatalf("usage counted for task %q (%v), want %s", got, err, task.ID)
+	}
+	if live := llmrec.LiveCalls(task.ID); len(live) != 1 || live[0].Worker != judgeWorkerLane {
+		t.Fatalf("live calls = %+v", live)
 	}
 }

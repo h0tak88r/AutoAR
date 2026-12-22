@@ -70,10 +70,11 @@ VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$
 }
 
 // LastModels returns the model that gave the last answer in each session of an
-// exploration, by session id. Answers from before sessions were stored are missing.
+// exploration, by session id. Answers from before sessions were stored are missing,
+// and the judge's do not count: it checks a session's tool calls on its own model.
 func (d *DB) LastModels(expID int64) (map[string]string, error) {
 	rows, err := d.Query(`SELECT DISTINCT ON (session_id) session_id, model FROM llm_usage
-WHERE exploration_id=$1 AND session_id IS NOT NULL AND status='ok' AND model IS NOT NULL
+WHERE exploration_id=$1 AND session_id IS NOT NULL AND status='ok' AND model IS NOT NULL AND worker IS DISTINCT FROM 'judge'
 ORDER BY session_id, id DESC`, expID)
 	if err != nil {
 		return nil, err
@@ -91,10 +92,11 @@ ORDER BY session_id, id DESC`, expID)
 }
 
 // LastModel returns the model that gave the last answer in one session, or "".
+// Like LastModels it leaves out the judge.
 func (d *DB) LastModel(session string) (string, error) {
 	var model string
 	err := d.QueryRow(`SELECT model FROM llm_usage
-WHERE session_id=$1 AND status='ok' AND model IS NOT NULL ORDER BY id DESC LIMIT 1`, session).Scan(&model)
+WHERE session_id=$1 AND status='ok' AND model IS NOT NULL AND worker IS DISTINCT FROM 'judge' ORDER BY id DESC LIMIT 1`, session).Scan(&model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
