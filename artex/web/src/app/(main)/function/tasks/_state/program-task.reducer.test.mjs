@@ -59,6 +59,15 @@ test("nothing is sent without a scope or a goal", () => {
   assert.equal(programTaskInput(run(...chosen.slice(0, 2))).problem, "goal");
 });
 
+test("a number AutoAR would change or refuse is named, not sent", () => {
+  const typed = (field, value) => programTaskInput(run(...chosen, { type: "fieldChanged", field, value }));
+  for (const value of ["0", "-3", "1.5", "21"]) assert.equal(typed("workers", value).problem, "workers", value);
+  for (const value of ["-30", "0.5", "10081"]) assert.equal(typed("timeoutMin", value).problem, "timeout", value);
+  assert.equal(typed("workers", "20").input.workers, 20);
+  assert.equal(typed("workers", " ").input.workers, 0);
+  assert.equal(typed("timeoutMin", "0").input.timeout_minutes, 0);
+});
+
 test("another program keeps the text and drops the scope and the accounts", () => {
   const state = run(
     ...chosen,

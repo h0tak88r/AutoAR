@@ -84,7 +84,7 @@ export function GraphTab({ taskId, status, stuck }: { taskId: string; status: Ta
         answer={answer}
         stale={stale}
         taskStatus={status}
-        stuck={stuck}
+        stuck={stuck || Boolean(answer?.questions?.length)}
         onLocate={locate}
         onOpenSession={openSession}
       />

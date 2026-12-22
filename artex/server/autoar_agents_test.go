@@ -7,6 +7,7 @@ import (
 	"io"
 	"iter"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,8 +60,9 @@ func TestWorkingAgents(t *testing.T) {
 		_, _, _, _ = r.Complete(ctx, llm.CompletionRequest{})
 	}
 	type reply struct {
-		Agents []workingAgent
-		Status string
+		Agents    []workingAgent
+		Status    string
+		Questions []workerQuestion
 	}
 	get := func(role, path string, out any) int {
 		t.Helper()
@@ -214,6 +216,22 @@ func TestWorkingAgents(t *testing.T) {
 	for _, a := range out.Agents {
 		if a.Role != "worker" {
 			t.Fatalf("%s at work in a paused task", a.Role)
+		}
+	}
+
+	// A question of a worker that paused for the answer.
+	asked := userActivityWithAttachments("worker", operatorQuestionLead+"Does hunter2-secret still work? (this intent is pausing; reply here to resume it with your answer)", nil)
+	asked.NodeID = &intent
+	if _, err := task.Store.AppendActivity(asked); err != nil {
+		t.Fatal(err)
+	}
+	for state, want := range map[string][]workerQuestion{"paused": {{Key: "intent:" + strconv.FormatInt(intent, 10), Text: "Does " + secretMask + " still work?"}}, "open": {}} {
+		if _, err := m.pg.Exec(`UPDATE exploration_nodes SET state=$2 WHERE id=$1`, intent, state); err != nil {
+			t.Fatal(err)
+		}
+		out = reply{}
+		if get("member", "/api/exploration/agents?task="+task.ID, &out); !slices.Equal(out.Questions, want) || out.Questions == nil {
+			t.Fatalf("questions of a worker that is %s = %+v", state, out.Questions)
 		}
 	}
 

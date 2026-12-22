@@ -53,6 +53,7 @@ import { isFramed } from "@/lib/autoar";
 import { setVisibleInterval } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
+import { QuestionBanner } from "./_components/question-banner";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
@@ -256,6 +257,7 @@ function TaskDetailInner() {
     "sessions",
     TABS.map((tab) => tab.value),
   );
+  const [session] = useQueryState("session", "");
   const { pendingSummary, profiles } = state;
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
@@ -542,6 +544,7 @@ function TaskDetailInner() {
           </Button>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        <QuestionBanner taskId={id} openSession={tab === "sessions" ? session : ""} />
         <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">

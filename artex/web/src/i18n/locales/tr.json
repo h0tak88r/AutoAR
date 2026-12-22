@@ -3014,5 +3014,9 @@
   "Waiting for your approval": "Onayınızı bekliyor",
   "Report writer": "Rapor yazarı",
   "Writing the report of a finding": "Bir bulgunun raporunu yazıyor",
-  "Testing a finding again": "Bir bulguyu yeniden test ediyor"
+  "Testing a finding again": "Bir bulguyu yeniden test ediyor",
+  "A worker waits for your answer:": "Bir worker yanıtınızı bekliyor:",
+  "Answer": "Yanıtla",
+  "Workers must be a whole number from 1 to {max}, or empty": "Worker sayısı 1 ile {max} arasında bir tam sayı olmalı veya boş bırakılmalı",
+  "The time limit must be whole minutes, at most {max}, or empty": "Süre sınırı tam dakika olmalı, en fazla {max}, veya boş bırakılmalı"
 }

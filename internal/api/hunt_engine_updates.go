@@ -56,6 +56,7 @@ type huntQuestion struct {
 	ID       string `json:"id"`
 	TaskID   int64  `json:"task_id"`
 	Task     string `json:"task"`
+	IntentID int64  `json:"intent_id"`
 	Question string `json:"question"`
 }
 
@@ -356,7 +357,8 @@ func notifyHuntWaiting(ctx context.Context, cl *huntengine.Client, questions []h
 		}
 		send = append(send, db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you",
 			Body: clipRunes(q.Task, 100) + ": " + clipRunes(redactHuntText(hide.Replace(q.Question)), 400),
-			Link: huntPagePrefix + huntTaskPath(strconv.FormatInt(q.TaskID, 10))})
+			// The worker's own session, where it is answered.
+			Link: huntPagePrefix + huntTaskPath(strconv.FormatInt(q.TaskID, 10)) + "&tab=sessions&session=intent:" + strconv.FormatInt(q.IntentID, 10)})
 	}
 	fresh := 0
 	for _, a := range pending.Pending {

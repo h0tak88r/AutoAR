@@ -11,7 +11,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 
-import type { ProgramTaskAction, ProgramTaskState } from "../_state/program-task.reducer";
+import {
+  MAX_TIMEOUT_MIN,
+  MAX_WORKERS,
+  type ProgramTaskAction,
+  type ProgramTaskState,
+} from "../_state/program-task.reducer";
 
 // Rows shown at once; the filter reaches the rest of a very large scope.
 const MAX_ROWS = 200;
@@ -119,6 +124,7 @@ export function ProgramTaskFields({
             id="program-task-workers"
             type="number"
             min={1}
+            max={MAX_WORKERS}
             placeholder={t("Empty = default")}
             value={state.workers}
             onChange={(e) => dispatch({ type: "fieldChanged", field: "workers", value: e.target.value })}
@@ -130,6 +136,7 @@ export function ProgramTaskFields({
             id="program-task-timeout"
             type="number"
             min={0}
+            max={MAX_TIMEOUT_MIN}
             placeholder={t("Empty = no limit")}
             value={state.timeoutMin}
             onChange={(e) => dispatch({ type: "fieldChanged", field: "timeoutMin", value: e.target.value })}

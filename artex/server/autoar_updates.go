@@ -38,18 +38,25 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	questions, err := pg.OperatorQuestions(r.Context(), operatorQuestionLead)
+	questions, err := openQuestions(r.Context(), pg, 0)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	writeJSON(w, 200, map[string]any{"coverage": coverage, "coverage_next": next,
+		"secrets": secrets, "secrets_next": secretsNext,
+		"more": len(coverage) == autoarUpdatesMax || len(secrets) == autoarUpdatesMax, "questions": questions})
+}
+
+// openQuestions lists what agents asked a person and nobody answered, of one
+// task or, with 0, of all.
+func openQuestions(ctx context.Context, pg *db.DB, taskID int64) ([]db.OperatorQuestion, error) {
+	questions, err := pg.OperatorQuestions(ctx, operatorQuestionLead, taskID)
 	for i := range questions {
 		q, _, _ := strings.Cut(strings.TrimPrefix(questions[i].Question, operatorQuestionLead), " (this intent is pausing;")
 		questions[i].Question = q
 	}
-	writeJSON(w, 200, map[string]any{"coverage": coverage, "coverage_next": next,
-		"secrets": secrets, "secrets_next": secretsNext,
-		"more": len(coverage) == autoarUpdatesMax || len(secrets) == autoarUpdatesMax, "questions": questions})
+	return questions, err
 }
 
 // toolRecordLeakedSecret keeps a value the target leaked out of the facts and

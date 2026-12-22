@@ -101,11 +101,18 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
   }
 }
 
-function wholeNumber(raw: string): number {
-  return Math.max(0, Math.floor(Number(raw) || 0));
+// The limits AutoAR checks too (internal/api/hunt_engine_tasks.go).
+export const MAX_WORKERS = 20;
+export const MAX_TIMEOUT_MIN = 7 * 24 * 60;
+
+// wholeNumber reads a number field; empty is 0, which leaves the choice to AutoAR.
+function wholeNumber(raw: string, min: number, max: number): number | null {
+  if (!raw.trim()) return 0;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= min && n <= max ? n : null;
 }
 
-export type ProgramTaskProblem = "goal" | "scope" | "targets";
+export type ProgramTaskProblem = "goal" | "scope" | "targets" | "workers" | "timeout";
 
 // programTaskInput builds the request, or names what is missing. An empty target
 // list means "every in-scope asset" to AutoAR, so it is sent only when every asset
@@ -118,6 +125,10 @@ export function programTaskInput(
   if (!state.goal.trim()) return { problem: "goal" };
   const targets = detail.in_scope.filter((asset) => state.targets.has(asset));
   if (targets.length === 0) return { problem: "targets" };
+  const workers = wholeNumber(state.workers, 1, MAX_WORKERS);
+  if (workers === null) return { problem: "workers" };
+  const timeout = wholeNumber(state.timeoutMin, 0, MAX_TIMEOUT_MIN);
+  if (timeout === null) return { problem: "timeout" };
   return {
     input: {
       name: state.name.trim(),
@@ -127,8 +138,8 @@ export function programTaskInput(
       targets: targets.length === detail.in_scope.length ? [] : targets,
       instructions: state.instructions.trim(),
       test_account_ids: [...state.accountIDs],
-      workers: wholeNumber(state.workers),
-      timeout_minutes: wholeNumber(state.timeoutMin),
+      workers,
+      timeout_minutes: timeout,
       blind: state.blind,
     },
   };

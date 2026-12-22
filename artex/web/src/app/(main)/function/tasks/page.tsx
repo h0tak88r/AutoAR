@@ -158,7 +158,13 @@ import {
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
 import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
-import { initialProgramTaskState, programTaskInput, programTaskReducer } from "./_state/program-task.reducer";
+import {
+  initialProgramTaskState,
+  MAX_TIMEOUT_MIN,
+  MAX_WORKERS,
+  programTaskInput,
+  programTaskReducer,
+} from "./_state/program-task.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 
@@ -3298,6 +3304,8 @@ function CreateTaskSheet({
           goal: t("Please fill in the goal"),
           scope: t("This program's scope is not loaded"),
           targets: t("Tick at least one asset"),
+          workers: t("Workers must be a whole number from 1 to {max}, or empty", { max: MAX_WORKERS }),
+          timeout: t("The time limit must be whole minutes, at most {max}, or empty", { max: MAX_TIMEOUT_MIN }),
         }[problem],
       );
       return;
