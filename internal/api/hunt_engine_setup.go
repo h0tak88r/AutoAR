@@ -467,7 +467,9 @@ func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupSta
 func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
 	want := map[string]any{"traffic_capture": true, "agent_traffic_binding": true, "workers": huntWorkersWanted,
 		// 5 requests a second per host, enforced by the engine's traffic proxy.
-		"noise_profile": "balanced"}
+		"noise_profile": "balanced",
+		// Findings keep their own copy of the requests that prove them.
+		"traffic_retention_days": 30}
 	var cur map[string]any
 	if err := cl.JSON(ctx, http.MethodGet, "/api/settings", nil, &cur); err != nil {
 		return err
