@@ -41,7 +41,10 @@ func useHuntStub(t *testing.T, s huntStub) {
 		return &hunt.Engine{Planner: s, Worker: s, Validator: s}
 	})
 	huntResumeDelay, huntResumePoll = 10*time.Millisecond, 5*time.Millisecond
-	t.Cleanup(func() { huntSvc, huntResumeDelay, huntResumePoll = oldSvc, oldDelay, oldPoll })
+	t.Cleanup(func() {
+		huntResumes.Wait() // it must not go on in the next test's database
+		huntSvc, huntResumeDelay, huntResumePoll = oldSvc, oldDelay, oldPoll
+	})
 }
 
 func deadHuntRun(t *testing.T) *db.HuntRun {
