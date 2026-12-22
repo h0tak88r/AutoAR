@@ -135,6 +135,8 @@ type FindingFilter struct {
 	Q    string
 	FKey string // exact scan key (Discord deep links carry it)
 
+	Sort string // a column of findingSorts, "-" in front = descending; "" = newest activity first
+
 	// HideClosed leaves out rejected / duplicate / won't-fix findings unless
 	// Status or Stage asks for them (the dashboard's default view).
 	HideClosed bool
@@ -175,9 +177,10 @@ const findingEffectiveVerdict = `CASE
 
 // findingReportableCond is "confirmed and not yet filed": validated, drafted
 // or approved by the operator, or an untouched finding the AI judged
-// reportable — never one labelled a false positive.
+// reportable — never one labelled a false positive or put back to "not
+// reviewed" by hand.
 const findingReportableCond = `(` + findingEffectiveVerdict + `) NOT IN ('false_positive', 'needs_more_impact') AND (f.status IN ('validated', 'drafted', 'approved')
-	OR (f.status = 'discovered' AND COALESCE(t.reportable, 0) = 1))`
+	OR (f.status = 'discovered' AND COALESCE(t.reportable, 0) = 1 AND COALESCE(t.human_verdict, '') <> 'not_reviewed'))`
 
 // findingUnreviewedCond is an untouched finding no one has judged yet.
 const findingUnreviewedCond = `f.status = 'discovered' AND COALESCE(t.human_verdict, '') = ''
@@ -457,7 +460,7 @@ func GetFinding(id int64) (*Finding, error) {
 	return out, nil
 }
 
-// ListFindings returns filtered rows (newest activity first) plus the total.
+// ListFindings returns filtered rows (newest activity first, or by f.Sort) plus the total.
 func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	c, _, err := findingDB()
 	if err != nil {
@@ -474,6 +477,12 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	// Without a sort the ORDER BY is rendered from the same expression as the index DDL, so
+	// the two cannot drift apart and silently lose the index. See findings_recency.go.
+	orderBy, err := findingOrderBy(f.Sort)
+	if err != nil {
+		return nil, 0, err
+	}
 	total := 0
 	if err := c.query(`SELECT COUNT(*)`+findingFrom+`WHERE `+wsql, func(r rowScanner) error {
 		return r.Scan(&total)
@@ -481,10 +490,8 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 		return nil, 0, err
 	}
 	var out []*Finding
-	// The ORDER BY is rendered from the same expression as the index DDL, so the
-	// two cannot drift apart and silently lose the index. See findings_recency.go.
 	err = c.query(`SELECT `+findingCols+`, `+findingAICols+findingFrom+`WHERE `+wsql+
-		FindingRecencyOrderBy()+` LIMIT ? OFFSET ?`,
+		orderBy+` LIMIT ? OFFSET ?`,
 		func(r rowScanner) error {
 			rec, err := scanFinding(r, false)
 			if err != nil {
@@ -597,7 +604,7 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 		add("f.remind_at > 0")
 	}
 	if f.Severity != "" {
-		add(`LOWER(COALESCE(NULLIF(NULLIF(t.ai_severity, ''), 'unknown'), f.severity)) = ?`, strings.ToLower(f.Severity))
+		add(findingSeverityExpr+` = ?`, strings.ToLower(f.Severity))
 	}
 	for i, clause := range searchClauses {
 		add(clause, searchArgs[i]...)
