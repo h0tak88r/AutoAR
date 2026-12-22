@@ -449,6 +449,9 @@ func (s *Server) restoreTaskRuntimes() {
 			later = append(later, t)
 			continue
 		}
+		if lifecycle.Paused && s.resumeAdmissionMode(t) == "bootstrap" {
+			continue // its loops would take the missing goals for met ones; the resume starts it
+		}
 		s.engine.Run(s.ctx, t)
 	}
 	if len(later) > 0 {
@@ -937,10 +940,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/task-templates/{id}", perm.Authenticated, s.pgUpdateTaskTemplate)
 	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
-	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
+	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.masked(s.taskOutcome))
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
-	s.handle(mux, "GET /api/tasks/{id}/dreamer/candidates", perm.Authenticated, s.taskDreamerCandidates)
+	s.handle(mux, "GET /api/tasks/{id}/dreamer/candidates", perm.Authenticated, s.masked(s.taskDreamerCandidates))
 	s.handle(mux, "GET /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "PUT /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
@@ -986,11 +989,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
-	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
+	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.masked(s.listGoals))             // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
 	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
 	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
-	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
+	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.masked(s.listConstraints)) // constraint management: list this task's operation constraints
 	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
 	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
@@ -1024,15 +1027,15 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/companies/{id}/scope", perm.Authenticated, s.addCompanyScope)
 	s.handle(mux, "POST /api/companies/reattribute", perm.Authenticated, s.reattribute)
 
-	s.handle(mux, "GET /api/exploration/frontier", perm.Authenticated, s.frontier)
-	s.handle(mux, "GET /api/exploration/findings", perm.Authenticated, s.findings)
-	s.handle(mux, "GET /api/exploration/findings/groups", perm.Authenticated, s.findingGroups)
-	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.findingAssetTree)
+	s.handle(mux, "GET /api/exploration/frontier", perm.Authenticated, s.masked(s.frontier))
+	s.handle(mux, "GET /api/exploration/findings", perm.Authenticated, s.masked(s.findings))
+	s.handle(mux, "GET /api/exploration/findings/groups", perm.Authenticated, s.masked(s.findingGroups))
+	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.masked(s.findingAssetTree))
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
-	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
+	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.masked(s.findingsExport))
 	s.registerFindingTraffic(mux)
-	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
-	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
+	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.masked(s.getFinding))
+	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.masked(s.findingLineage))
 	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
 	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
@@ -1041,9 +1044,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
-	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
-	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
-	s.handle(mux, "GET /api/exploration/nodes", perm.Authenticated, s.explorationNodes)
+	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.masked(s.intents))
+	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.masked(s.explorationGraph))
+	s.handle(mux, "GET /api/exploration/nodes", perm.Authenticated, s.masked(s.explorationNodes))
 	s.handle(mux, "GET /api/exploration/activity", perm.Authenticated, s.activity)
 	s.handle(mux, "GET /api/exploration/activity/history", perm.Authenticated, s.activityHistory)
 	s.handle(mux, "GET /api/exploration/main-sessions", perm.Authenticated, s.mainSessions)
@@ -1105,8 +1108,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Admin, s.chatBridgeTest)
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Admin, s.testWebSearch)
 	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Admin, s.testGlobalProxy)
-	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
-	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
+	s.handle(mux, "GET /api/report", perm.Authenticated, s.masked(s.getReport))
+	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.masked(s.searchChatMentions))
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
@@ -1494,9 +1497,9 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
-	// A task waiting for its start after a restart keeps waiting for it.
+	// A task waiting for its start after a restart, or for its goals, keeps waiting for it.
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		if _, pending := s.pendingResume.Load(t.ID); !pending {
+		if _, pending := s.pendingResume.Load(t.ID); !pending && s.resumeAdmissionMode(t) != "bootstrap" {
 			s.engine.Run(s.ctx, t)
 		}
 	}

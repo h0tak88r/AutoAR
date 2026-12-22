@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"cmp"
 	"context"
@@ -368,6 +369,86 @@ func (s *Server) writeMasked(w http.ResponseWriter, r *http.Request, taskID stri
 		return
 	}
 	writeJSON(w, 200, m.json(raw))
+}
+
+// masked hides the passwords of test accounts from members in everything h
+// answers: agents quote their requests in findings, facts and reports. Not for
+// streams, because it holds the answer back until h is done.
+func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		taskID := r.URL.Query().Get("task")
+		if strings.HasPrefix(r.URL.Path, "/api/tasks/") {
+			taskID = r.PathValue("id")
+		}
+		m := s.secretMasker(r, taskID)
+		if m == nil {
+			h(w, r)
+			return
+		}
+		r.Header.Del("Range") // the parts of a masked answer are elsewhere
+		held := &heldResponse{ResponseWriter: w, code: http.StatusOK}
+		h(held, r)
+		body, kind := held.body.Bytes(), w.Header().Get("Content-Type")
+		switch {
+		case strings.HasPrefix(kind, "application/json"):
+			body = m.json(body)
+		case strings.HasPrefix(kind, "application/zip"):
+			var err error
+			if body, err = m.zip(body); err != nil {
+				w.Header().Del("Content-Disposition")
+				w.Header().Del("Content-Length")
+				writeErr(w, 500, err.Error())
+				return
+			}
+		default:
+			body = []byte(m.Replace(string(body)))
+		}
+		w.Header().Del("Content-Length")
+		w.WriteHeader(held.code)
+		_, _ = w.Write(body)
+	}
+}
+
+// heldResponse keeps the answer of a handler instead of sending it.
+type heldResponse struct {
+	http.ResponseWriter
+	code int
+	body bytes.Buffer
+}
+
+func (h *heldResponse) WriteHeader(code int)        { h.code = code }
+func (h *heldResponse) Write(p []byte) (int, error) { return h.body.Write(p) }
+
+// zip returns the archive raw with the secrets in its files masked.
+func (m *textMasker) zip(raw []byte) ([]byte, error) {
+	in, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	out := zip.NewWriter(&buf)
+	for _, f := range in.File {
+		r, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		text, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			return nil, err
+		}
+		w, err := out.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Deflate, Modified: f.Modified})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := io.WriteString(w, m.Replace(string(text))); err != nil {
+			return nil, err
+		}
+	}
+	if err := out.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 const secretMask = "[hidden]"

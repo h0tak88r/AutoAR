@@ -19,6 +19,8 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
   first agent starts; a refused entry leaves no task behind (`server/autoar_create.go`).
 - **Restarts:** running tasks resume about 20 seconds after a start, one after the other. A task resumed 3 times within
   6 hours without progress is paused with a reason.
+- **Leftover commands:** without the container sandbox, a finished task's background commands are stopped, dead orphans
+  are collected, and `start.sh` stops what a crashed engine left running before it starts again.
 - **Evidence:** workers can link captured traffic to a finding themselves, not only the report writer.
 - **Reports:** the report writer has its own prompt (`agent/bounty_reporter.go`) and first gives a verdict: submit, lead,
   duplicate or reject. The server (`server/autoar_report.go`) refuses a report without the title form, the steps, a real

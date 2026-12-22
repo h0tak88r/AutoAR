@@ -1,8 +1,10 @@
 package server
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -84,6 +86,22 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		task.ID, input, "sends "+secret).Scan(&pending); err != nil {
 		t.Fatal(err)
 	}
+	// Agents quote their requests in what they record.
+	quoted := "log in with curl -d pw=" + secret
+	for kind, state := range map[string]string{"fact": "confirmed", "intent": "open", "goal": "open"} {
+		if _, err := task.Store.AddNode(kind, map[string]any{"summary": quoted, "text": quoted, "evidence": quoted}, 1, state, "worker", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node, err := task.Store.AddNode(db.KindFinding, map[string]any{"summary": quoted, "evidence": quoted, "severity": "high"}, 1, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding, err := m.pg.AddFinding(id, node, "idor", "x", "high", quoted, quoted, "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteFindingsByTask(id) })
 	h := s.Handler()
 	get := func(role, path string) (int, string) {
 		w := httptest.NewRecorder()
@@ -108,6 +126,16 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		"/api/intercept/history?page=1&size=50",
 		"/api/intercept/history/" + strconv.FormatInt(pending, 10),
 		"/api/intercept/task/" + task.ID,
+		"/api/exploration/findings?task=" + task.ID,
+		fmt.Sprintf("/api/exploration/findings/%d", finding),
+		"/api/exploration/findings/export?scope=all&format=json",
+		"/api/exploration/findings/export?scope=all&format=md-single",
+		"/api/exploration/graph?task=" + task.ID,
+		"/api/exploration/nodes?kind=fact&task=" + task.ID,
+		"/api/exploration/intents?task=" + task.ID,
+		"/api/tasks/" + task.ID + "/goals",
+		"/api/report?task=" + task.ID,
+		"/api/chat/mentions?task=" + task.ID,
 	}
 	if hash := blobHash(detail); hash != "" {
 		paths = append(paths, "/api/traffic/blob?hash="+hash)
@@ -133,12 +161,36 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 			if code != http.StatusOK || shows(body) || !strings.Contains(body, secretMask) {
 				t.Errorf("%s: member %s: %d %.300s", when, p, code, body)
 			}
-			if !strings.Contains(p, "blob") && !json.Valid([]byte(body)) {
+			if !strings.Contains(p, "blob") && !strings.Contains(p, "md-single") && !strings.Contains(p, "/api/report") && !json.Valid([]byte(body)) {
 				t.Errorf("%s: member %s: not JSON", when, p)
 			}
 		}
 	}
 	check("replaced")
+
+	// The archive of all findings: the texts are inside its files.
+	for role, want := range map[string]bool{"admin": true, "member": false} {
+		_, body := get(role, "/api/exploration/findings/export?scope=all&format=md-zip")
+		archive, err := zip.NewReader(strings.NewReader(body), int64(len(body)))
+		if err != nil {
+			t.Fatalf("%s: %v %.200s", role, err, body)
+		}
+		found := false
+		for _, f := range archive.File {
+			r, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = found || shows(string(text))
+		}
+		if found != want || len(archive.File) == 0 {
+			t.Errorf("%s: password in the archive: %v, want %v (%d files)", role, found, want, len(archive.File))
+		}
+	}
 
 	// A member removes the test account: the records stay hidden.
 	creds, err := m.pg.TaskCredentials(id)
