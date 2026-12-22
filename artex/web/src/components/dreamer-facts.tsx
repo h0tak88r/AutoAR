@@ -70,7 +70,7 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
       </div>
       <p className="text-xs text-muted-foreground">
         {t(
-          "When enabled, Brainstormer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.",
+          "When enabled, Brainstormer automatically adds new candidates to this hunt as unverified facts or open intents. Turning it off leaves existing candidates and hunt records in place.",
         )}
       </p>
       {error && (

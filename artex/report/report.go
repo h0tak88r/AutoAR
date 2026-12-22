@@ -78,8 +78,8 @@ func severityRank(s string) int {
 // Markdown renders the report.
 func Markdown(in Input) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed task"))
-	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
+	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed hunt"))
+	fmt.Fprintf(&b, "- **Hunt goal**: %s\n", nz(in.Goal, "(unspecified)"))
 	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", in.GeneratedAt.Format("2006-01-02 15:04:05"))
 
 	// A finding triaged as false positive, duplicate or ignored is not a

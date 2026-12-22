@@ -17,7 +17,7 @@ const (
 	autoResumeLimit  = 3
 	autoResumeWindow = 6 * time.Hour
 
-	autoResumePauseReason = "Paused: the server restarted 3 times within 6 hours while this task ran and it made no progress in between. Resume it when you want it to go on."
+	autoResumePauseReason = "Paused: the server restarted 3 times within 6 hours while this hunt ran and it made no progress in between. Resume it when you want it to go on."
 )
 
 // Changed by tests.

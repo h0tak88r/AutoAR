@@ -48,13 +48,13 @@ export function TargetGatePostureBanner() {
       className="flex shrink-0 flex-wrap items-center justify-center gap-x-2 border-amber-500/40 border-b bg-amber-500/10 px-4 py-1 text-amber-900 text-xs dark:text-amber-200"
     >
       {posture.kind === "unavailable" ? (
-        <span>{t("Target-gate status is unavailable. Check task settings before proceeding.")}</span>
+        <span>{t("Target-gate status is unavailable. Check hunt settings before proceeding.")}</span>
       ) : (
         <>
           {posture.ungated > 0 && (
             <span>
               {t(
-                "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
+                "Target approvals are off for {count} unfinished hunts ({optOut} explicit opt-outs). Other network controls apply separately.",
                 {
                   count: posture.ungated,
                   optOut: posture.optedOut,
@@ -65,7 +65,7 @@ export function TargetGatePostureBanner() {
           {posture.turbo > 0 && (
             <span>
               {t(
-                "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.",
+                "Turbo mode accepts approvals automatically for {count} unfinished hunts. Block rules and other network controls still apply.",
                 { count: posture.turbo },
               )}
             </span>
@@ -73,7 +73,7 @@ export function TargetGatePostureBanner() {
         </>
       )}
       <Link prefetch={false} href="/function/tasks" className="font-medium underline underline-offset-2">
-        {t("View tasks")}
+        {t("View hunts")}
       </Link>
     </div>
   );

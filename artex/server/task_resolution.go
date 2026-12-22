@@ -104,7 +104,7 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 func (s *Server) taskLLMResolutionHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	roles := map[string]taskLLMResolution{}

@@ -210,7 +210,7 @@ function deleteDetails(result: DeleteCounts): string[] {
   if (result.assets_deleted > 0) details.push(t("Deleted {count} assets", { count: result.assets_deleted }));
   if (result.assets_detached > 0) details.push(t("Detached {count} shared assets", { count: result.assets_detached }));
   if (result.traffic_deleted > 0) details.push(t("Deleted {count} traffic records", { count: result.traffic_deleted }));
-  if (result.files_deleted) details.push(t("Deleted task files"));
+  if (result.files_deleted) details.push(t("Deleted hunt files"));
   if (result.findings_deleted > 0) details.push(t("Deleted {count} findings", { count: result.findings_deleted }));
   if (result.llm_records_deleted > 0)
     details.push(t("Deleted {count} LLM request/response records", { count: result.llm_records_deleted }));
@@ -219,7 +219,7 @@ function deleteDetails(result: DeleteCounts): string[] {
 
 function deleteSummary(result: DeleteTaskResult): string {
   const details = deleteDetails(result);
-  return details.length > 0 ? t("Task deleted ({details})", { details: details.join(", ") }) : t("Task deleted");
+  return details.length > 0 ? t("Hunt deleted ({details})", { details: details.join(", ") }) : t("Hunt deleted");
 }
 
 // fmtDateTime renders a unix-seconds timestamp as a compact local date-time
@@ -536,10 +536,10 @@ export default function TasksPage() {
         const result = await api.controlTask(id, action);
         toast.success(
           action === "pause"
-            ? t("Task #{id} paused", { id })
+            ? t("Hunt #{id} paused", { id })
             : result.queued
-              ? t("Task #{id} resumed, queued", { id })
-              : t("Task #{id} resumed", { id }),
+              ? t("Hunt #{id} resumed, queued", { id })
+              : t("Hunt #{id} resumed", { id }),
         );
       } catch (e) {
         toast.error(
@@ -560,7 +560,7 @@ export default function TasksPage() {
     async (task: Task, name: string) => {
       try {
         await api.renameTask(task.id, name);
-        toast.success(t("Task #{id} renamed", { id: task.id }));
+        toast.success(t("Hunt #{id} renamed", { id: task.id }));
         lastRef.current = "";
         load();
       } catch (error) {
@@ -576,7 +576,7 @@ export default function TasksPage() {
       const pinned = taskIsPinned(task);
       try {
         await api.pinTask(task.id, !pinned);
-        toast.success(pinned ? t("Task #{id} unpinned", { id: task.id }) : t("Task #{id} pinned", { id: task.id }));
+        toast.success(pinned ? t("Hunt #{id} unpinned", { id: task.id }) : t("Hunt #{id} pinned", { id: task.id }));
         lastRef.current = "";
         load();
       } catch (error) {
@@ -595,7 +595,7 @@ export default function TasksPage() {
     async (task: Task) => {
       try {
         await api.archiveTask(task.id);
-        toast.success(t("Task #{id} queued for archiving", { id: task.id }));
+        toast.success(t("Hunt #{id} queued for archiving", { id: task.id }));
         setActiveTab("archived");
         lastRef.current = "";
         load();
@@ -645,8 +645,8 @@ export default function TasksPage() {
         const details = deleteDetails(total);
         const summary =
           details.length > 0
-            ? t("Deleted {count} tasks ({details})", { count: deleted.length, details: details.join(", ") })
-            : t("Deleted {count} tasks", { count: deleted.length });
+            ? t("Deleted {count} hunts ({details})", { count: deleted.length, details: details.join(", ") })
+            : t("Deleted {count} hunts", { count: deleted.length });
         if (warnings.length > 0) {
           toast.warning(
             t("{summary}; some external data cleanup did not finish: {warning}", {
@@ -665,8 +665,8 @@ export default function TasksPage() {
           .join("; ");
         toast.error(
           failed.length > 3
-            ? t("{count} tasks failed to delete: {details} and more", { count: failed.length, details: head })
-            : t("{count} tasks failed to delete: {details}", { count: failed.length, details: head }),
+            ? t("{count} hunts failed to delete: {details} and more", { count: failed.length, details: head })
+            : t("{count} hunts failed to delete: {details}", { count: failed.length, details: head }),
         );
       }
       load();
@@ -693,10 +693,10 @@ export default function TasksPage() {
     const result = await api.archiveTasks(archivableTaskIDs);
     const succeeded = result.items.filter((item) => item.ok);
     const failed = result.items.filter((item) => !item.ok);
-    if (succeeded.length > 0) toast.success(t("Queued {count} tasks for archiving", { count: succeeded.length }));
+    if (succeeded.length > 0) toast.success(t("Queued {count} hunts for archiving", { count: succeeded.length }));
     if (failed.length > 0) {
       toast.error(
-        t("{count} tasks could not be archived: {details}", {
+        t("{count} hunts could not be archived: {details}", {
           count: failed.length,
           details: failed
             .slice(0, 3)
@@ -715,7 +715,7 @@ export default function TasksPage() {
     async (action: "pause" | "resume", ids: string[]) => {
       if (ids.length === 0 || batchControlling) return;
       if (ids.length > 100) {
-        toast.error(t("You can control at most 100 tasks at once"));
+        toast.error(t("You can control at most 100 hunts at once"));
         return;
       }
       dispatch({ type: "request/started", key: action });
@@ -726,10 +726,10 @@ export default function TasksPage() {
         if (succeeded.length > 0) {
           toast.success(
             action === "pause"
-              ? t("Paused {count} tasks", { count: succeeded.length })
+              ? t("Paused {count} hunts", { count: succeeded.length })
               : succeeded.some((item) => item.queued)
-                ? t("Resumed {count} tasks, some tasks were queued", { count: succeeded.length })
-                : t("Resumed {count} tasks", { count: succeeded.length }),
+                ? t("Resumed {count} hunts, some hunts were queued", { count: succeeded.length })
+                : t("Resumed {count} hunts", { count: succeeded.length }),
           );
         }
         if (failed.length > 0) {
@@ -739,8 +739,8 @@ export default function TasksPage() {
             .join("; ");
           toast.error(
             failed.length > 3
-              ? t("{count} tasks failed: {details} and more", { count: failed.length, details })
-              : t("{count} tasks failed: {details}", { count: failed.length, details }),
+              ? t("{count} hunts failed: {details} and more", { count: failed.length, details })
+              : t("{count} hunts failed: {details}", { count: failed.length, details }),
           );
         }
         lastRef.current = "";
@@ -764,7 +764,7 @@ export default function TasksPage() {
       const ids = [...selectedIds];
       if (ids.length === 0 || movingCategory) return;
       if (ids.length > 100) {
-        toast.error(t("You can change the category of at most 100 tasks at once"));
+        toast.error(t("You can change the category of at most 100 hunts at once"));
         return;
       }
       dispatch({ type: "request/started", key: "moveCategory" });
@@ -774,18 +774,18 @@ export default function TasksPage() {
         const failed = result.items.filter((item) => !item.ok);
         const target = result.category?.name ?? t("Uncategorized");
         if (succeeded.length > 0) {
-          toast.success(t('Moved {count} tasks to "{target}"', { count: succeeded.length, target }));
+          toast.success(t('Moved {count} hunts to "{target}"', { count: succeeded.length, target }));
           dispatch({ type: "selection/cleared" });
         }
         if (failed.length > 0) {
           const details = failed
             .slice(0, 3)
-            .map((item) => `#${item.id} (${item.error || t("task no longer exists")})`)
+            .map((item) => `#${item.id} (${item.error || t("hunt no longer exists")})`)
             .join("; ");
           toast.error(
             failed.length > 3
-              ? t("{count} tasks could not be moved: {details} and more", { count: failed.length, details })
-              : t("{count} tasks could not be moved: {details}", { count: failed.length, details }),
+              ? t("{count} hunts could not be moved: {details} and more", { count: failed.length, details })
+              : t("{count} hunts could not be moved: {details}", { count: failed.length, details }),
           );
         }
         refreshCategoriesAndTasks();
@@ -801,7 +801,7 @@ export default function TasksPage() {
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
       <TabsList className="mx-4 lg:mx-6">
-        <TabsTrigger value="current">{t("Current tasks")}</TabsTrigger>
+        <TabsTrigger value="current">{t("Current hunts")}</TabsTrigger>
         <TabsTrigger value="archived">{t("Archived")}</TabsTrigger>
       </TabsList>
       <TabsContent value="current">
@@ -850,7 +850,7 @@ export default function TasksPage() {
                 onValueChange={(category) => dispatch({ type: "filtersChanged", patch: { category } })}
               >
                 <SelectTrigger className="w-40">
-                  <SelectValue placeholder={t("Task category")} />
+                  <SelectValue placeholder={t("Hunt category")} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
@@ -865,7 +865,7 @@ export default function TasksPage() {
                 </SelectContent>
               </Select>
               <span className="text-muted-foreground text-xs tabular-nums">
-                {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
+                {t("{shown}/{total} hunts", { shown: filtered.length, total: tasks.length })}
               </span>
               {selectedIds.size > 0 && (
                 <>
@@ -941,11 +941,11 @@ export default function TasksPage() {
 
             {tasks.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t('No tasks yet. Click "New task" at the top right to start.')}
+                {t('No hunts yet. Click "New hunt" at the top right to start.')}
               </div>
             ) : filtered.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t("No matching tasks.")}
+                {t("No matching hunts.")}
               </div>
             ) : (
               <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
@@ -955,7 +955,7 @@ export default function TasksPage() {
                       <Checkbox
                         checked={headerChecked}
                         onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
-                        aria-label={t("Select all tasks on this page")}
+                        aria-label={t("Select all hunts on this page")}
                       />
                     </TableHead>
                     <SortableTaskHead
@@ -1127,8 +1127,8 @@ function ConcurrencySettingsDialog() {
       await api.setSettings({ task_concurrency_enabled: enabled, task_concurrency_limit: nextLimit });
       toast.success(
         enabled
-          ? t("Concurrency limit enabled: at most {count} tasks can run simultaneously", { count: nextLimit })
-          : t("Task concurrency limit disabled"),
+          ? t("Concurrency limit enabled: at most {count} hunts can run simultaneously", { count: nextLimit })
+          : t("Hunt concurrency limit disabled"),
       );
       dispatch({ type: "openChanged", open: false });
     } catch (error) {
@@ -1141,23 +1141,23 @@ function ConcurrencySettingsDialog() {
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => dispatch({ type: "openChanged", open: nextOpen })}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline" className="ml-auto" aria-label={t("Task concurrency settings")}>
+        <Button size="sm" variant="outline" className="ml-auto" aria-label={t("Hunt concurrency settings")}>
           <SlidersHorizontalIcon /> {t("Concurrency")}
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t("Task concurrency limit")}</DialogTitle>
+          <DialogTitle>{t("Hunt concurrency limit")}</DialogTitle>
           <DialogDescription>
             {t(
-              "Limit how many tasks can run simultaneously. Once the limit is reached, new tasks queue in creation order and start automatically as slots free up.",
+              "Limit how many hunts can run simultaneously. Once the limit is reached, new hunts queue in creation order and start automatically as slots free up.",
             )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-5 py-2">
           <div className="flex items-center justify-between gap-4">
             <div className="grid gap-1">
-              <Label htmlFor="task-concurrency-enabled">{t("Enable task concurrency limit")}</Label>
+              <Label htmlFor="task-concurrency-enabled">{t("Enable hunt concurrency limit")}</Label>
               <span className="text-muted-foreground text-xs">{t("Off by default")}</span>
             </div>
             <Switch
@@ -1169,7 +1169,7 @@ function ConcurrencySettingsDialog() {
           </div>
           {enabled && (
             <div className="grid gap-2">
-              <Label htmlFor="task-concurrency-limit">{t("Max concurrent tasks")}</Label>
+              <Label htmlFor="task-concurrency-limit">{t("Max concurrent hunts")}</Label>
               <Input
                 id="task-concurrency-limit"
                 type="number"
@@ -1226,7 +1226,7 @@ const TaskRow = React.memo(function TaskRow({
         <Checkbox
           checked={selected}
           onCheckedChange={(checked) => onSelectedChange(task.id, checked === true)}
-          aria-label={t("Select task {id}", { id: task.id })}
+          aria-label={t("Select hunt {id}", { id: task.id })}
         />
       </TableCell>
       <TableCell>
@@ -1331,8 +1331,8 @@ const TaskRow = React.memo(function TaskRow({
             size="icon"
             variant="ghost"
             asChild
-            aria-label={t("View task details")}
-            title={t("View task details")}
+            aria-label={t("View hunt details")}
+            title={t("View hunt details")}
           >
             <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>
               <EyeIcon />
@@ -1394,7 +1394,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
           maxLength={200}
           autoFocus
           disabled={saving}
-          aria-label={t("Task #{id} name", { id: task.id })}
+          aria-label={t("Hunt #{id} name", { id: task.id })}
           className="h-7 min-w-28 max-w-48 px-2 font-medium"
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => setName(event.target.value)}
@@ -1429,7 +1429,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
         variant="ghost"
         size="icon-xs"
         className="shrink-0 opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
-        aria-label={t("Rename task #{id}", { id: task.id })}
+        aria-label={t("Rename hunt #{id}", { id: task.id })}
         title={t("Rename")}
         onClick={() => {
           setName(task.name ?? "");
@@ -1458,7 +1458,7 @@ function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePinned: (
       variant="ghost"
       size="icon"
       disabled={pinning}
-      aria-label={pinned ? t("Unpin task #{id}", { id: task.id }) : t("Pin task #{id}", { id: task.id })}
+      aria-label={pinned ? t("Unpin hunt #{id}", { id: task.id }) : t("Pin hunt #{id}", { id: task.id })}
       title={pinned ? t("Unpin") : t("Pin")}
       onClick={async () => {
         setPinning(true);
@@ -1492,7 +1492,7 @@ function TaskControlButton({
 }) {
   const [pending, setPending] = React.useState(false);
   const action = taskControlAction(task.status);
-  const label = action === "resume" ? t("Resume task") : t("Pause task");
+  const label = action === "resume" ? t("Resume hunt") : t("Pause hunt");
   return (
     <Button
       size="icon"
@@ -1516,10 +1516,10 @@ function TaskControlButton({
 }
 
 function archiveBlockReason(task: Task): string {
-  if (task.queued) return t("Queued tasks must be paused first");
-  if (!ARCHIVABLE_STATUSES.has(task.status)) return t("Running or unfinished tasks must be paused first");
+  if (task.queued) return t("Queued hunts must be paused first");
+  if (!ARCHIVABLE_STATUSES.has(task.status)) return t("Running or unfinished hunts must be paused first");
   if (task.archive_blocked_by_task_id) {
-    return t("The task is directly inherited by unarchived task #{id}; archive the dependent task first", {
+    return t("The hunt is directly inherited by unarchived hunt #{id}; archive the dependent hunt first", {
       id: task.archive_blocked_by_task_id,
     });
   }
@@ -1542,10 +1542,10 @@ function ArchiveConfirmDialog({
       <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{count === 1 ? t("Archive task") : t("Archive {count} tasks", { count })}</AlertDialogTitle>
+          <AlertDialogTitle>{count === 1 ? t("Archive hunt") : t("Archive {count} hunts", { count })}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
             {t(
-              'Archiving stops task scheduling and compresses the graph, LLM history, files, and exclusive assets and traffic into the configured archive storage. Once archived, a task can be restored from "Archived". Restoring requires free space on this server.',
+              'Archiving stops hunt scheduling and compresses the graph, LLM history, files, and exclusive assets and traffic into the configured archive storage. Once archived, a hunt can be restored from "Archived". Restoring requires free space on this server.',
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -1580,7 +1580,7 @@ function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: 
       size="icon"
       variant="ghost"
       disabled={Boolean(reason)}
-      aria-label={t("Archive task #{id}", { id: task.id })}
+      aria-label={t("Archive hunt #{id}", { id: task.id })}
     >
       <ArchiveIcon />
     </Button>
@@ -1685,7 +1685,7 @@ function ArchiveDeleteDialog({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {t("Permanently delete {count} task archives?", { count: archives.length })}
+            {t("Permanently delete {count} hunt archives?", { count: archives.length })}
           </AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
             {t(
@@ -1806,8 +1806,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         const archiveID = Number(item.archive_id ?? item.id);
         if (item.ok && Number.isSafeInteger(archiveID) && archiveID > 0) pendingRestoreIDs.current.add(archiveID);
       }
-      if (succeeded > 0) toast.success(t("Queued {count} tasks for restore", { count: succeeded }));
-      if (failed > 0) toast.error(t("{count} tasks could not be restored", { count: failed }));
+      if (succeeded > 0) toast.success(t("Queued {count} hunts for restore", { count: succeeded }));
+      if (failed > 0) toast.error(t("{count} hunts could not be restored", { count: failed }));
       afterAction();
     } catch (error) {
       toast.error(t("Restore failed: {error}", { error: (error as Error).message }));
@@ -1861,7 +1861,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             <Input
               value={query}
               onChange={(event) => dispatch({ type: "queryChanged", query: event.target.value })}
-              placeholder={t("Search task name / description / ID")}
+              placeholder={t("Search hunt name / description / ID")}
               className="pl-8"
             />
           </div>
@@ -1912,9 +1912,9 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         ) : archives.length === 0 ? (
           <Empty className="mx-4 border border-dashed lg:mx-6">
             <EmptyHeader>
-              <EmptyTitle>{t("No task archives")}</EmptyTitle>
+              <EmptyTitle>{t("No hunt archives")}</EmptyTitle>
               <EmptyDescription>
-                {t("Paused or terminal tasks can be archived from the current task list.")}
+                {t("Paused or terminal hunts can be archived from the current hunt list.")}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -1935,7 +1935,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     aria-label={t("Select the archives on this page")}
                   />
                 </TableHead>
-                <TableHead>{t("Task")}</TableHead>
+                <TableHead>{t("Hunt")}</TableHead>
                 <TableHead>{t("Original status")}</TableHead>
                 <TableHead>{t("Category")}</TableHead>
                 <TableHead>{t("Archived at")}</TableHead>
@@ -1959,13 +1959,13 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         onCheckedChange={(checked) =>
                           dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
                         }
-                        aria-label={t("Select task archive #{id}", { id: archive.task_id })}
+                        aria-label={t("Select hunt archive #{id}", { id: archive.task_id })}
                       />
                     </TableCell>
                     <TableCell className="max-w-sm">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="truncate font-medium">
-                          {archive.task_name || archive.task_description || t("Task #{id}", { id: archive.task_id })}
+                          {archive.task_name || archive.task_description || t("Hunt #{id}", { id: archive.task_id })}
                         </span>
                         <span className="truncate text-muted-foreground text-xs">
                           #{archive.task_id} · {archive.task_description}
@@ -2040,8 +2040,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                             size="icon"
                             variant="ghost"
                             onClick={() => void restoreMany([archive])}
-                            aria-label={t("Restore task")}
-                            title={t("Restore task")}
+                            aria-label={t("Restore hunt")}
+                            title={t("Restore hunt")}
                           >
                             <Undo2Icon />
                           </Button>
@@ -2162,7 +2162,7 @@ function DeleteOptionFields({
           <FieldContent>
             <FieldLabel htmlFor={`delete-assets-${idPrefix}`}>{t("Related assets")}</FieldLabel>
             <FieldDescription>
-              {t("Delete assets that belong only to this task; shared assets are only detached from the current task.")}
+              {t("Delete assets that belong only to this hunt; shared assets are only detached from the current hunt.")}
             </FieldDescription>
           </FieldContent>
         </Field>
@@ -2176,7 +2176,7 @@ function DeleteOptionFields({
             <FieldLabel htmlFor={`delete-traffic-${idPrefix}`}>{t("Related traffic")}</FieldLabel>
             <FieldDescription>
               {t(
-                "Deleted by the related assets' exact hostnames; traffic of shared hosts still referenced by other tasks is kept.",
+                "Deleted by the related assets' exact hostnames; traffic of shared hosts still referenced by other hunts is kept.",
               )}
             </FieldDescription>
           </FieldContent>
@@ -2188,9 +2188,9 @@ function DeleteOptionFields({
             onCheckedChange={(checked) => updateOption("delete_files", checked === true)}
           />
           <FieldContent>
-            <FieldLabel htmlFor={`delete-files-${idPrefix}`}>{t("Task files")}</FieldLabel>
+            <FieldLabel htmlFor={`delete-files-${idPrefix}`}>{t("Hunt files")}</FieldLabel>
             <FieldDescription>
-              {t("Delete uploaded files, command output, and other artifacts in the task's working directory.")}
+              {t("Delete uploaded files, command output, and other artifacts in the hunt's working directory.")}
             </FieldDescription>
           </FieldContent>
         </Field>
@@ -2203,7 +2203,7 @@ function DeleteOptionFields({
           <FieldContent>
             <FieldLabel htmlFor={`delete-findings-${idPrefix}`}>{t("Related findings")}</FieldLabel>
             <FieldDescription>
-              {t("Permanently delete the standalone finding records and finding reports produced by this task.")}
+              {t("Permanently delete the standalone finding records and finding reports produced by this hunt.")}
             </FieldDescription>
           </FieldContent>
         </Field>
@@ -2216,7 +2216,7 @@ function DeleteOptionFields({
           <FieldContent>
             <FieldLabel htmlFor={`delete-llm-records-${idPrefix}`}>{t("LLM request/response records")}</FieldLabel>
             <FieldDescription>
-              {t("Permanently delete the LLM requests, responses, tokens, and error details recorded for this task.")}
+              {t("Permanently delete the LLM requests, responses, tokens, and error details recorded for this hunt.")}
             </FieldDescription>
           </FieldContent>
         </Field>
@@ -2255,13 +2255,13 @@ function DeleteTaskDialog({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button size="icon" variant="outline" aria-label={t("Delete task")}>
+        <Button size="icon" variant="outline" aria-label={t("Delete hunt")}>
           <Trash2Icon className="text-destructive" />
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("Delete task #{id}?", { id: task.id })}</AlertDialogTitle>
+          <AlertDialogTitle>{t("Delete hunt #{id}?", { id: task.id })}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
             {task.description
               ? t(
@@ -2270,7 +2270,7 @@ function DeleteTaskDialog({
                     description: task.description.length > 80 ? `${task.description.slice(0, 80)}…` : task.description,
                   },
                 )
-              : t("This task will be permanently deleted together with its execution records and exploration graph.")}
+              : t("This hunt will be permanently deleted together with its execution records and exploration graph.")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <DeleteOptionFields idPrefix={task.id} options={options} onOptionsChange={setOptions} disabled={deleting} />
@@ -2328,10 +2328,10 @@ function MoveTasksCategoryDialog({
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t("Change the category of {count} selected tasks", { count })}</DialogTitle>
+          <DialogTitle>{t("Change the category of {count} selected hunts", { count })}</DialogTitle>
           <DialogDescription>
             {t(
-              'The target category applies to all selected tasks; choosing "Uncategorized" moves them out of their current category.',
+              'The target category applies to all selected hunts; choosing "Uncategorized" moves them out of their current category.',
             )}
           </DialogDescription>
         </DialogHeader>
@@ -2418,10 +2418,10 @@ function BulkDeleteTasksDialog({
       </AlertDialogTrigger>
       <AlertDialogContent className="max-h-[85vh] overflow-y-auto">
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("Delete {count} selected tasks?", { count: ids.length })}</AlertDialogTitle>
+          <AlertDialogTitle>{t("Delete {count} selected hunts?", { count: ids.length })}</AlertDialogTitle>
           <AlertDialogDescription>
             {t(
-              "The execution records and exploration graphs of these tasks will be permanently deleted; the cleanup options below apply to all selected tasks.",
+              "The execution records and exploration graphs of these hunts will be permanently deleted; the cleanup options below apply to all selected hunts.",
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -2447,7 +2447,7 @@ function BulkDeleteTasksDialog({
             {deleting && <Spinner data-icon="inline-start" />}
             {deleting
               ? t("Deleting {done}/{total}", { done, total: ids.length })
-              : t("Delete {count} tasks", { count: ids.length })}
+              : t("Delete {count} hunts", { count: ids.length })}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -2499,14 +2499,14 @@ function SourceTaskPicker({
           id="source-tasks"
           placeholder={
             atLimit
-              ? t("Link up to {count} tasks", { count: MAX_SOURCE_TASKS })
-              : t("Search task ID, description, or goal")
+              ? t("Link up to {count} hunts", { count: MAX_SOURCE_TASKS })
+              : t("Search hunt ID, description, or goal")
           }
           disabled={atLimit}
         />
       </ComboboxChips>
       <ComboboxContent portalContainer={portalContainer}>
-        <ComboboxEmpty>{t("No matching tasks")}</ComboboxEmpty>
+        <ComboboxEmpty>{t("No matching hunts")}</ComboboxEmpty>
         <ComboboxList>
           {(taskID) => {
             const task = tasksByID.get(taskID);
@@ -2515,7 +2515,7 @@ function SourceTaskPicker({
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-sm">
-                      #{taskID} · {task?.description ?? t("Unknown task")}
+                      #{taskID} · {task?.description ?? t("Unknown hunt")}
                     </p>
                     {task?.goal && <p className="truncate text-muted-foreground text-xs">{task.goal}</p>}
                   </div>
@@ -2775,7 +2775,7 @@ function CategoryDropTarget({
     >
       <span className="block truncate font-medium text-sm">{name}</span>
       <span className="block truncate text-muted-foreground text-xs">
-        {isOver ? t("Release to move") : t("{count} tasks", { count })}
+        {isOver ? t("Release to move") : t("{count} hunts", { count })}
       </span>
     </button>
   );
@@ -2801,8 +2801,8 @@ function DraggableCategoryTask({ task, disabled, moving }: { task: Task; disable
             disabled={disabled}
             {...listeners}
             {...attributes}
-            aria-label={t("Drag task #{id}", { id: task.id })}
-            title={t("Drag task")}
+            aria-label={t("Drag hunt #{id}", { id: task.id })}
+            title={t("Drag hunt")}
           >
             <GripVerticalIcon />
           </Button>
@@ -2811,7 +2811,7 @@ function DraggableCategoryTask({ task, disabled, moving }: { task: Task; disable
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0">
           <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`} className="truncate hover:underline">
-            {task.name?.trim() || task.description || t("Task #{id}", { id: task.id })}
+            {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
           </Link>
         </ItemTitle>
         <ItemDescription className="line-clamp-1">
@@ -2833,7 +2833,7 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
       </ItemMedia>
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0 truncate">
-          {task.name?.trim() || task.description || t("Task #{id}", { id: task.id })}
+          {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
         </ItemTitle>
         <ItemDescription className="line-clamp-1">#{task.id}</ItemDescription>
       </ItemContent>
@@ -2933,7 +2933,7 @@ function CategoryManagementSheet({
       const next = categories.find((category) => category.id !== deletedID);
       if (next) dispatch({ type: "viewSelected", view: next.id, draftName: next.name });
       else dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
-      toast.success(t("Category deleted; its tasks moved to Uncategorized"));
+      toast.success(t("Category deleted; its hunts moved to Uncategorized"));
       dispatch({ type: "deleteDialogOpenChanged", open: false });
       onChanged();
     } catch (error) {
@@ -2958,10 +2958,10 @@ function CategoryManagementSheet({
       await api.updateTaskCategory(task.id, category?.id);
       onTaskMoved(task.id, category);
       toast.success(
-        t('Task #{id} moved to "{category}"', { id: task.id, category: category?.name ?? t("Uncategorized") }),
+        t('Hunt #{id} moved to "{category}"', { id: task.id, category: category?.name ?? t("Uncategorized") }),
       );
     } catch (error) {
-      toast.error(t("Failed to move task: {error}", { error: (error as Error).message }));
+      toast.error(t("Failed to move hunt: {error}", { error: (error as Error).message }));
     } finally {
       dispatch({ type: "dragChanged", patch: { movingTaskID: null } });
     }
@@ -2998,10 +2998,10 @@ function CategoryManagementSheet({
         </SheetTrigger>
         <SheetContent className="grid h-full w-full! max-w-none! grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:w-[48rem]! sm:max-w-[48rem]!">
           <SheetHeader className="border-b px-6 py-5">
-            <SheetTitle>{t("Task category management")}</SheetTitle>
+            <SheetTitle>{t("Hunt category management")}</SheetTitle>
             <SheetDescription>
               {t(
-                "Categories are used for task filtering and archiving; edits never affect task execution, and deletion moves tasks to Uncategorized.",
+                "Categories are used for hunt filtering and archiving; edits never affect hunt execution, and deletion moves hunts to Uncategorized.",
               )}
             </SheetDescription>
           </SheetHeader>
@@ -3070,12 +3070,12 @@ function CategoryManagementSheet({
                       <FieldDescription>
                         {selectedCategory
                           ? t(
-                              "{count} tasks currently use this category. Renaming updates the task list accordingly.",
+                              "{count} hunts currently use this category. Renaming updates the hunt list accordingly.",
                               {
                                 count: selectedCategory.task_count,
                               },
                             )
-                          : t("Once created, it is usable in the create-task form and task list filters.")}
+                          : t("Once created, it is usable in the create-hunt form and hunt list filters.")}
                       </FieldDescription>
                     </Field>
                   )}
@@ -3083,11 +3083,11 @@ function CategoryManagementSheet({
                     <Field>
                       <div className="flex flex-wrap items-end justify-between gap-2">
                         <div className="flex min-w-0 flex-col gap-1">
-                          <FieldLabel>{selectedCategory ? t("Category tasks") : t("Uncategorized tasks")}</FieldLabel>
+                          <FieldLabel>{selectedCategory ? t("Category hunts") : t("Uncategorized hunts")}</FieldLabel>
                           <FieldDescription>
                             {selectedCategory
-                              ? t("This category contains {count} tasks.", { count: visibleTasks.length })
-                              : t("{count} tasks are not yet categorized.", { count: visibleTasks.length })}
+                              ? t("This category contains {count} hunts.", { count: visibleTasks.length })
+                              : t("{count} hunts are not yet categorized.", { count: visibleTasks.length })}
                           </FieldDescription>
                         </div>
                       </div>
@@ -3095,9 +3095,9 @@ function CategoryManagementSheet({
                         <Empty className="min-h-36 border">
                           <EmptyHeader>
                             <EmptyTitle>
-                              {selectedCategory ? t("No tasks in this category") : t("No uncategorized tasks")}
+                              {selectedCategory ? t("No hunts in this category") : t("No uncategorized hunts")}
                             </EmptyTitle>
-                            <EmptyDescription>{t("Content appears here once tasks are assigned.")}</EmptyDescription>
+                            <EmptyDescription>{t("Content appears here once hunts are assigned.")}</EmptyDescription>
                           </EmptyHeader>
                         </Empty>
                       ) : (
@@ -3159,7 +3159,7 @@ function CategoryManagementSheet({
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t(
-                'After the category is deleted, its {count} tasks move to "Uncategorized" automatically; task data is not deleted.',
+                'After the category is deleted, its {count} hunts move to "Uncategorized" automatically; hunt data is not deleted.',
                 { count: selectedCategory?.task_count ?? 0 },
               )}
             </AlertDialogDescription>
@@ -3317,7 +3317,7 @@ function CreateTaskSheet({
     dispatch({ type: "request/started", key: "create" });
     try {
       const created = await api.createHuntTask(input);
-      toast.success(t("Task created"));
+      toast.success(t("Hunt created"));
       dispatchProgram({ type: "taskCreated" });
       dispatch({ type: "openChanged", open: false });
       onCreated();
@@ -3336,7 +3336,7 @@ function CreateTaskSheet({
       return;
     }
     if (sourceTaskIDs.length > MAX_SOURCE_TASKS) {
-      toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
+      toast.error(t("Link up to {count} source hunts", { count: MAX_SOURCE_TASKS }));
       return;
     }
     dispatch({ type: "request/started", key: "create" });
@@ -3372,7 +3372,7 @@ function CreateTaskSheet({
           }))
           .filter((c) => c.domain !== "" && c.username !== ""),
       });
-      toast.success(t("Task created"));
+      toast.success(t("Hunt created"));
       dispatch({ type: "taskCreated" });
       draftIdRef.current = "";
       onCreated();
@@ -3387,7 +3387,7 @@ function CreateTaskSheet({
     <Sheet open={open} onOpenChange={(nextOpen) => dispatch({ type: "openChanged", open: nextOpen })}>
       <SheetTrigger asChild>
         <Button size="sm">
-          <PlusIcon /> {t("New task")}
+          <PlusIcon /> {t("New hunt")}
         </Button>
       </SheetTrigger>
       {/* A 45vw-wide right drawer: full-height and scrollable, so long forms are no longer bound by dialog height. Narrow screens fall back to full width.
@@ -3398,7 +3398,7 @@ function CreateTaskSheet({
         className="w-full! max-w-none! gap-0 p-0 sm:w-[45vw]! sm:max-w-[45vw]!"
       >
         <SheetHeader className="border-b p-6">
-          <SheetTitle>{t("New task")}</SheetTitle>
+          <SheetTitle>{t("New hunt")}</SheetTitle>
           <SheetDescription>
             {t("Fill in the test target and goal; advanced parameters can be expanded as needed.")}
           </SheetDescription>
@@ -3447,13 +3447,13 @@ function CreateTaskSheet({
               <Label htmlFor="name">{t("Name (optional)")}</Label>
               <Input
                 id="name"
-                placeholder={t("A recognizable name for the task, e.g. Acme website penetration test")}
+                placeholder={t("A name you recognize, e.g. Acme shop: access control")}
                 value={name}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />
             </div>
             <Field>
-              <FieldLabel htmlFor="task-category">{t("Task category")}</FieldLabel>
+              <FieldLabel htmlFor="task-category">{t("Hunt category")}</FieldLabel>
               <CategoryPicker
                 categories={categories}
                 value={categoryID}
@@ -3463,7 +3463,7 @@ function CreateTaskSheet({
               />
               <FieldDescription>
                 {t(
-                  "Optional, single category; used for task list filtering and archiving, never affecting agent execution.",
+                  "Optional, single category; used for hunt list filtering and archiving, never affecting agent execution.",
                 )}
               </FieldDescription>
             </Field>
@@ -3522,7 +3522,7 @@ function CreateTaskSheet({
               />
             </div>
             <Field>
-              <FieldLabel htmlFor="source-tasks">{t("Linked tasks")}</FieldLabel>
+              <FieldLabel htmlFor="source-tasks">{t("Linked hunts")}</FieldLabel>
               <SourceTaskPicker
                 tasks={tasks}
                 value={sourceTaskIDs}
@@ -3531,7 +3531,7 @@ function CreateTaskSheet({
               />
               <FieldDescription>
                 {t(
-                  "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",
+                  "Link up to {count} hunts. Live, read-only inheritance of the selected hunts' persistent blackboards, asset scope, and related traffic; the new hunt writes to its own blackboard.",
                   { count: MAX_SOURCE_TASKS },
                 )}
               </FieldDescription>
@@ -3546,13 +3546,13 @@ function CreateTaskSheet({
               />
               <FieldDescription>
                 {t(
-                  'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
+                  'When the hunt is created, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
                 )}
               </FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="task-intercept-rules">
-                {t("Task-level asset intercept / allow rules (optional)")}
+                {t("Hunt-level asset intercept / allow rules (optional)")}
               </FieldLabel>
               <AssetInterceptRulesEditor
                 value={interceptRules}
@@ -3560,7 +3560,7 @@ function CreateTaskSheet({
               />
               <FieldDescription>
                 {t(
-                  'Applies to this task only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active. Assets are always checked, but outbound network targets are checked only while the task\'s target gate is on (Advanced settings).',
+                  'Applies to this hunt only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this hunt, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active. Assets are always checked, but outbound network targets are checked only while the hunt\'s target gate is on (Advanced settings).',
                 )}
               </FieldDescription>
             </Field>
@@ -3640,7 +3640,7 @@ function CreateTaskSheet({
               </div>
               <FieldDescription>
                 {t(
-                  "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
+                  "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the hunt.",
                 )}
               </FieldDescription>
             </Field>
@@ -3656,7 +3656,7 @@ function CreateTaskSheet({
               </CollapsibleTrigger>
               <CollapsibleContent className="grid gap-5 pt-5">
                 <div className="grid gap-2">
-                  <Label htmlFor="timeout-min">{t("Task timeout (minutes, optional)")}</Label>
+                  <Label htmlFor="timeout-min">{t("Hunt timeout (minutes, optional)")}</Label>
                   <Input
                     id="timeout-min"
                     type="number"
@@ -3668,7 +3668,7 @@ function CreateTaskSheet({
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      "When the time is up, a graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) and the task enters the timeout terminal state.",
+                      "When the time is up, a graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) and the hunt enters the timeout terminal state.",
                     )}
                   </p>
                 </div>
@@ -3685,7 +3685,7 @@ function CreateTaskSheet({
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      "When this much time has passed since the last planning round ended or the task started, with no triggers in between, a planning round fires automatically (deadlock backstop + wakes supervision of running workers). Minimum 10 minutes.",
+                      "When this much time has passed since the last planning round ended or the hunt started, with no triggers in between, a planning round fires automatically (deadlock backstop + wakes supervision of running workers). Minimum 10 minutes.",
                     )}
                   </p>
                 </div>
@@ -3720,7 +3720,7 @@ function CreateTaskSheet({
                   </p>
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor="task-mode">{t("Task mode")}</Label>
+                  <Label htmlFor="task-mode">{t("Hunt mode")}</Label>
                   <NativeSelect
                     id="task-mode"
                     className="w-80"
@@ -3778,20 +3778,20 @@ function CreateTaskSheet({
                       })
                     }
                   >
-                    <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
+                    <NativeSelectOption value="auto">{t("Auto (on when the hunt is scoped)")}</NativeSelectOption>
                     <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
                     <NativeSelectOption value="off">{t("Off (no target approvals)")}</NativeSelectOption>
                   </NativeSelect>
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
+                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the hunt links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the hunt overview.',
                     )}
                   </p>
                   {targetGateMode === "off" &&
                     interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
                         {t(
-                          "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
+                          "The gate is off and this hunt has block rules: they will be stored but never evaluated for network targets.",
                         )}
                       </p>
                     )}
@@ -3808,7 +3808,7 @@ function CreateTaskSheet({
                   </div>
                   <p id="task-turbo-note" className="text-muted-foreground text-xs">
                     {t(
-                      "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.",
+                      "Off by default. While on, approval requests of this hunt are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the hunt overview.",
                     )}
                   </p>
                 </div>

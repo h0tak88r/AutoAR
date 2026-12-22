@@ -1356,7 +1356,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(taskParam)
 	if t == nil {
 		if taskParam != "" && taskParam != "active" {
-			writeErr(w, 404, "task not found")
+			writeErr(w, 404, "hunt not found")
 			return
 		}
 		writeJSON(w, 200, out) // no task selected: only global fields
@@ -1500,7 +1500,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.m.SetActive(req.ID) {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
@@ -1519,7 +1519,7 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	var req struct {
@@ -1547,11 +1547,11 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 func (s *Server) controlIntent(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "task is being deleted; cannot control intents")
+		writeErr(w, 409, "hunt is being deleted; cannot control intents")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -1599,7 +1599,7 @@ func restoreRerunIntent(t *Task, before *db.Node) error {
 func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	iid, err := strconv.ParseInt(r.PathValue("iid"), 10, 64)
@@ -1608,7 +1608,7 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "task is being deleted; cannot rerun intents")
+		writeErr(w, 409, "hunt is being deleted; cannot rerun intents")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -1643,11 +1643,11 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "task is being deleted; cannot rerun intents")
+		writeErr(w, 409, "hunt is being deleted; cannot rerun intents")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -2101,7 +2101,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
-		req.Description = "Unnamed task"
+		req.Description = "Unnamed hunt"
 	}
 	if len(req.LLMProfileIDs) == 0 && req.LLMProfileID != nil {
 		req.LLMProfileIDs = []int64{*req.LLMProfileID}
@@ -2118,7 +2118,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		req.TimeoutSeconds = 0
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
-		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
+		writeErr(w, 400, fmt.Sprintf("at most %d source hunts may be selected", db.MaxTaskSourceCount))
 		return
 	}
 	sourceIDs := make([]int64, 0, len(req.SourceTaskIDs))
@@ -2126,11 +2126,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	for _, raw := range req.SourceTaskIDs {
 		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 		if err != nil || id <= 0 || seenSources[id] {
-			writeErr(w, 400, "invalid or duplicate source task id")
+			writeErr(w, 400, "invalid or duplicate source hunt id")
 			return
 		}
 		if _, ok := s.m.Task(strconv.FormatInt(id, 10)); !ok {
-			writeErr(w, 400, fmt.Sprintf("source task #%d not found", id))
+			writeErr(w, 400, fmt.Sprintf("source hunt #%d not found", id))
 			return
 		}
 		seenSources[id] = true
@@ -2168,7 +2168,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
-			writeErr(w, 400, "task category not found or invalid")
+			writeErr(w, 400, "hunt category not found or invalid")
 			return
 		}
 		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
@@ -2210,7 +2210,7 @@ func (s *Server) validateTaskProfileIDs(ids []int64) error {
 func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	// Any lifecycle state (including terminal) may edit the chain: after the task ends, main-agent conversations still run on it,
@@ -2411,7 +2411,7 @@ func (s *Server) seedFirstIntent(t *Task) {
 func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
@@ -2449,7 +2449,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2489,7 +2489,7 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskCoverageGraph(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2511,7 +2511,7 @@ func (s *Server) taskCoverageGraph(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskAssetRefs(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	assetID, _ := strconv.ParseInt(r.URL.Query().Get("asset_id"), 10, 64)
@@ -2545,7 +2545,7 @@ func (s *Server) taskAssetRefs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2576,7 +2576,7 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2605,7 +2605,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	as := s.m.Assets()
@@ -2810,12 +2810,12 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	if contextTaskID := strings.TrimSpace(r.URL.Query().Get("context_task")); contextTaskID != "" {
 		contextTask := s.m.ResolveTask(contextTaskID)
 		if contextTask == nil {
-			writeErr(w, 404, "context task not found")
+			writeErr(w, 404, "context hunt not found")
 			return
 		}
 		sourceTaskID, inherited, allowed := findingProvenanceInTask(contextTask, f.TaskID)
 		if !allowed {
-			writeErr(w, 404, "finding not available in task context")
+			writeErr(w, 404, "finding not available in hunt context")
 			return
 		}
 		dto.SourceTaskID = sourceTaskID
@@ -3585,7 +3585,7 @@ func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.Explora
 func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	q := r.URL.Query()
@@ -3855,7 +3855,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	live := s.streamSession(r) // checked again on every event and keep-alive
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -3969,7 +3969,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
-		writeErr(w, 404, "no task")
+		writeErr(w, 404, "no hunt")
 		return
 	}
 	seq, _ := strconv.ParseInt(r.PathValue("seq"), 10, 64)
@@ -4830,7 +4830,7 @@ func (s *Server) testGlobalProxy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	list, err := t.Store.ListMainSessions()
@@ -4851,11 +4851,11 @@ func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	if s.engine.IsDeleting(t.ID) {
-		writeErr(w, 409, "task is being deleted; cannot create a new session")
+		writeErr(w, 409, "hunt is being deleted; cannot create a new session")
 		return
 	}
 	m, err := t.Store.NewMainSession()
@@ -4869,7 +4869,7 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
-		writeErr(w, 404, "no active task")
+		writeErr(w, 404, "no active hunt")
 		return
 	}
 	if s.engine.IsDeleting(t.ID) {
@@ -4920,7 +4920,7 @@ type taskChatTurn struct {
 }
 
 var (
-	errTaskChatDeleting = errors.New("task is being deleted; cannot send a new message")
+	errTaskChatDeleting = errors.New("hunt is being deleted; cannot send a new message")
 	errTaskChatBusy     = errors.New("the main agent is still processing the previous message, please wait")
 )
 
@@ -5066,7 +5066,7 @@ func (s *Server) finishTaskChat(taskID string, cancel context.CancelCauseFunc) {
 func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.PathValue("id"))
 	if t == nil {
-		writeErr(w, http.StatusNotFound, "task not found")
+		writeErr(w, http.StatusNotFound, "hunt not found")
 		return
 	}
 	s.chatMu.Lock()
@@ -5081,7 +5081,7 @@ func (s *Server) taskChatStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.PathValue("id"))
 	if t == nil {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	if !s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser) {
@@ -5129,7 +5129,7 @@ func reportTitle(t *Task) string {
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
-		writeErr(w, 404, "no active task")
+		writeErr(w, 404, "no active hunt")
 		return
 	}
 	findings, err := t.Store.ListAllByKind(db.KindFinding, 1000) // pure vulnerabilities (facts are a separate KindFact and never enter the report)
@@ -5240,7 +5240,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	t, ok := s.m.Task(id)
 	if !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	var req struct {
@@ -5255,16 +5255,16 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isTerminalStatus(s.resolvedTaskStatus(t)) {
-		writeErr(w, 409, "cannot extend a terminal task")
+		writeErr(w, 409, "cannot extend a terminal hunt")
 		return
 	}
 	if t.TimeoutSeconds <= 0 {
-		writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
+		writeErr(w, 409, "hunt has no timeout configured (timeout_seconds=0); cannot extend an unbounded hunt")
 		return
 	}
 	if s.engine != nil {
 		if !s.engine.beginTaskOperation(id) {
-			writeErr(w, 409, "task is being deleted")
+			writeErr(w, 409, "hunt is being deleted")
 			return
 		}
 		defer s.engine.decInflight(id)
@@ -5279,7 +5279,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",
-			Summary: fmt.Sprintf("Task timeout extended by +%ds (total budget=%ds)", req.Seconds, newTimeout),
+			Summary: fmt.Sprintf("Hunt timeout extended by +%ds (total budget=%ds)", req.Seconds, newTimeout),
 		})
 	}
 	var remS int64

@@ -668,7 +668,7 @@ export default function NotifyPage() {
                     </p>
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="n-tasks">{t("Restrict to task IDs")}</Label>
+                    <Label htmlFor="n-tasks">{t("Restrict to hunt IDs")}</Label>
                     <Input
                       id="n-tasks"
                       placeholder="1, 2, 3"
@@ -685,7 +685,7 @@ export default function NotifyPage() {
                       onChange={(e) => setF({ assetIDsText: e.target.value })}
                     />
                     <p className="text-muted-foreground text-xs">
-                      {t("Empty task/asset = no restriction; when filled, the finding must intersect them.")}
+                      {t("Empty hunt/asset = no restriction; when filled, the finding must intersect them.")}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 text-sm">

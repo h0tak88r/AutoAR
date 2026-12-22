@@ -45,7 +45,7 @@ const toolLull = 15 * time.Minute
 func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil || t.Store == nil {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	models, err := s.m.PG().LastModels(t.Store.ID())
@@ -243,7 +243,7 @@ func (s *Server) answeredModel(w http.ResponseWriter, r *http.Request) {
 	if task := r.URL.Query().Get("task"); task != "" {
 		t := s.m.ResolveTask(task)
 		if t == nil || t.Store == nil {
-			writeErr(w, 404, "task not found")
+			writeErr(w, 404, "hunt not found")
 			return
 		}
 		session = "exp" + strconv.FormatInt(t.Store.ID(), 10) + "-" + session

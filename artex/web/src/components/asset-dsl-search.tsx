@@ -170,7 +170,7 @@ const DSL_FIELDS: { name: string; desc: string; ops: { op: string; desc: string 
     ],
   },
   { name: "company_id", desc: t("Owning company ID (integer)"), ops: [{ op: "==", desc: t("equals") }] },
-  { name: "task_id", desc: t("Source task ID (integer)"), ops: [{ op: "==", desc: t("equals") }] },
+  { name: "task_id", desc: t("Source hunt ID (integer)"), ops: [{ op: "==", desc: t("equals") }] },
 ];
 
 const LOGIC_OPS = [

@@ -23,7 +23,7 @@ export function roleName(role: string): string {
 
 // What an agent thinks about while it waits for its model.
 const roleThoughts: Record<string, string> = {
-  goals: t("Splitting the task into goals"),
+  goals: t("Splitting the hunt into goals"),
   planner: t("Planning the next steps"),
   dreamer: t("Looking for new ideas to test"),
   judge: t("Checking whether a command may run"),

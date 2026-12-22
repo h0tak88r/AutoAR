@@ -202,10 +202,10 @@ function TaskTemplateManager({
       <Sheet open={open} onOpenChange={changeOpen}>
         <SheetContent className="grid h-full w-full! max-w-none! grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:w-[48rem]! sm:max-w-[48rem]!">
           <SheetHeader className="border-b px-6 py-5">
-            <SheetTitle>{t("Task template management")}</SheetTitle>
+            <SheetTitle>{t("Hunt template management")}</SheetTitle>
             <SheetDescription>
               {t(
-                "Templates store the description, goal, category, and task-level intercept/allow rules; edits do not affect already-created tasks.",
+                "Templates store the description, goal, category, and hunt-level intercept/allow rules; edits do not affect already-created hunts.",
               )}
             </SheetDescription>
           </SheetHeader>
@@ -265,12 +265,12 @@ function TaskTemplateManager({
                     id="task-template-goal"
                     className="min-h-28"
                     value={draft.goal}
-                    placeholder={t("Goals the task needs to achieve")}
+                    placeholder={t("Goals the hunt needs to achieve")}
                     onChange={(event) => dispatch({ type: "draftChanged", patch: { goal: event.target.value } })}
                   />
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="task-template-category">{t("Task category")}</FieldLabel>
+                  <FieldLabel htmlFor="task-template-category">{t("Hunt category")}</FieldLabel>
                   <NativeSelect
                     id="task-template-category"
                     className="w-full"
@@ -294,14 +294,14 @@ function TaskTemplateManager({
                   </FieldDescription>
                 </Field>
                 <Field>
-                  <FieldLabel>{t("Task-level intercept / allow rules")}</FieldLabel>
+                  <FieldLabel>{t("Hunt-level intercept / allow rules")}</FieldLabel>
                   <AssetInterceptRulesEditor
                     value={draft.interceptRules}
                     onChange={(rules) => dispatch({ type: "draftChanged", patch: { interceptRules: rules } })}
                   />
                   <FieldDescription>
                     {t(
-                      "These task-level rules are prefilled when the template is applied (intercept/allow, effective only for new tasks, never global).",
+                      "These hunt-level rules are prefilled when the template is applied (intercept/allow, effective only for new hunts, never global).",
                     )}
                   </FieldDescription>
                 </Field>
@@ -340,7 +340,7 @@ function TaskTemplateManager({
               {t('Delete template "{name}"?', { name: draft.name || t("Untitled template") })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("Tasks already created from this template are not affected.")}
+              {t("Hunts already created from this template are not affected.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -443,14 +443,14 @@ export function TaskTemplateControls({
     if (selectedTemplateID === id) onSelectedTemplateIDChange(null);
   };
 
-  let pickerPlaceholder = loading ? t("Loading templates") : t("No task templates yet");
-  if (!loading && templates.length > 0) pickerPlaceholder = t("Search and select a task template");
+  let pickerPlaceholder = loading ? t("Loading templates") : t("No hunt templates yet");
+  if (!loading && templates.length > 0) pickerPlaceholder = t("Search and select a hunt template");
 
   return (
     <>
       <Field>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <FieldLabel htmlFor="task-template-picker">{t("Task template")}</FieldLabel>
+          <FieldLabel htmlFor="task-template-picker">{t("Hunt template")}</FieldLabel>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -518,7 +518,7 @@ export function TaskTemplateControls({
         </Combobox>
         <FieldDescription>
           {t(
-            "Selecting copies the template's description, goal, category, and task-level rules; no link to the template is kept.",
+            "Selecting copies the template's description, goal, category, and hunt-level rules; no link to the template is kept.",
           )}
         </FieldDescription>
       </Field>

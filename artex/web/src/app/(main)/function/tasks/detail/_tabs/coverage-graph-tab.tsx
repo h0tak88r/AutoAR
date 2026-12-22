@@ -650,7 +650,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             </span>
           ) : (
             <span className="text-muted-foreground">
-              {loading ? t("Loading…") : t("No in-scope assets yet (anchor the task scope first)")}
+              {loading ? t("Loading…") : t("No in-scope assets yet (anchor the hunt scope first)")}
             </span>
           )}
           <Button variant="ghost" size="icon" className="size-6" onClick={fetchGraph} title={t("Refresh")}>

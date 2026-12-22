@@ -95,13 +95,13 @@ func TestChatBridgeTaskCommands(t *testing.T) {
 
 	// Selecting is stored per chat and shown by /task and /tasks.
 	got := runBridgeCommand(t, s, "task", "#"+task.ID)
-	if !strings.Contains(got, "Selected task #"+task.ID) || !strings.Contains(got, "main agent") {
+	if !strings.Contains(got, "Selected hunt #"+task.ID) || !strings.Contains(got, "main agent") {
 		t.Fatalf("/task id = %q", got)
 	}
 	if sel, err := s.m.PG().ChatBridgeTask(ctx, fakeBridgeKind, "100"); err != nil || sel != task.ID {
 		t.Fatalf("stored selection = %q, %v", sel, err)
 	}
-	if got := runBridgeCommand(t, s, "task", ""); !strings.Contains(got, "Selected task #"+task.ID) {
+	if got := runBridgeCommand(t, s, "task", ""); !strings.Contains(got, "Selected hunt #"+task.ID) {
 		t.Fatalf("/task = %q", got)
 	}
 	if got := runBridgeCommand(t, s, "tasks", ""); !strings.Contains(got, "#"+task.ID+" ") || !strings.Contains(got, "(selected)") {
@@ -232,7 +232,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	// A turn that ended without an answer gets a fixed reason, not the error.
 	fake.sent = nil
 	s.bridgeRelayAnswer(req, task.ID, "", agent.AbortChatPausedWithTask)
-	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "the task was paused") {
+	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "the hunt was paused") {
 		t.Fatalf("paused relay = %q", got)
 	}
 

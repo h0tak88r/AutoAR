@@ -123,8 +123,8 @@ const MaxTaskCompanyCount = 32
 const taskCompanyAssetSource = "company"
 
 var (
-	ErrTaskCompanyIDsInvalid = errors.New("invalid task company ids")
-	ErrTaskCompanyNotFound   = errors.New("task company not found")
+	ErrTaskCompanyIDsInvalid = errors.New("invalid hunt company ids")
+	ErrTaskCompanyNotFound   = errors.New("hunt company not found")
 )
 
 // NormalizeTaskCompanyIDs validates IDs and removes duplicates while retaining
@@ -233,7 +233,7 @@ type TaskCreateOptions struct {
 // and the ordered task LLM chain in one transaction.
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
-		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
+		return nil, fmt.Errorf("too many source hunts: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
 	companyIDs, err := NormalizeTaskCompanyIDs(opts.CompanyIDs)
 	if err != nil {
@@ -520,7 +520,7 @@ func insertTaskRelations(tx *sql.Tx, taskID int64, sourceIDs []int64) error {
 	seen := map[int64]bool{}
 	for _, sourceID := range sourceIDs {
 		if sourceID <= 0 || sourceID == taskID || seen[sourceID] {
-			return fmt.Errorf("invalid or duplicate source task id %d", sourceID)
+			return fmt.Errorf("invalid or duplicate source hunt id %d", sourceID)
 		}
 		seen[sourceID] = true
 		res, err := tx.Exec(`INSERT INTO task_relations(task_id, source_task_id)
@@ -529,7 +529,7 @@ SELECT $1, id FROM tasks WHERE id=$2 AND deleted_at IS NULL`, taskID, sourceID)
 			return err
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
-			return fmt.Errorf("source task %d not found", sourceID)
+			return fmt.Errorf("source hunt %d not found", sourceID)
 		}
 	}
 	return nil

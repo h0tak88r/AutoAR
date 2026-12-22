@@ -413,7 +413,7 @@ func EvaluateAssetGate(blockRules, allowRules []AssetInterceptRule, domains, ips
 	}
 	if hasEnabledRule(allowRules) {
 		if _, _, ok := MatchAssetInterceptRules(allowRules, domains, ips, urls); !ok {
-			return AssetGateDecision{Allowed: false, Reason: "Not in the task's allowed (whitelist) scope; testing is not permitted"}
+			return AssetGateDecision{Allowed: false, Reason: "Not in the hunt's allowed (whitelist) scope; testing is not permitted"}
 		}
 	}
 	return AssetGateDecision{Allowed: true}

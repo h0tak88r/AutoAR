@@ -233,7 +233,7 @@ function PoolSheet({
                   <Label className="text-sm">{t("Also fall back when a pinned config fails")}</Label>
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      "Off by default: when an Agent or task pins a config, only that config is used and a failure stays a failure (no silent switch to another model). When enabled, a failing pinned config also falls back to the pool chain below.",
+                      "Off by default: when an Agent or hunt pins a config, only that config is used and a failure stays a failure (no silent switch to another model). When enabled, a failing pinned config also falls back to the pool chain below.",
                     )}
                   </p>
                 </div>
@@ -333,7 +333,7 @@ function PoolSheet({
 
               <div className="rounded-lg border border-dashed p-3 text-muted-foreground text-xs leading-relaxed">
                 {t(
-                  "The active profile is always first; the rest follow priority from high to low (set per profile). After a failure a profile enters a cooldown (60s → 5min → 30min), is skipped while cooling down, and switches back automatically once recovered. Profiles whose context window cannot fit the current request are skipped. Agents and tasks with a pinned model do not join the pool by default.",
+                  "The active profile is always first; the rest follow priority from high to low (set per profile). After a failure a profile enters a cooldown (60s → 5min → 30min), is skipped while cooling down, and switches back automatically once recovered. Profiles whose context window cannot fit the current request are skipped. Agents and hunts with a pinned model do not join the pool by default.",
                 )}
               </div>
             </>
@@ -1076,7 +1076,7 @@ function ProfileSheet({
                 <Label className="text-sm">{t("Excluded from pool")}</Label>
                 <p className="text-muted-foreground text-xs">
                   {t(
-                    "When enabled, this profile is never used as a failover target (Agents / tasks can still pin it explicitly). Suited to expensive profiles reserved for one specific Agent that should not be burned through by other agents' failures.",
+                    "When enabled, this profile is never used as a failover target (Agents / hunts can still pin it explicitly). Suited to expensive profiles reserved for one specific Agent that should not be burned through by other agents' failures.",
                   )}
                 </p>
               </div>

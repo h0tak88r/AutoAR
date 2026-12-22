@@ -27,20 +27,20 @@ func Causef(code, short, format string, args ...any) *AbortCause {
 
 var (
 	// Task-level execution context.
-	AbortPausedByUser = cause("paused_by_user", "The user paused the task",
-		"The user paused the task via the task control API (POST /api/tasks/{id}/control, action=pause). This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are re-claimed and executed from scratch after the task resumes")
-	AbortPausedByOrchestrator = cause("paused_by_orchestrator", "The orchestrating agent paused the task",
-		"The orchestrating agent called the pause_task tool to pause this task. This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are executed again after resuming")
+	AbortPausedByUser = cause("paused_by_user", "The user paused the hunt",
+		"The user paused the hunt via the hunt control API (POST /api/tasks/{id}/control, action=pause). This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are re-claimed and executed from scratch after the hunt resumes")
+	AbortPausedByOrchestrator = cause("paused_by_orchestrator", "The orchestrating agent paused the hunt",
+		"The orchestrating agent called the pause_task tool to pause this hunt. This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are executed again after resuming")
 	AbortSandboxUnavailable = cause("sandbox_unavailable", "The sandbox runner is unavailable",
-		"The required sandbox runner or Docker backend is unavailable. The task was paused without local execution fallback; running intents return to frontier(open) and can run again after the operator resumes the task")
-	AbortTaskDeleted = cause("task_deleted", "The task was deleted",
-		"The task is being deleted (DELETE /api/tasks/{id}); the deletion barrier has cancelled the task's running Planner, Worker, and main agent; this run's results will not be used")
+		"The required sandbox runner or Docker backend is unavailable. The hunt was paused without local execution fallback; running intents return to frontier(open) and can run again after the operator resumes the hunt")
+	AbortTaskDeleted = cause("task_deleted", "The hunt was deleted",
+		"The hunt is being deleted (DELETE /api/tasks/{id}); the deletion barrier has cancelled the hunt's running Planner, Worker, and main agent; this run's results will not be used")
 	AbortPausedOnReload = cause("paused_on_reload", "Restored the paused state on startup",
-		"On startup the backend restored the task pause from the state persisted in the database. This run was cancelled; normally no agent is running during the restore phase")
-	AbortGoalMet = cause("goal_met", "The planner judged the task goals met",
-		"The planner judged the task goals met and set the task to done, then cancelled the Workers still running; these intents are marked stopped, not failed")
-	AbortSettleDrainTimeout = cause("settle_drain_timeout", "Task timeout wrap-up wait expired",
-		"After the task hit timeout it waited for running Workers to wrap up gracefully, but the 90-second drain grace was still not enough, so a hard cancel was performed; intents are marked exhausted, and facts and assets already written during wrap-up are kept")
+		"On startup the backend restored the hunt pause from the state persisted in the database. This run was cancelled; normally no agent is running during the restore phase")
+	AbortGoalMet = cause("goal_met", "The planner judged the hunt goals met",
+		"The planner judged the hunt goals met and set the hunt to done, then cancelled the Workers still running; these intents are marked stopped, not failed")
+	AbortSettleDrainTimeout = cause("settle_drain_timeout", "Hunt timeout wrap-up wait expired",
+		"After the hunt hit timeout it waited for running Workers to wrap up gracefully, but the 90-second drain grace was still not enough, so a hard cancel was performed; intents are marked exhausted, and facts and assets already written during wrap-up are kept")
 
 	// Per-work context.
 	AbortKilledByPlanner = cause("killed_by_planner", "The planner terminated this intent",
@@ -55,14 +55,14 @@ var (
 		"The Worker finished normally, and the engine released its context resources in detachWork. This is not an interruption; if it appears in an interruption message, the cancel and finish events raced")
 	AbortOperatorHandoff = cause("operator_handoff", "Intent paused for operator input",
 		"The intent paused and handed off to the operator; waiting for the operator's reply to resume")
-	AbortPausedRaceGuard = cause("paused_race_guard", "Refused a new run while task is paused",
-		"While the task is paused, the engine refuses to issue a new execution context, preventing a race between claim and pause from letting a Worker keep starting; already-claimed intents return to frontier")
+	AbortPausedRaceGuard = cause("paused_race_guard", "Refused a new run while hunt is paused",
+		"While the hunt is paused, the engine refuses to issue a new execution context, preventing a race between claim and pause from letting a Worker keep starting; already-claimed intents return to frontier")
 
 	// Main Agent and standalone conversation contexts.
 	AbortChatStoppedByUser = cause("chat_stopped_by_user", "The user stopped this conversation turn",
 		"The user clicked stop, actively aborting this main agent or conversation agent run. Activity records already produced are kept, and you can continue sending the next message")
-	AbortChatPausedWithTask = cause("chat_paused_with_task", "Task pause aborted the main agent chat",
-		"When the user paused the task, the running main agent conversation was cancelled along with it. Activity records already produced are kept; this turn's messages are not automatically replayed after the task resumes")
+	AbortChatPausedWithTask = cause("chat_paused_with_task", "Hunt pause aborted the main agent chat",
+		"When the user paused the hunt, the running main agent conversation was cancelled along with it. Activity records already produced are kept; this turn's messages are not automatically replayed after the hunt resumes")
 	AbortChatTurnFinished = cause("chat_turn_finished", "Turn finished normally; context released",
 		"This conversation turn finished normally, and the server is releasing that turn's context resources. This is not an interruption; if it appears in an interruption message, the cancel and finish events raced")
 

@@ -108,7 +108,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 JOIN tasks child ON child.id=relation.task_id AND child.deleted_at IS NULL
 WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if err == nil {
-		return fmt.Errorf("%w: task %d", ErrTaskArchiveDependent, dependent)
+		return fmt.Errorf("%w: hunt %d", ErrTaskArchiveDependent, dependent)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -261,24 +261,24 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	// when the current instance still owns them; never recreate categories/profiles.
 	taskRows, err := decodeArchiveRows(snapshot.Tables["tasks"])
 	if err != nil || len(taskRows) != 1 {
-		return nil, fmt.Errorf("restore task row: expected one row: %w", err)
+		return nil, fmt.Errorf("restore hunt row: expected one row: %w", err)
 	}
 	taskRow := taskRows[0]
 	categoryID, _ := jsonInt64(taskRow["category_id"])
 	if categoryID > 0 && !rowExists(tx, "task_categories", categoryID) {
 		taskRow["category_id"] = nil
-		warnings = append(warnings, fmt.Sprintf("task category %d has been deleted; restored as uncategorized", categoryID))
+		warnings = append(warnings, fmt.Sprintf("hunt category %d has been deleted; restored as uncategorized", categoryID))
 	}
 	companyID, _ := jsonInt64(taskRow["company_id"])
 	if companyID > 0 && !rowExists(tx, "companies", companyID) {
 		taskRow["company_id"] = nil
-		warnings = append(warnings, fmt.Sprintf("task company %d has been deleted; company association skipped", companyID))
+		warnings = append(warnings, fmt.Sprintf("hunt company %d has been deleted; company association skipped", companyID))
 	}
 	for _, key := range []string{"llm_profile_id", "active_llm_profile_id"} {
 		profileID, _ := jsonInt64(taskRow[key])
 		if profileID > 0 && !rowExists(tx, "llm_profiles", profileID) {
 			taskRow[key] = nil
-			warnings = append(warnings, fmt.Sprintf("LLM profile %d has been deleted; removed from the task configuration", profileID))
+			warnings = append(warnings, fmt.Sprintf("LLM profile %d has been deleted; removed from the hunt configuration", profileID))
 		}
 	}
 	if err := restoreExplorationStub(tx, snapshot.Tables["explorations"], expID); err != nil {
@@ -717,7 +717,7 @@ func restoreTaskRelations(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]stri
 	for _, row := range rows {
 		sourceID, ok := jsonInt64(row["source_task_id"])
 		if !ok || !liveTaskExists(tx, sourceID) {
-			warnings = append(warnings, fmt.Sprintf("source task %d is unavailable; inheritance skipped", sourceID))
+			warnings = append(warnings, fmt.Sprintf("source hunt %d is unavailable; inheritance skipped", sourceID))
 			continue
 		}
 		created, _ := row["created_at"].(string)
@@ -806,11 +806,11 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 		if status, _ := row["status"].(string); status == "pending" {
 			row["status"] = "timeout"
 			row["decided_by"] = "system"
-			row["reason"] = "approval timed out while the task was archived"
+			row["reason"] = "approval timed out while the hunt was archived"
 			row["decided_at"] = time.Now().UTC()
 			if audit, ok := row["audit"].(map[string]any); ok {
 				audit["effective_action"] = "deny"
-				audit["decision_reason"] = "approval timed out while the task was archived"
+				audit["decision_reason"] = "approval timed out while the hunt was archived"
 				audit["execution_status"] = "not_executed"
 			}
 		} else if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
@@ -878,7 +878,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	var dependent int64
 	err = tx.QueryRow(`SELECT task_id FROM task_archives WHERE id<>$1 AND $2=ANY(source_task_ids) LIMIT 1`, archiveID, taskID).Scan(&dependent)
 	if err == nil {
-		return fmt.Errorf("%w: task %d", ErrTaskArchiveDeleteBlocked, dependent)
+		return fmt.Errorf("%w: hunt %d", ErrTaskArchiveDeleteBlocked, dependent)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err

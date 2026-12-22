@@ -800,7 +800,7 @@ export default function FindingsPage() {
       const result = await api.deepenFinding(deepenFinding.finding_id, deepen.description.trim());
       toast.success(
         result.queued
-          ? t("Deepen intent #{id} has entered the task queue", { id: result.intent_id })
+          ? t("Deepen intent #{id} has entered the hunt queue", { id: result.intent_id })
           : t("Created high-priority worker intent #{id}", { id: result.intent_id }),
       );
       refreshAfterMutation(deepenFinding);
@@ -882,7 +882,7 @@ export default function FindingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Findings")}</h1>
-          <p className="text-muted-foreground text-sm">{t("Cross-task vulnerability overview")}</p>
+          <p className="text-muted-foreground text-sm">{t("Cross-hunt vulnerability overview")}</p>
         </div>
         <Tabs
           value={view}
@@ -894,7 +894,7 @@ export default function FindingsPage() {
         >
           <TabsList>
             <TabsTrigger value="flat">{t("All findings")}</TabsTrigger>
-            <TabsTrigger value="grouped">{t("By task")}</TabsTrigger>
+            <TabsTrigger value="grouped">{t("By hunt")}</TabsTrigger>
             <TabsTrigger value="asset">{t("By asset")}</TabsTrigger>
           </TabsList>
         </Tabs>
@@ -1027,14 +1027,14 @@ export default function FindingsPage() {
 
           <Select value={task} onValueChange={(v) => dispatch({ type: "filterChanged", patch: { task: v } })}>
             <SelectTrigger size="sm" className="w-48">
-              <SelectValue placeholder={t("Task")} />
+              <SelectValue placeholder={t("Hunt")} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">{t("All tasks")}</SelectItem>
-              <SelectItem value={UNASSIGNED_TASK}>{t("Unlinked / task deleted")}</SelectItem>
+              <SelectItem value="all">{t("All hunts")}</SelectItem>
+              <SelectItem value={UNASSIGNED_TASK}>{t("Unlinked / hunt deleted")}</SelectItem>
               {(stats.tasks ?? []).map((option) => {
                 const id = String(option.id);
-                const label = option.name || option.description || t("Task #{id} (deleted)", { id });
+                const label = option.name || option.description || t("Hunt #{id} (deleted)", { id });
                 return (
                   <SelectItem key={id} value={id}>
                     <span className="flex w-full items-center gap-2">
@@ -1209,13 +1209,13 @@ export default function FindingsPage() {
                         <div className="flex min-w-0 flex-col gap-1">
                           <CardTitle className="truncate text-sm">
                             {group.task_id === null
-                              ? t("Unlinked / task deleted")
+                              ? t("Unlinked / hunt deleted")
                               : group.task_name
-                                ? t("{name} (task #{id})", { name: group.task_name, id: group.task_id })
-                                : t("Task #{id}", { id: group.task_id })}
+                                ? t("{name} (hunt #{id})", { name: group.task_name, id: group.task_id })
+                                : t("Hunt #{id}", { id: group.task_id })}
                           </CardTitle>
                           <CardDescription className="truncate" title={group.task_description}>
-                            {group.task_description || t("Source task unavailable")}
+                            {group.task_description || t("Source hunt unavailable")}
                           </CardDescription>
                         </div>
                       </button>
@@ -1238,7 +1238,7 @@ export default function FindingsPage() {
                           <Button size="icon-sm" variant="ghost" asChild>
                             <Link
                               href={`/function/tasks/detail?id=${group.task_id}`}
-                              aria-label={t("View task #{id}", { id: group.task_id })}
+                              aria-label={t("View hunt #{id}", { id: group.task_id })}
                             >
                               <ArrowUpRightIcon />
                             </Link>
@@ -1330,7 +1330,7 @@ export default function FindingsPage() {
             <DialogTitle>{t("Deepen exploitation")}</DialogTitle>
             <DialogDescription className="break-words">
               {t(
-                "A priority-10 worker intent will be created in the original task #{id} to run secondary verification based on this vulnerability:",
+                "A priority-10 worker intent will be created in the original hunt #{id} to run secondary verification based on this vulnerability:",
                 { id: deepenFinding?.task_id ?? "" },
               )}{" "}
               {deepenFinding?.name || deepenFinding?.vulnclass || deepenFinding?.summary}

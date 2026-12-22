@@ -253,7 +253,7 @@ export default function ChatBridgePage() {
             </div>
             <p className="text-muted-foreground text-xs">
               {t(
-                "Off: answers of the main agent are announced with a link, and unnamed tasks are listed as (unnamed). On: the bot also sends filtered excerpts of what agents and operators wrote. The filter masks common credential shapes but cannot catch every one.",
+                "Off: answers of the main agent are announced with a link, and unnamed hunts are listed as (unnamed). On: the bot also sends filtered excerpts of what agents and operators wrote. The filter masks common credential shapes but cannot catch every one.",
               )}
             </p>
           </div>
@@ -283,12 +283,12 @@ export default function ChatBridgePage() {
           </div>
           <p className="text-muted-foreground text-xs">
             {t(
-              "Commands: /tasks, /task <id>, /pause, /resume, /findings. Any other message goes to the main agent of the chat's selected task, in the same conversation as the web chat, and the chat is told when it answers.",
+              "Commands: /tasks, /task <id>, /pause, /resume, /findings. Any other message goes to the main agent of the chat's selected hunt, in the same conversation as the web chat, and the chat is told when it answers.",
             )}
           </p>
           <p className="text-muted-foreground text-xs">
             {t(
-              "Approval requests of a chat's selected task are sent there with Allow and Block buttons. Each button works once, only in that chat, and expires after 30 minutes.",
+              "Approval requests of a chat's selected hunt are sent there with Allow and Block buttons. Each button works once, only in that chat, and expires after 30 minutes.",
             )}
           </p>
           <p className="text-muted-foreground text-xs">

@@ -141,7 +141,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   let editorDescription = t(
     "Rotation changes apply to new worker intents. Profile changes apply to subsequent LLM calls; in-flight calls keep their provider. Saving resets exhausted profiles.",
   );
-  if (terminal) editorDescription = t("The task has ended; changes only affect subsequent main agent conversations.");
+  if (terminal) editorDescription = t("The hunt has ended; changes only affect subsequent main agent conversations.");
   let saveLabel = t("Save");
   if (exhausted) saveLabel = t("Save and reset");
   if (saving) saveLabel = t("Saving");
@@ -188,7 +188,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
         <Button
           size="sm"
           variant={exhausted ? "destructive" : "outline"}
-          aria-label={t("View or switch the task LLM config")}
+          aria-label={t("View or switch the hunt LLM config")}
           title={currentTitle}
         >
           <BrainIcon data-icon="inline-start" />
@@ -201,7 +201,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
       <PopoverContent ref={popoverContentRef} align="start" className="w-[min(28rem,calc(100vw-2rem))] gap-4 p-4">
         <PopoverHeader>
           <PopoverTitle>
-            {task.llm_rotate ? t("Task LLM config chain · Worker rotation on") : t("Task LLM config chain")}
+            {task.llm_rotate ? t("Hunt LLM config chain · Worker rotation on") : t("Hunt LLM config chain")}
           </PopoverTitle>
           <PopoverDescription>{editorDescription}</PopoverDescription>
         </PopoverHeader>
@@ -368,7 +368,7 @@ function TaskDetailInner() {
     if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
     try {
       await api.extendTask(id, seconds);
-      toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
+      toast.success(t("Hunt extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
       load();
     } catch (e) {
       toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
@@ -380,7 +380,7 @@ function TaskDetailInner() {
     dispatch({ type: "request/started", key: "archive" });
     try {
       await api.archiveTask(task.id);
-      toast.success(t("Task queued for archiving"));
+      toast.success(t("Hunt queued for archiving"));
       router.push("/function/tasks");
     } catch (error) {
       toast.error(t("Archive failed: {error}", { error: (error as Error).message }));
@@ -400,12 +400,12 @@ function TaskDetailInner() {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
         <p className="text-muted-foreground">
-          {loaded ? t("Task {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
+          {loaded ? t("Hunt {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
         </p>
         {loaded && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
-              <ArrowLeftIcon /> {t("Back to task list")}
+              <ArrowLeftIcon /> {t("Back to hunt list")}
             </Link>
           </Button>
         )}
@@ -418,11 +418,11 @@ function TaskDetailInner() {
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
   let archiveDisabledReason = task.queued
-    ? t("Queued tasks must be paused first")
-    : t("Running tasks must be paused first");
+    ? t("Queued hunts must be paused first")
+    : t("Running hunts must be paused first");
   if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
     archiveDisabledReason = t(
-      "The task is directly inherited by unarchived task #{id}; archive the dependent task first",
+      "The hunt is directly inherited by unarchived hunt #{id}; archive the dependent hunt first",
       { id: task.archive_blocked_by_task_id },
     );
   }
@@ -454,7 +454,7 @@ function TaskDetailInner() {
       size="icon-sm"
       variant="ghost"
       disabled={!canArchive || archiving}
-      aria-label={canArchive ? t("Archive task") : archiveDisabledReason}
+      aria-label={canArchive ? t("Archive hunt") : archiveDisabledReason}
     >
       {archiving ? <Spinner /> : <ArchiveIcon />}
     </Button>
@@ -508,23 +508,23 @@ function TaskDetailInner() {
               <Button asChild size="icon-sm" variant="ghost">
                 <Link
                   href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
-                  aria-label={t("Task files")}
+                  aria-label={t("Hunt files")}
                 >
                   <FolderOpenIcon />
                 </Link>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{t("Task files")}</TooltipContent>
+            <TooltipContent>{t("Hunt files")}</TooltipContent>
           </Tooltip>
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
+                  <AlertDialogTitle>{t("Archive hunt #{id}?", { id: task.id })}</AlertDialogTitle>
                   <AlertDialogDescription>
                     {t(
-                      'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
+                      'The hunt graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the hunt list.',
                     )}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
@@ -547,7 +547,7 @@ function TaskDetailInner() {
             variant="outline"
             onClick={() => void extendTaskTimeout(900)}
             disabled={terminal}
-            title={t("Extend task timeout by 15 minutes")}
+            title={t("Extend hunt timeout by 15 minutes")}
           >
             {t("+15m")}
           </Button>

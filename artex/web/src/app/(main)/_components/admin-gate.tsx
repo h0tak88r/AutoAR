@@ -36,7 +36,7 @@ export function AdminGate({ children }: { children: ReactNode }) {
       <EmptyContent>
         <Button variant="outline" size="sm" asChild>
           <Link prefetch={false} href="/function/tasks">
-            {t("View tasks")}
+            {t("View hunts")}
           </Link>
         </Button>
       </EmptyContent>

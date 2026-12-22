@@ -88,7 +88,7 @@ func writeTaskTemplateErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, db.ErrTaskTemplateNameConflict):
 		writeErr(w, http.StatusConflict, "template name already exists")
 	case errors.Is(err, db.ErrTaskTemplateNotFound):
-		writeErr(w, http.StatusNotFound, "task template not found")
+		writeErr(w, http.StatusNotFound, "hunt template not found")
 	default:
 		writeErr(w, http.StatusInternalServerError, err.Error())
 	}
@@ -146,7 +146,7 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	id, ok := pathInt(r, "id")
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "bad task template id")
+		writeErr(w, http.StatusBadRequest, "bad hunt template id")
 		return
 	}
 	var req taskTemplateRequest
@@ -193,7 +193,7 @@ func (s *Server) pgDeleteTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	id, ok := pathInt(r, "id")
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "bad task template id")
+		writeErr(w, http.StatusBadRequest, "bad hunt template id")
 		return
 	}
 	deleted, err := pg.DeleteTaskTemplate(id)
@@ -202,7 +202,7 @@ func (s *Server) pgDeleteTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !deleted {
-		writeErr(w, http.StatusNotFound, "task template not found")
+		writeErr(w, http.StatusNotFound, "hunt template not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})

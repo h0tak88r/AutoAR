@@ -39,13 +39,13 @@ const (
 )
 
 var (
-	ErrTaskArchiveNotFound       = errors.New("task archive not found")
-	ErrTaskArchiveIneligible     = errors.New("task must be paused or terminal before archiving")
-	ErrTaskArchiveQueued         = errors.New("queued task must be paused before archiving")
-	ErrTaskArchiveDependent      = errors.New("task is inherited by a live task")
-	ErrTaskArchiveState          = errors.New("task archive state does not allow this operation")
-	ErrTaskArchiveDeleteBlocked  = errors.New("task archive is required by another archive")
-	ErrTaskArchiveFormatMismatch = errors.New("task archive format is not supported")
+	ErrTaskArchiveNotFound       = errors.New("hunt archive not found")
+	ErrTaskArchiveIneligible     = errors.New("hunt must be paused or terminal before archiving")
+	ErrTaskArchiveQueued         = errors.New("queued hunt must be paused before archiving")
+	ErrTaskArchiveDependent      = errors.New("hunt is inherited by a live hunt")
+	ErrTaskArchiveState          = errors.New("hunt archive state does not allow this operation")
+	ErrTaskArchiveDeleteBlocked  = errors.New("hunt archive is required by another archive")
+	ErrTaskArchiveFormatMismatch = errors.New("hunt archive format is not supported")
 )
 
 // TaskArchive is the compact PostgreSQL record retained while a task is cold.
@@ -277,7 +277,7 @@ WHERE relation.source_task_id=$1
   AND (pending.id IS NULL OR pending.state NOT IN ('archive_queued','archiving'))
 LIMIT 1`, taskID).Scan(&dependent)
 	if err == nil {
-		return nil, fmt.Errorf("%w: task %d", ErrTaskArchiveDependent, dependent)
+		return nil, fmt.Errorf("%w: hunt %d", ErrTaskArchiveDependent, dependent)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -365,7 +365,7 @@ func (d *DB) QueueTaskArchiveDelete(id int64) (*TaskArchive, error) {
 	err = tx.QueryRow(`SELECT task_id FROM task_archives
 WHERE id<>$1 AND $2=ANY(source_task_ids) AND state NOT IN ('delete_queued','deleting') LIMIT 1`, id, taskID).Scan(&dependent)
 	if err == nil {
-		return nil, fmt.Errorf("%w: task %d", ErrTaskArchiveDeleteBlocked, dependent)
+		return nil, fmt.Errorf("%w: hunt %d", ErrTaskArchiveDeleteBlocked, dependent)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err

@@ -853,7 +853,7 @@ func huntFindingNotes(f huntFinding, ev huntEvidence, at string) string {
 	var b strings.Builder
 	b.WriteString(huntFindingNotesTop)
 	if f.TaskID != "" {
-		b.WriteString(" (task " + f.TaskID + ")")
+		b.WriteString(" (hunt " + f.TaskID + ")")
 	}
 	check := map[string]string{"verified": "reproduced", "unverified": "not reproduced yet", "blocked": "could not be checked",
 		"false_positive": "false positive", "not_assessed": "not checked yet"}[f.Verification]
