@@ -1089,6 +1089,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	// holds a tick that fires while a round runs; delivered when the round
 	// ends, it would start a second round at once (staleHeartbeat).
 	var lastRoundEnd time.Time
+	edgeSkipped := false // quiet mode dropped an edge since the last real round
 	recovery := time.NewTimer(time.Hour)
 	recovery.Stop()
 	defer recovery.Stop()
@@ -1204,7 +1205,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// workers are idle, plans for real.
 		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) {
 			t.drainTriggers()
+			edgeSkipped = true
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
+			return
+		}
+		if src == "heartbeat" && t.PlanQuietMode && idleHeartbeat(edgeSkipped, lastRoundEnd, interval, time.Now()) && e.quietSkipEdge(t) {
+			log.Printf("[planner] task %s quiet: nothing finished since the last round, heartbeat round skipped", t.ID)
 			return
 		}
 		if !e.beginTaskOperation(t.ID) {
@@ -1237,7 +1243,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
-		lastRoundEnd = time.Now()
+		lastRoundEnd, edgeSkipped = time.Now(), false
 		// A Resume during this round cleared the recovery state, and the
 		// round's failure may have written it back afterwards. The operator's
 		// reset wins: clear it again and plan once more.
@@ -1303,6 +1309,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 // planner) do not move lastRoundEnd, so they never swallow a heartbeat.
 func staleHeartbeat(tick, lastRoundEnd time.Time) bool {
 	return !lastRoundEnd.IsZero() && tick.Before(lastRoundEnd)
+}
+
+// idleHeartbeat reports whether a heartbeat comes too soon to be worth a round:
+// no worker has reported anything since the last round, which ended less than one
+// interval ago. The ticker does not follow the rounds, so without this a heartbeat
+// can repeat a round that has just ended. The next heartbeat always plans.
+func idleHeartbeat(edgeSkipped bool, lastRoundEnd time.Time, interval time.Duration, now time.Time) bool {
+	return !edgeSkipped && !lastRoundEnd.IsZero() && now.Sub(lastRoundEnd) < interval
 }
 
 // claimSweepLoop periodically returns this task's expired intent claims (no
