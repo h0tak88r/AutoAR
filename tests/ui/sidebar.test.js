@@ -48,6 +48,14 @@ test('CVE Radar and Money are direct destinations in their intended sections', (
   assert.equal(group('nav-group-system').includes('id="nav-money"'), false);
 });
 
+test('the bar above a page names it as the menu does', () => {
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/navigation-ui.js'), 'utf8'), { window });
+  const items = Array.from(sidebar.matchAll(/<div class="nav-(?:item|subitem)[^"]*" id="nav-(?!group-)([^"]+)" data-label="([^"]+)"/g));
+  assert.ok(items.length > 20, `${items.length} entries`);
+  for (const [, view, label] of items) assert.equal(window.NavigationUIPage.viewTitle(view), label);
+});
+
 test('sidebar navigation IDs remain unique after regrouping', () => {
   const ids = Array.from(sidebar.matchAll(/\bid="([^"]+)"/g), (match) => match[1]);
   assert.equal(new Set(ids).size, ids.length);
@@ -90,8 +98,8 @@ test('a group stays as a person left it, and starts as the page has it', () => {
 test('the search finds the pages of Hunt that the person may open, and opens the finding itself', async () => {
   const src = fs.readFileSync(path.join(root, 'internal/api/ui/pages/global-search.js'), 'utf8');
   const input = { value: '', focus() {}, addEventListener(t, fn) { this[t] = fn; } };
-  const list = { innerHTML: '', querySelectorAll: () => list.links ??= Array.from(list.innerHTML.matchAll(/<a class="gs-item" href="([^"]+)"/g), ([, href]) => ({
-    getAttribute: () => href, addEventListener(t, fn) { this[t] = fn; } })) };
+  const list = { innerHTML: '', querySelectorAll: () => list.links ??= Array.from(list.innerHTML.matchAll(/<a class="gs-item[^"]*" href="([^"]+)"/g), ([, href]) => ({
+    getAttribute: () => href, addEventListener(t, fn) { this[t] = () => fn({ preventDefault() {} }); } })) };
   const opened = [];
   const window = {
     esc: String,
@@ -114,8 +122,10 @@ test('the search finds the pages of Hunt that the person may open, and opens the
     return list.querySelectorAll().map((a) => a.getAttribute());
   };
   assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/ui/domains?domain=example.com']);
-  list.links.forEach((a) => a.click({ preventDefault() {} }));
-  assert.deepEqual(opened, ['/system/intercept/rules/', 'findings', 'finding 7', 'domains']);
+  list.links.forEach((a) => a.click());
+  assert.deepEqual(opened.splice(0), ['/system/intercept/rules/', 'findings', 'finding 7', 'domains']);
+  input.keydown({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual(opened, ['/system/intercept/rules/'], 'Enter opens the first one');
   assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/ui/domains?domain=example.com']);
   window.apiFetch = async () => { throw new Error('offline'); };
   assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);

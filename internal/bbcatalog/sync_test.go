@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -169,11 +170,15 @@ func TestStoreProgramKeepsWhatThePlatformSays(t *testing.T) {
 			{Target: "https://github.com/acme/repo", Category: "SOURCE_CODE"},
 			{Target: "*.dev.acme.com", Category: "Wildcard"},
 		}
-		p.OutOfScope = []bbscope.ScopeElement{{Target: "APP.ACME.COM", Category: "URL"}}
+		long := "é" // a sentence of 5,000 letters
+		for i := range uint64(400) {
+			long += strconv.FormatUint((i+1)*11400714819323198485, 36) + "é"
+		}
+		p.OutOfScope = []bbscope.ScopeElement{{Target: "APP.ACME.COM", Category: "URL"}, {Target: long}}
 		if err := StoreProgram("it", p); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"*.dev.acme.com", "-APP.ACME.COM", "com.acme.ios", "https://API.Acme.com:8443/v1", "https://github.com/acme/repo"}
+		want := []string{"*.dev.acme.com", "-APP.ACME.COM", "-" + strings.ToValidUTF8(long[:2000], ""), "com.acme.ios", "https://API.Acme.com:8443/v1", "https://github.com/acme/repo"}
 		if got := inventory(t, "it", "acme-bbp"); !slices.Equal(got, want) {
 			t.Errorf("inventory = %v, want %v", got, want)
 		}
@@ -193,12 +198,7 @@ func TestSyncPlatformOverOldRows(t *testing.T) {
 				main := f.Account(t, code, "main")
 				before(t, code, "acme", hosts("app.example.com", "moved.example.com", "left.example.com"), "main")
 				before(t, code, "closed", hosts("closed.example.com"), "main")
-				now := hosts("app.example.com", "*.new.example.com", "-moved.example.com")
-				want, removed := []string{"*.new.example.com", "-moved.example.com", "app.example.com"}, 2
-				if code == "ywh" { // publishes no exclusions
-					now, want, removed = now[:2], []string{"*.new.example.com", "app.example.com"}, 3
-				}
-				f.Set(code+"|acme", now, main)
+				f.Set(code+"|acme", hosts("app.example.com", "*.new.example.com", "-moved.example.com"), main)
 				f.Set(code+"|other", hosts("other.example.com"), main)
 
 				res := newResult()
@@ -206,7 +206,7 @@ func TestSyncPlatformOverOldRows(t *testing.T) {
 				if len(res.Errors) > 0 || res.Sources[code] != 2 {
 					t.Fatalf("result = %+v", res)
 				}
-				wantScope(t, code, "acme", want...)
+				wantScope(t, code, "acme", "app.example.com", "*.new.example.com", "-moved.example.com")
 				wantScope(t, code, "other", "other.example.com")
 				if got := inventory(t, code, "closed"); len(got) > 0 || catalog(t, code, "closed") != nil {
 					t.Errorf("a program nobody sees any more is still there: %v", got)
@@ -215,7 +215,7 @@ func TestSyncPlatformOverOldRows(t *testing.T) {
 					t.Errorf("labels = %v", got)
 				}
 				page, err := db.ListProgramScopeInventory(db.ProgramScopeAssetFilter{Platform: code, Present: "removed", Limit: 10})
-				if err != nil || page.Total != removed {
+				if err != nil || page.Total != 2 {
 					t.Errorf("removed rows = %+v, %v", page.Assets, err)
 				}
 			})

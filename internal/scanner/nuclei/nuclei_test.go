@@ -2,13 +2,12 @@ package nuclei
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
@@ -247,55 +246,44 @@ func TestBuildEngineFailsWhenNothingCompiles(t *testing.T) {
 	nucleiEngineInitMu.Unlock()
 }
 
-// TestRunGlobalTemplateSandboxBlocksLocalNetwork runs a trivial template
-// against a loopback server: unsandboxed it matches, sandboxed (auto-run
-// mode) the engine must refuse the local address.
-func TestRunGlobalTemplateSandboxBlocksLocalNetwork(t *testing.T) {
+// TestRunGlobalTemplateBlocksLocalNetwork runs templates that would reach a
+// loopback server, as their target or by naming it themselves: any member can
+// start one and read what it matched, so nothing may arrive there.
+func TestRunGlobalTemplateBlocksLocalNetwork(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a real nuclei engine")
 	}
+	var arrived atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Add(1)
 		_, _ = w.Write([]byte("autoar-sandbox-marker"))
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	tpl := filepath.Join(dir, "marker.yaml")
-	if err := os.WriteFile(tpl, []byte(`id: autoar-sandbox-test
-info:
-  name: sandbox test
-  author: autoar
-  severity: low
-http:
-  - method: GET
-    path:
-      - "{{BaseURL}}/"
-    matchers:
-      - type: word
-        words:
-          - "autoar-sandbox-marker"
-`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	addr := strings.TrimPrefix(srv.URL, "http://")
 	targets := filepath.Join(dir, "targets.txt")
 	if err := os.WriteFile(targets, []byte(srv.URL+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run := func(sandbox bool) int {
-		var hits int
-		var mu sync.Mutex
-		out := filepath.Join(dir, fmt.Sprintf("out-%v.json", sandbox))
-		err := RunGlobalTemplateWithOptions(context.Background(), targets, tpl, out, 5, RunOptions{Sandbox: sandbox},
-			func(*nucleiOutput.ResultEvent) { mu.Lock(); hits++; mu.Unlock() })
-		if err != nil {
-			t.Fatalf("RunGlobalTemplateWithOptions(sandbox=%v): %v", sandbox, err)
+	match := "\n    matchers:\n      - type: word\n        words:\n          - autoar-sandbox-marker\n"
+	for name, body := range map[string]string{
+		"target":     "http:\n  - method: GET\n    path:\n      - '{{BaseURL}}/'" + match,
+		"fixed-host": "http:\n  - method: GET\n    path:\n      - 'http://" + addr + "/'" + match,
+		"variable":   "variables:\n  h: '" + addr + "'\nhttp:\n  - method: GET\n    path:\n      - 'http://{{h}}/'" + match,
+		"tcp":        "tcp:\n  - host:\n      - '" + addr + "'\n    inputs:\n      - data: \"GET / HTTP/1.0\\r\\n\\r\\n\"" + match,
+	} {
+		tpl := filepath.Join(dir, name+".yaml")
+		if err := os.WriteFile(tpl, []byte("id: autoar-"+name+"\ninfo:\n  name: x\n  author: autoar\n  severity: low\n"+body), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		return hits
-	}
-	if got := run(false); got != 1 {
-		t.Fatalf("unsandboxed run: %d hits, want 1 (template/target wiring broken)", got)
-	}
-	if got := run(true); got != 0 {
-		t.Fatalf("sandboxed run reached a loopback target (%d hits) — local network not restricted", got)
+		arrived.Store(0)
+		if err := RunGlobalTemplate(context.Background(), targets, tpl, filepath.Join(dir, name+".json"), 5,
+			func(*nucleiOutput.ResultEvent) { t.Errorf("%s: matched on the server itself", name) }); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if n := arrived.Load(); n != 0 {
+			t.Errorf("%s: %d request(s) reached the loopback server", name, n)
+		}
 	}
 }
 

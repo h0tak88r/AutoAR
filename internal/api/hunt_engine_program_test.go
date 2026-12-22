@@ -211,7 +211,7 @@ func TestHuntKnownHostsThatMatter(t *testing.T) {
 func TestHuntExclusionsOfAnyType(t *testing.T) {
 	fakeplatform.DBs(t, func(t *testing.T) {
 		f, e := freshHuntSetup(t)
-		for _, code := range []string{"h1", "bc", "it"} {
+		for _, code := range []string{"h1", "bc", "it", "ywh"} {
 			f.Set(code+"|acme", []fakeplatform.Asset{{Name: "*.acme.example", Type: "wildcard"}, {Name: "www.acme.example", Type: "url"},
 				{Name: "blog.acme.example", Type: "other", Out: true}, {Name: "https://shop.acme.example/", Type: "OTHER", Out: true},
 				{Name: "https://pay.acme.example", Type: "api", Out: true}, {Name: "https://www.acme.example/contact", Type: "other", Out: true},

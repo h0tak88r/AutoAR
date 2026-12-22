@@ -201,10 +201,13 @@ func listYWH(a *accounts.Account) ([]Program, error) {
 
 func scopeYWH(a *accounts.Account, p *Program) error {
 	err := withYWH(a, func(token string) error {
-		scopes, _, err := yeswehack.Scopes(token, p.handle())
-		p.InScope = nil
-		for _, s := range scopes {
+		in, out, _, err := yeswehack.Scopes(token, p.handle())
+		p.InScope, p.OutOfScope = nil, nil
+		for _, s := range in {
 			p.InScope = append(p.InScope, bbscope.ScopeElement{Target: s.Scope, Category: s.ScopeType})
+		}
+		for _, s := range out {
+			p.OutOfScope = append(p.OutOfScope, bbscope.ScopeElement{Target: s})
 		}
 		return err
 	})

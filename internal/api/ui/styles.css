@@ -2,7 +2,21 @@
 /* AutoAR Dashboard — Premium Dark Theme                                        */
 /* ──────────────────────────────────────────────────────────────────────────── */
 
-/* Fonts are loaded locally or fallback to system-ui */
+/* Fonts are loaded locally or fallback to system-ui. Where JetBrains Mono is not
+   installed the reader's own code font stands in for it: the browser's plain
+   `monospace` is a typewriter font on a Mac. */
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: local('JetBrains Mono'), local('JetBrainsMono-Regular'), local('Menlo'), local('Menlo-Regular'),
+    local('Consolas'), local('DejaVu Sans Mono'), local('Liberation Mono');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 700;
+  src: local('JetBrains Mono Bold'), local('JetBrainsMono-Bold'), local('Menlo Bold'), local('Menlo-Bold'),
+    local('Consolas Bold'), local('DejaVu Sans Mono Bold'), local('Liberation Mono Bold');
+}
+
 :root {
   /* Backgrounds */
   --bg-base: #0a0a0a;
@@ -103,6 +117,7 @@ body {
 a { color: inherit; text-decoration: none; }
 button { cursor: pointer; border: none; font-family: inherit; }
 input, select, textarea { font-family: inherit; }
+code, kbd, pre { font-family: 'JetBrains Mono', monospace; }
 /* Native <select> rendering is replaced entirely: macOS Safari paints its
    dark-mode selects as light-gray pills, which read as bright boxes on our
    surfaces. Explicit tokens + custom chevron are deterministic everywhere. */
@@ -627,12 +642,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   color: var(--accent-cyan);
 }
 
-.refresh-btn.spinning span { animation: spin 1s linear infinite; }
-
-@keyframes spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
+.refresh-btn.spinning { opacity: 0.6; }
 
 .content {
   flex: 1;
@@ -737,7 +747,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 16px;
   margin-bottom: 28px;
 }
@@ -783,11 +793,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-}
-
-.stat-icon {
-  font-size: 18px;
-  opacity: 0.7;
 }
 
 .stat-value {
@@ -836,8 +841,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   align-items: center;
   gap: 8px;
 }
-
-.card-title-icon { font-size: 16px; }
 
 .card-body { padding: 0; }
 
@@ -2591,7 +2594,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   }
   .sidebar.mobile-open ~ .sidebar-scrim { display: block; }
   /* relative: the menu button centres itself on the bar, not on the page. */
-  .topbar { padding-left: 50px; position: relative; }
+  .topbar { padding-left: 58px; position: relative; }
   .topbar-time { display: none; }
   #mobile-menu-btn { display: flex !important; }
   .r2-browser { grid-template-columns: 1fr; }
@@ -2605,8 +2608,9 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 @media (max-width: 480px) {
   .content { padding: 12px; }
-  .stats-grid { grid-template-columns: 1fr; }
-  .topbar { font-size: 13px; gap: 8px; padding-right: 8px; }
+  .settings-section .settings-section-header { top: -12px; }
+  .topbar { gap: 8px; padding-right: 8px; }
+  .topbar-title { font-size: 14px; }
   .topbar-actions .btn, .topbar-actions .refresh-btn { margin-right: 0 !important; padding-left: 8px !important; padding-right: 8px !important; }
   .view-title { font-size: 18px; }
   .gs-box { border-radius: 0; }
@@ -4167,6 +4171,9 @@ select.input {
 
 .settings-item[hidden] { display: none; }
 
+/* Text and buttons of a section that are not a row keep the rows' side room. */
+.settings-loose { padding: 12px 24px; }
+
 .settings-label {
   flex: 1;
 }
@@ -4188,7 +4195,7 @@ select.input {
   color: var(--text-secondary);
   font-family: 'JetBrains Mono', monospace;
   text-align: right;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .settings-value.ok { color: var(--accent-emerald); }
@@ -5227,7 +5234,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   justify-content: flex-end;
   align-items: center;
 }
-.settings-shell .settings-control > input,
+.settings-shell .settings-control > input:not([type="checkbox"]),
 .settings-shell .settings-control > select { min-width: 0; flex: 1 1 180px; }
 .settings-shell .settings-item { gap: 24px; flex-wrap: wrap; }
 
@@ -5239,11 +5246,12 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   .settings-tab-sub { display: none; }
   .settings-shell .settings-item { flex-direction: column; gap: 10px; }
   .settings-shell .settings-control { flex: none; width: 100%; max-width: none; justify-content: flex-start; }
+  .settings-shell .settings-value { text-align: left; }
 }
 
 /* ── Collapsible sections, search toolbar, advanced gate ───────────────────
-   The page shows eight tabs of many fields; collapsed-by-default with a
-   one-line summary keeps the whole surface scannable, and the summary line
+   In a tab with several sections, collapsed-by-default with a one-line
+   summary keeps the whole surface scannable, and the summary line
    ("12 configured · 3 not set") tells you which card is worth opening. */
 
 .settings-search-row {
@@ -5254,7 +5262,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   flex-direction: column;
   gap: 8px;
   padding-bottom: 6px;
-  background: var(--bg, var(--bg-surface));
+  background: var(--bg-base);
 }
 
 .settings-toolbar {
@@ -5284,16 +5292,16 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 
 .settings-section-header {
   position: sticky;
-  top: 0;
+  top: -24px; /* the page's own padding, or the rows show again above the header */
   z-index: 3;
   /* The rows scroll under it, and the raise tint alone lets them show through. */
   background: linear-gradient(var(--bg-raise), var(--bg-raise)), var(--bg-surface);
   display: flex;
   align-items: center;
   gap: 10px;
-  cursor: pointer;
   user-select: none;
 }
+.settings-section-header[role="button"] { cursor: pointer; }
 
 /* `overflow: hidden` on the card would create a scroll container and kill the
    sticky header; `clip` keeps the rounded-corner clipping without doing that. */
@@ -5317,7 +5325,6 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
    sub-heading, not a disclosure toggle. */
 .settings-section-header.settings-section-header-sub {
   position: static;
-  cursor: default;
   font-size: 12px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
@@ -6177,7 +6184,6 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
   border-bottom: 1px solid var(--border-subtle, var(--border));
 }
 .gs-item:hover, .gs-item.gs-active { background: var(--bg-card-hover); }
-.gs-icon { font-size: 16px; flex: 0 0 24px; text-align: center; }
 .gs-text { flex: 1; min-width: 0; }
 .gs-title { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gs-sub { display: block; font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -143,7 +143,7 @@
         <div class="settings-label"><div class="settings-title">Schedule</div>
           <div class="settings-hint">Back up every N hours, keep the newest M. Survives restarts: the schedule follows the newest backup's timestamp.</div></div>
         <div class="settings-control" style="gap:8px;flex-wrap:wrap;">
-          <label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="backup-enabled-input" ${st.enabled ? 'checked' : ''}> enabled</label>
+          <label style="display:flex;gap:6px;align-items:center;font-size:13px;"><input type="checkbox" id="backup-enabled-input" ${st.enabled ? 'checked' : ''}> enabled</label>
           <input type="number" min="1" max="720" id="backup-interval-input" value="${e(st.interval_hours || 24)}" class="form-control premium-input" style="width:90px;" title="hours between backups">
           <input type="number" min="1" max="365" id="backup-keep-input" value="${e(st.keep || 14)}" class="form-control premium-input" style="width:90px;" title="backups to keep">
         </div>
@@ -151,14 +151,14 @@
       <div class="settings-item">
         <div class="settings-label"><div class="settings-title">Restore automatically on a fresh server</div>
           <div class="settings-hint">Off by default: an empty instance only <em>offers</em> the restore (banner above the dashboard). Turn on for unattended provisioning: a brand-new instance with no scans or findings restores the newest backup at boot.</div></div>
-        <div class="settings-control"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="backup-autorestore-input" ${st.auto_restore ? 'checked' : ''}> auto-restore</label></div>
+        <div class="settings-control"><label style="display:flex;gap:6px;align-items:center;font-size:13px;"><input type="checkbox" id="backup-autorestore-input" ${st.auto_restore ? 'checked' : ''}> auto-restore</label></div>
       </div>
       <div class="settings-item">
         <div class="settings-label"><div class="settings-hint">Backups contain every secret AutoAR stores. Keep the bucket private.</div></div>
         <div class="settings-control"><button class="btn btn-primary" id="backup-save-btn">Save backup settings</button></div>
       </div>
-      <div style="padding:4px 0 0;">
-        <div class="settings-title" style="margin:8px 0 4px;">Backups in the bucket</div>
+      <div class="settings-loose">
+        <div class="settings-title">Backups in the bucket</div>
         ${rows || '<div class="settings-hint">None yet.</div>'}
       </div>`;
 

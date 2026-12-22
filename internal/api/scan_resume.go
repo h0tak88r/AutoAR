@@ -190,8 +190,8 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 	}
 	scanID := rec.ScanID
 	// A staged directory of templates (the watcher and the PoC-scan bridge)
-	// is run sandboxed with the mass-FP tally; a single template file (a
-	// manual run) runs plain.
+	// is run with the mass-FP tally; a single template file (a manual run)
+	// without it.
 	if st, err := os.Stat(template); err == nil && st.IsDir() {
 		watcher := rec.Target == watcherSweepTarget
 		return func() error {
@@ -201,7 +201,6 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 			}
 			revs := stagedTemplateRevs(template)
 			return runGlobalNucleiScanOpts(scanID, template, globalScanOpts{
-				Sandbox: true,
 				OnFinish: func(totalHosts int) {
 					utils.GuardedRun("nuclei:quantify", func() { suspectFPQuantify(scanID, totalHosts, revs) })
 				},

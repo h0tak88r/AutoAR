@@ -262,7 +262,7 @@
 
  <div class="modern-card">
  <div class="card-header">
- <div class="card-title"><span class="card-title-icon"></span>Results</div>
+ <div class="card-title">Results</div>
  <div style="display:flex;align-items:center;gap:8px">
  <button type="button" class="scan-live-pill" id="scan-live-pill" title="Show the results that arrived since the table was drawn">new results</button>
  <span class="badge badge-running" id="unified-parsed-badge">${total} files</span>

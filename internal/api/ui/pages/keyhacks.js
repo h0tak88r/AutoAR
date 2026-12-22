@@ -146,7 +146,7 @@
  const total = templates.length;
  let html = `
  <div class="card" style="margin-bottom:14px">
- <div class="card-header"><div class="card-title"><span class="card-title-icon"></span>API Key Inspector — DB-Based (${total} templates)</div></div>
+ <div class="card-header"><div class="card-title">API Key Inspector — DB-Based (${total} templates)</div></div>
  <div class="card-body">
  <div style="display:flex;gap:10px;flex-wrap:wrap">
  <input class="search-input" id="keyhacks-key-input" placeholder="Paste key/token for detection..." autocomplete="off" style="flex:1;min-width:260px" />
@@ -161,7 +161,7 @@
  const method = (t.Method || 'GET').toUpperCase();
  const cmd = t.CommandTemplate || '';
  const methodClass = method === 'POST' ? 'method-post' : 'method-get';
- html += `<div class="keyhack-card"><div class="keyhack-header"><div class="keyhack-title"><span class="nav-icon" style="font-size:14px"></span>${escapeHTML(t.Keyname)}</div><div class="keyhack-badge ${methodClass}">${method}</div></div><div class="keyhack-body"><div class="keyhack-desc">${escapeHTML(t.Description || 'No description available for this template.')}</div><div class="keyhack-cmd-section"><div class="keyhack-cmd-label">Validation Command Template</div><div class="keyhack-cmd-box"><pre class="keyhack-pre">${escapeHTML(cmd)}</pre><button class="keyhack-copy-btn" title="Copy to clipboard" data-cmd="${escAttr(cmd)}">${window.uiIcon('copy', 14)}</button></div></div>${t.Notes ? `<div class="keyhack-notes"><div class="keyhack-notes-label"> Usage Notes</div><div class="keyhack-notes-text">${escapeHTML(t.Notes)}</div></div>` : ''}</div></div>`;
+ html += `<div class="keyhack-card"><div class="keyhack-header"><div class="keyhack-title">${escapeHTML(t.Keyname)}</div><div class="keyhack-badge ${methodClass}">${method}</div></div><div class="keyhack-body"><div class="keyhack-desc">${escapeHTML(t.Description || 'No description available for this template.')}</div><div class="keyhack-cmd-section"><div class="keyhack-cmd-label">Validation Command Template</div><div class="keyhack-cmd-box"><pre class="keyhack-pre">${escapeHTML(cmd)}</pre><button class="keyhack-copy-btn" title="Copy to clipboard" data-cmd="${escAttr(cmd)}">${window.uiIcon('copy', 14)}</button></div></div>${t.Notes ? `<div class="keyhack-notes"><div class="keyhack-notes-label"> Usage Notes</div><div class="keyhack-notes-text">${escapeHTML(t.Notes)}</div></div>` : ''}</div></div>`;
  });
 
  html += '</div>';

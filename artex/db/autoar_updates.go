@@ -79,7 +79,7 @@ func (d *DB) OperatorQuestions(ctx context.Context, prefix string, taskID int64)
 	rows, err := d.QueryContext(ctx, `
 SELECT q.id, t.id, t.name, n.id, q.summary, q.created_at
 FROM exploration_nodes n
-JOIN tasks t ON t.exploration_id=n.exploration_id AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.status NOT IN ('done','failed')
+JOIN tasks t ON t.exploration_id=n.exploration_id AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.status NOT IN ('done','failed','timeout')
 JOIN LATERAL (SELECT a.id, a.summary, a.created_at FROM activity a
   WHERE a.exploration_id=n.exploration_id AND a.node_id=n.id AND starts_with(a.summary, $1) ORDER BY a.id DESC LIMIT 1) q ON true
 WHERE n.kind='intent' AND n.state='paused' AND ($2::bigint=0 OR t.id=$2) ORDER BY q.id LIMIT 200`, prefix, taskID)
@@ -103,7 +103,7 @@ WHERE n.kind='intent' AND n.state='paused' AND ($2::bigint=0 OR t.id=$2) ORDER B
 	// The fingerprint stands for what the planner knew: checking again without news is
 	// the same question.
 	waits, err := d.QueryContext(ctx, `SELECT t.id, t.name, p.reason, p.updated_at, left(p.fingerprint, 16) FROM planner_progress p
-JOIN tasks t ON t.exploration_id=p.exploration_id AND NOT t.paused AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.status NOT IN ('done','failed')
+JOIN tasks t ON t.exploration_id=p.exploration_id AND NOT t.paused AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.status NOT IN ('done','failed','timeout')
 WHERE p.state='waiting' AND ($1::bigint=0 OR t.id=$1) AND NOT EXISTS (SELECT 1 FROM exploration_nodes n
   WHERE n.exploration_id=p.exploration_id AND n.kind='intent' AND n.state IN ('open','running','paused')) ORDER BY t.id LIMIT 200`, taskID)
 	if err != nil {
@@ -123,7 +123,7 @@ WHERE p.state='waiting' AND ($1::bigint=0 OR t.id=$1) AND NOT EXISTS (SELECT 1 F
 		return out, err
 	}
 	paused, err := d.QueryContext(ctx, `SELECT id, name, pause_reason, COALESCE(paused_at,created_at) FROM tasks
-WHERE paused AND pause_reason<>'' AND deleted_at IS NULL AND archived_at IS NULL AND status NOT IN ('done','failed') ORDER BY id LIMIT 200`)
+WHERE paused AND pause_reason<>'' AND deleted_at IS NULL AND archived_at IS NULL AND status NOT IN ('done','failed','timeout') ORDER BY id LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}

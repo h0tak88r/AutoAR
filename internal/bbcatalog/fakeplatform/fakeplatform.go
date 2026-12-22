@@ -242,7 +242,7 @@ func list(platform string, handles []string, paused map[string]bool) any {
 }
 
 func (f *Fake) answer(platform, program string, scope []Asset, page int) any {
-	in, out := []obj{}, []obj{}
+	in, out := []obj{}, []any{}
 	for i, a := range scope {
 		var e obj
 		switch platform {
@@ -264,6 +264,10 @@ func (f *Fake) answer(platform, program string, scope []Asset, page int) any {
 			in = append(in, obj{"endpoint": a.Name, "type": obj{"value": a.Type}, "tier": obj{"id": tier}})
 			continue
 		case "ywh":
+			if a.Out {
+				out = append(out, a.Name)
+				continue
+			}
 			e = obj{"scope": a.Name, "scope_type": a.Type}
 		}
 		if a.Out {
@@ -284,5 +288,5 @@ func (f *Fake) answer(platform, program string, scope []Asset, page int) any {
 	case "it":
 		return obj{"domains": obj{"content": in}}
 	}
-	return obj{"scopes": in}
+	return obj{"scopes": in, "out_of_scope": out}
 }

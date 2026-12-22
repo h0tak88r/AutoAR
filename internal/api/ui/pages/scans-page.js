@@ -510,7 +510,7 @@
  return `<tr>
  <td style="font-family:monospace;font-size:12px">${esc(a.subdomain)}</td>
  <td style="font-size:12px;color:var(--text-secondary)">${esc(a.domain || '—')}</td>
- <td>${a.is_live ? '<span style="color:var(--accent-green,#2ecc71)"></span>' : '<span style="color:var(--text-muted)"></span>'}</td>
+ <td>${a.is_live ? '<span style="color:var(--accent-emerald)">Yes</span>' : '<span style="color:var(--text-muted)">No</span>'}</td>
  <td style="font-size:12px">${urlCell}</td>
  <td style="font-size:12px;color:var(--text-secondary)">${ago(a.created_at)}</td>
  </tr>`;

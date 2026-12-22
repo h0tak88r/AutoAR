@@ -41,7 +41,8 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
             <PreferencesStoreProvider contentLayout={content_layout} navbarStyle={navbar_style} font={font}>
               <AutoarBridge />
               {children}
-              <Toaster />
+              {/* At the bottom right a message covers the buttons that send and pause. */}
+              <Toaster position="top-center" />
             </PreferencesStoreProvider>
           </TooltipProvider>
         </QueryProvider>

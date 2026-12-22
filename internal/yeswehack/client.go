@@ -4,6 +4,7 @@
 package yeswehack
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 // APIBase is a seam for tests.
@@ -72,30 +75,33 @@ func Programs(token string) ([]Program, error) {
 	return out, nil
 }
 
-// Scope is one entry of a program's scope: YesWeHack lists what is in scope,
-// exclusions are only in the text of the rules.
+// Scope is one entry of a program's scope.
 type Scope struct {
 	Scope      string `json:"scope"`
 	ScopeType  string `json:"scope_type"`
 	AssetValue string `json:"asset_value"`
 }
 
-// Scopes reads one program: its scope, and the whole answer (rules, rewards),
-// which comes with an error too when only the scope is missing in it.
-func Scopes(token, slug string) (scopes []Scope, body []byte, err error) {
+// Scopes reads one program: what is in its scope, what is out of it, a host name or a
+// sentence each, and the whole answer (rules, rewards), which comes with an error too
+// when only the scope is missing in it.
+func Scopes(token, slug string) (in []Scope, out []string, body []byte, err error) {
 	if body, err = get(token, "/programs/"+url.PathEscape(slug)); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var program struct {
 		Scopes *[]Scope `json:"scopes"`
 	}
 	if err := json.Unmarshal(body, &program); err != nil {
-		return nil, nil, fmt.Errorf("YesWeHack parse: %w", err)
+		return nil, nil, nil, fmt.Errorf("YesWeHack parse: %w", err)
 	}
 	if program.Scopes == nil {
-		return nil, body, errors.New("YesWeHack did not return the program's scope")
+		return nil, nil, body, errors.New("YesWeHack did not return the program's scope")
 	}
-	return *program.Scopes, body, nil
+	for _, e := range gjson.GetBytes(body, "out_of_scope").Array() {
+		out = append(out, cmp.Or(e.Get("scope").Str, e.String()))
+	}
+	return *program.Scopes, out, body, nil
 }
 
 func get(token, path string) ([]byte, error) {

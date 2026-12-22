@@ -177,7 +177,7 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 			persistNucleiScanOutput(spec.ScanID, outPath, n)
 		}()
 		stdLog(spec.ScanID, "[INFO] Targeted pass: %d host(s), template %s", len(spec.Hosts), filepath.Base(templateArg))
-		err := nuclei.RunGlobalTemplateWithOptions(ctx, targets.Name(), templateArg, outPath, spec.Threads, nuclei.RunOptions{Sandbox: true}, onResult)
+		err := nuclei.RunGlobalTemplate(ctx, targets.Name(), templateArg, outPath, spec.Threads, onResult)
 		mu.Lock()
 		res.Err = err
 		mu.Unlock()

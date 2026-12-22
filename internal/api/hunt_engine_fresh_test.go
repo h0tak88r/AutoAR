@@ -140,9 +140,6 @@ func TestHuntReadsTheScopeFirst(t *testing.T) {
 				not := []string{"new", "block exact_domain moved"}
 				if c.state == "up" && c.reads == 1 {
 					want, not = []string{"allow exact_domain app", "allow exact_domain new", "block exact_domain moved"}, []string{"allow exact_domain moved", "left"}
-					if code == "ywh" { // publishes no exclusions: what moved out is simply gone
-						want, not = want[:2], []string{"moved", "left"}
-					}
 				}
 				for _, w := range want {
 					if !strings.Contains(rules, w+at+"\n") {

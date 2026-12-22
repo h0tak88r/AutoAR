@@ -1,10 +1,6 @@
 (() => {
   'use strict';
 
-  const ICONS = {
-    finding: '\u{1F50D}', program: '\u{1F4CB}', domain: '\u{1F310}', cve: '\u26A0\uFE0F', scan: '\u{1F4E1}',
-  };
-
   let overlay, input, resultsList, debounceTimer;
 
   function create() {
@@ -61,17 +57,16 @@
     }
   }
 
-  let selectedIdx = -1;
+  let selectedIdx = 0;
 
   function render(items) {
-    selectedIdx = -1;
+    selectedIdx = 0; // Enter opens the first one
     if (!items.length) {
       resultsList.innerHTML = '<div class="gs-empty">No results</div>';
       return;
     }
     resultsList.innerHTML = items.map((r, i) =>
-      `<a class="gs-item" href="${window.esc(r.link)}" data-idx="${i}">
-        <span class="gs-icon">${ICONS[r.kind] || '\u{1F4C4}'}</span>
+      `<a class="gs-item${i ? '' : ' gs-active'}" href="${window.esc(r.link)}" data-idx="${i}">
         <span class="gs-text">
           <span class="gs-title">${window.esc(r.title)}</span>
           <span class="gs-sub">${window.esc(r.sub || '')}</span>
@@ -108,7 +103,7 @@
       e.preventDefault();
       selectedIdx = Math.max(selectedIdx - 1, 0);
       highlight(items);
-    } else if (e.key === 'Enter' && selectedIdx >= 0 && items[selectedIdx]) {
+    } else if (e.key === 'Enter' && items[selectedIdx]) {
       e.preventDefault();
       items[selectedIdx].click();
     }

@@ -899,6 +899,20 @@ func TestHuntGoalIsLongEnough(t *testing.T) {
 	}
 }
 
+// The pages show the goal in one line, so the sentence of the person ends before the next one.
+func TestHuntGoalSentences(t *testing.T) {
+	for goal, want := range map[string]string{
+		"":               "that the program would accept.\n\nTargets",
+		"Test the login": "Test the login.\n\nTargets",
+		"Is it safe?":    "Is it safe?\n\nTargets",
+		"هل هو آمن؟":     "هل هو آمن؟\n\nTargets",
+	} {
+		if g := huntGoal(&huntProgram{Name: "X"}, goal, []string{"a.io"}, nil, nil); !strings.Contains(g, want) {
+			t.Errorf("%q gives %q", goal, g)
+		}
+	}
+}
+
 // The limits of a hunt are the standard ones until the form, or a caller of MCP,
 // sends others. No entries at all are respected too.
 func TestHuntLimits(t *testing.T) {

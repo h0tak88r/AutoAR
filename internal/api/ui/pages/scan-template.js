@@ -44,7 +44,7 @@
     const files = (info && info.files) || [];
     const n = files.length;
     const head = `<div class="card-header">
-      <div class="card-title"><span class="card-title-icon"></span>Nuclei template${n > 1 ? 's' : ''}</div>
+      <div class="card-title">Nuclei template${n > 1 ? 's' : ''}</div>
       <span class="badge">${n ? `${n}${info.more ? '+' : ''} file${n === 1 && !info.more ? '' : 's'}` : 'not found'}</span>
     </div>`;
     const ref = `<div class="scan-tpl-ref" title="What the scan recorded">${esc(info && info.ref)}</div>`;

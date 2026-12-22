@@ -283,7 +283,7 @@
  <div class="settings-section-description">
  One provider handles every AI feature (the AI agent, reports, CVE Radar, monitor suggestions).
  The official <strong>DeepSeek API</strong> is the default; the others are optional alternatives.
- Keys are stored in the database and never sent back to the browser.
+ Keys are stored in the database; only the copy button brings one back.
  </div>
  <div class="settings-section-body" id="ai-providers-panel">
  <div class="settings-hint" style="padding:12px">Loading AI providers…</div>
@@ -461,7 +461,7 @@
  </div>`;
  }).join('')}
  </div>
- <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
+ <div class="settings-loose" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveSubfinderKeys()">Save all filled fields</button>
  <button class="btn btn-secondary" title="Run every stored key through subfinder now, against one domain" onclick="window.SettingsPage.checkSubfinderEnvs([])">Check all keys now</button>
  <span style="font-size:11px;color:var(--text-muted);">+ adds a key and keeps the stored ones; <strong>Replace</strong> swaps the whole list (use this when rotating — it drops the old key); the remove button clears every key. Credential/username fields always replace (Set). "Save all filled fields" appends for list providers.</span>
@@ -530,9 +530,9 @@
  <span>host concurrency (10-250; higher = faster sweeps)</span>
  </div>
  </div>
- <div style="margin-top: 20px; display: flex; align-items: center; gap: 15px;">
+ <div class="settings-loose" style="display: flex; align-items: center; gap: 15px;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveTimeoutSettings()" id="timeout-save-btn"> Save</button>
- <div id="timeout-save-note" style="font-size:11px; color:var(--text-muted);">Persistence verified</div>
+ <div id="timeout-save-note" style="font-size:11px; color:var(--text-muted);"></div>
  </div>
  </div>
  </div>
@@ -690,12 +690,12 @@
  <div class="settings-section-header"> Dashboard Users</div>
  <div class="settings-section-body">
  <div id="settings-users-manager">
- <div style="color:var(--text-secondary);font-size:13px;">Loading users…</div>
+ <div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Loading users…</div>
  </div>
  </div>
  <div class="settings-section-header"> Change My Password</div>
  <div class="settings-section-body">
- <div class="settings-hint" id="settings-me-label" style="margin-bottom:10px;"></div>
+ <div class="settings-hint settings-loose" id="settings-me-label"></div>
  <div class="settings-item">
  <div class="settings-label"><div class="settings-title">Current password</div></div>
  <div class="settings-control"><input type="password" id="chpw-old" class="form-control premium-input" placeholder="Current password"></div>
@@ -714,7 +714,7 @@
  <div class="settings-section-header"> Activity Log</div>
  <div class="settings-section-body">
  <div id="settings-audit-log">
- <div style="color:var(--text-secondary);font-size:13px;">Loading activity…</div>
+ <div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Loading activity…</div>
  </div>
  </div>
  </div>
@@ -1062,7 +1062,10 @@
  btn.textContent = '⧉';
  btn.style.padding = '4px 10px';
  btn.onclick = () => copyEnvSecret(key, btn);
- if (el.parentElement) el.parentElement.insertBefore(btn, el.nextSibling);
+ // Fields one below the other: the button joins the row of Save, on its own it is as wide as they are.
+ const row = el.nextElementSibling;
+ if (row && row.tagName === 'DIV') row.appendChild(btn);
+ else el.after(btn);
  });
  }
 
@@ -1292,9 +1295,13 @@
  root.querySelectorAll('.settings-tab').forEach((b) => {
  b.classList.toggle('active', b.dataset.tab === id);
  });
- root.querySelectorAll('.settings-section[data-tab]').forEach((s) => {
+ const own = Array.from(root.querySelectorAll('.settings-section[data-tab]')).filter((s) => {
  s.style.display = s.dataset.tab === id ? '' : 'none';
+ return s.dataset.tab === id;
  });
+ // Expand, collapse and Advanced have nothing to act on beside a single section.
+ const tools = root.querySelector('.settings-toolbar');
+ if (tools) tools.style.display = own.length > 1 ? '' : 'none';
  // Re-apply the collapse/advanced state to the sections just revealed.
  applySectionState();
  }
@@ -1342,11 +1349,12 @@
  }
 
  // ── Collapsible sections, summaries & advanced toggle ──────────────────────
- // The page used to show every field of every section at once. Sections now
- // default to collapsed with a one-line summary ("12 configured · 3 not set"),
- // expand on click, and keep their state across re-renders so switching tabs and
- // coming back does not re-collapse the one you were working in. Rarely-used
- // groups (timeouts, raw provider keys, API endpoints) sit behind "Advanced".
+ // The page used to show every field of every section at once. Where a tab has
+ // several sections they start collapsed with a one-line summary ("12 configured ·
+ // 3 not set"), expand on click, and keep their state across re-renders so
+ // switching tabs and coming back does not re-collapse the one you were working
+ // in. The only section of a tab stands open. Rarely-used groups (raw provider
+ // keys, API endpoints) sit behind "Advanced".
  const SECTION_OPEN_KEY = 'autoar.settings.openSections';
  const _openSections = new Set();
  let _advancedOpen = false;
@@ -1374,34 +1382,38 @@
  return sec.dataset.skey;
  }
 
- // refreshSectionSummary fills the collapsed one-liner from the badges the rows
- // already carry, so it can never disagree with what expanding shows.
+ function isOnlySection(sec) {
+ return document.querySelectorAll(`.settings-section[data-tab="${sec.dataset.tab}"]`).length === 1;
+ }
+
+ // refreshSectionSummary fills the collapsed one-liner from the badges beside the
+ // keys, so it can never disagree with what expanding shows. Other badges
+ // (system health, backups) say something else and are not counted.
  function refreshSectionSummary(sec) {
  const el = sec.querySelector('[data-section-summary]');
  if (!el) return;
- const rows = sec.querySelectorAll('.settings-item');
- // Some sections lay fields out as grid cells (.timeout-field: scan timeouts,
- // subfinder provider keys) instead of row items — count both.
- const cells = sec.querySelectorAll('.timeout-field');
- const total = rows.length + cells.length;
- if (!total) { if (el.textContent) el.textContent = ''; return; }
- const configured = sec.querySelectorAll('.badge-done').length;
- const missing = sec.querySelectorAll('.badge-failed').length;
- const parts = [`${total} ${total === 1 ? 'field' : 'fields'}`];
- if (configured) parts.push(`${configured} configured`);
- if (missing) parts.push(`${missing} not set`);
- const next = parts.join(' · ');
+ // Subfinder's keys are grid cells (.timeout-field) instead of rows, and carry a second badge once used.
+ const configured = sec.querySelectorAll('.settings-hint .badge-done, .timeout-field:has(.badge-done)').length;
+ const missing = sec.querySelectorAll('.settings-hint .badge-failed').length;
+ const next = [configured && `${configured} configured`, missing && `${missing} not set`].filter(Boolean).join(' · ');
  if (el.textContent !== next) el.textContent = next;
  }
 
- // enhanceSections turns each .settings-section header into a disclosure button
- // and wires its summary. Idempotent — renderSettings may run more than once.
+ // enhanceSections turns the header of each .settings-section that has neighbours
+ // into a disclosure button and wires its summary. Idempotent — renderSettings
+ // may run more than once.
  function enhanceSections(root) {
  if (!root) return;
  root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
  const header = sec.querySelector('.settings-section-header');
  if (!header || header.dataset.enhanced === '1') return;
  header.dataset.enhanced = '1';
+ // Sections with a second header ("Change My Password" under Users) keep it as
+ // a plain sub-heading — only the first header is the disclosure toggle.
+ sec.querySelectorAll('.settings-section-header').forEach((extra) => {
+ if (extra !== header) extra.classList.add('settings-section-header-sub');
+ });
+ if (isOnlySection(sec)) return;
  const title = (header.textContent || '').trim();
  header.dataset.title = title;
  header.innerHTML = `<span class="settings-caret" aria-hidden="true"></span>`
@@ -1415,11 +1427,6 @@
  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSection(sec); }
  });
  refreshSectionSummary(sec);
- // Sections with a second header ("Change My Password" under Users) keep it as
- // a plain sub-heading — only the first header is the disclosure toggle.
- sec.querySelectorAll('.settings-section-header').forEach((extra) => {
- if (extra !== header) extra.classList.add('settings-section-header-sub');
- });
  });
  applySectionState();
  watchSectionContent(root);
@@ -1451,10 +1458,11 @@
  const searching = root.classList.contains('settings-searching');
  root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
  const key = sectionKeyOf(sec);
- const collapsed = !searching && !_openSections.has(key);
+ const only = isOnlySection(sec);
+ const collapsed = !searching && !only && !_openSections.has(key);
  sec.classList.toggle('is-collapsed', collapsed);
  const header = sec.querySelector('.settings-section-header');
- if (header) header.setAttribute('aria-expanded', String(!collapsed));
+ if (header && !only) header.setAttribute('aria-expanded', String(!collapsed));
  const hideAdvanced = sec.dataset.advanced === '1' && !_advancedOpen && !searching;
  sec.classList.toggle('is-advanced-hidden', hideAdvanced);
  });
@@ -1954,7 +1962,7 @@
  });
  if (!res.ok) throw new Error('Failed to update timeout settings');
  window.showToast('success', 'Saved!', `${psInput ? `Parallel scans ${psVal} · ` : ''}Ceilings: scan ${scVal}h · pipeline ${plVal}h · Phases: ZD ${zdVal}s · Nuclei ${nuVal}s · Backup ${buVal}s · Misconfig ${mcVal}s · Katana ${kaVal}s · XSS ${xsVal}s · Threads ${thVal}`);
- if (note) note.textContent = ` Saved to DB at ${new Date().toLocaleTimeString()} — persists across redeployments`;
+ if (note) note.textContent = `Saved at ${new Date().toLocaleTimeString()}`;
  try { window.state.config = await window.apiFetch('/api/config'); } catch(_) {}
  } catch (e) {
  window.showToast('error', 'Error', e.message);
@@ -2132,7 +2140,7 @@
  </details>`
  : '';
 
- return `<div style="margin-top:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;">
+ return `<div style="margin:14px 24px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;">
  <div style="font-size:12px;font-weight:600;">
  Provider health
  <span class="badge badge-done">${working.length} working</span>
@@ -2507,7 +2515,7 @@
  const host = document.getElementById('settings-users-manager');
  if (!host) return;
  if (!me.is_admin) {
- host.innerHTML = `<div style="color:var(--text-secondary);font-size:13px;">Only admins can manage users. Ask an administrator to create or change accounts. You can still change your own password below.</div>`;
+ host.innerHTML = `<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Only admins can manage users. Ask an administrator to create or change accounts. You can still change your own password below.</div>`;
  return;
  }
  let users = [];
@@ -2515,7 +2523,7 @@
  const data = await window.apiFetch('/api/users');
  users = data.users || [];
  } catch (e) {
- host.innerHTML = `<div style="color:var(--accent-amber);font-size:13px;">Failed to load users: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = `<div class="settings-loose" style="color:var(--accent-amber);font-size:13px;">Failed to load users: ${escValue(e.message || String(e))}</div>`;
  return;
  }
  window.state._users = users;
@@ -2566,7 +2574,7 @@
  // With no users yet the first account must be an admin (the server forces it).
  const noUsers = !(users || []).length;
  host.innerHTML = `
- ${rows || '<div style="color:var(--text-secondary);font-size:13px;">No users yet — the first user is created as an admin and turns on login.</div>'}
+ ${rows || '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">No users yet — the first user is created as an admin and turns on login.</div>'}
  <div class="settings-item" style="margin-top:10px;border-top:1px solid var(--border);padding-top:12px;">
  <div class="settings-label"><div class="settings-title">Add user</div><div class="settings-hint">Username: letters, digits, . _ @ - (max 64). Password: 8–72 characters.</div></div>
  <div class="settings-control" style="flex-wrap:wrap;gap:6px;">
@@ -2687,7 +2695,7 @@
  try { me = await window.apiFetch('/api/auth/me'); window.state._me = me; } catch (e) { me = null; }
  }
  if (!me || !me.is_admin) {
- host.innerHTML = '<div style="color:var(--text-secondary);font-size:13px;">The activity log is visible to admins only.</div>';
+ host.innerHTML = '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">The activity log is visible to admins only.</div>';
  return;
  }
  let events = [];
@@ -2695,11 +2703,11 @@
  const data = await window.apiFetch('/api/audit?limit=200');
  events = data.events || [];
  } catch (e) {
- host.innerHTML = `<div style="color:var(--accent-amber);font-size:13px;">Failed to load activity: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = `<div class="settings-loose" style="color:var(--accent-amber);font-size:13px;">Failed to load activity: ${escValue(e.message || String(e))}</div>`;
  return;
  }
  if (!events.length) {
- host.innerHTML = '<div style="color:var(--text-secondary);font-size:13px;">No activity recorded yet.</div>';
+ host.innerHTML = '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">No activity recorded yet.</div>';
  return;
  }
  const rows = events.map((ev) => {
@@ -2722,7 +2730,7 @@
  <tbody>${rows}</tbody>
  </table>
  </div>
- <div style="font-size:11px;color:var(--text-muted);margin-top:8px">Showing the ${events.length} most recent events.</div>`;
+ <div class="settings-loose" style="font-size:11px;color:var(--text-muted)">Showing the ${events.length} most recent events.</div>`;
  }
 
  window.SettingsPage = {

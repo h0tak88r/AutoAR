@@ -164,7 +164,7 @@ func fetchYWHProgramScope(token, slug string) ([]string, []string) {
 	if !validProgramHandle(slug) {
 		return nil, nil
 	}
-	scopes, body, _ := yeswehack.Scopes(token, slug)
+	scopes, _, body, _ := yeswehack.Scopes(token, slug)
 	if body == nil {
 		return nil, nil
 	}

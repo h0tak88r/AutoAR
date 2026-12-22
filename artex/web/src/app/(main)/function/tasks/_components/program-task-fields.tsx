@@ -181,7 +181,7 @@ function ScopePicker({ state, dispatch }: Props) {
       {(outOfScope.length > 0 || notes.length > 0) && (
         <details className="min-w-0 text-xs">
           <summary className="cursor-pointer text-muted-foreground">
-            {t("Rules the agents get: {count} out-of-scope assets, {notes} policy notes", {
+            {t("Rules the agents get (out-of-scope assets: {count}, policy notes: {notes})", {
               count: outOfScope.length,
               notes: notes.length,
             })}

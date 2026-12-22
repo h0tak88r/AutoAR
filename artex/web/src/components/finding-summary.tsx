@@ -38,7 +38,7 @@ export function FindingSummary({ finding }: { finding: Partial<Pick<Finding, "su
             <ul className="max-h-48 divide-y overflow-auto">
               {assets.map((asset) => (
                 <li key={asset.id} className="flex items-baseline gap-2 py-1.5 text-xs">
-                  <span className="max-w-1/3 text-muted-foreground">{asset.type}</span>
+                  <span className="max-w-1/3 shrink-0 text-muted-foreground">{asset.type}</span>
                   <code className="min-w-0">{asset.label}</code>
                 </li>
               ))}

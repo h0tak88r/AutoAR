@@ -37,7 +37,10 @@ func StoreProgram(code string, p Program) error {
 	var assets []db.ProgramScopeAsset
 	add := func(elements []bbscope.ScopeElement, inScope bool) {
 		for _, el := range elements {
-			if target := strings.TrimSpace(el.Target); !noEntry[target] {
+			target := strings.TrimSpace(el.Target)
+			// Postgres indexes at most 2,700 bytes; what is longer is a sentence.
+			target = strings.ToValidUTF8(target[:min(len(target), 2000)], "")
+			if !noEntry[target] {
 				assets = append(assets, db.ProgramScopeAsset{ProgramName: titleize(handle), ProgramURL: public,
 					Asset: target, AssetType: el.Category, InScope: inScope})
 			}

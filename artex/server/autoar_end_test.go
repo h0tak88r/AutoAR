@@ -405,4 +405,30 @@ func TestAutoarUpdatesTellWhatAHuntWaitsFor(t *testing.T) {
 	if q := asked(0); len(q) != 1 || q[0].ID == first[0].ID {
 		t.Fatalf("a new wait is not told: %+v", q)
 	}
+	if err := e.m.SetTaskStatus(task.ID, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	if q, page := asked(0), asked(id); len(q)+len(page) != 0 {
+		t.Fatalf("a hunt that has ended waits for an answer: %+v, on its page %+v", q, page)
+	}
+}
+
+// AutoAR writes what it knows about the program into the description of a hunt, so the
+// report carries the hunt's name.
+func TestReportIsNamedAfterTheHunt(t *testing.T) {
+	e, task, _ := endTestHunt(t)
+	s := newAdmissionTestServer(e.m, nil)
+	heading := func() string {
+		w := httptest.NewRecorder()
+		s.getReport(w, httptest.NewRequest(http.MethodGet, "/api/report?task="+task.ID, nil))
+		first, _, _ := strings.Cut(w.Body.String(), "\n")
+		return first
+	}
+	if got := heading(); got != "# Penetration Test Report — resume after a restart" {
+		t.Fatalf("without a name: %q", got)
+	}
+	task.Name = "Tickets and settings"
+	if got := heading(); got != "# Penetration Test Report — Tickets and settings" {
+		t.Fatalf("with a name: %q", got)
+	}
 }

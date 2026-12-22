@@ -1368,7 +1368,7 @@ func runGlobalNucleiScan(scanID, template string) error {
 }
 
 // runGlobalNucleiScanOpts is runGlobalNucleiScan with automation options (the
-// template watcher sandboxes the engine and runs the mass-FP tally at the end).
+// template watcher runs the mass-FP tally at the end).
 func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error {
 	targeted := len(opts.Hosts) > 0
 	// One fleet-wide sweep at a time, whoever launched it (manual run, watcher
@@ -1662,7 +1662,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 			return fmt.Errorf("scan cancelled after batch %d/%d: %w", i, len(batchFiles), err)
 		}
 		stdLog(scanID, "[INFO] Running batch %d/%d (%s) [threads=%d]", i+1, len(batchFiles), filepath.Base(batchFile), nucleiHostThreads)
-		if err := nuclei.RunGlobalTemplateWithOptions(ctx, batchFile, templatePath, outPath, nucleiHostThreads, nuclei.RunOptions{Sandbox: opts.Sandbox}, onResult); err != nil {
+		if err := nuclei.RunGlobalTemplate(ctx, batchFile, templatePath, outPath, nucleiHostThreads, onResult); err != nil {
 			// Partial results were already persisted by the deferred indexer above;
 			// surface them so the operator knows the run ended early WITH findings.
 			if matches.Load() > 0 {

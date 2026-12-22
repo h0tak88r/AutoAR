@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
@@ -338,6 +340,9 @@ func (p *huntProgram) label() string { return p.id.Platform + " " + p.id.Handle 
 func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) string {
 	if goal == "" {
 		goal = "Find security bugs with real, demonstrated impact that the program would accept."
+	}
+	if r, _ := utf8.DecodeLastRuneInString(goal); !unicode.IsPunct(r) {
+		goal += "." // the pages show it all in one line
 	}
 	goal += "\n\nTargets of " + p.Name + " to test, all of them in the scope of its bug bounty program: " + huntJoin(targets, 40) + "."
 	if len(said) > 0 {

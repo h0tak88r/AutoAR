@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -21,7 +22,8 @@ func TestProgramsAndScopes(t *testing.T) {
 		case r.URL.Path == "/programs":
 			fmt.Fprint(w, second)
 		case r.URL.Path == "/programs/acme":
-			fmt.Fprint(w, `{"scopes":[{"scope":"www.example.com","scope_type":"web-application","asset_value":"HIGH"}],"rules":"Be kind"}`)
+			fmt.Fprint(w, `{"scopes":[{"scope":"www.example.com","scope_type":"web-application","asset_value":"HIGH"}],
+				"out_of_scope":["blog.example.com","Anything \"else\"",{"scope":"shop.example.com"}],"rules":"Be kind"}`)
 		case r.URL.Path == "/programs/odd":
 			fmt.Fprint(w, `{"message":"hello"}`)
 		default:
@@ -45,16 +47,17 @@ func TestProgramsAndScopes(t *testing.T) {
 	if list, err = Programs("good"); err == nil || len(list) != 1 {
 		t.Fatalf("a failed page: %+v, %v; want the page before it and the failure", list, err)
 	}
-	scopes, body, err := Scopes("good", "acme")
-	if err != nil || len(scopes) != 1 || scopes[0] != (Scope{"www.example.com", "web-application", "HIGH"}) || len(body) == 0 {
-		t.Fatalf("Scopes = %+v, %v", scopes, err)
+	in, out, body, err := Scopes("good", "acme")
+	if err != nil || len(in) != 1 || in[0] != (Scope{"www.example.com", "web-application", "HIGH"}) || len(body) == 0 ||
+		!slices.Equal(out, []string{"blog.example.com", `Anything "else"`, "shop.example.com"}) {
+		t.Fatalf("Scopes = %+v, %q, %v", in, out, err)
 	}
-	if _, _, err := Scopes("good", "odd"); err == nil {
+	if _, _, _, err := Scopes("good", "odd"); err == nil {
 		t.Error("an answer without scopes is not a scope")
 	}
 	for token, status := range map[string]int{"bad": 401, "good": 404} {
 		var e *Error
-		if _, _, err := Scopes(token, "gone"); !errors.As(err, &e) || e.Status != status {
+		if _, _, _, err := Scopes(token, "gone"); !errors.As(err, &e) || e.Status != status {
 			t.Errorf("%s token: %v, want status %d", token, err, status)
 		}
 	}

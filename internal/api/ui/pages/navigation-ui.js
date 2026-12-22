@@ -2,22 +2,22 @@
  function viewTitle(v) {
  return {
  overview: 'Overview', scans: 'Scans', 'ai-agent': 'AI Agent', domains: 'Domains', subdomains: 'Subdomains',
- targets: 'Bug Bounty Targets',
+ targets: 'Platforms',
  programs: 'Programs',
  'cve-radar': 'CVE Radar',
  'findings': 'Findings', 'ports': 'Port Surface',
  keyhacks: 'Keyhacks',
  'blind-xss': 'Blind XSS',
  announcements: 'Announcements',
- monitor: 'Monitor',    r2: 'R2 Storage', settings: 'Settings',
+ monitor: 'Monitor',    r2: 'R2 Browser', settings: 'Settings',
     'report-templates': 'Report Templates',
     money: 'Money Management',
     tasks: 'Tasks',
     coverage: 'Coverage Map',
- apkauditor: ' APK Auditor',
- ipaauditor: ' IPA Auditor',
- adbauditor: ' ADB Auditor',
- securitylab: ' Security Lab',
+ apkauditor: 'APK Auditor',
+ ipaauditor: 'IPA Auditor',
+ adbauditor: 'ADB Auditor',
+ securitylab: 'Security Lab',
  'hunt-engine': 'Hunt',
  }[v] || v;
  }

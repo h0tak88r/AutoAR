@@ -384,7 +384,8 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
   return (
     <div className="flex flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-end justify-between gap-2">
-        <div>
+        {/* The text gives way to the badge, or the picture below jumps when somebody takes over. */}
+        <div className="min-w-0 flex-1 basis-80">
           {id && (
             <Button size="sm" variant="ghost" className="-ml-2.5" onClick={() => updateQuery({ id: null })}>
               <ArrowLeftIcon className="size-3.5" />

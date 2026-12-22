@@ -279,10 +279,7 @@
  <button id="theme-toggle-btn" class="btn btn-ghost" title="Toggle light/dark mode"
  style="font-size:14px;padding:4px 10px;margin-right:8px" onclick="window.toggleTheme()">Theme</button>
  <span class="topbar-time" id="topbar-time"></span>
- <button class="refresh-btn" id="refresh-btn">
- <span></span>
- <span>Refresh</span>
- </button>
+ <button class="refresh-btn" id="refresh-btn">Refresh</button>
  </div>
  </header>
 
@@ -304,7 +301,6 @@
  <div class="stat-card" data-accent="cyan">
  <div class="stat-header">
  <div class="stat-label">Domains</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-domains">—</div>
  <div class="stat-footer">Tracked root domains</div>
@@ -313,7 +309,6 @@
  <div class="stat-card" data-accent="purple">
  <div class="stat-header">
  <div class="stat-label">Subdomains</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-subdomains">—</div>
  <div class="stat-footer" id="stat-live-footer">Live: <span id="stat-live">—</span></div>
@@ -322,7 +317,6 @@
  <div class="stat-card" data-accent="emerald">
  <div class="stat-header">
  <div class="stat-label">Active Scans</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-active">—</div>
  <div class="stat-footer">Completed: <span id="stat-completed">—</span></div>
@@ -331,7 +325,6 @@
  <div class="stat-card" data-accent="amber" id="stat-card-monitors">
  <div class="stat-header">
  <div class="stat-label">Monitors</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-monitors">—</div>
  <div class="stat-footer">URL &amp; subdomain</div>
@@ -351,7 +344,6 @@
  <div class="card" id="overview-running-scans" style="display:none">
  <div class="card-header">
  <div class="card-title">
- <span class="card-title-icon"></span>
  Running now
  </div>
  </div>
@@ -362,7 +354,6 @@
  <div class="card" id="recent-changes-card">
  <div class="card-header">
  <div class="card-title">
- <span class="card-title-icon"></span>
  Recent Monitor Changes
  </div>
  </div>
@@ -525,7 +516,7 @@
  <!-- Chaos subdomain lookup (ProjectDiscovery dataset) -->
  <div class="card" id="targets-chaos-card" style="margin-bottom:24px;">
  <div class="card-title">
- <span class="card-title-icon"></span><span>Chaos Subdomains</span>
+ <span>Chaos Subdomains</span>
  <span id="targets-chaos-status" style="font-size:11px;font-weight:400;margin-left:10px;"></span>
  </div>
  <div style="font-size:12px;color:var(--text-muted);margin:6px 0 12px;">
@@ -547,7 +538,7 @@
 
  <!-- Fetch Controls -->
  <div class="card" id="targets-fetch-card" style="margin-bottom:20px;display:none;">
- <div class="card-title"><span class="card-title-icon"></span><span id="targets-fetch-card-title">Fetch Options</span></div>
+ <div class="card-title"><span id="targets-fetch-card-title">Fetch Options</span></div>
  <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding-top:8px;">
  <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);">
  <input type="checkbox" id="targets-bbp-only"> BBP Only
@@ -573,7 +564,7 @@
  <!-- Results -->
  <div class="card" id="targets-results-card" style="display:none;">
  <div class="card-title" style="justify-content:space-between;">
- <span><span class="card-title-icon"></span><span id="targets-result-header">Results</span></span>
+ <span id="targets-result-header">Results</span>
  <div style="display:flex;gap:8px;">
  <input type="text" id="targets-filter-input" placeholder="Filter domains…" oninput="targetsApplyFilter()"
  style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:6px 12px;color:var(--text-primary);font-size:13px;width:220px;">
@@ -911,7 +902,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-url" data-acc="url">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>URL Monitor Targets</span>
+ <span class="card-title">URL Monitor Targets</span>
  <span class="acc-chip" id="monitor-url-chip">—</span>
  </button>
  </div>
@@ -977,7 +968,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-sub" data-acc="sub">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Subdomain Monitor Targets</span>
+ <span class="card-title">Subdomain Monitor Targets</span>
  <span class="acc-chip" id="monitor-sub-chip">—</span>
  </button>
  </div>
@@ -1028,7 +1019,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-ports" data-acc="ports">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Port Monitor</span>
+ <span class="card-title">Port Monitor</span>
  <span class="acc-chip" id="monitor-ports-chip">—</span>
  </button>
  </div>
@@ -1083,7 +1074,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-hunter" data-acc="hunter">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Hunter Monitor</span>
+ <span class="card-title">Hunter Monitor</span>
  <span class="acc-chip" id="monitor-hunter-chip">—</span>
  </button>
  </div>
@@ -1124,7 +1115,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-changes" data-acc="changes">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Change History</span>
+ <span class="card-title">Change History</span>
  <span class="acc-chip" id="monitor-changes-chip">—</span>
  </button>
  <button type="button" class="btn btn-ghost" id="monitor-clear-history-btn" style="font-size:12px;padding:6px 12px" onclick="clearMonitorChangeHistory()">Clear history</button>
@@ -1145,7 +1136,7 @@
  <div class="view" id="view-r2">
 
  <div class="view-header">
- <h1 class="view-title">R2 Storage</h1>
+ <h1 class="view-title">R2 Browser</h1>
  <div class="view-subtitle">
  Browse Cloudflare R2 bucket:
  <span id="r2-path" style="font-family:'JetBrains Mono',monospace;color:var(--accent-cyan)">/</span>
