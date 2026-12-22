@@ -21,8 +21,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   network access outside a task. Passwords of test accounts are masked in every answer to a member.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. Summaries and approvals use the default model. The Dreamer
-  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). Arguments a model wrote as text get the type of the tool's schema
-  (`llmrec/arguments.go`).
+  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). A task that starts gets the status `running` (`server/goals.go`):
+  ARTEX leaves it at `created`, and its Dreamer works only on running tasks. Arguments a model wrote as text get the type of the tool's
+  schema (`llmrec/arguments.go`).
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials` and `identity` and
   stores them before the first agent starts. With `scope`, a host that only the goal names is not opened. The form has one more
   field, the program, and a task template keeps it.
