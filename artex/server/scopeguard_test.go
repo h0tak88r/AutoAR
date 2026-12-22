@@ -329,6 +329,22 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 	}
 }
 
+// Ghidra answers everybody who reaches it, and holds the files of every hunt.
+func TestNoScopeOpensTheHelpers(t *testing.T) {
+	g := newGateServer(t)
+	t.Setenv("ARTEX_GHIDRA_URL", "http://192.0.2.9:9090")
+	t.Setenv("ARTEX_JEPA_URL", "http://192.0.2.10:8790")
+	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeCIDRs: []string{"192.0.2.0/24"}}, taskRules{}, nil, nil, scopeguard.Never(g.s.ownAddrs()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"192.0.2.8": true, "192.0.2.9": false, "192.0.2.10": false} {
+		if err := p.CheckName(t.Context(), host, 9090); (err == nil) != want {
+			t.Errorf("%s: %v, want allowed=%v", host, err, want)
+		}
+	}
+}
+
 // Of the hosts the guard refuses, one that an allow rule covers is put to the
 // operator, once and without a call that waits; approved, it is in scope.
 func TestRefusedHostOfAPatternIsPutToTheOperator(t *testing.T) {

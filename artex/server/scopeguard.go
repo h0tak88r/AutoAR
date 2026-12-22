@@ -456,8 +456,8 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 	return p, nil
 }
 
-// ownAddrs are the addresses of this container, its gateway, the database and
-// AutoAR. No scope opens them, even one that covers their network.
+// ownAddrs are the addresses of this container, its gateway, the database, AutoAR and
+// the optional helpers. No scope opens them, even one that covers their network.
 func (s *Server) ownAddrs() []netip.Addr {
 	var out []netip.Addr
 	ifs, _ := net.InterfaceAddrs()
@@ -478,6 +478,12 @@ func (s *Server) ownAddrs() []netip.Addr {
 	hosts := []string{"host.docker.internal"}
 	if s.autoar != nil && s.autoar.origin != nil {
 		hosts = append(hosts, s.autoar.origin.Hostname())
+	}
+	// Ghidra asks nobody who he is, and holds the files of every hunt.
+	for _, k := range []string{"ARTEX_GHIDRA_URL", "ARTEX_JEPA_URL"} {
+		if u, err := url.Parse(os.Getenv(k)); err == nil && u.Hostname() != "" {
+			hosts = append(hosts, u.Hostname())
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
