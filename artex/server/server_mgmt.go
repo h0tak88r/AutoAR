@@ -1727,6 +1727,11 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "SKILL.md missing after extraction")
 		return
 	}
+	// MkdirTemp opens it for the server only; agents run the scripts of a skill.
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 
 	if overwrite {
 		_ = os.RemoveAll(skillPath)

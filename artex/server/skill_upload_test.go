@@ -150,6 +150,10 @@ func TestUploadSkillZstdAndChineseNames(t *testing.T) {
 			t.Errorf("missing extracted file %q: %v", rel, err)
 		}
 	}
+	// Agents run its scripts, as users of their own.
+	if fi, err := os.Stat(filepath.Join(dir, "chinese-skill")); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("an uploaded skill is closed to the agents: %v %v", fi.Mode(), err)
+	}
 }
 
 // GBK-named entries (7-Zip / Explorer on Chinese Windows) must be decoded rather
