@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -210,6 +211,47 @@ func TestConfinedFileToolsWorkInside(t *testing.T) {
 	ok("Grep", map[string]any{"pattern": "wor.d", "output_mode": "content"}, "in.txt:2:world")
 	ok("Grep", map[string]any{"pattern": "epsilon", "path": "sub"}, filepath.Join("dir", "new.txt"))
 	ok("Grep", map[string]any{"pattern": "hello", "path": "in.txt", "output_mode": "count"}, "in.txt: 1")
+}
+
+// The answer to a call with too much output names a file of the run's spill directory
+// to read on in. Read and Grep open it; everything next to that directory stays closed.
+func TestConfinedReadOpensTheSavedOutputOfItsRun(t *testing.T) {
+	f := newConfinedFixture(t)
+	f.tc.OutputDir, f.tc.MaxOutputChars = filepath.Join(f.base, "spill", "tasks", "7"), 100
+	other := filepath.Join(f.base, "spill", "tasks", "8")
+	for _, d := range []string{f.tc.OutputDir, other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(other, "output-1.txt"), []byte(confinedSecret), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.secret, filepath.Join(f.tc.OutputDir, "ln")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	said := actool.Capture(f.tc, strings.Repeat("a line of output\n", 50)+"the last line\n")
+	m := regexp.MustCompile(`saved to\s+(\S+)`).FindStringSubmatch(said)
+	if m == nil {
+		t.Fatalf("no file named: %s", said)
+	}
+	if res := f.call(t, "Read", map[string]any{"file_path": m[1], "offset": 51, "limit": 5}); res.IsError || !strings.Contains(res.Flatten(), "the last line") {
+		t.Errorf("Read %s: %s", m[1], res.Flatten())
+	}
+	if res := f.call(t, "Grep", map[string]any{"pattern": "last", "path": m[1], "output_mode": "content"}); res.IsError || !strings.Contains(res.Flatten(), "the last line") {
+		t.Errorf("Grep %s: %s", m[1], res.Flatten())
+	}
+	if res := f.call(t, "Write", map[string]any{"file_path": m[1], "content": "x"}); !refused(res) {
+		t.Errorf("Write to the saved output was not refused: %s", res.Flatten())
+	}
+	for _, p := range []string{filepath.Join(other, "output-1.txt"), f.tc.OutputDir + "/../8/output-1.txt", f.tc.OutputDir + "8", filepath.Join(f.tc.OutputDir, "ln"), f.secret} {
+		for _, tool := range []string{"Read", "Grep"} {
+			res := f.call(t, tool, map[string]any{"file_path": p, "path": p, "pattern": "TOP", "output_mode": "content"})
+			if !refused(res) || strings.Contains(res.Flatten(), confinedSecret) {
+				t.Errorf("%s %s was not refused: %s", tool, p, res.Flatten())
+			}
+		}
+	}
 }
 
 // A hard link in the working directory to a file outside it is a second name for

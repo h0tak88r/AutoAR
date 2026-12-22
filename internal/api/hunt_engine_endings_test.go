@@ -94,12 +94,21 @@ func TestHuntReasonHidesTestAccounts(t *testing.T) {
 	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Login: "a@acme.example", Secret: "Hunter-Two-77"}); err != nil {
 		t.Fatal(err)
 	}
+	// An account with a password has no other place for its API token than the note.
+	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Login: "b@acme.example", Secret: "Hunter-Two-88",
+		Note: "Owner of the tenant kestrel-labs-2024.acme.example. API token pat_00112233445566778899, sent as Bearer."}); err != nil {
+		t.Fatal(err)
+	}
 	f := huntTestFinding(1)
-	huntReject(f, "Not reported: signing in with Hunter-Two-77 is the normal way in")
+	huntReject(f, "Not reported: signing in with Hunter-Two-77 is the normal way in, and so is pat_00112233445566778899 on kestrel-labs-2024.acme.example")
 	e.findings = []map[string]any{f}
 	huntSync(t)
-	if list := huntStage(t, "not_reportable"); len(list) != 1 || strings.Contains(list[0].AI.Reason+list[0].Notes, "Hunter-Two-77") {
-		t.Fatalf("the password is shown: %+v", list)
+	list := huntStage(t, "not_reportable")
+	if len(list) != 1 {
+		t.Fatalf("%d findings", len(list))
+	}
+	if shown := list[0].AI.Reason + list[0].Notes; strings.Contains(shown, "Hunter-Two-77") || strings.Contains(shown, "pat_0011") || !strings.Contains(list[0].AI.Reason, "kestrel-labs-2024.acme.example") {
+		t.Fatalf("a secret is shown, or too much is hidden: %s", shown)
 	}
 }
 

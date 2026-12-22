@@ -12,7 +12,7 @@ upstream v0.7.2.
   access outside a task. Members keep every hunting feature. They do not see how custom tools and traffic hooks are
   written, and browse only the files of tasks and chats. The passwords of test accounts, in the usual encodings too,
   are hidden from them in activity, model records, traffic, commands, approvals, chats and finding evidence, also after
-  the account was changed or deleted (migration `0039`). Members sync assets, but only an admin sees and sets the
+  the account was changed or deleted (migration `0039`). So is an API token in the note of an account. Members sync assets, but only an admin sees and sets the
   address and the key of the data source. Agents can change the configuration only in a chat turn an admin sent.
 - **Tasks:** each task stores who started it and in which role, and why the engine paused it (migration `0037`).
 - **Models:** requests to `AUTOAR_URL` carry the task, the agent and the role of the person the work is for: in a
@@ -92,8 +92,10 @@ upstream v0.7.2.
   write or a second account, or nothing was sent (`agent/coverage_sent.go`); the planner reads what is missing. A call names one route.
 - **Workers on one host:** the mutation lease is per host and test account, read from the text of the intent
   (`server/hunt_accounts.go`), so workers with different accounts do not wait for each other. An account the worker saves or
-  signs in to later joins them; a worker of a hunt without accounts holds the whole host. Signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
-  has changed nothing for 30 seconds makes room (a call that still runs keeps the turn), a blocked call waits for its turn, and an address that a command only
+  signs in to later joins them; a worker of a hunt without accounts holds the whole host. A command that carries the password or a
+  token of an account waits for that account only, also when its direction names others. Signing in, GraphQL queries and searches
+  no longer need the host's mutation lease, a holder that has changed nothing for 30 seconds makes room (a call that still runs
+  keeps the turn), a blocked call waits for its turn, and an address that a command only
   prints or sends needs no baseline (`intercept/hunt_leases.go`).
 - **Scope guard:** with `ARTEX_SANDBOX=off` upstream checks only the text of a tool call. Here every process of a hunt runs
   in a group of its own, and firewall rules in the container (`scopeguard/`, needs `NET_ADMIN`) send its TCP connections and
@@ -131,6 +133,15 @@ upstream v0.7.2.
   `traffic/deletes_corpus_test.go`. An account the operator declared stays declared when an agent saves it again
   (`db/task_credentials.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the
   guard or the recording is off, and to tools other than commands.
+- **What a program demands of every request:** `POST /api/tasks` takes `identity` (headers, the end of the User-Agent,
+  requests per second; migration `0044`). The recording proxy's gate, WebFetch, HTTP tools and asset probes put it on each
+  request and keep the rate for the whole hunt (`intercept/identity.go`, `server/request_identity.go`, `egress/window.go`).
+- **Questions to the operator:** in AutoAR mode `ask_operator` refuses to ask for a command to be run by hand. A worker that
+  recorded a sign-in only a person gets past is sent to `ask_operator` once per host, at the end of its run
+  (`agent/fact_person.go`, `steerHooks.Stop`). A hunt whose planner waits with no check left is listed with the questions
+  (`db/autoar_updates.go`).
+- **Hosts that do not answer:** the note of the scope guard after a command names them, since the 502 is the engine's own.
+- **Saved output:** `Read` and `Grep` open the run's own spill directory, which the answer to a large output points to.
 - **Built-in rules:** seed v8 replaces the patterns of ten deny rules that matched words, and adds two (`db/autoar_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.
 - **Wording:** every page, note and error a person reads says "hunt" where upstream says "task". Code, addresses, API fields,

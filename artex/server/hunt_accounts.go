@@ -25,7 +25,32 @@ func (e *Engine) withHuntAccounts(ctx context.Context, taskID, text string) cont
 	if len(named) == 0 { // it can mean any of them
 		named = logins
 	}
-	return intercept.WithStatefulAccounts(ctx, named, func(text string) []string { return accountsIn(e.huntLogins(taskID), text) })
+	return intercept.WithStatefulAccounts(ctx, named,
+		func(text string) []string { return accountsIn(e.huntLogins(taskID), text) },
+		func(text string) []string { return e.accountsUsed(taskID, text) })
+}
+
+// accountsUsed returns the test accounts that a command names or carries a password or
+// token of, or nil when it carries none: it can take that from a file. A password too
+// short to be there on purpose does not count.
+func (e *Engine) accountsUsed(taskID, command string) []string {
+	carried := func(s string) bool { return len(s) >= 8 && strings.Contains(command, s) }
+	creds := e.huntCredentials(taskID)
+	var used []string
+	for _, c := range creds {
+		if l := intercept.AccountOf(c.Username); !slices.Contains(used, l) && slices.ContainsFunc(c.Secrets(), carried) {
+			used = append(used, l)
+		}
+	}
+	if len(used) == 0 {
+		return nil
+	}
+	for _, l := range accountsIn(accountLogins(creds), command) {
+		if !slices.Contains(used, l) {
+			used = append(used, l)
+		}
+	}
+	return used
 }
 
 // freeAccountsFirst puts those of the waiting intents first whose test accounts no
@@ -58,9 +83,10 @@ func (e *Engine) freeAccountsFirst(t *Task, waiting []*db.Node) []*db.Node {
 	return out
 }
 
-// huntLogins are the logins of a hunt's test accounts, a saved session counting as
-// its account.
-func (e *Engine) huntLogins(taskID string) []string {
+// huntLogins are the logins of a hunt's test accounts.
+func (e *Engine) huntLogins(taskID string) []string { return accountLogins(e.huntCredentials(taskID)) }
+
+func (e *Engine) huntCredentials(taskID string) []db.TaskCredential {
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || e.m == nil || e.m.PG() == nil {
 		return nil
@@ -70,6 +96,10 @@ func (e *Engine) huntLogins(taskID string) []string {
 		log.Printf("[engine] read the test accounts of task %s: %v", taskID, err)
 		return nil
 	}
+	return creds
+}
+
+func accountLogins(creds []db.TaskCredential) []string {
 	var logins []string
 	for _, c := range creds {
 		if l := intercept.AccountOf(c.Username); !slices.Contains(logins, l) {

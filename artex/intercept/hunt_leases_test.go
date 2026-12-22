@@ -158,7 +158,7 @@ func TestHuntTurnsArePerAccount(t *testing.T) {
 	g := NewStatefulTargetGuard()
 	g.RecordBaseline("1", "shop.acme.test")
 	run := func(intent int64, accounts ...string) context.Context {
-		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts, nil)
+		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts, nil, nil)
 	}
 	input := json.RawMessage(`{"command":"curl -X POST http://shop.acme.test/api/orders -d a=1"}`)
 	change := func(ctx context.Context) error {
@@ -208,7 +208,7 @@ func TestHuntTurnsOfAnAccountMadeDuringTheRun(t *testing.T) {
 		return nil
 	}
 	run := func(intent int64, accounts ...string) context.Context {
-		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts, known)
+		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts, known, nil)
 	}
 	bash := func(ctx context.Context, command string) error {
 		short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
@@ -288,7 +288,7 @@ func TestHuntTurnLastsAsLongAsTheCall(t *testing.T) {
 		g.SetClock(func() time.Time { return now })
 		g.RecordBaseline("1", "shop.acme.test")
 		run := func(intent int64) context.Context {
-			return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), []string{"maya"}, nil)
+			return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), []string{"maya"}, nil, nil)
 		}
 		worker := run(7)
 		if err := CheckStatefulTool(worker, "Bash", loop, "", ""); err != nil {

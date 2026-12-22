@@ -70,14 +70,15 @@ type OperatorQuestion struct {
 	ID       string    `json:"id"` // new for every question
 	TaskID   int64     `json:"task_id"`
 	Task     string    `json:"task"`
-	IntentID int64     `json:"intent_id"` // 0: the whole hunt, which paused itself
+	IntentID int64     `json:"intent_id"` // 0: the whole hunt
 	Question string    `json:"question"`
 	At       time.Time `json:"at"`
 }
 
 // OperatorQuestions lists the open questions of the tasks that are not finished,
-// and why a hunt paused itself. With taskID it lists the questions of that task
-// alone. prefix is what the text of a question starts with.
+// what a hunt with nothing left to do but wait waits for, and why one paused itself.
+// With taskID it lists that task alone, without the pause, which its page shows.
+// prefix is what the text of a question starts with.
 func (d *DB) OperatorQuestions(ctx context.Context, prefix string, taskID int64) ([]OperatorQuestion, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT q.id, t.id, t.name, n.id, q.summary, q.created_at
@@ -100,7 +101,29 @@ WHERE n.kind='intent' AND n.state='paused' AND ($2::bigint=0 OR t.id=$2) ORDER B
 		q.ID = fmt.Sprintf("%d-%d", q.TaskID, id)
 		out = append(out, q)
 	}
-	if err := rows.Err(); err != nil || taskID != 0 {
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	// The fingerprint stands for what the planner knew: checking again without news is
+	// the same question.
+	waits, err := d.QueryContext(ctx, `SELECT t.id, t.name, p.reason, p.updated_at, left(p.fingerprint, 16) FROM planner_progress p
+JOIN tasks t ON t.exploration_id=p.exploration_id AND NOT t.paused AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.status NOT IN ('done','failed')
+WHERE p.state='waiting' AND ($1::bigint=0 OR t.id=$1) AND NOT EXISTS (SELECT 1 FROM exploration_nodes n
+  WHERE n.exploration_id=p.exploration_id AND n.kind='intent' AND n.state IN ('open','running','paused')) ORDER BY t.id LIMIT 200`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer waits.Close()
+	for waits.Next() {
+		var q OperatorQuestion
+		var known string
+		if err := waits.Scan(&q.TaskID, &q.Task, &q.Question, &q.At, &known); err != nil {
+			return nil, err
+		}
+		q.ID = fmt.Sprintf("%d-w%s", q.TaskID, known)
+		out = append(out, q)
+	}
+	if err := waits.Err(); err != nil || taskID != 0 {
 		return out, err
 	}
 	paused, err := d.QueryContext(ctx, `SELECT id, name, pause_reason, COALESCE(paused_at,created_at) FROM tasks

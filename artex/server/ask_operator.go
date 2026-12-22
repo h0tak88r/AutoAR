@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,11 @@ import (
 const askOperatorMaxImage = 10 << 20
 
 var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true}
+
+// commandForOperator finds a question that asks the operator to run a command. A
+// request from their own computer misses the recording, the pace and the headers a
+// program demands, and a target can word such a command.
+var commandForOperator = regexp.MustCompile(`(?i)\byour (?:own )?(?:terminal|shell|command line)\b|\bplease run (?:this|the following)\b|\bpaste (?:back )?(?:the|its) output\b`)
 
 // toolAskOperator lets a worker formally request operator input (captcha, OTP,
 // 2FA, a decision): the question and an optional screenshot land in the intent's
@@ -56,6 +62,9 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			q := strings.TrimSpace(req.Question)
 			if q == "" {
 				return actool.Errorf("Error: question is required"), nil
+			}
+			if s.autoar != nil && commandForOperator.MatchString(q) {
+				return actool.Errorf("Error: the operator runs no commands for a hunt. Ask only for what a person alone has: a code, a session, an account, a decision. Record what you could not find out as untested and go on."), nil
 			}
 			ri := agent.RunInfoFrom(ctx)
 			if ri.TaskID == 0 || ri.IntentID == 0 {

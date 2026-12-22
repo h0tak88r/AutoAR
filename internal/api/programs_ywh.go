@@ -236,6 +236,12 @@ func fetchYWHProgramScope(client *http.Client, token, slug string) ([]string, []
 	if err := db.SaveProgramMetrics(metrics); err != nil {
 		utils.GetLogger().Infof("[WARN] storing YesWeHack metrics for %s: %v", slug, err)
 	}
+	// The rules are in the same answer: a hunt reads them, as it does HackerOne's.
+	if rules := firstNonEmptyStr(gjson.GetBytes(body, "rules").Str, gjson.GetBytes(body, "rules_html").Str); strings.TrimSpace(rules) != "" {
+		if _, err := db.SaveProgramPolicies([]db.ProgramPolicy{{Platform: "ywh", Handle: slug, Policy: rules}}); err != nil {
+			utils.GetLogger().Infof("[WARN] storing the YesWeHack rules of %s: %v", slug, err)
+		}
+	}
 	var assets, types []string
 	var terms []db.ProgramAssetTerm
 	for _, sc := range payload.Scopes {

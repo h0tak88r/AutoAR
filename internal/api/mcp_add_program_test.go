@@ -319,6 +319,10 @@ func TestNormalizeScopeEntry(t *testing.T) {
 		"user@acme.com":            "acme.com",
 		"acme.com.":                "acme.com",
 		"localhost":                "", // no dot: not a catalog key
+		"*.*.acme.com":             "*.acme.com",
+		"api-*.acme.com":           "", // api-acme.com is somebody else's domain
+		"https://api-*.acme.com/":  "",
+		"*.eu-*.acme.com":          "",
 		"":                         "",
 		"   ":                      "",
 		"*":                        "",

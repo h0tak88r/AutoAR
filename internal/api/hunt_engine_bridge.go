@@ -43,7 +43,7 @@ func apiHuntEngineProgram(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"platform": p.id.Platform, "handle": p.id.Handle, "name": p.Name, "url": p.URL,
-		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "policy_notes": p.Notes,
+		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "policy_notes": p.pageNotes(),
 		"hunts": p.hunts(c.Request.Context())})
 }
 

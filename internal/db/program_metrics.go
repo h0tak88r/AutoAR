@@ -225,7 +225,7 @@ func ReplaceProgramAssetTerms(platform, handle string, terms []ProgramAssetTerm)
 		}
 		seen := map[string]bool{}
 		for _, t := range terms {
-			key := ProgramScopeAssetKey(ProgramScopeAsset{Asset: t.Asset, AssetType: t.AssetType})
+			key := ProgramScopeAssetKey(ProgramScopeAsset{Asset: t.Asset, AssetType: t.AssetType, InScope: true})
 			if key == "" || seen[key] {
 				continue
 			}

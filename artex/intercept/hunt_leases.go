@@ -81,16 +81,18 @@ type runAccounts struct {
 	mu    sync.Mutex
 	names []string
 	in    func(text string) []string // the accounts of the hunt that a text names now
+	uses  func(text string) []string // those a call sends something as, none when it does not show
 }
 
 // WithStatefulAccounts names the test accounts the run on ctx works with. One that it
-// saves or signs in to later joins them; in tells which accounts a text names.
-func WithStatefulAccounts(ctx context.Context, accounts []string, in func(text string) []string) context.Context {
+// saves or signs in to later joins them. in tells which accounts a text names, uses
+// which ones a call sends something as; both may be nil.
+func WithStatefulAccounts(ctx context.Context, accounts []string, in, uses func(text string) []string) context.Context {
 	a, ok := StatefulActorFromContext(ctx)
 	if !ok {
 		return ctx
 	}
-	a.accounts = &runAccounts{names: slices.Clone(accounts), in: in}
+	a.accounts = &runAccounts{names: slices.Clone(accounts), in: in, uses: uses}
 	return context.WithValue(ctx, statefulActorKey{}, a)
 }
 
@@ -129,24 +131,36 @@ func (r *runAccounts) join(names ...string) {
 	}
 }
 
+// callText is what a call runs or sends, as it reads there.
+func callText(input json.RawMessage, rendered string) string {
+	if rendered != "" {
+		return rendered
+	}
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &in) == nil && in.Command != "" {
+		return in.Command
+	}
+	return string(input)
+}
+
 // signsIn lets the accounts join that a call signs in to.
-func (r *runAccounts) signsIn(input json.RawMessage, rendered string) {
-	if r == nil || r.in == nil {
-		return
-	}
-	text := rendered
-	if text == "" {
-		text = string(input)
-		var in struct {
-			Command string `json:"command"`
-		}
-		if json.Unmarshal(input, &in) == nil && in.Command != "" {
-			text = in.Command
-		}
-	}
-	if signInPathRe.MatchString(text) {
+func (r *runAccounts) signsIn(text string) {
+	if r != nil && r.in != nil && signInPathRe.MatchString(text) {
 		r.join(r.in(text)...)
 	}
+}
+
+// of returns the accounts whose turn a call needs. The direction of a run also names
+// those whose data must only stay closed, so what the call shows counts first.
+func (r *runAccounts) of(text string) []string {
+	if r != nil && r.uses != nil {
+		if used := r.uses(text); len(used) > 0 {
+			return used
+		}
+	}
+	return r.list()
 }
 
 // lanes returns the leases a run needs to change something on hosts: one for each

@@ -75,6 +75,7 @@ func AutoARFromEnv(getenv func(string) string) (Option, error) {
 
 // start applies the settings outside the Server and looks up the user row.
 func (a *autoarMode) start(s *Server) {
+	intercept.SetIdentify(nil)
 	if a == nil {
 		return
 	}
@@ -90,6 +91,7 @@ func (a *autoarMode) start(s *Server) {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
+	intercept.SetIdentify(s.identify)
 	u, err := s.m.pg.GetUserByUsername(artexUsername)
 	if err != nil || u == nil {
 		log.Printf("[autoar] user row %s not found: %v", artexUsername, err)

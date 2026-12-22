@@ -105,7 +105,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 					return open(ctx, network, strings.TrimPrefix(secure.URL, "https://"))
 				}
 				return open(ctx, network, strings.TrimPrefix(srv.URL, "http://"))
-			}, func(context.Context, *url.URL) (int, string) { return 0, "" })
+			}, func(context.Context, *url.URL, http.Header) (int, string) { return 0, "" })
 			if err != nil {
 				conn.Close()
 				return nil, err

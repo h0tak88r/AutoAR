@@ -265,6 +265,10 @@ func TestHuntWaitingIsAnnouncedOnce(t *testing.T) {
 	if len(sent) != 3 || !strings.Contains(sent[2], "CAPTCHA") {
 		t.Fatalf("a new question is not announced: %q", sent)
 	}
+	// Without a worker it is the hunt that waits, and its planner reads the answer.
+	if list, _, _ = db.ListNotifications(1); len(list) != 1 || !strings.HasSuffix(list[0].Link, "?id=7&tab=sessions&session=main:0") {
+		t.Errorf("link of a hunt that waits: %+v", list)
+	}
 }
 
 func mustAccountSecret(t *testing.T) string {

@@ -148,6 +148,16 @@ All agents of all hunts together send 5 requests per second to one host. After t
 may go out at the same moment, which race condition tests need; the next ones wait for their turn again. An admin can choose
 2 per second (4 at once) or 20 (40 at once) instead: the noise profile `quiet` or `aggressive` in the engine's settings.
 
+**What the program's policy demands of every request.** AutoAR reads three things from the stored policy: a header every
+request must carry, a User-Agent, and a limit of requests per second. The engine puts them on every request of the hunt
+itself, for commands, the browser and its own look at the targets, and keeps below the limit. The agents do not have to
+think of it. When the policy leaves a place for your user name (`X-Bug-Bounty: <your HackerOne username>`), AutoAR fills in
+the user name of your account on that platform from **Settings → Bug Bounty Platform Accounts**. It never makes a name up: without one
+the hunt does not start and says which header is missing. Write the finished line (`X-Bug-Bounty: acme-hunter`) into the
+instructions of the hunt to set it yourself; that line wins. The start page shows what AutoAR found in the policy. HackerOne
+and YesWeHack deliver the policy with the program. For Bugcrowd, Intigriti and private programs, put the rules into the
+instructions.
+
 What this changes for the tools: UDP and ping do not work, and every request must name an allowed host, so a test with a
 foreign `Host` header is one you make yourself, with AutoAR's `raw_http`; agents of a hunt do not have that tool.
 Connections other than HTTP count towards the limit once each.
@@ -187,6 +197,11 @@ notification in the app and on the monitoring channel.
 read one value, which the audit log records; the value goes away when you leave the page. The first time a hunt shows that
 a key opens something, AutoAR says so once in the app and on the monitoring channel, without the value. Members see
 neither the page nor that notice.
+
+A hunt asks you only for what a person alone has: the code of a second factor, or the session cookie after you signed in
+yourself where a captcha or a single sign-on stands in the way. It asks once per host and goes on with everything else
+meanwhile. No agent tries to solve a captcha. When nothing is left but your answer, the notification says what the hunt
+waits for.
 
 A test in Coverage says which methods the hunt really sent and with how many accounts. An access control test stays
 **In progress** while the app has a write method for that path that nobody sent, or only one account was used. The next hunt

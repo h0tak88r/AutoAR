@@ -70,6 +70,9 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
+		if t.savedOutput(in, tc.OutputDir) {
+			dir = tc.OutputDir
+		}
 	}
 	var (
 		res     actool.Result
@@ -97,6 +100,26 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 		res = actool.Text(actool.Capture(tc, res.Flatten()))
 	}
 	return res, err
+}
+
+// savedOutput reports a Read or Grep of a file in out, the run's spill directory: an
+// answer that was too large names such a file to read on in.
+func (t *confinedFileTool) savedOutput(input json.RawMessage, out string) bool {
+	var in struct {
+		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+	}
+	if out == "" || json.Unmarshal(input, &in) != nil {
+		return false
+	}
+	p := in.Path
+	if t.Name() == "Read" {
+		p = in.FilePath
+	} else if t.Name() != "Grep" {
+		return false
+	}
+	rel, err := filepath.Rel(out, p)
+	return filepath.IsAbs(p) && err == nil && filepath.IsLocal(rel)
 }
 
 // workRoot is the run's working directory opened as an os.Root. dir is the path the

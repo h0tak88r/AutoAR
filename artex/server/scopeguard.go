@@ -207,9 +207,9 @@ func (s *Server) startScopeGuard() {
 			}
 			return p
 		},
-		Refused: func(ctx context.Context, since time.Time) string {
+		Refused: func(ctx context.Context, since time.Time, call string) string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
-			return s.refusals(ctx, asked, o, g.Refusals(o, since)) + deletes.note(s.huntOf(o), since)
+			return s.refusals(ctx, asked, o, refusalsFor(g.Refusals(o, since), call)) + deletes.note(s.huntOf(o), since)
 		},
 	})
 }
@@ -456,11 +456,23 @@ func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
 	}
 }
 
+// refusalsFor leaves out the hosts without a connection that call, the input and output
+// of a tool, does not name: the guard keeps one list for all workers of a hunt.
+func refusalsFor(rs []scopeguard.Refusal, call string) []scopeguard.Refusal {
+	return slices.DeleteFunc(rs, func(r scopeguard.Refusal) bool { return r.Unreached && !strings.Contains(call, r.Host) })
+}
+
 // refusalNote is what the agent reads below the output of its command.
 func refusalNote(rs []scopeguard.Refusal) string {
 	seen := map[string]bool{}
-	var final, other strings.Builder
+	var final, other, dead strings.Builder
 	for _, r := range rs {
+		if r.Unreached {
+			if strings.Count(dead.String(), "\n") < 20 {
+				fmt.Fprintf(&dead, "- %s:%d: %s\n", r.Host, r.Port, r.Reason)
+			}
+			continue
+		}
 		if seen[r.Host] {
 			continue
 		}
@@ -482,6 +494,9 @@ func refusalNote(rs []scopeguard.Refusal) string {
 	}
 	if other.Len() > 0 {
 		note += "\n[Scope guard] Not sent, for a reason that says nothing about the host; try again later:\n" + strings.TrimSuffix(other.String(), "\n")
+	}
+	if dead.Len() > 0 {
+		note += "\n[Scope guard] These gave no answer, for the reason given. A 502, a timeout or a \"Connection Established\" that a command shows for them only says this: it is neither an answer of the host nor a fault of the proxy.\n" + strings.TrimSuffix(dead.String(), "\n")
 	}
 	return note
 }

@@ -200,3 +200,57 @@ func TestAutoarUpdatesTellAboutAPausedHunt(t *testing.T) {
 		t.Fatalf("a pause by a person is told: %+v", q)
 	}
 }
+
+// A hunt with nothing left but a wait says so to the operator, once while nothing is
+// new, and not while a check can still run or already asks.
+func TestAutoarUpdatesTellWhatAHuntWaitsFor(t *testing.T) {
+	e, task, id := endTestHunt(t)
+	ctx := context.Background()
+	asked := func(of int64) (out []db.OperatorQuestion) {
+		t.Helper()
+		qs, err := e.m.pg.OperatorQuestions(ctx, operatorQuestionLead, of)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range qs {
+			if q.TaskID == id {
+				out = append(out, q)
+			}
+		}
+		return out
+	}
+	wait := func(reason string) {
+		t.Helper()
+		snap, err := task.Store.PlanningSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := time.Now().Add(10 * time.Minute)
+		if err := task.Store.SavePlanningProgress(ctx, snap, "waiting", reason, &next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait("The console needs the second-factor code.")
+	first := asked(0)
+	if len(first) != 1 || first[0].Question != "The console needs the second-factor code." || first[0].IntentID != 0 || len(asked(id)) != 1 {
+		t.Fatalf("questions %+v, of the hunt %+v", first, asked(id))
+	}
+	wait("Still no code for the console.")
+	if q := asked(0); len(q) != 1 || q[0].ID != first[0].ID {
+		t.Fatalf("the same wait is told again: %+v", q)
+	}
+	intent, err := task.Store.AddIntent(map[string]any{"summary": "another check"}, 0, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := asked(0); len(q) != 0 {
+		t.Fatalf("a check is waiting to run: %+v", q)
+	}
+	if _, err := e.m.pg.Exec(`UPDATE exploration_nodes SET state='done' WHERE id=$1`, intent); err != nil {
+		t.Fatal(err)
+	}
+	wait("The billing sign-in has a captcha.")
+	if q := asked(0); len(q) != 1 || q[0].ID == first[0].ID {
+		t.Fatalf("a new wait is not told: %+v", q)
+	}
+}

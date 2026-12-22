@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -300,6 +301,9 @@ func (s *slot) refused(host string, port int, protocol string, why error, backgr
 func (s *slot) refusalsSince(t time.Time) []Refusal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for c := range s.live {
+		s.noteSilent(c)
+	}
 	var out []Refusal
 	for _, r := range s.refusals {
 		if !r.Time.Before(t) {
@@ -420,7 +424,7 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 	}
 	var mu sync.Mutex
 	paid := ready != nil
-	gate := func(ctx context.Context, u *url.URL) (int, string) {
+	gate := func(ctx context.Context, u *url.URL, h http.Header) (int, string) {
 		if err := s.checkRequest(u); err != nil {
 			return http.StatusForbidden, err.Error()
 		}
@@ -432,6 +436,9 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 			if err := s.pace(ctx, u.Hostname()); err != nil {
 				return http.StatusTooManyRequests, err.Error()
 			}
+		}
+		if err := intercept.Identify(ctx, s.taskID(), s.owner.ConversationID, h); err != nil {
+			return http.StatusTooManyRequests, err.Error()
 		}
 		return 0, ""
 	}
@@ -838,7 +845,19 @@ func (s *slot) dialFailed(w http.ResponseWriter, t target, err error) {
 		decision = sandbox.EgressDecisionResolveFailed
 	}
 	s.log(t.host, t.port, "", "http-proxy", decision, 0)
+	// Programs drop the text of a refused CONNECT and show a bare 502, which reads as
+	// the host's own answer. The note after the command says whose it is.
+	s.mu.Lock()
+	s.unreached(t, reason(err))
+	s.mu.Unlock()
 	http.Error(w, fmt.Sprintf("%s is in scope but could not be reached: %v", t, err), http.StatusBadGateway)
+}
+
+// unreached keeps why t, which is in scope, gave no answer. s.mu is held.
+func (s *slot) unreached(t target, why string) {
+	if len(s.refusals) <= maxRefusals {
+		s.refusals[t.String()+" (unreached)"] = Refusal{Time: time.Now(), Host: clean(t.host), Port: t.port, Reason: why, Unreached: true}
+	}
 }
 
 // forward sends one plain HTTP request on. from is the connection of a program

@@ -205,6 +205,8 @@ type TaskCreateOptions struct {
 	Turbo          bool
 	TurboChangedBy string
 	TurboClientIP  string
+	// Identity is what every request of the task carries, as JSON; empty = nothing.
+	Identity []byte
 	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
 	// (spawn_task) rather than an authenticated operator. The link is inserted
 	// approved_by_operator=false (coverage-only), except for a company whose
@@ -340,6 +342,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	t.Turbo = opts.Turbo
 	if opts.StartedBy != "" || opts.StartedByRole != "" || opts.Workers != 0 {
 		if _, err := tx.Exec(`UPDATE tasks SET started_by=$2, started_by_role=$3, workers=$4 WHERE id=$1`, t.ID, opts.StartedBy, opts.StartedByRole, opts.Workers); err != nil {
+			return nil, err
+		}
+	}
+	if len(opts.Identity) > 0 {
+		if _, err := tx.Exec(`UPDATE tasks SET identity=$2 WHERE id=$1`, t.ID, string(opts.Identity)); err != nil {
 			return nil, err
 		}
 	}
@@ -567,6 +574,13 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	}
 	t.Pinned = t.PinnedAt != nil
 	return &t, nil
+}
+
+// TaskIdentity is what every request of a task carries, as JSON (migration 0042).
+func (d *DB) TaskIdentity(id int64) ([]byte, error) {
+	var raw []byte
+	err := d.QueryRow(`SELECT identity FROM tasks WHERE id=$1`, id).Scan(&raw)
+	return raw, err
 }
 
 // SetParentRef records a task's parent task id (orchestration agent spawn_task association).

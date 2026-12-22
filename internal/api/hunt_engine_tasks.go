@@ -116,6 +116,12 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if herr != nil {
 		return "", herr
 	}
+	identity, missing := p.identity(in.Instructions)
+	if len(missing) > 0 {
+		return "", huntRefuse(http.StatusConflict, "%s wants every request to carry \"%s\", and AutoAR does not know what to fill in. Write the finished line in the instructions, or save your username with your platform account in Settings.",
+			p.Name, clipRunes(strings.Join(missing, "\", \""), 300))
+	}
+	targets, said, elsewhere := p.reachable(targets)
 
 	known := p.known(targets)
 	if in.Blind {
@@ -129,13 +135,13 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	body := map[string]any{
 		"name":            firstNonEmptyStr(in.Name, "Hunt "+p.Name),
 		"description":     p.description(targets) + known.brief(p.id.Handle, in.Blind),
-		"goal":            huntGoal(p, in.Goal, targets),
+		"goal":            huntGoal(p, in.Goal, targets, said, elsewhere),
 		"timeout_seconds": in.TimeoutMinutes * 60,
 		"target_gate":     true,  // hosts outside the scope below wait for an approval
 		"turbo":           false, // and nobody approves them automatically
 		"intercept_rules": rules,
 		// With the call, not after it: the first agents start at once.
-		"constraints":     p.constraints(in, words, known.Reported),
+		"constraints":     p.constraints(in, identity, words, known.Reported),
 		"scope":           grants,
 		"credentials":     huntCredentials(accounts),
 		"started_by":      user,
@@ -143,6 +149,9 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	if in.Workers > 0 {
 		body["workers"] = in.Workers
+	}
+	if !identity.empty() {
+		body["identity"] = identity // the engine puts it on every request
 	}
 
 	// Not the request's context: a closed browser must not leave half a task.
@@ -296,13 +305,20 @@ func (p *huntProgram) description(targets []string) string {
 }
 
 // huntGoal is the goal the engine plans from. It always names the targets, which
-// the engine requires.
-func huntGoal(p *huntProgram, goal string, targets []string) string {
+// the engine requires. said is what the program adds in words, elsewhere what it
+// lists and no request of a hunt reaches.
+func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) string {
 	if goal == "" {
 		goal = "Find security bugs with real, demonstrated impact that the program would accept."
 	}
-	return goal + "\n\nTargets of " + p.Name + " to test, all in scope: " + huntJoin(targets, 40) +
-		".\nProve each finding with the exact request and response."
+	goal += "\n\nTargets of " + p.Name + " to test, all in scope: " + huntJoin(targets, 40) + "."
+	if len(said) > 0 {
+		goal += "\nThe program adds in its own words: " + strings.Join(said[:min(len(said), 10)], "; ") + "."
+	}
+	if len(elsewhere) > 0 {
+		goal += "\nThe program also lists these, which this hunt cannot test: " + huntJoin(elsewhere, 20) + "."
+	}
+	return goal + "\nProve each finding with the exact request and response."
 }
 
 func huntJoin(list []string, max int) string {
@@ -320,7 +336,7 @@ type huntConstraint struct {
 // constraints are the program's scope, exclusions and policy, what is already
 // reported, AutoAR's rules and the user's instructions, as the engine's operation
 // constraints.
-func (p *huntProgram) constraints(in huntTaskInput, words, reported []string) []huntConstraint {
+func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words, reported []string) []huntConstraint {
 	var out []huntConstraint
 	list := func(kind, head string, items []string) {
 		text := ""
@@ -338,11 +354,16 @@ func (p *huntProgram) constraints(in huntTaskInput, words, reported []string) []
 			out = append(out, huntConstraint{kind, head + text})
 		}
 	}
-	list("allow", "Test only these assets of the program: ", huntAssetNames(p.In))
+	assets, _, _ := p.reachable(huntAssetNames(p.In))
+	list("allow", "Test only these assets of the program: ", assets)
 	list("deny", "Out of scope, never send traffic to: ", huntAssetNames(p.Out))
 	list("deny", "Scope details: ", words)
 	out = append(out, huntConstraint{"deny", huntRules})
 	list("deny", "From the program's policy (quoted, follow its limits): ", p.Notes)
+	if !identity.empty() {
+		out = append(out, huntConstraint{"allow", "What the program demands of every request is done for you, on commands, browser and tools alike: " +
+			identity.words() + ". Leave it out of commands and of the work you hand out: do not add, change or look for it, and do not sleep between requests for it."})
+	}
 	list("deny", "AutoAR already has these findings. Do not report them again or spend a check on them; routes next to them are worth testing: ", reported)
 	if in.Blind {
 		out = append(out, huntConstraint{"deny", "Reading AutoAR's coverage, program record or earlier findings: this hunt is blind and works from the target alone."})

@@ -729,21 +729,45 @@ func huntHeaderNames() string {
 	return strings.Join(names, "|")
 }
 
-// huntAccountMask hides the passwords of the saved test accounts wherever a
-// finding repeats one.
+var (
+	huntNoteWord = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_.~+/-]{15,}={0,2}`)
+	huntNoteHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(/|$)`)
+)
+
+// huntNoteTokens are the words of a note that look like a key: long, with letters
+// and digits, and no address. An account with a password and an API token keeps the
+// token there. The engine has the same rule (noteTokens in artex/db).
+func huntNoteTokens(note string) []string {
+	var out []string
+	for _, at := range huntNoteWord.FindAllStringIndex(note, -1) {
+		w := strings.TrimRight(note[at[0]:at[1]], ".")
+		mail := at[1] < len(note) && note[at[1]] == '@' || at[0] > 0 && note[at[0]-1] == '@'
+		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !huntNoteHost.MatchString(w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// huntAccountMask hides the passwords and tokens of the saved test accounts wherever
+// a finding repeats one.
 func huntAccountMask() (*strings.Replacer, error) {
 	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Limit: 1000})
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(list, func(i, j int) bool { return len(list[i].Secret) > len(list[j].Secret) })
-	var pairs []string
+	var secrets []string
 	for _, a := range list {
-		if len(a.Secret) < 6 {
-			continue // would blank out ordinary words
+		if len(a.Secret) >= 6 { // a shorter one would blank out ordinary words
+			secrets = append(secrets, a.Secret)
 		}
-		inJSON, _ := json.Marshal(a.Secret)
-		for _, form := range []string{a.Secret, url.QueryEscape(a.Secret), url.PathEscape(a.Secret), strings.Trim(string(inJSON), `"`)} {
+		secrets = append(secrets, huntNoteTokens(a.Note)...)
+	}
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	var pairs []string
+	for _, s := range secrets {
+		inJSON, _ := json.Marshal(s)
+		for _, form := range []string{s, url.QueryEscape(s), url.PathEscape(s), strings.Trim(string(inJSON), `"`)} {
 			pairs = append(pairs, form, "(hidden)")
 		}
 	}

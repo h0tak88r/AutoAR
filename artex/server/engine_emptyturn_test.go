@@ -67,6 +67,32 @@ func TestSteerHooksStopDoesNotRerunProviderRefusal(t *testing.T) {
 	}
 }
 
+// A worker that recorded a sign-in only a person gets past is sent to the operator once,
+// at the end of its run, unless it asked by itself.
+func TestSteerHooksStopAsksForABlockedSignIn(t *testing.T) {
+	done := []llm.Message{llm.UserText("start"), {Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("stopped at the second factor")}}}
+	h := steerHooks{signIn: &atomic.Bool{}}
+	if _, blocking, _ := h.Stop(context.Background(), done); blocking != nil {
+		t.Fatalf("asked without such a sign-in: %v", blocking)
+	}
+	h.signIn.Store(true)
+	if prevent, blocking, _ := h.Stop(context.Background(), done); prevent || len(blocking) != 1 || blocking[0] != agent.SignInAsk {
+		t.Fatalf("not asked: %v %v", prevent, blocking)
+	}
+	if _, blocking, _ := h.Stop(context.Background(), done); blocking != nil {
+		t.Fatalf("asked twice: %v", blocking)
+	}
+	h.signIn.Store(true)
+	h.PostToolUse(context.Background(), "ask_operator", nil, nil, true)
+	if !h.signIn.Load() {
+		t.Error("a refused question counts as asked")
+	}
+	h.PostToolUse(context.Background(), "ask_operator", nil, nil, false)
+	if _, blocking, _ := h.Stop(context.Background(), done); blocking != nil {
+		t.Errorf("asked although the worker did it itself: %v", blocking)
+	}
+}
+
 // Identifying and nudging empty turns (thinking only, no text, no tools); see steerHooks.Stop.
 
 func assistantThinking(text string) llm.Message {

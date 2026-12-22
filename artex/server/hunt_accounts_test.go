@@ -126,3 +126,67 @@ func TestSavedAccountTakesTurns(t *testing.T) {
 		t.Errorf("two workers change tomas at once: %v", err)
 	}
 }
+
+// A direction names the accounts whose data must stay closed, too. A command waits only
+// for the account it sends something as.
+func TestTurnIsOfTheAccountACommandUses(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	t.Cleanup(func() { m.Close() })
+	task, err := m.CreateTaskWithOptions("turns", "the shop is tested with both accounts", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	id, _ := strconv.ParseInt(task.ID, 10, 64)
+	const token = "pat_0f1e2d3c4b5a69788796"
+	for _, c := range []db.TaskCredentialInput{
+		{Domain: "shop.example.test", Username: "maya@example.test", Password: "maya-secret-1"},
+		{Domain: "shop.example.test", Username: "tomas@example.test", Password: "tomas-secret-2", Note: "Also has a personal API token: " + token},
+		{Domain: "shop.example.test", Username: "session:maya@example.test", Password: "eyJ.maya.session"},
+		{Domain: "shop.example.test", Username: "rhea@example.test", Password: "orders"}, // stands in any command
+	} {
+		if _, err := m.pg.UpsertTaskCredential(id, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	intercept.SetHuntLeases(true)
+	t.Cleanup(func() { intercept.SetHuntLeases(false) })
+	e := NewEngine(m)
+	both := "as tomas ask for all orders; the bug is a row owned by the test account maya@example.test"
+	// holds reports whose turns a run with both accounts holds after command.
+	holds := func(command string) []string {
+		t.Helper()
+		g := intercept.NewStatefulTargetGuard()
+		g.RecordBaseline(task.ID, "shop.example.test")
+		ctx := intercept.WithStatefulActor(intercept.WithStatefulGuard(t.Context(), g), task.ID, 7)
+		short, cancel := context.WithTimeout(e.withHuntAccounts(ctx, task.ID, both), 300*time.Millisecond)
+		defer cancel()
+		in, _ := json.Marshal(map[string]string{"command": command})
+		if err := intercept.CheckStatefulTool(short, "Bash", in, "", ""); err != nil {
+			t.Fatal(command, err)
+		}
+		var out []string
+		for _, l := range g.LeaseStatuses(task.ID, "") {
+			out = append(out, l.Host)
+		}
+		return out
+	}
+	const maya, tomas = "shop.example.test as maya@example.test", "shop.example.test as tomas@example.test"
+	for _, c := range []struct {
+		why, command string
+		want         []string
+	}{
+		{"the token of one account", `curl -X POST https://shop.example.test/exports -H "Authorization: Bearer ` + token + `" -d kind=orders`, []string{tomas}},
+		{"a saved session of the other", `curl -X DELETE https://shop.example.test/orders/1 -b 'sid=eyJ.maya.session'`, []string{maya}},
+		{"a password, and the other account by name", `P=tomas-secret-2; curl -X POST https://shop.example.test/invites -d to=maya@example.test`, []string{maya, tomas}},
+		{"nothing that tells", `curl -X POST https://shop.example.test/orders -b jar.txt -d id=1`, []string{maya, tomas}},
+		{"a name alone", `echo "order of maya"; curl -X POST https://shop.example.test/orders -b jar.txt -d id=1`, []string{maya, tomas}},
+	} {
+		if got := holds(c.command); !slices.Equal(got, c.want) {
+			t.Errorf("%s: holds %q, want %q", c.why, got, c.want)
+		}
+	}
+}

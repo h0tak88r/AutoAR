@@ -658,9 +658,10 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
+	text := callText(input, renderedText)
 	if huntLeases.Load() {
 		hosts = g.targetsOf(actor.TaskID, hosts)
-		actor.accounts.signsIn(input, renderedText)
+		actor.accounts.signsIn(text)
 	}
 	if len(hosts) == 0 || !mutating {
 		return nil
@@ -673,7 +674,7 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	hosts, call := lanes(hosts, actor.accounts.list()), changeKey(toolName, input, renderedText)
+	hosts, call := lanes(hosts, actor.accounts.of(string(input)+text)), changeKey(toolName, input, renderedText)
 	acquired, conflictHost, st := g.acquire(ctx, actor.TaskID, hosts, actor.IntentID, call)
 	if !acquired && huntLeases.Load() {
 		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts, call, huntLeaseWait)

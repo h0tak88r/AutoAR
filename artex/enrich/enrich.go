@@ -461,6 +461,10 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		return
 	}
 	intercept.ApplyAssessmentUserAgent(req)
+	if err := intercept.IdentifyRequest(req); err != nil {
+		slog.Warn("[enrich] HTTP probe not sent", "url", rawURL, "err", err)
+		return
+	}
 	client := e.client
 	if e.sandboxPolicy != nil {
 		if policy := e.sandboxPolicy(ctx); policy != nil {

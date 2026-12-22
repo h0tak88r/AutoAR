@@ -723,6 +723,9 @@ type steerHooks struct {
 	// budget meters this intent's run (nil = no budget). Once exhausted, every tool
 	// but the write-back ones is refused with the wrap-up instruction.
 	budget *agent.IntentMeter
+	// signIn is set once this run has recorded a sign-in that needs a person, until it
+	// asked the operator (nil = off). See Stop.
+	signIn *atomic.Bool
 }
 
 // Default number of reruns for idle turns (thinking only, neither body text nor tool
@@ -773,6 +776,9 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 }
 
 func (h steerHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	if h.signIn != nil && name == "ask_operator" && !isErr {
+		h.signIn.Store(false)
+	}
 	if h.inner != nil {
 		h.inner.PostToolUse(ctx, name, input, result, isErr)
 	}
@@ -790,6 +796,9 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 	)
 	if h.inner != nil {
 		prevent, blocking, msg = h.inner.Stop(ctx, messages)
+	}
+	if !prevent && len(blocking) == 0 && h.signIn != nil && h.signIn.CompareAndSwap(true, false) {
+		return false, []string{agent.SignInAsk}, ""
 	}
 	// inner has already decided to hard-stop, or is already injecting its own rerun message → respect it and add nothing.
 	// limit<=0 = the user configured the "empty response retry count" as -1, i.e. explicitly disabled this layer.
@@ -1627,7 +1636,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		limit:  e.emptyTurnNudgeLimit(),
 		label:  label,
 		budget: meter,
+		signIn: &atomic.Bool{},
 	}
+	workCtx = agent.WithPersonSignIn(workCtx, func() { hooks.signIn.Store(true) })
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	if wTaskID > 0 && e.m != nil && e.m.assets != nil {
 		assetIDs, surfaces := e.intentFrontierTargets(intent)

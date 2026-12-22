@@ -238,7 +238,7 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 	if !SandboxRequired() {
 		start := time.Now()
 		res, err := t.CoreTool.Call(ctx, input, tc)
-		return noteRefusals(ctx, start, res), err
+		return noteRefusals(ctx, start, input, res), err
 	}
 	var in struct {
 		Command   string `json:"command"`
