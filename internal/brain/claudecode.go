@@ -253,8 +253,18 @@ func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, [
 	}
 	u.OK = true
 	emitUsage(u)
-	NoteServed(ctx, p.ID, u.Model)
 	return res, stdout.Bytes(), nil
+}
+
+// answeredModel is the model Claude Code reports using. A call can touch a
+// small helper model too, so the list only decides when it names one model.
+func (r claudeCodeResult) answeredModel(asked string) string {
+	if len(r.ModelUsage) == 1 {
+		for m := range r.ModelUsage {
+			return firstNonEmpty(strings.TrimSpace(m), asked)
+		}
+	}
+	return asked
 }
 
 // parseClaudeCodeResult reads the CLI's single JSON result object; a stray

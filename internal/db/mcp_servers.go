@@ -10,7 +10,9 @@ package db
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -32,6 +34,54 @@ const (
 	mcpTransportLocal  = "local"
 	mcpTransportRemote = "remote"
 )
+
+var mcpServersSchema = []string{
+	`CREATE TABLE IF NOT EXISTS mcp_servers (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL DEFAULT '',
+		transport TEXT NOT NULL DEFAULT 'local',
+		command TEXT NOT NULL DEFAULT '',
+		env TEXT NOT NULL DEFAULT '',
+		url TEXT NOT NULL DEFAULT '',
+		headers TEXT NOT NULL DEFAULT '',
+		enabled BIGINT NOT NULL DEFAULT 0,
+		created_at BIGINT NOT NULL DEFAULT 0,
+		updated_at BIGINT NOT NULL DEFAULT 0
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_servers_name ON mcp_servers(name)`,
+}
+
+var (
+	mcpServersMu      sync.Mutex
+	mcpServersReadyOn DB
+)
+
+func mcpServersDB() (triageConn, error) {
+	if err := Init(); err != nil {
+		return nil, err
+	}
+	var c triageConn
+	switch d := dbInstance.(type) {
+	case *PostgresDB:
+		c = pgTriage{p: d}
+	case *SQLiteDB:
+		c = sqliteTriage{s: d}
+	default:
+		return nil, fmt.Errorf("mcp servers: unsupported backend %T", dbInstance)
+	}
+	mcpServersMu.Lock()
+	defer mcpServersMu.Unlock()
+	if mcpServersReadyOn == dbInstance {
+		return c, nil
+	}
+	for _, q := range mcpServersSchema {
+		if err := c.exec(q); err != nil {
+			return nil, fmt.Errorf("mcp servers schema: %w", err)
+		}
+	}
+	mcpServersReadyOn = dbInstance
+	return c, nil
+}
 
 const mcpServerCols = `id, name, transport, command, env, url, headers, enabled, created_at, updated_at`
 
@@ -89,7 +139,7 @@ func UpsertMCPServer(s MCPServer) (*MCPServer, error) {
 	if s.Transport == mcpTransportLocal && len(s.Command) == 0 {
 		return nil, errors.New("mcp server: a local server needs a command")
 	}
-	c, err := huntRunsDB()
+	c, err := mcpServersDB()
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +181,7 @@ func UpsertMCPServer(s MCPServer) (*MCPServer, error) {
 // ListMCPServers returns configured servers ordered by name. enabledOnly limits
 // to the ones the operator has turned on.
 func ListMCPServers(enabledOnly bool) ([]*MCPServer, error) {
-	c, err := huntRunsDB()
+	c, err := mcpServersDB()
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +208,7 @@ func GetMCPServer(id string) (*MCPServer, error) {
 	if id == "" {
 		return nil, errors.New("mcp server: id is required")
 	}
-	c, err := huntRunsDB()
+	c, err := mcpServersDB()
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +236,7 @@ func SetMCPServerEnabled(id string, enabled bool) error {
 	if id == "" {
 		return errors.New("mcp server: id is required")
 	}
-	c, err := huntRunsDB()
+	c, err := mcpServersDB()
 	if err != nil {
 		return err
 	}
@@ -199,7 +249,7 @@ func DeleteMCPServer(id string) error {
 	if id == "" {
 		return errors.New("mcp server: id is required")
 	}
-	c, err := huntRunsDB()
+	c, err := mcpServersDB()
 	if err != nil {
 		return err
 	}

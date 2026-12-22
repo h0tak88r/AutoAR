@@ -26,6 +26,7 @@
  const p = String(pathname || '/').replace(/\/+$/, '').replace(/^\/ui(?=\/)/, '') || '/';
  if (p === '/' || p === '/ui') return 'overview';
  if (p === '/hunts' || p.startsWith('/hunts/')) return 'hunt-engine';
+ if (['/hunt', '/hunt-runs', '/graph'].includes(p)) return 'hunt-engine'; // the old Hunt Runs pages (/ui/hunt, /ui/graph)
  if (p === '/triage') return 'findings'; // AI Triage merged into Findings
  if (p === '/credentials') return 'programs'; // Credentials merged into Programs (v4.88.0)
  if (p === '/program-lookup') { window.__programsOpenTab = 'lookup'; return 'programs'; } // Program Lookup merged into Programs

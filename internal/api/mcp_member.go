@@ -133,11 +133,9 @@ var mcpMemberTools = map[string]bool{
 	"knowledge_pack": true,
 	// static binary recon: reads an operator-supplied path, no secrets/money/settings
 	"binary_recon": true,
-	// autonomous Hunt Runs (a feature; dashboard hunt routes are member-open).
-	// Includes the operator take-over resume — a human solves the bot-challenge,
-	// the agent never does.
+	// hunts, open to members as the Hunt pages are
 	"hunt_runs": true,
-	// dual-graph: asset map + exploration history (read/write both layers)
+	// asset map
 	"graph": true,
 }
 
@@ -149,7 +147,7 @@ var mcpAdminOnlyTools = map[string]string{
 	"credentials":        "program test credentials (reveal returns secrets)",
 	"found_secrets":      "keys and tokens leaked by targets (reveal returns the value)",
 	"test_accounts":      "test logins held on targets (reveal returns passwords)",
-	"provision_accounts": "LIVE test-account provisioning on a target (creates identities; gated + capped at 5/run)",
+	"provision_accounts": "LIVE test-account provisioning on a target (creates identities; gated + capped at 5/hunt)",
 	"money":              "money management: balances, accounts, transactions",
 	"admin":              "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
 	"report_templates":   "report template edits (admin-only per the dashboard policy)",

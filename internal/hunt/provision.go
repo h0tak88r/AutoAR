@@ -1,7 +1,4 @@
-package hunt
-
-// The gated, capped LIVE adapter for the sensitive gmail_create_account
-// capability: it provisions the HANDFUL of test accounts (attacker / victim /
+// Package hunt registers the HANDFUL of test accounts (attacker / victim /
 // admin) that authorized IDOR / account-takeover / identity-diff testing needs,
 // on an in-scope target, through the target's OWN normal signup flow driven by
 // the browser connector, using the connected Gmail / temp-number connector for
@@ -12,27 +9,28 @@ package hunt
 // stack of hard gates, all required:
 //
 //  1. DISABLED BY DEFAULT — the whole adapter is inert unless the operator set
-//     AUTOAR_HUNT_ALLOW_SENSITIVE=1 (the same global unlock CheckCapability uses
-//     for every sensitive capability).
-//  2. CAPABILITY — gmail_create_account must be attached+enabled as a connector
-//     on the run and have a live adapter (CheckCapability).
-//  3. PER-RUN OPERATOR APPROVAL — the operator must explicitly approve THIS run
-//     for provisioning (ApproveProvisioning); the env flag alone is not enough.
-//  4. IN SCOPE — the target host must be in scope for a program.
-//  5. HARD CAP — at most MaxTestAccountsPerRun (5) accounts per target/run; the
-//     6th request is rejected before any signup is attempted. This cap is what
-//     keeps it "a handful, not mass flooding."
+//     AUTOAR_HUNT_ALLOW_SENSITIVE=1.
+//  2. PER-HUNT OPERATOR APPROVAL — the operator must explicitly approve THIS
+//     hunt for provisioning (ApproveProvisioning); the env flag alone is not
+//     enough.
+//  3. IN SCOPE — the target host must be in scope for a program.
+//  4. HARD CAP — at most MaxTestAccountsPerHunt (5) accounts per target/hunt;
+//     the 6th request is rejected before any signup is attempted. This cap is
+//     what keeps it "a handful, not mass flooding."
 //
 // And it never defeats a bot challenge: if signup hits a CAPTCHA / bot-challenge
 // the driver STOPS and the adapter returns a "needs operator" state (the operator
 // clears the challenge by hand, then resumes). No automated CAPTCHA solving or
 // bypass anywhere.
+package hunt
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/aiagent"
@@ -40,19 +38,23 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// MaxTestAccountsPerRun is the hard cap: at most this many test accounts may be
-// provisioned per target/run. It is deliberately small — a two-account IDOR test
+// AllowSensitiveEnv unlocks what spends money or creates an account: this
+// package, and the engine's connectors marked sensitive. Unset (the default)
+// means all of it is denied.
+const AllowSensitiveEnv = "AUTOAR_HUNT_ALLOW_SENSITIVE"
+
+// envLookup is overridable in tests.
+var envLookup = os.Getenv
+
+// MaxTestAccountsPerHunt is the hard cap: at most this many test accounts may be
+// provisioned per target/hunt. It is deliberately small — a two-account IDOR test
 // needs attacker + victim, a privilege test adds an admin; five leaves headroom
 // without ever becoming bulk creation.
-const MaxTestAccountsPerRun = 5
+const MaxTestAccountsPerHunt = 5
 
 // ProvisionSource tags the test_accounts rows this adapter creates, so the cap
-// count can tell them apart from accounts added by hand or by another run.
+// count can tell them apart from accounts added by hand or by another hunt.
 const ProvisionSource = "hunt-provision"
-
-// provisionApprovalInput is the reserved run-input name that records a run's
-// explicit per-run operator approval to provision accounts.
-const provisionApprovalInput = "provision_approval"
 
 // ProvisionStatus is the outcome of one provision attempt.
 type ProvisionStatus string
@@ -67,7 +69,7 @@ const (
 )
 
 // GateError is a refusal by one of the hard gates. Gate names the gate that
-// failed ("disabled" | "capability" | "approval" | "scope" | "cap") so callers
+// failed ("disabled" | "approval" | "scope" | "cap") so callers
 // can react, and Reason is the operator-facing explanation.
 type GateError struct {
 	Gate   string
@@ -100,7 +102,7 @@ type SignupResult struct {
 }
 
 // SignupDriver drives ONE browser signup on the target's normal flow, using the
-// run's enabled Gmail / temp-number connector for email / OTP verification. The
+// connected Gmail / temp-number connector for email / OTP verification. The
 // contract: on a CAPTCHA / bot challenge, STOP and return
 // Status=ProvisionNeedsOperator — never solve or bypass it.
 type SignupDriver interface {
@@ -115,7 +117,7 @@ type Provisioner struct {
 	Driver SignupDriver
 	// InScope answers whether a host is in scope; nil → defaultInScope.
 	InScope func(host string) (bool, string)
-	// Max overrides the hard cap; <= 0 → MaxTestAccountsPerRun.
+	// Max overrides the hard cap; <= 0 → MaxTestAccountsPerHunt.
 	Max int
 }
 
@@ -123,7 +125,7 @@ func (p *Provisioner) max() int {
 	if p.Max > 0 {
 		return p.Max
 	}
-	return MaxTestAccountsPerRun
+	return MaxTestAccountsPerHunt
 }
 
 func (p *Provisioner) driver() SignupDriver {
@@ -140,9 +142,9 @@ func (p *Provisioner) inScope() func(string) (bool, string) {
 	return defaultInScope
 }
 
-// ProvisionRequest asks the adapter to provision ONE test account for a run.
+// ProvisionRequest asks the adapter to provision ONE test account for a hunt.
 type ProvisionRequest struct {
-	RunID    string
+	HuntID   string
 	Host     string
 	Role     string
 	LoginURL string
@@ -164,15 +166,15 @@ type ProvisionResult struct {
 	Remaining int             `json:"remaining"` // cap budget left after this request
 }
 
-// Provision provisions ONE test account for a run, enforcing every hard gate in
-// order (disabled → capability → approval → scope → cap) before it drives any
-// signup, so the 6th request for a target/run is rejected without a signup
-// attempt. A gate refusal is a *GateError; a CAPTCHA pause is a non-error
-// ProvisionResult with Status=ProvisionNeedsOperator.
+// Provision provisions ONE test account for a hunt, enforcing every hard gate in
+// order (disabled → approval → scope → cap) before it drives any signup, so the
+// 6th request for a target/hunt is rejected without a signup attempt. A gate
+// refusal is a *GateError; a CAPTCHA pause is a non-error ProvisionResult with
+// Status=ProvisionNeedsOperator.
 func (p *Provisioner) Provision(ctx context.Context, req ProvisionRequest) (*ProvisionResult, error) {
-	runID := strings.TrimSpace(req.RunID)
-	if runID == "" {
-		return nil, errors.New("provision: run id is required")
+	h, err := findHunt(req.HuntID)
+	if err != nil {
+		return nil, err
 	}
 	host := db.HostOf(req.Host)
 	if host == "" {
@@ -192,23 +194,17 @@ func (p *Provisioner) Provision(ctx context.Context, req ProvisionRequest) (*Pro
 		return nil, gateErr("disabled", "live test-account provisioning is disabled: set "+AllowSensitiveEnv+"=1 to unlock sensitive capabilities")
 	}
 
-	// Gate 2: the gmail_create_account connector must be attached+enabled on the
-	// run and have a live adapter (it now does).
-	if d := CheckCapability(runID, CapGmailCreateAcct); !d.Allowed {
-		return nil, gateErr("capability", d.Reason)
-	}
-
-	// Gate 3: explicit per-run operator approval. The env flag is the global
-	// unlock; this is the deliberate per-run yes.
-	approved, _, err := ProvisioningApproval(runID)
+	// Gate 2: explicit per-hunt operator approval. The env flag is the global
+	// unlock; this is the deliberate yes for this hunt.
+	approvedBy, err := db.GetSetting(approvalKey(h))
 	if err != nil {
 		return nil, err
 	}
-	if !approved {
-		return nil, gateErr("approval", "run "+runID+" has no operator approval to provision test accounts — approve the run first")
+	if approvedBy == "" {
+		return nil, gateErr("approval", fmt.Sprintf("hunt %d has no operator approval to provision test accounts — approve the hunt first", h.TaskID))
 	}
 
-	// Gate 4: the target host must be in scope.
+	// Gate 3: the target host must be in scope.
 	if ok, reason := p.inScope()(host); !ok {
 		if reason == "" {
 			reason = host + " is not in scope"
@@ -216,14 +212,14 @@ func (p *Provisioner) Provision(ctx context.Context, req ProvisionRequest) (*Pro
 		return nil, gateErr("scope", reason)
 	}
 
-	// Gate 5: the hard cap. Checked BEFORE any signup, so the 6th request is
+	// Gate 4: the hard cap. Checked BEFORE any signup, so the 6th request is
 	// rejected outright — this is what keeps it a handful, not mass flooding.
-	count, err := db.CountProvisionedTestAccounts(host, runID, ProvisionSource)
+	count, err := db.CountProvisionedTestAccounts(host, huntSession(h), ProvisionSource)
 	if err != nil {
 		return nil, err
 	}
 	if count >= p.max() {
-		return nil, gateErr("cap", fmt.Sprintf("hard cap reached: %d test account(s) already provisioned for %s on this run (max %d — a handful, not mass creation)", count, host, p.max()))
+		return nil, gateErr("cap", fmt.Sprintf("hard cap reached: %d test account(s) already provisioned for %s on this hunt (max %d — a handful, not mass creation)", count, host, p.max()))
 	}
 
 	// Drive the target's own signup flow. A CAPTCHA / bot challenge pauses here:
@@ -261,7 +257,7 @@ func (p *Provisioner) Provision(ctx context.Context, req ProvisionRequest) (*Pro
 	id, created, err := db.SaveTargetTestAccount(db.TargetTestAccount{
 		Host: host, Role: role, Login: strings.TrimSpace(res.Login), Secret: res.Secret,
 		LoginURL: loginURL, Note: strings.TrimSpace(req.Note),
-		Source: ProvisionSource, Session: runID, Agent: ProvisionSource,
+		Source: ProvisionSource, Session: huntSession(h), Agent: ProvisionSource,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("provision: storing the login failed: %w", err)
@@ -292,13 +288,12 @@ func normalizeRole(role string) (string, error) {
 	return "", fmt.Errorf("provision: role %q is not one of %s", role, strings.Join(db.TestAccountRoles, "/"))
 }
 
-// GateState reports, for the admin control surface, where a run stands against
+// GateState reports, for the admin control surface, where a hunt stands against
 // every gate and how much of the cap budget is left. It never drives a signup.
 type GateState struct {
-	RunID       string `json:"run_id"`
-	Host        string `json:"host,omitempty"`
-	EnvUnlocked bool   `json:"env_unlocked"`      // AUTOAR_HUNT_ALLOW_SENSITIVE=1
-	Connector   bool   `json:"connector_enabled"` // gmail_create_account attached+enabled+live
+	HuntID      int64  `json:"run_id"`
+	Host        string `json:"host"`
+	EnvUnlocked bool   `json:"env_unlocked"` // AUTOAR_HUNT_ALLOW_SENSITIVE=1
 	Approved    bool   `json:"operator_approved"`
 	ApprovedBy  string `json:"approved_by,omitempty"`
 	InScope     bool   `json:"in_scope"`
@@ -310,36 +305,24 @@ type GateState struct {
 	Blocked     string `json:"blocked,omitempty"`
 }
 
-// Status computes the gate state for a run (and optional target host). Host
-// defaults to the run's own target. It reads only — it provisions nothing.
-func (p *Provisioner) Status(runID, host string) (*GateState, error) {
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
-		return nil, errors.New("provision: run id is required")
-	}
-	run, err := db.GetRun(runID)
+// Status computes the gate state for a hunt and a target host. It reads only —
+// it provisions nothing.
+func (p *Provisioner) Status(huntID, host string) (*GateState, error) {
+	h, err := findHunt(huntID)
 	if err != nil {
 		return nil, err
-	}
-	if run == nil {
-		return nil, fmt.Errorf("provision: run %q not found", runID)
 	}
 	if host = db.HostOf(host); host == "" {
-		host = db.HostOf(run.Target)
+		return nil, errors.New("provision: a target host is required")
 	}
-	if host == "" {
-		host = strings.TrimSpace(run.Target)
-	}
-	st := &GateState{RunID: runID, Host: host, Cap: p.max()}
+	st := &GateState{HuntID: h.TaskID, Host: host, Cap: p.max()}
 	st.EnvUnlocked = strings.TrimSpace(envLookup(AllowSensitiveEnv)) == "1"
-	st.Connector = CheckCapability(runID, CapGmailCreateAcct).Allowed
-	approved, by, err := ProvisioningApproval(runID)
-	if err != nil {
+	if st.ApprovedBy, err = db.GetSetting(approvalKey(h)); err != nil {
 		return nil, err
 	}
-	st.Approved, st.ApprovedBy = approved, by
+	st.Approved = st.ApprovedBy != ""
 	st.InScope, st.ScopeReason = p.inScope()(host)
-	count, err := db.CountProvisionedTestAccounts(host, runID, ProvisionSource)
+	count, err := db.CountProvisionedTestAccounts(host, huntSession(h), ProvisionSource)
 	if err != nil {
 		return nil, err
 	}
@@ -350,12 +333,12 @@ func (p *Provisioner) Status(runID, host string) (*GateState, error) {
 	switch {
 	case !st.EnvUnlocked:
 		st.Blocked = "disabled: set " + AllowSensitiveEnv + "=1"
-	case !st.Connector:
-		st.Blocked = "gmail_create_account is not an enabled connector on this run"
 	case !st.Approved:
-		st.Blocked = "no per-run operator approval"
+		st.Blocked = "no per-hunt operator approval"
 	case !st.InScope:
-		st.Blocked = firstNonEmpty(st.ScopeReason, host+" is not in scope")
+		if st.Blocked = st.ScopeReason; st.Blocked == "" {
+			st.Blocked = host + " is not in scope"
+		}
 	case st.Remaining <= 0:
 		st.Blocked = fmt.Sprintf("hard cap reached (%d/%d)", count, st.Cap)
 	default:
@@ -364,66 +347,56 @@ func (p *Provisioner) Status(runID, host string) (*GateState, error) {
 	return st, nil
 }
 
-// ── per-run operator approval (stored as a reserved run-input note) ──────────
+// ── the hunt and its operator approval ───────────────────────────────────────
 
-// ApproveProvisioning records a run's explicit per-run operator approval to
-// provision test accounts. It replaces any prior approval so the record is
-// single and current.
-func ApproveProvisioning(runID, approver, note string) error {
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
-		return errors.New("provision: run id is required")
+// findHunt returns the hunt a number names. Only hunts AutoAR started are known.
+func findHunt(id string) (db.HuntEngineTask, error) {
+	n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+	if err != nil {
+		return db.HuntEngineTask{}, fmt.Errorf("provision: %q is not the number of a hunt", id)
 	}
-	if run, err := db.GetRun(runID); err != nil {
+	h, ok, err := db.GetHuntEngineTask(n)
+	if err == nil && !ok {
+		err = fmt.Errorf("provision: AutoAR started no hunt %d", n)
+	}
+	return h, err
+}
+
+// huntSession is how everything a hunt leaves in AutoAR is marked.
+func huntSession(h db.HuntEngineTask) string { return "hunt " + strconv.FormatInt(h.TaskID, 10) }
+
+// approvalKey is the setting that says who approved a hunt. The engine numbers
+// its hunts from 1 again when its database is replaced; the start time keeps an
+// approval from passing to another hunt.
+func approvalKey(h db.HuntEngineTask) string {
+	return fmt.Sprintf("hunt_provision_%d_%d", h.TaskID, h.CreatedAt)
+}
+
+// ApproveProvisioning records a hunt's explicit operator approval to provision
+// test accounts. It replaces any prior approval so the record is single and
+// current.
+func ApproveProvisioning(huntID, approver, note string) error {
+	h, err := findHunt(huntID)
+	if err != nil {
 		return err
-	} else if run == nil {
-		return fmt.Errorf("provision: run %q not found", runID)
 	}
-	if err := clearProvisioningApproval(runID); err != nil {
-		return err
-	}
-	detail := strings.TrimSpace(approver)
+	by := strings.TrimSpace(approver)
 	if n := strings.TrimSpace(note); n != "" {
-		detail = strings.TrimSpace(detail + " — " + n)
+		by = strings.TrimSpace(by + " — " + n)
 	}
-	if detail == "" {
-		detail = "operator"
+	if by == "" {
+		by = "operator"
 	}
-	_, err := db.AddRunInput(db.HuntRunInput{RunID: runID, Kind: db.InputNote, Name: provisionApprovalInput, Detail: detail, Enabled: true})
-	return err
+	return db.SetSetting(approvalKey(h), by)
 }
 
-// RevokeProvisioning withdraws a run's provisioning approval.
-func RevokeProvisioning(runID string) error { return clearProvisioningApproval(runID) }
-
-func clearProvisioningApproval(runID string) error {
-	ins, err := db.ListRunInputs(runID, db.InputNote)
+// RevokeProvisioning withdraws a hunt's provisioning approval.
+func RevokeProvisioning(huntID string) error {
+	h, err := findHunt(huntID)
 	if err != nil {
 		return err
 	}
-	for _, in := range ins {
-		if in.Name == provisionApprovalInput {
-			if err := db.DeleteRunInput(in.ID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// ProvisioningApproval reports whether a run is approved for provisioning and by
-// whom.
-func ProvisioningApproval(runID string) (approved bool, by string, err error) {
-	ins, err := db.ListRunInputs(strings.TrimSpace(runID), db.InputNote)
-	if err != nil {
-		return false, "", err
-	}
-	for _, in := range ins {
-		if in.Name == provisionApprovalInput && in.Enabled {
-			return true, in.Detail, nil
-		}
-	}
-	return false, "", nil
+	return db.SetSetting(approvalKey(h), "")
 }
 
 // ── default in-scope check ───────────────────────────────────────────────────
@@ -456,11 +429,11 @@ func defaultInScope(host string) (bool, string) {
 // ── agent-backed signup driver (the live adapter) ────────────────────────────
 
 // defaultSignupDriver drives the target's own signup flow through AutoAR's agent
-// tool belt (browser + the connected Gmail / temp-number connector), the same
-// way the hunt worker runs its checks. It is the live execution adapter.
+// tool belt (browser + the connected Gmail / temp-number connector). It is the
+// live execution adapter.
 type defaultSignupDriver struct{}
 
-const signupSystem = `You are the TEST-ACCOUNT PROVISIONER for an authorized, scope-bound bug-bounty Hunt Run. The operator has approved creating a HANDFUL of test accounts on this in-scope target through its OWN normal signup flow, to enable IDOR / account-takeover / identity tests. Create EXACTLY ONE account this turn.
+const signupSystem = `You are the TEST-ACCOUNT PROVISIONER for an authorized, scope-bound bug-bounty hunt. The operator has approved creating a HANDFUL of test accounts on this in-scope target through its OWN normal signup flow, to enable IDOR / account-takeover / identity tests. Create EXACTLY ONE account this turn.
 
 Rules:
 - Use the target's real signup form in the browser. Use the connected mailbox / temp number ONLY to read the verification code or confirmation link for THIS account.
@@ -519,4 +492,25 @@ func (defaultSignupDriver) Signup(ctx context.Context, req SignupRequest) (Signu
 		out.Status = ""
 	}
 	return out, nil
+}
+
+// unwrapFinal handles the agent loop's {"final": "<text>"} protocol: run()
+// returns the final answer, which may be a JSON-encoded string and/or still
+// wrapped in a {"final": "..."} object. Peel both, then pull out the object.
+func unwrapFinal(s string) string {
+	s = strings.TrimSpace(s)
+	var inner string
+	if json.Unmarshal([]byte(s), &inner) == nil && inner != "" {
+		s = strings.TrimSpace(inner)
+	}
+	var wrap struct {
+		Final string `json:"final"`
+	}
+	if json.Unmarshal([]byte(s), &wrap) == nil && strings.TrimSpace(wrap.Final) != "" {
+		s = strings.TrimSpace(wrap.Final)
+	}
+	if i, j := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}'); i >= 0 && j > i {
+		return s[i : j+1]
+	}
+	return s
 }

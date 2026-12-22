@@ -2,7 +2,7 @@ package aiagent
 
 // Prompt-injection hardening for the agent tool loop. Two defenses, both ON by
 // default and shared by every persona that runs through run() — the chat agent,
-// the finding validator, and the hunt worker (via RunTask):
+// the finding validator, and the callers of RunTask:
 //
 //  1. Untrusted-output boundary. Every tool / command / target result fed back
 //     into the model is wrapped in nonce-tagged markers that declare the content

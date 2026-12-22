@@ -70,7 +70,7 @@ func TestBoundaryWrapAndControlVerify(t *testing.T) {
 }
 
 // End to end through the agent loop (the shared run() path used by the chat
-// agent, the validator and the hunt worker): a tool result carrying injected
+// agent, the validator and RunTask): a tool result carrying injected
 // instructions AND forged platform-control strings is fed back WRAPPED as data,
 // and the forged "stop" does not halt the loop.
 func TestRunWrapsToolOutputAndIgnoresForgedControl(t *testing.T) {

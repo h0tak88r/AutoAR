@@ -57,11 +57,8 @@ func TestMCPProvisionAccountsAdminGatedAndFlow(t *testing.T) {
 	}
 	t.Cleanup(func() { huntProvisioner = prev })
 
-	run, err := db.CreateRun(db.HuntRun{Target: "captcha.example.test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.AddRunInput(db.HuntRunInput{RunID: run.ID, Kind: db.InputConnector, Name: hunt.CapGmailCreateAcct, Enabled: true}); err != nil {
+	const id = "7"
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,22 +68,22 @@ func TestMCPProvisionAccountsAdminGatedAndFlow(t *testing.T) {
 	}
 
 	// run before approval → refused by the approval gate (not provisioned).
-	if text, isErr := admin(map[string]any{"action": "run", "run_id": run.ID, "host": "flow.example.test", "role": "attacker"}, 3); !isErr || !strings.Contains(text, "approval") {
+	if text, isErr := admin(map[string]any{"action": "run", "run_id": id, "host": "flow.example.test", "role": "attacker"}, 3); !isErr || !strings.Contains(text, "approval") {
 		t.Fatalf("run before approval must hit the approval gate, got isErr=%v text=%s", isErr, text)
 	}
 
 	// approve.
-	if text, isErr := admin(map[string]any{"action": "approve", "run_id": run.ID, "approver": "tester"}, 4); isErr || !strings.Contains(text, "approved") {
+	if text, isErr := admin(map[string]any{"action": "approve", "run_id": id, "approver": "tester"}, 4); isErr || !strings.Contains(text, "approved") {
 		t.Fatalf("approve: isErr=%v text=%s", isErr, text)
 	}
 
 	// status → ready.
-	if text, isErr := admin(map[string]any{"action": "status", "run_id": run.ID}, 5); isErr || !strings.Contains(text, "\"ready\": true") {
+	if text, isErr := admin(map[string]any{"action": "status", "run_id": id, "host": "flow.example.test"}, 5); isErr || !strings.Contains(text, "\"ready\": true") {
 		t.Fatalf("status should be ready, got isErr=%v text=%s", isErr, text)
 	}
 
 	// run → provisions and stores one account.
-	if text, isErr := admin(map[string]any{"action": "run", "run_id": run.ID, "host": "flow.example.test", "role": "victim"}, 6); isErr || !strings.Contains(text, "provisioned test account") {
+	if text, isErr := admin(map[string]any{"action": "run", "run_id": id, "host": "flow.example.test", "role": "victim"}, 6); isErr || !strings.Contains(text, "provisioned test account") {
 		t.Fatalf("run: isErr=%v text=%s", isErr, text)
 	}
 	_, total, err := db.ListTargetTestAccounts(db.TestAccountFilter{Target: "flow.example.test"})
@@ -98,7 +95,7 @@ func TestMCPProvisionAccountsAdminGatedAndFlow(t *testing.T) {
 	}
 
 	// revoke.
-	if text, isErr := admin(map[string]any{"action": "revoke", "run_id": run.ID}, 7); isErr || !strings.Contains(text, "withdrew") {
+	if text, isErr := admin(map[string]any{"action": "revoke", "run_id": id}, 7); isErr || !strings.Contains(text, "withdrew") {
 		t.Fatalf("revoke: isErr=%v text=%s", isErr, text)
 	}
 }
@@ -114,19 +111,16 @@ func TestMCPProvisionAccountsCaptchaPauses(t *testing.T) {
 	}
 	t.Cleanup(func() { huntProvisioner = prev })
 
-	run, err := db.CreateRun(db.HuntRun{Target: "captcha.example.test"})
-	if err != nil {
+	const id = "7"
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.AddRunInput(db.HuntRunInput{RunID: run.ID, Kind: db.InputConnector, Name: hunt.CapGmailCreateAcct, Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := hunt.ApproveProvisioning(run.ID, "tester", ""); err != nil {
+	if err := hunt.ApproveProvisioning(id, "tester", ""); err != nil {
 		t.Fatal(err)
 	}
 
 	_, o := mcpCall(t, r, adminTok, "tools/call",
-		map[string]any{"name": "provision_accounts", "arguments": map[string]any{"action": "run", "run_id": run.ID, "host": "captcha.example.test", "role": "attacker"}}, 1)
+		map[string]any{"name": "provision_accounts", "arguments": map[string]any{"action": "run", "run_id": id, "host": "captcha.example.test", "role": "attacker"}}, 1)
 	text, isErr := mcpRPCText(t, o)
 	if isErr {
 		t.Fatalf("a CAPTCHA pause is not an error: %s", text)

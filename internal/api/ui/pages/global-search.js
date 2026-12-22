@@ -74,13 +74,8 @@
       el.addEventListener('click', (e) => {
         e.preventDefault();
         close();
-        const href = el.getAttribute('href');
-        if (href.startsWith('/ui/hunt')) {
-          window.location.href = href;
-        } else {
-          const view = href.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
-          window.navigateTo(view);
-        }
+        const view = el.getAttribute('href').replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
+        window.navigateTo(view);
       });
     });
   }

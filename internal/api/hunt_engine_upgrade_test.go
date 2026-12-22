@@ -15,9 +15,6 @@ func TestHuntRunsMCPOldCallers(t *testing.T) {
 	if err := db.SetSetting("mcp_token", tok); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateRun(db.HuntRun{Target: "app.acme.example", Program: "acme", Platform: "h1", Status: db.RunDone}); err != nil {
-		t.Fatal(err)
-	}
 	e := newFakeEngine(t)
 	call := func(args map[string]any) (string, bool) {
 		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args}, 1)
@@ -35,8 +32,5 @@ func TestHuntRunsMCPOldCallers(t *testing.T) {
 	delete(create, "start")
 	if text, isErr := call(create); isErr || len(e.created) != 2 || strings.Contains(text, "budget_tool_calls") {
 		t.Errorf("plain create: %s", text)
-	}
-	if text, isErr := call(map[string]any{"action": "list"}); isErr || !strings.Contains(text, "1 old") {
-		t.Errorf("list hides the runs from before the engine without a word: %s", text)
 	}
 }

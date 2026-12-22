@@ -416,7 +416,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 /* The Hunt group has more entries than the others, and its head repeats the
    approvals count while the submenu is closed or hidden. */
 .nav-group-head.expanded + #hunt-subnav { max-height: 460px; }
-.nav-subitem-quiet { color: var(--text-muted); }
 .nav-badge:not([hidden]) + .nav-caret { margin-left: 0; }
 .nav-group-head.expanded .nav-badge { display: none; }
 .nav-group-head.expanded .nav-badge + .nav-caret { margin-left: auto; }
@@ -656,6 +655,8 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 .hunt-state[hidden] { display: none; }
 .hunt-state-title { font-size: 16px; font-weight: 600; color: var(--text-primary); }
 .hunt-state-text { max-width: 480px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.hunt-state-text ol { margin: 12px 0; padding-left: 20px; text-align: left; }
+.hunt-state-text li { margin: 6px 0; }
 .hunt-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 @keyframes fadeIn {

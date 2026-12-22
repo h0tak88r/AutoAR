@@ -14,7 +14,7 @@ the label "Not reportable" to see them. When the verdict changes later (a retest
 with it, unless a person labelled it in AutoAR: that label stays.
 A bug AutoAR already has gets a comment instead of a second entry. A finding waits up to 30 minutes for its report.
 
-While it is off, the menu keeps the older built-in Hunt Runs page.
+While it is off, the Hunt page says how to set it up.
 
 ## Turn it on (Docker Compose)
 
@@ -299,7 +299,7 @@ untouched ones follow the new version.
 
 | What you see | What to do |
 |---|---|
-| The menu still shows Hunt Runs | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
+| The page says that Hunt is not set up | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
 | `cannot start task: the scope guard ... could not be set up` | Take the `cap_add` list of the current `docker-compose.yml` and recreate the container. The message says what is missing |
 | A host you own is refused as out of scope | Add it to the program's scope, approve it on the hunt's Approvals page, or list it in `AUTOAR_HUNT_ALLOW_HOSTS` |
 | `all 6 browsers are in use by other workers` | Use fewer workers, or raise `AUTOAR_HUNT_MAX_BROWSERS` and the memory limit |

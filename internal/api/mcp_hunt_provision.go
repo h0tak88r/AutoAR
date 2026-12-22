@@ -2,13 +2,13 @@ package api
 
 // MCP tool provision_accounts: the admin-only control surface for the gated,
 // capped LIVE test-account provisioning adapter (internal/hunt/provision.go). It
-// lets the operator grant the explicit per-run approval the adapter requires,
-// read where a run stands against every gate, and run ONE bounded provision at a
+// lets the operator grant the explicit per-hunt approval the adapter requires,
+// read where a hunt stands against every gate, and run ONE bounded provision at a
 // time. It is deliberately admin-gated: it creates identities on a live target.
 //
 // This surface never solves a CAPTCHA and never raises the cap — it only drives
-// the adapter, which enforces disabled-by-default, per-run approval, in-scope and
-// the hard cap of 5 per target/run, and pauses (never bypasses) on a bot
+// the adapter, which enforces disabled-by-default, per-hunt approval, in-scope and
+// the hard cap of 5 per target/hunt, and pauses (never bypasses) on a bot
 // challenge.
 
 import (
@@ -48,11 +48,11 @@ var huntProvisioner = func() *hunt.Provisioner {
 }
 
 func mcpProvisionStatus(args map[string]any) map[string]any {
-	runID := argStr(args, "run_id")
-	if runID == "" {
-		return mcpErr(fmt.Errorf("run_id is required"))
+	id, host := argStr(args, "run_id"), argStr(args, "host")
+	if id == "" || host == "" {
+		return mcpErr(fmt.Errorf("run_id and host are required"))
 	}
-	st, err := huntProvisioner().Status(runID, argStr(args, "host"))
+	st, err := huntProvisioner().Status(id, host)
 	if err != nil {
 		return mcpErr(err)
 	}
@@ -60,39 +60,38 @@ func mcpProvisionStatus(args map[string]any) map[string]any {
 }
 
 func mcpProvisionApprove(args map[string]any) map[string]any {
-	runID := argStr(args, "run_id")
-	if runID == "" {
+	id := argStr(args, "run_id")
+	if id == "" {
 		return mcpErr(fmt.Errorf("run_id is required"))
 	}
 	approver := firstNonEmptyStr(argStr(args, "approver"), "mcp-operator")
-	if err := hunt.ApproveProvisioning(runID, approver, argStr(args, "note")); err != nil {
+	if err := hunt.ApproveProvisioning(id, approver, argStr(args, "note")); err != nil {
 		return mcpErr(err)
 	}
-	mcpAudit("hunt.provision.approve", runID, approver)
-	return mcpText(fmt.Sprintf("approved run %s for live test-account provisioning (hard cap %d per target/run; still disabled unless %s=1). Check gates with action=status, then action=run.",
-		runID, hunt.MaxTestAccountsPerRun, hunt.AllowSensitiveEnv))
+	mcpAudit("hunt.provision.approve", id, approver)
+	return mcpText(fmt.Sprintf("approved hunt %s for live test-account provisioning (hard cap %d per target/hunt; still disabled unless %s=1). Check gates with action=status, then action=run.",
+		id, hunt.MaxTestAccountsPerHunt, hunt.AllowSensitiveEnv))
 }
 
 func mcpProvisionRevoke(args map[string]any) map[string]any {
-	runID := argStr(args, "run_id")
-	if runID == "" {
+	id := argStr(args, "run_id")
+	if id == "" {
 		return mcpErr(fmt.Errorf("run_id is required"))
 	}
-	if err := hunt.RevokeProvisioning(runID); err != nil {
+	if err := hunt.RevokeProvisioning(id); err != nil {
 		return mcpErr(err)
 	}
-	mcpAudit("hunt.provision.revoke", runID, "")
-	return mcpText("withdrew provisioning approval for run " + runID)
+	mcpAudit("hunt.provision.revoke", id, "")
+	return mcpText("withdrew provisioning approval for hunt " + id)
 }
 
 func mcpProvisionRun(args map[string]any) map[string]any {
-	runID := argStr(args, "run_id")
-	host := argStr(args, "host")
-	if runID == "" || host == "" {
+	id, host := argStr(args, "run_id"), argStr(args, "host")
+	if id == "" || host == "" {
 		return mcpErr(fmt.Errorf("run_id and host are required"))
 	}
 	res, err := huntProvisioner().Provision(context.Background(), hunt.ProvisionRequest{
-		RunID: runID, Host: host, Role: argStr(args, "role"),
+		HuntID: id, Host: host, Role: argStr(args, "role"),
 		LoginURL: argStr(args, "login_url"), Note: argStr(args, "note"),
 	})
 	if err != nil {
@@ -105,7 +104,7 @@ func mcpProvisionRun(args map[string]any) map[string]any {
 	if res.Status == hunt.ProvisionNeedsOperator {
 		mcpAudit("hunt.provision.pause", res.Host+"/"+res.Role, "needs operator — bot challenge")
 		return mcpText(fmt.Sprintf("PAUSED — needs operator: signup on %s hit %s. Solve it by hand (this adapter never does), then run action=run again. Nothing was created; %d of %d budget remains.",
-			res.Host, res.Challenge, res.Remaining, hunt.MaxTestAccountsPerRun))
+			res.Host, res.Challenge, res.Remaining, hunt.MaxTestAccountsPerHunt))
 	}
 	// Audit the identity, never the password.
 	mcpAudit("hunt.provision.create", res.Host+"/"+res.Role+"/"+res.Login, "stored in test_accounts")
@@ -113,6 +112,6 @@ func mcpProvisionRun(args map[string]any) map[string]any {
 	if !res.Created {
 		verb = "updated"
 	}
-	return mcpText(fmt.Sprintf("%s test account #%d: %s (role %s) on %s — stored in test_accounts, password reveal-only. %d of %d budget remains for this target/run.",
-		verb, res.AccountID, res.Login, res.Role, res.Host, res.Remaining, hunt.MaxTestAccountsPerRun))
+	return mcpText(fmt.Sprintf("%s test account #%d: %s (role %s) on %s — stored in test_accounts, password reveal-only. %d of %d budget remains for this target/hunt.",
+		verb, res.AccountID, res.Login, res.Role, res.Host, res.Remaining, hunt.MaxTestAccountsPerHunt))
 }

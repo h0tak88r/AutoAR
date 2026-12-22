@@ -115,55 +115,6 @@ func TestMCPGraphAssetEdges(t *testing.T) {
 	}
 }
 
-func TestMCPGraphExplorationLayer(t *testing.T) {
-	graphTestDB(t)
-
-	run, err := db.CreateRun(db.HuntRun{Target: "example.com", Program: "acme"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	asset, err := db.UpsertAssetNode(db.AssetNode{Type: "endpoint", Value: "/api/v2/invoices", Program: "acme"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	res := mcpGraph("admin", "test", "", map[string]any{
-		"action":   "add_node",
-		"run_id":   run.ID,
-		"kind":     "intent",
-		"title":    "Test IDOR on /api/v2/invoices",
-		"host":     "api.example.com",
-		"class":    "idor",
-		"asset_id": asset.ID,
-	})
-	text := graphText(res)
-	if !strings.Contains(text, "intent") {
-		t.Fatalf("add_node: got %s", text)
-	}
-
-	res2 := mcpGraph("admin", "test", "", map[string]any{
-		"action": "list_nodes",
-		"run_id": run.ID,
-	})
-	text2 := graphText(res2)
-	if !strings.Contains(text2, "1 node(s)") {
-		t.Fatalf("list_nodes: got %s", text2)
-	}
-	if !strings.Contains(text2, asset.ID) {
-		t.Fatalf("list_nodes: should contain asset_id %s, got %s", asset.ID, text2)
-	}
-
-	res3 := mcpGraph("admin", "test", "", map[string]any{
-		"action": "run_graph",
-		"id":     run.ID,
-	})
-	text3 := graphText(res3)
-	if !strings.Contains(text3, "1 nodes") {
-		t.Fatalf("run_graph: got %s", text3)
-	}
-}
-
 func TestMCPGraphUpsertIdempotent(t *testing.T) {
 	graphTestDB(t)
 
