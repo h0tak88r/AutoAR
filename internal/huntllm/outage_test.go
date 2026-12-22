@@ -155,7 +155,7 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 		t.Fatalf("trouble = %q, for a member %q", admin, member)
 	}
 	r.answered("secret-deepseek", "deepseek", Workers) // the answer to a call from before the outage
-	if r.Trouble(true) == "" || r.toldList() != "workers/out" {
+	if r.Trouble(true) == "" || r.toldList() != "workers/stuck" {
 		t.Fatalf("told = %s, trouble %q", r.toldList(), r.Trouble(true))
 	}
 	paid.Store(true)
@@ -166,7 +166,7 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 	if a := r.post(t, "member", workerReq); a.status != 200 {
 		t.Fatalf("answer = %+v", a)
 	}
-	if got := r.toldList(); !strings.HasPrefix(got, "workers/out +deepseek +workers") {
+	if got := r.toldList(); !strings.HasPrefix(got, "workers/stuck +deepseek +workers") {
 		t.Fatalf("told = %s", got)
 	}
 }
@@ -177,7 +177,7 @@ func TestNewKeyEndsTheOutage(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(401, `{}`), "deepseek": status(402, `{}`)})
 	r.post(t, "member", workerReq)
 	r.answered("another", "deepseek", Workers)
-	if r.Trouble(true) != "" || len(r.Outages()) != 1 || r.toldList() != "workers/out +deepseek +workers" {
+	if r.Trouble(true) != "" || len(r.Outages()) != 1 || r.toldList() != "workers/stuck +deepseek +workers" {
 		t.Fatalf("told = %s, trouble %q, outages %+v", r.toldList(), r.Trouble(true), r.Outages())
 	}
 }
@@ -235,6 +235,33 @@ func TestPassingOutageIsToldWhenItLasts(t *testing.T) {
 	outage(1)
 	forward(2 * time.Hour)
 	outage(1, 1, 1, 2)
+}
+
+// An outage that only a person ends is another one than the network fault before it,
+// and stays the one it is when a provider then fails in passing.
+func TestOutageForAPersonIsToldAfterAPassingOne(t *testing.T) {
+	var code atomic.Int32
+	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(402, `{}`), "deepseek": func(w http.ResponseWriter, q *http.Request) {
+		status(int(code.Load()), okReply)(w, q)
+	}})
+	forward := r.clock()
+	for _, step := range []struct {
+		code int32
+		want string
+	}{
+		{500, ""}, {500, ""}, {500, "workers/out"}, {500, "workers/out"},
+		{401, "workers/out workers/stuck"}, {500, "workers/out workers/stuck"}, {401, "workers/out workers/stuck"},
+	} {
+		code.Store(step.code)
+		r.post(t, "member", workerReq)
+		if got := r.toldList(); got != step.want {
+			t.Fatalf("HTTP %d: told %q, want %q", step.code, got, step.want)
+		}
+		forward(4 * time.Minute)
+		if step.code == 401 {
+			forward(pauseAccount)
+		}
+	}
 }
 
 func TestPlanLimitIsToldOnceUntilClaudeAnswers(t *testing.T) {
