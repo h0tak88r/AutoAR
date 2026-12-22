@@ -2423,6 +2423,16 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		} else {
 			dto.Planning = planningDTO(progress)
 		}
+		if isTerminalStatus(dto.Status) {
+			reason, err := t.Store.EndReason(r.Context(), dto.Status == "failed")
+			if err != nil {
+				log.Printf("[tasks] reason of the end of %s: %v", t.ID, err)
+			}
+			if mask := s.secretMasker(r, t.ID); mask != nil {
+				reason = mask.Replace(reason)
+			}
+			dto.EndReason = plainError(reason)
+		}
 	}
 	writeJSON(w, 200, dto)
 }
@@ -5095,6 +5105,16 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 	}
 }
 
+// reportTitle is the name of the task, or the first line of its description: the
+// rest of the description is written for the agents.
+func reportTitle(t *Task) string {
+	if name := strings.TrimSpace(t.Name); name != "" {
+		return name
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(t.Description), "\n")
+	return line
+}
+
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -5134,7 +5154,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	md := report.Markdown(report.Input{
-		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
+		Title: reportTitle(t), Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
 		Quality: quality,
 	})

@@ -22,6 +22,8 @@ export interface Task {
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
+  pause_reason?: string; // why the engine paused the task itself
+  end_reason?: string; // why the task failed or the engine ended it; only from getTask
   queued?: boolean;
   active?: boolean;
   in_flight?: number;

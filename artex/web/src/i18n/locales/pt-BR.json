@@ -3015,6 +3015,7 @@
   "Report writer": "Redator do relatório",
   "Writing the report of a finding": "Escrevendo o relatório de um achado",
   "Testing a finding again": "Testando um achado novamente",
+  "Why it failed:": "Por que falhou:",
   "A worker waits for your answer:": "Um worker aguarda sua resposta:",
   "Answer": "Responder",
   "Workers must be a whole number from 1 to {max}, or empty": "Workers deve ser um número inteiro de 1 a {max}, ou vazio",

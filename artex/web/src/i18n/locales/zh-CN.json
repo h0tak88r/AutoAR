@@ -3015,6 +3015,7 @@
   "Report writer": "报告撰写者",
   "Writing the report of a finding": "正在撰写漏洞报告",
   "Testing a finding again": "正在复测漏洞",
+  "Why it failed:": "失败原因：",
   "A worker waits for your answer:": "有 worker 正在等待你的回答：",
   "Answer": "回答",
   "Workers must be a whole number from 1 to {max}, or empty": "Worker 数必须是 1 到 {max} 的整数，或留空",
