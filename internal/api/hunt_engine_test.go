@@ -68,7 +68,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 	return e
 }
 
-func hintOf(key string) string { return key[:4] + "****" + key[len(key)-4:] }
+func hintOf(key string) string { return "…" + key[len(key)-4:] }
 
 func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	time.Sleep(e.delay)
@@ -106,22 +106,30 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/agents/"):
 		for _, a := range e.agents {
 			if a["key"] == parts[2] {
-				a["llm_profile_id"] = body["llm_profile_id"]
+				a["llm_profile_id"] = huntJSONInt(body["llm_profile_id"])
 			}
 		}
 		reply(200, map[string]any{"ok": true})
 	case route == "GET /api/llm/profiles":
 		reply(200, map[string]any{"profiles": e.profiles})
 	case route == "POST /api/llm/profiles":
+		if _, text := body["id"].(string); text {
+			reply(400, map[string]string{"error": "json: cannot unmarshal string into Go struct field .LLMProfile.id of type int64"})
+			return
+		}
 		pid := huntJSONInt(body["id"])
 		key, _ := body["api_key"].(string)
 		delete(body, "api_key")
 		if pid == 0 {
+			if len(e.profile(body["name"].(string))) > 0 {
+				reply(500, map[string]string{"error": "duplicate key value violates unique constraint"})
+				return
+			}
 			pid = id()
 			body["is_default"] = len(e.profiles) == 0
 			e.profiles = append(e.profiles, nil)
 		}
-		body["id"] = float64(pid)
+		body["id"] = strconv.FormatInt(pid, 10)
 		if key != "" {
 			e.keys[pid] = key
 		}
@@ -275,7 +283,7 @@ func TestHuntEngineStatus(t *testing.T) {
 		t.Fatalf("off: %d %v", code, out)
 	}
 	e := newFakeEngine(t)
-	e.profiles = []map[string]any{{"id": 9, "name": "AutoAR worker", "model": "m-worker", "is_default": true}, {"id": 8, "name": "P", "model": "m-plan"}}
+	e.profiles = []map[string]any{{"id": "9", "name": "AutoAR worker", "model": "m-worker", "is_default": true}, {"id": "8", "name": "P", "model": "m-plan"}}
 	e.agents[1]["llm_profile_id"] = 8
 	e.tasks = []map[string]any{{"id": "1", "status": "running"}, {"id": "2", "status": "running", "paused": true}, {"id": "3", "status": "done"}}
 	for range 3 {
@@ -599,20 +607,25 @@ func (e *fakeEngine) server(name string) map[string]any {
 	return nil
 }
 
-func (e *fakeEngine) agent(key string) any {
+// agent returns the profile an agent is bound to, 0 for none.
+func (e *fakeEngine) agent(key string) int64 {
 	for _, a := range e.agents {
 		if a["key"] == key {
-			return a["llm_profile_id"]
+			id, _ := a["llm_profile_id"].(int64)
+			return id
 		}
 	}
-	return "no agent"
+	return -1
 }
+
+func (e *fakeEngine) profileID(name string) int64 { return huntJSONInt(e.profile(name)["id"]) }
 
 func TestHuntEngineSetup(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	for _, c := range []string{
-		`{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse","auth_token":"conn-token","enabled":true}`,
+		`{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse?k=url-token","auth_token":"conn-token","enabled":true}`,
+		`{"id":"off","kind":"mcp_server","endpoint":"https://off.example.com/mcp","auth_token":"off-token","enabled":false}`,
 		`{"id":"mail","kind":"gmail","auth_token":"mail-token","enabled":true}`,
 	} {
 		var cc ConnectorConfig
@@ -633,7 +646,7 @@ func TestHuntEngineSetup(t *testing.T) {
 	}
 	for key, prof := range map[string]string{"goals": "AutoAR planner", "planner": "AutoAR planner", "mainagent": "AutoAR planner",
 		"worker": "AutoAR worker", "auto": "AutoAR worker", "pentest": "AutoAR worker"} {
-		if e.agent(key) != e.profile(prof)["id"] {
+		if e.agent(key) != e.profileID(prof) {
 			t.Errorf("%s runs on %v, want %s", key, e.agent(key), prof)
 		}
 	}
@@ -650,11 +663,11 @@ func TestHuntEngineSetup(t *testing.T) {
 	if !e.visible["2/"+fmt.Sprint(own["id"])] || e.visible["5/"+fmt.Sprint(own["id"])] {
 		t.Errorf("visible = %v", e.visible)
 	}
-	if huntBrainstormPin() != huntJSONInt(e.profile("AutoAR brainstorm")["id"]) {
+	if huntBrainstormPin() != e.profileID("AutoAR brainstorm") {
 		t.Error("tasks must carry the brainstorm profile while no agent brainstorms")
 	}
 	saved, _ := db.GetSetting(huntSetupKey)
-	for _, secret := range []string{cfg.EngineToken(), "conn-token", huntTestSecret} {
+	for _, secret := range []string{cfg.EngineToken(), "conn-token", "url-token", huntTestSecret} {
 		if strings.Contains(saved, secret) {
 			t.Error("the remembered setup holds a secret")
 		}
@@ -669,7 +682,7 @@ func TestHuntEngineSetup(t *testing.T) {
 
 	// Changes in AutoAR arrive.
 	_ = db.SetSetting("HUNT_PLANNER_MODEL", "claude-opus-6")
-	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse","auth_token":"new-token","enabled":true}`)
+	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse?k=url-token","auth_token":"new-token","enabled":true}`)
 	e.profile("AutoAR planner")["priority"] = 7.0 // a field AutoAR does not manage
 	huntProvision(t)
 	if p := e.profile("AutoAR planner"); p["model"] != "claude-opus-6" || p["priority"] != 7.0 {
@@ -681,7 +694,7 @@ func TestHuntEngineSetup(t *testing.T) {
 
 	// Changes an admin made in the engine stay, whatever AutoAR wants later.
 	e.profile("AutoAR planner")["model"] = "admin-model"
-	e.agents[3]["llm_profile_id"] = e.profile("AutoAR planner")["id"]
+	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR planner")
 	e.agents[0]["llm_profile_id"] = nil
 	e.settings["workers"] = 9.0
 	e.server("autoar")["enabled"] = false
@@ -689,14 +702,14 @@ func TestHuntEngineSetup(t *testing.T) {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
 	}
 	st := loadHuntSetup()
-	if st.Default == huntJSONInt(e.profile("AutoAR brainstorm")["id"]) {
+	if st.Default == e.profileID("AutoAR brainstorm") {
 		t.Fatal("wrong remembered default")
 	}
 	_ = db.SetSetting("HUNT_PLANNER_MODEL", "claude-opus-7")
 	for range 2 {
 		huntProvision(t)
 	}
-	if e.profile("AutoAR planner")["model"] != "admin-model" || e.agent("worker") != e.profile("AutoAR planner")["id"] || e.agent("goals") != nil ||
+	if e.profile("AutoAR planner")["model"] != "admin-model" || e.agent("worker") != e.profileID("AutoAR planner") || e.agent("goals") != 0 ||
 		e.settings["workers"] != 9.0 || e.server("autoar")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
 		t.Errorf("an admin's change was overwritten: %v %v %v %v", e.profiles, e.agents, e.settings, e.mcp)
 	}
@@ -718,8 +731,15 @@ func TestHuntEngineSetup(t *testing.T) {
 	e.profile("AutoAR worker")["base_url"] = "https://llm.example.com/v1"
 	t.Setenv(huntengine.SecretEnv, huntTestSecret)
 	huntProvision(t)
-	if k := e.keys[huntJSONInt(e.profile("AutoAR worker")["id"])]; k != cfg2.EngineToken() {
+	if k := e.keys[e.profileID("AutoAR worker")]; k != cfg2.EngineToken() {
 		t.Error("the new token was sent to another address")
+	}
+
+	// A connector switched off in AutoAR is switched off in the engine.
+	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse?k=url-token","auth_token":"new-token","enabled":false}`)
+	huntProvision(t)
+	if e.server("hunt-scan")["enabled"] != false {
+		t.Errorf("connector = %v", e.server("hunt-scan"))
 	}
 
 	// A connector deleted in AutoAR goes; a new agent gets its model and tools.
@@ -727,7 +747,7 @@ func TestHuntEngineSetup(t *testing.T) {
 	e.agents = append(e.agents, map[string]any{"id": "7", "key": "retester", "name": "R", "llm_profile_id": nil},
 		map[string]any{"id": "8", "key": "dreamer", "name": "D", "llm_profile_id": nil})
 	huntProvision(t)
-	if e.server("hunt-scan") != nil || e.agent("retester") != e.profile("AutoAR worker")["id"] || e.agent("dreamer") != e.profile("AutoAR brainstorm")["id"] ||
+	if e.server("hunt-scan") != nil || e.agent("retester") != e.profileID("AutoAR worker") || e.agent("dreamer") != e.profileID("AutoAR brainstorm") ||
 		!e.visible["7/"+fmt.Sprint(own["id"])] {
 		t.Errorf("later changes: %v %v", e.mcp, e.agents)
 	}
@@ -741,8 +761,44 @@ func TestHuntEngineSetup(t *testing.T) {
 		a["llm_profile_id"] = nil
 	}
 	huntProvision(t)
-	if len(e.profiles) != 3 || e.server("autoar") == nil || e.agent("planner") != e.profile("AutoAR planner")["id"] {
+	if len(e.profiles) != 3 || e.server("autoar") == nil || e.agent("planner") != e.profileID("AutoAR planner") {
 		t.Errorf("new engine: %v %v", e.profiles, e.agents)
+	}
+}
+
+func TestHuntEngineSetupErrorHidesTokens(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/mcp?k=url-token","auth_token":"conn-token","enabled":true}`)
+	e.fail["POST /api/mcp"] = 400 // its error repeats the request
+	cl, _ := huntengine.NewClient()
+	err := provisionHuntEngine(context.Background(), cl)
+	if err == nil || strings.Contains(err.Error(), "token") || strings.Contains(err.Error(), "Bearer") {
+		t.Fatalf("err = %v", err)
+	}
+	delete(e.fail, "POST /api/mcp")
+	huntProvision(t)
+	if len(e.mcp) != 2 {
+		t.Fatalf("servers after a retry = %v", e.mcp)
+	}
+}
+
+func TestHuntEngineSetupAfterForgetting(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntProvision(t)
+	if err := db.SetSetting(huntSetupKey, ""); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetSetting("HUNT_WORKER_MODEL", "newer")
+	huntProvision(t)
+	if len(e.profiles) != 3 || len(e.mcp) != 1 || e.profile("AutoAR worker")["model"] != "newer" || len(loadHuntSetup().Agents) != len(e.agents) {
+		t.Fatalf("profiles %v, servers %v", e.profiles, e.mcp)
+	}
+	writes := e.writes
+	huntProvision(t)
+	if e.writes != writes {
+		t.Fatal("the setup does not settle")
 	}
 }
 
@@ -813,9 +869,9 @@ func TestHuntFindingsSync(t *testing.T) {
 	}
 	e.traffic["1"] = map[string]any{"bindings": []any{
 		map[string]any{"id": "11", "role": "baseline", "position": 0, "snapshot": map[string]any{"url": "https://app.acme.example/"}},
-		map[string]any{"id": "12", "role": "proof", "position": 1, "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2?x=1"}}}}
+		map[string]any{"id": "12", "role": "proof", "position": 1, "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2?x=1&access_token=URLVALUE"}}}}
 	e.traffic["1/12"] = map[string]any{
-		"binding": map[string]any{"id": "12", "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2?x=1", "method": "POST", "status": 200,
+		"binding": map[string]any{"id": "12", "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2?x=1&access_token=URLVALUE", "method": "POST", "status": 200,
 			"req_head": "POST /v1/invoices/2?x=1 HTTP/1.1\r\nHost: app.acme.example\r\nCookie: sid=COOKIEVALUE\r\nAuthorization: Bearer JWTVALUE\r\n", "resp_head": "HTTP/1.1 200 OK\r\nSet-Cookie: sid=COOKIEVALUE2\r\n"}},
 		"request": map[string]any{"content": `{"password":"PWVALUE","n":1}`}, "response": map[string]any{"content": `{"invoice":2,"owner":"b"}`}}
 	huntSync(t)
@@ -824,7 +880,7 @@ func TestHuntFindingsSync(t *testing.T) {
 		t.Fatalf("%d findings", len(list))
 	}
 	f, _ := db.GetFinding(list[0].ID)
-	if f.Title != "Invoices of others" || f.Host != "app.acme.example" || f.MatchedAt != "https://app.acme.example/v1/invoices/2?x=1" || f.Severity != "high" ||
+	if f.Title != "Invoices of others" || f.Host != "app.acme.example" || f.MatchedAt != "https://app.acme.example/v1/invoices/2?x=1&access_token=(hidden)" || f.Severity != "high" ||
 		f.Status != "discovered" || f.TemplateID != "idor" || f.Platform != "h1" || f.Program != "acme" || f.Source != "autoar-hunt" {
 		t.Fatalf("finding = %+v", f)
 	}
@@ -832,7 +888,7 @@ func TestHuntFindingsSync(t *testing.T) {
 		!strings.Contains(f.Notes, "POST /v1/invoices/2") || !strings.Contains(f.Notes, `"owner":"b"`) {
 		t.Fatalf("notes = %s", f.Notes)
 	}
-	for _, secret := range []string{"COOKIEVALUE", "JWTVALUE", "PWVALUE"} {
+	for _, secret := range []string{"COOKIEVALUE", "JWTVALUE", "PWVALUE", "URLVALUE"} {
 		if strings.Contains(f.Notes+f.Evidence, secret) {
 			t.Errorf("the finding shows %s", secret)
 		}

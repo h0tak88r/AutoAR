@@ -26,6 +26,7 @@ const (
 	huntFindingPagesMax = 50
 	huntRequestMax      = 4000 // characters of the request kept in the notes
 	huntResponseMax     = 2500
+	huntEvidenceMax     = 20000
 	huntFindingNotesTop = "Found by AutoAR Hunt"
 )
 
@@ -319,7 +320,7 @@ func redactHuntText(s string) string {
 
 // huntFindingRecord is the AutoAR finding for an engine finding.
 func huntFindingRecord(f huntFinding, ev huntEvidence) *db.Finding {
-	at := huntFindingURL(f, ev)
+	at := redactHuntText(huntFindingURL(f, ev))
 	host := db.NormalizeCatalogHost(at)
 	if host == "" {
 		if ip, ok := huntAssetIP(at); ok && ip.IsSingleIP() {
@@ -343,7 +344,7 @@ func huntFindingRecord(f huntFinding, ev huntEvidence) *db.Finding {
 		rec.Platform, rec.Program, rec.ProgramMatch = p.Platform, p.Program, p.Match
 	}
 	rec.Notes = huntFindingNotes(f, ev, at)
-	parts := []string{redactHuntText(strings.TrimSpace(f.Evidence))}
+	parts := []string{clipRunes(redactHuntText(strings.TrimSpace(f.Evidence)), huntEvidenceMax)}
 	if ev.Request != "" {
 		parts = append(parts, "Request:\n"+clipRunes(ev.Request, huntRequestMax))
 	}

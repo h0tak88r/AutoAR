@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -102,13 +103,10 @@ type huntSetProfile struct {
 }
 
 type huntSetMCP struct {
-	ID        int64  `json:"id"`
-	Transport string `json:"transport"`
-	URL       string `json:"url,omitempty"`
-	Command   string `json:"command,omitempty"`
-	Args      string `json:"args,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	KeyHash   string `json:"key_hash,omitempty"`
+	ID      int64  `json:"id"`
+	Address string `json:"address"` // huntEngineMCP.address
+	Enabled bool   `json:"enabled"`
+	KeyHash string `json:"key_hash,omitempty"`
 }
 
 var huntSetupMu sync.Mutex
@@ -186,6 +184,11 @@ type huntEngineMCP struct {
 	Tools     []string        `json:"tools"`
 }
 
+// address is a hash of where the server is: a URL or an argument can hold a token.
+func (s huntEngineMCP) address() string {
+	return huntHash(strings.Join([]string{s.Transport, s.URL, s.Command, huntCompactJSON(s.Args)}, "\x00"))
+}
+
 // provisionHuntEngine brings the engine's configuration up to date. Each part is
 // saved as soon as it is done, so a failure later does not lose what was set.
 func provisionHuntEngine(ctx context.Context, cl *huntengine.Client) error {
@@ -251,6 +254,15 @@ func (st huntSetupState) fromAnotherEngine(profiles []map[string]any, servers []
 	return true
 }
 
+// huntID is an engine id, which some of its lists give as text and some as a number.
+type huntID int64
+
+func (id *huntID) UnmarshalJSON(b []byte) error {
+	n, err := strconv.ParseInt(strings.Trim(string(b), `"`), 10, 64)
+	*id = huntID(n)
+	return err
+}
+
 func huntJSONInt(v any) int64 {
 	switch n := v.(type) {
 	case float64:
@@ -275,9 +287,9 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 		{huntProfileBrainstorm, "AutoAR brainstorm", models.Brainstorm},
 	}
 	var defaultID int64
-	byID := map[int64]map[string]any{}
+	byID, byName := map[int64]map[string]any{}, map[string]map[string]any{}
 	for _, p := range have {
-		byID[huntJSONInt(p["id"])] = p
+		byID[huntJSONInt(p["id"])], byName[huntJSONStr(p["name"])] = p, p
 		if d, _ := p["is_default"].(bool); d {
 			defaultID = huntJSONInt(p["id"])
 		}
@@ -287,6 +299,15 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 		set := huntSetProfile{Name: w.name, Format: "openai", BaseURL: cfg.Callback + huntengine.GatewayPath,
 			Model: w.model, ContextK: huntContextK(w.model), KeyHash: huntHash(token)}
 		last, known := st.Profiles[w.role]
+		if cur := byName[w.name]; !known && cur != nil {
+			// AutoAR forgot that it made this one, e.g. after a restored backup.
+			// Names are unique in the engine.
+			if !strings.HasSuffix(huntJSONStr(cur["base_url"]), huntengine.GatewayPath) {
+				continue
+			}
+			last, known = huntSetProfile{ID: huntJSONInt(cur["id"]), Name: w.name, Format: huntJSONStr(cur["format"]), BaseURL: huntJSONStr(cur["base_url"]),
+				Model: huntJSONStr(cur["model"]), ContextK: int(huntJSONInt(cur["context_window_k"])), KeyHint: huntJSONStr(cur["api_key_hint"])}, true
+		}
 		body := map[string]any{"name": set.Name, "format": set.Format, "base_url": set.BaseURL, "model": set.Model,
 			"context_window_k": set.ContextK, "streaming": true, "api_key": token}
 		if known {
@@ -300,6 +321,7 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 			for k, v := range cur {
 				next[k] = v
 			}
+			next["id"] = last.ID // listed as text, taken as a number
 			dirty := false
 			swap := func(field string, old, new any) {
 				if fmt.Sprint(cur[field]) == fmt.Sprint(old) && fmt.Sprint(old) != fmt.Sprint(new) {
@@ -497,6 +519,10 @@ func (w huntWantedMCP) secretHash() string {
 	return huntHash(string(b))
 }
 
+func (w huntWantedMCP) address() string {
+	return huntEngineMCP{Transport: w.transport, URL: w.url, Command: w.command, Args: json.RawMessage(w.argsJSON())}.address()
+}
+
 func (w huntWantedMCP) argsJSON() string {
 	if len(w.args) == 0 {
 		return "[]"
@@ -574,6 +600,11 @@ func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetup
 	}
 	var firstErr error
 	fail := func(name string, err error) {
+		var ae *huntengine.APIError
+		if errors.As(err, &ae) {
+			// The error is logged, and the engine's text can repeat a connector's address.
+			err = fmt.Errorf("the engine answered %d", ae.Status)
+		}
 		if firstErr == nil {
 			firstErr = fmt.Errorf("%s: %w", name, err)
 		}
@@ -590,23 +621,23 @@ func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetup
 			if cur.URL != w.url || cur.Command != w.command {
 				continue // somebody else's server with this name
 			}
-			last = huntSetMCP{ID: cur.ID, Transport: cur.Transport, URL: cur.URL, Command: cur.Command, Args: string(cur.Args), Enabled: cur.Enabled}
+			last = huntSetMCP{ID: cur.ID, Address: cur.address(), Enabled: cur.Enabled}
 		}
-		set := huntSetMCP{ID: cur.ID, Transport: w.transport, URL: w.url, Command: w.command, Args: w.argsJSON(),
-			Enabled: w.enabled, KeyHash: w.secretHash()}
+		if !exists && !w.enabled {
+			continue // the engine gets a connector's token only once it is switched on
+		}
+		set := huntSetMCP{ID: cur.ID, Address: w.address(), Enabled: w.enabled, KeyHash: w.secretHash()}
 		if exists {
 			// The address and its token belong together: once an admin changed
 			// the address, neither is touched.
-			if cur.URL != last.URL || cur.Transport != last.Transport || cur.Command != last.Command || huntCompactJSON(cur.Args) != huntCompactJSON([]byte(last.Args)) {
+			if cur.address() != last.Address {
 				huntShowMCP(ctx, cl, st, cur.ID, fail)
 				continue
 			}
 			if cur.Enabled != last.Enabled {
 				set.Enabled = cur.Enabled // switched by an admin
 			}
-			same := set.Transport == cur.Transport && set.URL == cur.URL && set.Command == cur.Command &&
-				huntCompactJSON([]byte(set.Args)) == huntCompactJSON(cur.Args) && set.Enabled == cur.Enabled && set.KeyHash == last.KeyHash
-			if same {
+			if set.Address == last.Address && set.Enabled == cur.Enabled && set.KeyHash == last.KeyHash {
 				if cur.Enabled && len(cur.Tools) == 0 {
 					// AutoAR was not up yet when the engine first asked.
 					_ = cl.JSON(ctx, http.MethodPost, "/api/mcp/"+strconv.FormatInt(cur.ID, 10)+"/refresh", nil, nil)
@@ -638,7 +669,7 @@ func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetup
 		if wanted[name] || name == huntMCPName {
 			continue
 		}
-		if cur, ok := byName[name]; ok && cur.ID == last.ID && cur.URL == last.URL && cur.Command == last.Command {
+		if cur, ok := byName[name]; ok && cur.ID == last.ID && cur.address() == last.Address {
 			if err := cl.JSON(ctx, http.MethodDelete, "/api/mcp/"+strconv.FormatInt(cur.ID, 10), nil, nil); err != nil {
 				fail(name, err)
 				continue

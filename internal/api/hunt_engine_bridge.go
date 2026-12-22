@@ -172,7 +172,7 @@ func huntAskStatus(cl *huntengine.Client, st *huntStatus) {
 		agents   []huntEngineAgent
 		profiles struct {
 			Profiles []struct {
-				ID        int64  `json:"id"`
+				ID        huntID `json:"id"`
 				Name      string `json:"name"`
 				Model     string `json:"model"`
 				IsDefault bool   `json:"is_default"`
@@ -222,7 +222,7 @@ func huntAskStatus(cl *huntengine.Client, st *huntStatus) {
 	for _, a := range agents {
 		row := huntStatusAgent{Key: a.Key, Name: a.Name}
 		for _, p := range profiles.Profiles {
-			if (a.ProfileID != nil && *a.ProfileID == p.ID) || (a.ProfileID == nil && p.IsDefault) {
+			if (a.ProfileID != nil && *a.ProfileID == int64(p.ID)) || (a.ProfileID == nil && p.IsDefault) {
 				row.Provider, row.Model = p.Name, p.Model
 			}
 		}
