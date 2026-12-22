@@ -58,7 +58,7 @@ func TestAutoarUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := get(start)
-	if len(got.Coverage) != 2 || got.Coverage[1].Outcome != db.OutcomeNoIssueFound || got.Coverage[1].RiskArea != "idor" ||
+	if len(got.Coverage) != 2 || got.Coverage[1].Outcome != db.OutcomeNoIssueFound || got.Coverage[1].RiskArea != "idor_bola" ||
 		fmt.Sprint(got.Coverage[0].Hosts) != fmt.Sprintf("[u%d.example.test]", intent) || got.Next != got.Coverage[1].ID {
 		t.Fatalf("%+v", got)
 	}
@@ -141,12 +141,13 @@ func TestAutoarUpdatesTellOfLeakedSecrets(t *testing.T) {
 	if got := get(0); len(got.Secrets) != 0 {
 		t.Fatalf("rows of the last seconds were given out: %+v", got)
 	}
-	if _, err := m.pg.Exec(`UPDATE assets SET updated_at=now()-interval '1 minute' WHERE domain=$1`, host); err != nil {
+	// A trigger sets updated_at on every other update.
+	if _, err := m.pg.Exec(fmt.Sprintf(`BEGIN; SET LOCAL session_replication_role=replica; UPDATE assets SET updated_at=now()-interval '1 minute' WHERE domain='%s'; COMMIT`, host)); err != nil {
 		t.Fatal(err)
 	}
 	got := get(0)
-	want := []db.LeakedSecret{{TaskID: id, Kind: "api_key", Location: "https://" + host + "/", Login: "svc", Secret: "leaked-value-1234"},
-		{TaskID: id, Kind: "bearer", Location: "https://" + host + "/", Secret: "leaked-token-5678"}}
+	want := []db.LeakedSecret{{TaskID: id, Kind: "api_key", Location: "https://" + host, Login: "svc", Secret: "leaked-value-1234"},
+		{TaskID: id, Kind: "bearer", Location: "https://" + host, Secret: "leaked-token-5678"}}
 	if !slices.Equal(got.Secrets, want) {
 		t.Fatalf("got %+v", got.Secrets)
 	}

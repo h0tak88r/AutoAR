@@ -370,7 +370,7 @@ func TestMemberWorkspace(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `"tasks"`) || !strings.Contains(body, `"sessions"`) || strings.Contains(body, "transcripts") || strings.Contains(body, "evidence") {
 		t.Fatalf("member root listing: %d %s", code, body)
 	}
-	if _, body := call("admin", "GET", "list?path=", ""); !strings.Contains(body, "transcripts") {
+	if _, body := call("admin", "GET", "list?path=", ""); !strings.Contains(body, "evidence") {
 		t.Fatalf("admin root listing: %s", body)
 	}
 	for _, c := range []struct {

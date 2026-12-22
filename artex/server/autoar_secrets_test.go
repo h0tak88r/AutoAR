@@ -192,8 +192,11 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		"/api/audit?task=" + task.ID,
 	}
 	bound, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: id, ExplorationID: task.ExpID, Worker: "test", VulnClass: "TEST",
-		Summary: "bound evidence", Name: "Login", Severity: "low"}, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}})
+		Summary: "bound evidence", Name: "Login", Severity: "low"}, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.evidenceStore().BindAllowUnowned(t.Context(), bound.FindingID, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}}); err != nil {
 		t.Fatal(err)
 	}
 	evidence := fmt.Sprintf("/api/exploration/findings/%d/traffic", bound.FindingID)

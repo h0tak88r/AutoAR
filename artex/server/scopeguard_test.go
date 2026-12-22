@@ -333,7 +333,7 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 // operator, once and without a call that waits; approved, it is in scope.
 func TestRefusedHostOfAPatternIsPutToTheOperator(t *testing.T) {
 	g := newGateServer(t)
-	_, made := g.do(t, "POST", "/api/tasks", `{"description":"ask","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"ask","goal":"`+gateTestGoal+`","target_gate":true,"turbo":false,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
 	id, _ := made["id"].(string)
 	g.cleanupTask(t, id)
 	n, err := strconv.ParseInt(id, 10, 64)
