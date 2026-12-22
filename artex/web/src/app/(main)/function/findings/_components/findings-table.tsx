@@ -378,7 +378,7 @@ export function FindingsTable({
                             href="/system/intercept"
                             title={t("Waits for your approval of {what}", { what: retest.waits_for.join(", ") })}
                           >
-                            {t("Waiting for your approval")}
+                            {t("Pending approval")}
                           </Link>
                         ) : (
                           <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
