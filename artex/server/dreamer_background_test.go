@@ -53,6 +53,38 @@ func TestDreamerWorkerStartupContext(t *testing.T) {
 	}
 }
 
+// A new task must become reviewable by itself, not only after a revival.
+func TestDreamerReviewsFirstRun(t *testing.T) {
+	s, _, profile := dreamerFixture(t)
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer upstream.Close()
+	defer close(release)
+	t.Setenv("OPENAI_BASE_URL", "")
+	profile.BaseURL = upstream.URL + "/v1"
+	if _, err := s.m.pg.SaveProfile(profile); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.m.CreateTask("first run", "review records", &profile.ID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := mustTaskID(t, task.ID)
+	t.Cleanup(func() { s.m.pg.DeleteTask(id) })
+	if err := s.m.pg.SetDreamerEnabled(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	if queued, err := s.admitTask(task, "bootstrap"); err != nil || queued {
+		t.Fatal(queued, err)
+	}
+	if _, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Summary: "3 records omitted"}); err != nil {
+		t.Fatal(err)
+	}
+	if claim, err := s.m.pg.ClaimDreamerPass(t.Context(), id); err != nil || claim == nil {
+		t.Fatal("no review for a task on its first run", claim, err)
+	}
+}
+
 func TestDreamerGuardedProviderRequest(t *testing.T) {
 	s, task, profile := dreamerFixture(t)
 	id := mustTaskID(t, task.ID)

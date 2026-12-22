@@ -217,8 +217,8 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	}
 
 	status := lifecycle.Status
-	if wasTerminal {
-		status = "running"
+	if wasTerminal || status == "created" && !shouldQueue {
+		status = "running" // the background reviewer works only on running tasks
 	}
 	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {

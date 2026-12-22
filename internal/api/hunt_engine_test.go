@@ -197,6 +197,14 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.posts[k] = append(e.posts[k], body)
 		e.roles = append(e.roles, parts[3]+":"+r.Header.Get(huntengine.HeaderRole))
 		reply(200, map[string]any{"id": parts[2]})
+	case r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/dreamer/settings"):
+		if body["revision"] != "0" { // the engine takes it as text
+			reply(400, map[string]string{"error": "expected enabled and a settings revision"})
+			return
+		}
+		k := parts[2] + "/dreamer"
+		e.posts[k] = append(e.posts[k], body)
+		reply(200, map[string]any{"enabled": body["enabled"], "revision": "1"})
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		e.deleted = append(e.deleted, parts[2])
 		reply(200, map[string]any{"ok": true})
@@ -352,6 +360,21 @@ func TestHuntEnginePrograms(t *testing.T) {
 			t.Errorf("search for %s = %s", q, raw)
 		}
 	}
+	// An import without a known platform is one program, and keeps its exclusions
+	// under the platform the catalog gives it.
+	no := false
+	if res, err := importPrograms([]importProgramInput{{Name: "Own", Handle: "own", Platform: "Self-hosted", Scope: []importScopeInput{
+		{Asset: "own.example"}, {Asset: "203.0.113.0/24", Type: "CIDR"}, {Asset: "203.0.113.5", Type: "IP_ADDRESS", InScope: &no}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatal(res, err)
+	}
+	if _, out, raw := huntReq(t, "member", "GET", "/api/hunt/engine/programs?q=own", nil); len(out["programs"].([]any)) != 1 {
+		t.Errorf("own = %s", raw)
+	}
+	for _, plat := range []string{"manual", "other"} {
+		if _, out, raw := huntReq(t, "member", "GET", "/api/hunt/engine/programs/"+plat+"/own", nil); fmt.Sprint(out["out_of_scope"]) != "[203.0.113.5]" || len(out["in_scope"].([]any)) != 2 {
+			t.Errorf("%s/own = %s", plat, raw)
+		}
+	}
 	for _, path := range []string{"bc/acme", "h1/nobody"} {
 		if code, _, raw := huntReq(t, "admin", "GET", "/api/hunt/engine/programs/"+path, nil); code != 404 {
 			t.Errorf("%s = %d %s", path, code, raw)
@@ -495,7 +518,13 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		t.Errorf("remembered task = %+v", rec)
 	}
 
-	// A member can start a hunt too, as a member, on everything in scope.
+	if b := e.posts[id+"/dreamer"]; len(b) != 1 || b[0]["enabled"] != true {
+		t.Errorf("brainstorming = %v", b)
+	}
+
+	// A member can start a hunt too, as a member, on everything in scope. A hunt
+	// without brainstorming is still a hunt.
+	e.fail["/dreamer/settings"] = 500
 	code, _, raw = huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"})
 	if task = e.created[len(e.created)-1]; code != 201 || task["started_by_role"] != "member" || task["_role"] != "member" ||
 		!strings.Contains(task["goal"].(string), "*.acme.example") || strings.Contains(task["goal"].(string), "careers") {
