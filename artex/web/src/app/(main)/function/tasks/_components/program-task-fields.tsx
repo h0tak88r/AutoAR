@@ -11,28 +11,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 
-import {
-  MAX_TIMEOUT_MIN,
-  MAX_WORKERS,
-  type ProgramTaskAction,
-  type ProgramTaskState,
-  programTaskLimits,
-} from "../_state/program-task.reducer";
+import { type ProgramTaskAction, type ProgramTaskState, programTaskLimits } from "../_state/program-task.reducer";
 
 // Rows shown at once; the filter reaches the rest of a very large scope.
 const MAX_ROWS = 200;
 
-// ProgramTaskFields is the New task form once a program is chosen: which in-scope
-// assets to test, what to look for and, for an admin, the test accounts to use.
-export function ProgramTaskFields({
-  state,
-  dispatch,
-  admin,
-}: {
-  state: ProgramTaskState;
-  dispatch: React.Dispatch<ProgramTaskAction>;
-  admin: boolean;
-}) {
+type Props = { state: ProgramTaskState; dispatch: React.Dispatch<ProgramTaskAction> };
+
+// ProgramScope is what the chosen program brings: its assets to test and its rules.
+export function ProgramScope({ state, dispatch }: Props) {
   const { program, detail } = state;
   const [attempt, setAttempt] = React.useState(0);
 
@@ -51,19 +38,8 @@ export function ProgramTaskFields({
     return () => request.abort();
   }, [program, loaded, attempt, dispatch]);
 
-  React.useEffect(() => {
-    if (!program || !admin) return;
-    const request = new AbortController();
-    const live = () => !request.signal.aborted;
-    api
-      .huntTestAccounts(program.handle, request.signal)
-      .then((accounts) => live() && dispatch({ type: "accountsLoaded", accounts }))
-      .catch((error) => live() && dispatch({ type: "accountsFailed", error: (error as Error).message }));
-    return () => request.abort();
-  }, [program, admin, dispatch]);
-
   return (
-    <div className="grid gap-5">
+    <>
       {detail ? (
         <ScopePicker state={state} dispatch={dispatch} />
       ) : state.detailError ? (
@@ -87,24 +63,28 @@ export function ProgramTaskFields({
         </div>
       )}
 
-      <div className="grid gap-2">
-        <Label htmlFor="program-task-goal">{t("Goal")}</Label>
-        <Textarea
-          id="program-task-goal"
-          className="min-h-24"
-          placeholder={t("What to look for, e.g. access to another user's records")}
-          value={state.goal}
-          onChange={(e) => dispatch({ type: "fieldChanged", field: "goal", value: e.target.value })}
+      {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
+      <label className="flex cursor-pointer items-start gap-2 text-sm">
+        <Checkbox
+          className="mt-0.5"
+          checked={state.blind}
+          onCheckedChange={(checked) => dispatch({ type: "blindTicked", ticked: checked === true })}
         />
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor="program-task-name">{t("Name (optional)")}</Label>
-        <Input
-          id="program-task-name"
-          value={state.name}
-          onChange={(e) => dispatch({ type: "fieldChanged", field: "name", value: e.target.value })}
-        />
-      </div>
+        <span>
+          {t("Blind hunt")}
+          <span className="block text-muted-foreground text-xs">
+            {t("The agents are not told what AutoAR already found or tested on this program.")}
+          </span>
+        </span>
+      </label>
+    </>
+  );
+}
+
+// ProgramRules is what the agents are told besides the program's own rules.
+export function ProgramRules({ state, dispatch }: Props) {
+  return (
+    <>
       <div className="grid gap-2">
         <Label htmlFor="program-task-instructions">{t("Instructions (optional)")}</Label>
         <Textarea
@@ -128,55 +108,11 @@ export function ProgramTaskFields({
           {t("What the agents must not do, one per line.")}
         </p>
       </div>
-
-      {admin && <AccountPicker state={state} dispatch={dispatch} />}
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid content-start gap-2">
-          <Label htmlFor="program-task-workers">{t("Workers (optional)")}</Label>
-          <Input
-            id="program-task-workers"
-            type="number"
-            min={1}
-            max={MAX_WORKERS}
-            placeholder={t("Empty = default")}
-            value={state.workers}
-            onChange={(e) => dispatch({ type: "fieldChanged", field: "workers", value: e.target.value })}
-          />
-        </div>
-        <div className="grid content-start gap-2">
-          <Label htmlFor="program-task-timeout">{t("Hunt timeout (minutes, optional)")}</Label>
-          <Input
-            id="program-task-timeout"
-            type="number"
-            min={0}
-            max={MAX_TIMEOUT_MIN}
-            placeholder={t("Empty = no limit")}
-            value={state.timeoutMin}
-            onChange={(e) => dispatch({ type: "fieldChanged", field: "timeoutMin", value: e.target.value })}
-          />
-        </div>
-      </div>
-
-      {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
-      <label className="flex cursor-pointer items-start gap-2 text-sm">
-        <Checkbox
-          className="mt-0.5"
-          checked={state.blind}
-          onCheckedChange={(checked) => dispatch({ type: "blindTicked", ticked: checked === true })}
-        />
-        <span>
-          {t("Blind hunt")}
-          <span className="block text-muted-foreground text-xs">
-            {t("The agents are not told what AutoAR already found or tested on this program.")}
-          </span>
-        </span>
-      </label>
-    </div>
+    </>
   );
 }
 
-function ScopePicker({ state, dispatch }: { state: ProgramTaskState; dispatch: React.Dispatch<ProgramTaskAction> }) {
+function ScopePicker({ state, dispatch }: Props) {
   const [filter, setFilter] = React.useState("");
   const inScope = state.detail?.in_scope ?? [];
   const outOfScope = state.detail?.out_of_scope ?? [];
@@ -267,44 +203,55 @@ function ScopePicker({ state, dispatch }: { state: ProgramTaskState; dispatch: R
   );
 }
 
-function AccountPicker({ state, dispatch }: { state: ProgramTaskState; dispatch: React.Dispatch<ProgramTaskAction> }) {
-  return (
-    <div className="grid gap-2">
-      <span className="font-medium text-sm">{t("Test accounts (optional)")}</span>
-      {state.accountsError ? (
-        <p className="text-destructive text-xs" role="alert">
-          {t("Could not load the test accounts: {error}", { error: state.accountsError })}
-        </p>
-      ) : state.accounts === null ? (
-        <p className="text-muted-foreground text-xs">{t("Loading…")}</p>
-      ) : state.accounts.length === 0 ? (
-        <p className="text-muted-foreground text-xs">{t("No test accounts saved for this program.")}</p>
-      ) : (
-        <ul className="max-h-48 overflow-y-auto rounded-lg border py-1">
-          {state.accounts.map((account) => (
-            <li key={account.id}>
-              {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
-              <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-accent">
-                <Checkbox
-                  checked={state.accountIDs.has(account.id)}
-                  onCheckedChange={(checked) =>
-                    dispatch({ type: "accountTicked", id: account.id, ticked: checked === true })
-                  }
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{account.login}</span>
-                  <span className="block truncate text-muted-foreground text-xs">
-                    {[account.host, account.role, account.note].filter(Boolean).join(" · ")}
-                  </span>
-                </span>
-              </label>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="text-muted-foreground text-xs">
-        {t("The agents sign in with the accounts you tick, so their passwords are sent to the AI models.")}
+// ProgramAccounts are the test accounts AutoAR has for the program. Only an admin may read them.
+export function ProgramAccounts({ state, dispatch }: Props) {
+  const { program, accounts, accountsError } = state;
+  React.useEffect(() => {
+    if (!program) return;
+    const request = new AbortController();
+    const live = () => !request.signal.aborted;
+    api
+      .huntTestAccounts(program.handle, request.signal)
+      .then((loaded) => live() && dispatch({ type: "accountsLoaded", accounts: loaded }))
+      .catch((error) => live() && dispatch({ type: "accountsFailed", error: (error as Error).message }));
+    return () => request.abort();
+  }, [program, dispatch]);
+
+  if (accountsError) {
+    return (
+      <p className="text-destructive text-xs" role="alert">
+        {t("Could not load the test accounts: {error}", { error: accountsError })}
       </p>
-    </div>
+    );
+  }
+  if (!accounts?.length) {
+    return (
+      <p className="text-muted-foreground text-xs">
+        {accounts ? t("No test accounts saved for this program.") : t("Loading…")}
+      </p>
+    );
+  }
+  return (
+    <ul className="max-h-48 overflow-y-auto rounded-lg border py-1">
+      {accounts.map((account) => (
+        <li key={account.id}>
+          {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
+          <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-accent">
+            <Checkbox
+              checked={state.accountIDs.has(account.id)}
+              onCheckedChange={(checked) =>
+                dispatch({ type: "accountTicked", id: account.id, ticked: checked === true })
+              }
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">{account.login}</span>
+              <span className="block truncate text-muted-foreground text-xs">
+                {[account.host, account.role, account.note].filter(Boolean).join(" · ")}
+              </span>
+            </span>
+          </label>
+        </li>
+      ))}
+    </ul>
   );
 }

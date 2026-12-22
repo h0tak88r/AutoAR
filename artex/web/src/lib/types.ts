@@ -75,6 +75,7 @@ export interface TaskTemplate {
   goal: string;
   category_id?: number | null; // preset category; null/absent = none
   intercept_rules?: AssetInterceptRuleInput[]; // preset task-level interception/allow rules
+  program?: HuntProgramRef | null; // the AutoAR program it is for
   created_at: string;
   updated_at: string;
 }
@@ -2118,6 +2119,8 @@ export interface HuntProgram {
   paused: boolean;
 }
 
+export type HuntProgramRef = Pick<HuntProgram, "platform" | "handle" | "name">;
+
 export interface HuntProgramDetail {
   platform: string;
   handle: string;
@@ -2137,10 +2140,9 @@ export interface HuntTestAccount {
   note: string;
 }
 
-// Empty targets means every in-scope asset of the program.
+// What a hunt on a program has besides the fields of every hunt. Empty targets means
+// every in-scope asset of the program.
 export interface HuntTaskInput {
-  name: string;
-  goal: string;
   platform: string;
   handle: string;
   targets: string[];
@@ -2148,6 +2150,5 @@ export interface HuntTaskInput {
   limits: string[];
   test_account_ids: number[];
   workers: number;
-  timeout_minutes: number;
   blind: boolean;
 }

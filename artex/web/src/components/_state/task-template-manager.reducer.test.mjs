@@ -51,3 +51,13 @@ test("successful creation selects the saved template if its draft is still curre
   const after = reduce([{ type: "templateCreated", template: tpl(3), submitted: before.editor }], before);
   assert.equal(after.editor.selectedID, 3);
 });
+
+test("a template keeps its program, and one saved from the form gets the form's", () => {
+  const program = { platform: "h1", handle: "acme", name: "Acme" };
+  let s = reduce([{ type: "templateSelected", template: { ...tpl(1), program } }]);
+  assert.deepEqual(s.editor.draft.program, program);
+  assert.equal(reduce([{ type: "templateSelected", template: tpl(2) }], s).editor.draft.program, null);
+  const seed = { description: "", goal: "g", categoryID: null, interceptRules: [], program };
+  s = reduce([{ type: "managerOpened", seed, templates: [tpl(1)] }]);
+  assert.deepEqual(s.editor, { selectedID: null, draft: { name: "", ...seed } });
+});
