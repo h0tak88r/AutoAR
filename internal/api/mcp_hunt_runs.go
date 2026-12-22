@@ -16,7 +16,7 @@ var mcpHuntRunsTool = mcpTool{
 		"action=create (needs platform + program; every target is checked against that program's scope; the hunt starts at once) " +
 		"| list (id, state, goals, findings and page of each hunt) | status (one hunt by id) " +
 		"| start or resume (go on with a paused hunt) | stop (pause it, resumable). " +
-		"A hunt that needs a person says so under Hunt, Approvals.",
+		"A hunt that needs a person says so under Hunt, Approval Records.",
 	InputSchema: obj(map[string]any{
 		"action":           strProp("create | list | status | start | stop | resume"),
 		"id":               strProp("number of the hunt (status | start | stop | resume)"),

@@ -66,13 +66,32 @@
   // ── Menu ───────────────────────────────────────────────────────────────────
 
   const items = () => Array.from(document.querySelectorAll('#hunt-subnav [data-hunt-path]'));
+  const isAdmin = () => window.state._me?.role === 'admin';
 
+  // itemFor returns the entry with the longest path that path is in: the approvals
+  // are at /system/intercept/, the rules below it.
   function itemFor(path) {
-    return items().find((el) => path.startsWith(el.dataset.huntPath)) || null;
+    return items().filter((el) => path.startsWith(el.dataset.huntPath))
+      .sort((a, b) => b.dataset.huntPath.length - a.dataset.huntPath.length)[0] || null;
+  }
+
+  // unfold opens a group of the menu for the page in it. Only what a person opens
+  // or closes is remembered (shell-wiring.js).
+  function unfold(head) {
+    if (!head) return;
+    head.classList.add('expanded');
+    head.setAttribute('aria-expanded', 'true');
+  }
+
+  // pages are the entries this person may open, for AutoAR's search.
+  function pages() {
+    return items().filter((el) => isAdmin() || el.dataset.huntAdmin === undefined)
+      .map((el) => ({ url: BASE + el.dataset.huntPath, title: el.dataset.label, group: el.parentElement.getAttribute('aria-label') }));
   }
 
   function highlight(path) {
     const on = path ? itemFor(`${path.split(/[?#]/)[0].replace(/\/*$/, '')}/`) : null;
+    if (on && !on.classList.contains('active')) unfold(on.parentElement.previousElementSibling);
     items().forEach((el) => {
       el.classList.toggle('active', el === on);
       if (el === on) el.setAttribute('aria-current', 'page');
@@ -91,12 +110,10 @@
   }
 
   function applyMenu(enabled, s) {
-    const me = window.state._me;
-    const isAdmin = !!(me && me.role === 'admin');
-    document.querySelectorAll('#hunt-subnav [data-hunt-admin]').forEach((el) => { el.style.display = isAdmin ? '' : 'none'; });
+    const admin = isAdmin();
+    document.querySelectorAll('#hunt-subnav [data-hunt-admin]').forEach((el) => { el.style.display = admin ? '' : 'none'; });
     const pending = enabled ? Number(s?.pending_approvals) || 0 : 0;
-    setBadge('hunt-approvals-badge', pending);
-    setBadge('hunt-head-badge', pending);
+    ['hunt-approvals-badge', 'hunt-guardrails-badge', 'hunt-head-badge'].forEach((id) => setBadge(id, pending));
     const models = $('hunt-models');
     if (models) {
       models.textContent = (enabled && s?.models) || '';
@@ -270,8 +287,7 @@
       history.replaceState({ view: 'hunt-engine' }, '', BASE + path);
     }
     paint(path);
-    const head = $('nav-group-hunt');
-    if (head) { head.classList.add('expanded'); head.setAttribute('aria-expanded', 'true'); }
+    unfold($('nav-group-hunt'));
     if (!frame || !framePath) { start(); return; }
     hideState();
     if (samePath(path, framePath)) clearTimeout(navTimer);
@@ -327,5 +343,5 @@
     applyMenu(false, null);
   }
 
-  window.HuntEnginePage = { init, show, open, reload, leave, clearSessionState, currentURL, safePath, loadStatus };
+  window.HuntEnginePage = { init, show, open, pages, reload, leave, clearSessionState, currentURL, safePath, loadStatus };
 })();

@@ -12,7 +12,7 @@
     overlay.id = 'global-search-overlay';
     overlay.innerHTML = `
       <div class="gs-box">
-        <input class="gs-input" type="text" placeholder="Search findings, programs, domains, CVEs…" autocomplete="off" />
+        <input class="gs-input" type="text" placeholder="Search findings, programs, domains, CVEs, Hunt pages…" autocomplete="off" />
         <div class="gs-results"></div>
         <div class="gs-hint">↑↓ navigate · Enter open · Esc close · Ctrl+K to toggle</div>
       </div>`;
@@ -41,14 +41,23 @@
 
   function isOpen() { return overlay && overlay.classList.contains('gs-open'); }
 
+  // The pages of the Hunt menu whose name or group has q in it.
+  function huntPages(q) {
+    return window.HuntEnginePage.pages()
+      .filter((p) => `hunt ${p.group} ${p.title}`.toLowerCase().includes(q.toLowerCase()))
+      .map((p) => ({ link: p.url, title: p.title, sub: p.group, kind: 'hunt' }));
+  }
+
   async function search() {
     const q = input.value.trim();
     if (!q) { resultsList.innerHTML = ''; return; }
+    const pages = huntPages(q);
     try {
       const data = await window.apiFetch('/api/search?q=' + encodeURIComponent(q));
-      render(data.results || []);
+      render([...pages, ...(data.results || [])]);
     } catch (e) {
-      resultsList.innerHTML = '<div class="gs-empty">Search failed</div>';
+      if (pages.length) render(pages);
+      else resultsList.innerHTML = '<div class="gs-empty">Search failed</div>';
     }
   }
 
@@ -74,7 +83,9 @@
       el.addEventListener('click', (e) => {
         e.preventDefault();
         close();
-        const view = el.getAttribute('href').replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
+        const link = el.getAttribute('href');
+        if (link.startsWith('/hunts/')) { window.HuntEnginePage.open(link.slice('/hunts'.length)); return; }
+        const view = link.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
         window.navigateTo(view);
       });
     });

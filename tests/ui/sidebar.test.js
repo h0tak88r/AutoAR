@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
 const html = fs.readFileSync(path.join(root, 'internal/api/ui/index.html'), 'utf8');
@@ -50,4 +51,73 @@ test('CVE Radar and Money are direct destinations in their intended sections', (
 test('sidebar navigation IDs remain unique after regrouping', () => {
   const ids = Array.from(sidebar.matchAll(/\bid="([^"]+)"/g), (match) => match[1]);
   assert.equal(new Set(ids).size, ids.length);
+});
+
+test('a group stays as a person left it, and starts as the page has it', () => {
+  const src = fs.readFileSync(path.join(root, 'internal/api/ui/pages/shell-wiring.js'), 'utf8');
+  const start = (saved) => {
+    const heads = {};
+    for (const [, on, id, aria] of sidebar.matchAll(/<div class="(?:nav-item )?nav-group-head(?: nav-subhead)?( expanded)?" id="([^"]+)"[^>]*aria-expanded="([^"]+)"/g)) {
+      const classes = new Set(on ? ['expanded'] : []);
+      assert.equal(aria, on ? 'true' : 'false', id);
+      heads[id] = {
+        id, attrs: {}, listeners: {},
+        classList: { contains: (c) => classes.has(c), toggle: (c, v) => (v ? classes.add(c) : classes.delete(c)) },
+        setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] ?? null; },
+        addEventListener(t, fn) { this.listeners[t] = fn; },
+      };
+    }
+    const store = { ...saved };
+    const window = { state: {}, syncMonitorUrlPatternVisibility() {}, wireR2BrowserOnce() {} };
+    vm.runInNewContext(src, {
+      window,
+      document: { getElementById: () => null, querySelector: () => null, querySelectorAll: (sel) => (sel === '.nav-group-head' ? Object.values(heads) : []) },
+      localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } },
+    });
+    window.ShellWiringPage.wireShellOnce();
+    return { store, heads, open: () => Object.values(heads).filter((h) => h.classList.contains('expanded')).map((h) => h.id) };
+  };
+  const first = start({});
+  assert.equal(Object.keys(first.heads).length, 5 + 6);
+  assert.deepEqual(first.open(), ['hunt-group-overview', 'hunt-group-engagements']);
+  first.heads['hunt-group-overview'].listeners.click();
+  const evidence = first.heads['hunt-group-evidence'];
+  evidence.listeners.keydown({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual([evidence.attrs.role, evidence.attrs.tabindex, evidence.attrs['aria-expanded']], ['button', '0', 'true']);
+  assert.deepEqual(start(first.store).open(), ['hunt-group-engagements', 'hunt-group-evidence']);
+});
+
+test('the search finds the pages of Hunt that the person may open', async () => {
+  const src = fs.readFileSync(path.join(root, 'internal/api/ui/pages/global-search.js'), 'utf8');
+  const input = { value: '', focus() {}, addEventListener(t, fn) { this[t] = fn; } };
+  const list = { innerHTML: '', querySelectorAll: () => list.links ??= Array.from(list.innerHTML.matchAll(/<a class="gs-item" href="([^"]+)"/g), ([, href]) => ({
+    getAttribute: () => href, addEventListener(t, fn) { this[t] = fn; } })) };
+  const opened = [];
+  const window = {
+    esc: String,
+    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/ui/findings' }] }),
+    navigateTo: (view) => opened.push(view),
+    HuntEnginePage: { open: (p) => opened.push(p), pages: () => [
+      { url: '/hunts/system/intercept/rules/', title: 'Interception Rules', group: 'Guardrails' },
+      { url: '/hunts/function/traffic/', title: 'Traffic', group: 'Evidence' }] },
+  };
+  const overlay = { classList: { add() {}, remove() {}, contains: () => true }, addEventListener() {}, querySelector: (sel) => (sel === '.gs-input' ? input : list) };
+  vm.runInNewContext(src, { window, setTimeout: (fn) => fn(), clearTimeout() {},
+    document: { createElement: () => overlay, body: { appendChild() {} }, addEventListener() {} } });
+  window.globalSearchOpen();
+  const find = async (q) => {
+    list.links = undefined;
+    input.value = q;
+    input.input();
+    await new Promise((r) => setImmediate(r));
+    return list.querySelectorAll().map((a) => a.getAttribute());
+  };
+  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/ui/findings']);
+  list.links.forEach((a) => a.click({ preventDefault() {} }));
+  assert.deepEqual(opened, ['/system/intercept/rules/', 'findings']);
+  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/ui/findings']);
+  window.apiFetch = async () => { throw new Error('offline'); };
+  assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);
+  await find('nothing');
+  assert.match(list.innerHTML, /Search failed/);
 });
