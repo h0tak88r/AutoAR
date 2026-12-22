@@ -22,3 +22,9 @@ export function isAdminPage(pathname: string): boolean {
 export function canOpen(pathname: string, role: UserRole | undefined): boolean {
   return !isAdminPage(pathname) || isAdmin(role);
 }
+
+// canChangeFile mirrors the server's rule for the workspace: a member changes
+// what is inside the folders "tasks" and "sessions", not those folders.
+export function canChangeFile(path: string, role: UserRole | undefined): boolean {
+  return isAdmin(role) || path.includes("/");
+}
