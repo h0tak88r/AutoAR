@@ -216,6 +216,12 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	case ctx.Err() != nil:
 		out.fail(&callError{status: http.StatusGatewayTimeout, msg: fmt.Sprintf("no model answered within %s", g.callLimit)})
 	default:
+		var ce *callError
+		if why != "" && errors.As(err, &ce) {
+			both := *ce
+			both.msg = req.model + " did not answer: " + why + ". " + ce.msg
+			err = &both
+		}
 		log.Printf("[hunt-llm] task %q, %s: %v", clip(r.Header.Get(HeaderTask), 40), req.feature, err)
 		out.fail(err)
 	}

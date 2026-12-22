@@ -910,7 +910,8 @@ func TestStreamStaysOpenWhileClaudeThinks(t *testing.T) {
 	r2.keepAlive = 50 * time.Millisecond
 	fakeClaude(t, "sleep 0.3\n"+claudeFails("overloaded"))
 	a = r2.post(t, "admin", claudeReq(`"stream":true,`))
-	if a.err == nil || a.done || !strings.Contains(a.body, "no worker model is available") || len(r2.noticeList()) != 0 {
+	if a.err == nil || a.done || !strings.Contains(a.body, "no worker model is available") ||
+		!strings.Contains(a.body, "claude-opus-5-6 did not answer: ") || len(r2.noticeList()) != 0 {
 		t.Fatalf("answer = %+v, %v", a, r2.noticeList())
 	}
 }
