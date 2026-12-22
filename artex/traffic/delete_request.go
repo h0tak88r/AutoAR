@@ -149,6 +149,15 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 			}
 		}
 		d := deletion{what: describe(method, u), path: withoutVerbs(segs), ids: append(idParams(params), marked...), bad: bad, soft: !hard, tenants: tenantsOf(header)}
+		if n := len(d.path); n > 0 { // POST /orders action=cancel&order=42, but not a coupon of the own cart
+			noun := kindOf(fileNameRe.ReplaceAllString(d.path[n-1], ""))
+			place, _ := ownPlace(d.path)
+			for _, p := range params {
+				if _, ok := idKind(p.key); !ok && kindOf(p.key) == noun && looksLikeID(p.value) && (place != "cart" || formOf(p.value) != "") {
+					d.ids = append(d.ids, param{p.key + "_id", p.value})
+				}
+			}
+		}
 		if odd {
 			d.bad = "its path can be read in more than one way"
 		}

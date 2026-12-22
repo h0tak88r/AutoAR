@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -220,6 +221,7 @@ type exchange struct {
 	tenants  []string
 	form     []param
 	doc      any
+	file     bool    // the body is neither JSON nor a form
 	sent     []param // every value of the request
 	graph    *graphDoc
 	deletes  []deletion
@@ -233,6 +235,7 @@ type exchange struct {
 func (x *exchange) read(header http.Header, body []byte, answer any, location string) {
 	x.answer = answer
 	x.form, x.doc = readBody(header.Get("Content-Type"), body)
+	x.file = len(body) > 0 && x.doc == nil && !(strings.Contains(header.Get("Content-Type"), "form") && bytes.ContainsRune(body, '='))
 	query := pairs(x.url.RawQuery)
 	x.sent = slices.Concat(query, x.form, scalars(x.doc, "", 0))
 	segs, odd := segments(x.url)

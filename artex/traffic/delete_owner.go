@@ -32,7 +32,7 @@ type owned struct {
 	things       map[string][]*thing // by id
 	at           map[string]*thing   // by an address that is surely its own
 	marks        map[string]mark     // by kind and id
-	strange      map[string]bool     // by address: whether the last owner named there is somebody else
+	strange      map[string]bool     // by address: whether the last answer names only strangers there
 	begun        time.Time
 	readAt       time.Time
 	last         int64 // the rowid of the newest exchange read
@@ -88,6 +88,7 @@ var (
 	// What an upload may be called afterwards.
 	fileRe = regexp.MustCompile(`^(?:file|upload|attachment|image|photo|picture|media|document|asset)$`)
 	slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+	viewRe = regexp.MustCompile(`(?i)^(?:details?|view|show|edit)$`)
 )
 
 func markKey(kind, id string) string {
@@ -196,7 +197,7 @@ func (th *thing) knows(p param) bool {
 }
 
 func address(path []string) string {
-	return strings.Join(slices.DeleteFunc(slices.Clone(path), versionRe.MatchString), "/")
+	return fileExtRe.ReplaceAllString(strings.Join(slices.DeleteFunc(slices.Clone(path), versionRe.MatchString), "/"), "")
 }
 
 // addressOf is the address of an object in one spelling; a long id needs no more.
@@ -209,8 +210,9 @@ func addressOf(rest []string, coll, id string) string {
 
 // overwrites is why a request that changes an object is refused, "" when it may go
 // to the target: the last answer that showed the object at this address names an
-// owner who is not a test account, and the hunt did not make it. An owner nobody
-// knows is no reason, so a test between two test accounts always goes on.
+// owner who is not a test account, and no test account beside it, and the hunt did
+// not make it. An owner nobody knows is no reason, so a test between two test
+// accounts always goes on.
 func (o *owned) overwrites(x *exchange) string {
 	for _, t := range x.targets() {
 		if o.load(); t.clear && o.strange[addressOf(t.rest, t.coll, t.id)] && o.find(t.id, t.coll, t.rest, x.tenants) == nil {
@@ -556,9 +558,10 @@ func (o *owned) made(x *exchange) (out []*thing) {
 	case http.MethodPut: // PUT /buckets/hunt-1
 		n := len(path)
 		there := n > 0 && o.marks[markKey(kindOf(path[n-1]), coll)]&shown != 0
-		if n > 0 && (x.status == http.StatusCreated && !there || top != nil && x.age(top) == ageNew) {
-			th := x.thing(top, []string{path[n-1]}, []string{coll}, path)
+		if n > 0 && (x.status == http.StatusCreated && !there || top != nil && x.age(top) == ageNew) || o.stores(x, coll) {
+			th := x.thing(top, path[max(n-1, 0):], []string{coll}, path)
 			th.made, th.born = true, bornAt(top)
+			o.at[address(x.path)] = th
 			out = append(out, th)
 		}
 	case http.MethodPost:
@@ -576,6 +579,23 @@ func (o *owned) made(x *exchange) (out []*thing) {
 	return out
 }
 
+// stores reports a file that a PUT puts into a bucket, under a name with a number
+// in it that no answer had shown. PUT /a1.txt?acl is about a file that is there.
+func (o *owned) stores(x *exchange, name string) bool {
+	if !x.file || x.answer != nil || x.status > http.StatusCreated || !fileNameRe.MatchString(name) || !looksLikeID(name) ||
+		slices.ContainsFunc(pairs(x.url.RawQuery), func(p param) bool { return p.value == "" }) {
+		return false
+	}
+	if o.at[address(x.path)] != nil {
+		return true
+	}
+	seen := true
+	err := o.t.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM exchanges e JOIN exchange_bodies b ON b.id=e.id
+WHERE e.task_id=? AND lower(e.host)=? AND e.rowid<? AND e.status=200 AND e.method<>'PUT' AND (e.url=? OR instr(b.resp_body,?)>0))`,
+		o.taskID, strings.ToLower(o.host), x.row, x.url.String(), name).Scan(&seen)
+	return err == nil && !seen
+}
+
 // fromAnswer returns the new object an answer describes, nil in doubt. creates
 // says that the request asks for a new one in coll.
 func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creates bool) *thing {
@@ -587,7 +607,12 @@ func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creat
 	id := primaryID(obj, kindOf(name))
 	if id == "" { // {"name":"hunt-1","createTime":...} has a name only
 		obj, _ = v.(map[string]any)
-		if id = scalarString(obj["name"]); id == "" || !creates || x.age(obj) != ageNew {
+		for _, k := range []string{"name", "key"} {
+			if id == "" {
+				id = scalarString(obj[k])
+			}
+		}
+		if age := x.age(obj); id == "" || !creates || age == ageOld || age == ageUnknown && x.status != http.StatusCreated {
 			return nil
 		}
 	}
@@ -668,7 +693,7 @@ func (o *owned) fromLocation(x *exchange, coll string) *thing {
 		return nil
 	}
 	segs, odd := segments(x.location)
-	to := withoutVerbs(segs)
+	to := withoutViews(segs)
 	for i := 0; i+1 < len(to) && !odd; i++ {
 		id, kind := to[i+1], kindOf(to[i])
 		if kind != kindOf(coll) && !(x.status == http.StatusCreated && i+2 == len(to)) || i+3 < len(to) {
@@ -682,6 +707,11 @@ func (o *owned) fromLocation(x *exchange, coll string) *thing {
 		return th
 	}
 	return nil
+}
+
+// withoutViews leaves /notes/66 of /Notes/Details/66 and /notes/66/edit.
+func withoutViews(segs []string) []string {
+	return slices.DeleteFunc(withoutVerbs(segs), viewRe.MatchString)
 }
 
 // titled reports a slug made of a text the request sent: my-title for "My title".
@@ -733,6 +763,11 @@ func (x *exchange) thing(m map[string]any, kinds, ids, path []string) *thing {
 // see reads whose the objects of an answer are.
 func (o *owned) see(x *exchange) {
 	place, below := ownPlace(x.path)
+	for i := 1; i < len(x.path) && place == ""; i++ { // /users/3/addresses
+		if o.acc.id(kindOf(x.path[i-1]), x.path[i]) == own {
+			place, below = "me", x.path[i+1:]
+		}
+	}
 	private := place == "me" && len(below) > 0 && privateRe.MatchString(kindOf(below[0])) && x.method == http.MethodGet &&
 		len(idParams(x.sent)) == 0
 	if place == "cart" {
@@ -782,8 +817,10 @@ func (o *owned) see(x *exchange) {
 			if x.graph == nil && kindOf(x.coll) == kind {
 				at = append(slices.Clone(x.rest), x.coll)
 			}
+			// A test account that is named as well may have to do with it: a customer's ticket it works on.
+			clear := who == other && !slices.ContainsFunc(scalars(m, "", 0), func(p param) bool { return o.acc.login(p.value) == own })
 			for _, v := range idValues(m, id) {
-				o.strange[addressOf(at[:len(at)-1], at[len(at)-1], v)] = who == other
+				o.strange[addressOf(at[:len(at)-1], at[len(at)-1], v)] = clear
 			}
 		}
 		if ownsByRole(m) && x.method == http.MethodGet {
@@ -1028,7 +1065,7 @@ func linked(page string, base *url.URL, coll string) map[string]bool {
 			continue
 		}
 		segs, _ := segments(u)
-		segs = withoutVerbs(segs)
+		segs = withoutViews(segs)
 		for i, s := range segs {
 			if kindOf(fileNameRe.ReplaceAllString(s, "")) != kindOf(coll) {
 				continue

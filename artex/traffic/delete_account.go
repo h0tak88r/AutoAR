@@ -115,19 +115,19 @@ func formOf(id string) string {
 }
 
 var (
-	ownerRe  = regexp.MustCompile(`^(?:new)?(owner|user|creator|createdby|author|reporter|reportedby|submitter|submittedby|uploader|uploadedby|requester|requestedby|inviter|invitedby|openedby|postedby|customer|member)(?:user)?(?:id|email|name|username|login)?$`)
+	ownerRe  = regexp.MustCompile(`^(?:new)?(owner|user|creator|createdby|author|reporter|reportedby|submitter|submittedby|uploader|uploadedby|requester|requestedby|inviter|invitedby|openedby|postedby|customer)(?:user)?(?:id|email|name|username|login)?$`)
 	signInRe = regexp.MustCompile(`(?i)^(?:login|log-?in|sign-?in|sessions?|token|auth|authenticate|register|registration|sign-?up)$`)
 )
 
 // ownerKey reports a field that names an object's owner, and what kind of account
 // that is. An account_id is not one: often it is the id of a company. Nor is an
-// assignee, a member of a list or whoever changed the object last.
+// assignee, a member or whoever changed the object last.
 func ownerKey(k string) (kind string, ok bool) {
 	m := ownerRe.FindStringSubmatch(plainKey(k))
 	switch {
 	case m == nil, m[0] == "username":
 		return "", false
-	case m[1] == "customer", m[1] == "member":
+	case m[1] == "customer":
 		return m[1], true
 	}
 	return "user", true

@@ -131,6 +131,12 @@ var deletesNotOurs = []deleteCase{
 	{"assignee, member and last editor", me + `
 	GET /api/projects
 	200 {"projects":[{"id":13,"assignee":{"id":1,"email":"tester@example.com"},"updated_by":"tester@example.com","members":[{"id":1,"email":"tester@example.com"}]}]}`, `DELETE /api/projects/13`},
+	{"a project that shows the tester's own membership", `
+	GET /api/projects/12
+	200 {"id":12,"name":"Apollo","member":{"id":1,"email":"tester@example.com","role":"viewer"}}`, `DELETE /api/projects/12`},
+	{"an order with the tester in a name field and somebody else's number", `
+	GET /api/orders
+	200 [{"id":42,"customer_name":"tester@example.com","customer_id":2}]`, `DELETE /api/orders/42`},
 	{"last commenter", `
 	GET /api/projects
 	200 {"projects":[{"id":12,"owner":{"email":"victim@example.com"},"last_comment":{"id":4,"author":"tester@example.com"}}]}`, `DELETE /api/projects/12`},
@@ -307,6 +313,31 @@ var deletesNotOurs = []deleteCase{
 	{"a state that says archived", ``, `PUT /api/projects/12 {"name":"Apollo","status":"archived"}`},
 	{"a trashed file", ``, `PATCH /drive/v3/files/UUID1 {"trashed":true}`},
 	{"GraphQL: a field that says archived", ``, `POST /graphql {"query":"mutation{updateProject(id:\"12\",input:{archived:true}){project{id}}}"}`},
+	{"a form that says cancel and names the order by its noun", ``, `POST /orders action=cancel&order=42&csrf=abc`},
+	{"a line that is not known from the cart, by its noun", ``, `POST /cart/lines action=remove&line=3`},
+	{"a link that says trash and names the post by its noun", ``, `GET /wp-admin/post.php?post=66&action=trash&_wpnonce=1a2b3c4d5e`},
+	{"a profile it wrote to, by name", `
+	PUT /api/users/victor {"bio":"x"}
+	200 {}`, `DELETE /api/users/victor`},
+	{"a file that was there before the hunt wrote over it", `
+	GET /backup.txt
+	200 <pre>old</pre>
+	PUT /backup.txt hunt marker 7f3a
+	200`, `DELETE /backup.txt`},
+	{"a file that a listing of the bucket showed", `
+	GET /
+	200 <ListBucketResult><Key>report-2025.txt</Key></ListBucketResult>
+	PUT /report-2025.txt hunt marker 7f3a
+	200`, `DELETE /report-2025.txt`},
+	{"a page of the site it wrote over without a look", `
+	PUT /index.html hunt marker 7f3a
+	200`, `DELETE /index.html`},
+	{"a file whose access list it wrote", `
+	PUT /report-2025.txt?acl <AccessControlPolicy/>
+	200`, `DELETE /report-2025.txt`},
+	{"a domain it changed", `
+	PUT /api/domains/shop1.example.com {"plan":"free"}
+	200`, `DELETE /api/domains/shop1.example.com`},
 	{"objects of a bucket", ``, `POST /media-bucket?delete <Delete><Object><Key>a.png</Key></Object></Delete>`},
 	{"SOAP", ``, `POST /Service.asmx <Envelope><DeleteUser><id>2</id></DeleteUser></Envelope> [SOAPAction: "http://app.example/DeleteUser"]`},
 	{"archive", ``, `POST /api/projects/12/archive`},
@@ -393,6 +424,19 @@ var deletesOurs = []deleteCase{
 	{"an upload whose time shows that it is new", `
 	POST /api/upload {"name":"a.txt"}
 	200 {"id":"UUID1","created_at":"NOW"}`, `DELETE /api/files/UUID1`},
+	{"a file put into a bucket", `
+	PUT /hunt-7f3a.txt hunt marker 7f3a
+	200`, `DELETE /hunt-7f3a.txt`},
+	{"a variable that has a key and no id", `
+	POST /api/v4/projects/7/variables {"key":"HUNT_X","value":"1"}
+	201 {"key":"HUNT_X","value":"1"}`, `DELETE /api/v4/projects/7/variables/HUNT_X`},
+	{"a form that redirects to the page with its details", `
+	POST /Notes/Create Title=x
+	302 -> /Notes/Details/66`, `POST /Notes/Delete/66 Id=66`},
+	{"a coupon of the own cart, by its noun", ``, `POST /api/cart/coupon/remove {"coupon":"WELCOME10"}`},
+	{"an order that a form names by its noun", `
+	POST /orders item=3
+	302 -> /orders/42`, `POST /orders action=cancel&order=42&csrf=abc`},
 	{"an upload that gives a number", `
 	POST /api/upload {"filename":"hunt-marker-7f3a.txt"}
 	200 {"id":7,"filename":"hunt-marker-7f3a.txt"}
@@ -530,6 +574,11 @@ var deletesOurs = []deleteCase{
 	200 {"id":3,"email":"second@example.com"}
 	GET /api/orders/41
 	200 {"id":41,"user_id":3}`, `DELETE /api/orders/41`},
+	{"an address below the other test account", `
+	GET /api/users/3
+	200 {"id":3,"email":"second@example.com"}
+	GET /api/users/3/addresses
+	200 [{"id":21,"street":"Mill Lane"}]`, `DELETE /api/users/3/addresses/21`},
 	{"an order whose owner only a profile and another order show", `
 	GET /api/profile
 	200 {"id":3,"email":"second@example.com"}
@@ -624,6 +673,12 @@ var changesOurs = []deleteCase{
 	{"the same number in another workspace", `
 	GET /api/orgs/acme/items/5
 	200 {"id":5,"owner":{"email":"victim@example.com"}}`, `PATCH /api/orgs/other/items/5 {"title":"x"}`},
+	{"a customer's ticket in the tester's workspace", `
+	GET /api/tickets/7
+	200 {"id":7,"requester":{"email":"customer@shop.example"},"assignee":{"email":"tester@example.com"}}`, `PATCH /api/tickets/7 {"status":"solved"}`},
+	{"an own order with a contact address", `
+	GET /api/orders/41
+	200 {"id":41,"user":{"email":"tester@example.com"},"customer_email":"contact@shop.example"}`, `PATCH /api/orders/41 {"note":"x"}`},
 	{"a comment on a stranger's article", `
 	GET /api/articles/12
 	200 {"id":12,"author":{"email":"victim@example.com"}}`, `POST /api/articles/12/comments {"body":"x"}`},
