@@ -206,7 +206,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	}
 	isNew := id == 0
 	if id == 0 {
-		if id, err = existingHuntFinding(rec, f.rank()); err != nil {
+		if id, err = existingHuntFinding(f.TaskID, rec, f.rank()); err != nil {
 			return err
 		}
 		if id > 0 {
@@ -386,8 +386,9 @@ func huntEntryRank(f *db.Finding) int {
 	return huntRankProven
 }
 
-// huntHiddenBehind reports whether a finding that is only a comment on another
-// one got further than that one: the hunt closed the other, or proved this one.
+// huntHiddenBehind reports whether a finding that is only a comment on another one
+// needs an entry of its own: the hunt closed the other, or proved this one, or both
+// are from one hunt (v7.0.0 put those together).
 func huntHiddenBehind(f huntFinding, id int64) (bool, error) {
 	if f.dismissed() {
 		return false, nil
@@ -399,7 +400,7 @@ func huntHiddenBehind(f huntFinding, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return of.Status != "fixed" && huntEntryRank(of) < f.rank(), nil
+	return ofHunt(of, f.TaskID) || of.Status != "fixed" && huntEntryRank(of) < f.rank(), nil
 }
 
 // huntClosedStatus is the AutoAR status of a finding the engine closed after it
@@ -904,13 +905,22 @@ func huntFindingURL(f huntFinding, ev huntEvidence) string {
 	return host
 }
 
-// existingHuntFinding finds a finding AutoAR already has for the same host, class,
-// endpoint and kind of access. Another id or payload in the same place is the
-// same bug. A finding that got further than the one AutoAR has is a new entry,
-// and one the hunt closed is only added to another closed one.
-func existingHuntFinding(rec *db.Finding, rank int) (int64, error) {
-	if rec.Host == "" || rec.TemplateID == "" || !strings.Contains(rec.MatchedAt, "://") {
-		return 0, nil // without the exact address two different bugs look the same
+// huntWideClasses fit many bugs in one place. The agents use them a lot.
+var huntWideClasses = []string{huntWideClass, "business-logic", "info-disclosure"}
+
+// ofHunt reports whether AutoAR copied f from this hunt. Its agents compare a finding
+// with the others before they write it down, so two of one hunt are two bugs.
+func ofHunt(f *db.Finding, task string) bool {
+	return task != "" && f.Module == "hunt" && strings.HasPrefix(f.Notes, huntFindingNotesTop+" (hunt "+task+")")
+}
+
+// existingHuntFinding finds a finding AutoAR already has, not from this hunt, for the
+// same host, class, endpoint and kind of access. Another id or payload in the same
+// place is the same bug. A finding that got further than the one AutoAR has is a new
+// entry, and one the hunt closed is only added to another closed one.
+func existingHuntFinding(task string, rec *db.Finding, rank int) (int64, error) {
+	if rec.Host == "" || rec.TemplateID == "" || !strings.Contains(rec.MatchedAt, "://") || slices.Contains(huntWideClasses, rec.TemplateID) {
+		return 0, nil // without the exact address and class two different bugs look the same
 	}
 	list, err := db.FindingsOnHost(rec.Host)
 	if err != nil {
@@ -935,7 +945,7 @@ func existingHuntFinding(rec *db.Finding, rank int) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		if rank == huntRankClosed && !slices.Contains(db.ClosedFindingStatuses, full.Status) || rank > huntEntryRank(full) {
+		if ofHunt(full, task) || rank == huntRankClosed && !slices.Contains(db.ClosedFindingStatuses, full.Status) || rank > huntEntryRank(full) {
 			continue
 		}
 		return f.ID, nil
