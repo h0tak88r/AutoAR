@@ -315,7 +315,6 @@ func run() int {
 		postureCheck.UngatedActiveTasks = posture.UngatedUnfinishedTasks
 		postureCheck.TargetGateOptedOut = posture.ExplicitOptOutTasks > 0
 	}
-	server.LogSecurityStartupWarnings(postureCheck)
 
 	sandboxCfg, err := sandbox.PanelConfigFromEnv()
 	if err != nil {
@@ -338,6 +337,8 @@ func run() int {
 	}
 
 	guard, guardProblem := server.StartScopeGuard(sandboxCfg.Mode, priv, *proxy, *addr, os.Getenv(traffic.TransparentTCPAddrEnv))
+	postureCheck.ScopeGuard = guard != nil
+	server.LogSecurityStartupWarnings(postureCheck)
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, autoar, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithScopeGuard(guard, guardProblem))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.

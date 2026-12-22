@@ -83,6 +83,9 @@ func TestSecurityStartupWarnings(t *testing.T) {
 	if w := SecurityStartupWarnings(SecurityPostureCheck{EgressMode: "enforce", UngatedActiveTasks: 0}); len(w) != 0 {
 		t.Fatalf("enforce + 0 ungated tasks produced unexpected warnings: %v", w)
 	}
+	if w := SecurityStartupWarnings(SecurityPostureCheck{ScopeGuard: true}); len(w) != 0 {
+		t.Fatalf("the scope guard is on, yet: %v", w)
+	}
 	out := captureLog(t, func() {
 		LogSecurityStartupWarnings(SecurityPostureCheck{EgressMode: "monitor", UngatedActiveTasks: 2, TargetGateOptedOut: true})
 	})
