@@ -84,6 +84,7 @@ class El {
   closest(sel) { return this.matches(sel) ? this : this.parent && this.parent.closest(sel); }
   contains(e) { return e === this || this.all().includes(e); }
   addEventListener(type, fn) { (this.on[type] ||= []).push(fn); }
+  removeEventListener(type, fn) { this.on[type] = this.on[type].filter((f) => f !== fn); }
   focus() { El.document.activeElement = this; }
   blur() { El.document.activeElement = null; }
   scrollIntoView() {}
@@ -101,7 +102,6 @@ const finding = (over = {}) => ({ id: 5, title: 'IDOR in orders', host: 'app.exa
 // answer of a call ("POST /api/findings/5/notify"); an Error is thrown.
 async function page({ items = [finding()], at = '/findings', answers = {}, comments = [], collabs = {}, stored = {} } = {}) {
   const document = Object.assign(new El('document'), { getElementById: (id) => document.all().find((e) => e.attrs.id === id) || null, createElement: (tag) => new El(tag), activeElement: null });
-  document.removeEventListener = (type, fn) => { document.on[type] = document.on[type].filter((f) => f !== fn); };
   document.body = document.add(new El('body'));
   El.document = document;
   document.body.innerHTML = shell;
@@ -139,15 +139,15 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
     state: null,
     pushState: (s, _, url) => { history.state = s; went.push(`push ${url}`); goTo(url); },
     replaceState: (s, _, url) => { history.state = s; went.push(`replace ${url}`); goTo(url); },
-    back: () => { history.state = null; went.push('back'); goTo('/findings'); return window.loadFindingsPage(); },
+    back: () => { history.state = null; went.push('back'); goTo('/findings'); (window.on.popstate || []).forEach((fn) => fn()); return window.loadFindingsPage(); },
   };
-  const window = {
+  const window = Object.assign(new El('window'), {
     apiFetch: api('GET'), apiPost: api('POST'), apiPatch: api('PATCH'), apiDelete: api('DELETE'),
     showToast: (...a) => toasts.push(a.join(' | ')), copyToClipboard: async (t) => { went.push(`copy ${t}`); },
     navigateTo: (v) => { went.push(v); goTo('/findings'); return window.loadFindingsPage(); }, openScanResultsPage: (id) => went.push(`scan ${id}`),
     HuntEnginePage: { open: (p) => went.push(`hunt ${p}`) },
     FindingsSubmissions: { render: (box) => { box.innerHTML = '<p>Submissions here</p>'; }, count: async () => 140 },
-  };
+  });
   class FormData {
     constructor(form) { this.form = form; }
     getAll(name) { return this.form.querySelectorAll(`[name="${name}"]`).filter((e) => e.attrs.type !== 'checkbox' || e.checked).map((e) => e.value || (e.checked ? 'on' : '')); }
@@ -167,7 +167,7 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
   };
   const $ = (sel) => { const e = document.querySelector(sel); assert.ok(e, `${sel} is on the page`); return e; };
   const p = {
-    window, document, calls, toasts, went, timers, asked, stored, $, fire, confirm: true,
+    window, document, history, calls, toasts, went, timers, asked, stored, $, fire, confirm: true,
     $$: (sel) => document.querySelectorAll(sel),
     text: (sel) => $(sel).textContent.replace(/\s+/g, ' ').trim(),
     click: (sel, more) => fire($(sel), 'click', more),
@@ -331,6 +331,73 @@ test('a status or severity picked on a pill is saved, and a refusal is said in p
   assert.equal(no.$('[data-fx-set="severity"]').value, 'medium');
 });
 
+// slowly is an answer that comes when the test says so.
+const slowly = () => { const waiting = []; return { waiting, answer: (body) => new Promise((go) => waiting.push((a) => { go(a || { finding: finding(body.stage ? { status: STATUS[body.stage] } : body) }); return settle(); })) }; };
+
+test('two quick changes go out one after the other, and what is typed meanwhile stays', async () => {
+  const { waiting, answer } = slowly();
+  const p = await page({ at: '/findings/5', answers: { 'POST /api/findings/5/stage': answer, 'PATCH /api/findings/5': answer } });
+  await p.pick('#fx-p-status select', 'not_reportable');
+  await p.pick('#fx-p-status select', 'reported');
+  assert.equal(p.sent('POST').length, 1);
+  await waiting[0]();
+  await waiting[1]();
+  assert.deepEqual(p.sent('POST').map((c) => c[1].stage), ['not_reportable', 'reported']);
+  assert.equal(p.$('#fx-p-status .fx-pill').dataset.stage, 'reported');
+  await p.type('#fx-title', 'One');
+  p.$('#fx-title').value = 'One and two';
+  await waiting[2]();
+  assert.equal(p.$('#fx-title').value, 'One and two');
+  await p.click('[data-fx="edit"]');
+  await p.type('#fx-editor', 'first');
+  await p.click('[data-fx="save"]');
+  await p.type('#fx-editor', 'first second');
+  await waiting[3]();
+  assert.equal(p.$('#fx-editor').value, 'first second');
+});
+
+test('a list asked for before a change does not bring the old value back', async () => {
+  const { waiting, answer } = slowly();
+  const rows = (severity) => ({ findings: [finding({ severity })], total: 1, facets: FACETS });
+  const answers = { 'GET /api/findings?limit=50&offset=0&sort=-added&facets=1&stage=not_reviewed': rows('low') };
+  const p = await page({ answers });
+  answers[Object.keys(answers)[0]] = answer;
+  await p.click('[data-fx-tab="not_reviewed"]');
+  await p.pick('[data-fx-set="severity"]', 'info');
+  await waiting[0](rows('low'));
+  assert.equal(p.$('.fx-c-severity .fx-pill').dataset.sev, 'info');
+  await waiting[1](rows('info'));
+  assert.equal(p.$('.fx-c-severity .fx-pill').dataset.sev, 'info');
+});
+
+test('an answer that comes late leaves alone what is open by then', async () => {
+  const { waiting, answer } = slowly();
+  const p = await page({ at: '/findings/5', items: [finding(), finding({ id: 6 })], comments: [{ id: 1, body: 'x' }],
+    answers: { 'POST /api/findings/5/report': answer, 'PATCH /api/findings/6': answer, 'POST /api/findings/bulk-delete': answer } });
+  const open = async (id) => { await p.window.FindingsPage.openDetail(id); await settle(); };
+  await p.click('[data-fx="write"]');
+  await open(6);
+  await p.click('[data-fx="edit"]');
+  const editor = p.$('#fx-editor');
+  await waiting[0]({ source: 'ai', report_md: '# Of five' });
+  assert.equal(p.$('#fx-editor'), editor);
+  await p.type('#fx-editor', 'mine');
+  await p.click('[data-fx="save"]');
+  await open(5);
+  await waiting[1]({ finding: finding({ id: 6, report_md: 'mine' }) });
+  await open(6);
+  assert.equal(p.$$('#fx-editor').length, 0);
+  await p.click('[data-fx="delete"]');
+  await open(5);
+  await waiting[2]({});
+  assert.equal(p.$$('#fx-panel').length, 1);
+  // Back while the question is open
+  p.window.uiConfirm = async () => { await p.click('.tk-backdrop'); return true; };
+  await p.click('[data-fx-uncomment]');
+  assert.deepEqual(p.sent('DELETE'), ['DELETE /api/findings/5/comments/1']);
+  assert.deepEqual(p.toasts, []);
+});
+
 test('selected rows: one bar to set their status or delete them, after a question', async () => {
   const p = await page({ items: [finding(), finding({ id: 6 }), finding({ id: 7 })] });
   const tick = async (sel, on = true) => { p.$(sel).checked = on; await p.fire(p.$(sel), 'change'); };
@@ -386,6 +453,9 @@ test('old links, notifications, programs and coverage still lead here', async ()
   const gone = await page({ at: '/findings/99' });
   assert.equal(gone.toasts.at(-1), 'error | Finding not opened | finding not found');
   assert.deepEqual(gone.went, ['replace /findings']);
+  const deleted = await page({ answers: { 'GET /api/findings/5': new Error('finding not found') } });
+  await deleted.click('[data-fx-row="5"]');
+  assert.equal(deleted.lists().length, 2); // the list is loaded again, without it
   const p = await page();
   await p.window.FindingsPage.focusProgram('ywh', 'acme shop');
   await settle();
@@ -544,6 +614,10 @@ test('Add finding, Import scan, Bulk add and Sync reports send what was filled i
   refuse = false;
   await p.submit();
   assert.deepEqual(p.sent('POST /api/findings').at(-1)[1], { title: 'SSRF', host: 'app.example.com', platform: 'h1', program: 'acme', severity: 'high', status: 'discovered', source: 'manual', notes: 'What I saw', evidence: 'What I saw' });
+  assert.equal(p.$$('.ff-dialog').length, 0);
+  assert.equal(p.$('#view-findings').inert, false);
+  await p.click('[data-fx="add"]');
+  await p.history.back();
   assert.equal(p.$$('.ff-dialog').length, 0);
   assert.equal(p.$('#view-findings').inert, false);
 

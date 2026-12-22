@@ -26,7 +26,7 @@
     ...NO_FILTER, sort: '-added', offset: 0, size: num(localStorage.getItem('fx.pageSize')) || 50,
     items: [], total: 0, facets: {}, picked: new Set(),
     submissions: 0, collabs: 0, shared: {}, mate: '',
-    open: null, wanted: 0, writing: 0, turn: 0,
+    open: null, wanted: 0, writing: new Set(), turn: 0,
   };
   const drafts = new Map(); // "report 5", "comment 5": text not saved yet, kept when the panel closes
 
@@ -237,10 +237,18 @@
     state.items = state.items.map((x) => (x.id === f.id ? { ...f, collab: x.collab } : x));
     if (isOpen(f.id)) state.open = { ...f, collab: state.open.collab };
   }
-  async function save(id, body) {
+  // Changes go out one after the other: of two quick ones the last one stays.
+  let lastChange = Promise.resolve();
+  const inTurn = (change) => (...args) => {
+    const run = () => change(...args);
+    lastChange = lastChange.then(run, run);
+    return lastChange;
+  };
+  const save = inTurn(async (id, body) => {
     try {
       keep((await window.apiPatch(`/api/findings/${id}`, body)).finding);
       if (isOpen(id)) flashSaved();
+      if (byId('fx-results').classList.contains('fx-busy')) load(); // the list on its way was read before this change
       return true;
     } catch (e) {
       toast('error', 'Not saved', plain(e));
@@ -249,9 +257,9 @@
       renderList();
       renderPills();
     }
-  }
+  });
   // A refused status comes back as the unchanged finding and a warning.
-  async function setStatus(ids, label) {
+  const setStatus = inTurn(async (ids, label) => {
     const refused = [];
     const queue = [...ids];
     await Promise.all(Array.from({ length: 5 }, async () => {
@@ -269,14 +277,14 @@
     state.picked.clear();
     renderPills();
     load(); // the tabs count anew, and the row may belong to another one now
-  }
+  });
   async function remove(ids) {
     const what = ids.length > 1 ? `${ids.length} findings` : 'this finding';
     if (!await window.uiConfirm(`Delete ${what}?\nThis cannot be undone.`)) return;
     try {
       await window.apiPost('/api/findings/bulk-delete', { ids });
       state.picked.clear();
-      if (state.open) closeDetail();
+      if (ids.some(isOpen)) closeDetail();
       else load();
     } catch (e) { toast('error', 'Not deleted', plain(e)); }
   }
@@ -295,6 +303,7 @@
       if (state.wanted !== id) return;
       toast('error', 'Finding not opened', plain(e));
       if (idInPath()) closeDetail();
+      else load(); // it may be gone: then its row goes too
       return;
     }
     if (idInPath() !== id) history.pushState({ fx: 1 }, '', `/findings/${id}`);
@@ -384,10 +393,11 @@
   async function saveField(input) {
     const f = state.open;
     const key = input.dataset.fxField;
-    const text = input.value.split(/\s+/).filter(Boolean).join(' ');
+    const typed = input.value;
+    const text = typed.split(/\s+/).filter(Boolean).join(' ');
     if (text !== fieldText(f, key) && (text || key !== 'title')) {
       await save(f.id, key === 'program' ? programOf(text, f.platform) : { [key]: key === 'host' ? hostOf(text) : text });
-      if (!isOpen(f.id)) return;
+      if (!isOpen(f.id) || input.value !== typed) return; // closed, or typed on: that is saved next
     }
     input.value = fieldText(state.open, key); // as it is stored now: a refused text goes away
     if (key === 'title') grow(input);
@@ -420,7 +430,7 @@
     const button = (act, name, kind = 'ghost') => `<button type="button" class="btn btn-${kind} btn-sm" data-fx="${act}">${name}</button>`;
     const head = (buttons) => `<div class="fx-report-head"><h3>Report</h3>${buttons}</div>`;
     const draft = drafts.get(`report ${f.id}`);
-    if (state.writing === f.id) return `${head('')}<p class="tk-muted">Writing the report…</p>`;
+    if (state.writing.has(f.id)) return `${head('')}<p class="tk-muted">Writing the report…</p>`;
     if (draft !== undefined) {
       return `${head(button('cancel', 'Cancel') + button('save', 'Save', 'primary'))}
         <textarea class="premium-input fx-editor" id="fx-editor" dir="auto" spellcheck="false" aria-label="Report in Markdown">${esc(draft)}</textarea>`;
@@ -449,14 +459,18 @@
   }
   async function saveReport() {
     const f = state.open;
-    const text = drafts.get(`report ${f.id}`).trim();
+    const key = `report ${f.id}`;
+    const draft = drafts.get(key);
+    const text = draft.trim();
     // What a person wrote down is the proof when nothing else is stored.
     const proof = text && !f.evidence && !f.poc_ref ? { evidence: text } : {};
-    if (await save(f.id, { report_md: text, ...proof }) && isOpen(f.id)) endEdit();
+    if (!await save(f.id, { report_md: text, ...proof }) || drafts.get(key) !== draft) return; // refused, or typed on
+    drafts.delete(key);
+    if (isOpen(f.id)) renderReport();
   }
   async function writeReport() {
     const { id } = state.open;
-    state.writing = id;
+    state.writing.add(id);
     renderReport();
     try {
       const res = await window.apiPost(`/api/findings/${id}/report`, {});
@@ -467,8 +481,8 @@
       }
       if (isOpen(id)) state.open.report_md = res.report_md;
     } catch (e) { toast('error', 'No report written', plain(e)); }
-    state.writing = 0;
-    renderReport();
+    state.writing.delete(id);
+    if (isOpen(id)) renderReport();
   }
 
   // ── Markdown ────────────────────────────────────────────────────────────
@@ -583,16 +597,16 @@
     try {
       await window.apiPost(`/api/findings/${id}/comments`, { body });
       drafts.delete(`comment ${id}`);
-      box.value = '';
-      if (isOpen(id)) loadComments();
+      if (isOpen(id)) { byId('fx-comment').value = ''; loadComments(); }
     } catch (e) { toast('error', 'Comment not saved', plain(e)); }
     box.disabled = false;
   }
   async function removeComment(cid) {
+    const { id } = state.open;
     if (!await window.uiConfirm('Delete this comment?')) return;
     try {
-      await window.apiDelete(`/api/findings/${state.open.id}/comments/${cid}`);
-      loadComments();
+      await window.apiDelete(`/api/findings/${id}/comments/${cid}`);
+      if (isOpen(id)) loadComments();
     } catch (e) { toast('error', 'Not deleted', plain(e)); }
   }
   async function sendToDiscord(button) {
@@ -621,6 +635,7 @@
     const onEscape = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
     const close = () => {
       document.removeEventListener('keydown', onEscape, true);
+      window.removeEventListener('popstate', close);
       layer.remove();
       byId('view-findings').inert = false;
       if (opener && opener.isConnected) opener.focus();
@@ -641,6 +656,7 @@
       ok.disabled = false;
     });
     document.addEventListener('keydown', onEscape, true);
+    window.addEventListener('popstate', close); // Back leaves the page the form belongs to
     document.body.appendChild(layer);
     byId('view-findings').inert = true;
     layer.querySelector('input, textarea').focus();
@@ -746,10 +762,10 @@
       <table class="eg-tbl fx-tbl"><thead><tr>${Object.entries(head).map(([key, name]) => `<th scope="col" class="eg-th fx-c-${key}">${name}</th>`).join('')}</tr></thead>
       <tbody>${all.filter((f) => !state.mate || people(f).some(same)).map(row).join('')}</tbody></table>`;
   }
-  async function saveAnswer(id, answer) {
+  const saveAnswer = inTurn(async (id, answer) => {
     try { await window.apiPost(`/api/findings/${id}/collab`, { platform_status: answer }); } catch (e) { toast('error', 'Not saved', plain(e)); }
     load();
-  }
+  });
 
   // ── Clicks, changes and keys ────────────────────────────────────────────
   const ACTIONS = {
