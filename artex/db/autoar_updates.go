@@ -82,7 +82,7 @@ func (d *DB) OperatorQuestions(ctx context.Context, prefix string, taskID int64)
 	rows, err := d.QueryContext(ctx, `
 SELECT q.id, t.id, t.name, n.id, q.summary, q.created_at
 FROM exploration_nodes n
-JOIN tasks t ON t.exploration_id=n.exploration_id AND t.deleted_at IS NULL AND t.status NOT IN ('done','failed')
+JOIN tasks t ON t.exploration_id=n.exploration_id AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.status NOT IN ('done','failed')
 JOIN LATERAL (SELECT a.id, a.summary, a.created_at FROM activity a
   WHERE a.exploration_id=n.exploration_id AND a.node_id=n.id AND starts_with(a.summary, $1) ORDER BY a.id DESC LIMIT 1) q ON true
 WHERE n.kind='intent' AND n.state='paused' AND ($2::bigint=0 OR t.id=$2) ORDER BY q.id LIMIT 200`, prefix, taskID)
