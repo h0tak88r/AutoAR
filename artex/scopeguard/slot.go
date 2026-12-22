@@ -400,14 +400,10 @@ func (s *slot) pace(ctx context.Context, host string) error {
 // record opens a connection to the recording proxy for t. Whatever the proxy
 // connects to for it is opened here: ready, the connection to t that exists
 // already, or another allowed host a request in it names. ready has taken a
-// turn, which its first request uses. failed hears why a host was not reached.
-func (s *slot) record(ctx context.Context, t target, ready net.Conn, failed func(dialFailure)) (net.Conn, error) {
-	return s.recordTo(ctx, t, ready, false, failed)
-}
-
-// recordTo is record; with only set, the connection leads to t and nowhere else,
-// as that of a program that connected to t by itself. An error closes ready.
-func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool, failed func(dialFailure)) (net.Conn, error) {
+// turn, which its first request uses. failed hears why a host was not reached. With
+// only set, the connection leads to t and nowhere else, as that of a program that
+// connected to t by itself. An error closes ready.
+func (s *slot) record(ctx context.Context, t target, ready net.Conn, only bool, failed func(dialFailure)) (net.Conn, error) {
 	taken := false
 	defer func() {
 		if !taken && ready != nil {
@@ -621,7 +617,7 @@ func (t target) addrString() string {
 // recordTunnel is a tunnel to t through the recording proxy over ready.
 func (s *slot) recordTunnel(t target, ready net.Conn) (net.Conn, error) {
 	return s.connectRecorder(t, func(ctx context.Context) (net.Conn, error) {
-		return s.recordTo(ctx, t, ready, true, func(dialFailure) {})
+		return s.record(ctx, t, ready, true, func(dialFailure) {})
 	})
 }
 
@@ -876,7 +872,7 @@ func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target, from *p
 	if s.recorder() != nil {
 		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: s.g.cfg.ProxyAddr.String()})
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return s.recordTo(ctx, t, from.take(), from != nil, func(f dialFailure) { failed.Store(&f) })
+			return s.record(ctx, t, from.take(), from != nil, func(f dialFailure) { failed.Store(&f) })
 		}
 	} else {
 		if err := s.checkRequest(out.URL); err != nil {
