@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -153,6 +154,14 @@ func TestRefusalNoteOfAHostThatIsDown(t *testing.T) {
 	if !strings.Contains(n, "neither an answer of the host nor a fault of the proxy.\n- legacy.test:8443: connection refused") ||
 		strings.Contains(n, "legacy.test is out of scope") || !strings.Contains(n, "outside.test is out of scope: r") {
 		t.Errorf("got %q", n)
+	}
+	// Another worker of the hunt asked for the dead host; a refusal concerns them all.
+	both := []scopeguard.Refusal{{Host: "legacy.test", Port: 8443, Unreached: true}, {Host: "outside.test"}}
+	if rs := refusalsFor(slices.Clone(both), `{"command":"curl https://shop.test/"}200`); len(rs) != 1 || rs[0].Host != "outside.test" {
+		t.Errorf("for a command to another host: %+v", rs)
+	}
+	if rs := refusalsFor(slices.Clone(both), `{"command":"bash scan.sh"}legacy.test:8443 502`); len(rs) != 2 {
+		t.Errorf("for a script that names it in its output: %+v", rs)
 	}
 }
 

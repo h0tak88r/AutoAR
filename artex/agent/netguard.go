@@ -19,8 +19,10 @@ type NetworkGuard struct {
 	ShellEnv func(ctx context.Context) []string
 	// Policy is the scope of the run, for what the server sends itself.
 	Policy func(ctx context.Context) *sandbox.EgressPolicy
-	// Refused is a note on the hosts refused to the run since t, or "".
-	Refused func(ctx context.Context, since time.Time) string
+	// Refused is a note on the hosts refused to the hunt since t, or "". call is the
+	// input and the output of the tool: a host that did not answer is news only to the
+	// worker whose command names it, not to the others of the hunt.
+	Refused func(ctx context.Context, since time.Time, call string) string
 }
 
 var networkGuard atomic.Pointer[NetworkGuard]
@@ -51,15 +53,15 @@ type refusalTool struct{ actool.CoreTool }
 func (t refusalTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	start := time.Now()
 	res, err := t.CoreTool.Call(ctx, in, tc)
-	return noteRefusals(ctx, start, res), err
+	return noteRefusals(ctx, start, in, res), err
 }
 
-func noteRefusals(ctx context.Context, start time.Time, res actool.Result) actool.Result {
+func noteRefusals(ctx context.Context, start time.Time, in json.RawMessage, res actool.Result) actool.Result {
 	g := networkGuard.Load()
 	if g == nil {
 		return res
 	}
-	if note := g.Refused(ctx, start); note != "" {
+	if note := g.Refused(ctx, start, string(in)+res.Flatten()); note != "" {
 		res.Content = append(res.Content[:len(res.Content):len(res.Content)], actool.Text(note).Content...)
 	}
 	return res

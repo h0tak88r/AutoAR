@@ -197,9 +197,9 @@ func (s *Server) startScopeGuard() {
 			}
 			return p
 		},
-		Refused: func(ctx context.Context, since time.Time) string {
+		Refused: func(ctx context.Context, since time.Time, call string) string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
-			return asked.note(o, g.Refusals(o, since)) + deletes.note(o.TaskID, since)
+			return asked.note(o, refusalsFor(g.Refusals(o, since), call)) + deletes.note(o.TaskID, since)
 		},
 	})
 }
@@ -431,6 +431,12 @@ func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
 		_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true,
 			Summary: "Out of scope: " + who + " tried to reach " + r.Host + ", nothing was sent. Reason: " + r.Reason})
 	}
+}
+
+// refusalsFor leaves out the hosts without a connection that call, the input and output
+// of a tool, does not name: the guard keeps one list for all workers of a hunt.
+func refusalsFor(rs []scopeguard.Refusal, call string) []scopeguard.Refusal {
+	return slices.DeleteFunc(rs, func(r scopeguard.Refusal) bool { return r.Unreached && !strings.Contains(call, r.Host) })
 }
 
 // refusalNote is what the agent reads below the output of its command.
