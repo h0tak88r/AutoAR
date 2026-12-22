@@ -1,0 +1,332 @@
+package huntllm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/brain"
+)
+
+// Headers the engine sends with every model call, and the one it gets back.
+const (
+	HeaderTask     = "X-Autoar-Task"
+	HeaderAgent    = "X-Autoar-Agent"
+	HeaderRole     = "X-Autoar-Started-By-Role"
+	HeaderServedBy = "X-Autoar-Served-By"
+)
+
+const maxBody = 25 << 20
+
+// Gateway answers the engine's model calls. Create it with New.
+type Gateway struct {
+	// Notify tells AutoAR's users that a Claude agent runs on the worker model.
+	// It is called at most once an hour.
+	Notify func(title, body string)
+
+	provider  func(id string) (brain.Provider, bool)
+	callLimit time.Duration // one call, retries included
+	firstByte time.Duration // until a streaming provider's first chunk
+	wholeBody time.Duration // until a non-streaming provider's full reply
+	idle      time.Duration // between two lines of a stream
+	keepAlive time.Duration // between comments while the CLI thinks
+	waitOut   time.Duration // longest cooldown a call waits for instead of failing
+	now       func() time.Time
+
+	mu         sync.Mutex
+	paused     map[string]pause     // provider id, or "claude" + model
+	dropped    map[string]stringSet // provider id -> request fields it rejects
+	notifiedAt time.Time
+}
+
+type stringSet map[string]bool
+
+// New returns a gateway over the brain package's providers.
+func New() *Gateway {
+	return &Gateway{
+		provider:  brain.ProviderByID,
+		callLimit: 15 * time.Minute,
+		firstByte: 60 * time.Second,
+		wholeBody: 5 * time.Minute,
+		idle:      2 * time.Minute,
+		keepAlive: 10 * time.Second,
+		waitOut:   pauseTransient,
+		now:       time.Now,
+		paused:    map[string]pause{},
+		dropped:   map[string]stringSet{},
+	}
+}
+
+// pause keeps a provider out of the chain for a while. It ends early when the
+// key changes: a new key deserves a new try.
+type pause struct {
+	until  time.Time
+	key    string
+	reason string
+}
+
+func (g *Gateway) pauseFor(id, key, reason string, d time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.paused[id] = pause{until: g.now().Add(d), key: key, reason: reason}
+}
+
+func (g *Gateway) pausedNow(id, key string) (pause, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p, ok := g.paused[id]
+	if !ok || p.key != key || !g.now().Before(p.until) {
+		delete(g.paused, id)
+		return pause{}, false
+	}
+	return p, true
+}
+
+// request is one parsed chat-completions call.
+type request struct {
+	fields  map[string]json.RawMessage
+	model   string
+	stream  bool
+	usage   bool // the client asked for a usage chunk
+	feature string
+}
+
+func parseRequest(raw []byte) (*request, error) {
+	var head struct {
+		Model    string            `json:"model"`
+		Stream   bool              `json:"stream"`
+		Messages []json.RawMessage `json:"messages"`
+		Options  struct {
+			IncludeUsage bool `json:"include_usage"`
+		} `json:"stream_options"`
+	}
+	req := &request{}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return nil, errors.New("the request is not a chat-completions JSON object")
+	}
+	if err := json.Unmarshal(raw, &req.fields); err != nil || req.fields == nil {
+		return nil, errors.New("the request is not a chat-completions JSON object")
+	}
+	if len(head.Messages) == 0 {
+		return nil, errors.New("messages is empty")
+	}
+	if !modelIDRE.MatchString(head.Model) {
+		return nil, errors.New("model is missing or not a model id")
+	}
+	req.model, req.stream, req.usage = head.Model, head.Stream, head.Options.IncludeUsage
+	return req, nil
+}
+
+// body is the request as one provider gets it: unchanged, except for the model
+// name and the fields that provider rejects.
+func (r *request) body(model string, drop stringSet) ([]byte, error) {
+	out := make(map[string]json.RawMessage, len(r.fields))
+	for k, v := range r.fields {
+		if !drop[k] {
+			out[k] = v
+		}
+	}
+	name, err := json.Marshal(model)
+	if err != nil {
+		return nil, err
+	}
+	out["model"] = name
+	return marshal(out)
+}
+
+// marshal encodes without escaping <, > and &, which prompts are full of.
+func marshal(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
+
+// callError ends a call with an HTTP status. Its text goes to the engine and
+// must not contain secrets.
+type callError struct {
+	status     int
+	msg        string
+	retryAfter time.Duration
+}
+
+func (e *callError) Error() string { return e.msg }
+
+// ChatCompletions serves POST /chat/completions. The caller has checked the
+// engine's token.
+func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
+	out := newOutput(w)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			out.fail(&callError{status: http.StatusRequestEntityTooLarge, msg: "the request is larger than 25 MB"})
+			return
+		}
+		out.fail(&callError{status: http.StatusBadRequest, msg: "the request body could not be read"})
+		return
+	}
+	req, err := parseRequest(raw)
+	if err != nil {
+		out.fail(&callError{status: http.StatusBadRequest, msg: err.Error()})
+		return
+	}
+	req.feature = feature(r.Header.Get(HeaderAgent))
+	out.stream = req.stream
+	ctx, cancel := context.WithTimeout(r.Context(), g.callLimit)
+	defer cancel()
+	// A client that stops reading must not hold the call past its limit.
+	_ = out.rc.SetWriteDeadline(time.Now().Add(g.callLimit + time.Minute))
+	defer func() { _ = out.rc.SetWriteDeadline(time.Time{}) }()
+
+	why := ""
+	if isClaude(req.model) && r.Header.Get(HeaderRole) == "admin" {
+		stop := func() {}
+		if req.stream {
+			stop = out.keepAlive(g.keepAlive)
+		}
+		defer stop()
+		why, err = g.claude(ctx, req, out)
+		if err == nil && why == "" {
+			return
+		}
+	}
+	if err == nil {
+		err = g.worker(ctx, req, out)
+	}
+	switch {
+	case err == nil:
+		if why != "" {
+			g.notifyFallback(req, why)
+		}
+	case r.Context().Err() != nil:
+		out.abort() // the client is gone
+	case ctx.Err() != nil:
+		out.fail(&callError{status: http.StatusGatewayTimeout, msg: fmt.Sprintf("no model answered within %s", g.callLimit)})
+	default:
+		var ce *callError
+		if why != "" && errors.As(err, &ce) {
+			both := *ce
+			both.msg = req.model + " did not answer: " + why + ". " + ce.msg
+			err = &both
+		}
+		log.Printf("[hunt-llm] task %q, %s: %v", clip(r.Header.Get(HeaderTask), 40), req.feature, err)
+		out.fail(err)
+	}
+}
+
+// notifyFallback reports, at most once an hour, that the plan did not answer.
+func (g *Gateway) notifyFallback(req *request, why string) {
+	log.Printf("[hunt-llm] %s: %s answered by the worker model: %s", req.feature, req.model, why)
+	g.mu.Lock()
+	now := g.now()
+	due := g.notifiedAt.IsZero() || now.Sub(g.notifiedAt) >= time.Hour
+	if due {
+		g.notifiedAt = now
+	}
+	g.mu.Unlock()
+	if due && g.Notify != nil {
+		_, _, worker := Models()
+		g.Notify("Hunt planner is running on the worker model",
+			fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", req.model, why, worker))
+	}
+}
+
+// Models serves GET /models: what can answer right now. A caller that says it
+// works for a member does not see the plan's models.
+func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
+	type entry struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		OwnedBy string `json:"owned_by"`
+	}
+	list := []entry{}
+	planner, brainstorm, worker := Models()
+	add := func(id, owner string) {
+		for _, e := range list {
+			if e.ID == id {
+				return
+			}
+		}
+		list = append(list, entry{id, "model", owner})
+	}
+	if role := r.Header.Get(HeaderRole); role == "" || role == "admin" {
+		for _, m := range []string{planner, brainstorm} {
+			if isClaude(m) && g.claudeBlocked(m) == "" {
+				add(m, brain.ClaudeCodeID)
+			}
+		}
+	}
+	for _, s := range workerChain {
+		p, ok := g.provider(s.provider)
+		if !ok || !p.Configured() {
+			continue
+		}
+		if _, off := g.pausedNow(p.ID, p.Key()); off {
+			continue
+		}
+		for _, m := range []string{planner, brainstorm, worker} {
+			if !isClaude(m) {
+				add(m, p.ID)
+			}
+		}
+		break
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": list})
+}
+
+// feature names the call in the AI usage log.
+func feature(agent string) string {
+	agent = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return -1
+	}, agent)
+	if agent == "" {
+		agent = "other"
+	}
+	return "hunt-" + clip(agent, 40)
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := marshal(v)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+// WriteError answers with an OpenAI-style error object.
+func WriteError(w http.ResponseWriter, status int, msg string) {
+	kind := "server_error"
+	if status < 500 {
+		kind = "invalid_request_error"
+	}
+	writeJSON(w, status, map[string]any{"error": map[string]any{"message": msg, "type": kind, "code": strconv.Itoa(status)}})
+}

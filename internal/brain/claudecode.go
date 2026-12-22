@@ -68,12 +68,14 @@ func IsAdmin(ctx context.Context) bool {
 // no admin started.
 var errAdminOnly = errors.New("admin-only provider")
 
-// claudeCodeResult is the part of `claude -p --output-format json` we read.
+// claudeCodeResult is the part of the CLI's result object we read.
 type claudeCodeResult struct {
 	Type         string  `json:"type"`
 	Subtype      string  `json:"subtype"`
 	IsError      bool    `json:"is_error"`
 	Result       string  `json:"result"`
+	StopReason   string  `json:"stop_reason"`
+	APIStatus    int     `json:"api_error_status"`
 	TotalCostUSD float64 `json:"total_cost_usd"`
 	Usage        struct {
 		InputTokens              int `json:"input_tokens"`
@@ -83,30 +85,66 @@ type claudeCodeResult struct {
 	} `json:"usage"`
 }
 
-// claudeCodeReply runs one `claude -p` completion with every tool, MCP server,
-// setting file and session write turned off: AutoAR feeds it target-controlled
-// text (HTTP responses, scan output), so it must not be able to act on the host.
+// cliCall is one run of the claude CLI. format holds the input and output
+// format flags; stdin must match them.
+type cliCall struct {
+	model, system, stdin, feature string
+	format                        []string
+	timeout                       time.Duration
+}
+
+// claudeCodeReply runs one `claude -p` completion.
 func (p Provider) claudeCodeReply(ctx context.Context, system string, messages []Message, opt Options) (Reply, error) {
-	if !IsAdmin(ctx) {
-		return Reply{}, fmt.Errorf("%s: %w — it only serves calls an admin starts", p.Name, errAdminOnly)
+	if opt.JSON {
+		system = strings.TrimSpace(system + "\n\nReply with one JSON object only: no prose and no code fences.")
 	}
-	token := p.Key()
-	if token == "" {
-		return Reply{}, fmt.Errorf("%w: %s has no token — run `claude setup-token` and save it in Settings ▸ AI Providers", errNotConfigured, p.Name)
+	res, _, err := p.runCLI(ctx, cliCall{model: p.Model(), system: system, stdin: flattenForCLI(messages),
+		feature: opt.Feature, format: []string{"--output-format", "json"}, timeout: opt.Timeout})
+	if err != nil {
+		return Reply{}, err
+	}
+	text := strings.TrimSpace(res.Result)
+	if opt.JSON {
+		text = stripCodeFence(text)
+	}
+	return Reply{Text: text}, nil
+}
+
+// errNoCLI means the claude program is not on this machine.
+var errNoCLI = errors.New("the claude CLI is not installed in this image")
+
+// ready returns the plan token and the CLI's path, or what is missing.
+func (p Provider) ready() (token, path string, err error) {
+	if token = p.Key(); token == "" {
+		return "", "", fmt.Errorf("%w: %s has no token — run `claude setup-token` and save it in Settings ▸ AI Providers", errNotConfigured, p.Name)
 	}
 	bin := strings.TrimSpace(os.Getenv(ClaudeCodeBinEnv))
 	if bin == "" {
 		bin = "claude"
 	}
-	path, err := exec.LookPath(bin)
+	if path, err = exec.LookPath(bin); err != nil {
+		return "", "", fmt.Errorf("%s: %w (%v)", p.Name, errNoCLI, err)
+	}
+	return token, path, nil
+}
+
+// runCLI runs the CLI once with every tool, MCP server, setting file and
+// session write turned off: AutoAR feeds it target-controlled text (HTTP
+// responses, scan output), so it must not be able to act on the host. It
+// returns the result object and everything the CLI printed.
+func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, []byte, error) {
+	var none claudeCodeResult
+	if !IsAdmin(ctx) {
+		return none, nil, fmt.Errorf("%s: %w — it only serves calls an admin starts", p.Name, errAdminOnly)
+	}
+	token, path, err := p.ready()
 	if err != nil {
-		return Reply{}, fmt.Errorf("%s: the claude CLI is not installed in this image (%v)", p.Name, err)
+		return none, nil, err
 	}
-	prompt := flattenForCLI(messages)
-	if len(prompt) > claudeCodeMaxPrompt {
-		return Reply{}, fmt.Errorf("%s: prompt is %d bytes, over the CLI's stdin cap", p.Name, len(prompt))
+	if len(call.stdin) > claudeCodeMaxPrompt {
+		return none, nil, fmt.Errorf("%s: prompt is %d bytes, over the CLI's stdin cap", p.Name, len(call.stdin))
 	}
-	timeout := opt.Timeout
+	timeout := call.timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
@@ -116,28 +154,25 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 	case claudeCodeSlots <- struct{}{}:
 		defer func() { <-claudeCodeSlots }()
 	case <-ctx.Done():
-		return Reply{}, fmt.Errorf("%s: waiting for a free slot: %w", p.Name, ctx.Err())
+		return none, nil, fmt.Errorf("%s: waiting for a free slot: %w", p.Name, ctx.Err())
 	}
 
 	// A fresh HOME per call: no user settings, CLAUDE.md, hooks, plugins or
 	// MCP config can load, and nothing outlives the call.
 	home, err := os.MkdirTemp("", "autoar-claude-")
 	if err != nil {
-		return Reply{}, fmt.Errorf("%s: %w", p.Name, err)
+		return none, nil, fmt.Errorf("%s: %w", p.Name, err)
 	}
 	defer os.RemoveAll(home)
-	if opt.JSON {
-		system = strings.TrimSpace(system + "\n\nReply with one JSON object only: no prose and no code fences.")
-	}
 	sysFile := filepath.Join(home, "system.txt")
-	if err := os.WriteFile(sysFile, []byte(system), 0o600); err != nil {
-		return Reply{}, fmt.Errorf("%s: %w", p.Name, err)
+	if err := os.WriteFile(sysFile, []byte(call.system), 0o600); err != nil {
+		return none, nil, fmt.Errorf("%s: %w", p.Name, err)
 	}
-	model := p.Model()
-	args := []string{"-p", "--output-format", "json", "--model", model,
+	args := append([]string{"-p"}, call.format...)
+	args = append(args, "--model", call.model,
 		"--tools", "", "--disallowedTools", "mcp__*", "--strict-mcp-config",
 		"--no-session-persistence", "--max-turns", "1",
-		"--system-prompt-file", sysFile}
+		"--system-prompt-file", sysFile)
 
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = home
@@ -153,9 +188,11 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 		"DISABLE_TELEMETRY=1",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 		"CLAUDE_CODE_SKIP_PROMPT_HISTORY=1",
+		// "@/path" in a prompt would otherwise make the CLI read that file.
+		"CLAUDE_CODE_DISABLE_ATTACHMENTS=1",
 		"TERM=dumb",
 	}
-	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stdin = strings.NewReader(call.stdin)
 	var stdout, stderr limitedBuffer
 	stdout.max, stderr.max = claudeCodeMaxOutput, 64<<10
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -164,8 +201,11 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 	runErr := cmd.Run()
 	res, parseErr := parseClaudeCodeResult(stdout.Bytes())
 
-	u := Usage{Time: start, Provider: p.ID, Model: model, Feature: opt.Feature,
+	u := Usage{Time: start, Provider: p.ID, Model: call.model, Feature: call.feature,
 		LatencyMS: time.Since(start).Milliseconds()}
+	if m := answeredModel(stdout.Bytes()); m != "" {
+		u.Model = m
+	}
 	if parseErr == nil {
 		u.PromptTokens = res.Usage.InputTokens + res.Usage.CacheReadInputTokens + res.Usage.CacheCreationInputTokens
 		u.CacheHitTokens = res.Usage.CacheReadInputTokens
@@ -181,7 +221,9 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 	case parseErr != nil:
 		callErr = parseErr
 	case res.IsError || (res.Subtype != "" && res.Subtype != "success"):
-		callErr = fmt.Errorf("claude: %s", truncate(firstNonEmpty(strings.TrimSpace(res.Result), res.Subtype, "error"), maxErrorDetail))
+		callErr = classifyClaudeError(res, stdout.Bytes(), time.Now())
+	case strings.TrimSpace(res.Result) == "" && res.StopReason == "refusal":
+		callErr = &ClaudeError{Refused: true, msg: "the request was declined"}
 	case strings.TrimSpace(res.Result) == "":
 		callErr = errors.New("claude returned an empty reply")
 	}
@@ -189,15 +231,11 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 		callErr = scrubKey(callErr, token)
 		u.Error = truncate(callErr.Error(), 300)
 		emitUsage(u)
-		return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, callErr)
+		return none, nil, fmt.Errorf("%s (%s): %w", p.Name, call.model, callErr)
 	}
 	u.OK = true
 	emitUsage(u)
-	text := strings.TrimSpace(res.Result)
-	if opt.JSON {
-		text = stripCodeFence(text)
-	}
-	return Reply{Text: text}, nil
+	return res, stdout.Bytes(), nil
 }
 
 // parseClaudeCodeResult reads the CLI's single JSON result object; a stray
