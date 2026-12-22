@@ -20,6 +20,8 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
 - **Evidence:** workers can link captured traffic to a finding themselves, not only the report writer.
 - **Models shown:** the ledger of model calls keeps the model each reply names and the session (migration `0038`).
   `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that answered a session last.
+- **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR
+  limits that number, and the task gets a note when the worker model takes over.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents
   (`agent/hunting_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.

@@ -7,6 +7,7 @@ package huntllm
 import (
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +16,11 @@ const (
 	PlannerModelEnv    = "HUNT_PLANNER_MODEL"    // goals, planner, chat
 	BrainstormModelEnv = "HUNT_BRAINSTORM_MODEL" // hypotheses
 	WorkerModelEnv     = "HUNT_WORKER_MODEL"     // every other agent
+
+	// PlanMaxCallsEnv caps the calls one hunt's planning may make on the Claude
+	// plan. After that the worker model plans. 0 means no limit.
+	PlanMaxCallsEnv     = "HUNT_PLANNER_MAX_CALLS"
+	DefaultPlanMaxCalls = 200
 
 	DefaultPlannerModel    = "claude-opus-5-6"
 	DefaultBrainstormModel = "claude-mythos-5-2"
@@ -27,6 +33,20 @@ func Models() (planner, brainstorm, worker string) {
 	return modelSetting(PlannerModelEnv, DefaultPlannerModel),
 		modelSetting(BrainstormModelEnv, DefaultBrainstormModel),
 		modelSetting(WorkerModelEnv, DefaultWorkerModel)
+}
+
+// PlanMaxCalls returns the saved limit, or the default while it is empty or unusable.
+func PlanMaxCalls() int {
+	if n, ok := ParsePlanMaxCalls(os.Getenv(PlanMaxCallsEnv)); ok {
+		return n
+	}
+	return DefaultPlanMaxCalls
+}
+
+// ParsePlanMaxCalls reads a limit as an admin types it: a whole number from 0.
+func ParsePlanMaxCalls(v string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	return n, err == nil && n >= 0 && n <= 1_000_000
 }
 
 var modelIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$`)

@@ -740,6 +740,43 @@ func TestMembersNeverReachThePlan(t *testing.T) {
 	}
 }
 
+// After its limit a hunt plans on the worker model; a person's chat, which sends
+// no count, still reaches the plan.
+func TestPlanningCallsAreLimited(t *testing.T) {
+	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
+	dir := fakeClaude(t, toolReply)
+	for _, c := range []struct{ setting, calls, served, limit string }{
+		{"", "199", "claudecode", ""},
+		{"", "200", "commandcode", "200"},
+		{"3", "2", "claudecode", ""},
+		{"3", "3", "commandcode", "3"},
+		{"3", "", "claudecode", ""},
+		{"0", "100000", "claudecode", ""},
+	} {
+		t.Setenv(PlanMaxCallsEnv, c.setting)
+		req, _ := http.NewRequest("POST", r.url+"/chat/completions", strings.NewReader(claudeReq("")))
+		req.Header.Set(HeaderRole, "admin")
+		if c.calls != "" {
+			req.Header.Set(HeaderPlanCalls, c.calls)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		served, _, _ := strings.Cut(res.Header.Get(HeaderServedBy), "/")
+		if limit := res.Header.Get(HeaderPlanLimit); served != c.served || limit != c.limit {
+			t.Errorf("setting %q after %q calls: %s, limit %q", c.setting, c.calls, served, limit)
+		}
+	}
+	if n := runs(t, dir); n != 4 {
+		t.Errorf("claude ran %d times", n)
+	}
+	if l := r.noticeList(); len(l) != 1 || !strings.Contains(l[0], "has used its 200 planning calls") {
+		t.Errorf("notices = %v", l)
+	}
+}
+
 func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 	bad := map[string]string{
 		"not a list":    claudeAnswers("", `{"name":"scan"}`),

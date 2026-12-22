@@ -62,6 +62,9 @@ hunts stay in the `artex` database.
 | Brainstorming | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
 | Workers and everything else | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
 
+One hunt may ask Claude for 200 planning calls (`HUNT_PLANNER_MAX_CALLS`, also in Settings; `0` is no limit). After that the
+worker model plans and the hunt says so. Questions you ask in the chat do not count.
+
 All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan (the
 token from `claude setup-token`, saved under **Claude Code** in **Settings ▸ AI Providers**), so only in hunts an admin
 started. In a member's hunt, without a token, and when the plan's limit is reached, the worker model does that part
