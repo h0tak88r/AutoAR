@@ -44,6 +44,9 @@ func TestLoopbackStaysInsideASlot(t *testing.T) {
 		t.Skip(err)
 	}
 	g := &Guard{cfg: cfg}
+	if err := g.verify(); err != nil {
+		t.Errorf("the self-test at start: %v", err)
+	}
 	const a, b = firstSlot, firstSlot + 1
 	for _, addr := range []string{"127.0.0.1:7001", "[::1]:7002"} {
 		self, _ := os.Executable()
@@ -83,6 +86,22 @@ func TestLoopbackStaysInsideASlot(t *testing.T) {
 		if r := from(a); r != "connected hi" {
 			t.Errorf("%s from the same slot, after the refusal: %s", addr, r)
 		}
+	}
+	// What is no agent's keeps its connections, whatever protocol it asks for.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for _, multipath := range []bool{false, true} {
+		d := net.Dialer{Timeout: time.Second}
+		d.SetMultipathTCP(multipath)
+		c, err := d.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Errorf("the engine to itself, multipath %v: %v", multipath, err)
+			continue
+		}
+		c.Close()
 	}
 	if err := linkSlots(a, b); err != nil {
 		t.Fatal(err)

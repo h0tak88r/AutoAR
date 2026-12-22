@@ -58,7 +58,7 @@ type resolved struct {
 // container the second one is missing, and nothing can reach it either.
 func (g *Guard) listen(o Owner, port int) (*slot, error) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenTCP(addr)
 	if err != nil {
 		return nil, err
 	}
@@ -82,13 +82,21 @@ func (g *Guard) listen(o Owner, port int) (*slot, error) {
 	go s.accept(ln)
 	go s.serveDNS(pc)
 	addr6 := net.JoinHostPort("::1", strconv.Itoa(port))
-	if ln6, err := net.Listen("tcp", addr6); err == nil {
+	if ln6, err := listenTCP(addr6); err == nil {
 		go s.accept(ln6)
 	}
 	if pc6, err := net.ListenPacket("udp", addr6); err == nil {
 		go s.serveDNS(pc6)
 	}
 	return s, nil
+}
+
+// listenTCP listens with plain TCP. On a Multipath TCP connection the kernel does
+// not say where the client wanted to go; such a client falls back to plain TCP.
+func listenTCP(addr string) (net.Listener, error) {
+	var lc net.ListenConfig
+	lc.SetMultipathTCP(false)
+	return lc.Listen(context.Background(), "tcp", addr)
 }
 
 // chanListener hands the proxy connections of a slot to its http.Server.

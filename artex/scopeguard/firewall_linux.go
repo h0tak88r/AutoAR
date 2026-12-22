@@ -29,6 +29,9 @@ import (
 // other slots, which could pass a connection on into another scope. The mark of a
 // connection is the slot that opened it, and only processes of that slot answer.
 // The client learns it from its next attempt, a second later (set foreign).
+//
+// Older kernels do not know the owner of a Multipath TCP connection, so a new
+// connection that belongs to nobody is rejected.
 func ruleset(cfg Config) string {
 	var slots, same strings.Builder
 	for p := firstSlot; p <= lastSlot; p++ {
@@ -92,6 +95,8 @@ table inet artex_scope {
 	chain filter_output {
 		type filter hook output priority 10; policy accept;
 		meta skuid $UID jump filter_agents
+		meta skuid != $UID accept
+		meta l4proto { tcp, udp } ct direction original ct state new reject with icmpx admin-prohibited
 	}
 }
 `)
@@ -189,13 +194,16 @@ func processIDs(status string) (uid, gid int, dead bool) {
 const probeArg = "__artex-scope-probe"
 
 // RunProbeIfRequested makes the process the self-test probe when it was started
-// as one: it connects to each address given and prints what happened.
+// as one: it connects to each address given, once with plain TCP and once with
+// Multipath TCP where the kernel has it, and prints what happened.
 func RunProbeIfRequested(argv []string) {
 	if len(argv) < 2 || argv[1] != probeArg {
 		return
 	}
-	for _, addr := range argv[2:] {
-		c, err := net.DialTimeout("tcp", addr, 1500*time.Millisecond)
+	for i, n := 0, len(argv)-2; i < 2*n; i++ {
+		d := net.Dialer{Timeout: 1500 * time.Millisecond}
+		d.SetMultipathTCP(i >= n)
+		c, err := d.Dial("tcp", argv[2+i%n])
 		switch {
 		case err == nil:
 			_ = c.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
@@ -217,7 +225,7 @@ func RunProbeIfRequested(argv []string) {
 // verify starts processes as an agent would run: one in a slot must end up at
 // that slot wherever it connects, one outside every slot must reach nothing.
 func (g *Guard) verify() error {
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(lastSlot)))
+	ln, err := listenTCP(net.JoinHostPort("127.0.0.1", fmt.Sprint(lastSlot)))
 	if err != nil {
 		return err
 	}
@@ -247,8 +255,10 @@ func (g *Guard) verify() error {
 	if in[0] != "connected "+proxy {
 		return fmt.Errorf("a connection of an agent process was not redirected (%s)", in[0])
 	}
-	if in[1] != "connected "+elsewhere && in[1] != "refused" {
-		return fmt.Errorf("a connection of an agent process to another host was not redirected (%s)", in[1])
+	for i, r := range in[1:] {
+		if r != "connected "+[]string{elsewhere, proxy, elsewhere}[i] && r != "refused" {
+			return fmt.Errorf("a connection of an agent process to another host was not redirected (%s)", r)
+		}
 	}
 	out, err := g.probe(int(g.cfg.GID), proxy, elsewhere)
 	if err != nil {
@@ -262,6 +272,8 @@ func (g *Guard) verify() error {
 	return nil
 }
 
+// probe returns what happened to each address with plain TCP, then to each with
+// Multipath TCP.
 func (g *Guard) probe(gid int, addrs ...string) ([]string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -277,7 +289,7 @@ func (g *Guard) probe(gid int, addrs ...string) ([]string, error) {
 		return nil, fmt.Errorf("the self-test process did not run: %w", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) != len(addrs) {
+	if len(lines) != 2*len(addrs) {
 		return nil, fmt.Errorf("the self-test process answered %q", clip(string(out), 200))
 	}
 	return lines, nil
