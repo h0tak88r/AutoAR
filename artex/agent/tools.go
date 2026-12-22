@@ -543,6 +543,9 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	for _, h := range hints {
 		var p map[string]any
 		_ = json.Unmarshal(h.Payload, &p)
+		if h.Origin == "dreamer" && h.State != "active" {
+			continue // an older pass of the brainstormer: the planner had it once
+		}
 		// origin lets the user-message renderers keep the operator's own hints
 		// outside the data envelope (#124, F3).
 		hint := map[string]any{"id": h.ID, "state": h.State, "text": p["text"], "origin": h.Origin}
