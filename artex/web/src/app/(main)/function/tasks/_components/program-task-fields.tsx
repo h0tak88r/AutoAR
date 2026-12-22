@@ -178,7 +178,7 @@ function ScopePicker({ state, dispatch }: Props) {
         )}
       </ul>
       {(outOfScope.length > 0 || notes.length > 0) && (
-        <details className="text-xs">
+        <details className="min-w-0 text-xs">
           <summary className="cursor-pointer text-muted-foreground">
             {t("Rules the agents get: {count} out-of-scope assets, {notes} policy notes", {
               count: outOfScope.length,
@@ -192,7 +192,7 @@ function ScopePicker({ state, dispatch }: Props) {
               </span>
             ))}
             {notes.map((note) => (
-              <span key={note} className="whitespace-pre-wrap">
+              <span key={note} className="wrap-anywhere whitespace-pre-wrap">
                 {note}
               </span>
             ))}
