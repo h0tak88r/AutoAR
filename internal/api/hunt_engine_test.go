@@ -1684,7 +1684,9 @@ func TestHuntFindingGetsItsReportAfterACrash(t *testing.T) {
 
 func TestHuntSameBug(t *testing.T) {
 	for in, want := range map[string]string{"idor (BOLA) - broken object-level authorization on profile read": "idor", "Stored XSS that allows account takeover": "xss",
-		"Broken Object Level Authorization": "idor", "SQL Injection": "sqli", "weird new thing": "weird-new-thing"} {
+		"Broken Object Level Authorization": "idor", "SQL Injection": "sqli", "weird new thing": "weird-new-thing",
+		"bac": "access-control", "IDOR / BOLA": "idor", "Broken access control (IDOR)": "idor", "Backup file": "backup-file",
+		"BAC / Mass Assignment / Broken Function Level Authorization": "mass-assignment", "business_logic": "business-logic"} {
 		if got := huntClass(in); got != want {
 			t.Errorf("huntClass(%q) = %q, want %q", in, got, want)
 		}
@@ -1711,6 +1713,28 @@ func TestHuntSameBug(t *testing.T) {
 	for title, want := range map[string]int64{"IDOR in GET /api/users/{id} allows x": read.ID, "IDOR in DELETE /api/users/{id} allows x": 0} {
 		if id, err := existingHuntFinding(&db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}, huntRankProven); err != nil || id != want {
 			t.Errorf("%s: %d %v, want %d", title, id, err, want)
+		}
+	}
+}
+
+func TestHuntMaskKeepsStandIns(t *testing.T) {
+	for _, keep := range []string{
+		"GET /admin HTTP/1.1\nHost: a.example\nAuthorization: Bearer <ATTACKER_TOKEN>\nCookie: sid=<attacker session>; csrf=$CSRF",
+		"Authorization: <token of user A>", "Authorization: Bearer VICTIM_TOKEN", "X-Api-Key: {{api_key}}",
+		`curl -H "Authorization: Bearer $ATTACKER_TOKEN" -b "sid=<SID>" https://a.example/`,
+		`{"email":"a@a.example","password":"<PASSWORD>"}`, "password=${PASSWORD}&x=1",
+	} {
+		if got := redactHuntText(keep); got != keep {
+			t.Errorf("%q\nbecame %q", keep, got)
+		}
+	}
+	for _, in := range []string{
+		"Authorization: Bearer s3cr3t-value", "Authorization: Basic dXNlcjpzM2NyM3Q=", "Cookie: sid=<SID>; real=s3cr3t", "X-Api-Key: S3CR3TKEY",
+		`curl -H "Cookie: a=<A>; b=s3cr3t" https://a.example/`, `curl -b 'sid=s3cr3t' https://a.example/`, `{"password":"s3cr3t"}`,
+		"password=<b>s3cr3t</b>", "Bearer s3cr3ts3cr3ts3cr3t", `{\"password\":\"s3cr3t\"}`, "Authorization: Bearer <s3cr3t+/=>",
+	} {
+		if got := redactHuntText(in); strings.Contains(strings.ToLower(got), "s3cr3t") || strings.Contains(got, "dXNlc") {
+			t.Errorf("%q shows the secret: %q", in, got)
 		}
 	}
 }

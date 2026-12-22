@@ -666,7 +666,24 @@ var (
 	huntJWT          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
 	huntSecretField  = regexp.MustCompile(`(?i)((?:\\?["']|\b|\\[nrt])(?:password|passwd|passwort|pwd|pass|client_secret|secret|access_token|refresh_token|id_token|auth_token|api_key|apikey|session_token|otp)(?:\\?["'])?\s*(?:=|:|%3D)\s*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&"',;}\\]+)`)
 	huntURL          = regexp.MustCompile("(?i)https?://[^\\s\"'<>`)\\]}]+")
+	// A report names what the reader has to fill in: <ATTACKER_TOKEN>, $TOKEN,
+	// {{token}}, VICTIM_TOKEN. Hiding that would leave steps nobody can repeat.
+	huntStandIn = regexp.MustCompile(`^(?i:(?:bearer|basic|token|apikey)[ \t]+)?` + huntStandInItem + `(?:;[ \t]*` + huntStandInItem + `)*;?$`)
 )
+
+const huntStandInItem = `(?:[\w.-]+=)?(?:<[A-Za-z][A-Za-z0-9 _'.-]{0,60}>|\$\{?[A-Za-z_]\w*\}?|\{\{?[A-Za-z_][\w .-]{0,60}\}?\}|[A-Z]{3,}(?:_[A-Z]{2,})+|\(hidden[^)]*\))`
+
+// hideHuntValue replaces what re finds with its first group and "(hidden)",
+// unless the rest is a stand-in.
+func hideHuntValue(re *regexp.Regexp, s string) string {
+	return re.ReplaceAllStringFunc(s, func(all string) string {
+		start := re.FindStringSubmatch(all)[1]
+		if huntStandIn.MatchString(strings.Trim(all[len(start):], "\\\"' \t")) {
+			return all
+		}
+		return start + "(hidden)"
+	})
+}
 
 func huntHeaderNames() string {
 	names := make([]string, 0, len(sensitiveHeaders))
@@ -702,16 +719,16 @@ func huntAccountMask() (*strings.Replacer, error) {
 func redactHuntText(s string) string {
 	s = huntSecretHeader.ReplaceAllStringFunc(s, func(line string) string {
 		m := huntSecretHeader.FindStringSubmatch(line)
-		if !sensitiveHeaders[strings.ToLower(strings.Trim(m[1], " \t>"))] {
+		if !sensitiveHeaders[strings.ToLower(strings.Trim(m[1], " \t>"))] || huntStandIn.MatchString(m[2]) {
 			return line
 		}
 		return m[1] + ": (hidden, " + strconv.Itoa(len(m[2])) + " characters)"
 	})
-	s = huntInlineHeader.ReplaceAllString(s, "${1}(hidden)")
-	s = huntCookieOption.ReplaceAllString(s, "${1}(hidden)")
-	s = huntBearer.ReplaceAllString(s, "${1}(hidden)")
+	s = hideHuntValue(huntInlineHeader, s)
+	s = hideHuntValue(huntCookieOption, s)
+	s = hideHuntValue(huntBearer, s)
 	s = huntJWT.ReplaceAllString(s, "(hidden)")
-	return huntSecretField.ReplaceAllString(s, "${1}(hidden)")
+	return hideHuntValue(huntSecretField, s)
 }
 
 // huntFindingRecord is the AutoAR finding for an engine finding.
@@ -778,7 +795,7 @@ var huntClasses = []struct {
 	re    *regexp.Regexp
 }{
 	{"idor", regexp.MustCompile(`(?i)\b(?:idor|bola|insecure direct object|(?:broken )?object[ -]level)`)},
-	{"access-control", regexp.MustCompile(`(?i)\b(?:bfla|function[ -]level|broken access|missing auth|privilege escalation|privesc|access[ -]control)`)},
+	{huntWideClass, regexp.MustCompile(`(?i)\b(?:bac\b|bfla|function[ -]level|broken access|missing auth|privilege escalation|privesc|access[ -]control)`)},
 	{"auth-bypass", regexp.MustCompile(`(?i)\b(?:auth(?:entication)?[ -]bypass|jwt)`)},
 	{"sqli", regexp.MustCompile(`(?i)\b(?:sqli|sql injection|nosql)`)},
 	{"xss", regexp.MustCompile(`(?i)\b(?:xss|cross[ -]site scripting)`)},
@@ -793,15 +810,30 @@ var huntClasses = []struct {
 	{"path-traversal", regexp.MustCompile(`(?i)\b(?:path traversal|directory traversal|lfi|file inclusion)`)},
 	{"mass-assignment", regexp.MustCompile(`(?i)\bmass[ -]assignment`)},
 	{"takeover", regexp.MustCompile(`(?i)\b(?:account takeover|ato|subdomain takeover)\b`)},
+	{"business-logic", regexp.MustCompile(`(?i)\bbusiness[ -]logic`)},
+	{"file-upload", regexp.MustCompile(`(?i)\bfile[ -]upload`)},
+	{"info-disclosure", regexp.MustCompile(`(?i)\binfo(?:rmation)?[ -](?:disclosure|leak|exposure)`)},
 }
+
+// huntWideClass covers several closer ones ("Broken access control (IDOR)"), so
+// it counts only when the text names none of them.
+const huntWideClass = "access-control"
 
 // huntClass is the short name of a class a worker wrote in its own words.
 func huntClass(s string) string {
-	best, at := "", len(s)
+	best, at, wide := "", len(s), false
 	for _, c := range huntClasses {
-		if m := c.re.FindStringIndex(s); m != nil && m[0] < at {
+		m := c.re.FindStringIndex(s)
+		switch {
+		case m == nil:
+		case c.class == huntWideClass:
+			wide = true
+		case m[0] < at:
 			best, at = c.class, m[0]
 		}
+	}
+	if best == "" && wide {
+		best = huntWideClass
 	}
 	if best != "" {
 		return best

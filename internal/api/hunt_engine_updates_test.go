@@ -63,7 +63,7 @@ func TestHuntCoverageSync(t *testing.T) {
 	cells := huntCells(t)
 	for key, want := range map[string]string{
 		"shop.example/api/orders/{id} idor":        db.CoverageFinding,
-		"app.acme.example/api/login sql-injection": db.CoverageClean,
+		"app.acme.example/api/login sqli": db.CoverageClean,
 		"app.acme.example/search xss":              db.CoveragePartial,
 		"app.acme.example/pay race":                db.CoverageSkipped,
 		"app.acme.example/up file-upload":          db.CoveragePartial,
@@ -84,7 +84,7 @@ func TestHuntCoverageSync(t *testing.T) {
 	if len(cells) != 6 {
 		t.Errorf("%d cells, want 6: %v", len(cells), cells)
 	}
-	if c := cells["app.acme.example/api/login sql-injection"]; c != nil && strings.Contains(c.Detail, secret) {
+	if c := cells["app.acme.example/api/login sqli"]; c != nil && strings.Contains(c.Detail, secret) {
 		t.Error("the password of a test account is in the coverage")
 	}
 	// The next round starts after the last row, and nothing is counted twice.

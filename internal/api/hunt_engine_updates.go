@@ -181,7 +181,7 @@ func recordHuntCell(cell db.HuntCoverage) error {
 
 func huntCoverageCell(u huntCoverageUpdate, p *huntProgram, hide *strings.Replacer) (db.HuntCoverage, bool) {
 	host, area := huntSurface(hide.Replace(u.Surface), u.Hosts, p)
-	cell := db.HuntCoverage{Host: host, Area: area, Class: db.NormalizeCoverageClass(u.RiskArea),
+	cell := db.HuntCoverage{Host: host, Area: area, Class: huntClass(u.RiskArea),
 		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(u.TaskID)}
 	if cell.Host == "" || cell.Class == "" {
 		return cell, false
@@ -315,7 +315,7 @@ func huntFindingCoverage(f huntFinding, rec *db.Finding) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(f.TaskID, 10, 64)
-	cell := db.HuntCoverage{Host: rec.Host, Area: huntCoverageArea(u.EscapedPath()), Class: f.Class, Result: db.CoverageFinding,
+	cell := db.HuntCoverage{Host: rec.Host, Area: huntCoverageArea(u.EscapedPath()), Class: huntClass(f.Class), Result: db.CoverageFinding,
 		Detail: clipRunes(rec.Title, 300), Platform: rec.Platform, Program: rec.Program,
 		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(taskID)}
 	if u.Host == "" {
