@@ -160,10 +160,10 @@
 
   function toolbarHTML(shown, total) {
     const opt = (v, l, cur) => `<option value="${v}"${cur === v ? ' selected' : ''}>${esc(l)}</option>`;
-    return `<div class="eg-toolbar sb-toolbar">
-      <input type="search" class="form-control premium-input sb-search" data-sb-q placeholder="Search reports, programs, weaknesses" aria-label="Search submissions" value="${esc(st.q)}">
-      <select class="form-control premium-input" data-sb-platform aria-label="Platform">${opt('', 'All platforms', st.platform)}${Object.keys(PLATFORM).map((k) => opt(k, PLATFORM[k], st.platform)).join('')}</select>
-      <select class="form-control premium-input" data-sb-status aria-label="Status">${opt('', 'Any status', st.status)}${opt('open', 'Open', st.status)}${opt('action', 'Your move', st.status)}${BOARD.map((b) => opt(b[0], b[1], st.status)).join('')}</select>
+    return `<div class="eg-toolbar">
+      <input type="search" data-sb-q placeholder="Search" aria-label="Search submissions" value="${esc(st.q)}">
+      <select data-sb-platform aria-label="Platform">${opt('', 'All platforms', st.platform)}${Object.keys(PLATFORM).map((k) => opt(k, PLATFORM[k], st.platform)).join('')}</select>
+      <select data-sb-status aria-label="Status">${opt('', 'Any status', st.status)}${opt('open', 'Open', st.status)}${opt('action', 'Your move', st.status)}${BOARD.map((b) => opt(b[0], b[1], st.status)).join('')}</select>
       <span class="eg-spacer"></span><span class="eg-count" data-sb-count>${shown} of ${total}</span>
     </div>`;
   }
