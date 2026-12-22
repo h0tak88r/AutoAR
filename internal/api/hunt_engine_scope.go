@@ -694,7 +694,13 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 			// No engine rule matches a wildcard in the middle, so nothing under it
 			// is granted: the operator approves each host.
 			if _, parent, ok := strings.Cut(h[strings.LastIndex(h, "*"):], "."); ok && db.NormalizeCatalogHost(parent) != "" {
-				rule("allow", "domain_suffix", db.NormalizeCatalogHost(parent), "covers "+h+" (AutoAR)")
+				kind, pattern := "domain_suffix", db.NormalizeCatalogHost(parent)
+				if p.lists(pattern) {
+					// That rule would make the scope guard open all below a host
+					// that is listed alone (buildScopePolicy in artex/server).
+					kind, pattern = "fuzzy_domain", "."+pattern
+				}
+				rule("allow", kind, pattern, "covers "+h+" (AutoAR)")
 			}
 			words = append(words, "Of the hosts under this pattern only the ones that match it are in scope: "+h)
 		case h == "", noDomain(h, a, note):

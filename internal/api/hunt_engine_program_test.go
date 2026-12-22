@@ -252,4 +252,10 @@ func TestHuntWildcardInsideAName(t *testing.T) {
 	if s := fmt.Sprint(rules, grants); strings.Contains(s, "api-mid.example") {
 		t.Errorf("the engine may reach another domain: %s", s)
 	}
+	// With "mid.example" listed too, an allow rule for all below it would open all of that.
+	p.In = append(p.In, db.ProgramScopeAsset{Asset: "mid.example", InScope: true})
+	rules, _, _ = p.engineScope()
+	if s := fmt.Sprint(rules); strings.Contains(s, "domain_suffix") || !strings.Contains(s, "fuzzy_domain .mid.example") {
+		t.Errorf("the engine may reach all below mid.example: %s", s)
+	}
 }

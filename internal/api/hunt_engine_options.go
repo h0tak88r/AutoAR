@@ -121,7 +121,12 @@ func (p *huntProgram) checkWithEngine(in huntTaskOptions, get func(path string, 
 // scope. Such an entry opens everything below the domain too, except below a host that
 // the program lists alone (buildScopePolicy in artex/server/scopeguard.go).
 func (p *huntProgram) opens(domain string) bool {
-	return p.verdict(domain) == "in" && p.verdict("*."+domain) == "in" || slices.ContainsFunc(p.In, func(a db.ProgramScopeAsset) bool {
+	return p.lists(domain) || p.verdict(domain) == "in" && p.verdict("*."+domain) == "in"
+}
+
+// lists reports whether the domain is an entry of the program's scope, alone or as "*.domain".
+func (p *huntProgram) lists(domain string) bool {
+	return slices.ContainsFunc(p.In, func(a db.ProgramScopeAsset) bool {
 		host, _, _, mid := huntAssetHost(a.Asset)
 		return host == domain && !mid && huntAssetIsWeb(a)
 	})
