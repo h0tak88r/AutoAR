@@ -583,7 +583,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
               src={`data:image/jpeg;base64,${frame}`}
               draggable={false}
               className="block h-auto w-full select-none"
-              style={{ aspectRatio: `${status.width} / ${status.height}` }}
+              style={{ aspectRatio: `auto ${status.width} / ${status.height}` }} // auto: the picture's own shape
               onMouseDown={onMouseDown}
               onMouseUp={onMouseUp}
               onMouseMove={onMouseMove}
