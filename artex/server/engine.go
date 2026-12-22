@@ -979,7 +979,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
 		})
 	}
-	workers := e.m.Workers()
+	workers := e.m.taskWorkers(t)
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()

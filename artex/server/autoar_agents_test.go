@@ -277,3 +277,32 @@ func TestWorkingAgentsOrder(t *testing.T) {
 		}
 	}
 }
+
+// A hunt can ask for its own number of workers; without one the setting counts.
+func TestCreateTaskWorkers(t *testing.T) {
+	g := newGateServer(t)
+	before := g.m.Workers()
+	if err := g.m.SetWorkers(4); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.SetWorkers(before) })
+	for field, want := range map[string]int{`,"workers":1`: 1, ``: 4} {
+		code, body := g.do(t, "POST", "/api/tasks", `{"description":"workers","goal":"`+gateTestGoal+`"`+field+`}`)
+		id, _ := body["id"].(string)
+		if code != 201 || id == "" {
+			t.Fatalf("create %q: %d %v", field, code, body)
+		}
+		g.cleanupTask(t, id)
+		n, _ := strconv.ParseInt(id, 10, 64)
+		stored, err := g.m.pg.GetTask(n) // as after a restart
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := g.m.taskWorkers(g.m.taskFromPG(stored)); got != want {
+			t.Errorf("create %q: %d workers, want %d", field, got, want)
+		}
+	}
+	if code, _ := g.do(t, "POST", "/api/tasks", `{"description":"workers","goal":"`+gateTestGoal+`","workers":21}`); code != 400 {
+		t.Errorf("21 workers = %d, want 400", code)
+	}
+}
