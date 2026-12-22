@@ -5,7 +5,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../..');
-const thirdParty = /^internal\/api\/ui\/(?:apk|ipa)auditor\/lib\/|^internal\/api\/ui\/vendor\//;
+const thirdParty = /^artex\/|^internal\/api\/ui\/(?:apk|ipa)auditor\/lib\/|^internal\/api\/ui\/vendor\//;
 // Extended_Pictographic covers emoji-style text symbols as well as colour
 // emoji. Emoji_Presentation and Regional_Indicator catch the remaining pictographs.
 // Copyright/trademark signs are legal text, not decorative emoji.

@@ -118,7 +118,7 @@ func TestSubmissionsSyncAllPlatforms(t *testing.T) {
 func TestSubmissionsListHidesBountyFromMembers(t *testing.T) {
 	withSubmissionFakes(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 500) },
 		func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 500) }, nil)
-	if _, err := db.UpsertPlatformSubmissions([]db.PlatformSubmission{{Platform: "h1", ReportID: "1", Title: "t", State: "resolved", Bounty: 900, Currency: "USD", SubmittedAt: 5}}); err != nil {
+	if _, err := db.UpsertPlatformSubmissions([]db.PlatformSubmission{{Platform: "h1", ReportID: "1", Title: "t", State: "resolved", Bounty: 918273645, Currency: "USD", SubmittedAt: 5}}); err != nil {
 		t.Fatal(err)
 	}
 	gin.SetMode(gin.TestMode)
@@ -136,7 +136,7 @@ func TestSubmissionsListHidesBountyFromMembers(t *testing.T) {
 			t.Fatalf("%s: %s", role, w.Body.String())
 		}
 		admin := role == "admin"
-		if out.ShowBounty != admin || (out.Items[0].Bounty == 900) != admin || strings.Contains(w.Body.String(), "900") != admin {
+		if out.ShowBounty != admin || (out.Items[0].Bounty == 918273645) != admin || strings.Contains(w.Body.String(), "918273645") != admin {
 			t.Errorf("%s sees bounty=%v show=%v; members must not see amounts", role, out.Items[0].Bounty, out.ShowBounty)
 		}
 	}
