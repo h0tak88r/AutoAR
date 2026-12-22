@@ -1047,6 +1047,11 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if host == "" {
 		return fmt.Errorf("egress denied: URL %q has no host", rawURL)
 	}
+	if p.BlockedURL != nil {
+		if why, hit := p.BlockedURL(rawURL); hit {
+			return fmt.Errorf("egress denied: the address %s is %s", u.Path, why)
+		}
+	}
 	// Literal IP target: blocked by a deny rule, otherwise allowed ONLY if
 	// explicitly in ScopeCIDRs.
 	if addr, err := netip.ParseAddr(host); err == nil {

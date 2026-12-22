@@ -251,11 +251,6 @@ func (s *Server) checkRaw(ctx context.Context, o scopeguard.Owner, p *sandbox.Eg
 	if err := p.CheckURL(ctx, rawURL); err != nil {
 		return err
 	}
-	if p.BlockedURL != nil {
-		if why, hit := p.BlockedURL(rawURL); hit {
-			return fmt.Errorf("egress denied: the address %s is %s", u.Path, why)
-		}
-	}
 	if named := (&url.URL{Host: h.Get("Host")}).Hostname(); !strings.EqualFold(named, u.Hostname()) && publicName(named) {
 		if err := p.CheckName(ctx, named, sandbox.AnyPort); err != nil {
 			return fmt.Errorf("the Host header: %w", err)
