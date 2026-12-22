@@ -482,6 +482,10 @@ test('Markdown becomes headings, lists, code, tables and links', async () => {
   assert.equal(await html('| a | b |\n|---|:-:|\n| 1 | `2` |\n\n> q\n---'), '<table><thead><tr><th>a</><th>b</></></><tbody><tr><td>1</><td><code>2</></></></></><blockquote>q</><hr></>');
   assert.equal(await html('[a](https://e.example/x_(1)) and https://e.example/y. ![p](http://e.example/p.png)'), '<p><a https://e.example/x_(1)>a</> and <a https://e.example/y>https://e.example/y</>. <a http://e.example/p.png>p</></>');
   assert.equal(await html('[a](javascript:alert(1)) [b](/x) a | b'), '<p>[a](javascript:alert(1)) [b](/x) a | b</>');
+  // A target can send very long lines. They must not freeze the page: each of these took six seconds.
+  const start = Date.now();
+  assert.match(await html(`http://a${'.'.repeat(1e5)}x\n\n|a|\n|${'-'.repeat(1e5)}x`), /^<p><a http:/);
+  assert.ok(Date.now() - start < 4000, `${Date.now() - start} ms`);
 });
 
 test('comments are added and deleted, an unsent one is kept', async () => {

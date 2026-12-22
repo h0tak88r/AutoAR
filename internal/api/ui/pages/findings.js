@@ -487,7 +487,7 @@
       else if (m[4]) html += `<strong>${inline(m[4])}</strong>`;
       else if (m[5]) html += `<em>${inline(m[5])}</em>`;
       else {
-        const url = m[6].replace(/[.,;:!?)\]}*]+$/, ''); // the full stop behind a link is not part of it
+        const [url] = /^.*[^.,;:!?)\]}*]/.exec(m[6]); // the full stop behind a link is not part of it
         html += link(url) + esc(m[6].slice(url.length));
       }
     }
@@ -499,7 +499,7 @@
   const QUOTE = /^ {0,3}> ?/;
   const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
   const ROW = /\|/;
-  const TABLE = /^[\s:|-]*-[\s:|-]*$/; // the line under the head of a table
+  const TABLE = /^(?=.*-)[\s:|-]+$/; // the line under the head of a table
 
   function markdown(text) {
     const lines = String(text || '').split(/\r\n?|\n/);
