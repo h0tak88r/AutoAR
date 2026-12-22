@@ -206,14 +206,12 @@ for a script tag. There is nothing to install. If a DNSLog server is set in the 
 ## What comes back to AutoAR
 
 Every minute AutoAR copies from the engine: findings into Findings, what the workers tested into Coverage, and keys a
-target leaked into Found Secrets, which the page **Leaked keys** shows (admin only). There is one row per value and host,
-and it says what the value opens, or that nobody tried. When a hunt waits for an answer or an approval, it sends one
-notification in the app and on the monitoring channel.
+target leaked into Found Secrets. There is one row per value and host, and it says what the value opens, or that nobody
+tried. When a hunt waits for an answer or an approval, it sends one notification in the app and on the monitoring channel.
 
-**Leaked keys** lists what opens something first, then what nobody tried, then the rest. Values are masked. Reveal and Copy
-read one value, which the audit log records; the value goes away when you leave the page. The first time a hunt shows that
-a key opens something, AutoAR says so once in the app and on the monitoring channel, without the value. Members see
-neither the page nor that notice.
+The first time a hunt shows that a leaked key opens something, AutoAR says so once in the app and on the monitoring
+channel, without the value. Members do not see that notice. The values are read with the MCP tool `found_secrets` and an
+admin token: `action=list` shows them masked, `action=reveal` returns one, and the audit log records it.
 
 A hunt asks you only for what a person alone has: the code of a second factor, or the session cookie after you signed in
 yourself where a captcha or a single sign-on stands in the way. It asks once per host and goes on with everything else

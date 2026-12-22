@@ -7,10 +7,14 @@ package api
 // internal/db/hunt_loot.go (found secrets) for the model.
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
@@ -314,6 +318,84 @@ type foundSecretRow struct {
 	Seen        int    `json:"seen"`
 	FirstSeen   int64  `json:"first_seen"`
 	UpdatedAt   int64  `json:"updated_at"`
+}
+
+// foundSecretShort is the length under which a value can be an ordinary word.
+const foundSecretShort = 6
+
+// foundSecretMask stands where a text repeats the value.
+const foundSecretMask = "<the value>"
+
+var percentEscapeRE = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+// foundSecretForms returns the value as texts repeat it: as is, inside a JSON
+// string, and URL-encoded as Go, a browser and .NET (%2f) do it.
+func foundSecretForms(value string) []string {
+	inJSON, _ := json.Marshal(value)
+	query := url.QueryEscape(value)
+	component := strings.ReplaceAll(query, "+", "%20")
+	browser := strings.NewReplacer("%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(component)
+	forms := []string{value, strings.Trim(string(inJSON), `"`)}
+	for _, f := range []string{query, component, browser, url.PathEscape(value)} {
+		forms = append(forms, f, percentEscapeRE.ReplaceAllStringFunc(f, strings.ToLower))
+	}
+	return forms
+}
+
+// hideFoundSecret replaces a value wherever text repeats it; a short one only as
+// a whole word. A text of limit characters was cut there, so a piece of the value
+// at its end goes too.
+func hideFoundSecret(value, text string, limit int) string {
+	if value == "" || text == "" {
+		return text
+	}
+	if len(value) < foundSecretShort {
+		word := regexp.MustCompile(`\w`)
+		expr := regexp.QuoteMeta(value)
+		if word.MatchString(value[:1]) {
+			expr = `\b` + expr
+		}
+		if word.MatchString(value[len(value)-1:]) {
+			expr += `\b`
+		}
+		return regexp.MustCompile(expr).ReplaceAllLiteralString(text, foundSecretMask)
+	}
+	forms := foundSecretForms(value)
+	var pairs []string
+	for _, f := range forms {
+		pairs = append(pairs, f, foundSecretMask)
+	}
+	out := strings.NewReplacer(pairs...).Replace(text)
+	if utf8.RuneCountInString(text) < limit {
+		return out
+	}
+	piece := 0
+	for _, f := range forms {
+		for n := min(len(f), len(out)); n > piece && n >= foundSecretShort; n-- {
+			if strings.HasSuffix(out, f[:n]) {
+				piece = n
+			}
+		}
+	}
+	if piece > 0 {
+		out = out[:len(out)-piece] + foundSecretMask
+	}
+	return out
+}
+
+// unhideFoundSecret puts back what a list hid in the stored text, in an edit that
+// started from the shown one. Without room for the value the mask stays.
+func unhideFoundSecret(value, stored, shown string, edit *string, limit int) {
+	if edit == nil || shown == stored {
+		return
+	}
+	full := strings.ReplaceAll(*edit, foundSecretMask, value)
+	if before, after, whole := strings.Cut(*edit, shown); whole {
+		full = before + stored + after
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(full)) <= limit {
+		*edit = full
+	}
 }
 
 func redactFoundSecret(s *db.FoundSecret) foundSecretRow {

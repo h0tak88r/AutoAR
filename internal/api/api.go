@@ -661,11 +661,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
 		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
-		// Leaked keys: what hunts and MCP clients put into Found Secrets.
-		apiGroup.GET("/found-secrets", requireAdmin(), apiListFoundSecrets)
-		apiGroup.GET("/found-secrets/:id/reveal", requireAdmin(), apiRevealFoundSecret)
-		apiGroup.PATCH("/found-secrets/:id", requireAdmin(), apiUpdateFoundSecret)
-		apiGroup.DELETE("/found-secrets/:id", requireAdmin(), apiDeleteFoundSecret)
 
 		registerAnnouncementRoutes(apiGroup)
 

@@ -496,11 +496,7 @@ func TestHuntKeyThatOpensSomethingIsToldOnce(t *testing.T) {
 	if len(app) != 1 || len(ch) != 1 {
 		t.Fatalf("a key opens something: %d notices, %d messages, want 1 and 1", len(app), len(ch))
 	}
-	row, err := db.FoundSecretOnHost("shop.example", key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := "/leaked-keys?id=" + strconv.FormatInt(row.ID, 10)
+	const link = "/hunts/function/tasks/detail/?id=7"
 	if n := app[0]; n.Kind != "leaked_key" || n.Link != link || !strings.Contains(n.Body, "shop.example") || !strings.Contains(n.Body, "Reads the orders of the shop") {
 		t.Errorf("notice = %+v", n)
 	}
@@ -518,7 +514,7 @@ func TestHuntKeyThatOpensSomethingIsToldOnce(t *testing.T) {
 		t.Errorf("told again: %+v %q", app, ch)
 	}
 
-	// Several at once are one message.
+	// Several at once are one message. Those of one hunt lead to it.
 	many := make([]map[string]any, 0, 8)
 	for i := range 8 {
 		k := huntKey(10+i, "another-value-"+strconv.Itoa(i), "opens")
@@ -526,8 +522,13 @@ func TestHuntKeyThatOpensSomethingIsToldOnce(t *testing.T) {
 		many = append(many, k)
 	}
 	app, ch = huntKeyRound(t, e, sent, many...)
-	if len(app) != 1 || len(ch) != 1 || !strings.Contains(app[0].Title, "8 keys") || app[0].Link != "/leaked-keys" || !strings.Contains(app[0].Body, "3 more") {
+	if len(app) != 1 || len(ch) != 1 || !strings.Contains(app[0].Title, "8 keys") || app[0].Link != link || !strings.Contains(app[0].Body, "3 more") {
 		t.Errorf("8 keys at once: %+v %q", app, ch)
+	}
+	other := huntKey(21, "a-third-value-1", "opens")
+	other["task_id"] = 8
+	if app, _ = huntKeyRound(t, e, sent, huntKey(20, "a-third-value-0", "opens"), other); len(app) != 1 || app[0].Link != "/hunts" {
+		t.Errorf("keys of two hunts: %+v", app)
 	}
 }
 

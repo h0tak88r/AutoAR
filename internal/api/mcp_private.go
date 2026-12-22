@@ -215,8 +215,8 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 // platform credentials and the keys targets leaked are the admin's.
 var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", leakedKeyNotifKind}
 
-// notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts,
-// keys and other pages have an id of their own.
+// notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts
+// and other pages have an id of their own.
 var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)/?\?(?:[^#]*&)?id=(\d+)`)
 
 // notificationsFor is the notification feed of an admin or a member, for the

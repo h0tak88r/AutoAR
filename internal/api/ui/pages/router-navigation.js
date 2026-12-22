@@ -2,12 +2,12 @@
  function navigateTo(view, opts) {
  opts = opts || {};
  const state = window.state;
- // Admin-only views (MEMBER_HIDDEN_VIEWS: Settings, Money, Leaked keys): keep
+ // Admin-only views (MEMBER_HIDDEN_VIEWS: Settings, Money Management): keep
  // non-admins out even via a programmatic navigate or a deep link (the backend
  // also 403s the endpoints — this is the UX half). An unknown identity counts
  // as a member. Settings is admin-only; members are redirected to overview.
  const isAdmin = !!(state._me && state._me.role === 'admin');
- const memberHidden = window.MEMBER_HIDDEN_VIEWS || ['money', 'settings', 'leaked-keys'];
+ const memberHidden = window.MEMBER_HIDDEN_VIEWS || ['money', 'settings'];
  if (memberHidden.includes(view) && !isAdmin) {
  if (typeof window.showToast === 'function') window.showToast('error', 'Admins only', 'That section is restricted to administrators.');
  view = 'overview';
@@ -22,9 +22,7 @@
  const target = window.pathForView ? window.pathForView(view) : '/ui';
  // Inside /hunts the frame's own history moves the address, not this.
  const here = view === 'hunt-engine' && window.viewForPath(location.pathname) === view;
- // /leaked-keys?id=2 shows one key; the menu entry opens them all.
- const oneKey = view === 'leaked-keys' && !!location.search && !opts.fromAddress;
- if (!here && (location.pathname !== target || oneKey)) {
+ if (!here && location.pathname !== target) {
  try { history.pushState({ view }, '', target); } catch (e) { /* ignore */ }
  }
  }
@@ -68,7 +66,6 @@
  }
 
  if (view !== 'hunt-engine' && window.HuntEnginePage) window.HuntEnginePage.leave();
- if (view !== 'leaked-keys' && window.LeakedKeysPage) window.LeakedKeysPage.leave();
 
  // Reset group-head "contains the active view" markers; recomputed in the loop below.
  document.querySelectorAll('.nav-group-head').forEach((h) => h.classList.remove('has-active-child'));

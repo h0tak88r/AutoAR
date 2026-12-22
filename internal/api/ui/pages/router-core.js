@@ -14,7 +14,7 @@
  subdomains: '/subdomains', targets: '/targets', programs: '/programs',
  'cve-radar': '/cve-radar', 'findings': '/findings', 'ports': '/ports', keyhacks: '/keyhacks', r2: '/r2',
  settings: '/settings', 'report-templates': '/report-templates', money: '/money', tasks: '/tasks', coverage: '/coverage', 'blind-xss': '/blind-xss',
- announcements: '/announcements', 'leaked-keys': '/leaked-keys',
+ announcements: '/announcements',
  };
  // The hunt engine's pages are /hunts + the engine's own path (pages/hunt-engine.js).
  function pathForView(view) {
@@ -26,7 +26,7 @@
  const p = String(pathname || '/').replace(/\/+$/, '').replace(/^\/ui(?=\/)/, '') || '/';
  if (p === '/' || p === '/ui') return 'overview';
  if (p === '/hunts' || p.startsWith('/hunts/')) return 'hunt-engine';
- if (['/hunt', '/hunt-runs', '/graph'].includes(p)) return 'hunt-engine'; // the old Hunt Runs pages (/ui/hunt, /ui/graph)
+ if (['/hunt', '/hunt-runs', '/graph', '/leaked-keys'].includes(p)) return 'hunt-engine'; // pages that are gone: Hunt Runs (/ui/hunt, /ui/graph), Leaked keys
  if (p === '/triage') return 'findings'; // AI Triage merged into Findings
  if (p === '/credentials') return 'programs'; // Credentials merged into Programs (v4.88.0)
  if (p === '/program-lookup') { window.__programsOpenTab = 'lookup'; return 'programs'; } // Program Lookup merged into Programs
@@ -48,7 +48,6 @@
  state.scanDetailId = scanId;
  state.view = 'scan-detail';
  if (window.HuntEnginePage) window.HuntEnginePage.leave();
- if (window.LeakedKeysPage) window.LeakedKeysPage.leave();
  (window.VIEWS || []).forEach((v) => {
  document.getElementById(`view-${v}`)?.classList.remove('active');
  document.getElementById(`nav-${v}`)?.classList.remove('active');

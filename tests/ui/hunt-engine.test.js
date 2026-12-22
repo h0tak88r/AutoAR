@@ -166,7 +166,7 @@ test('a shared link opens that engine page', async () => {
 });
 
 test('/hunts alone and old links open the hunts list', async () => {
-  for (const url of ['/hunts', '/hunts/', '/hunt-runs', '/ui/hunt/?run=run_1']) {
+  for (const url of ['/hunts', '/hunts/', '/hunt-runs', '/ui/hunt/?run=run_1', '/leaked-keys?id=2']) {
     const h = await opened({ url });
     assert.equal(h.address(), '/hunts/function/tasks/', url);
     assert.equal(h.pushes.length, 0, 'the old address does not stay in the history');
@@ -300,7 +300,7 @@ test('the router knows /hunts and everything below it', () => {
   assert.equal(h.window.viewForPath('/hunts'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/hunts/function/tasks/detail/'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/huntsman'), null);
-  for (const old of ['/hunt-runs', '/ui/hunt', '/ui/hunt/', '/ui/graph/']) assert.equal(h.window.viewForPath(old), 'hunt-engine', old);
+  for (const old of ['/hunt-runs', '/ui/hunt', '/ui/hunt/', '/ui/graph/', '/leaked-keys']) assert.equal(h.window.viewForPath(old), 'hunt-engine', old);
   // Links in search results and notifications start with /ui.
   assert.equal(h.window.viewForPath('/ui/findings'), 'findings');
   assert.equal(h.window.viewForPath('/ui/cve-radar/'), 'cve-radar');
