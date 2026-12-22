@@ -227,7 +227,7 @@ test('a shared link opens that engine page', async () => {
 // As the engine writes them into notifications and the answers of its chat bot.
 test('links in messages open their page', async () => {
   for (const [link, item] of [['/function/tasks/detail?id=3', 'Hunts'], ['/function/findings/detail?id=5', 'Hunt findings'],
-    ['/system/intercept/approvals', 'Approvals']]) {
+    ['/system/intercept/approvals', 'Approval Records']]) {
     const h = await opened({ url: `/hunts${link}` });
     assert.deepEqual(h.loads, [`/hunt${link}`]);
     assert.equal(h.address(), `/hunts${link}`);

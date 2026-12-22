@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -32,7 +33,11 @@ import (
 //
 // Older kernels do not know the owner of a Multipath TCP connection, so a new
 // connection that belongs to nobody is rejected.
-func ruleset(cfg Config) string {
+//
+// With zones, DNS lookups of agents are tracked apart from all others. The kernel
+// remembers for 30 seconds where it redirected a source port, and a lookup of the
+// engine that got the same port would follow it into the hunt and be refused.
+func ruleset(cfg Config, zones bool) string {
 	var slots, same strings.Builder
 	for p := firstSlot; p <= lastSlot; p++ {
 		if p > firstSlot {
@@ -48,11 +53,20 @@ func ruleset(cfg Config) string {
 			engine = append(engine, fmt.Sprint(p))
 		}
 	}
+	apart := ""
+	if zones {
+		apart = `
+	chain raw_output {
+		type filter hook output priority -300; policy accept;
+		meta skuid { $UIDS } udp dport 53 ct zone set 1
+		meta skuid != { $UIDS } udp sport $RANGE ct zone set 1
+	}`
+	}
 	return strings.NewReplacer("$UIDS", fmt.Sprintf("%d, %d-%d", cfg.UID, firstUID, lastUID), "$SLOTS", slots.String(), "$SAME", same.String(),
 		"$RANGE", engine[0], "$ENGINE", strings.Join(engine, ", ")).Replace(`
 add table inet artex_scope
 delete table inet artex_scope
-table inet artex_scope {
+table inet artex_scope {` + apart + `
 	map slots {
 		type gid : inet_service
 		elements = { $SLOTS }
@@ -107,19 +121,31 @@ func installFirewall(cfg Config) error {
 	if err != nil {
 		return errors.New("the nft program is missing (package nftables)")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, nft, "-f", "-")
-	c.Stdin = strings.NewReader(ruleset(cfg))
-	out, err := c.CombinedOutput()
+	first, err := loadRules(nft, ruleset(cfg, true))
 	if err == nil {
 		return nil
 	}
-	first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	if strings.Contains(first, "Operation not permitted") {
 		return errors.New("the container may not set its own firewall rules: it needs the capability NET_ADMIN (cap_add in docker-compose.yml)")
 	}
-	return fmt.Errorf("nft refused the firewall rules (Linux 5.2 or newer with nftables is needed): %s", clip(first, 300))
+	// A kernel may be built without zones (CONFIG_NF_CONNTRACK_ZONES).
+	if first, err = loadRules(nft, ruleset(cfg, false)); err != nil {
+		return fmt.Errorf("nft refused the firewall rules (Linux 5.2 or newer with nftables is needed): %s", clip(first, 300))
+	}
+	log.Printf("[scopeguard] this kernel has no connection tracking zones: while a hunt makes many DNS lookups, some of the engine's own can fail")
+	return nil
+}
+
+// loadRules replaces the table in one transaction. When nft refuses it, it returns
+// the first line of the reason.
+func loadRules(nft, rules string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, nft, "-f", "-")
+	c.Stdin = strings.NewReader(rules)
+	out, err := c.CombinedOutput()
+	first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	return first, err
 }
 
 // linkSlots lets two slots of the same hunt reach each other's servers.

@@ -19,6 +19,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Sign-in** (`server/autoar_identity.go`): only requests signed by AutoAR are accepted. The password login answers 404.
 - **Roles** (`server/perm`, `server/autoar_members.go`): a third permission, `Admin`, covers configuration, stored secrets, and code or
   network access outside a task. Passwords of test accounts are masked in every answer to a member.
+- **Menu** (`web/src/components/layout`): all 23 pages of the original are entries of AutoAR's own menu; what is left at the top of a
+  page is the company, the search and the language.
+- **Typed keys** (`server/autoar_typed_keys.go`): a key an admin types into a tool, a skill or a prompt is shown to members as
+  `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. Summaries and approvals use the default model. The Dreamer
   uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). A task that starts gets the status `running` (`server/goals.go`):
@@ -63,6 +67,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   on every request of a task.
 - **Pace** (`egress/pace.go`): a burst passes without jitter, for race tests.
 - **Rewrite rules and hooks** (`traffic/rewrite_flow.go`): a request they changed has to be in scope once more before it leaves.
+- **DNS** (`scopeguard/firewall_linux.go`): lookups of agents are tracked apart from the engine's own, so many of them in a hunt do not
+  make the engine's fail.
 - **Ghidra and the world model** (`server/scopeguard.go`): their addresses are closed to every scope.
 - **bbot** (`Dockerfile`): the programs of its modules are linked into the home of the user who starts it, screenshots use the Chromium of
   Playwright, and the modules `legba` and `medusa`, which guess passwords, are left out.

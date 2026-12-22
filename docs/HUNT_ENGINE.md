@@ -120,8 +120,11 @@ An address you type under **Notifications** yourself stays.
 
 ## Who can see what
 
-- **Members** use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals.
-- **Admins only**: the engine's settings and stored secrets, choosing test accounts for a hunt, and the Claude plan.
+- **Members** use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals. They read
+  Agent, Skill, Tools, Interception Rules and Asset Interception without changing them; a key an admin typed there is shown
+  to them as `[hidden]`.
+- **Admins only**: LLM, MCP, Notifications, Chat bot, Logs and System Settings, every stored secret, choosing test accounts
+  for a hunt, and the Claude plan.
   Passwords of test accounts are masked for members everywhere.
 - Nobody signs in to the engine directly. It publishes no port and accepts only requests signed by AutoAR.
 
@@ -136,7 +139,7 @@ only:
 
 - hosts, wildcards and addresses the program lists as in scope, minus what it excludes. `*.example.com` does not include
   `example.com`, and `example.com` does not include `www.example.com`;
-- a host a person approved for this hunt on its Approvals page. Turbo mode approves none here. For a pattern such as
+- a host a person approved for this hunt under **Approval Records**. Turbo mode approves none here. For a pattern such as
   `api-*.example.com` you approve each host; with the target gate off nobody is asked and they stay closed;
 - the hosts in `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` (comma-separated, each with its sub-domains), for what every hunt may
   use, such as `crt.sh`. There are none by default.
@@ -317,7 +320,7 @@ start after v7.0.0 also puts back what that version had changed in ARTEX's agent
 |---|---|
 | The page says that Hunt is not set up | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
 | `cannot start task: the scope guard ... could not be set up` | Take the `cap_add` list of the current `docker-compose.yml` and recreate the container. The message says what is missing |
-| A host you own is refused as out of scope | Add it to the program's scope, approve it on the hunt's Approvals page, or list it in `AUTOAR_HUNT_ALLOW_HOSTS` |
+| A host you own is refused as out of scope | Add it to the program's scope, approve it under **Approval Records**, or list it in `AUTOAR_HUNT_ALLOW_HOSTS` |
 | `all 6 browsers are in use by other workers` | Use fewer workers, or raise `AUTOAR_HUNT_MAX_BROWSERS` and the memory limit |
 | `AUTOAR_HUNT_SECRET is missing or shorter than 32 characters` | Set it in `.env` and recreate both containers |
 | `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |
