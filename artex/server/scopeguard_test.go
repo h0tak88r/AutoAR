@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 )
@@ -461,5 +463,54 @@ func TestRefusedHostOfARetestIsPutToTheOperator(t *testing.T) {
 	refuse("api-4.pattern.test")
 	if n := len(asked()); n != 0 {
 		t.Errorf("%d requests after the end of the retest", n)
+	}
+}
+
+// A chat without a hunt asks a person for the hosts the guard would refuse, whatever
+// the exemption list says, and for none that it lets through.
+func TestChatAsksForWhatTheGuardRefuses(t *testing.T) {
+	t.Setenv(envScopeAllowHosts, "tools.acme.test,oast.acme.test")
+	g := newGateServer(t)
+	g.s.scopeGuard = &scopeguard.Guard{}
+	g.s.startScopeGuard()
+	t.Cleanup(func() { g.s.scopeGuard = nil; g.s.startScopeGuard() })
+	pg := g.m.pg
+	list, raw, err := pg.TargetExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.SetSetting(db.SettingTargetExemptHosts, raw) })
+	with, _ := json.Marshal(append(list, db.TargetExemption{Host: "packages.acme.test", Port: 443}))
+	if err := pg.SetSetting(db.SettingTargetExemptHosts, string(with)); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := pg.CreateConversationGated("chat", "no hunt", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteConversation(chat.ID) })
+	if p, ok, err := pg.ResolveTargetRequest(openTargetRow(t, pg, db.TargetScopeRef{ConversationID: chat.ID}, "pay.acme.test", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
+		t.Fatalf("approve: %+v %v %v", p, ok, err)
+	}
+	scope := intercept.TargetScope{ConversationID: chat.ID, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: g.m.interceptor}
+	for command, want := range map[string]string{
+		"curl https://tools.acme.test/x":                       "",
+		"curl https://abc.oast.acme.test/x":                    "",
+		"curl https://pay.acme.test/x":                         "",
+		"curl http://127.0.0.1:8000/x":                         "",
+		"curl http://localhost:8000/x":                         "",
+		"curl https://packages.acme.test/x":                    "packages.acme.test",
+		"curl https://example.com/x":                           "example.com",
+		"curl https://tools.acme.test/ https://b.example.com/": "b.example.com",
+	} {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		reqs, res := g.m.interceptor.CheckTargets(t.Context(), scope, "Bash", input)
+		got := ""
+		for _, r := range reqs {
+			got += r.Host
+		}
+		if res.Code != "" || got != want {
+			t.Errorf("%s: asks for %q %+v, want %q", command, got, res, want)
+		}
 	}
 }

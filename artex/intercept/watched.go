@@ -38,6 +38,24 @@ func (i *Interceptor) SetNetworkGuarded(f func() bool) {
 	i.mu.Unlock()
 }
 
+// SetGuardLets installs the function that tells what the scope guard lets the commands
+// of a chat reach now.
+func (i *Interceptor) SetGuardLets(f func(conversationID int64) func(host string, port int) bool) {
+	i.mu.Lock()
+	i.guardPolicy = f
+	i.mu.Unlock()
+}
+
+func (i *Interceptor) guardLets(conversationID int64) func(host string, port int) bool {
+	i.mu.RLock()
+	f := i.guardPolicy
+	i.mu.RUnlock()
+	if f == nil {
+		return func(string, int) bool { return false }
+	}
+	return f(conversationID)
+}
+
 // guardDecides reports whether the scope guard decides on the targets of a call.
 // urls tells whether it sees the addresses inside TLS as well, for the block rules
 // about a path.
