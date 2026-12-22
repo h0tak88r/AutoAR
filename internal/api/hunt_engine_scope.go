@@ -754,15 +754,18 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		h, path, w, m := huntAssetHost(a.Asset)
 		switch {
 		case m:
-			// Block on the fixed text in front of the wildcard when that cannot
-			// hit a listed host; the constraint names the pattern either way.
+			// Block on the fixed text in front of the wildcard, anywhere in a name
+			// or else at its start, when that cannot hit a listed host; the
+			// constraint names the pattern either way.
 			lead := h[:strings.Index(h, "*")]
-			hit := len(lead) < 3
-			for _, x := range append(append([]string{}, hosts...), wilds...) {
-				hit = hit || strings.Contains(x, lead)
-			}
-			if !hit {
+			inside := func(x string) bool { return strings.Contains(x, lead) }
+			starts := func(x string) bool { return strings.HasPrefix(x, lead) }
+			switch {
+			case len(lead) < 3:
+			case !slices.ContainsFunc(hosts, inside) && !slices.ContainsFunc(wilds, inside):
 				rule("block", "fuzzy_domain", lead, note)
+			case !slices.ContainsFunc(hosts, starts):
+				rule("block", "fuzzy_url", "://"+lead, note)
 			}
 		case h == "", noDomain(h, a, note):
 		case path != "":

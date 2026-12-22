@@ -411,11 +411,13 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 	}
 	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeDomains: []string{"example.com", "example.com.br"}},
 		taskRules{allow: []db.AssetInterceptRule{rule("allow", "domain_suffix", "example.com"), rule("allow", "exact_domain", "example.com.br")},
-			block: []db.AssetInterceptRule{rule("block", "fuzzy_url", "://example.com/"), rule("block", "fuzzy_url", "://example.com:")}}, nil, nil, nil)
+			block: []db.AssetInterceptRule{rule("block", "fuzzy_url", "://example.com/"), rule("block", "fuzzy_url", "://example.com:"),
+				rule("block", "fuzzy_url", "://api-")}}, nil, nil, nil) // the program excludes api-*.example.com
 	if err != nil {
 		t.Fatal(err)
 	}
-	for host, want := range map[string]bool{"example.com": false, "www.example.com": true, "example.com.br": true} {
+	for host, want := range map[string]bool{"example.com": false, "www.example.com": true, "example.com.br": true,
+		"api-9.example.com": false, "www.api-9.example.com": true} {
 		for _, port := range []int{0, 22, 443} {
 			if err := p.CheckName(t.Context(), host, port); (err == nil) != want {
 				t.Errorf("%s:%d: %v, want allowed=%v", host, port, err, want)
