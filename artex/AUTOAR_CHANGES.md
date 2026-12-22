@@ -1,6 +1,6 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/Autumn-27/artex) v0.7.2, changed on 2026-12-22 to run as the
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX) v0.7.2, changed on 2026-12-22 to run as the
 hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`).
 
 The server changes apply only when `AUTOAR_HUNT_SECRET` is set, except the scope guard. Without both the server works like
