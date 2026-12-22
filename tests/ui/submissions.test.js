@@ -117,7 +117,6 @@ test('the Findings page wires the Submissions view and loads its script first', 
   const html = read('index.html');
   assert.ok(html.indexOf('/ui/pages/submissions.js') > 0 && html.indexOf('/ui/pages/submissions.js') < html.indexOf('/ui/pages/findings.js'));
   const fx = read('pages/findings.js');
-  assert.match(fx, /data-fx-subs/);
-  assert.match(fx, /view'\) === 'submissions'/);
-  assert.match(fx, /FindingsSubmissions\.render\(box\)/);
+  assert.match(fx, /FindingsSubmissions\.render\(/);
+  assert.match(fx, /FindingsSubmissions\.count\(/);
 });

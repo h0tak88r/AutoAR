@@ -550,6 +550,8 @@ func SetupAPI() *gin.Engine {
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
 	r.GET("/hunts/*path", serveDashboardUI)
+	// One finding, opened: /findings/<id>.
+	r.GET("/findings/:id", serveDashboardUI)
 
 	// Static data files (JSON reference tables)
 	r.GET("/static/data/*filepath", serveStaticData)

@@ -1,1013 +1,608 @@
+// Findings page: one table and one opened finding. Titles, notes, reports and
+// comments come from scanned targets, hunts and platforms, so the tests feed
+// hostile text everywhere and look for what became of it. They click the
+// controls the page really writes, in the part of index.html it really has.
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const test = require('node:test');
 const vm = require('node:vm');
 
-const repoRoot = path.resolve(__dirname, '../..');
+const ui = path.resolve(__dirname, '../../internal/api/ui');
+const read = (f) => fs.readFileSync(path.join(ui, f), 'utf8');
+const shell = /<div class="view" id="view-findings">[\s\S]*?(?=<!-- \/view-findings -->)/.exec(read('index.html'))[0];
 
-// Findings (merged with AI Triage): every string on this page came from a
-// scanned target or from the model reading it. These tests feed hostile
-// payloads and assert they stay inert text, and that data-* attributes (which
-// drive CSS colour) only ever carry whitelisted values.
+// Just enough DOM: elements from HTML, found by simple selectors, with events
+// that travel up to the document.
+const VOID = /^(input|br|hr|path|circle|polyline|line|rect|img)$/;
+const plainText = (s) => s.replace(/&(lt|gt|quot|#39|#10|amp);/g, (_, n) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", '#10': '\n', amp: '&' }[n]));
+const camel = (s) => s.replace(/-(\w)/g, (_, c) => c.toUpperCase());
+const fits = (e, sel) => [...sel.matchAll(/([a-z]\w*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:not\(\[([\w-]+)\]\)/gy)]
+  .every(([, tag, id, cls, attr, value, not]) => (tag ? e.tag === tag : id ? e.attrs.id === id : cls ? e.classList.contains(cls)
+    : attr ? attr in e.attrs && (value === undefined || e.attrs[attr] === value) : !(not in e.attrs)));
 
-const EVIL = '<img src=x onerror=alert(1)>';
+class El {
+  constructor(tag, attrs = {}) {
+    Object.assign(this, { tag, attrs, kids: [], parent: null, on: {}, style: {} });
+    this.dataset = new Proxy({}, {
+      get: (_, k) => Object.entries(attrs).find(([n]) => n.startsWith('data-') && camel(n.slice(5)) === k)?.[1],
+      has: (_, k) => Object.keys(attrs).some((n) => n.startsWith('data-') && camel(n.slice(5)) === k),
+      set: (_, k, v) => { attrs[`data-${k}`] = String(v); return true; },
+    });
+    const names = () => (attrs.class || '').split(/\s+/).filter(Boolean);
+    this.classList = {
+      contains: (c) => names().includes(c),
+      toggle: (c, on = !names().includes(c)) => { attrs.class = [...names().filter((x) => x !== c), ...(on ? [c] : [])].join(' '); },
+      remove: (c) => { attrs.class = names().filter((x) => x !== c).join(' '); },
+    };
+  }
+  get id() { return this.attrs.id; }
+  get className() { return this.attrs.class; }
+  set className(v) { this.attrs.class = v; }
+  get attributes() { return Object.entries(this.attrs).map(([name, value]) => ({ name, value })); }
+  get textContent() { return this.kids.map((k) => (typeof k === 'string' ? k : k.textContent)).join(''); }
+  set textContent(v) { this.kids = [String(v)]; }
+  set innerHTML(html) {
+    this.kids = [];
+    let at = this;
+    for (const [, end, tag, attrs, text] of String(html).replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(\/?)([a-z][\w-]*)((?:[^>"]|"[^"]*")*)>|([^<]+|<)/gi)) {
+      if (text !== undefined) at.kids.push(plainText(text));
+      else if (end) at = at.parent;
+      else {
+        const e = at.add(new El(tag, Object.fromEntries([...attrs.matchAll(/([^\s="/]+)(?:="([^"]*)")?/g)].map(([, k, v = '']) => [k, plainText(v)]))));
+        if (!VOID.test(tag)) at = e;
+      }
+    }
+    assert.equal(at, this, `tags do not match up in: ${html}`);
+  }
+  get value() {
+    if (this.set !== undefined) return this.set;
+    if (this.tag === 'textarea') return this.textContent;
+    if (this.tag !== 'select') return this.attrs.value || '';
+    const all = this.querySelectorAll('option');
+    const cur = all.find((o) => 'selected' in o.attrs) || all[0];
+    return cur ? cur.attrs.value ?? cur.textContent : '';
+  }
+  set value(v) { this.set = String(v); }
+  add(kid) { kid.parent = this; this.kids.push(kid); return kid; }
+  appendChild(kid) { return this.add(kid); }
+  replaceChildren(...kids) { this.kids = []; kids.forEach((k) => this.add(k)); }
+  remove() { this.parent.kids = this.parent.kids.filter((k) => k !== this); this.parent = null; }
+  get isConnected() { return !!this.closest('body'); }
+  all() { return this.kids.filter((k) => typeof k !== 'string').flatMap((k) => [k, ...k.all()]); }
+  matches(sel) {
+    return sel.split(',').some((one) => {
+      const parts = one.trim().split(/\s+/);
+      if (!fits(this, parts.pop())) return false;
+      let up = this.parent;
+      while (parts.length && up) { if (fits(up, parts.at(-1))) parts.pop(); up = up.parent; }
+      return !parts.length;
+    });
+  }
+  querySelectorAll(sel) { return this.all().filter((e) => e.matches(sel)); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  closest(sel) { return this.matches(sel) ? this : this.parent && this.parent.closest(sel); }
+  contains(e) { return e === this || this.all().includes(e); }
+  addEventListener(type, fn) { (this.on[type] ||= []).push(fn); }
+  focus() { El.document.activeElement = this; }
+  blur() { El.document.activeElement = null; }
+  scrollIntoView() {}
+}
+for (const name of ['hidden', 'disabled', 'checked', 'open', 'inert']) {
+  Object.defineProperty(El.prototype, name, { get() { return name in this.attrs; }, set(on) { if (on) this.attrs[name] = ''; else delete this.attrs[name]; } });
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 2));
+const FACETS = { total: 15, stages: { not_reviewed: 9, reportable: 4, reported: 1200, not_reportable: 7 }, no_program: 2, programs: [{ platform: 'h1', program: 'acme', count: 3 }, { platform: 'ywh', program: 'acme shop', count: 1 }] };
+const STATUS = { not_reviewed: 'discovered', reportable: 'validated', reported: 'submitted', not_reportable: 'rejected' };
+const finding = (over = {}) => ({ id: 5, title: 'IDOR in orders', host: 'app.example.com', program: 'acme', platform: 'h1', severity: 'medium', status: 'discovered', first_seen: 1766361600, ...over });
+
+// page opens the Findings page over a pretend server. answers replaces the
+// answer of a call ("POST /api/findings/5/notify"); an Error is thrown.
+async function page({ items = [finding()], at = '/findings', answers = {}, comments = [], collabs = {}, stored = {} } = {}) {
+  const document = Object.assign(new El('document'), { getElementById: (id) => document.all().find((e) => e.attrs.id === id) || null, createElement: (tag) => new El(tag), activeElement: null });
+  document.removeEventListener = (type, fn) => { document.on[type] = document.on[type].filter((f) => f !== fn); };
+  document.body = document.add(new El('body'));
+  El.document = document;
+  document.body.innerHTML = shell;
+  const view = document.getElementById('view-findings');
+  view.classList.toggle('active', true);
+
+  const calls = [];
+  const toasts = [];
+  const went = [];
+  const timers = [];
+  const asked = [];
+  const answer = (call, url, body) => {
+    if (call in answers) return typeof answers[call] === 'function' ? answers[call](body) : answers[call];
+    if (url.startsWith('/api/findings?')) return { findings: items, total: items.length, facets: FACETS, collabs: 3 };
+    if (url === '/api/findings/collabs') return collabs;
+    const [, id, what] = /^\/api\/findings\/(\d+)(?:\/(\w+))?/.exec(url) || [];
+    const f = items.find((x) => x.id === Number(id));
+    if (id && !f) return new Error('finding not found');
+    if (what === 'comments') return call.startsWith('GET') ? { comments } : {};
+    if (what === 'stage') return { finding: Object.assign(f, { status: STATUS[body.stage], ai: null }) };
+    if (id && call.startsWith('PATCH')) return { finding: Object.assign(f, body) };
+    return id && !what ? { finding: { ...f } } : {};
+  };
+  const api = (method) => async (url, body) => {
+    const sent = body && JSON.parse(JSON.stringify(body));
+    calls.push(sent ? [`${method} ${url}`, sent] : `${method} ${url}`);
+    const a = answer(`${method} ${url}`, url, sent);
+    if (a instanceof Error) throw a;
+    return a;
+  };
+  const [pathname, search = ''] = at.split('?');
+  const location = { pathname, search: search && `?${search}` };
+  const goTo = (url) => { [location.pathname, location.search] = [url.split('?')[0], url.includes('?') ? `?${url.split('?')[1]}` : '']; };
+  const history = {
+    state: null,
+    pushState: (s, _, url) => { history.state = s; went.push(`push ${url}`); goTo(url); },
+    replaceState: (s, _, url) => { history.state = s; went.push(`replace ${url}`); goTo(url); },
+    back: () => { history.state = null; went.push('back'); goTo('/findings'); return window.loadFindingsPage(); },
+  };
+  const window = {
+    apiFetch: api('GET'), apiPost: api('POST'), apiPatch: api('PATCH'), apiDelete: api('DELETE'),
+    showToast: (...a) => toasts.push(a.join(' | ')), copyToClipboard: async (t) => { went.push(`copy ${t}`); },
+    navigateTo: (v) => { went.push(v); goTo('/findings'); return window.loadFindingsPage(); }, openScanResultsPage: (id) => went.push(`scan ${id}`),
+    HuntEnginePage: { open: (p) => went.push(`hunt ${p}`) },
+    FindingsSubmissions: { render: (box) => { box.innerHTML = '<p>Submissions here</p>'; }, count: async () => 140 },
+  };
+  class FormData {
+    constructor(form) { this.form = form; }
+    getAll(name) { return this.form.querySelectorAll(`[name="${name}"]`).filter((e) => e.attrs.type !== 'checkbox' || e.checked).map((e) => e.value || (e.checked ? 'on' : '')); }
+    get(name) { return this.getAll(name)[0]; }
+  }
+  const ctx = vm.createContext({ window, document, location, history, FormData, URLSearchParams, console, CSS: { escape: (v) => v, supports: () => true },
+    localStorage: { getItem: (k) => stored[k] ?? null, setItem: (k, v) => { stored[k] = v; } }, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {} });
+  for (const f of ['html-escape.js', 'ui-helpers.js', 'findings.js']) vm.runInContext(read(`pages/${f}`), ctx, { filename: f });
+  window.esc = window.esc || window.HtmlEscapePage.esc;
+  Object.assign(window, { timeAgo: () => '2h ago', uiConfirm: async (q) => { asked.push(q); return p.confirm; } });
+
+  const fire = async (target, type, more = {}) => {
+    const e = { type, target, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...more };
+    for (let el = target; el && !e.stopped; el = el.parent) for (const fn of el.on[type] || []) await fn(e);
+    await settle();
+    return e;
+  };
+  const $ = (sel) => { const e = document.querySelector(sel); assert.ok(e, `${sel} is on the page`); return e; };
+  const p = {
+    window, document, calls, toasts, went, timers, asked, stored, $, fire, confirm: true,
+    $$: (sel) => document.querySelectorAll(sel),
+    text: (sel) => $(sel).textContent.replace(/\s+/g, ' ').trim(),
+    click: (sel, more) => fire($(sel), 'click', more),
+    pick: (sel, value) => { $(sel).value = value; return fire($(sel), 'change'); },
+    type: async (sel, value) => { $(sel).value = value; await fire($(sel), 'input'); return fire($(sel), 'change'); },
+    submit: () => fire($('.ff-dialog'), 'submit'),
+    fill: (values) => { for (const [k, v] of Object.entries(values)) $(`.ff-dialog [name="${k}"]`).value = v; },
+    sent: (start) => calls.filter((c) => (Array.isArray(c) ? c[0] : c).startsWith(start)),
+    lists: () => calls.filter((c) => typeof c === 'string' && c.startsWith('GET /api/findings?')).map((c) => Object.fromEntries(new URLSearchParams(c.split('?')[1]))),
+  };
+  await window.loadFindingsPage();
+  await settle();
+  return p;
+}
+const TAGS = /^(div|span|a|b|p|h1|h2|h3|h4|h5|h6|table|thead|tbody|tr|th|td|button|select|option|datalist|input|label|textarea|form|details|summary|aside|header|section|article|nav|svg|path|circle|polyline|line|rect|pre|code|strong|em|ul|ol|li|br|hr|blockquote)$/;
+function inert({ document }) {
+  for (const e of document.body.all()) {
+    assert.match(e.tag, TAGS, 'an element came out of the text');
+    for (const [k, v] of Object.entries(e.attrs)) {
+      assert.doesNotMatch(k, /^on/i, `${k} came out of the text`);
+      if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$)/);
+      if (k === 'data-sev') assert.match(v, /^(critical|high|medium|low|info|)$/);
+      if (k === 'data-stage') assert.match(v, /^(not_reviewed|reportable|reported|not_reportable)$/);
+    }
+  }
+}
+
+const EVIL = '"><img src=x onerror=alert(1)><script>alert(2)</script>';
 const HOSTILE = {
-  id: 7,
-  title: `${EVIL} Evil <b>bold</b>`,
-  host: 'x.example',
-  matched_at: 'https://x.example/"><script>alert(2)</script>',
-  module: '"><svg onload=alert(3)>',
-  template_id: EVIL,
-  cve: EVIL,
-  severity: '"><svg onload=alert(4)>',
-  status: 'validated" onmouseover="alert(5)',
-  program: EVIL,
-  platform: EVIL,
-  scan_id: 's1',
-  report_md: '[x](javascript:alert(6))\n![b](https://evil.example/b.png)\n<script>alert(7)</script>',
-  notes: EVIL,
-  evidence: '{"k":"<img src=x onerror=alert(8)>"}',
-  first_seen: 1700000000,
-  last_seen: 1700000100,
-  ai: {
-    verdict: 'true_positive" onmouseover="alert(9)', confidence: 9999, severity: 'unknown', reason: EVIL,
-    status: 'done', reportable: true, scope: 'in"><b>', scope_program: '<iframe src=//evil.example></iframe>',
-    human_verdict: '', notify_note: EVIL, report_md: EVIL, provider: EVIL, model: EVIL,
-  },
+  ...finding(), title: EVIL, host: EVIL, program: EVIL, platform: EVIL, severity: EVIL, status: 'discovered', scan_id: EVIL, matched_at: EVIL,
+  notes: `${EVIL} [x](javascript:alert(3)) <a href="javascript:alert(4)">y</a>`, evidence: JSON.stringify({ request: EVIL, response: EVIL }),
+  report_ref: 'javascript:alert(5)', collab: { collaborators: [{ name: EVIL, split: 10 }], platform_status: EVIL }, ai: { verdict: EVIL, severity: EVIL },
 };
 
-function makeEl(id) {
-  return {
-    id, innerHTML: '', textContent: '', value: '', hidden: false, dataset: {}, style: {},
-    classList: { toggle() {}, add() {}, remove() {} },
-    addEventListener() {}, querySelectorAll: () => [], querySelector: () => ({ focus() {}, textContent: '' }),
-    remove() {}, appendChild() {}, focus() {}, setAttribute(k, v) { this[`attr:${k}`] = String(v); },
+test('hostile text stays text in the list, the opened finding, its report, comments, dialogs and Collabs', async () => {
+  const p = await page({ items: [{ ...HOSTILE }], comments: [{ id: 1, author: EVIL, body: EVIL, created_at: 1 }], collabs: { total: 1, people: [{ name: EVIL, findings: 1 }], findings: [HOSTILE] },
+    answers: { 'POST /api/findings/bulk-add': { total: 1, rows: [{ title: EVIL, host: EVIL }, { title: EVIL, error: EVIL }] } } });
+  inert(p);
+  assert.match(p.text('.fx-c-title a'), /<img src=x onerror=alert\(1\)>/);
+  await p.click('.fx-c-host');
+  await p.click('[data-fx-row="5"]');
+  inert(p);
+  assert.match(p.text('#fx-report'), /\[x\]\(javascript:alert\(3\)\)/);
+  assert.match(p.text('#fx-comments'), /<script>/);
+  assert.equal(p.$$('#fx-ref-open a').length, 0);
+  await p.click('[data-fx="edit"]');
+  inert(p);
+  await p.type('#fx-editor', `# ${EVIL}\n- ${EVIL}\n> ${EVIL}\n\n| ${EVIL} | b |\n|---|---|\n| ${EVIL} | c |\n\n\`\`\`${EVIL}\n${EVIL}\n\`\`\`\n![${EVIL}](https://example.com/${EVIL})\n[a](data:text/html,x)`);
+  await p.click('[data-fx="save"]');
+  assert.ok(p.$$('.fx-md table').length && p.$$('.fx-md li').length);
+  inert(p);
+  await p.click('[data-fx="share"]');
+  inert(p);
+  assert.equal(p.$('.fx-mate [name="name"]').value, EVIL);
+  await p.click('.ff-dialog [data-close]');
+  await p.click('[data-fx="bulk"]');
+  p.fill({ text: '# x' });
+  await p.submit();
+  inert(p);
+  await p.click('.ff-dialog [data-close]');
+  await p.click('[data-fx-tab="collabs"]');
+  assert.equal(p.$$('.fx-c-with .eg-tag').length, 1);
+  inert(p);
+});
+
+test('the row and the tab agree on the status, as the server counts it', async () => {
+  const status = async (f) => { const p = await page({ items: [finding(f)] }); return [p.$('.fx-c-status .fx-pill').dataset.stage, p.$('.fx-c-status .fx-pill').kids[0]].join(' '); };
+  assert.equal(await status({}), 'not_reviewed New');
+  assert.equal(await status({ ai: { verdict: 'needs_manual_review' } }), 'not_reviewed New');
+  assert.equal(await status({ ai: { verdict: 'likely' } }), 'reportable Reportable');
+  assert.equal(await status({ ai: { reportable: true } }), 'reportable Reportable');
+  assert.equal(await status({ ai: { verdict: 'likely', reportable: true, human_verdict: 'not_reviewed' } }), 'not_reviewed New');
+  assert.equal(await status({ ai: { verdict: 'true_positive', human_verdict: 'false_positive' } }), 'not_reportable Not reportable');
+  assert.equal(await status({ status: 'drafted', ai: { verdict: 'false_positive' } }), 'reportable Reportable');
+  assert.equal(await status({ status: 'rejected' }), 'not_reportable Not reportable');
+  assert.equal(await status({ status: 'fixed' }), 'not_reportable Not reportable');
+  assert.equal(await status({ status: 'submitted', ai: { human_verdict: 'false_positive' } }), 'reported Reported');
+  assert.equal(await status({ status: 'submitted', collab: { platform_status: 'submitted' } }), 'reported Reported');
+  assert.equal(await status({ status: 'submitted', collab: { platform_status: 'triaged' } }), 'reported Triaged');
+  assert.equal(await status({ status: 'dup' }), 'reported Duplicate');
+});
+
+test('a row shows severity, program, report link and age; a report id is only text', async () => {
+  const p = await page({ items: [
+    finding({ severity: 'low', ai: { severity: 'High' }, report_ref: 'https://hackerone.com/reports/1', first_seen: Date.now() / 1000 - 7200 }),
+    finding({ id: 6, severity: 'weird', platform: 'other', report_ref: 'YWH-PGM1-2', first_seen: 1700000000 }),
+  ] });
+  assert.deepEqual(p.$$('.fx-c-severity .fx-pill').map((e) => `${e.dataset.sev} ${e.kids[0]}`), ['high High', ' Not set']);
+  assert.deepEqual(p.$$('td.fx-c-program').map((e) => e.textContent), ['h1 acme', 'acme']);
+  assert.deepEqual(p.$$('td.fx-c-report').map((e) => e.textContent.trim()), ['Open', 'YWH-PGM1-2']);
+  assert.equal(p.$('td.fx-c-report a').attrs.rel, 'noopener noreferrer');
+  assert.equal(p.$('.fx-c-title a').attrs.title, 'IDOR in orders');
+  assert.equal(p.$('td.fx-c-added').textContent, '2h ago');
+  assert.match(p.$$('td.fx-c-added')[1].textContent, /2023/);
+});
+
+test('tabs show their counts and choose what is asked for', async () => {
+  const p = await page();
+  assert.deepEqual(p.$$('[data-fx-tab]').map((e) => e.textContent.replace(/(\D)(\d)/, '$1 $2')), ['New 9', 'Reportable 4', `Reported ${(1200).toLocaleString()}`, 'Not reportable 7', 'All 15', 'Submissions 140', 'Collabs 3']);
+  assert.deepEqual(p.lists().at(-1), { limit: '50', offset: '0', sort: '-added', facets: '1', stage: 'not_reviewed' });
+  await p.click('[data-fx-tab="reported"]');
+  assert.equal(p.lists().at(-1).stage, 'reported');
+  await p.click('[data-fx-tab=""]');
+  assert.equal('stage' in p.lists().at(-1), false);
+  await p.click('[data-fx-tab="submissions"]');
+  assert.match(p.text('#fx-results'), /Submissions here/);
+  assert.ok(p.$('#fx-bar').hidden && p.$('#fx-pager').hidden);
+});
+
+test('search, severity, program, sorting, pages and page size reach the server and start at page one', async () => {
+  const p = await page({ items: Array.from({ length: 60 }, (_, i) => finding({ id: i + 1 })) });
+  await p.type('#fx-search', ' two words ');
+  assert.equal(p.timers.at(-1).ms, 250);
+  await p.timers.at(-1).fn();
+  assert.equal(p.lists().at(-1).q, 'two words');
+  await p.pick('#fx-severity', 'high');
+  await p.pick('#fx-program', 'ywh|acme shop');
+  const { q, severity, platform, program } = p.lists().at(-1);
+  assert.deepEqual([q, severity, platform, program], ['two words', 'high', 'ywh', 'acme shop']);
+  await p.pick('#fx-program', '__none__');
+  assert.deepEqual([p.lists().at(-1).program, p.lists().at(-1).platform], ['__none__', undefined]);
+  for (const [key, want] of [['severity', '-severity'], ['severity', 'severity'], ['title', 'title'], ['title', '-title'], ['added', '-added']]) {
+    await p.click(`[data-fx-sort="${key}"]`);
+    assert.equal(p.lists().at(-1).sort, want);
+  }
+  assert.equal(p.$('th.fx-c-added').attrs['aria-sort'], 'descending');
+  await p.click('[data-fx-page="2"]');
+  assert.equal(p.lists().at(-1).offset, '50');
+  await p.pick('[data-fx-size]', '100');
+  assert.deepEqual([p.lists().at(-1).limit, p.lists().at(-1).offset, p.stored['fx.pageSize']], ['100', '0', '100']);
+});
+
+test('empty, filtered empty and failed lists say so in one sentence', async () => {
+  const none = { findings: [], total: 0, facets: { total: 0, stages: {} } };
+  const first = 'GET /api/findings?limit=50&offset=0&sort=-added&facets=1&stage=not_reviewed';
+  assert.match((await page({ answers: { [first]: none } })).text('#fx-results'), /^No findings yet\./);
+  assert.equal((await page({ answers: { [first]: { ...none, facets: FACETS } } })).text('#fx-results'), 'No new findings.');
+  const p = await page({ answers: { [first]: new Error('database is locked'), [`${first}&severity=low`]: { ...none, facets: FACETS } } });
+  assert.equal(p.text('#fx-results'), 'The findings could not be loaded: database is locked. Try again');
+  await p.pick('#fx-severity', 'low');
+  assert.equal(p.text('#fx-results'), 'No finding matches. Clear filters');
+  await p.click('[data-fx="clear"]');
+  assert.equal(p.$('#fx-severity').value, '');
+});
+
+test('a status or severity picked on a pill is saved, and a refusal is said in plain words', async () => {
+  const p = await page({ items: [finding(), finding({ id: 6 })] });
+  await p.pick('[data-fx-row="5"] [data-fx-set="severity"]', 'low');
+  assert.deepEqual(p.sent('PATCH'), [['PATCH /api/findings/5', { severity: 'low' }]]);
+  assert.equal(p.$('[data-fx-row="5"] .fx-c-severity .fx-pill').dataset.sev, 'low');
+  await p.pick('[data-fx-row="5"] [data-fx-set="status"]', 'reported');
+  assert.deepEqual(p.sent('POST'), [['POST /api/findings/5/stage', { stage: 'reported' }]]);
+  assert.equal(p.toasts.at(-1), 'success | Moved to Reported');
+
+  const refused = 'PoC required: high severity needs evidence';
+  const no = await page({ answers: { 'POST /api/findings/5/stage': { finding: finding(), warnings: [`status: ${refused}`] }, 'PATCH /api/findings/5': new Error(refused) } });
+  await no.pick('[data-fx-set="status"]', 'reportable');
+  assert.equal(no.toasts.at(-1), 'error | Not changed | Reportable, High and Critical need proof: write down what you found first.');
+  await no.pick('[data-fx-set="severity"]', 'high');
+  assert.equal(no.toasts.at(-1), 'error | Not saved | Reportable, High and Critical need proof: write down what you found first.');
+  assert.equal(no.$('[data-fx-set="severity"]').value, 'medium');
+});
+
+test('selected rows: one bar to set their status or delete them, after a question', async () => {
+  const p = await page({ items: [finding(), finding({ id: 6 }), finding({ id: 7 })] });
+  const tick = async (sel, on = true) => { p.$(sel).checked = on; await p.fire(p.$(sel), 'change'); };
+  await tick('[data-fx-check="5"]');
+  await tick('[data-fx-check="7"]');
+  assert.match(p.text('#fx-picked'), /^2 selected/);
+  assert.ok(p.$('#fx-bar').hidden);
+  await p.pick('[data-fx-bulk]', 'not_reportable');
+  assert.deepEqual(p.sent('POST').map((c) => c[0]), ['POST /api/findings/5/stage', 'POST /api/findings/7/stage']);
+  assert.ok(p.$('#fx-picked').hidden);
+  await tick('[data-fx-check="all"]');
+  p.confirm = false;
+  await p.click('[data-fx="delete-picked"]');
+  assert.match(p.asked.at(-1), /^Delete 3 findings\?/);
+  assert.equal(p.sent('POST /api/findings/bulk-delete').length, 0);
+  p.confirm = true;
+  await p.click('[data-fx="delete-picked"]');
+  assert.deepEqual(p.sent('POST /api/findings/bulk-delete')[0][1], { ids: [5, 6, 7] });
+});
+
+test('a click opens a finding with an address of its own; Escape, the backdrop and Back close it', async () => {
+  const p = await page();
+  await p.click('[data-fx-row="5"] .fx-c-check label');
+  await p.click('[data-fx-open="5"]', { metaKey: true });
+  assert.deepEqual(p.went, []);
+  await p.click('[data-fx-row="5"] .fx-c-host');
+  assert.deepEqual(p.went, ['push /findings/5']);
+  assert.ok(p.$('#fx-root').inert);
+  assert.equal(p.$('#fx-title').value, 'IDOR in orders');
+  await p.fire(p.$('#fx-panel'), 'keydown', { key: 'Escape' });
+  assert.equal(p.went.at(-1), 'back');
+  assert.equal(p.$$('#fx-panel').length, 0);
+  assert.equal(p.$('#fx-root').inert, false);
+  await p.window.FindingsPage.openDetail('5');
+  await settle();
+  await p.click('.tk-backdrop');
+  assert.equal(p.$$('#fx-panel').length, 0);
+
+  const direct = await page({ at: '/findings/5' });
+  assert.equal(direct.$$('#fx-panel').length, 1);
+  await direct.click('.tk-icon-btn[data-fx="close"]');
+  assert.deepEqual(direct.went, ['replace /findings']);
+});
+
+test('old links, notifications, programs and coverage still lead here', async () => {
+  assert.deepEqual((await page({ at: '/findings?id=5' })).went, ['replace /findings/5']);
+  const key = await page({ at: '/findings?id=abc%20def', answers: { 'GET /api/findings?limit=1&fkey=abc%20def': { findings: [finding()] } } });
+  assert.deepEqual(key.went, ['replace /findings', 'push /findings/5']);
+  const subs = await page({ at: '/findings?view=submissions' });
+  assert.match(subs.text('#fx-results'), /Submissions here/);
+  const gone = await page({ at: '/findings/99' });
+  assert.equal(gone.toasts.at(-1), 'error | Finding not opened | finding not found');
+  assert.deepEqual(gone.went, ['replace /findings']);
+  const p = await page();
+  await p.window.FindingsPage.focusProgram('ywh', 'acme shop');
+  await settle();
+  assert.deepEqual([p.lists().at(-1).platform, p.lists().at(-1).program, p.lists().at(-1).stage], ['ywh', 'acme shop', undefined]);
+  await p.window.FindingsPage.focusTarget('example.com');
+  await settle();
+  assert.deepEqual([p.lists().at(-1).target, p.lists().at(-1).program], ['example.com', undefined]);
+  assert.equal(p.text('#fx-scope'), 'example.com');
+  await p.click('#fx-scope');
+  assert.equal(p.lists().at(-1).target, undefined);
+});
+
+test('title, program, host and report link are edited in place', async () => {
+  const p = await page({ at: '/findings/5' });
+  await p.type('#fx-title', '  Better \n title ');
+  await p.type('[data-fx-field="host"]', 'https://shop.example.com/a?b#c');
+  await p.type('[data-fx-field="program"]', 'YesWeHack New One');
+  await p.type('[data-fx-field="program"]', 'H1 ACME');
+  await p.type('[data-fx-field="program"]', 'unknown');
+  await p.type('[data-fx-field="report_ref"]', 'https://hackerone.com/reports/7');
+  assert.deepEqual(p.sent('PATCH').map((c) => c[1]), [{ title: 'Better title' }, { host: 'shop.example.com' }, { platform: 'ywh', program: 'New One' },
+    { platform: 'h1', program: 'acme' }, { platform: 'h1', program: 'unknown' }, { report_ref: 'https://hackerone.com/reports/7' }]);
+  assert.equal(p.$('#fx-ref-open a').attrs.href, 'https://hackerone.com/reports/7');
+  assert.equal(p.text('#fx-saved'), 'Saved');
+  assert.match(p.text('.fx-tbl'), /Better title/);
+  await p.type('#fx-title', ' ');
+  assert.equal(p.$('#fx-title').value, 'Better title');
+  p.$('#fx-title').value = 'half';
+  await p.fire(p.$('#fx-title'), 'keydown', { key: 'Escape' });
+  assert.equal(p.$('#fx-title').value, 'Better title');
+  assert.equal(p.$$('#fx-panel').length, 1);
+  assert.equal(p.sent('PATCH').length, 6);
+
+  const no = await page({ at: '/findings/5', answers: { 'PATCH /api/findings/5': new Error('report link must be an http(s) URL') } });
+  await no.type('[data-fx-field="report_ref"]', 'javascript:alert(1)');
+  assert.equal(no.$('[data-fx-field="report_ref"]').value, '');
+  assert.equal(no.toasts.at(-1), 'error | Not saved | report link must be an http(s) URL');
+});
+
+test('a finding without a report shows what was found, and never a platform record or an amount', async () => {
+  const shows = async (f) => (await page({ at: '/findings/5', items: [finding(f)] })).text('#fx-report');
+  assert.equal(await shows({}), 'ReportEditWrite report Nothing is written down yet.');
+  assert.equal(await shows({ matched_at: 'https://a.example/x', notes: 'Seen by hand', evidence: 'The second account was read' }), 'ReportEditWrite report https://a.example/xSeen by handThe second account was read');
+  assert.equal(await shows({ evidence: '{"description":"What it is","request":"GET /a","response":"200 OK","matcher":"status"}' }), 'ReportEditWrite report What it isRequestGET /aResponse200 OK');
+  assert.equal(await shows({ evidence: '{"note":"By an agent","curl":"curl -s x"}' }), 'ReportEditWrite report By an agentRequestcurl -s x');
+  assert.match(await shows({ evidence: '{"matched":true}' }), /"matched": true/);
+  assert.equal(await shows({ module: 'platform-report', status: 'submitted', notes: 'Platform state: triaged · Bounty: 1500.00 USD · Program: Acme', evidence: '{"bounty_total":1500}' }), 'ReportEditWrite report Platform state: triaged · Program: Acme');
+});
+
+test('Edit, Save and Cancel; the first text a person writes is also the proof', async () => {
+  const p = await page({ at: '/findings/5', items: [finding({ notes: 'Seen by hand' })] });
+  await p.click('[data-fx="edit"]');
+  assert.equal(p.$('#fx-editor').value, 'Seen by hand');
+  await p.type('#fx-editor', 'draft');
+  await p.click('[data-fx="cancel"]');
+  assert.equal(p.sent('PATCH').length, 0);
+  await p.click('[data-fx="edit"]');
+  await p.type('#fx-editor', 'kept while the panel is closed');
+  await p.fire(p.$('#fx-editor'), 'keydown', { key: 'Escape' });
+  await p.click('[data-fx-open="5"]');
+  assert.equal(p.$('#fx-editor').value, 'kept while the panel is closed');
+  await p.type('#fx-editor', '## Summary\nIt works.');
+  await p.click('[data-fx="save"]');
+  assert.deepEqual(p.sent('PATCH')[0][1], { report_md: '## Summary\nIt works.', evidence: '## Summary\nIt works.' });
+  assert.equal(p.text('.fx-md h5'), 'Summary');
+  await p.click('[data-fx="copy"]');
+  assert.equal(p.went.at(-1), 'copy ## Summary\nIt works.');
+  await p.click('[data-fx="edit"]');
+  await p.type('#fx-editor', 'shorter');
+  await p.click('[data-fx="save"]');
+  assert.deepEqual(p.sent('PATCH')[1][1], { report_md: 'shorter' });
+});
+
+test('Write report shows the text the server wrote; without an AI what was found stays', async () => {
+  const p = await page({ at: '/findings/5', answers: { 'POST /api/findings/5/report': { report_md: '# Written', source: 'ai' } } });
+  await p.click('[data-fx="write"]');
+  assert.equal(p.text('.fx-md h4'), 'Written');
+  const no = await page({ at: '/findings/5', items: [finding({ notes: 'Seen by hand' })], answers: { 'POST /api/findings/5/report': { report_md: '## Title\n[NOT PROVIDED]', source: 'scaffold' } } });
+  await no.click('[data-fx="write"]');
+  assert.deepEqual(no.sent('PATCH')[0][1], { report_md: '' });
+  assert.equal(no.text('.fx-md'), 'Seen by hand');
+  assert.match(no.toasts.at(-1), /^error \| No report written \| The AI did not answer\./);
+});
+
+test('Markdown becomes headings, lists, code, tables and links', async () => {
+  const html = async (report_md) => {
+    const show = (e) => (typeof e === 'string' ? e : `<${e.tag}${e.tag === 'a' ? ` ${e.attrs.href}` : ''}>${e.kids.map(show).join('')}</>`);
+    return (await page({ at: '/findings/5', items: [finding({ report_md })] })).$('.fx-md').kids.map(show).join('');
   };
-}
-
-function load(items, opts = {}) {
-  const els = {};
-  for (const id of ['fx-root', 'fx-results', 'fx-kpis', 'fx-status', 'fx-lastrun', 'fx-pager', 'fx-pager-top', 'fx-scan-chip', 'fx-search', 'fx-status-filter', 'fx-severity-filter', 'fx-module-filter', 'fx-program-filter', 'fx-program-list', 'fx-target-filter', 'fx-target-list', 'fx-platform-filter', 'fx-report-filter', 'fx-closed-toggle', 'fx-remind-toggle']) {
-    els[id] = makeEl(id);
-  }
-  const created = [];
-  const calls = { fetch: [], post: [], nav: [], toast: [], agent: [], patch: [], prompt: [] };
-  const context = {
-    console, Date, URLSearchParams, Promise, setTimeout: () => 0, clearTimeout() {},
-    confirm: () => opts.confirm !== false,
-    prompt: () => { throw new Error('native prompt() is suppressed in the app browser pane — use window.uiPrompt'); },
-    location: { search: opts.search || '' },
-    document: {
-      getElementById: (id) => els[id] || null,
-      createElement: () => { const e = makeEl(''); created.push(e); return e; },
-      addEventListener() {}, removeEventListener() {}, activeElement: null, contains: () => false, body: { appendChild() {} },
-    },
-    window: {},
-  };
-  context.window = {
-    state: { _me: { role: opts.role || 'admin' }, view: 'findings' },
-    esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
-    apiFetch: async (p) => {
-      calls.fetch.push(p);
-      if (p.startsWith('/api/triage/status')) return { ai_available: true, provider: 'deepseek', model: 'deepseek-flash', auto: true, notify: true, used_today: 3, daily_limit: 200, pending: [], running: null, recent: [] };
-      if (/^\/api\/findings\/\d+/.test(p)) return { finding: items[0] };
-      return { findings: items, total: opts.total ?? items.length, facets: opts.facets || { total: 15, ai: { reportable: 4, needs_manual_review: 2, unreviewed: 9 }, stages: { not_reviewed: 9, reportable: 4, reported: 3, not_reportable: 7 }, remind_due: 5, status: { validated: 1, drafted: 2, submitted: 3 } } };
-    },
-    apiPost: async (p, body) => { calls.post.push([p, body]); return { ai: true, finding: items[0] }; },
-    apiPatch: async (p, body) => { calls.patch.push([p, body]); if (opts.patchError) throw new Error(opts.patchError); return {}; },
-    uiConfirm: async () => opts.confirm !== false,
-    uiPrompt: async (msg, o) => { calls.prompt.push([msg, o]); return opts.promptAnswer === undefined ? null : opts.promptAnswer; },
-    navigateTo: (v) => calls.nav.push(v),
-    showToast: (...a) => calls.toast.push(a),
-    copyToClipboard: async () => {},
-    openAgentWith: (t) => calls.agent.push(t),
-  };
-  vm.createContext(context);
-  const helpersRel = 'internal/api/ui/pages/ui-helpers.js';
-  vm.runInContext(fs.readFileSync(path.join(repoRoot, helpersRel), 'utf8'), context, { filename: helpersRel });
-  // ui-helpers also installs the real DOM dialogs; keep the scripted doubles so
-  // a test never waits on a click that only a browser can make.
-  context.window.uiConfirm = async () => opts.confirm !== false;
-  context.window.uiPrompt = async (msg, o) => { calls.prompt.push([msg, o]); return opts.promptAnswer === undefined ? null : opts.promptAnswer; };
-  const rel = 'internal/api/ui/pages/findings.js';
-  vm.runInContext(fs.readFileSync(path.join(repoRoot, rel), 'utf8'), context, { filename: rel });
-  return { win: context.window, els, created, calls, toasts: () => calls.toast };
-}
-
-function assertInert(html) {
-  const svgIcons = html.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi) || [];
-  const iconOpen = /^<svg class="ui-icon ui-icon-[a-z-]+" data-icon="[a-z-]+" width="\d+" height="\d+" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">/;
-  const iconBody = /^(?:\s*<(?:path|circle|rect|line|polyline|polygon|ellipse)\b[^>]*\/>\s*)*$/i;
-  for (const icon of svgIcons) {
-    assert.match(icon, iconOpen, 'only the shared decorative SVG icons are allowed');
-    const opening = icon.match(iconOpen)[0];
-    const body = icon.slice(opening.length, -'</svg>'.length);
-    assert.match(body, iconBody, `SVG icon body contains unsafe markup: ${icon}`);
-    assert.doesNotMatch(body, /\son[a-z]+\s*=/i, `event-handler attribute in: ${icon}`);
-  }
-  const withoutIcons = html.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '');
-  assert.doesNotMatch(withoutIcons, /<(img|svg|iframe|script|object|embed|link)\b/i, 'injected element');
-  for (const tag of html.match(/<[a-z][^>]*>/gi) || []) {
-    const bare = tag.replace(/"[^"]*"/g, '""');
-    assert.doesNotMatch(bare, /\son[a-z]+\s*=/i, `event-handler attribute in: ${tag}`);
-    assert.doesNotMatch(bare, /javascript:/i, `javascript: URL in: ${tag}`);
-  }
-  for (const href of html.match(/href="[^"]*"/g) || []) {
-    assert.doesNotMatch(href, /javascript:/i, href);
-  }
-}
-const attrValues = (html, attr) => [...html.matchAll(new RegExp(`\\s${attr}="([^"]*)"`, 'g'))].map((m) => m[1]);
-
-test('the inert-HTML canary rejects markup hidden inside an icon-shaped SVG', () => {
-  const open = '<svg class="ui-icon ui-icon-user" data-icon="user" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">';
-  assert.throws(() => assertInert(`${open}<script>alert(1)</script></svg>`), /unsafe markup/);
-  assert.throws(() => assertInert(`${open}<path d="M0 0" onload="alert(1)"/></svg>`), /event-handler/);
+  assert.equal(await html('# A\n### B **c**\ntext *it* `x*y*`\nmore'), '<h4>A</><h6>B <strong>c</></><p>text <em>it</> <code>x*y*</><br></>more</>');
+  assert.equal(await html('```http\nGET / <b>\n\n# no\n```\nafter'), '<pre>GET / <b>\n\n# no</><p>after</>');
+  assert.equal(await html('1. a\n   - b\n   - c\n2. d\n   e\n\n- f'), '<ol><li>a<ul><li>b</><li>c</></></><li>d<br></>e</></><ul><li>f</></>');
+  assert.equal(await html('| a | b |\n|---|:-:|\n| 1 | `2` |\n\n> q\n---'), '<table><thead><tr><th>a</><th>b</></></><tbody><tr><td>1</><td><code>2</></></></></><blockquote>q</><hr></>');
+  assert.equal(await html('[a](https://e.example/x_(1)) and https://e.example/y. ![p](http://e.example/p.png)'), '<p><a https://e.example/x_(1)>a</> and <a https://e.example/y>https://e.example/y</>. <a http://e.example/p.png>p</></>');
+  assert.equal(await html('[a](javascript:alert(1)) [b](/x) a | b'), '<p>[a](javascript:alert(1)) [b](/x) a | b</>');
 });
 
-test('table renders hostile finding fields as inert, visible text', async () => {
-  const { win, els } = load([HOSTILE]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assert.ok(html.includes('tri-row'), 'row rendered');
-  assertInert(html);
-  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'payload text stays visible, escaped');
+test('comments are added and deleted, an unsent one is kept', async () => {
+  const p = await page({ at: '/findings/5', comments: [{ id: 9, author: 'mia', body: 'Retested', created_at: 1766361600 }] });
+  assert.match(p.text('#fx-comments'), /^mia · .*Retested$/);
+  await p.type('#fx-comment', 'unsent');
+  await p.fire(p.$('#fx-comment'), 'keydown', { key: 'Escape' });
+  await p.click('[data-fx-open="5"]');
+  assert.equal(p.$('#fx-comment').value, 'unsent');
+  await p.fire(p.$('#fx-comment-form'), 'submit');
+  assert.deepEqual(p.sent('POST'), [['POST /api/findings/5/comments', { body: 'unsent' }]]);
+  assert.equal(p.$('#fx-comment').value, '');
+  await p.click('[data-fx-uncomment="9"]');
+  assert.deepEqual(p.sent('DELETE'), ['DELETE /api/findings/5/comments/9']);
 });
 
-test('data-* attributes only carry whitelisted values', async () => {
-  const { win, els } = load([HOSTILE]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  const ok = (attr, allowed) => { for (const v of attrValues(html, attr)) assert.ok(allowed.includes(v), `${attr}="${v}"`); };
-  ok('data-v', ['', 'true_positive', 'likely', 'needs_manual_review', 'needs_more_impact', 'false_positive', 'error']);
-  ok('data-sev', ['', 'critical', 'high', 'medium', 'low', 'info']);
-  ok('data-s', ['', 'in', 'out', 'paused', 'related', 'guess']);
-  ok('data-st', ['discovered', 'validated', 'drafted', 'approved', 'submitted', 'resolved', 'dup', 'rejected', 'wontfix', 'fixed']);
-  ok('data-mod', ['nuclei', 'zerodays', 'misconfig', 'dns-takeover', 'exposure', 'dalfox', 'sqlmap', 'depconf', 'buckets', 'firebase', 'mcp-server', 'backup', 'aem', 'manual', 'other']);
+test('the menu of a finding: Discord, its scan or hunt, sharing and deleting', async () => {
+  const p = await page({ at: '/findings/5', items: [finding({ scan_id: 's1', collab: { collaborators: [{ name: 'mia', split: 40 }] } })], answers: { 'POST /api/findings/5/notify': new Error('no findings webhook configured') } });
+  assert.deepEqual(p.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Open scan', 'Share with a collaborator', 'Delete']);
+  await p.click('[data-fx="discord"]');
+  assert.equal(p.toasts.at(-1), 'error | Not sent | no findings webhook configured');
+  await p.click('[data-fx="scan"]');
+  assert.equal(p.went.at(-1), 'scan s1');
+  await p.click('[data-fx="share"]');
+  p.$$('.fx-mate [name="name"]')[1].value = ' noor ';
+  p.$$('.fx-mate [name="split"]')[1].value = '12.5';
+  await p.submit();
+  assert.deepEqual(p.sent('POST /api/findings/5/collab')[0][1], { collaborators: [{ name: 'mia', split: 40 }, { name: 'noor', split: 12.5 }] });
+  await p.click('#fx-panel [data-fx="delete"]');
+  assert.match(p.asked.at(-1), /^Delete this finding\?/);
+  assert.deepEqual(p.sent('POST /api/findings/bulk-delete')[0][1], { ids: [5] });
+  assert.equal(p.$$('#fx-panel').length, 0);
+
+  const notes = 'Found by AutoAR Hunt (hunt 3)\nOpen in AutoAR Hunt: /hunts/function/findings/detail/?id=12\n\nText';
+  const hunt = await page({ at: '/findings/5', items: [finding({ scan_id: 's1', notes })] });
+  assert.equal(hunt.$$('#fx-panel .eg-menu-item')[0].textContent, 'Open in hunt');
+  assert.doesNotMatch(hunt.text('#fx-report'), /Open in AutoAR Hunt/);
+  await hunt.click('[data-fx="hunt"]');
+  assert.equal(hunt.went.at(-1), 'hunt /function/findings/detail/?id=12');
+  const odd = await page({ at: '/findings/5', items: [finding({ notes: notes.replace('/hunts/function', '//evil.example/function') })] });
+  assert.deepEqual(odd.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Share with a collaborator', 'Delete']);
 });
 
-test('confidence is clamped to 0-100 before it reaches a style attribute', async () => {
-  const { win, els } = load([{ ...HOSTILE, ai: { ...HOSTILE.ai, verdict: 'likely', confidence: 9999 } }]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assert.ok(html.includes('--w:100%'));
-  assert.doesNotMatch(html, /--w:9999/);
+test('Add finding, Import scan, Bulk add and Sync reports send what was filled in', async () => {
+  let refuse = true;
+  const p = await page({ answers: {
+    'POST /api/findings': () => (refuse ? new Error('PoC required: high severity') : {}),
+    'POST /api/findings/bulk-add': (b) => (b.dry_run ? { total: 3, duplicates: 1, errors: 1, rows: [{ title: 'One', severity: 'low', host: 'a.example.com', program: 'acme', platform: 'h1' }, { title: 'Two', duplicate_of: 4 }, { title: 'Three', error: 'no title' }] } : { created: 1 }),
+    'POST /api/findings/sync-reports': { total: { created: 2, updated: 5 } },
+  } });
+  await p.click('[data-fx="add"]');
+  assert.ok(p.$('#view-findings').inert);
+  p.fill({ title: ' SSRF ', host: 'https://app.example.com/x', program: 'h1 acme', severity: 'high', text: 'What I saw' });
+  await p.submit();
+  assert.equal(p.text('.ff-err'), 'Reportable, High and Critical need proof: write down what you found first.');
+  refuse = false;
+  await p.submit();
+  assert.deepEqual(p.sent('POST /api/findings').at(-1)[1], { title: 'SSRF', host: 'app.example.com', platform: 'h1', program: 'acme', severity: 'high', status: 'discovered', source: 'manual', notes: 'What I saw', evidence: 'What I saw' });
+  assert.equal(p.$$('.ff-dialog').length, 0);
+  assert.equal(p.$('#view-findings').inert, false);
+
+  await p.click('[data-fx="import"]');
+  p.fill({ scan: 'scan-1' });
+  await p.submit();
+  assert.deepEqual(p.sent('POST /api/findings/import-scan')[0][1], { scan_id: 'scan-1', include_info: false });
+  assert.equal(p.text('#fx-scope'), 'Scan scan-1');
+
+  await p.click('[data-fx="bulk"]');
+  p.fill({ text: '# One\n…', program: 'h1 acme' });
+  await p.submit();
+  assert.equal(p.text('.fx-preview'), 'One low · a.example.com · h1 acmeTwo Already there as #4Three no title');
+  assert.equal(p.text('.ff-dialog [type="submit"]'), 'Add 1');
+  await p.fire(p.$('.ff-dialog [name="text"]'), 'input');
+  assert.equal(p.text('.ff-dialog [type="submit"]'), 'Preview');
+  await p.submit();
+  await p.submit();
+  assert.deepEqual(p.sent('POST /api/findings/bulk-add').map((c) => c[1].dry_run), [true, true, false]);
+  assert.deepEqual(p.sent('POST /api/findings/bulk-add')[2][1], { text: '# One\n…', defaults: { program: 'h1 acme', status: 'drafted' }, dry_run: false });
+  await p.click('[data-fx="bulk"]');
+  p.fill({ text: '{"findings":[{"title":"J"}]}' });
+  await p.submit();
+  assert.deepEqual(p.sent('POST /api/findings/bulk-add').at(-1)[1].findings, [{ title: 'J' }]);
+  await p.fire(p.document.body, 'keydown', { key: 'Escape' });
+  assert.equal(p.$$('.ff-dialog').length, 0);
+
+  await p.click('[data-fx="sync"]');
+  assert.equal(p.toasts.at(-1), 'success | Reports synced | 2 new, 5 updated');
+  assert.equal(p.lists().at(-1).stage, 'reported');
 });
 
-test('trafficFromEvidence pulls request/response/curl out of evidence JSON', () => {
-  const { win } = load([HOSTILE]);
-  const tf = win.FindingsPage.trafficFromEvidence;
-  // The object is built inside the VM realm, so compare fields, not identity.
-  const got = tf('{"request":"GET /x","response":"200 OK","curl":"curl x","body":"ignored"}');
-  assert.equal(got.request, 'GET /x');
-  assert.equal(got.response, '200 OK');
-  assert.equal(got.curl, 'curl x');
-  assert.ok(!('body' in got), 'non-traffic keys dropped');
-  assert.equal(tf('{"body":"just a match, no traffic"}'), null, 'no traffic keys → null');
-  assert.equal(tf('plain text evidence'), null, 'non-JSON → null');
-  assert.equal(tf(''), null);
-  assert.equal(tf('{"request":"   "}'), null, 'blank request is not traffic');
-  assert.equal(tf('["a","b"]'), null, 'array → null');
+test('Collabs lists who shares what, can be narrowed to one person and sets the platform status', async () => {
+  const shared = (id, mates, more = {}) => finding({ id, collab: { collaborators: mates, platform_status: 'triaged', bounty: 900, ...more } });
+  const p = await page({ collabs: { total: 2, people: [{ name: 'You', findings: 2, earned: 900 }, { name: 'Mia', findings: 2 }, { name: 'noor', findings: 1 }],
+    findings: [shared(5, [{ name: 'mia', split: 40 }]), shared(6, [{ name: 'mia', split: 20 }, { name: 'noor', split: 30 }])] } });
+  await p.click('[data-fx-tab="collabs"]');
+  assert.deepEqual(p.$$('td.fx-c-share').map((e) => e.textContent), ['60%', '50%']);
+  assert.deepEqual(p.$$('[data-fx-mate] option').map((e) => e.textContent), ['Everyone', 'Mia (2)', 'noor (1)']);
+  assert.doesNotMatch(p.text('#fx-results'), /900|bounty/i);
+  await p.pick('[data-fx-mate]', 'noor');
+  assert.equal(p.$$('[data-fx-row]').length, 1);
+  await p.pick('[data-fx-answer="6"]', 'resolved');
+  assert.deepEqual(p.sent('POST')[0], ['POST /api/findings/6/collab', { platform_status: 'resolved' }]);
 });
 
-test('drawer shows captured traffic as replayable panes, inert', async () => {
-  const f = {
-    ...HOSTILE,
-    evidence: JSON.stringify({
-      request: `GET /x HTTP/1.1\r\nHost: x.example\r\nX-Evil: ${EVIL}\r\n\r\n`,
-      response: `HTTP/1.1 200 OK\r\n\r\n<img src=x onerror=alert(9)> secret-needle`,
-      curl: `curl -i 'https://x.example/x' -H 'X-Evil: ${EVIL}'`,
-    }),
-  };
-  const { win, created } = load([f]);
-  await win.FindingsPage.openDetail(7);
-  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assertInert(html);
-  assert.ok(html.includes('Captured traffic'), 'section present');
-  assert.ok(html.includes('data-act="copy-curl"') && html.includes('data-act="copy-req"') && html.includes('data-act="copy-resp"'), 'copy buttons present');
-  assert.ok(html.includes('secret-needle'), 'response body shown');
-  assert.ok(html.includes('GET /x HTTP/1.1'), 'request line shown');
+test('the page has the few things that were asked for and none of the old ones', async () => {
+  const all = finding({ ai: { verdict: 'likely', confidence: 90, reason: 'because', model: 'm', provider: 'p' }, validation: { verdict: 'confirmed' }, cve: 'CVE-2026-1', cvss: 8, source: 'scan:s1', owner: 'mia',
+    poc_ref: 'https://poc.example.com', remind_at: 1766361600, last_seen: 1766361600, report_md: 'Text', scan_id: 's1', module: 'nuclei', template_id: 't', collab: { bounty: 900 } });
+  const p = await page({ at: '/findings/5', items: [all] });
+  assert.deepEqual(p.$$('.fx-tbl .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')), ['', 'Finding', 'Host', 'Severity', 'Status', 'Program', 'Report', 'Added']);
+  assert.deepEqual(p.$$('#fx-panel h3').map((e) => e.textContent), ['Report', 'Comments']);
+  assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Severity', 'Program', 'Host', 'Report link']);
+  assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter(Boolean), ['Send to Discord', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy', 'Edit', 'Comment']);
+  const words = /\b(submit\b|agent|validat|AI\b|verdict|evidence|traffic|track|source|reference|model|re-?check|remind|owner|PoC|seen|CVE|CVSS|fix PR|bounty|confidence)/i;
+  assert.doesNotMatch(p.$('#view-findings').textContent.replace('Submissions', ''), words);
+  for (const e of p.$('#view-findings').all()) assert.doesNotMatch([e.attrs.title, e.attrs.placeholder, e.attrs['aria-label']].join(' '), words);
+  assert.doesNotMatch(read('pages/findings.js'), /isAdmin|_me\b/, 'members see the same page');
+  assert.equal(p.window.triageScan, undefined);
 });
 
-test('drawer omits captured traffic when evidence carries none', async () => {
-  const { win, created } = load([{ ...HOSTILE, evidence: '{"body":"just a matcher hit"}' }]);
-  await win.FindingsPage.openDetail(7);
-  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.ok(!html.includes('Captured traffic'), 'no traffic section');
-  assert.ok(html.includes('Scanner evidence'), 'raw evidence blob still shown');
-});
-
-test('drawer shows evidence, AI reason and report as plain text', async () => {
-  const { win, created } = load([HOSTILE]);
-  await win.FindingsPage.openDetail(7);
-  const overlay = created.find((e) => e.innerHTML.includes('tri-drawer'));
-  assert.ok(overlay, 'drawer built');
-  assertInert(overlay.innerHTML);
-  assert.ok(overlay.innerHTML.includes('role="dialog"') && overlay.innerHTML.includes('aria-modal="true"'));
-  assert.ok(overlay.innerHTML.includes('![b](https://evil.example/b.png)'), 'markdown stays literal');
-  assert.ok(overlay.innerHTML.includes('data-act="report"'), 'report can be edited');
-  // Finding id and scan id are copyable for talking to the agent.
-  assert.match(overlay.innerHTML, /#7 <button type="button" class="tri-copy" data-copy="7" title="Copy finding id">/);
-  assert.match(overlay.innerHTML, /data-copy="s1" title="Copy scan id"/);
-});
-
-test('a finding of a hunt opens its page there, and only that page', async () => {
-  const drawer = async (notes, engine = true) => {
-    const { win, created } = load([{ ...HOSTILE, notes }]);
-    if (engine) win.HuntEnginePage = { open() {} };
-    await win.FindingsPage.openDetail(7);
-    return created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  };
-  const link = 'Found by AutoAR Hunt (task 1)\nOpen in AutoAR Hunt: /hunts/function/findings/detail/?id=3\n\nWhat it is';
-  assert.match(await drawer(link), /data-act="hunt">Open in hunt</);
-  assert.doesNotMatch(await drawer(link, false), /data-act="hunt"/, 'no engine pages here');
-  for (const notes of ['', 'Open in AutoAR Hunt: https://evil.example/?id=3', 'Open in AutoAR Hunt: /hunts/system/x?id=3', 'see Open in AutoAR Hunt: /hunts/function/findings/detail/?id=3x']) {
-    assert.doesNotMatch(await drawer(notes), /data-act="hunt"/, notes);
-  }
-});
-
-test('a finding with no report offers Draft report; the AI draft is offered when present', async () => {
-  const noReport = { ...HOSTILE, report_md: '', ai: { ...HOSTILE.ai, report_md: '' } };
-  let { win, created } = load([noReport]);
-  await win.FindingsPage.openDetail(7);
-  let html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.match(html, /No report yet\..*Draft report/s);
-  ({ win, created } = load([{ ...HOSTILE, report_md: '', ai: { ...HOSTILE.ai, report_md: '## AI draft' } }]));
-  await win.FindingsPage.openDetail(7);
-  html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.ok(html.includes("AI review's draft") && html.includes('Use & edit'));
-});
-
-test('the label bar shows the four counts plus All, and Due as its own chip', async () => {
-  const { win, els } = load([]);
-  await win.loadFindingsPage();
-  const k = els['fx-kpis'].innerHTML;
-  const count = (key) => {
-    const m = k.match(new RegExp(`data-fx-stage="${key}"[^>]*>[^<]*<span class="n">([\\d,]+)</span>`));
-    return m && m[1];
-  };
-  assert.equal(count('not_reviewed'), '9');
-  assert.equal(count('reportable'), '4');
-  assert.equal(count('reported'), '3');
-  assert.equal(count('not_reportable'), '7');
-  assert.equal(count(''), '15', 'the All chip shows the total');
-  // 9+4+3+7 = 23 chips' worth of findings over a total of 15 is fine here (the
-  // stub facets are arbitrary) — what matters is that only four label chips
-  // render, and nothing from the old vocabulary.
-  assert.equal((k.match(/data-fx-stage="/g) || []).length, 5, 'All + exactly four labels');
-  for (const dead of ['needs_review', 'true_positive', 'false_positive', 'needs_impact', 'data-fx-stage="due"', 'data-fx-stage="later"']) {
-    assert.ok(!k.includes(dead), `${dead} still in the bar`);
-  }
-  // The reminder is a separate axis, so it gets its own chip, not a label.
-  assert.match(k, /data-fx-due[^>]*><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> Due<span class="n">5<\/span>/, 'due count comes from facets.remind_due');
-  assert.ok(els['fx-status'].innerHTML.includes('AI budget <b>3</b> / 200'));
-});
-
-test('Due stacks on top of the selected label instead of replacing it', async () => {
-  const { win, calls } = load([]);
-  Object.assign(win.FindingsPage.state, { stage: 'reportable', remind: 'due' });
-  await win.loadFindingsPage();
-  const last = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.match(last, /stage=reportable/, 'the label filter survives');
-  assert.match(last, /remind=due/, 'and the due filter rides alongside it');
-});
-
-test('AI review is offered on unreviewed rows only; members share it', async () => {
-  const unreviewed = { ...HOSTILE, id: 8, ai: null };
-  let { win, els } = load([HOSTILE, unreviewed]);
-  await win.loadFindingsPage();
-  assert.equal((els['fx-results'].innerHTML.match(/data-fx-review=/g) || []).length, 1);
-  // Findings are shared: a member reviews and selects rows too.
-  ({ win, els } = load([unreviewed], { role: 'member' }));
-  await win.loadFindingsPage();
-  assert.match(els['fx-results'].innerHTML, /data-fx-review=/);
-  assert.match(els['fx-results'].innerHTML, /data-fx-check=/);
-});
-
-test('each row offers a per-row delete, members too', async () => {
-  let { win, els } = load([HOSTILE, { ...HOSTILE, id: 8 }]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assert.deepEqual(attrValues(html, 'data-fx-del').sort(), ['7', '8']);
-  ({ win, els } = load([HOSTILE], { role: 'member' }));
-  await win.loadFindingsPage();
-  assert.match(els['fx-results'].innerHTML, /data-fx-del="7"/);
-});
-
-test('deleting one row posts a single id and reloads', async () => {
-  const { win, els, calls } = load([{ ...HOSTILE, id: 7 }]);
-  await win.loadFindingsPage();
-  const before = calls.fetch.length;
-  const ok = await win.FindingsPage.deleteOne(7);
-  assert.equal(ok, true);
-  const last = calls.post.at(-1);
-  assert.equal(last[0], '/api/findings/bulk-delete');
-  assert.deepEqual([...last[1].ids], [7]);
-  assert.ok(calls.fetch.length > before, 'list reloaded after delete');
-  assert.ok(calls.toast.some((t) => t[1] === 'Deleted'));
-});
-
-test('declining the delete confirm posts nothing', async () => {
-  const { win, calls } = load([{ ...HOSTILE, id: 7 }], { confirm: false });
-  const ok = await win.FindingsPage.deleteOne(7);
-  assert.equal(ok, false);
-  assert.doesNotMatch(JSON.stringify(calls.post), /bulk-delete/);
-});
-
-test('filters become query parameters', async () => {
-  const { win, calls } = load([]);
-  Object.assign(win.FindingsPage.state, { ai: 'reportable', status: 'validated', severity: 'high', module: 'zerodays', q: 'jira', scanId: 's9' });
-  await win.loadFindingsPage();
-  const url = calls.fetch.find((p) => p.startsWith('/api/findings?'));
-  for (const part of ['ai=reportable', 'status=validated', 'severity=high', 'module=zerodays', 'q=jira', 'scan_id=s9', 'facets=1']) {
-    assert.ok(url.includes(part), `${part} in ${url}`);
-  }
-});
-
-test('Send to Findings (scan page) queues an import with AI review, then shows that scan', async () => {
-  const { win, calls } = load([]);
-  await win.triageScan('scan-123');
-  assert.deepEqual(JSON.parse(JSON.stringify(calls.post)), [['/api/findings/import-scan', { scan_id: 'scan-123', include_info: false, ai: true }]]);
-  assert.deepEqual(calls.nav, ['findings']);
-  assert.equal(win.FindingsPage.state.scanId, 'scan-123');
-});
-
-test('declining the confirm imports nothing', async () => {
-  const { win, calls } = load([], { confirm: false });
-  await win.triageScan('scan-123');
-  assert.equal(calls.post.length, 0);
-});
-
-test('an empty scan view explains why and offers the info-level import', async () => {
-  const { win, els } = load([]);
-  win.FindingsPage.state.scanId = 's9';
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assert.match(html, /No findings from this scan/);
-  assert.ok(html.includes('data-fx-import-info'));
-});
-
-test('auto-review and Discord are both toggle buttons for admins', async () => {
-  const { win, els } = load([]);
-  await win.loadFindingsPage();
-  const st = els['fx-status'].innerHTML;
-  assert.match(st, /<button type="button" class="tri-chip fx-toggle" data-state="ok" data-fx-auto="1" aria-pressed="true"/);
-  assert.match(st, /Auto-review <b>on<\/b>/);
-  // The Discord chip is a real toggle (not a read-only pill) wired to notify.
-  assert.match(st, /<button type="button" class="tri-chip fx-toggle" data-state="ok" data-fx-notify="1" aria-pressed="true"/);
-  assert.match(st, /Discord <b>on<\/b>/);
-});
-
-test('agent validation chips are whitelisted and hostile text stays inert', async () => {
-  const items = [
-    { ...HOSTILE, id: 21, validation: { status: 'done', verdict: 'true_positive" onmouseover="alert(1)', confidence: 999, summary: EVIL } },
-    { ...HOSTILE, id: 22, validation: { status: 'done', verdict: 'likely', confidence: 70, summary: EVIL } },
-    { ...HOSTILE, id: 23, validation: { status: 'running' } },
-    { ...HOSTILE, id: 24, validation: { status: 'error', error: EVIL } },
-  ];
-  const { win, els } = load(items);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assertInert(html);
-  for (const v of attrValues(html, 'data-av')) assert.ok(['', 'true_positive', 'likely', 'needs_manual_review', 'false_positive', 'error', 'busy'].includes(v), `data-av="${v}"`);
-  assert.match(html, /Agent likely · 70%/);
-  assert.match(html, /Agent \? · 100%/, 'unknown verdict shows ?, confidence clamped');
-  assert.match(html, /Agent validating…/);
-});
-
-test('the drawer shows the agent evidence as text and offers validation', async () => {
-  const f = { ...HOSTILE, validation: { status: 'done', verdict: 'true_positive', confidence: 90, reportable: true, steps: 5,
-    session_id: 'validate-f7-1', summary: EVIL, evidence: `curl -i …\n${EVIL}`, reproduction: EVIL, next_steps: EVIL } };
-  const { win, created } = load([f]);
-  await win.FindingsPage.openDetail(7);
-  const overlay = created.find((e) => e.innerHTML.includes('tri-drawer'));
-  assertInert(overlay.innerHTML);
-  assert.ok(overlay.innerHTML.includes('Agent validation'));
-  assert.ok(overlay.innerHTML.includes('data-act="validate"') && overlay.innerHTML.includes('Re-validate'));
-  assert.ok(overlay.innerHTML.includes('validate-f7-1'));
-});
-
-test('every finding gets exactly one of the four labels; a reminder is not a label', async () => {
-  const base = { ...HOSTILE, title: 'x', module: 'nuclei', severity: 'high', status: 'discovered' };
-  const now = Math.floor(Date.now() / 1000);
-  const items = [
-    { ...base, id: 31, status: 'submitted', ai: null },                                                   // filed
-    { ...base, id: 32, status: 'approved', ai: { verdict: 'needs_manual_review', confidence: 50, status: 'done' } }, // confirmed by the operator
-    { ...base, id: 33, status: 'rejected', ai: null },                                                    // rejected = not reportable
-    { ...base, id: 34, status: 'discovered', ai: { verdict: 'likely', confidence: 70, status: 'done' } }, // likely folds into reportable
-    { ...base, id: 35, status: 'discovered', remind_at: now - 10, ai: { verdict: 'needs_manual_review', status: 'done' } }, // due reminder keeps the label
-    { ...base, id: 36, status: 'discovered', remind_at: now + 86400, ai: { verdict: 'true_positive', reportable: true, status: 'done' } }, // deferred stays reportable
-    { ...base, id: 37, status: 'discovered', ai: { human_verdict: 'needs_more_impact', verdict: 'true_positive', reportable: true, status: 'done' } }, // too weak to file
-    { ...base, id: 38, status: 'dup', ai: null },                                                         // you only learn it's a dup by filing it
-    { ...base, id: 39, status: 'discovered', ai: null },                                                  // nobody looked
-  ];
-  const { win, els } = load(items);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  // Admin rows render the stage pill as a clickable button (click-to-set);
-  // the drawer and non-admins use a span. Match either form.
-  const pills = [...html.matchAll(/<(?:span|button)[^>]*class="tri-pill[^"]*"[^>]*data-stage="([^"]*)"[^>]*>([^<]*)<\/(?:span|button)>/g)].map((m) => `${m[1]}:${m[2]}`);
-  assert.deepEqual(pills.slice(0, 9), [
-    'reported:Reported · you',
-    'reportable:Reportable · you',
-    'not_reportable:Not reportable · you',
-    'reportable:Reportable',
-    'not_reviewed:Not reviewed',      // the reminder badge says "revisit", the label still says unjudged
-    'reportable:Reportable',          // deferred, but still worth filing
-    'not_reportable:Not reportable · you',
-    'reported:Reported · you',
-    'not_reviewed:Not reviewed',
-  ]);
-  // Four labels and no more: nothing from the old nine-stage vocabulary leaks.
-  const seen = new Set(pills.map((p) => p.split(':')[0]));
-  for (const k of seen) assert.ok(['not_reviewed', 'reportable', 'reported', 'not_reportable'].includes(k), `unexpected label ${k}`);
-  for (const dead of ['needs_review', 'true_positive', 'false_positive', 'needs_impact', 'data-stage="due"', 'data-stage="later"']) {
-    assert.ok(!html.includes(dead), `${dead} still rendered`);
-  }
-  // The reminder still shows as its own badge, next to the label.
-  assert.match(html, /fx-remind/, 'reminder badge survives');
-});
-
-test('program chip says how the program was found, and only a catalog match reads as scope', async () => {
-  const base = { status: 'discovered', severity: 'high', module: 'nuclei', title: 't', host: 'h.example.com' };
-  const items = [
-    { ...base, id: 1, platform: 'h1', program: 'alibaba', program_match: 'related', host: '888kiss.aliexpress.com' },
-    { ...base, id: 2, platform: 'bc', program: 'originenergy', program_match: 'guess' },
-    { ...base, id: 3, platform: 'h1', program: 'acme', program_match: 'in' },
-    { ...base, id: 4, platform: 'h1', program: 'acme', program_match: 'out' },
-    { ...base, id: 5, platform: 'ywh', program: 'mine', program_match: '' },
-    { ...base, id: 6, platform: 'h1', program: 'x', program_match: 'in" onmouseover="alert(1)' },
-    { ...base, id: 7 },
-    // An AI scope verdict wins over the catalog match.
-    { ...base, id: 8, platform: 'h1', program: 'acme', program_match: 'guess', ai: { scope: 'in', scope_program: 'h1 acme', verdict: 'likely', status: 'done' } },
-  ];
-  const { win, els } = load(items);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assertInert(html);
-  const chips = [...html.matchAll(/<span class="tri-scope" data-s="([^"]*)" title="([^"]*)"><span>([^<]*)<\/span>/g)].map((m) => ({ s: m[1], title: m[2], text: m[3] }));
-  const byText = (t) => chips.find((c) => c.text === t);
-  assert.equal(byText('h1 alibaba · root').s, 'related');
-  assert.match(byText('h1 alibaba · root').title, /root domain, not this host/);
-  assert.equal(byText('bc originenergy?').s, 'guess');
-  assert.match(byText('bc originenergy?').title, /named like its root domain/);
-  assert.ok(chips.some((c) => c.text === 'h1 acme' && c.s === 'in'));
-  assert.ok(chips.some((c) => c.text === 'Out of scope · h1 acme' && c.s === 'out'));
-  assert.ok(chips.some((c) => c.text === 'ywh mine' && c.s === ''), 'a hand-set program stays neutral');
-  assert.ok(chips.some((c) => c.text === 'h1 x' && c.s === ''), 'unknown match values fall back to neutral');
-  assert.ok(chips.some((c) => c.text === 'Scope unverified'));
-  assert.ok(!chips.some((c) => (c.s === 'related' || c.s === 'guess') && /in scope/i.test(c.text)));
-});
-
-test('the program chip links to the program page; only http(s) URLs become links', async () => {
-  const base = { status: 'discovered', severity: 'high', module: 'nuclei', title: 't' };
-  const items = [
-    { ...base, id: 1, platform: 'h1', program: 'sea', program_match: 'related', program_url: 'https://hackerone.com/sea', program_accounts: ['0x88', 'Samii'] },
-    { ...base, id: 2, platform: 'h1', program: 'x', program_url: 'javascript:alert(1)' },
-    { ...base, id: 3, platform: 'it', program: 'y' },
-    { ...base, id: 4, platform: 'bc', program: 'z', program_url: 'https://bugcrowd.com/engagements/z', program_accounts: ['a', 'b', 'c', 'd', 'e'] },
-  ];
-  const { win, els } = load(items);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assertInert(html);
-  assert.match(html, /<span class="tri-scope" data-s="related" title="[^"]*Open https:\/\/hackerone.com\/sea"><a class="fx-proglink" href="https:\/\/hackerone.com\/sea" target="_blank" rel="noopener noreferrer">h1 sea · root<\/a><\/span><button type="button" class="fx-acct" data-fx-acct="h1" data-fx-acct-handle="sea" title="Accounts that can see this program: 0x88, Samii[^"]*"><svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> 0x88, Samii<\/button>/);
-  assert.match(html, /<span class="tri-scope" data-s="" title="h1 x"><span>h1 x<\/span><\/span>/);
-  assert.match(html, /<span class="tri-scope" data-s="" title="it y"><span>it y<\/span><\/span>/);
-  // Only the first 3 labels are shown, with a +N overflow.
-  assert.match(html, /<svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> a, b, c \+2<\/button>/);
-  // A known program with no synced visibility shows the sync hint, not a real
-  // accounts line.
-  assert.match(html, /h1 x<\/span><\/span><button type="button" class="fx-acct fx-acct-hint"[^>]*><svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> \?<\/button>/);
-  assert.ok(!html.includes('javascript:'));
-});
-
-test('the scope cell hints to sync when the program is known but visibility is empty', async () => {
-  const base = { status: 'discovered', severity: 'high', module: 'nuclei', title: 't', host: 'h.example.com' };
-  const { win, els } = load([
-    { ...base, id: 1, platform: 'ywh', program: 'gfk-bug-bounty', program_match: 'related' }, // known program, no accounts → hint
-    { ...base, id: 2, platform: 'h1', program: 'sea', program_accounts: ['0x88'] },            // has accounts → real line, no hint
-    { ...base, id: 3 },                                                                         // no program → neither
-  ]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  const hints = [...html.matchAll(/fx-acct-hint/g)].length;
-  assert.equal(hints, 1, 'exactly the known-but-empty program gets a hint');
-  assert.match(html, /class="fx-acct" data-fx-acct="h1" data-fx-acct-handle="sea" title="Accounts that can see this program: 0x88[^"]*"><svg class="ui-icon ui-icon-user" data-icon="user"[^>]*>.*?<\/svg> 0x88<\/button>/);
-  // The finding with no program at all shows neither a hint nor an accounts line.
-  assert.ok(!/Scope unverified<\/span><\/span><(span|button)[^>]*class="fx-acct/.test(html));
-});
-
-test('submitFinding: previews, confirms, files via API, reports the URL', async () => {
-  const { win, calls } = load([{ id: 7, title: 't', status: 'drafted' }]);
-  await win.loadFindingsPage();
-  win.apiFetch = async (p) => { calls.fetch.push(p); return { finding_id: 7, platform: 'h1', program: 'alibaba', via: 'api', account: 'Samii', title: 'Exposed .env', body: '## r', can_submit: true }; };
-  win.apiPost = async (p, b) => { calls.post.push([p, b]); return { submitted: true, url: 'https://hackerone.com/reports/42', status: 'submitted' }; };
-  let confirmMsg = '';
-  win.uiConfirm = async (m) => { confirmMsg = m; return true; };
-  const ok = await win.FindingsPage.submitFinding(7);
-  assert.equal(ok, true);
-  assert.match(confirmMsg, /File this report to H1/);
-  assert.match(confirmMsg, /Account: Samii/);
-  assert.match(confirmMsg, /can.t be undone/);
-  const sent = calls.post.pop();
-  assert.equal(sent[0], '/api/findings/7/submit');
-  assert.equal(sent[1].account_label, 'Samii');
-});
-
-test('submitFinding: cancelling the confirm files nothing', async () => {
-  const { win, calls } = load([{ id: 7, title: 't', status: 'drafted' }]);
-  await win.loadFindingsPage();
-  win.apiFetch = async () => ({ platform: 'h1', program: 'a', via: 'api', account: 'x', title: 't', body: 'b', can_submit: true });
-  win.uiConfirm = async () => false;
-  assert.equal(await win.FindingsPage.submitFinding(7), false);
-  assert.equal(calls.post.length, 0);
-});
-
-test('submitFinding: a blocker (no report) never POSTs', async () => {
-  const { win, calls } = load([{ id: 7, title: 't', status: 'discovered' }]);
-  await win.loadFindingsPage();
-  win.apiFetch = async () => ({ platform: 'h1', program: 'a', blocker: 'no report yet — draft the report first' });
-  win.uiConfirm = async () => true;
-  assert.equal(await win.FindingsPage.submitFinding(7), false);
-  assert.equal(calls.post.length, 0);
-});
-
-test('submitFinding: a manual platform copies the report and does not POST', async () => {
-  const { win, calls } = load([{ id: 8, title: 't', status: 'drafted' }]);
-  await win.loadFindingsPage();
-  let copied = '', opened = '';
-  win.apiFetch = async () => ({ platform: 'bc', program: 'epam', via: 'manual', body: 'REPORT BODY', url: 'https://bugcrowd.com/engagements/epam-mbb-og' });
-  win.copyToClipboard = async (t) => { copied = t; };
-  win.open = (u) => { opened = u; };
-  win.uiConfirm = async () => true;
-  assert.equal(await win.FindingsPage.submitFinding(8), false);
-  assert.equal(copied, 'REPORT BODY');
-  assert.equal(opened, 'https://bugcrowd.com/engagements/epam-mbb-og');
-  assert.equal(calls.post.length, 0);
-});
-
-test('submitFinding: picks an account when several can see the program', async () => {
-  const { win, calls } = load([{ id: 9, title: 't', status: 'drafted' }], { promptAnswer: 'Samii' });
-  await win.loadFindingsPage();
-  win.apiFetch = async () => ({ platform: 'h1', program: 'a', via: 'api', account: '', account_options: ['0x88', 'Samii'], title: 't', body: 'b', can_submit: false });
-  win.apiPost = async (p, b) => { calls.post.push([p, b]); return { submitted: true, url: 'u' }; };
-  win.uiConfirm = async () => true;
-  assert.equal(await win.FindingsPage.submitFinding(9), true);
-  const sent = calls.post.pop();
-  assert.equal(sent[0], '/api/findings/9/submit');
-  assert.equal(sent[1].account_label, 'Samii');
-});
-
-test('reminders: an addable tag (set shows countdown, unset offers "Remind"), plus picker, bulk, and filter', async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const items = [
-    { id: 1, title: 'soon', status: 'drafted', remind_at: now + 30 * 86400 },
-    { id: 2, title: 'overdue', status: 'drafted', remind_at: now - 3600 },
-    { id: 3, title: 'none', status: 'drafted' },
-  ];
-  const { win, els, calls } = load(items);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assertInert(html);
-  // A set reminder is a clickable tag showing the countdown / "due"; both carry
-  // the edit hook so you change or clear from the row — no drawer.
-  assert.match(html, /<button type="button" class="fx-remind" data-fx-remindedit="1" title="Reminder:[^"]*"><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> 30d<\/button>/);
-  assert.match(html, /<button type="button" class="fx-remind due" data-fx-remindedit="2" title="Reminder:[^"]*"><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> due<\/button>/);
-  // An unset finding offers the Remind add-chip (admin), so a reminder is a
-  // tag you add, not something buried in the drawer.
-  assert.match(html, /<button type="button" class="fx-remind fx-remind-add" data-fx-remindedit="3" title="[^"]*"><svg class="ui-icon ui-icon-alarm" data-icon="alarm"[^>]*>.*?<\/svg> Remind<\/button>/);
-  // The picker (remindSelect) offers the "after a week" default the user asked
-  // for plus longer options, and Clear only once a reminder is set. (editRemind
-  // swaps it into the row on click — a real-DOM path, exercised in-browser.)
-  assert.match(win.FindingsPage.remindSelect({ id: 3 }), /<option value="7">1 week<\/option>[\s\S]*<option value="90">90 days<\/option>/);
-  assert.ok(!win.FindingsPage.remindSelect({ id: 3 }).includes('Clear reminder'), 'unset finding has no Clear option');
-  assert.ok(win.FindingsPage.remindSelect({ id: 1, remind_at: now + 86400 }).includes('Clear reminder'), 'a set reminder can be cleared from the picker');
-  // The control POSTs the chosen days; clearing posts 0.
-  win.apiPost = async (p, b) => { calls.post.push([p, b]); return { remind_at: now + 7 * 86400 }; };
-  assert.equal(await win.FindingsPage.remind(1, 60), true);
-  let sent = calls.post.pop();
-  assert.equal(sent[0], '/api/findings/1/remind');
-  assert.equal(sent[1].days, 60);
-  assert.equal(await win.FindingsPage.remind(1, 0), true);
-  assert.equal(calls.post.pop()[1].days, 0);
-  // Bulk: remind every selected finding at once.
-  win.FindingsPage.state.selected = new Set([1, 2]);
-  await win.FindingsPage.bulkRemind('7');
-  const bulk = calls.post.filter((c) => c[0].endsWith('/remind'));
-  assert.deepEqual(bulk.map((c) => c[0]).sort(), ['/api/findings/1/remind', '/api/findings/2/remind']);
-  assert.ok(bulk.every((c) => c[1].days === 7), 'each bulk reminder posts the chosen days');
-  // The "due" filter adds remind=due to the query.
-  win.FindingsPage.state.remind = 'due';
-  await win.loadFindingsPage();
-  const last = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.ok(last.includes('remind=due'), last);
-});
-
-test('pager: numbered pages, page size, and the offset sent to the API', async () => {
-  const items = Array.from({ length: 50 }, (_, i) => ({ id: i + 1, title: 't' + i, status: 'discovered', severity: 'low', module: 'nuclei' }));
-  const { win, els, calls } = load(items, { total: 1234 });
-  await win.loadFindingsPage();
-  const top = els['fx-pager-top'].innerHTML;
-  assert.equal(top, els['fx-pager'].innerHTML, 'the same pager sits above and below the table');
-  assert.match(top, /1–50 of 1234/);
-  assert.match(top, /data-fx-goto="1" aria-current="page" disabled>1</);
-  assert.match(top, /data-fx-goto="25"[^>]*>25</, 'last page is offered');
-  assert.match(top, /<option value="50" selected>50<\/option>/);
-  assert.ok(calls.fetch.some((p) => p.includes('limit=50') && p.includes('offset=0')));
-  await win.FindingsPage.goToPage(4);
-  assert.ok(calls.fetch.some((p) => p.includes('offset=150')), calls.fetch.join(' '));
-  await win.FindingsPage.goToPage(99);
-  assert.ok(calls.fetch.some((p) => p.includes('offset=1200')), 'clamped to the last page');
-});
-
-test('program / platform / report-link filters come from the facets and reach the API', async () => {
-  const facets = { total: 9, ai: {}, status: {}, platforms: { h1: 7, bc: 2 }, no_program: 4, reported: 3,
-    programs: [{ platform: 'h1', program: 'alibaba', count: 6 }, { platform: 'bc', program: EVIL, count: 1 }] };
-  const { win, els, calls } = load([{ id: 1, title: 't', status: 'discovered' }], { facets });
-  await win.loadFindingsPage();
-  const prog = els['fx-program-list'].innerHTML;
-  assertInert(prog);
-  assert.match(prog, /<option value="No program" label="4 findings"><\/option>/);
-  assert.match(prog, /<option value="h1 alibaba" label="6 findings"><\/option>/);
-  assert.match(els['fx-platform-filter'].innerHTML, /<option value="h1">HackerOne \(7\)<\/option>/);
-  assert.match(els['fx-report-filter'].innerHTML, /Has report link \(3\)/);
-  Object.assign(win.FindingsPage.state, { platform: 'h1', program: 'alibaba', report: '1' });
-  await win.loadFindingsPage();
-  const last = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.ok(last.includes('program=alibaba') && last.includes('platform=h1') && last.includes('report=1'), last);
-});
-
-test('the program filter is a search box: whole names apply as you type, Enter takes a unique partial match', async () => {
-  const facets = { total: 12, ai: {}, status: {}, platforms: { h1: 9, ywh: 2, bc: 1 }, no_program: 4,
-    programs: [{ platform: 'h1', program: 'alibaba', count: 6 }, { platform: 'ywh', program: 'alibaba', count: 2 },
-      { platform: 'h1', program: 'sea', count: 3 }, { platform: 'bc', program: EVIL, count: 1 }] };
-  const { win, els, calls } = load([{ id: 1, title: 't', status: 'discovered' }], { facets });
-  await win.loadFindingsPage();
-  const st = win.FindingsPage.state;
-  const input = els['fx-program-filter'];
-  const apply = (v, final) => { input.value = v; return win.FindingsPage.applyProgramSearch(input, final); };
-  assertInert(els['fx-program-list'].innerHTML);
-  assert.equal(input.value, '');
-  // Part of a name: nothing while typing; Enter needs a single match.
-  assert.equal(apply('ali', false), false);
-  assert.equal(apply('ali', true), false);
-  assert.equal(input['attr:aria-invalid'], 'true');
-  assert.match(input.title, /2 programs match/);
-  assert.equal(st.program, '');
-  // A whole name (any case) applies while typing, with its platform.
-  assert.equal(apply('H1 Alibaba', false), true);
-  assert.deepEqual([st.platform, st.program, input.value, input['attr:aria-invalid']], ['h1', 'alibaba', 'h1 alibaba', 'false']);
-  assert.equal(apply('se', true), true);
-  assert.deepEqual([st.platform, st.program, input.value], ['h1', 'sea', 'h1 sea']);
-  await win.loadFindingsPage();
-  const last = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.ok(last.includes('program=sea') && last.includes('platform=h1'), last);
-  assert.equal(input.value, 'h1 sea', 'the box shows the active program after a reload');
-  // No match keeps the current filter.
-  assert.equal(apply('zzz', true), false);
-  assert.match(input.title, /No program matches/);
-  assert.equal(st.program, 'sea');
-  assert.equal(apply('no program', false), true);
-  assert.deepEqual([st.platform, st.program], ['', '__none__']);
-  // Clearing the box shows every program and drops the platform it picked.
-  apply('h1 sea', false);
-  assert.equal(apply('', false), true);
-  assert.deepEqual([st.platform, st.program], ['', '']);
-  // A platform picked by hand stays when the program is cleared.
-  Object.assign(st, { platform: 'ywh', platformFromProgram: false });
-  assert.equal(apply('', false), false);
-  assert.equal(st.platform, 'ywh');
-});
-
-test('report links: http(s) is a link, anything else is text; adding one uses the in-page dialog', async () => {
-  const items = [
-    { id: 1, title: 'a', status: 'submitted', report_ref: 'https://hackerone.com/reports/2401337' },
-    { id: 2, title: 'b', status: 'submitted', report_ref: 'javascript:alert(1)' },
-    { id: 3, title: 'c', status: 'submitted', report_ref: 'H1#99' },
-    { id: 4, title: 'd', status: 'discovered' },
-  ];
-  const { win, els, calls } = load(items, { promptAnswer: ' https://bugcrowd.com/submissions/x ' });
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assertInert(html);
-  assert.match(html, /<a class="fx-reflink" href="https:\/\/hackerone.com\/reports\/2401337" target="_blank" rel="noopener noreferrer"/);
-  assert.match(html, /<span class="fx-reflink" title="Report">javascript:alert\(1\)<\/span>/);
-  assert.match(html, /<span class="fx-reflink" title="Report">H1#99<\/span>/);
-  assert.match(html, /data-fx-reflink="4"[^>]*>Add link</);
-  assert.match(html, /data-fx-reflink="1"[^>]*>Edit link</);
-  assert.equal(await win.FindingsPage.editReportLink(4, ''), 'https://bugcrowd.com/submissions/x');
-  assert.equal(JSON.stringify(calls.patch.pop()), JSON.stringify(['/api/findings/4', { report_ref: 'https://bugcrowd.com/submissions/x' }]));
-  // Marking Submitted asks for the link in the page (native prompt() throws here).
-  assert.equal(await win.FindingsPage.setStatus(4, 'submitted'), true);
-  assert.equal(JSON.stringify(calls.patch.pop()), JSON.stringify(['/api/findings/4', { status: 'submitted', report_ref: 'https://bugcrowd.com/submissions/x' }]));
-  assert.ok(calls.prompt.length >= 2);
-});
-
-test('cancelling the report-link dialog changes nothing', async () => {
-  const { win, calls } = load([{ id: 4, title: 'd', status: 'discovered' }]);
-  await win.loadFindingsPage();
-  assert.equal(await win.FindingsPage.editReportLink(4, ''), null);
-  assert.equal(await win.FindingsPage.setStatus(4, 'submitted'), false);
-  assert.equal(calls.patch.length, 0);
-});
-
-test('closed findings are hidden by default; the toggle shows how many and brings them back', async () => {
-  const facets = { total: 4, ai: {}, status: {}, closed: 2110 };
-  let { win, els, calls } = load([{ id: 1, title: 't', status: 'discovered' }], { facets });
-  await win.loadFindingsPage();
-  const first = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.ok(first.includes('closed=0'), first);
-  const tog = els['fx-closed-toggle'];
-  assert.equal(tog.hidden, false);
-  assert.match(tog.innerHTML, /Show closed <b>2,110<\/b>/);
-  win.FindingsPage.state.showClosed = true;
-  await win.loadFindingsPage();
-  const second = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.ok(!second.includes('closed='), second);
-  assert.match(tog.innerHTML, /Hide closed/);
-  // Filtering by a closed status shows them whatever the toggle says.
-  Object.assign(win.FindingsPage.state, { showClosed: false, status: 'rejected' });
-  await win.loadFindingsPage();
-  assert.equal(tog.disabled, true);
-  ({ win, els } = load([{ id: 1, title: 't', status: 'discovered' }], { facets: { total: 1, ai: {}, status: {}, closed: 0 } }));
-  await win.loadFindingsPage();
-  assert.equal(els['fx-closed-toggle'].hidden, true, 'nothing closed: no toggle');
-});
-
-test('comments render as inert, escaped text, each with a delete', () => {
-  const { win } = load([HOSTILE]);
-  const list = [{ id: 1, author: EVIL, body: `${EVIL} retested, still vuln`, created_at: 1700000000 }];
-  const html = win.FindingsPage.renderComments(list);
-  assertInert(html);
-  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'hostile comment body stays escaped text');
-  assert.ok(html.includes('data-act="comment-del"'), 'a per-comment delete');
-  assert.equal(win.FindingsPage.renderComments([]), '<p class="tri-why fx-muted">No comments yet.</p>');
-});
-
-test('drawer has a Comments section; members comment, submit, delete and agent-validate', async () => {
-  let res = load([HOSTILE]);
-  await res.win.FindingsPage.openDetail(7);
-  let html = res.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.ok(html.includes('<h3>Comments</h3>'), 'comments section present');
-  assertInert(html);
-  assert.ok(html.includes('data-act="comment-add"'), 'admin gets the add box');
-  res = load([HOSTILE], { role: 'member' });
-  await res.win.FindingsPage.openDetail(7);
-  html = res.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.ok(html.includes('<h3>Comments</h3>'), 'members see the thread');
-  assert.ok(html.includes('data-act="comment-add"'), 'members comment too');
-  assert.ok(html.includes('data-act="review"') && html.includes('data-act="notify"'), 'members AI-review and send to Discord');
-  for (const act of ['submit', 'validate', 'delete']) {
-    assert.ok(html.includes(`data-act="${act}"`), `members lack ${act}`);
-  }
-});
-
-test('the Stage column is the control: the row pill is a click-to-set button, no separate stage column', async () => {
-  const { win, els } = load([{ id: 1, title: 't', status: 'discovered', severity: 'high', module: 'nuclei' }]);
-  await win.loadFindingsPage();
-  const html = els['fx-results'].innerHTML;
-  assert.ok(html.includes('data-fx-stageedit="1"'), 'the pill is a click-to-set control');
-  assert.ok(html.includes('tri-pill-btn'), 'pill rendered as a button');
-  assert.ok(!html.includes('data-fx-setstage'), 'the standalone Set stage column is gone from the table');
-  assert.ok(!html.includes('<th>Set stage</th>'), 'no Set stage header');
-  // Findings are shared: a member labels and deletes them too.
-  const m = load([{ id: 1, title: 't', status: 'discovered' }], { role: 'member' });
-  await m.win.loadFindingsPage();
-  const mhtml = m.els['fx-results'].innerHTML;
-  assert.ok(mhtml.includes('data-fx-stageedit="1"'), 'members set the label');
-  assert.ok(mhtml.includes('data-fx-del='), 'members delete too');
-});
-
-test('a comment count shows as an icon badge on the row', async () => {
-  let { win, els } = load([{ id: 1, title: 't', status: 'discovered', comment_count: 3 }]);
-  await win.loadFindingsPage();
-  assert.match(els['fx-results'].innerHTML, /class="fx-cmt"[^>]*>\s*<svg class="ui-icon ui-icon-comment" data-icon="comment"[^>]*>.*?<\/svg> 3</);
-  ({ win, els } = load([{ id: 1, title: 't', status: 'discovered', comment_count: 0 }]));
-  await win.loadFindingsPage();
-  assert.ok(!els['fx-results'].innerHTML.includes('fx-cmt'), 'no badge when there are no comments');
-});
-
-test('the drawer uses the one label control — no leftover verdict pill or Mark TP/FP/Clear buttons', async () => {
-  const { win, created } = load([HOSTILE]);
-  await win.FindingsPage.openDetail(7);
-  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  // The 4-label select is the sole verdict control; the old verdict mutators are gone.
-  assert.ok(html.includes('data-fx-setstage'), 'the label select is there');
-  assert.ok(html.includes('class="fx-dlabel"'), 'the select is captioned "Label"');
-  for (const act of ['tp', 'fp', 'clear', 'impact']) {
-    assert.ok(!html.includes(`data-act="${act}"`), `no leftover data-act="${act}" button`);
-  }
-  assert.ok(!/·\s*you<\/span>/.test(html.replace(/data-stage="[^"]*"/g, '')), 'no old "· you" verdict pill competing with the label');
-  const opts = [...html.matchAll(/<option value="([a-z_]+)"/g)].map((m) => m[1]);
-  const labels = opts.filter((o) => ['not_reviewed', 'reportable', 'reported', 'not_reportable', 'needs_impact', 'needs_review', 'true_positive', 'false_positive', 'due', 'later'].includes(o));
-  assert.deepEqual([...new Set(labels)], ['not_reviewed', 'reportable', 'reported', 'not_reportable'], 'only the four labels are settable');
-});
-
-test('the drawer shows the AI\u2019s own call as separate "AI:" metadata, not a second verdict', async () => {
-  const now = Math.floor(Date.now() / 1000);
-  // Untouched finding whose only verdict is the model's — shows as AI metadata.
-  const { win, created } = load([{ id: 9, title: 'ai only', status: 'discovered', ai: { verdict: 'true_positive', confidence: 92, status: 'done' } }]);
-  await win.FindingsPage.openDetail(9);
-  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.match(html, /class="fx-agent" data-av="true_positive"[^>]*>AI: [^<]*92%/);
-  // A finding the operator labelled shows NO "AI:" pill (the label is theirs).
-  const r2 = load([{ id: 10, title: 'human', status: 'validated', ai: { verdict: 'true_positive', human_verdict: 'true_positive' } }]);
-  await r2.win.FindingsPage.openDetail(10);
-  const h2 = r2.created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.ok(!h2.includes('>AI: '), 'no AI pill when the operator set the label');
-});
-
-// ── Bulk delete ──────────────────────────────────────────────────────────
-// Two shapes: an explicit id set (the checkboxes) and the whole filtered set
-// ("delete all N matching", which reaches rows that aren't on screen). The
-// second one must send the SAME filter the list is showing.
-
-test('bulk delete by ids posts the selection', async () => {
-  const items = [{ id: 1, title: 'a', status: 'discovered' }, { id: 2, title: 'b', status: 'discovered' }];
-  const { win, calls } = load(items);
-  await win.loadFindingsPage();
-  win.FindingsPage.state.selected.add(1);
-  win.FindingsPage.state.selected.add(2);
-  win.FindingsPage.render();
-  await win.FindingsPage.bulkDelete();
-  const [url, body] = calls.post.filter(([p]) => p === '/api/findings/bulk-delete').pop();
-  assert.equal(url, '/api/findings/bulk-delete');
-  // JSON round-trip: the body is built inside the vm realm, so its prototype
-  // isn't this realm's Object and a deep-equal on it alone fails.
-  assert.deepEqual(JSON.parse(JSON.stringify(body)), { ids: [1, 2] });
-});
-
-test('"delete all matching" sends the live filter, not the page of ids', async () => {
-  const { win, calls } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 412 });
-  Object.assign(win.FindingsPage.state, { stage: 'not_reportable', severity: 'info', module: 'nuclei' });
-  await win.loadFindingsPage();
-  await win.FindingsPage.deleteFiltered();
-  const [, body] = calls.post.filter(([p]) => p === '/api/findings/bulk-delete').pop();
-  assert.deepEqual(JSON.parse(JSON.stringify(body)), { filter: { stage: 'not_reportable', severity: 'info', module: 'nuclei', closed: '0' } });
-  assert.ok(!('ids' in body), 'never mixes ids into a filter delete');
-});
-
-test('"delete all matching" refuses to run with no filter at all', async () => {
-  const { win, calls, toasts } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 9 });
-  await win.loadFindingsPage();
-  await win.FindingsPage.deleteFiltered();
-  assert.equal(calls.post.filter(([p]) => p === '/api/findings/bulk-delete').length, 0, 'nothing posted');
-  assert.match(JSON.stringify(toasts()), /narrow it/i, 'and it says why');
-});
-
-test('the bulk bar offers the filtered delete only when the filter holds more than the selection', async () => {
-  let { win, els } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 1 });
-  await win.loadFindingsPage();
-  win.FindingsPage.state.selected.add(1);
-  win.FindingsPage.render();
-  assert.ok(!els['fx-results'].innerHTML.includes('data-fx-delfiltered'), 'selection already covers the filter');
-  ({ win, els } = load([{ id: 1, title: 'a', status: 'discovered' }], { total: 412 }));
-  await win.loadFindingsPage();
-  win.FindingsPage.state.selected.add(1);
-  win.FindingsPage.render();
-  assert.match(els['fx-results'].innerHTML, /data-fx-delfiltered[^>]*>Delete all 412 matching/, 'offers the wider delete with its count');
-});
-
-test('the manual evidence note is labelled "Evidence" in the drawer, matching the Add dialog', async () => {
-  const { win, created } = load([HOSTILE]);
-  await win.FindingsPage.openDetail(7);
-  const html = created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
-  assert.ok(html.includes('<h3>Evidence</h3>'), 'notes section relabelled to Evidence');
-  assert.ok(!html.includes('<h3>Notes</h3>'), 'old Notes label gone');
-});
-
-// ── Target filter ────────────────────────────────────────────────────────
-// Scoping the list to one hunted domain: the datalist is built from the
-// facets and its entries are target names read off scanned hosts, so they
-// are untrusted text like every other field on this page.
-
-test('the target filter reaches the API as ?target= and the datalist is built from the facets', async () => {
-  const facets = {
-    total: 3, ai: {}, stages: {}, status: {},
-    targets: [{ target: 'example.com', count: 12 }, { target: 'other.org', count: 3 }],
-  };
-  const { win, els, calls } = load([HOSTILE], { facets });
-  await win.loadFindingsPage();
-
-  // No target set: the parameter is left off entirely.
-  const first = calls.fetch.find((p) => p.startsWith('/api/findings?'));
-  assert.ok(first, 'findings were loaded');
-  assert.doesNotMatch(first, /[?&]target=/, 'an empty target must not be sent');
-
-  // The datalist offers every target the facets reported, with its count.
-  const list = els['fx-target-list'].innerHTML;
-  assert.match(list, /<option value="example\.com" label="12 findings">/);
-  assert.match(list, /<option value="other\.org" label="3 findings">/);
-
-  // Picking one filters the list. focusTarget sets the state and navigates;
-  // the reload is the Findings tab loading, which the harness stands in for.
-  win.FindingsPage.focusTarget('example.com');
-  assert.ok(calls.nav.includes('findings'), 'focusTarget opens the Findings tab');
-  await win.loadFindingsPage();
-  const after = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.match(after, /[?&]target=example\.com(&|$)/);
-});
-
-test('focusTarget drops the other filters so the target is what you see', async () => {
-  const { win, calls } = load([HOSTILE]);
-  await win.loadFindingsPage();
-  Object.assign(win.FindingsPage.state, { scanId: 's1', program: 'acme', platform: 'h1', severity: 'low', q: 'junk', stage: 'reported' });
-  win.FindingsPage.focusTarget('example.com');
-  await win.loadFindingsPage();
-  const url = calls.fetch.filter((p) => p.startsWith('/api/findings?')).pop();
-  assert.match(url, /[?&]target=example\.com(&|$)/);
-  for (const stale of ['scan_id=', 'program=', 'platform=', 'severity=', 'q=', 'stage=']) {
-    assert.ok(!url.includes(stale), `${stale} survived focusTarget: ${url}`);
-  }
-});
-
-test('a hostile target name stays inert in the datalist', async () => {
-  const facets = {
-    total: 1, ai: {}, stages: {}, status: {},
-    targets: [{ target: '"><img src=x onerror=alert(1)>', count: 1 }],
-  };
-  const { win, els } = load([HOSTILE], { facets });
-  await win.loadFindingsPage();
-  assertInert(els['fx-target-list'].innerHTML);
-});
-
-test('collab: row chips, drawer split and the Collabs view stay inert and add up', async () => {
-  const evil = { ...HOSTILE, id: 9, collab: { platform_status: '"><b>', bounty: 1000, currency: 'X"><b>', collaborators: [{ name: EVIL, split: 30 }, { name: 'bob', split: 20 }] } };
-  const { win, els } = load([evil]);
-  await win.loadFindingsPage();
-  const row = els['fx-results'].innerHTML;
-  assertInert(row);
-  assert.match(row, /fx-bounty/);
-  assert.match(row, /2 collaborators/);
-  assert.doesNotMatch(row, /fx-pst"/, 'an unknown platform status shows no chip');
-  const tones = (html) => [...html.matchAll(/class="(?:fx-pst|eg-schip[^"]*)" data-s="([^"]*)"/g)].map((m) => m[1]);
-  for (const v of tones(row)) assert.ok(['not_started', 'in_progress', 'on_hold', 'closed', 'done', 'none'].includes(v), `data-s=${v}`);
-
-  const P = win.FindingsPage;
-  const sh = P.sharesOf({ bounty: 1000, collaborators: [{ name: 'a', split: 30 }, { name: 'b', split: 20 }] });
-  assert.deepEqual([sh.mine, sh.mineAmount, sh.people[0].amount, sh.people[1].amount], [50, 500, 300, 200]);
-  assert.equal(P.money(1234.5, 'nope'), '$1,234.50');
-
-  const sec = P.collabSectionHTML({ ...evil, collab: { ...evil.collab, platform_status: 'paid', currency: 'EUR' } }, evil.collab.collaborators);
-  assertInert(sec);
-  assert.match(sec, /data-fx-cfield="platform_status"/);
-  assert.match(sec, /data-fx-cfield="bounty"/);
-  assert.match(sec, /data-fx-cname/);
-  assert.match(sec, /data-fx-csplit/);
-  assert.match(sec, />You<\/td><td>50%<\/td>/);
-  assert.match(sec, /€500/);
-  assert.match(sec, /value="paid" selected/);
-  assert.deepEqual(tones(sec), ['done']);
-  assert.match(P.collabSectionHTML({ collab: {} }, [{ name: 'a', split: 70 }, { name: 'b', split: 40 }]), /110%, more than 100%/);
-
-  const view = P.collabsHTML({ findings: [evil], people: [{ name: 'You', findings: 1, paid: 1, earned: { USD: 500 } }, { name: EVIL, findings: 1, paid: 1, earned: { USD: 300 } }] });
-  assertInert(view);
-  assert.match(view, /fx-person me/);
-  assert.match(view, /\$500/);
-  assert.match(view, /data-fx-pstatus="9"/);
-  assert.match(view, /data-fx-open="9"/);
-  assert.match(P.collabsHTML({ findings: [] }), /No shared findings yet/);
-
-  assert.match(els['fx-kpis'].innerHTML, /data-fx-collabs/);
-  const src = fs.readFileSync(path.join(repoRoot, 'internal/api/ui/pages/findings.js'), 'utf8');
-  assert.match(src, /\/api\/findings\/\$\{num\(id\)\}\/collab/);
-  assert.match(src, /'\/api\/findings\/collabs'/);
-});
-
-test('collab: filter chips narrow the Collabs table by collaborator', async () => {
-  const { win } = load([]);
-  const P = win.FindingsPage;
-  const mk = (id, title, name, split) => ({ id, title, platform: 'h1', program: 'acme', collab: { platform_status: 'triaged', bounty: 100, currency: 'USD', collaborators: [{ name, split }] } });
-  const data = {
-    findings: [mk(11, 'Alpha finding', 'alice', 40), mk(12, 'Bravo finding', 'bob', 25)],
-    people: [{ name: 'You', findings: 2, paid: 0, earned: {} }, { name: 'alice', findings: 1, paid: 0, earned: {} }, { name: 'bob', findings: 1, paid: 0, earned: {} }],
-  };
-
-  // Unfiltered: chip bar has All + one chip per collaborator (not "You"), both rows shown.
-  P.state.collabFilter = '';
-  let view = P.collabsHTML(data);
-  assertInert(view);
-  assert.match(view, /class="fx-cfilter"/);
-  assert.match(view, /data-fx-cfilter=""[^>]*>All/);
-  assert.match(view, /data-fx-cfilter="alice"/);
-  assert.match(view, /data-fx-cfilter="bob"/);
-  assert.doesNotMatch(view, /data-fx-cfilter="You"/, '"You" is never a filter chip');
-  assert.match(view, /Alpha finding/);
-  assert.match(view, /Bravo finding/);
-
-  // Filter to alice: only her finding shows, and her chip is active.
-  P.state.collabFilter = 'alice';
-  view = P.collabsHTML(data);
-  assert.match(view, /Alpha finding/);
-  assert.doesNotMatch(view, /Bravo finding/);
-  assert.match(view, /class="fx-cchip active" data-fx-cfilter="alice"/);
-
-  // A stale filter (nobody by that name) falls back to showing everything.
-  P.state.collabFilter = 'nobody';
-  view = P.collabsHTML(data);
-  assert.match(view, /Alpha finding/);
-  assert.match(view, /Bravo finding/);
-  assert.match(view, /class="fx-cchip active" data-fx-cfilter=""/);
-  P.state.collabFilter = '';
+test('the address of one finding belongs to Findings and survives the router', () => {
+  const ctx = vm.createContext({ window: { addEventListener() {} }, document: {}, location: {}, history: {}, console });
+  vm.runInContext(read('pages/router-core.js'), ctx);
+  assert.equal(ctx.window.viewForPath('/findings/12'), 'findings');
+  assert.equal(ctx.window.viewForPath('/ui/findings/12'), 'findings');
+  assert.equal(ctx.window.viewForPath('/findings'), 'findings');
+  assert.match(read('pages/router-navigation.js'), /view === 'findings' && opts\.fromAddress/);
 });

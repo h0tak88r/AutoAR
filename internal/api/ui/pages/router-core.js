@@ -29,6 +29,7 @@
  if (p === '/triage') return 'findings'; // AI Triage merged into Findings
  if (p === '/credentials') return 'programs'; // Credentials merged into Programs (v4.88.0)
  if (p === '/program-lookup') { window.__programsOpenTab = 'lookup'; return 'programs'; } // Program Lookup merged into Programs
+ if (p.startsWith('/findings/')) return 'findings'; // one finding, opened
  for (const v in VIEW_PATHS) { if (VIEW_PATHS[v] === p) return v; }
  return null; // unknown path caller defaults to overview
  }

@@ -750,72 +750,35 @@
  </div>
  </div><!-- /view-cve-radar -->
 
- <!-- VIEW: Findings pipeline -->
+ <!-- VIEW: Findings (pages/findings.js) -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-findings">
  <div id="fx-root">
- <!-- The one page that had a header of its own (.tri-head). It now uses the
-      shared .view-header, so it lines up with every other view, and the four
-      equal-weight buttons became one primary plus three ghosts. -->
- <div class="view-header">
- <div class="view-head-main">
- <h1 class="view-title">Findings</h1>
- <div class="view-subtitle">Every finding the scans and the AI review turned up, from first sighting to submitted report</div>
- <div class="tri-statusline"><span class="tri-status" id="fx-status"></span><span class="tri-lastrun" id="fx-lastrun"></span></div>
- </div>
- <div class="view-head-actions">
- <button type="button" class="btn btn-ghost btn-sm" id="fx-refresh-btn">Refresh</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-import-btn">Import scan</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-sync-reports-btn" title="Pull submitted reports from HackerOne, YesWeHack and other configured platform accounts">Sync reports</button>
- <button type="button" class="btn btn-ghost btn-sm" id="findings-bulk-btn" title="Paste a batch of write-ups — program, links and report body included">Bulk add</button>
- <button type="button" class="btn btn-primary btn-sm" id="findings-add-btn">Add finding</button>
- </div>
- </div>
- <div class="fx-stagebar" id="fx-kpis" role="group" aria-label="Filter by stage" aria-live="polite" title="Every finding has one stage — the same label shows in its row. Click a stage to filter."></div>
- <div class="filter-bar fx-toolbar">
- <div class="fx-filters">
- <input class="search-input" id="fx-search" placeholder="Search anything…" aria-label="Search findings" title="Matches any field: title, host, program, notes, scan id, the AI&#39;s reason, the drafted report. Several words must all appear, each one anywhere." autocomplete="off" />
- <input id="fx-target-filter" class="fx-program-search" type="search" list="fx-target-list" placeholder="Target…" aria-label="Filter by target domain" title="One target and every subdomain under it" autocomplete="off" spellcheck="false">
- <datalist id="fx-target-list"></datalist>
- <select id="fx-severity-filter" aria-label="Severity">
+ <div class="view-header"><h1 class="view-title">Findings</h1></div>
+ <div class="eg-views" id="fx-tabs" role="group" aria-label="Show"></div>
+ <div class="eg-toolbar" id="fx-bar">
+ <input type="search" id="fx-search" placeholder="Search" aria-label="Search findings" autocomplete="off" spellcheck="false">
+ <select id="fx-severity" aria-label="Severity">
  <option value="">Any severity</option><option value="critical">Critical</option><option value="high">High</option>
  <option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option>
  </select>
- <select id="fx-module-filter" aria-label="Source module">
- <option value="">All sources</option><option value="race">CVE race passes</option><option value="nuclei">Nuclei</option><option value="zerodays">Zerodays</option>
- <option value="misconfig">Misconfig</option><option value="dns-takeover">DNS takeover</option><option value="exposure">Secrets / exposure</option>
- <option value="dalfox">Dalfox XSS</option><option value="sqlmap">SQLMap</option><option value="depconf">Dependency confusion</option>
- <option value="buckets">Buckets</option><option value="firebase">Firebase</option><option value="mcp-server">MCP servers</option>
- <option value="backup">Backups</option><option value="aem">AEM</option><option value="php2shell">php2shell (CVE-2026-109618/19)</option>
-<option value="platform-report">Platform reports</option>
- </select>
- <input id="fx-program-filter" class="fx-program-search" type="search" list="fx-program-list" placeholder="Program…" aria-label="Search programs" title="Search programs" autocomplete="off" spellcheck="false">
- <datalist id="fx-program-list"></datalist>
- <select id="fx-platform-filter" aria-label="Platform"><option value="">All platforms</option></select>
- <select id="fx-report-filter" aria-label="Report link"><option value="">Report link: any</option><option value="1">Has report link</option><option value="0">No report link</option></select>
- <button type="button" class="tri-chip fx-closed-toggle" id="fx-closed-toggle" data-on="0" aria-pressed="false" hidden>Show closed</button>
- <span class="fx-scanchip" id="fx-scan-chip" hidden>Scan <b></b> <button type="button" class="tri-link" data-fx-scanclear aria-label="Show all scans">×</button></span>
+ <select id="fx-program" aria-label="Program"><option value="">All programs</option></select>
+ <button type="button" class="tri-chip" id="fx-scope" data-fx="unscope" title="Remove this filter" hidden></button>
+ <span class="eg-spacer"></span>
+ <button type="button" class="btn btn-primary btn-sm" data-fx="add">Add finding</button>
+ <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm" aria-label="More"><svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></summary>
+ <div class="eg-menu">
+ <button type="button" class="eg-menu-item" data-fx="import">Import scan</button>
+ <button type="button" class="eg-menu-item" data-fx="sync">Sync reports</button>
+ <button type="button" class="eg-menu-item" data-fx="bulk">Bulk add</button>
+ </div></details>
  </div>
- <div class="fx-grid-controls">
- <select id="fx-group" aria-label="Group by" title="Group the rows by a field, Notion-style">
- <option value="">No grouping</option><option value="stage">Group: Label</option><option value="severity">Group: Severity</option>
- <option value="status">Group: Status</option><option value="program">Group: Program</option><option value="owner">Group: Owner</option>
- </select>
- <select id="fx-sort" aria-label="Sort by" title="Sort the loaded rows">
- <option value="seen_desc">Newest first</option><option value="seen_asc">Oldest first</option>
- <option value="sev_desc">Severity ↓</option><option value="sev_asc">Severity ↑</option>
- <option value="title_asc">Title A–Z</option><option value="program_asc">Program A–Z</option><option value="owner_asc">Owner A–Z</option>
- </select>
- <select id="fx-view" aria-label="Saved view" title="Saved views (filters + grouping + sort)"><option value="">View: default</option></select>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-view-save" title="Save the current filters, grouping and sort as a named view">Save view</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-view-del" title="Delete the selected saved view" style="display:none">Delete view</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-export-csv" title="Export the current filtered findings as CSV"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export CSV</button>
+ <div class="eg-toolbar" id="fx-picked" hidden></div>
+ <div id="fx-results"><div class="empty-state"><div class="empty-title"><span class="t-shimmer" data-text="Loading…">Loading…</span></div></div></div>
+ <div class="fx-pager" id="fx-pager" hidden></div>
  </div>
- </div>
- <div class="fx-pager fx-pager-top" id="fx-pager-top"></div>
- <div id="fx-results"><div class="empty-state"><div class="empty-title">Loading findings…</div></div></div>
- <div class="fx-pager" id="fx-pager"></div>
- </div>
+ <div id="fx-layer"></div>
+ <datalist id="fx-programs"></datalist>
  </div><!-- /view-findings -->
 
 
