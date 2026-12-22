@@ -538,6 +538,42 @@ func huntTestAccount(t *testing.T, host, program string) int64 {
 	return id
 }
 
+// The engine looks for a fuzzy_url pattern anywhere in an address, so a rule for
+// acme.com must not hit acme.com.br when the program has that one in scope.
+func TestHuntEngineScopeRulesKeepLongerNames(t *testing.T) {
+	asset := func(in bool, a string) db.ProgramScopeAsset {
+		return db.ProgramScopeAsset{Asset: a, TypeClass: db.ProgramAssetWeb, InScope: in}
+	}
+	blocked := func(p *huntProgram, address string) bool {
+		rules, _, _ := p.engineScope()
+		return slices.ContainsFunc(rules, func(r huntRule) bool {
+			return r.Action == "block" && r.Kind == "fuzzy_url" && strings.Contains(address, r.Pattern)
+		})
+	}
+	for name, c := range map[string]struct {
+		p       huntProgram
+		in, out []string
+	}{
+		"only the subdomains are listed": {huntProgram{In: []db.ProgramScopeAsset{asset(true, "*.acme.com"), asset(true, "acme.com.br")}},
+			[]string{"https://acme.com.br/x", "https://www.acme.com/"}, []string{"https://acme.com/x", "http://acme.com:8080/"}},
+		"the parent is excluded": {huntProgram{In: []db.ProgramScopeAsset{asset(true, "app.acme.co"), asset(true, "acme.com")}, Out: []db.ProgramScopeAsset{asset(false, "acme.co")}},
+			[]string{"https://acme.com/x", "https://app.acme.co/"}, []string{"https://acme.co/x", "https://acme.co:443/"}},
+		"everything below is excluded": {huntProgram{In: []db.ProgramScopeAsset{asset(true, "acme.com"), asset(true, "*.acme.com.br")}, Out: []db.ProgramScopeAsset{asset(false, "*.acme.com")}},
+			[]string{"https://acme.com/x", "https://www.acme.com.br/"}, []string{"https://www.acme.com/x", "https://a.b.acme.com:8443/"}},
+	} {
+		for _, a := range c.in {
+			if blocked(&c.p, a) {
+				t.Errorf("%s: %s is in scope and blocked", name, a)
+			}
+		}
+		for _, a := range c.out {
+			if !blocked(&c.p, a) {
+				t.Errorf("%s: %s is out of scope and not blocked", name, a)
+			}
+		}
+	}
+}
+
 func TestHuntEngineTestAccountsAdminOnly(t *testing.T) {
 	huntTestDB(t)
 	newFakeEngine(t)

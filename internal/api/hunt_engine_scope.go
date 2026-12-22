@@ -506,6 +506,21 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		}
 	}
 	var hosts, wilds []string
+	// blockHost blocks the addresses in which h follows lead, "://" (h itself) or
+	// "." (everything below h). The engine finds that text anywhere in an address,
+	// so with acme.com.br in scope a rule for acme.com names what follows the host.
+	blockHost := func(lead, h, note string) {
+		longer := func(x string) bool {
+			at := lead + x
+			return strings.Contains(at, lead+h) && !strings.HasSuffix(at, lead+h)
+		}
+		if !slices.ContainsFunc(hosts, longer) && !(lead == "." && slices.ContainsFunc(wilds, longer)) {
+			rule("block", "fuzzy_url", lead+h, note)
+			return
+		}
+		rule("block", "fuzzy_url", lead+h+"/", note)
+		rule("block", "fuzzy_url", lead+h+":", note)
+	}
 	for _, a := range p.In {
 		const note = "in scope (AutoAR)"
 		if ip, ok := huntAssetIP(a.Asset); ok {
@@ -562,7 +577,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 			words = append(words, w+" itself is not listed in scope, only its subdomains are")
 			if !under(w, wilds) {
 				// The engine's domain_suffix rule covers w too.
-				rule("block", "fuzzy_url", "://"+w, "only its subdomains are in scope (AutoAR)")
+				blockHost("://", w, "only its subdomains are in scope (AutoAR)")
 			}
 		}
 	}
@@ -603,13 +618,13 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 			rule("block", "fuzzy_url", h+strings.TrimRight(strings.TrimSuffix(path, "*"), "/"), note)
 		case w && huntHasFold(hosts, h):
 			// The host itself is in scope, everything below it is not.
-			rule("block", "fuzzy_url", "."+h, note)
+			blockHost(".", h, note)
 		case w:
 			rule("block", "domain_suffix", h, note)
 		case huntParentOf(h, hosts, wilds):
 			// An exact block on a parent domain would also stop its in-scope
 			// subdomains, so only addresses on the host itself are blocked.
-			rule("block", "fuzzy_url", "://"+h, note)
+			blockHost("://", h, note)
 		default:
 			rule("block", "exact_domain", h, note)
 		}
