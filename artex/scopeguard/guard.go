@@ -96,7 +96,8 @@ type Refusal struct {
 	// Unchecked says that the hunt is paused or over, or that its scope could not be
 	// read: the host may well be in scope.
 	Unchecked bool
-	// Unreached is no refusal: the host is in scope and no connection to it came about.
+	// Unreached is no refusal: the host is in scope and gave no answer. No connection to
+	// it came about, or it took one and stayed silent.
 	Unreached bool
 }
 

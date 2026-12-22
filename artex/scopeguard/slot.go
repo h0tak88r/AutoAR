@@ -301,6 +301,9 @@ func (s *slot) refused(host string, port int, protocol string, why error, backgr
 func (s *slot) refusalsSince(t time.Time) []Refusal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for c := range s.live {
+		s.noteSilent(c)
+	}
 	var out []Refusal
 	for _, r := range s.refusals {
 		if !r.Time.Before(t) {
@@ -840,11 +843,16 @@ func (s *slot) dialFailed(w http.ResponseWriter, t target, err error) {
 	// Programs drop the text of a refused CONNECT and show a bare 502, which reads as
 	// the host's own answer. The note after the command says whose it is.
 	s.mu.Lock()
-	if len(s.refusals) <= maxRefusals {
-		s.refusals[t.String()+" (unreached)"] = Refusal{Time: time.Now(), Host: clean(t.host), Port: t.port, Reason: reason(err), Unreached: true}
-	}
+	s.unreached(t, reason(err))
 	s.mu.Unlock()
 	http.Error(w, fmt.Sprintf("%s is in scope but could not be reached: %v", t, err), http.StatusBadGateway)
+}
+
+// unreached keeps why t, which is in scope, gave no answer. s.mu is held.
+func (s *slot) unreached(t target, why string) {
+	if len(s.refusals) <= maxRefusals {
+		s.refusals[t.String()+" (unreached)"] = Refusal{Time: time.Now(), Host: clean(t.host), Port: t.port, Reason: why, Unreached: true}
+	}
 }
 
 // forward sends one plain HTTP request on. from is the connection of a program
