@@ -40,9 +40,19 @@ async function getConfig() {
   return { serverUrl: serverUrl.replace(/\/+$/, ""), token };
 }
 
-async function getActiveTabId() {
+async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tab ? tab.id : null;
+  return tab;
+}
+
+// ARTEX itself is never recorded: its requests carry the sign-in of the person who
+// records, and everybody with an account reads the Traffic page.
+function isArtex(url, serverUrl) {
+  try {
+    return new URL(url).origin === new URL(serverUrl).origin;
+  } catch (_) {
+    return false;
+  }
 }
 
 async function start() {
@@ -51,8 +61,12 @@ async function start() {
   if (!serverUrl || !token) {
     return { ok: false, error: "Set the ARTEX URL and token first." };
   }
-  const tabId = await getActiveTabId();
-  if (tabId == null) return { ok: false, error: "No active tab." };
+  const tab = await getActiveTab();
+  if (!tab) return { ok: false, error: "No active tab." };
+  if (isArtex(tab.url, serverUrl)) {
+    return { ok: false, error: "This tab is ARTEX itself. Go to the tab you want to record." };
+  }
+  const tabId = tab.id;
   try {
     await chrome.debugger.attach({ tabId }, "1.3");
   } catch (e) {
@@ -94,6 +108,7 @@ function truncate(s) {
 }
 
 async function queueExchange(info, response) {
+  if (isArtex(info.url, (await getConfig()).serverUrl)) return;
   const respHeaders = {};
   // CDP hands back response.headers as a plain object (dict), not an array of
   // {name,value} records; iterating it with for...of throws "object is not
@@ -134,34 +149,35 @@ async function queueExchange(info, response) {
     responseHeaders: respHeaders,
     responseBody: respBody,
   });
-  if (session.queue.length >= FLUSH_AT) await flush();
+  if (session.queue.length >= FLUSH_AT || !session.capturing) await flush(); // nothing waits after Stop
 }
 
 async function flush() {
-  if (session.queue.length === 0) return;
   const { serverUrl, token } = await getConfig();
-  if (!serverUrl || !token) {
-    session.lastError = "missing server URL or token";
-    await saveState();
-    return;
-  }
-  const batch = session.queue.splice(0, FLUSH_AT);
-  try {
-    const res = await fetch(`${serverUrl}/api/traffic/ingest`, {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ exchanges: batch }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    const out = await res.json();
-    session.ingested += out.ingested || 0;
-    session.failed += out.failed || 0;
-    session.lastError = out.failed ? `${out.failed} entries rejected by the server` : "";
-  } catch (e) {
-    // put the batch back (oldest first) but cap the queue so a dead server
-    // cannot grow memory unbounded
-    session.queue = batch.concat(session.queue).slice(0, 200);
-    session.lastError = e.message;
+  while (session.queue.length > 0) {
+    if (!serverUrl || !token) {
+      session.lastError = "missing server URL or token";
+      break;
+    }
+    const batch = session.queue.splice(0, FLUSH_AT);
+    try {
+      const res = await fetch(`${serverUrl}/api/traffic/ingest`, {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ exchanges: batch }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      const out = await res.json();
+      session.ingested += out.ingested || 0;
+      session.failed += out.failed || 0;
+      session.lastError = out.failed ? `${out.failed} entries rejected by the server` : "";
+    } catch (e) {
+      // put the batch back (oldest first) but cap the queue so a dead server
+      // cannot grow memory unbounded
+      session.queue = batch.concat(session.queue).slice(0, 200);
+      session.lastError = e.message;
+      break;
+    }
   }
   await saveState();
 }
@@ -197,14 +213,15 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
 });
 
-chrome.debugger.onDetach.addListener((source) => {
+chrome.debugger.onDetach.addListener(async (source) => {
   if (session.capturing && source.tabId === session.tabId) {
     // DevTools opened, or the tab navigated somewhere undebaggable: stop
     // cleanly instead of silently dropping events.
     session.capturing = false;
     session.tabId = null;
-    session.lastError = "debugger detached (DevTools opened?)";
     chrome.action.setBadgeText({ text: "" });
+    await flush();
+    session.lastError ||= "debugger detached (DevTools opened?)";
     saveState();
   }
 });
@@ -224,9 +241,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         });
         return;
       }
-      case "start":
-        sendResponse(await start());
+      case "start": {
+        const out = await start();
+        if (!out.ok) session.lastError = out.error; // the popup shows it until the next try
+        sendResponse(out);
         return;
+      }
       case "stop":
         sendResponse(await stop());
         return;
