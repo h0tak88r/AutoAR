@@ -16,11 +16,7 @@ import (
 
 func TestSecretFormsAreMasked(t *testing.T) {
 	const password = `S3 "pw&1'!*`
-	var pairs []string
-	for _, f := range secretForms("alice", password) {
-		pairs = append(pairs, f, secretMask)
-	}
-	m := &textMasker{replacer: strings.NewReplacer(pairs...)}
+	m := newTextMasker(secretForms("alice", password))
 	for name, text := range map[string]string{
 		"raw":                password,
 		"form":               "pw=S3+%22pw%261%27%21*&x=1",
@@ -40,6 +36,9 @@ func TestSecretFormsAreMasked(t *testing.T) {
 	m = &textMasker{replacer: strings.NewReplacer("123456", secretMask)}
 	if got := string(m.json([]byte(`{"123456":123456,"status":"123456","x":["a123456"]}`))); got != `{"123456":123456,"status":"123456","x":["a[hidden]"]}` {
 		t.Errorf("json = %s", got)
+	}
+	if got := newTextMasker([]string{"hunter2", "hunter2-long"}).Replace("a hunter2-long b"); got != "a [hidden] b" {
+		t.Errorf("one password begins with another: %q", got)
 	}
 	if got := (&textMasker{}).Replace("text"); got != secretMask {
 		t.Errorf("unknown secrets: %q", got)
@@ -140,6 +139,18 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		}
 	}
 	check("replaced")
+
+	// A member removes the test account: the records stay hidden.
+	creds, err := m.pg.TaskCredentials(id)
+	if err != nil || len(creds) != 1 {
+		t.Fatalf("credentials: %v %v", creds, err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, signAs(httptest.NewRequest("DELETE", fmt.Sprintf("/api/tasks/%d/credentials/%d", id, creds[0].ID), nil), "alice", "member", time.Now()))
+	if w.Code != 200 {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	check("deleted")
 }
 
 // blobHash finds the reference a large body leaves in an exchange.

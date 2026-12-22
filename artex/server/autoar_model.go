@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -189,8 +190,7 @@ func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
 		log.Printf("[autoar] test account passwords could not be read, hiding the texts from a member: %v", err)
 		return &textMasker{}
 	}
-	var pairs []string
-	seen := map[string]bool{}
+	var forms []string
 	for _, c := range secrets {
 		least := 6 // shorter ones would blank ordinary words in other tasks' data
 		if strconv.FormatInt(c.TaskID, 10) == taskID {
@@ -199,15 +199,21 @@ func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
 		if len(c.Password) < least {
 			continue
 		}
-		for _, form := range secretForms(c.Username, c.Password) {
-			if !seen[form] {
-				seen[form] = true
-				pairs = append(pairs, form, secretMask)
-			}
-		}
+		forms = append(forms, secretForms(c.Username, c.Password)...)
 	}
-	if len(pairs) == 0 {
+	return newTextMasker(forms)
+}
+
+// newTextMasker replaces the longest form first: one password can begin with
+// another.
+func newTextMasker(forms []string) *textMasker {
+	if len(forms) == 0 {
 		return nil
+	}
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	var pairs []string
+	for _, form := range slices.Compact(forms) {
+		pairs = append(pairs, form, secretMask)
 	}
 	return &textMasker{replacer: strings.NewReplacer(pairs...)}
 }
