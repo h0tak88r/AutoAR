@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -110,6 +111,17 @@ func TestHuntsCannotTouchEachOther(t *testing.T) {
 	}
 	if out, err := r.sh(r.of(chat, 20003, 0), "echo hi > "+session+"/c.txt"); err != nil {
 		t.Errorf("a chat in its folder: %q", out)
+	}
+
+	upload := filepath.Join(r.data, draftsDir, "5f1c0a52", "uploads")
+	if err := errors.Join(os.MkdirAll(upload, 0o755), os.WriteFile(filepath.Join(upload, "brief.txt"), []byte("brief"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.sh(h2, "cat "+upload+"/brief.txt"); err != nil || out != "brief" {
+		t.Errorf("a file uploaded with the hunt: %q, %v", out, err)
+	}
+	if out, err := r.sh(r.of(one, 20001, 0), "ls "+filepath.Join(r.data, draftsDir)); err == nil {
+		t.Errorf("a hunt lists the uploads for others: %q", out)
 	}
 
 	sleeper := exec.Command("sleep", "60")

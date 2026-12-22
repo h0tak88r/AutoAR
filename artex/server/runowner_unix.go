@@ -165,6 +165,12 @@ func prepareRunOwners(p ExecPrivilege, dataDir string) error {
 			}
 		}
 	}
+	// Files uploaded for a hunt that does not exist yet. Its description names their
+	// path, with a random id; nobody else can list it.
+	drafts := filepath.Join(abs, draftsDir)
+	if err := errors.Join(os.MkdirAll(drafts, 0o711), setDirOwner(drafts, 0, 0o711)); err != nil {
+		return err
+	}
 	runHomes = filepath.Join(abs, runHomesDir)
 	ownBase.Store(&abs)
 	if err := closeSharedTemp(p, filepath.Join(abs, execHomeDir)); err != nil {
