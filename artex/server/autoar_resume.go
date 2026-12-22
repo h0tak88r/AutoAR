@@ -62,6 +62,14 @@ func (s *Server) autoResume(t *Task, boot time.Time) {
 	if !ok || current != t || s.engine.IsDeleting(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
 		return
 	}
+	// A live worker beats every IntentClaimHeartbeatInterval, less than the delay.
+	// A claim silent since the start belongs to the stopped server, so its
+	// intent need not wait for the claim to expire.
+	if n, err := t.Store.ResetSilentIntents(time.Since(boot)); err != nil {
+		log.Printf("[autoar] task %s: reopen the intents of the stopped server: %v", t.ID, err)
+	} else if n > 0 {
+		log.Printf("[autoar] task %s: %d intent(s) of the stopped server are open again", t.ID, n)
+	}
 	// Without a model the task cannot make progress, so this start does not count.
 	if s.engine.ReadyFor(t) {
 		allowed, err := s.recordAutoResume(t.ID)
@@ -77,14 +85,6 @@ func (s *Server) autoResume(t *Task, boot time.Time) {
 			go s.reconcileConcurrency()
 			return
 		}
-	}
-	// A live worker beats every IntentClaimHeartbeatInterval, less than the delay.
-	// A claim silent since the start belongs to the stopped server, so its
-	// intent need not wait for the claim to expire.
-	if n, err := t.Store.ResetSilentIntents(time.Since(boot)); err != nil {
-		log.Printf("[autoar] task %s: reopen the intents of the stopped server: %v", t.ID, err)
-	} else if n > 0 {
-		log.Printf("[autoar] task %s: %d intent(s) of the stopped server are open again", t.ID, n)
 	}
 	mode := s.resumeAdmissionMode(t)
 	if mode != "bootstrap" && !hasWork(t) {
