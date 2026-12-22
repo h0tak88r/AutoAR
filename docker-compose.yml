@@ -177,9 +177,8 @@ services:
             - ARTEX_SANDBOX=off
             # "off" lets hunts run without the scope guard: not advised.
             - ARTEX_SCOPE_GUARD=${AUTOAR_HUNT_SCOPE_GUARD:-on}
-            # Hosts every hunt may reach besides its scope, with their sub-domains
-            # (callback servers). An empty value allows none.
-            - ARTEX_SCOPE_ALLOW_HOSTS=${AUTOAR_HUNT_ALLOW_HOSTS-oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me}
+            # Hosts every hunt may reach besides its scope, with their sub-domains.
+            - ARTEX_SCOPE_ALLOW_HOSTS=${AUTOAR_HUNT_ALLOW_HOSTS:-}
             - ARTEX_MAX_BROWSERS=${AUTOAR_HUNT_MAX_BROWSERS:-6}
         volumes:
             - hunt-data:/app/data

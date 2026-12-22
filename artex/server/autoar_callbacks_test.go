@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -239,6 +240,9 @@ func TestCallbackToolRow(t *testing.T) {
 		agents, _ := json.Marshal(old.Agents)
 		_ = s.m.pg.UpdateTool("dnslog", old.Description, old.Schema, agents, old.Enabled)
 	})
+	if err := s.seedDNSLog(); err != nil { // binds the retester, once
+		t.Fatal(err)
+	}
 	for text, want := range map[string]bool{dnslogToolDescription: true, "edited by the operator": false} {
 		if err := s.m.pg.UpdateTool("dnslog", text, json.RawMessage(`{"type":"object"}`), json.RawMessage(`["worker"]`), false); err != nil {
 			t.Fatal(err)
@@ -288,6 +292,46 @@ func TestCallbackVectors(t *testing.T) {
 	}
 	var off *autoarMode
 	off.markOwnHit(httptest.NewRequest("GET", "/c/"+id, nil)) // outside AutoAR mode
+}
+
+// A retest gets addresses of the hunt that found the bug, so that the report can show
+// the hit. A row of the tool from before learns once that the retester has it.
+func TestRetestHasCallbacks(t *testing.T) {
+	s, f, fake := callbackServer(t)
+	task := s.m.ResolveTask(strconv.FormatInt(*mustFinding(t, s, f.FindingID).TaskID, 10))
+	_, conv, _, err := s.m.pg.CreateFindingRetest(t.Context(), f.FindingID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, conv.ID) })
+	id := newCallback(t, s, agent.RunInfo{SessionID: fmt.Sprintf("conv-%d", conv.ID)})
+	if want := fmt.Sprintf("task:%s@%d", task.ID, task.CreatedAt); fake.owner[id] != want {
+		t.Fatalf("the address belongs to %q, not to %q", fake.owner[id], want)
+	}
+
+	old, err := s.m.pg.GetTool("dnslog")
+	if err != nil || old == nil {
+		t.Fatal(err)
+	}
+	const flag = "dnslog_retester_v1"
+	set := func(agents []string) {
+		t.Helper()
+		raw, _ := json.Marshal(agents)
+		if err := s.m.pg.UpdateTool("dnslog", old.Description, old.Schema, raw, old.Enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { set(old.Agents) })
+	_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, flag)
+	for _, want := range []bool{true, false} { // the second time an operator had taken it away
+		set([]string{"worker"})
+		if err := s.seedDNSLog(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.m.pg.GetTool("dnslog"); err != nil || slices.Contains(got.Agents, db.FindingRetestAgentKey) != want {
+			t.Errorf("the retester has the tool: %v, want %v (%v)", got.Agents, want, err)
+		}
+	}
 }
 
 func TestCallbackHostOutlivesARestart(t *testing.T) {

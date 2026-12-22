@@ -107,8 +107,8 @@ the engine, which lets it reach only:
   include `example.com`, and `example.com` does not include `www.example.com`. A range such as `203.0.113.10-203.0.113.50`
   counts as the networks it consists of;
 - a host you approved for this hunt on its Approvals page. For a pattern such as `api-*.example.com` you approve each host;
-- the public callback servers of interactsh. `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` replaces that list (comma-separated, each
-  with its sub-domains). Add hosts here that every hunt may use, for example `crt.sh` or `pypi.org`.
+- the hosts in `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` (comma-separated, each with its sub-domains), for what every hunt may use,
+  such as `crt.sh` or `pypi.org`. There are none by default: callbacks come to AutoAR itself, not to a public server.
 
 It does not matter how a command connects: without the proxy, by address, over IPv6, after a redirect, or from a process
 left behind. A paused or finished hunt reaches nothing, and its open connections end within seconds. Hunts do not reach each

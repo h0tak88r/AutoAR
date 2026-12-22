@@ -154,12 +154,13 @@ func (a *autoarMode) callAutoAR(ctx context.Context, method, path string, in any
 	return out.callback, nil
 }
 
-// callbackOwner names the hunt or chat an address belongs to. The time it was
-// created is part of the name: a new database starts the numbers again.
+// callbackOwner names the hunt or chat an address belongs to. A retest uses those of
+// its hunt: the report is judged with them, and a hit links to the hunt. The time it
+// was created is part of the name: a new database starts the numbers again.
 func (s *Server) callbackOwner(o scopeguard.Owner) (string, error) {
-	if o.TaskID > 0 {
-		if t, ok := s.m.Task(strconv.FormatInt(o.TaskID, 10)); ok {
-			return fmt.Sprintf("task:%d@%d", o.TaskID, t.CreatedAt), nil
+	if id := s.huntOf(o); id > 0 {
+		if t, ok := s.m.Task(strconv.FormatInt(id, 10)); ok {
+			return fmt.Sprintf("task:%d@%d", id, t.CreatedAt), nil
 		}
 	}
 	if o.ConversationID > 0 {

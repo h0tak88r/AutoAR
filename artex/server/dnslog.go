@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 	"io"
 	"net"
@@ -487,17 +488,38 @@ func (s *Server) dnslogTool() actool.CoreTool {
 	})
 }
 
+// dnslogAgents are the agents that have the dnslog tool by default. A retest of a
+// blind bug needs an address of its own, which only AutoAR can give it.
+func (s *Server) dnslogAgents() json.RawMessage {
+	agents := []string{"worker", "planner", "pentest", "assistant"}
+	if s.autoar != nil {
+		agents = append(agents, db.FindingRetestAgentKey)
+	}
+	out, _ := json.Marshal(agents)
+	return out
+}
+
 func (s *Server) seedDNSLog() error {
 	t := s.dnslogTool()
 	schema, _ := json.Marshal(t.InputSchema())
-	if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`)); err != nil || s.autoar == nil {
+	if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, s.dnslogAgents()); err != nil || s.autoar == nil {
 		return err
 	}
 	// SeedTool inserts once and agents see the stored row: one from before AutoAR's
 	// own addresses gets the new text and the note, unless an operator edited it.
-	_, err := s.m.pg.Exec(`UPDATE tools SET description=$1,schema=$2,updated_at=now() WHERE key='dnslog' AND system AND description=$3`,
-		t.Description(), schema, dnslogToolDescription)
-	return err
+	if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1,schema=$2,updated_at=now() WHERE key='dnslog' AND system AND description=$3`,
+		t.Description(), schema, dnslogToolDescription); err != nil {
+		return err
+	}
+	// That row lacks the retester too. Once: an operator may take the tool away again.
+	const flag = "dnslog_retester_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	if err := s.m.pg.AddAgentToToolBinding(db.FindingRetestAgentKey, []string{t.Name()}); err != nil {
+		return err
+	}
+	return s.m.pg.SetSetting(flag, "true")
 }
 
 // Control sees the resolved socket address, including a changed/rebound DNS answer.

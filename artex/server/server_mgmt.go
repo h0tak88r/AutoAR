@@ -932,7 +932,7 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 	if key == "dnslog" {
 		tool := s.dnslogTool()
 		schema, _ := json.Marshal(tool.InputSchema())
-		if err := pg.UpsertToolForce(key, tool.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`)); err != nil {
+		if err := pg.UpsertToolForce(key, tool.Description(), schema, s.dnslogAgents()); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

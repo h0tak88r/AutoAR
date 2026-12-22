@@ -29,12 +29,9 @@ import (
 const (
 	// envScopeGuard=off turns the guard off: hunts then run without it.
 	envScopeGuard = "ARTEX_SCOPE_GUARD"
-	// envScopeAllowHosts replaces defaultScopeAllowHosts, comma-separated. A host
-	// covers its sub-domains; an empty value allows no host beyond the scope.
+	// envScopeAllowHosts names hosts every hunt may reach besides its scope,
+	// comma-separated. A host covers its sub-domains. Default: none.
 	envScopeAllowHosts = "ARTEX_SCOPE_ALLOW_HOSTS"
-	// defaultScopeAllowHosts are the public interactsh servers, which nuclei and
-	// interactsh-client ask for callbacks from a target.
-	defaultScopeAllowHosts = "oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me"
 )
 
 // guardBinDir comes first on the PATH of commands behind the guard. It holds an
@@ -310,12 +307,8 @@ func guardedBrowserMCP(m *db.MCPServer) *db.MCPServer {
 }
 
 func scopeAllowHosts() []string {
-	raw, ok := os.LookupEnv(envScopeAllowHosts)
-	if !ok {
-		raw = defaultScopeAllowHosts
-	}
 	var out []string
-	for h := range strings.SplitSeq(raw, ",") {
+	for h := range strings.SplitSeq(os.Getenv(envScopeAllowHosts), ",") {
 		if h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "."); h != "" {
 			out = append(out, h)
 		}

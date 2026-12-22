@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"net"
@@ -47,9 +48,9 @@ func TestSchemaIsTriedAgainAfterAFailure(t *testing.T) {
 
 // After a reboot of the server Postgres comes up later than AutoAR.
 func TestWaitForALateDatabase(t *testing.T) {
-	dsn := os.Getenv("AUTOAR_TEST_DATABASE_URL")
+	dsn := cmp.Or(os.Getenv("AUTOAR_TEST_PG_URL"), os.Getenv("AUTOAR_TEST_DATABASE_URL"))
 	if dsn == "" {
-		t.Skip("AUTOAR_TEST_DATABASE_URL not set")
+		t.Skip("AUTOAR_TEST_PG_URL not set")
 	}
 	u, err := url.Parse(dsn)
 	if err != nil {

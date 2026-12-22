@@ -80,7 +80,8 @@ const retesterHuntRules = `
 How to retest (where the text above differs, this wins):
 1. Accounts: your first message holds the hunt's test accounts. Use the "session:<login>" entries. When one is missing or stopped working, sign in as that login with its password, through the API or the page, and save it: save_task_credential with username "session:<login>" (never the login itself, that would overwrite its password), password = the token or cookie, note = the header to send it in. A missing session is not a verdict.
 2. An access control bug takes four requests: the owner reads the object (if it is gone, make a new one as the owner); the other test account sends the request of the finding; the owner reads the object again; as control, the other account reads an object of its own, so that a refusal is not a dead session. Reproduced: the second request returned or changed the owner's data. Fixed: it was refused and the other three worked.
-3. Change only what the test accounts own, one thing at a time, and put the old value back.`
+3. Change only what the test accounts own, one thing at a time, and put the old value back.
+4. A bug that showed only by a callback needs a new address (dnslog create): the hits at the old one are from the first test.`
 
 var huntingRulesOn atomic.Bool
 
