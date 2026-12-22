@@ -629,7 +629,7 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 	}
 
 	if len(input) > 0 {
-		for _, t := range ExtractTargets(toolName, input) {
+		for _, t := range ExtractTargets(toolName, addressed(toolName, input)) {
 			addHost(t.Host)
 		}
 	}

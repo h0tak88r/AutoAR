@@ -242,3 +242,52 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 		}
 	}
 }
+
+// Of the hosts the guard refuses, one that an allow rule covers is put to the
+// operator, once and without a call that waits; approved, it is in scope.
+func TestRefusedHostOfAPatternIsPutToTheOperator(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"ask","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []string{`{"enabled":true,"action":"allow","kind":"domain_suffix","pattern":"pattern.test"}`, `{"enabled":true,"action":"block","kind":"exact_domain","pattern":"no.pattern.test"}`} {
+		if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", r); code >= 300 {
+			t.Fatalf("rule %s: %d %v", r, code, out)
+		}
+	}
+	owner, asks := scopeguard.Owner{TaskID: n}, &scopeAsks{}
+	var refused []scopeguard.Refusal
+	for _, r := range []scopeguard.Refusal{
+		{Host: "api-1.pattern.test", Port: 443}, {Host: "api-1.pattern.test", Port: 443},
+		{Host: "no.pattern.test", Port: 443}, {Host: "attacker.test", Port: 80}, {Host: "203.0.113.9", Port: 80},
+		{Host: "api-2.pattern.test", Port: 443, Background: true},
+	} {
+		refused = append(refused, r)
+		g.s.askForHost(asks, owner, r)
+	}
+	pending, err := g.m.pg.ListPendingIntercepts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, p := range pending {
+		if p.TaskID != nil && *p.TaskID == id {
+			found++
+			if !strings.Contains(p.Reason, "api-1.pattern.test") {
+				t.Errorf("asked about %q", p.Reason)
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d requests, want 1", found)
+	}
+	note := asks.note(owner, refused)
+	final, open, _ := strings.Cut(note, "[Scope guard] Nothing was sent to ")
+	if strings.Contains(final, "api-1.") || !strings.Contains(final, "attacker.test") || !strings.HasPrefix(open, "api-1.pattern.test") {
+		t.Errorf("note: %s", note)
+	}
+}

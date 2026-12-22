@@ -395,6 +395,8 @@ type Interceptor struct {
 	toolProxy func(string) bool
 	// requestsWatched: see SetRequestsWatched.
 	requestsWatched func() bool
+	// networkGuarded: see SetNetworkGuarded.
+	networkGuarded func() bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string
@@ -1290,6 +1292,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		}
 	}
 
+	releaseForWait(ctx)
 	// timeout stays nil without a rule timeout: the wait then lasts until the
 	// user decides or the worker stops.
 	var timeout <-chan time.Time

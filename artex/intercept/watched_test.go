@@ -1,6 +1,10 @@
 package intercept
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+)
 
 // The text rules against DELETE step back for commands while the proxy checks
 // their requests, and only then; the operator's own version of one stays.
@@ -41,9 +45,14 @@ func TestDeleteRulesWhileRequestsAreWatched(t *testing.T) {
 	if !denied("Bash", `rm -rf /`) {
 		t.Error("another rule is gone too")
 	}
-	if _, err := d.Exec(`UPDATE intercept_rules SET pattern='-X\s+DELETE' WHERE name='[built-in] curl / wget sending DELETE requests'`); err != nil {
-		t.Fatal(err)
+	const name = "[built-in] curl / wget sending DELETE requests"
+	edit := func(pattern string) {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, pattern, name); err != nil {
+			t.Error(err)
+		}
 	}
+	edit(`-X\s+DELETE`)
+	defer edit(db.BuiltinDeleteRules[name])
 	i = New(d)
 	i.SetRequestsWatched(func() bool { return true })
 	if !denied("Bash", `curl -X DELETE https://app.example.com/api/items/5`) {

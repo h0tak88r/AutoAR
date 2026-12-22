@@ -146,13 +146,23 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 			return nil, res
 		}
 	}
+	guarded, seesURLs := i.guardDecides(toolName)
+	if seesURLs {
+		return nil, TargetResult{}
+	}
 	declared := extractDeclared(toolName, input)
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
 		workerCommand: workerCommandTool(toolName, input)}
-	return c.run(declared.targets)
+	unpinned, res := c.run(declared.targets)
+	if guarded && res.Code != TargetRuleBlocked && res.Code != TargetGateUnavailable {
+		// Without recording the guard sees no path inside TLS: the block rules
+		// about one still read the text.
+		return nil, TargetResult{}
+	}
+	return unpinned, res
 }
 
 // targetCheck is one run of the gate decision.
