@@ -168,6 +168,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	if err := db.SaveHuntEngineFinding(m); err != nil {
 		return err
 	}
+	huntFindingCoverage(f, rec)
 	if isNew {
 		auditActor("autoar-hunt", "finding.create", strconv.FormatInt(id, 10), "hunt engine finding "+strconv.FormatInt(m.EngineID, 10))
 	}
@@ -199,6 +200,9 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 			}
 			if ok {
 				m.Fields = fields
+			}
+			if !f.dismissed() || f.Status == "false_positive" || f.Verification == "false_positive" {
+				huntFindingCoverage(f, rec)
 			}
 		}
 		if err == nil && f.confirmed() && !m.Notified {

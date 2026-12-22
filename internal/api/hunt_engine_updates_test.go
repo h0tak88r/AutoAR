@@ -1,0 +1,152 @@
+package api
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
+)
+
+func huntUpdates(t *testing.T) {
+	t.Helper()
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syncHuntUpdates(context.Background(), cl); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func huntCells(t *testing.T) map[string]*db.HuntCoverage {
+	t.Helper()
+	list, _, err := db.ListHuntCoverage(db.HuntCoverageFilter{Limit: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]*db.HuntCoverage{}
+	for _, c := range list {
+		out[c.Host+c.Area+" "+c.Class] = c
+	}
+	return out
+}
+
+func TestHuntCoverageSync(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = []map[string]any{}
+	huntTestAccount(t, "shop.example", "acme") // password "s3cret-pass"
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	row := func(id int, surface, class, outcome, evidence, reason string, hosts ...string) map[string]any {
+		return map[string]any{"id": id, "task_id": 7, "surface": surface, "risk_area": class, "actor": "unspecified",
+			"outcome": outcome, "evidence": evidence, "reason": reason, "hosts": hosts}
+	}
+	secret := mustAccountSecret(t)
+	e.coverage = []map[string]any{
+		row(1, "GET https://shop.example/api/orders/17?full=1", "IDOR", "reported", "traffic 4", ""),
+		row(2, "https://shop.example/api/orders/18", "idor", "no_issue_found", "fact 3", ""), // must not hide the bug
+		row(3, "POST /api/login", "SQL Injection", "no_issue_found", "fact 5", "signed in with "+secret, "app.acme.example"),
+		row(4, "/api/search", "xss", "no_issue_found", "", ""),             // no evidence, and no host
+		row(5, "app.acme.example/search", "xss", "no_issue_found", "", ""), // no evidence
+		row(6, "https://app.acme.example/pay", "race", "not_applicable", "", "no payments"),
+		row(7, "https://app.acme.example/up", "file-upload", "needs_follow_up", "", "blocked by a WAF"),
+		row(8, "https://elsewhere.test/x", "xss", "ruled_out", "fact 9", ""),
+	}
+	huntUpdates(t)
+	cells := huntCells(t)
+	for key, want := range map[string]string{
+		"shop.example/api/orders/{id} idor":        db.CoverageFinding,
+		"app.acme.example/api/login sql-injection": db.CoverageClean,
+		"app.acme.example/search xss":              db.CoveragePartial,
+		"app.acme.example/pay race":                db.CoverageSkipped,
+		"app.acme.example/up file-upload":          db.CoveragePartial,
+		"elsewhere.test/x xss":                     db.CoverageClean,
+	} {
+		c := cells[key]
+		if c == nil || c.Result != want {
+			t.Errorf("%s: got %+v, want %s", key, c, want)
+			continue
+		}
+		if c.Session != "hunt 7" || c.Source != "autoar-hunt" {
+			t.Errorf("%s does not name its hunt: %+v", key, c)
+		}
+		if inProgram := c.Program == "acme"; inProgram != (c.Host != "elsewhere.test") {
+			t.Errorf("%s: program %q", key, c.Program)
+		}
+	}
+	if len(cells) != 6 {
+		t.Errorf("%d cells, want 6: %v", len(cells), cells)
+	}
+	if c := cells["app.acme.example/api/login sql-injection"]; c != nil && strings.Contains(c.Detail, secret) {
+		t.Error("the password of a test account is in the coverage")
+	}
+	// The next round starts after the last row, and nothing is counted twice.
+	huntUpdates(t)
+	if e.coverageAfter != 8 || huntCells(t)["app.acme.example/search xss"].Runs != 1 {
+		t.Errorf("asked again from %d", e.coverageAfter)
+	}
+}
+
+func TestHuntFindingFillsCoverage(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.findings = []map[string]any{huntTestFinding(1)}
+	huntSync(t)
+	find := func() *db.HuntCoverage {
+		for _, c := range huntCells(t) {
+			return c
+		}
+		return nil
+	}
+	c := find()
+	if c == nil || c.Result != db.CoverageFinding || c.Area == "" || strings.Contains(c.Area, "?") {
+		t.Fatalf("a finding is not in the coverage: %+v", c)
+	}
+	e.findings[0]["status"] = "false_positive"
+	huntSync(t)
+	if c = find(); c.Result != db.CoverageClean {
+		t.Fatalf("still %s after the finding was dismissed", c.Result)
+	}
+}
+
+func TestHuntWaitingIsAnnouncedOnce(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	var sent []string
+	old := huntNotifyChannel
+	huntNotifyChannel = func(m string) { sent = append(sent, m) }
+	t.Cleanup(func() { huntNotifyChannel = old })
+	e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "question": "Enter the SMS code"}}
+	huntUpdates(t)
+	huntUpdates(t)
+	if len(sent) != 2 || !strings.Contains(sent[0], "Hunt Acme: Enter the SMS code") || !strings.Contains(sent[1], "2 new, 2 open") {
+		t.Fatalf("%q", sent)
+	}
+	list, _, err := db.ListNotifications(10)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("%v %v", list, err)
+	}
+	for _, n := range list {
+		if !strings.HasPrefix(n.Link, "/hunts/") {
+			t.Errorf("link %s", n.Link)
+		}
+	}
+	e.questions = []map[string]any{{"id": "7-2", "task_id": 7, "task": "Hunt Acme", "question": "Solve the CAPTCHA"}}
+	huntUpdates(t)
+	if len(sent) != 3 || !strings.Contains(sent[2], "CAPTCHA") {
+		t.Fatalf("a new question is not announced: %q", sent)
+	}
+}
+
+func mustAccountSecret(t *testing.T) string {
+	t.Helper()
+	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Limit: 1})
+	if err != nil || len(list) != 1 || len(list[0].Secret) < 6 {
+		t.Fatalf("%v %v", list, err)
+	}
+	return list[0].Secret
+}

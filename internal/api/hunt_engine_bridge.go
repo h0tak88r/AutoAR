@@ -272,7 +272,8 @@ const (
 
 var huntBridgeOnce sync.Once
 
-// StartHuntEngineBridge keeps the engine configured and copies its findings into AutoAR.
+// StartHuntEngineBridge keeps the engine configured and copies its findings and coverage
+// into AutoAR.
 func StartHuntEngineBridge() {
 	huntBridgeOnce.Do(func() {
 		go func() {
@@ -327,10 +328,13 @@ func (b *huntBridge) round(now time.Time) {
 		b.syncAt = now
 		ctx, cancel := context.WithTimeout(context.Background(), huntSyncTimeout)
 		err := syncHuntFindings(ctx, cl)
-		cancel()
 		if err != nil {
 			b.report("findings", err)
 		}
+		if err := syncHuntUpdates(ctx, cl); err != nil {
+			b.report("coverage", err)
+		}
+		cancel()
 	}
 }
 

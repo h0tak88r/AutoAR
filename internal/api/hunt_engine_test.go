@@ -39,11 +39,17 @@ type fakeEngine struct {
 	findings []map[string]any
 	traffic  map[string]map[string]any
 	deleted  []string
-	writes   int
-	fail     map[string]int // path suffix -> status
-	hits     map[string]int
-	roles    []string
-	delay    time.Duration
+	pending  []map[string]any
+	rules    []map[string]any
+
+	coverage, questions []map[string]any
+	coverageAfter       int64
+
+	writes int
+	fail   map[string]int // path suffix -> status
+	hits   map[string]int
+	roles  []string
+	delay  time.Duration
 }
 
 func newFakeEngine(t *testing.T) *fakeEngine {
@@ -51,6 +57,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 	e := &fakeEngine{nextID: 1, keys: map[int64]string{}, mcpEnv: map[int64]map[string]string{}, visible: map[string]bool{},
 		settings: map[string]any{"traffic_capture": false, "agent_traffic_binding": false, "workers": 5.0, "global_proxy": "keep"},
 		posts:    map[string][]map[string]any{}, traffic: map[string]map[string]any{}, fail: map[string]int{}, hits: map[string]int{}}
+	e.pending = []map[string]any{{"id": 1, "task_id": 1}, {"id": 2, "task_id": 1}}
 	for i, k := range []string{"goals", "planner", "mainagent", "worker", "auto", "pentest"} {
 		e.agents = append(e.agents, map[string]any{"id": strconv.Itoa(i + 1), "key": k, "name": strings.ToUpper(k), "llm_profile_id": nil})
 	}
@@ -183,7 +190,16 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(200, e.settings)
 	case route == "GET /api/intercept/pending":
-		reply(200, map[string]any{"pending": []any{map[string]any{"id": 1}, map[string]any{"id": 2}}})
+		reply(200, map[string]any{"pending": e.pending})
+	case route == "GET /api/autoar/updates":
+		e.coverageAfter, _ = strconv.ParseInt(r.URL.Query().Get("coverage_after"), 10, 64)
+		next, rows := e.coverageAfter, []map[string]any{}
+		for _, c := range e.coverage {
+			if cid := huntJSONInt(float64(c["id"].(int))); cid > e.coverageAfter {
+				rows, next = append(rows, c), cid
+			}
+		}
+		reply(200, map[string]any{"coverage": rows, "coverage_next": next, "more": false, "questions": e.questions})
 	case route == "GET /api/tasks":
 		reply(200, map[string]any{"tasks": e.tasks})
 	case route == "POST /api/tasks":
