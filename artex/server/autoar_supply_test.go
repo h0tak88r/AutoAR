@@ -133,7 +133,8 @@ func TestWorkersStayBusyAndTheHuntEnds(t *testing.T) {
 		t.Logf("%d directions in %.1fs, %d rounds, workers busy %.0f%%, %d done beside the long one, status %s",
 			worker.calls.Load(), last.Sub(first).Seconds(), rounds, 100*busy.Seconds()/(2*last.Sub(first).Seconds()), meanwhile, m.TaskStatus(task.ID))
 	}()
-	waitPlanning(t, 25*time.Second, func() bool { return m.TaskStatus(task.ID) == "done" })
+	// The note is written right after the status.
+	waitPlanning(t, 25*time.Second, func() bool { return m.TaskStatus(task.ID) == "done" && lastNote(t, e, task) != "" })
 	sup, err := task.Store.WorkSupply(context.Background())
 	if err != nil || sup.Ended != directions {
 		t.Fatalf("supply %+v, %v", sup, err)

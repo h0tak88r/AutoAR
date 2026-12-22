@@ -61,6 +61,25 @@ regexes = [
   '''^mongodb\+srv://cluster/db",$''',
 ]
 
+[[allowlists]]
+description = "Commands the built-in rules must let through; no password in the MongoDB URL"
+condition = "AND"
+targetRules = ["curl-auth-header", "mongo-uri"]
+paths = [ '''^artex/intercept/builtin_rules_table_test\.go$''' ]
+regexTarget = "match"
+regexes = [
+  '''^mongodb://db\.example\.com/shop$''',
+  '''-H 'Authorization: Bearer eyJhbGciOi\.x\.y'$''',
+]
+
+[[allowlists]]
+description = "Fake token the hunt texts must redact"
+condition = "AND"
+targetRules = ["curl-auth-header"]
+paths = [ '''^internal/api/hunt_engine_redact_test\.go$''' ]
+regexTarget = "match"
+regexes = [ '''^curl -H "Authorization: Bearer s3cr3tvalue"$''' ]
+
 [[rules]]
 id = "discord-webhook"
 regex = '''https://discord\.com/api/webhooks/[0-9A-Za-z_-]+/[0-9A-Za-z_-]+'''
