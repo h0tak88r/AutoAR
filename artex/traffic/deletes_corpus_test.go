@@ -802,3 +802,32 @@ func TestDeleteCorpus(t *testing.T) {
 		}
 	}
 }
+
+// The requests of a race test are decided on one reading, so that they leave
+// together. A deletion never is on an old one: here a later answer tells that the
+// order in the tester's list is a stranger's.
+func TestGuardSharesOneReading(t *testing.T) {
+	tr, _ := openTraffic(t)
+	tr.SetDeleteHooks(DeleteHooks{Logins: func(string) []string { return []string{"tester@example.com"} }})
+	g := &deleteGuard{t: tr}
+	ask := func(line string) (why string, by *owned) {
+		method, u, h, body := corpusRequest(t, line)
+		x := &exchange{method: method, url: u}
+		x.read(h, body, nil, "")
+		return g.ask("1", x, func(o *owned) string { by = o; return o.objection(x.deletes[0]) }), by
+	}
+	playHistory(t, tr, "1", `
+	GET /api/me/orders
+	200 [{"id":42,"user_id":17}]`)
+	one, first := ask(`POST /api/orders/42/cancel`)
+	two, second := ask(`POST /api/orders/42/cancel`)
+	if one != "" || two != "" || first != second {
+		t.Fatalf("two at once: %q, %q, one reading: %v", one, two, first == second)
+	}
+	playHistory(t, tr, "1", `
+	GET /api/users/17
+	200 {"id":17,"email":"victim@example.com"}`)
+	if why, _ := ask(`POST /api/orders/42/cancel`); why == "" {
+		t.Error("decided on what was known before")
+	}
+}

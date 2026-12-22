@@ -29,7 +29,7 @@ type deleteGuard struct {
 	mproxy.BaseAddon
 	t    *Traffic
 	mu   sync.Mutex
-	read map[string]*owned // for changes, by hunt and host
+	read map[string]*owned // by hunt and host
 }
 
 // DeleteHooks connect the check of deleting requests to the engine.
@@ -79,7 +79,10 @@ func (g *deleteGuard) check(f *mproxy.Flow, body []byte, unread bool) {
 	x.read(f.Request.Header, body, nil, "")
 	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
 	if len(x.deletes) == 0 {
-		if why := g.overwrites(taskID, x); why != "" {
+		if taskID == "" || !slices.ContainsFunc(x.targets(), func(t target) bool { return t.clear }) {
+			return
+		}
+		if why := g.ask(taskID, x, func(o *owned) string { return o.overwrites(x) }); why != "" {
 			g.refuse(f, describe(x.method, x.url)+": "+why, "A hunt changes only what it made itself or what its test accounts own. "+
 				"Do this with an object of a test account.")
 		}
@@ -91,36 +94,36 @@ func (g *deleteGuard) check(f *mproxy.Flow, body []byte, unread bool) {
 		g.refuse(f, x.deletes[0].what+" has a body that is too large or of unknown size to check", advice)
 		return
 	}
-	o := g.t.ownedBy(taskID, x.url)
-	for _, d := range x.deletes {
-		if why := o.objection(d); why != "" {
-			g.refuse(f, d.what+": "+why, advice)
-			return
+	why := g.ask(taskID, x, func(o *owned) string {
+		for _, d := range x.deletes {
+			if why := o.objection(d); why != "" {
+				return d.what + ": " + why
+			}
 		}
+		return ""
+	})
+	if why != "" {
+		g.refuse(f, why, advice)
 	}
 }
 
-// overwrites is owned.overwrites for a program that may send hundreds of changes
-// in a row: for ten seconds only what is new is read.
-func (g *deleteGuard) overwrites(taskID string, x *exchange) string {
-	if !slices.ContainsFunc(x.targets(), func(t target) bool { return t.clear }) || taskID == "" {
-		return ""
-	}
+// ask gives fn what the recorded traffic of the hunt says about the host. For ten
+// seconds only what is new is read, so the requests of a race test still leave
+// together. A deletion is decided on a complete reading as soon as there is
+// something new: what is known later can change what an earlier answer means.
+func (g *deleteGuard) ask(taskID string, x *exchange, fn func(*owned) string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	key := taskID + " " + x.url.Hostname() + " " + portOf(x.url)
 	o := g.read[key]
-	switch {
-	case o != nil && time.Since(o.readAt) < 10*time.Second:
-		o.readMore()
-	default:
+	if o == nil || time.Since(o.readAt) > 10*time.Second || o.readMore() && len(x.deletes) > 0 {
 		if g.read == nil || len(g.read) > 10 {
 			g.read = map[string]*owned{}
 		}
 		o = g.t.ownedBy(taskID, x.url)
 		g.read[key] = o
 	}
-	return o.overwrites(x)
+	return fn(o)
 }
 
 func (g *deleteGuard) refuse(f *mproxy.Flow, why, advice string) {

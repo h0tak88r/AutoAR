@@ -23,7 +23,7 @@ import (
 //     somebody else, or when the hunt wrote the owner itself.
 //   - What the hunt deleted is nobody's: its number may be given out again.
 //
-// It reads them each time it is asked, so nothing has to be kept or restored.
+// Nothing has to be kept or restored: it can always be read again.
 type owned struct {
 	t            *Traffic
 	taskID, host string
@@ -281,12 +281,15 @@ func (o *owned) load() {
 	o.readMore()
 }
 
-func (o *owned) readMore() {
+// readMore reads what was recorded since the last time. fresh says that there was
+// something, or that nobody knows.
+func (o *owned) readMore() (fresh bool) {
 	seen, err := o.exchanges()
 	if err != nil {
 		slog.Warn("[traffic] what a hunt may delete could not be read", "task", o.taskID, "err", err)
 	}
 	o.replay(seen)
+	return err != nil || len(seen) > 0
 }
 
 func (o *owned) replay(seen []*exchange) {
