@@ -278,6 +278,20 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+# playwright-cli opens Google Chrome unless told otherwise, and the image has only
+# Chromium. A wrapper sets the default, for the reason given at nuclei; the check
+# opens a page with an environment as empty as an agent's.
+RUN set -eux; \
+    cli="$(readlink -f /usr/local/bin/playwright-cli)"; \
+    rm /usr/local/bin/playwright-cli; \
+    printf '%s\n' '#!/bin/sh' \
+      'export PLAYWRIGHT_MCP_BROWSER="${PLAYWRIGHT_MCP_BROWSER:-chromium}"' \
+      "exec node $cli \"\$@\"" > /usr/local/bin/playwright-cli; \
+    chmod 0755 /usr/local/bin/playwright-cli; \
+    cd /tmp; \
+    env -i PATH="$PATH" HOME=/tmp PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+      sh -c 'playwright-cli open about:blank && playwright-cli close'; \
+    find /tmp -mindepth 1 -delete
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and

@@ -43,8 +43,13 @@ while hunts run.
    docker compose --profile hunt ps      # hunt: healthy
    ```
 
-   The first build takes 10 to 20 minutes. To skip it, use the released image of your AutoAR version:
-   `ghcr.io/h0tak88r/autoar-hunt:v<version>`.
+   The first build takes 10 to 20 minutes. On an amd64 server you can use the released image of your AutoAR
+   version instead, and leave out `--build` above:
+
+   ```bash
+   docker pull ghcr.io/h0tak88r/autoar-hunt:v<version>
+   docker tag ghcr.io/h0tak88r/autoar-hunt:v<version> autoar-hunt:latest
+   ```
 
 To turn it off, empty `AUTOAR_HUNT_URL`, run `docker compose up -d autoar-api` and `docker compose stop hunt`. The
 hunts stay in the `artex` database.
@@ -57,12 +62,14 @@ hunts stay in the `artex` database.
 | Brainstorming | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
 | Workers and everything else | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
 
-All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan, so
-only in hunts an admin started. In a member's hunt, and when the plan's limit is reached, the worker model does that
-part too. The worker model uses the keys in **Settings ▸ AI Providers**, in this order: OpenRouter, CommandCode,
-OpenCode Zen, DeepSeek. A key that is missing or failing is skipped.
+All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan (the
+token from `claude setup-token`, saved under **Claude Code** in **Settings ▸ AI Providers**), so only in hunts an admin
+started. In a member's hunt, without a token, and when the plan's limit is reached, the worker model does that part
+too. The worker model uses the keys on the same page, in this order: OpenRouter, CommandCode, OpenCode Zen, DeepSeek.
+A key that is missing or failing is skipped, so save at least one.
 
-An admin changes the three models in AutoAR's Settings. The hunt pages show the model that really answered.
+An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models**. Any name that does not start with
+`claude-` runs DeepSeek V4.1 Flash. The hunt pages show the model that really answered.
 
 ## Who can see what
 
@@ -79,8 +86,8 @@ AutoAR.
 
 ## Backups
 
-AutoAR's daily database backup includes the engine's database, as a file of its own. To restore one, stop the engine
-first:
+When AutoAR's daily database backup is on (`R2_BACKUP_BUCKET_NAME` and the `R2_*` keys, see `env.example`), it includes
+the engine's database, as a file of its own. To restore one, stop the engine first:
 
 ```bash
 docker compose stop hunt
@@ -102,8 +109,12 @@ Keep `hunt-keys` as private as a password: without `secret.key` the secrets stor
 ## Updates
 
 Run AutoAR and the engine from the same version, and update them together: `git pull`, then
-`docker compose --profile hunt up -d --build`. The engine updates its database at start, so make a dump first; an older
-version may not read a newer database.
+`docker compose --profile hunt up -d --build`. The engine updates its database at start, and an older version refuses a
+newer database, so make a dump first. With the bundled Postgres:
+
+```bash
+(umask 077; docker compose exec -T postgres pg_dump -U autoar -Fc artex > artex.dump)
+```
 
 A running hunt survives the update. The engine stops its agents, and after the start it takes up every hunt that was
 running; a step that was cut off is done again. Paused hunts stay paused. Skills you created or edited are kept, and
@@ -117,8 +128,8 @@ untouched ones follow the new version.
 |---|---|
 | The menu still shows Hunt Runs | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
 | `AUTOAR_HUNT_SECRET is missing or shorter than 32 characters` | Set it in `.env` and recreate both containers |
-| Every hunt page says 401 | The two containers have different secrets, or their clocks differ by more than two minutes |
-| `password authentication failed` or `database "artex" does not exist` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |
+| `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |
+| `password authentication failed` or `permission denied to create database` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |
 | `agent isolation self-test failed` | The line names what an agent could reach. Often Postgres accepts connections without a password (`trust`): change it to `scram-sha-256` |
 | Hunts start, but nothing happens | No model answers: check the keys in **Settings ▸ AI Providers** |
-| The container restarts under load, exit code 137 | It ran out of memory: raise `AUTOAR_HUNT_MEMORY` or use fewer workers |
+| `abnormal exit (code=137)` under load | The engine ran out of memory: raise `AUTOAR_HUNT_MEMORY` or use fewer workers |
