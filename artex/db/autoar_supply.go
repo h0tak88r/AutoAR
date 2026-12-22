@@ -13,6 +13,7 @@ type WorkSupply struct {
 	Ready    int // directions a worker can start now
 	Running  int
 	Ended    int // directions that ran, however they ended; not those the planner stopped
+	Paused   int // directions that stopped for a person; this one can fall again
 	Hints    int
 	Findings int
 	Planned  int // directions the planner added
@@ -24,11 +25,12 @@ func (s *ExplorationStore) WorkSupply(ctx context.Context) (WorkSupply, error) {
   count(*) FILTER (WHERE kind='intent' AND state='open' AND `+intentReadySQL+`),
   count(*) FILTER (WHERE kind='intent' AND state='running'),
   count(*) FILTER (WHERE kind='intent' AND state IN ('done','exhausted','blocked')),
+  count(*) FILTER (WHERE kind='intent' AND state='paused'),
   count(*) FILTER (WHERE kind='hint' AND COALESCE(origin,'')<>'planner'),
   count(*) FILTER (WHERE kind='finding' AND COALESCE(origin,'')<>'planner'),
   count(*) FILTER (WHERE kind='intent' AND origin='planner')
 FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('intent','hint','finding')`, s.expID).
-		Scan(&out.Ready, &out.Running, &out.Ended, &out.Hints, &out.Findings, &out.Planned)
+		Scan(&out.Ready, &out.Running, &out.Ended, &out.Paused, &out.Hints, &out.Findings, &out.Planned)
 	return out, err
 }
 

@@ -1702,6 +1702,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		log.Printf("[worker %s] task %s intent #%d paused", name, t.ID, intent.ID)
 		e.touch(t.ID)
+		e.pausedDirection(t)
 		return true
 	}
 	if action == "cancel" {

@@ -30,8 +30,8 @@ const planLastCall = 3 * time.Minute
 //   - After the free workers have taken what waits, less than one direction per two
 //     workers is in reserve. A round takes one to three minutes, so it has to start
 //     before a worker is out of work.
-//   - Something came in that the last round has not seen: a direction ended, a new
-//     hint, or a finding. After a round that added nothing, a finding alone does not
+//   - Something came in that the last round has not seen: a direction ended or stopped
+//     for a person, a new hint, or a finding. After a round that added nothing, a finding alone does not
 //     count: the direction it belongs to ends soon.
 //
 // So a hunt has at most one round for each direction and each pass of the
@@ -53,7 +53,19 @@ func (e *Engine) workersShort(t *Task) bool {
 	if now.Ready+now.Running >= workers+(workers+1)/2 {
 		return false
 	}
-	return now.Ended > last.Ended || now.Hints > last.Hints || (!last.dry && now.Findings > last.Findings)
+	return now.Ended > last.Ended || now.Paused > last.Paused || now.Hints > last.Hints || (!last.dry && now.Findings > last.Findings)
+}
+
+// pausedDirection wakes the planner when a direction stopped for a person: its
+// worker is free. Not without an open goal, where the wake-up would end the task
+// and strand the question.
+func (e *Engine) pausedDirection(t *Task) {
+	if !e.unattended {
+		return
+	}
+	if open, err := t.Store.HasOpenGoal(); err == nil && open {
+		t.Notify()
+	}
 }
 
 // supplyBefore reads what the round that starts now can see.
