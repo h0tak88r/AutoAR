@@ -17,7 +17,11 @@ import (
 // for a built-in run (their ids are not numbers) that can still be read or
 // stopped the old way.
 func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[string]any {
-	ctx, cancel := context.WithTimeout(context.Background(), huntCreateBudget)
+	wait := 20 * time.Second
+	if action == "create" {
+		wait = huntCreateBudget
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	engineRole := huntengine.RoleMember
 	if role == mcpRoleAdmin {
