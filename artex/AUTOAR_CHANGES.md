@@ -31,8 +31,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   wrote on assets, and the open questions. `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that
   answered a session last.
 - **Callbacks** (`server/autoar_callbacks.go`): without a DNSLog server of its own, the tool `dnslog` uses addresses of AutoAR.
-- **Connectors** (`server/autoar_connector.go`): `POST /api/mcp/test` tries an MCP server and never repeats its token. A call to one AutoAR
-  marks sensitive needs an admin's approval, also in Turbo mode.
+- **Connectors** (`server/autoar_connector.go`, `intercept/autoar_connector.go`): `POST /api/mcp/test` tries an MCP server and never repeats
+  its token. A call to one AutoAR marks sensitive needs an admin's approval, whichever agent makes it and also in Turbo mode. The
+  rules also meet an MCP tool an agent calls by its own name instead of through `ExecuteExtraTool`.
 - **End of a run** (`server/autoar_end.go`, `db/autoar_end.go`): 1000 checks, then a pause. While no model answers, hunts wait instead of failing.
 - **Restarts** (`server/autoar_resume.go`): running tasks resume one after the other; one that comes back three times without progress is
   paused. `start.sh` ends what a crashed engine left running. After a restart, and when a model answers again, the report writer starts

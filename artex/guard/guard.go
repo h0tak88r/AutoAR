@@ -229,7 +229,9 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	innerPersist := g.interceptor != nil && wrapped && intercept.IsPersistenceTool(innerTool)
 	findingStatus := g.interceptor != nil && intercept.IsFindingStatusTool(ev.ToolName)
 	innerFindingStatus := g.interceptor != nil && wrapped && intercept.IsFindingStatusTool(innerTool)
-	if !rules && !innerRules && !gated && !persist && !innerPersist && !findingStatus && !innerFindingStatus {
+	// AutoAR: so do calls to a connector its owner calls sensitive.
+	connector := g.interceptor != nil && intercept.IsMCPTool(innerTool)
+	if !rules && !innerRules && !gated && !persist && !innerPersist && !findingStatus && !innerFindingStatus && !connector {
 		return hook.Result{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
@@ -243,6 +245,10 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	}
 	if innerFindingStatus {
 		dec, ok := g.interceptor.MatchFindingStatusApproval(innerTool, innerInput)
+		d.consider(dec, innerTool, innerInput, ok)
+	}
+	if connector {
+		dec, ok := g.interceptor.MatchConnector(innerTool, innerInput)
 		d.consider(dec, innerTool, innerInput, ok)
 	}
 	if innerRules {

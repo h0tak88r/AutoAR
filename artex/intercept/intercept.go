@@ -578,7 +578,7 @@ func (i *Interceptor) rules() ([]compiledRule, error) {
 func (i *Interceptor) IsToolEnabled(name string) bool {
 	i.mu.RLock()
 	if i.enabledTools != nil {
-		v := i.enabledTools[name]
+		v := i.toolEnabled(name)
 		i.mu.RUnlock()
 		return v
 	}
@@ -591,7 +591,13 @@ func (i *Interceptor) IsToolEnabled(name string) bool {
 			return true
 		}
 	}
-	return i.enabledTools[name]
+	return i.toolEnabled(name)
+}
+
+// toolEnabled reads the loaded set. An MCP tool called by its own name is as
+// enabled as ExecuteExtraTool, which it is meant to be called through.
+func (i *Interceptor) toolEnabled(name string) bool {
+	return i.enabledTools[name] || IsMCPTool(name) && i.enabledTools[executeExtraTool]
 }
 
 // GetEnabledTools returns the ordered list of tool names that are currently

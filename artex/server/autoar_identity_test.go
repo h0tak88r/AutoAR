@@ -397,7 +397,7 @@ func TestMemberWorkspace(t *testing.T) {
 }
 
 func TestConfigToolsNeedAnAdminChat(t *testing.T) {
-	s := &Server{autoar: testAutoARMode("")}
+	s := &Server{m: &Manager{}, autoar: testAutoARMode("")}
 	probe := func(s *Server, ctx context.Context) bool {
 		called := false
 		tool := s.configTool("probe", "probe", map[string]any{"type": "object"}, func(context.Context, json.RawMessage) (actool.Result, error) {
