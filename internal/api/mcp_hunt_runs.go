@@ -33,6 +33,7 @@ var mcpHuntRunsTool = mcpTool{
 		"goal":              strProp("what to achieve (action=create, AutoAR Hunt only; default: bugs with demonstrated impact)"),
 		"target":            strProp("target host or URL (action=create; required, but with AutoAR Hunt optional: empty = everything in scope)"),
 		"targets":           strArrProp("several targets (action=create, AutoAR Hunt only)"),
+		"test_account_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts the agents sign in with, ids from test_accounts action=list (action=create, AutoAR Hunt and the admin's token only; their passwords go to the AI models)"},
 		"timeout_minutes":   intProp("time limit, 0=none (action=create, AutoAR Hunt only)"),
 		"program":           strProp("program handle (action=create; required with AutoAR Hunt)"),
 		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create; required with AutoAR Hunt)"),

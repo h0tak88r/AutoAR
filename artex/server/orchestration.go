@@ -613,7 +613,7 @@ func (s *Server) seedOrchestrationTools() {
 			// health visibility is for the executors too, not just the platform agent
 			bindings = json.RawMessage(`["auto","worker","pentest"]`)
 		}
-		if t.Name() == "ask_operator" {
+		if t.Name() == "ask_operator" || t.Name() == "record_leaked_secret" {
 			// operator input requests are an executor concern (captcha/OTP walls)
 			bindings = json.RawMessage(`["worker","pentest"]`)
 		}

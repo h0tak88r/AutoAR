@@ -43,7 +43,37 @@ func apiHuntEngineProgram(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"platform": p.id.Platform, "handle": p.id.Handle, "name": p.Name, "url": p.URL,
-		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "policy_notes": p.Notes})
+		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "policy_notes": p.Notes,
+		"hunts": p.hunts(c.Request.Context())})
+}
+
+// hunts lists the engine's tasks for the program, as far as they still exist.
+func (p *huntProgram) hunts(ctx context.Context) []gin.H {
+	out := []gin.H{}
+	mine, err := db.HuntEngineTasksOf(p.id.Platform, p.id.Handle)
+	if err != nil || len(mine) == 0 {
+		return out
+	}
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, huntStatusTimeout)
+	defer cancel()
+	var list struct {
+		Tasks []huntEngineTask `json:"tasks"`
+	}
+	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks", nil, &list); err != nil {
+		return out
+	}
+	for _, m := range mine {
+		for _, t := range list.Tasks {
+			if t.ID == strconv.FormatInt(m.TaskID, 10) {
+				out = append(out, gin.H{"id": t.ID, "name": t.Name, "status": t.state(), "path": huntTaskPath(t.ID)})
+			}
+		}
+	}
+	return out
 }
 
 // apiHuntEngineTestAccounts lists the saved test accounts of a program, never a
@@ -272,7 +302,8 @@ const (
 
 var huntBridgeOnce sync.Once
 
-// StartHuntEngineBridge keeps the engine configured and copies its findings into AutoAR.
+// StartHuntEngineBridge keeps the engine configured and copies its findings and coverage
+// into AutoAR.
 func StartHuntEngineBridge() {
 	huntBridgeOnce.Do(func() {
 		go func() {
@@ -328,13 +359,16 @@ func (b *huntBridge) round(now time.Time) {
 		b.syncAt = now
 		ctx, cancel := context.WithTimeout(context.Background(), huntSyncTimeout)
 		err := syncHuntFindings(ctx, cl)
-		cancel()
 		if err != nil {
 			b.report("findings", err)
 			if ae := (*huntengine.APIError)(nil); !errors.As(err, &ae) {
 				b.setupAt = time.Time{} // see above, it may have restarted meanwhile
 			}
 		}
+		if err := syncHuntUpdates(ctx, cl); err != nil {
+			b.report("coverage", err)
+		}
+		cancel()
 	}
 }
 

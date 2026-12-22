@@ -1966,7 +1966,7 @@ func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {
 
 func (e *Engine) emitPollLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
 	q := "Repeated identical read-only polls detected (target state appears unchanged or waiting for an external reset). Please reset/restart the instance and reply with the new base URL or instructions to continue."
-	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID
 	act.Worker = workerName
@@ -1994,7 +1994,7 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 		subject = fmt.Sprintf("the %q tool call", ferr.Tool)
 	}
 	q := "Repeated identical failure detected: " + subject + " kept returning the same error for the same input, so retrying it again cannot change the outcome. Please reply with guidance to continue (skip that call, change approach, or confirm the intent is complete)."
-	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID
 	act.Worker = workerName
@@ -2012,7 +2012,7 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 
 func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
 	q := "Value sweep loop detected: repeated probes returned identical HTTP responses across different inputs and a gate_constant fact was recorded. Please verify target state or supply new credentials/instructions, or let the planner switch hypothesis class."
-	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID
 	act.Worker = workerName

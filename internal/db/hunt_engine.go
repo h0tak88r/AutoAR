@@ -172,6 +172,26 @@ func GetHuntEngineTask(id int64) (t HuntEngineTask, ok bool, err error) {
 	return t, ok, err
 }
 
+// HuntEngineTasksOf returns the tasks started for a program, newest first.
+func HuntEngineTasksOf(platform, handle string) ([]HuntEngineTask, error) {
+	c, err := huntEngineDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []HuntEngineTask
+	err = c.query(`SELECT task_id, platform, handle, started_by, created_at FROM hunt_engine_tasks
+		WHERE LOWER(platform) = LOWER(?) AND LOWER(handle) = LOWER(?) ORDER BY task_id DESC LIMIT 50`,
+		func(r rowScanner) error {
+			var t HuntEngineTask
+			if err := r.Scan(&t.TaskID, &t.Platform, &t.Handle, &t.StartedBy, &t.CreatedAt); err != nil {
+				return err
+			}
+			out = append(out, t)
+			return nil
+		}, platform, handle)
+	return out, err
+}
+
 // HuntFindingFields hashes what a person can change on a finding. Program and
 // owner are left out: AutoAR fills those in by itself.
 func HuntFindingFields(f *Finding) string {

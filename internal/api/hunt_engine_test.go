@@ -40,11 +40,17 @@ type fakeEngine struct {
 	findings []map[string]any
 	traffic  map[string]map[string]any
 	deleted  []string
-	writes   int
-	fail     map[string]int // path suffix -> status
-	hits     map[string]int
-	roles    []string
-	delay    time.Duration
+	pending  []map[string]any
+	rules    []map[string]any
+
+	coverage, questions, secrets []map[string]any
+	coverageAfter                int64
+
+	writes int
+	fail   map[string]int // path suffix -> status
+	hits   map[string]int
+	roles  []string
+	delay  time.Duration
 }
 
 func newFakeEngine(t *testing.T) *fakeEngine {
@@ -52,6 +58,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 	e := &fakeEngine{nextID: 1, keys: map[int64]string{}, mcpEnv: map[int64]map[string]string{}, visible: map[string]bool{},
 		settings: map[string]any{"traffic_capture": false, "agent_traffic_binding": false, "workers": 5.0, "global_proxy": "keep"},
 		posts:    map[string][]map[string]any{}, traffic: map[string]map[string]any{}, fail: map[string]int{}, hits: map[string]int{}}
+	e.pending = []map[string]any{{"id": 1, "task_id": 1}, {"id": 2, "task_id": 1}}
 	for i, k := range []string{"goals", "planner", "mainagent", "worker", "auto", "pentest"} {
 		e.agents = append(e.agents, map[string]any{"id": strconv.Itoa(i + 1), "key": k, "name": strings.ToUpper(k), "llm_profile_id": nil})
 	}
@@ -176,6 +183,22 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "POST /api/visibility/toggle":
 		e.visible[fmt.Sprintf("%v/%v", body["agent_id"], body["resource_id"])] = body["visible"].(bool)
 		reply(200, map[string]any{"ok": true})
+	case route == "GET /api/intercept/rules":
+		reply(200, map[string]any{"rules": e.rules})
+	case route == "POST /api/intercept/rules":
+		body["id"] = id()
+		e.rules = append(e.rules, body)
+		reply(200, body)
+	case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/intercept/rules/"):
+		for i, rule := range e.rules {
+			if fmt.Sprint(rule["id"]) == parts[3] {
+				body["id"], e.rules[i] = rule["id"], body
+			}
+		}
+		reply(200, body)
+	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/intercept/rules/"):
+		e.rules = slices.DeleteFunc(e.rules, func(rule map[string]any) bool { return fmt.Sprint(rule["id"]) == parts[3] })
+		reply(200, map[string]any{"ok": true})
 	case route == "GET /api/settings":
 		reply(200, e.settings)
 	case route == "PUT /api/settings":
@@ -184,7 +207,17 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(200, e.settings)
 	case route == "GET /api/intercept/pending":
-		reply(200, map[string]any{"pending": []any{map[string]any{"id": 1}, map[string]any{"id": 2}}})
+		reply(200, map[string]any{"pending": e.pending})
+	case route == "GET /api/autoar/updates":
+		e.coverageAfter, _ = strconv.ParseInt(r.URL.Query().Get("coverage_after"), 10, 64)
+		next, rows := e.coverageAfter, []map[string]any{}
+		for _, c := range e.coverage {
+			if cid := huntJSONInt(float64(c["id"].(int))); cid > e.coverageAfter {
+				rows, next = append(rows, c), cid
+			}
+		}
+		reply(200, map[string]any{"coverage": rows, "coverage_next": next, "more": false, "questions": e.questions,
+			"secrets": e.secrets, "secrets_next": len(e.secrets)})
 	case route == "GET /api/tasks":
 		reply(200, map[string]any{"tasks": e.tasks})
 	case route == "POST /api/tasks":
@@ -808,6 +841,71 @@ func TestHuntEngineSetup(t *testing.T) {
 	}
 }
 
+// A connector for phone numbers, accounts or payments reaches the engine only
+// with the owner's switch, and then a person approves every call.
+func TestHuntSensitiveConnector(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	save := func(sensitive bool) {
+		_ = db.SetSetting(connectorSettingPrefix+"sms", fmt.Sprintf(`{"id":"sms","kind":"mcp_server","endpoint":"https://sms.example.com/mcp","enabled":true,"sensitive":%v}`, sensitive))
+	}
+	e.rules = []map[string]any{{"id": 1, "name": "[built-in] x", "pattern": "x"}}
+	save(true)
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "1")
+
+	// Without its approval rules it stays out.
+	e.fail["POST /api/intercept/rules"] = 500
+	cl, _ := huntengine.NewClient()
+	if err := provisionHuntEngine(context.Background(), cl); err == nil || e.server("hunt-sms") != nil {
+		t.Fatalf("err %v, servers %v, rules %v", err, e.mcp, e.rules)
+	}
+	delete(e.fail, "POST /api/intercept/rules")
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "")
+	huntProvision(t)
+	if e.server("hunt-sms") != nil {
+		t.Fatal("a sensitive connector reached the engine without the switch")
+	}
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "1")
+
+	huntProvision(t)
+	rule := func(action string) map[string]any {
+		for _, r := range e.rules {
+			if r["pattern"] == "^mcp__hunt-sms__" && r["action"] == action {
+				return r
+			}
+		}
+		return nil
+	}
+	ask, deny := rule("ask"), rule("deny")
+	if e.server("hunt-sms")["enabled"] != true || ask == nil || deny == nil || ask["priority"].(float64) <= deny["priority"].(float64) ||
+		ask["match_target"] != "tool_name" || ask["match_type"] != "regex" || ask["enabled"] != true {
+		t.Fatalf("servers %v, rules %v", e.mcp, e.rules)
+	}
+	writes := e.writes
+	huntProvision(t)
+	if e.writes != writes || len(e.rules) != 3 {
+		t.Errorf("the second round wrote again: %v", e.rules)
+	}
+	// Loosened in the engine: put back.
+	ask["action"] = "allow"
+	huntProvision(t)
+	if rule("ask") == nil {
+		t.Error("a loosened approval rule stays")
+	}
+	// The switch goes off: so does the connector.
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "")
+	huntProvision(t)
+	if e.server("hunt-sms")["enabled"] != false {
+		t.Error("still on without the switch")
+	}
+	// No longer sensitive, by the owner's choice.
+	save(false)
+	huntProvision(t)
+	if e.server("hunt-sms")["enabled"] != true || len(e.rules) != 1 {
+		t.Errorf("servers %v, rules %v", e.mcp, e.rules)
+	}
+}
+
 func TestHuntEngineSetupErrorHidesTokens(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -1196,6 +1294,25 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	if isErr || len(e.created) != 1 || e.created[0]["_role"] != "admin" || !strings.Contains(e.created[0]["goal"].(string), "IDOR") {
 		t.Fatalf("create: %s", text)
 	}
+	acc := huntTestAccount(t, "app.acme.example", "acme")
+	args := map[string]any{"action": "create", "program": "acme", "platform": "h1"}
+	if text, isErr := call(tok, args); isErr || !strings.Contains(text, "1 test account(s) are saved") {
+		t.Errorf("create without accounts: %s", text)
+	}
+	args["test_account_ids"] = []any{acc}
+	text, isErr = call(tok, args)
+	last := e.tasks[len(e.tasks)-1]["id"].(string)
+	if creds := e.posts[last+"/credentials"]; isErr || strings.Contains(text, "are saved") || len(creds) != 1 || creds[0]["username"] != "tester1" {
+		t.Errorf("create with accounts: %s, sent %v", text, creds)
+	}
+	if text, isErr := call(member, args); !isErr {
+		t.Errorf("a member used the admin's test accounts: %s", text)
+	}
+	if _, out, _ := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil); len(out["hunts"].([]any)) != 3 ||
+		out["hunts"].([]any)[0].(map[string]any)["path"] != huntTaskPath(last) {
+		t.Errorf("hunts of the program: %v", out["hunts"])
+	}
+	made := len(e.created)
 	id := e.tasks[0]["id"].(string)
 	for _, c := range [][2]string{{"stop", "pause"}, {"resume", "resume"}, {"start", "resume"}} {
 		if text, isErr := call(tok, map[string]any{"action": c[0], "id": id}); isErr {
@@ -1210,7 +1327,7 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 		t.Errorf("list: %s", text)
 	}
 	// A member's token works as a member.
-	if text, isErr := call(member, map[string]any{"action": "create", "program": "acme", "platform": "h1"}); isErr || e.created[1]["_role"] != "member" {
+	if text, isErr := call(member, map[string]any{"action": "create", "program": "acme", "platform": "h1"}); isErr || e.created[made]["_role"] != "member" {
 		t.Errorf("member create: %s", text)
 	}
 }

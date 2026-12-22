@@ -1,0 +1,382 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
+)
+
+// What the engine's workers tested goes into AutoAR's Coverage, the secrets
+// targets leaked into Found Secrets, and a hunt that waits for a person says so.
+
+const (
+	huntCoverageCursorKey = "hunt_engine.coverage_after"
+	huntSecretsCursorKey  = "hunt_engine.secrets_after"
+	huntWaitingKey        = "hunt_engine.waiting"
+	huntUpdatePagesMax    = 20
+	huntCoverageSource    = "autoar-hunt"
+)
+
+type huntCoverageUpdate struct {
+	ID       int64    `json:"id"`
+	TaskID   int64    `json:"task_id"`
+	Surface  string   `json:"surface"`
+	RiskArea string   `json:"risk_area"`
+	Actor    string   `json:"actor"`
+	Outcome  string   `json:"outcome"`
+	Evidence string   `json:"evidence"`
+	Reason   string   `json:"reason"`
+	Hosts    []string `json:"hosts"`
+}
+
+type huntLeakedSecret struct {
+	ID       int64  `json:"id"`
+	TaskID   int64  `json:"task_id"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Location string `json:"location"`
+	Login    string `json:"login"`
+	Secret   string `json:"secret"`
+	Note     string `json:"note"`
+}
+
+type huntQuestion struct {
+	ID       string `json:"id"`
+	TaskID   int64  `json:"task_id"`
+	Task     string `json:"task"`
+	Question string `json:"question"`
+}
+
+// syncHuntUpdates copies the coverage and the leaked secrets recorded since the
+// last round and tells about new questions and approvals.
+func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
+	hide, err := huntAccountMask()
+	if err != nil {
+		return err
+	}
+	saved, err := db.GetSetting(huntCoverageCursorKey)
+	if err != nil {
+		return err
+	}
+	after, _ := strconv.ParseInt(saved, 10, 64)
+	if saved, err = db.GetSetting(huntSecretsCursorKey); err != nil {
+		return err
+	}
+	secretsAfter, _ := strconv.ParseInt(saved, 10, 64)
+	programs := map[int64]*huntProgram{}
+	var questions []huntQuestion
+	for range huntUpdatePagesMax {
+		var out struct {
+			Coverage  []huntCoverageUpdate `json:"coverage"`
+			Next      int64                `json:"coverage_next"`
+			Secrets   []huntLeakedSecret   `json:"secrets"`
+			SecretsTo int64                `json:"secrets_next"`
+			More      bool                 `json:"more"`
+			Questions []huntQuestion       `json:"questions"`
+		}
+		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d", after, secretsAfter), nil, &out); err != nil {
+			return err
+		}
+		questions = out.Questions
+		for _, u := range out.Coverage {
+			cell, ok := huntCoverageCell(u, huntTaskProgram(programs, u.TaskID), hide)
+			if !ok {
+				log.Printf("[hunt-engine] coverage %d of task %d names no host or class, left out", u.ID, u.TaskID)
+				continue
+			}
+			if err := recordHuntCell(cell); err != nil {
+				return fmt.Errorf("coverage %d: %w", u.ID, err)
+			}
+		}
+		if out.Next != after {
+			after = out.Next
+			if err := db.SetSetting(huntCoverageCursorKey, strconv.FormatInt(after, 10)); err != nil {
+				return err
+			}
+		}
+		for _, l := range out.Secrets {
+			storeHuntSecret(l, huntTaskProgram(programs, l.TaskID))
+		}
+		if out.SecretsTo != secretsAfter {
+			secretsAfter = out.SecretsTo
+			if err := db.SetSetting(huntSecretsCursorKey, strconv.FormatInt(secretsAfter, 10)); err != nil {
+				return err
+			}
+		}
+		if !out.More {
+			break
+		}
+	}
+	return notifyHuntWaiting(ctx, cl, questions, hide)
+}
+
+// storeHuntSecret puts a leaked value into Found Secrets, which only the admin
+// reads. The log never holds the value.
+func storeHuntSecret(l huntLeakedSecret, p *huntProgram) {
+	host, _ := huntSurface(l.Location, nil, p)
+	in := db.FoundSecret{Kind: l.Kind, Name: l.Name, Host: host, Location: l.Location, Login: l.Login, Secret: l.Secret, Note: l.Note,
+		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(l.TaskID)}
+	if host != "" {
+		in.Platform, in.Program = huntCellProgram(host, p)
+	} else if p != nil {
+		in.Platform, in.Program = p.id.Platform, p.id.Handle
+	}
+	id, created, err := db.AddFoundSecret(in)
+	if err != nil {
+		log.Printf("[hunt-engine] leaked secret %d of task %d was not stored: %v", l.ID, l.TaskID, err)
+		return
+	}
+	if created {
+		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt engine task "+strconv.FormatInt(l.TaskID, 10))
+	}
+}
+
+// huntTaskProgram is the program a task was started for, or nil.
+func huntTaskProgram(seen map[int64]*huntProgram, taskID int64) *huntProgram {
+	p, ok := seen[taskID]
+	if !ok {
+		if t, found, err := db.GetHuntEngineTask(taskID); err == nil && found {
+			p, _ = loadHuntProgram(t.Platform, t.Handle)
+		}
+		seen[taskID] = p
+	}
+	return p
+}
+
+// recordHuntCell stores a cell. A test that found nothing does not clear a bug an
+// earlier one reported: only a dismissed finding does.
+func recordHuntCell(cell db.HuntCoverage) error {
+	if cell.Result == db.CoverageClean {
+		list, _, err := db.ListHuntCoverage(db.HuntCoverageFilter{Host: cell.Host, Class: cell.Class, Result: db.CoverageFinding, Limit: 500})
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(list, func(c *db.HuntCoverage) bool { return c.Area == cell.Area }) {
+			return nil
+		}
+	}
+	_, _, err := db.RecordHuntCoverage(cell)
+	return err
+}
+
+func huntCoverageCell(u huntCoverageUpdate, p *huntProgram, hide *strings.Replacer) (db.HuntCoverage, bool) {
+	host, area := huntSurface(hide.Replace(u.Surface), u.Hosts, p)
+	cell := db.HuntCoverage{Host: host, Area: area, Class: db.NormalizeCoverageClass(u.RiskArea),
+		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(u.TaskID)}
+	if cell.Host == "" || cell.Class == "" {
+		return cell, false
+	}
+	detail := []string{strings.TrimSpace(u.Reason)}
+	switch u.Outcome {
+	case "reported":
+		cell.Result = db.CoverageFinding
+	case "no_issue_found", "ruled_out":
+		cell.Result = db.CoverageClean
+		if strings.TrimSpace(u.Evidence+u.Reason) == "" {
+			cell.Result = db.CoveragePartial
+			detail = append(detail, "Said to be clean, without evidence.")
+		}
+	case "not_applicable":
+		cell.Result = db.CoverageSkipped
+		detail = []string{"Does not apply. " + detail[0]}
+	default:
+		cell.Result = db.CoveragePartial
+	}
+	if e := strings.TrimSpace(u.Evidence); e != "" {
+		detail = append(detail, "Evidence: "+e)
+	}
+	if a := strings.TrimSpace(u.Actor); a != "" && !strings.EqualFold(a, "unspecified") {
+		detail = append(detail, "Tested as: "+a)
+	}
+	cell.Detail = redactHuntText(hide.Replace(strings.TrimSpace(strings.Join(detail, "\n"))))
+	cell.Platform, cell.Program = huntCellProgram(host, p)
+	return cell, true
+}
+
+func huntCoverageSession(taskID int64) string { return "hunt " + strconv.FormatInt(taskID, 10) }
+
+func huntCellProgram(host string, p *huntProgram) (platform, handle string) {
+	if p != nil && p.verdict(host) == "in" {
+		return p.id.Platform, p.id.Handle
+	}
+	m := resolveHostProgramCached(host)
+	return m.Platform, m.Program
+}
+
+// huntSurface reads the host and the path of what a worker wrote as the tested
+// surface: a full URL, "GET /api/orders/{id}", or a host with a path. A bare path
+// belongs to the one host its intent, or else the program, has.
+func huntSurface(s string, hosts []string, p *huntProgram) (host, area string) {
+	path := ""
+	for _, w := range strings.Fields(s) {
+		w = strings.Trim(w, "`\"'(),;")
+		if _, rest, ok := strings.Cut(w, "://"); ok {
+			w = rest
+		} else if !strings.HasPrefix(w, "/") && !strings.Contains(w, ".") {
+			continue
+		}
+		h, rest, _ := strings.Cut(w, "/")
+		if h != "" {
+			host = huntCoverageHost(h)
+		}
+		if host != "" || h == "" {
+			path = "/" + rest
+			break
+		}
+	}
+	if host == "" {
+		var found []string
+		for _, h := range hosts {
+			if h = huntCoverageHost(h); h != "" {
+				found = appendUniqueStr(found, h)
+			}
+		}
+		if len(found) == 0 && p != nil {
+			for _, a := range p.In {
+				if !huntAssetIsWeb(a) {
+					continue
+				}
+				h, _, wild, mid := huntAssetHost(a.Asset)
+				if wild || mid {
+					return "", ""
+				}
+				if h != "" {
+					found = appendUniqueStr(found, h)
+				}
+			}
+		}
+		if len(found) != 1 {
+			return "", ""
+		}
+		host = found[0]
+	}
+	if path == "" {
+		return host, clipRunes(strings.TrimSpace(s), 300)
+	}
+	return host, huntCoverageArea(path)
+}
+
+func huntCoverageHost(s string) string {
+	s = db.HostOf(s)
+	if _, err := netip.ParseAddr(s); err == nil {
+		return s
+	}
+	return db.NormalizeCatalogHost(s)
+}
+
+var huntPathID = regexp.MustCompile(`(?i)^(?:[0-9]+|[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{24,64}|\{[^}]*\}|:[a-z_]+|<[^>]*>)$`)
+
+// huntCoverageArea is the path of an endpoint without its query, with every id
+// written the same way, so two workers land in the same cell.
+func huntCoverageArea(path string) string {
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	if p, err := url.PathUnescape(path); err == nil {
+		path = p
+	}
+	parts := strings.Split(strings.TrimRight(path, "/"), "/")
+	for i, s := range parts {
+		if huntPathID.MatchString(s) {
+			parts[i] = "{id}"
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+// huntFindingCoverage records the endpoint of a finding as tested, and as clean
+// once the finding turned out to be a false positive.
+func huntFindingCoverage(f huntFinding, rec *db.Finding) {
+	u, err := url.Parse(rec.MatchedAt)
+	if rec.Host == "" || err != nil {
+		return
+	}
+	taskID, _ := strconv.ParseInt(f.TaskID, 10, 64)
+	cell := db.HuntCoverage{Host: rec.Host, Area: huntCoverageArea(u.EscapedPath()), Class: f.Class, Result: db.CoverageFinding,
+		Detail: clipRunes(rec.Title, 300), Platform: rec.Platform, Program: rec.Program,
+		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(taskID)}
+	if u.Host == "" {
+		cell.Area = ""
+	}
+	if f.Status == "false_positive" || f.Verification == "false_positive" {
+		cell.Result, cell.Detail = db.CoverageClean, "Reported, then found to be a false positive: "+cell.Detail
+	}
+	if _, _, err := db.RecordHuntCoverage(cell); err != nil && db.NormalizeCoverageClass(f.Class) != "" {
+		log.Printf("[hunt-engine] coverage of finding %d: %v", f.id(), err)
+	}
+}
+
+// ── A hunt that waits ────────────────────────────────────────────────────────
+
+// notifyHuntWaiting tells the team once about each question and each approval a
+// hunt waits for, in the app and on the monitoring channel. What the command or
+// request is stays in the hunt: it can hold a password.
+func notifyHuntWaiting(ctx context.Context, cl *huntengine.Client, questions []huntQuestion, hide *strings.Replacer) error {
+	var pending struct {
+		Pending []struct {
+			ID huntID `json:"id"`
+		} `json:"pending"`
+	}
+	if err := cl.JSON(ctx, http.MethodGet, "/api/intercept/pending", nil, &pending); err != nil {
+		return err
+	}
+	saved, err := db.GetSetting(huntWaitingKey)
+	if err != nil {
+		return err
+	}
+	var told, now []string
+	_ = json.Unmarshal([]byte(saved), &told)
+	var send []db.Notification
+	for _, q := range questions {
+		key := "q" + q.ID
+		if now = append(now, key); slices.Contains(told, key) {
+			continue
+		}
+		send = append(send, db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you",
+			Body: clipRunes(q.Task, 100) + ": " + clipRunes(redactHuntText(hide.Replace(q.Question)), 400),
+			Link: huntPagePrefix + huntTaskPath(strconv.FormatInt(q.TaskID, 10))})
+	}
+	fresh := 0
+	for _, a := range pending.Pending {
+		key := "a" + strconv.FormatInt(int64(a.ID), 10)
+		if now = append(now, key); !slices.Contains(told, key) {
+			fresh++
+		}
+	}
+	if fresh > 0 {
+		send = append(send, db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt waits for an approval",
+			Body: fmt.Sprintf("%d new, %d open. The agents stand still until you allow or refuse.", fresh, len(pending.Pending)),
+			Link: huntPagePrefix + "/system/intercept/"})
+	}
+	if slices.Equal(told, now) {
+		return nil
+	}
+	raw, _ := json.Marshal(now)
+	if err := db.SetSetting(huntWaitingKey, string(raw)); err != nil {
+		return err
+	}
+	base := strings.TrimRight(os.Getenv("AUTOAR_PUBLIC_URL"), "/")
+	for _, n := range send {
+		if err := db.CreateNotification(n); err != nil {
+			log.Printf("[hunt-engine] notification failed: %v", err)
+		}
+		msg := "**" + n.Title + "**\n" + n.Body
+		if base != "" {
+			msg += "\n" + base + n.Link
+		}
+		huntNotifyChannel(msg)
+	}
+	return nil
+}
