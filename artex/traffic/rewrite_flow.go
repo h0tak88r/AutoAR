@@ -645,6 +645,9 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // not the interception, may be at fault. Its log names the host, the error class
 // and the rules, never the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	if s.partGate(f) != nil {
+		return
+	}
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
 		if s.t != nil {
@@ -674,6 +677,12 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 	}()
 	if s == nil || s.t == nil || f == nil || !f.Stream || f.SSE != nil {
 		return in
+	}
+	if s.partGate(f) != nil {
+		if in == nil {
+			return in
+		}
+		return &partBody{Reader: in, left: MaxPagePart, cut: f.ConnContext.ClientConn.Conn.Close}
 	}
 	s.bypass.Delete(keyOf(f))
 	s.t.forgetFlowTask(f)

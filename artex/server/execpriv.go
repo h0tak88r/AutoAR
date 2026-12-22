@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/scopeguard"
 )
 
 // Agent process privilege. The server keeps running as root (the Docker image does),
@@ -31,7 +32,7 @@ const (
 )
 
 // execDropArg is the argv marker of the MCP drop shim:
-// artex __artex-exec-drop <uid> <gid>[,<group>] -- <command> <args...>.
+// artex __artex-exec-drop <uid> <gid>[,<group>...] -- <command> <args...>.
 const execDropArg = "__artex-exec-drop"
 
 // envScanProxy names the scope guard as a SOCKS5 proxy, for its nmap.
@@ -52,13 +53,20 @@ type ExecPrivilege struct {
 	// process instead of GID, which it then keeps for access to files. It tells
 	// the guard which run a connection belongs to.
 	NetGID uint32
+	// Tag, when set, is one more group of a process and all its children, by
+	// which killTagged finds them (run_browser.go).
+	Tag uint32
 }
 
 // forRun is p for a process of the run in ctx. Without a run, or when the guard
 // has no group for it, the process keeps GID, which reaches no network.
 func (p ExecPrivilege) forRun(ctx context.Context) ExecPrivilege {
+	return p.forOwner(guardOwner(agent.RunInfoFrom(ctx)))
+}
+
+func (p ExecPrivilege) forOwner(o scopeguard.Owner) ExecPrivilege {
 	if g := scopeGuardFor.Load(); g != nil && p.Enabled {
-		if gid, err := g.GID(guardOwner(agent.RunInfoFrom(ctx))); err == nil {
+		if gid, err := g.GID(o); err == nil {
 			p.NetGID = gid
 		}
 	}
@@ -159,6 +167,9 @@ func execDropCommand(p ExecPrivilege, command string, args []string) (string, []
 	gids := execIDString(p.GID)
 	if p.NetGID != 0 {
 		gids = execIDString(p.NetGID) + "," + gids
+	}
+	if p.Tag != 0 {
+		gids += "," + execIDString(p.Tag)
 	}
 	out := []string{execDropArg, execIDString(p.UID), gids, "--", command}
 	return self, append(out, args...), nil

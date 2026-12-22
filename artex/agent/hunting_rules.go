@@ -64,7 +64,8 @@ How to run a check (where the text above differs, this wins):
 6. When the first answer already proves the bug, stop testing and report it. Do not repeat it on more objects.
 7. One finding per missing check, titled "[Class] in [METHOD /path] allows [who] to [what]". If AutoAR already reported it (see the constraints), record a fact instead.
 8. Nothing found: record one fact with outcome=negative, source=tool_output, confidence=observed and one status line copied from the output as evidence. That is a full result; do not go on looking to avoid it.
-9. For a class you are not sure how to test or prove, load the skill bounty-checks once.`
+9. For a class you are not sure how to test or prove, load the skill bounty-checks once.
+10. Load the skill browser when a script must be shown to run (XSS, postMessage), or when a page or a sign-in does not work without JavaScript. Without a script that ran in a browser, XSS is a fact, not a finding. Use curl for all the rest.`
 
 var huntingRulesOn atomic.Bool
 

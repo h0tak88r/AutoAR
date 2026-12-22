@@ -83,6 +83,9 @@ type upstreamRoute struct {
 	// admit, set for a connection of the scope guard (PinTask), decides on every
 	// request the connection carries. None of them is tunneled unread.
 	admit RequestGate
+	// part is set instead for a connection to a host out of scope that carries
+	// parts of a page only (PinParts, page_part.go).
+	part PartGate
 }
 
 // connKey is the form of a client address shared by the proxy's view of a
@@ -335,6 +338,21 @@ func (t *Traffic) PinTask(ctx context.Context, local net.Addr, taskID string, di
 		taskID = ""
 	}
 	return t.pin(ctx, local, dial, &upstreamRoute{chained: true, taskID: taskID, admit: gate})
+}
+
+// PartGate decides on one request for a part of a page, like RequestGate.
+type PartGate = func(ctx context.Context, r *http.Request) (status int, text string)
+
+// PinParts is PinTask for a browser's connection to a host out of scope, which
+// may only give the scripts, styles, fonts and images of a page in scope.
+// Nothing is dialled before gate lets a request through, and nothing is
+// recorded or rewritten: it is no traffic of the hunt. Cookies and credentials
+// are taken out, and a part larger than MaxPagePart is cut off.
+func (t *Traffic) PinParts(ctx context.Context, local net.Addr, dial PinDial, gate PartGate) (release func(), err error) {
+	if gate == nil {
+		return nil, errors.New("pin parts: no request check")
+	}
+	return t.pin(ctx, local, dial, &upstreamRoute{part: gate})
 }
 
 func (t *Traffic) pin(ctx context.Context, local net.Addr, dial PinDial, route *upstreamRoute) (release func(), err error) {

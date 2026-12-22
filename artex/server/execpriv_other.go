@@ -26,6 +26,8 @@ func withExecKeep(p ExecPrivilege, env map[string]string) map[string]string { re
 
 func prepareExecScript(p ExecPrivilege, path string) error { return nil }
 
+func shareBrowserDir(ExecPrivilege, string) error { return nil }
+
 func shareRestoredTaskDir(p ExecPrivilege, taskDir string) error { return nil }
 
 func shareRestoredSpillDir(p ExecPrivilege, dir string) error { return nil }

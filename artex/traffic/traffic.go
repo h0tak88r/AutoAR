@@ -434,7 +434,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	// A connection of the scope guard is never tunneled: nothing could check its
 	// requests then.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
-		if route, err := t.route(req); err == nil && route.admit != nil {
+		if route, err := t.route(req); err == nil && (route.admit != nil || route.part != nil) {
 			return true
 		}
 		return !t.tunneling(hostOnly(req.Host))

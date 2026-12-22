@@ -242,6 +242,27 @@ func normaTaskDirExecWrite(perm fs.FileMode, uid, gid, execUID, execGID uint32) 
 	return ""
 }
 
+// shareBrowserDir gives dir and what is in it to the network group of a browser,
+// so that no other process of the executor can enter it.
+func shareBrowserDir(p ExecPrivilege, dir string) error {
+	if !p.Enabled {
+		return nil
+	}
+	gid, _ := p.groups()
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := os.Chown(path, -1, int(gid)); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.Chmod(path, 0o770) // MkdirTemp gives 0700
+		}
+		return nil
+	})
+}
+
 // prepareExecScript lets the executor read a script the server wrote: the file stays
 // root-owned and becomes readable by the executor group only.
 func prepareExecScript(p ExecPrivilege, path string) error {
@@ -792,7 +813,7 @@ func enterExecutor(uid, gid int, groups []int) error {
 	return dropTo(uid, gid, groups)
 }
 
-// runDropShim handles: <uid> <gid>[,<group>] -- <command> <args...>.
+// runDropShim handles: <uid> <gid>[,<group>...] -- <command> <args...>.
 func runDropShim(args []string) {
 	runtime.LockOSThread() // same reason as runBashShim: the flag is per thread
 	if len(args) < 3 || args[2] != "--" {
@@ -809,6 +830,9 @@ func runDropShim(args []string) {
 	gid := groups[0]
 	if errU != nil || errG != nil || len(args) < 4 {
 		shimFail(errors.New("drop shim: malformed identity or command"))
+	}
+	if groups[len(groups)-1] >= browserTagBase {
+		firstToGo()
 	}
 	command := args[3]
 	target := command

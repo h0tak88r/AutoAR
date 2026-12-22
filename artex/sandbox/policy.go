@@ -229,6 +229,17 @@ func (p *EgressPolicy) AddrAllowed(raw netip.Addr) bool {
 	return (raw.Zone() == "" && p.ipInScopeCIDR(addr)) || !isDefaultDeniedAddr(raw)
 }
 
+// PublicAddr reports whether addr is a public address that no block rule covers,
+// whatever private network the scope names.
+func (p *EgressPolicy) PublicAddr(raw netip.Addr) bool {
+	addr := raw.Unmap()
+	if managementnet.Contains(addr) || p.inNever(addr) || isDefaultDeniedAddr(raw) {
+		return false
+	}
+	_, hit := p.deniedAddr(addr)
+	return !hit
+}
+
 // checkLiteral allows a literal address only when a scope CIDR names it or an
 // operator approved it.
 func (p *EgressPolicy) checkLiteral(addr netip.Addr, port int) error {
