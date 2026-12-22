@@ -76,17 +76,22 @@ func TestHuntEndsWithoutIdeas(t *testing.T) {
 		name, reason, paused, status, note string
 		state                              string
 		failures                           int
-		personWork                         bool
+		personWork, noChecks               bool
 	}{
+		{name: "nothing usable", noChecks: true, state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "created", paused: "Paused: the planning model gave no usable answer"},
 		{name: "no ideas", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "done", note: "Finished: the planner has no more checks"},
 		{name: "a check waits for a person", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", personWork: true, status: "created", paused: "Paused: everything else is done, and 1 checks"},
 		{name: "refused", state: "needs_attention", reason: planStalled + "provider refused the request; terminal=completed.", status: "created", paused: "Paused: the planning model declined"},
+		{name: "cut off", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=timeout.", status: "created", paused: "Paused: planning was cut off 3 times"},
 		{name: "provider down for an hour", state: "needs_attention", reason: "503 unavailable", failures: 5, status: "created"},
 		{name: "provider down for a day", state: "needs_attention", reason: "503 unavailable", failures: 51, status: "created", paused: "Paused: planning has failed for 24 hours. Last error: 503 unavailable."},
 		{name: "a stalled round is tried again first", state: "stalled", reason: planStalled + "terminal=completed.", status: "created"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, task, _ := endTestHunt(t)
+			if !tc.noChecks {
+				addChecks(t, e, task, 1)
+			}
 			if tc.personWork {
 				insertNode(t, e.m, mustTaskID(t, task.ID), "intent", "paused", "")
 			}
