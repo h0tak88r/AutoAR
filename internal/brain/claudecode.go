@@ -83,6 +83,7 @@ type claudeCodeResult struct {
 		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
+	ModelUsage map[string]json.RawMessage `json:"modelUsage"` // keyed by model name
 }
 
 // cliCall is one run of the claude CLI. format holds the input and output
@@ -201,10 +202,10 @@ func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, [
 	runErr := cmd.Run()
 	res, parseErr := parseClaudeCodeResult(stdout.Bytes())
 
-	u := Usage{Time: start, Provider: p.ID, Model: call.model, Feature: call.feature,
+	u := Usage{Time: start, Provider: p.ID, Model: cliAnsweredModel(stdout.Bytes()), Feature: call.feature,
 		LatencyMS: time.Since(start).Milliseconds()}
-	if m := answeredModel(stdout.Bytes()); m != "" {
-		u.Model = m
+	if u.Model == "" {
+		u.Model = res.answeredModel(call.model)
 	}
 	if parseErr == nil {
 		u.PromptTokens = res.Usage.InputTokens + res.Usage.CacheReadInputTokens + res.Usage.CacheCreationInputTokens
@@ -235,6 +236,7 @@ func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, [
 	}
 	u.OK = true
 	emitUsage(u)
+	NoteServed(ctx, p.ID, u.Model)
 	return res, stdout.Bytes(), nil
 }
 

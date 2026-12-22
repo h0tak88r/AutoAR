@@ -490,6 +490,7 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	if err != nil {
 		return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, err)
 	}
+	NoteServed(ctx, p.ID, answeredModel(raw, model))
 	return reply, nil
 }
 

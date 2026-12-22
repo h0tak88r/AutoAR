@@ -3,6 +3,7 @@
 package aiagent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -50,7 +51,7 @@ func TestAgentShellGetsNoServerSecrets(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "ds-fixture-key")
 	ws := newWorkspace(t)
 
-	out := runBash(ws, "env; pwd")
+	out := runBash(context.Background(), ws, "env; pwd")
 	for _, leak := range []string{"cc-fixture-token", "postgres://fixture", "ds-fixture-key", "DATABASE_URL"} {
 		if strings.Contains(out, leak) {
 			t.Fatalf("agent shell sees %q:\n%s", leak, out)
@@ -110,16 +111,16 @@ func TestAgentToolsFailClosedWithoutSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out := runBash(ws, "touch ran"); !strings.HasPrefix(out, "error: sandbox") {
+	if out := runBash(context.Background(), ws, "touch ran"); !strings.HasPrefix(out, "error: sandbox") {
 		t.Fatalf("bash ran without sandbox: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "ran")); err == nil {
 		t.Fatal("bash command executed")
 	}
-	if out := readWorkspaceFile(ws, "secret"); strings.Contains(out, "root-only-fixture") || !strings.HasPrefix(out, "error: sandbox") {
+	if out := readWorkspaceFile(context.Background(), ws, "secret"); strings.Contains(out, "root-only-fixture") || !strings.HasPrefix(out, "error: sandbox") {
 		t.Fatalf("read_file bypassed the sandbox: %q", out)
 	}
-	if out := writeWorkspaceFile(ws, "new.txt", "x"); !strings.HasPrefix(out, "error: sandbox") {
+	if out := writeWorkspaceFile(context.Background(), ws, "new.txt", "x"); !strings.HasPrefix(out, "error: sandbox") {
 		t.Fatalf("write_file bypassed the sandbox: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "new.txt")); err == nil {
@@ -129,18 +130,18 @@ func TestAgentToolsFailClosedWithoutSandbox(t *testing.T) {
 
 func TestAgentFileToolsRoundTrip(t *testing.T) {
 	ws := newWorkspace(t)
-	if out := writeWorkspaceFile(ws, "notes/a b.txt", "hello\n"); !strings.HasPrefix(out, "wrote ") {
+	if out := writeWorkspaceFile(context.Background(), ws, "notes/a b.txt", "hello\n"); !strings.HasPrefix(out, "wrote ") {
 		t.Fatal(out)
 	}
-	if out := readWorkspaceFile(ws, "notes/a b.txt"); out != "hello\n" {
+	if out := readWorkspaceFile(context.Background(), ws, "notes/a b.txt"); out != "hello\n" {
 		t.Fatalf("read back %q", out)
 	}
-	if out := readWorkspaceFile(ws, "missing"); !strings.HasPrefix(out, "error: ") {
+	if out := readWorkspaceFile(context.Background(), ws, "missing"); !strings.HasPrefix(out, "error: ") {
 		t.Fatalf("missing file: %q", out)
 	}
 	big := strings.Repeat("A", fileReadCap+10)
-	writeWorkspaceFile(ws, "big", big)
-	if out := readWorkspaceFile(ws, "big"); len(out) > fileReadCap+20 || !strings.HasSuffix(out, "…[truncated]") {
+	writeWorkspaceFile(context.Background(), ws, "big", big)
+	if out := readWorkspaceFile(context.Background(), ws, "big"); len(out) > fileReadCap+20 || !strings.HasSuffix(out, "…[truncated]") {
 		t.Fatalf("big file not capped: %d bytes", len(out))
 	}
 }
@@ -165,7 +166,7 @@ func TestAgentSandboxAsRealRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out := runBash(ws, fmt.Sprintf("id -u; id -G; cat /proc/%d/environ; cat %s; echo done", os.Getpid(), secret))
+	out := runBash(context.Background(), ws, fmt.Sprintf("id -u; id -G; cat /proc/%d/environ; cat %s; echo done", os.Getpid(), secret))
 	lines := strings.Split(out, "\n")
 	if len(lines) < 2 || lines[0] != "65534" || lines[1] != "65534" {
 		t.Fatalf("not nobody without groups:\n%s", out)
@@ -173,13 +174,13 @@ func TestAgentSandboxAsRealRoot(t *testing.T) {
 	if strings.Contains(out, "cc-fixture-token") || strings.Contains(out, "root-only-fixture") || !strings.Contains(out, "done") {
 		t.Fatalf("sandbox leaked or did not run:\n%s", out)
 	}
-	if got := readWorkspaceFile(ws, secret); strings.Contains(got, "root-only-fixture") {
+	if got := readWorkspaceFile(context.Background(), ws, secret); strings.Contains(got, "root-only-fixture") {
 		t.Fatalf("read_file read a root-only file: %q", got)
 	}
-	if got := writeWorkspaceFile(ws, "/etc/agent-test", "x"); !strings.HasPrefix(got, "error: ") {
+	if got := writeWorkspaceFile(context.Background(), ws, "/etc/agent-test", "x"); !strings.HasPrefix(got, "error: ") {
 		t.Fatalf("write_file wrote outside as root: %q", got)
 	}
-	if got := writeWorkspaceFile(ws, "ok.txt", "x"); !strings.HasPrefix(got, "wrote ") {
+	if got := writeWorkspaceFile(context.Background(), ws, "ok.txt", "x"); !strings.HasPrefix(got, "wrote ") {
 		t.Fatalf("write_file cannot write its own workspace: %q", got)
 	}
 }

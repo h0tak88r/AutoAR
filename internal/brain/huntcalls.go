@@ -163,7 +163,7 @@ func RunClaudeCode(ctx context.Context, call ClaudeCall) (ClaudeReply, error) {
 	r := ClaudeReply{Text: strings.TrimSpace(res.Result), Model: call.Model, StopReason: res.StopReason,
 		PromptTokens: res.Usage.InputTokens + res.Usage.CacheReadInputTokens + res.Usage.CacheCreationInputTokens,
 		CachedTokens: res.Usage.CacheReadInputTokens, OutputTokens: res.Usage.OutputTokens}
-	if m := answeredModel(out); m != "" {
+	if m := cliAnsweredModel(out); m != "" {
 		r.Model = m
 	}
 	return r, nil
@@ -184,9 +184,9 @@ func cliEvents(out []byte, fn func(kind string, line []byte)) {
 	}
 }
 
-// answeredModel is the model named on the last assistant message ("" when the
+// cliAnsweredModel is the model named on the last assistant message ("" when the
 // output has none, as with --output-format json).
-func answeredModel(out []byte) string {
+func cliAnsweredModel(out []byte) string {
 	model := ""
 	cliEvents(out, func(kind string, line []byte) {
 		if kind != "assistant" {

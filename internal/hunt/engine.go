@@ -47,31 +47,6 @@ type Validator interface {
 	Verify(ctx context.Context, runID string, finding *db.HuntNode) error
 }
 
-// Models records which model each role uses. The planner and validator run on
-// Opus (planning and proof need the reasoning); workers run on a cheaper model;
-// a cyber-classifier refusal falls back to Opus 4.6. The concrete role clients
-// read this; the engine only carries it.
-type Models struct {
-	Planner       string
-	Worker        string
-	Validator     string
-	Compactor     string
-	CyberFallback string
-}
-
-// DefaultModels is the roster from the engine plan: Opus (via admin subscription)
-// orchestrates and proves; DeepSeek V4.1 Flash does the cheap high-volume
-// worker checks; Opus 4.6 handles cyber-classifier refusal fallback.
-func DefaultModels() Models {
-	return Models{
-		Planner:       "subscription:claude-opus+mythos",
-		Worker:        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-		Validator:     "subscription:claude-opus+mythos",
-		Compactor:     "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-		CyberFallback: "claude-opus-4-6",
-	}
-}
-
 // Engine runs the loop. Planner, Worker and Validator are required.
 type Engine struct {
 	Planner   Planner
@@ -184,6 +159,13 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 			}
 			worked++
 			calls, execErr := e.Worker.Execute(ctx, runID, intent)
+			if execErr != nil && ctx.Err() != nil {
+				// Stopped in the middle of the check: it was not finished, so it goes
+				// back in the queue for when the run continues.
+				_ = db.UpdateNode(intent.ID, db.HuntNodeEdit{Status: ptr(db.NodeQueued), Worker: ptr("")})
+				_ = db.SetRunStatus(runID, db.RunPaused)
+				return db.RunPaused, ctx.Err()
+			}
 			if execErr != nil {
 				// Bot-challenge detected: try auto-solving if a solver is
 				// configured, otherwise pause for the human operator.
@@ -203,6 +185,7 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 									Title:  "auto-solved " + opErr.Challenge.Kind + " challenge",
 									Body:   "CAPTCHA auto-solved via " + string(e.CaptchaSolver.Backend) + " service",
 									Status: db.NodeDone,
+									Model:  db.ModelNone,
 								})
 								continue
 							}
@@ -246,6 +229,10 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 			return db.RunFailed, fmt.Errorf("list candidates: %w", err)
 		}
 		for _, f := range cands {
+			if err := ctx.Err(); err != nil {
+				_ = db.SetRunStatus(runID, db.RunPaused)
+				return db.RunPaused, err
+			}
 			if err := e.Validator.Verify(ctx, runID, f); err != nil {
 				// A validator error leaves the candidate queued for a later pass;
 				// it does not fail the run.
@@ -253,6 +240,10 @@ func (e *Engine) Run(ctx context.Context, runID string) (string, error) {
 			}
 		}
 
+		if err := ctx.Err(); err != nil {
+			_ = db.SetRunStatus(runID, db.RunPaused)
+			return db.RunPaused, err
+		}
 		if exhausted {
 			return finish(db.RunDone)
 		}
@@ -286,6 +277,7 @@ func (e *Engine) pauseForOperator(runID string, intent *db.HuntNode, ch BotChall
 		Title:  "operator needed: " + ch.Kind + " challenge",
 		Body:   msg,
 		Status: db.NodeDone,
+		Model:  db.ModelNone,
 	})
 	if err != nil {
 		return err

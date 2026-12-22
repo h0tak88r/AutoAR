@@ -12,10 +12,11 @@ import (
 	"sync"
 
 	"github.com/h0tak88r/AutoAR/internal/captchasolver"
+	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// NewEngine builds an Engine with the real roles: an Opus planner + validator
-// and a provider-rotation worker. workerName labels this engine's frontier
+// NewEngine builds an Engine with the real roles: the planner and
+// validator prefer the admin's Claude Code, the worker runs on the provider chain. workerName labels this engine's frontier
 // claims (informational with one process).
 func NewEngine(workerName string) *Engine {
 	return &Engine{
@@ -53,13 +54,18 @@ type Service struct {
 // (values <= 0 mean 1). The cap protects a shared box: extra Start calls queue
 // until a slot frees.
 func NewService(maxConcurrent int) *Service {
+	return NewServiceWith(maxConcurrent, NewEngine)
+}
+
+// NewServiceWith is NewService with other roles behind the engine.
+func NewServiceWith(maxConcurrent int, newEngine func(workerName string) *Engine) *Service {
 	if maxConcurrent <= 0 {
 		maxConcurrent = 1
 	}
 	return &Service{
 		running:   map[string]context.CancelFunc{},
 		sem:       make(chan struct{}, maxConcurrent),
-		newEngine: NewEngine,
+		newEngine: newEngine,
 	}
 }
 
@@ -67,14 +73,23 @@ func NewService(maxConcurrent int) *Service {
 // concurrency cap is reached the run waits for a slot (cancellable while it
 // waits). Starting a run already in flight returns ErrAlreadyRunning.
 func (s *Service) Start(runID string) error {
+	_, err := s.StartIf(runID, func() (bool, error) { return true, nil })
+	return err
+}
+
+// StartIf is Start when ok says so. No other Start or WhileIdle for the run
+// comes between ok and the start. It reports whether the run was started.
+func (s *Service) StartIf(runID string, ok func() (bool, error)) (bool, error) {
 	s.mu.Lock()
-	if _, ok := s.running[runID]; ok {
-		s.mu.Unlock()
-		return ErrAlreadyRunning
+	defer s.mu.Unlock()
+	if _, running := s.running[runID]; running {
+		return false, ErrAlreadyRunning
+	}
+	if yes, err := ok(); err != nil || !yes {
+		return false, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.running[runID] = cancel
-	s.mu.Unlock()
 
 	go func() {
 		var status string
@@ -93,6 +108,8 @@ func (s *Service) Start(runID string) error {
 		case s.sem <- struct{}{}:
 			defer func() { <-s.sem }()
 		case <-ctx.Done():
+			// Stopped before it began: it must not continue by itself later either.
+			_, err = db.ReleaseRun(runID)
 			return
 		}
 		eng := s.newEngine("engine")
@@ -107,7 +124,7 @@ func (s *Service) Start(runID string) error {
 		}
 		status, err = eng.Run(ctx, runID)
 	}()
-	return nil
+	return true, nil
 }
 
 // Stop cancels a running run, which pauses it (resumable). It reports whether a
@@ -128,6 +145,18 @@ func (s *Service) IsRunning(runID string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.running[runID]
 	return ok
+}
+
+// WhileIdle calls fn while the run is guaranteed not to be in flight: a Start
+// for it waits until fn returns. It reports false, without calling fn, when the
+// run is in flight. Keep fn short: it holds up every other Service call.
+func (s *Service) WhileIdle(runID string, fn func() error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.running[runID]; ok {
+		return false, nil
+	}
+	return true, fn()
 }
 
 // Running lists the run ids currently in flight, sorted.

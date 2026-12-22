@@ -47,8 +47,10 @@ type PGConnInfo struct {
 }
 
 // PostgresConnInfo describes the database the app is configured to use.
-func PostgresConnInfo() (PGConnInfo, error) {
-	dsn := postgresDSNFromEnv()
+func PostgresConnInfo() (PGConnInfo, error) { return ParsePGConnInfo(postgresDSNFromEnv()) }
+
+// ParsePGConnInfo splits a connection string, in URL or key=value form.
+func ParsePGConnInfo(dsn string) (PGConnInfo, error) {
 	cfg, err := pgconn.ParseConfig(dsn)
 	if err != nil {
 		return PGConnInfo{}, fmt.Errorf("parse database connection: %w", err)

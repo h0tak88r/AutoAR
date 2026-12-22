@@ -46,6 +46,17 @@ const (
 	RunStopped        = "stopped"
 )
 
+// Reasons a run is paused after a restart (HuntRun.StatusReason).
+const (
+	RunReasonRestart        = "stopped by a restart"
+	RunReasonRestartResumes = "stopped by a restart; it continues by itself, one run after the other"
+	RunReasonRestartGivenUp = "stopped by a restart; it was resumed 3 times without getting further, so start it by hand"
+)
+
+// maxRunAutoResumes is how often in a row a run is resumed after restarts
+// without having finished a single check in between.
+const maxRunAutoResumes = 3
+
 var runStatuses = []string{RunPending, RunRunning, RunPaused, RunOperatorNeeded, RunDone, RunFailed, RunStopped}
 
 // Node kinds. goal: an objective (one per vuln class, "…with a live PoC").
@@ -109,6 +120,8 @@ type HuntRun struct {
 	Instructions string `json:"instructions,omitempty"`
 	Scope        string `json:"scope,omitempty"`
 	Status       string `json:"status"`
+	// StatusReason says why the run is in this status, when it is not obvious.
+	StatusReason string `json:"status_reason,omitempty"`
 	// BudgetToolCalls caps how much work the run may do (0 = unbounded). The
 	// loop stops when UsedToolCalls reaches it: a hunt is bounded by effort,
 	// not by a wall-clock timer.
@@ -121,21 +134,51 @@ type HuntRun struct {
 
 // HuntNode is one typed step on the graph.
 type HuntNode struct {
-	ID        string `json:"id"`
-	RunID     string `json:"run_id"`
-	Kind      string `json:"kind"`
-	Status    string `json:"status"`
-	Title     string `json:"title"`
-	Body      string `json:"body,omitempty"`
-	Host      string `json:"host,omitempty"`
-	Class     string `json:"class,omitempty"`    // vuln class, as in hunt_coverage
-	Severity  string `json:"severity,omitempty"` // for a finding node
-	Worker    string `json:"worker,omitempty"`   // which worker claimed it
-	Model     string `json:"model,omitempty"`    // which AI model processed this node
-	FindingID int64  `json:"finding_id,omitempty"`
-	AssetID   string `json:"asset_id,omitempty"` // links to asset_nodes.id (dual-graph cross-layer)
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	ID       string `json:"id"`
+	RunID    string `json:"run_id"`
+	Kind     string `json:"kind"`
+	Status   string `json:"status"`
+	Title    string `json:"title"`
+	Body     string `json:"body,omitempty"`
+	Host     string `json:"host,omitempty"`
+	Class    string `json:"class,omitempty"`    // vuln class, as in hunt_coverage
+	Severity string `json:"severity,omitempty"` // for a finding node
+	Worker   string `json:"worker,omitempty"`   // which worker claimed it
+	// Model is the provider/model that wrote this node, ModelUnknown when it was
+	// not recorded, or ModelNone when no model wrote it.
+	Model string `json:"model,omitempty"`
+	// ModelNote is ModelNoteConfigured for a stored label that was fixed text.
+	ModelNote string `json:"model_note,omitempty"`
+	// ValidatorModel is the provider/model that judged a candidate finding.
+	ValidatorModel string `json:"validator_model,omitempty"`
+	FindingID      int64  `json:"finding_id,omitempty"`
+	AssetID        string `json:"asset_id,omitempty"` // links to asset_nodes.id (dual-graph cross-layer)
+	CreatedAt      int64  `json:"created_at"`
+	UpdatedAt      int64  `json:"updated_at"`
+}
+
+// Values of HuntNode.Model besides a provider/model pair, and its note.
+const (
+	ModelUnknown        = "unknown"
+	ModelNone           = "none"
+	ModelNoteConfigured = "configured, not measured"
+)
+
+// configuredModelLabels are the fixed texts nodes were stored with before the
+// model that answered was recorded. They say what was planned, not what ran.
+var configuredModelLabels = map[string]bool{
+	"subscription:claude-opus+mythos":      true,
+	"deepseek-ai/DeepSeek-V4.1-Flash-1214": true,
+	"claude-opus-4-6":                      true,
+}
+
+func (h *HuntNode) describeModel() {
+	if h.Model == "" {
+		h.Model = ModelUnknown
+	}
+	if configuredModelLabels[h.Model] {
+		h.ModelNote = ModelNoteConfigured
+	}
 }
 
 // HuntEdge is one typed relation between two nodes.
@@ -325,6 +368,16 @@ func huntRunsDB() (triageConn, error) {
 				return nil, fmt.Errorf("hunt runs schema: %w", err)
 			}
 		}
+		// Added after the tables shipped; each fails harmlessly once its column
+		// is there.
+		for _, col := range []string{
+			`hunt_nodes ADD COLUMN validator_model TEXT NOT NULL DEFAULT ''`,
+			`hunt_runs ADD COLUMN status_reason TEXT NOT NULL DEFAULT ''`,
+			`hunt_runs ADD COLUMN auto_resumes BIGINT NOT NULL DEFAULT 0`,
+			`hunt_runs ADD COLUMN auto_resume_mark BIGINT NOT NULL DEFAULT 0`,
+		} {
+			_ = c.exec(`ALTER TABLE ` + col)
+		}
 		huntRunsReadyOn = dbInstance
 	}
 	return c, nil
@@ -349,18 +402,20 @@ func randID(prefix string) string {
 	return prefix + hex.EncodeToString(ns[:]) + hex.EncodeToString(seq[:]) + hex.EncodeToString(r[:])
 }
 
-const huntRunCols = `id, target, program, platform, instructions, scope, status, budget_tool_calls, used_tool_calls, session, created_at, updated_at`
+const huntRunCols = `id, target, program, platform, instructions, scope, status, budget_tool_calls, used_tool_calls, session, created_at, updated_at, status_reason`
 
 func scanRun(r rowScanner, h *HuntRun) error {
 	return r.Scan(&h.ID, &h.Target, &h.Program, &h.Platform, &h.Instructions, &h.Scope,
-		&h.Status, &h.BudgetToolCalls, &h.UsedToolCalls, &h.Session, &h.CreatedAt, &h.UpdatedAt)
+		&h.Status, &h.BudgetToolCalls, &h.UsedToolCalls, &h.Session, &h.CreatedAt, &h.UpdatedAt, &h.StatusReason)
 }
 
-const huntNodeCols = `id, run_id, kind, status, title, body, host, vclass, severity, worker, model, finding_id, asset_id, created_at, updated_at`
+const huntNodeCols = `id, run_id, kind, status, title, body, host, vclass, severity, worker, model, finding_id, asset_id, created_at, updated_at, validator_model`
 
 func scanNode(r rowScanner, h *HuntNode) error {
-	return r.Scan(&h.ID, &h.RunID, &h.Kind, &h.Status, &h.Title, &h.Body, &h.Host, &h.Class,
-		&h.Severity, &h.Worker, &h.Model, &h.FindingID, &h.AssetID, &h.CreatedAt, &h.UpdatedAt)
+	err := r.Scan(&h.ID, &h.RunID, &h.Kind, &h.Status, &h.Title, &h.Body, &h.Host, &h.Class,
+		&h.Severity, &h.Worker, &h.Model, &h.FindingID, &h.AssetID, &h.CreatedAt, &h.UpdatedAt, &h.ValidatorModel)
+	h.describeModel()
+	return err
 }
 
 const huntEdgeCols = `id, run_id, from_id, to_id, kind, created_at`
@@ -401,9 +456,9 @@ func CreateRun(in HuntRun) (*HuntRun, error) {
 	}
 	now := time.Now().UTC().Unix()
 	in.CreatedAt, in.UpdatedAt = now, now
-	err = c.exec(`INSERT INTO hunt_runs (`+huntRunCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+	err = c.exec(`INSERT INTO hunt_runs (`+huntRunCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		in.ID, in.Target, in.Program, in.Platform, in.Instructions, in.Scope, in.Status,
-		in.BudgetToolCalls, in.UsedToolCalls, in.Session, in.CreatedAt, in.UpdatedAt)
+		in.BudgetToolCalls, in.UsedToolCalls, in.Session, in.CreatedAt, in.UpdatedAt, in.StatusReason)
 	if err != nil {
 		return nil, err
 	}
@@ -482,8 +537,11 @@ func ListRunsFiltered(f HuntRunFilter) ([]*HuntRun, error) {
 	return out, err
 }
 
-// SetRunStatus moves a run to a new status.
-func SetRunStatus(id, status string) error {
+// SetRunStatus moves a run to a new status and clears its reason.
+func SetRunStatus(id, status string) error { return SetRunStatusReason(id, status, "") }
+
+// SetRunStatusReason moves a run to a new status and says why.
+func SetRunStatusReason(id, status, reason string) error {
 	status = strings.ToLower(strings.TrimSpace(status))
 	if !inSet(runStatuses, status) {
 		return fmt.Errorf("hunt run: status %q is not one of %s", status, strings.Join(runStatuses, "/"))
@@ -492,7 +550,130 @@ func SetRunStatus(id, status string) error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`UPDATE hunt_runs SET status = ?, updated_at = ? WHERE id = ?`, status, time.Now().UTC().Unix(), id)
+	return c.exec(`UPDATE hunt_runs SET status = ?, status_reason = ?, updated_at = ? WHERE id = ?`, status, reason, time.Now().UTC().Unix(), id)
+}
+
+// releaseIntents puts intents nobody works on any more back in the queue: those
+// of one run, or of every run when runID is empty.
+func releaseIntents(c triageConn, runID string) error {
+	q := `UPDATE hunt_nodes SET status = ?, worker = '', updated_at = ? WHERE kind = ? AND status = ?`
+	args := []any{NodeQueued, time.Now().UTC().Unix(), NodeIntent, NodeRunning}
+	if runID != "" {
+		q += ` AND run_id = ?`
+		args = append(args, runID)
+	}
+	return c.exec(q, args...)
+}
+
+// ReleaseRun pauses a run that is marked running although nobody executes it,
+// or that waits to continue by itself after a restart, and puts its intents
+// back in the queue. It reports whether there was anything to stop. The caller
+// makes sure no engine is working on the run.
+func ReleaseRun(id string) (bool, error) {
+	run, err := GetRun(id)
+	if err != nil || run == nil {
+		return false, err
+	}
+	c, err := huntRunsDB()
+	if err != nil {
+		return false, err
+	}
+	if err := releaseIntents(c, id); err != nil {
+		return false, err
+	}
+	if run.Status != RunRunning && run.StatusReason != RunReasonRestartResumes {
+		return false, nil
+	}
+	return true, SetRunStatus(id, RunPaused)
+}
+
+// RecoverInterruptedRuns gives the runs a dead process left behind a truthful
+// status: their intents go back to the queue and runs still marked running are
+// paused. Call it once at boot, before anything starts a run. With resume set
+// it marks them to continue by themselves and returns those, oldest first,
+// together with any an earlier boot marked but did not get to.
+func RecoverInterruptedRuns(resume bool) (interrupted int, toResume []*HuntRun, err error) {
+	c, err := huntRunsDB()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := releaseIntents(c, ""); err != nil {
+		return 0, nil, err
+	}
+	var runs []*HuntRun
+	err = c.query(`SELECT `+huntRunCols+` FROM hunt_runs WHERE status = ? OR (status = ? AND status_reason = ?) ORDER BY created_at ASC, id ASC`,
+		func(r rowScanner) error {
+			var h HuntRun
+			if err := scanRun(r, &h); err != nil {
+				return err
+			}
+			runs = append(runs, &h)
+			return nil
+		}, RunRunning, RunPaused, RunReasonRestartResumes)
+	if err != nil {
+		return 0, nil, err
+	}
+	reason := RunReasonRestart
+	if resume {
+		reason = RunReasonRestartResumes
+	}
+	for _, run := range runs {
+		if run.Status == RunRunning {
+			interrupted++
+		}
+		if err := SetRunStatusReason(run.ID, RunPaused, reason); err != nil {
+			return interrupted, toResume, err
+		}
+		run.Status, run.StatusReason = RunPaused, reason
+		if resume {
+			toResume = append(toResume, run)
+		}
+	}
+	return interrupted, toResume, nil
+}
+
+// ClaimAutoResume counts one automatic resume of a run that waits for it, and
+// reports whether it may go ahead. It may not when someone started, stopped or
+// deleted the run in the meantime, or when the run was already resumed
+// maxRunAutoResumes times without finishing a check or judging a finding since
+// (new intents are not progress: a run that crashes AutoAR plans them again
+// every time).
+func ClaimAutoResume(id string) (bool, error) {
+	run, err := GetRun(id)
+	if err != nil || run == nil || run.Status != RunPaused || run.StatusReason != RunReasonRestartResumes {
+		return false, err
+	}
+	c, err := huntRunsDB()
+	if err != nil {
+		return false, err
+	}
+	var tries, mark, progress int64
+	if err := c.query(`SELECT auto_resumes, auto_resume_mark FROM hunt_runs WHERE id = ?`, func(r rowScanner) error {
+		return r.Scan(&tries, &mark)
+	}, id); err != nil {
+		return false, err
+	}
+	if err := c.query(`SELECT COUNT(*) FROM hunt_nodes WHERE run_id = ? AND kind IN (?, ?) AND status NOT IN (?, ?)`, func(r rowScanner) error {
+		return r.Scan(&progress)
+	}, id, NodeIntent, NodeFinding, NodeQueued, NodeRunning); err != nil {
+		return false, err
+	}
+	if progress > mark {
+		tries = 0
+	}
+	if tries >= maxRunAutoResumes {
+		return false, SetRunStatusReason(id, RunPaused, RunReasonRestartGivenUp)
+	}
+	return true, c.exec(`UPDATE hunt_runs SET auto_resumes = ?, auto_resume_mark = ? WHERE id = ?`, tries+1, progress, id)
+}
+
+// ResetAutoResumes forgets a run's automatic resumes: a person started it.
+func ResetAutoResumes(id string) error {
+	c, err := huntRunsDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE hunt_runs SET auto_resumes = 0, auto_resume_mark = 0 WHERE id = ?`, id)
 }
 
 // AddRunToolCalls charges n tool calls against a run's budget and returns the
@@ -560,12 +741,13 @@ func AddNode(in HuntNode) (*HuntNode, error) {
 	}
 	now := time.Now().UTC().Unix()
 	in.CreatedAt, in.UpdatedAt = now, now
-	err = c.exec(`INSERT INTO hunt_nodes (`+huntNodeCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	err = c.exec(`INSERT INTO hunt_nodes (`+huntNodeCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		in.ID, in.RunID, in.Kind, in.Status, in.Title, in.Body, in.Host, in.Class, in.Severity,
-		in.Worker, in.Model, in.FindingID, in.AssetID, in.CreatedAt, in.UpdatedAt)
+		in.Worker, in.Model, in.FindingID, in.AssetID, in.CreatedAt, in.UpdatedAt, in.ValidatorModel)
 	if err != nil {
 		return nil, err
 	}
+	in.describeModel()
 	return &in, nil
 }
 
@@ -596,6 +778,8 @@ type HuntNodeEdit struct {
 	Model     *string
 	FindingID *int64
 	AssetID   *string
+	// ValidatorModel is set with the verdict on a candidate finding.
+	ValidatorModel *string
 }
 
 // UpdateNode applies an edit. Supplying nothing is an error, as is an unknown
@@ -626,6 +810,10 @@ func UpdateNode(id string, e HuntNodeEdit) error {
 	if e.Model != nil {
 		sets = append(sets, "model = ?")
 		args = append(args, strings.TrimSpace(*e.Model))
+	}
+	if e.ValidatorModel != nil {
+		sets = append(sets, "validator_model = ?")
+		args = append(args, strings.TrimSpace(*e.ValidatorModel))
 	}
 	if e.FindingID != nil {
 		sets = append(sets, "finding_id = ?")

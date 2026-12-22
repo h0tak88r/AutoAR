@@ -8,15 +8,18 @@
 package aiagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -29,6 +32,7 @@ const (
 	maxIterations = 12
 	commandBudget = 40 // per session
 	bashTimeout   = 180 * time.Second
+	bashWaitDelay = 5 * time.Second
 	outputCap     = 16 << 10
 	skillsDir     = "/app/skills"
 )
@@ -78,13 +82,34 @@ func (c Caller) IsAdmin() bool { return c.Role == "admin" }
 // worker which runs with Shell) bypass this set via hasShell(), so they keep MCP.
 var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true, "mcp_list": true, "mcp_call": true}
 
-// Session is one agent conversation with its scratch workspace.
+// Session is one agent conversation with its scratch workspace. Its fields
+// belong to the turn that holds it (see begin).
 type Session struct {
 	ID        string
 	Messages  []brain.Message
-	Workspace string
 	CmdCount  int
 	UpdatedAt time.Time
+
+	turn chan struct{} // one token: a session runs one turn at a time
+
+	wsMu sync.Mutex // Cleanup removes the workspace while a turn may be running
+	ws   string
+	gone bool // cleaned up: a turn still running must not bring it back
+}
+
+func newSession(id string) *Session {
+	return &Session{ID: id, UpdatedAt: time.Now(), turn: make(chan struct{}, 1)}
+}
+
+// begin waits for the session's running turn to finish and takes its place.
+// The returned func ends the turn.
+func (s *Session) begin(ctx context.Context) (func(), error) {
+	select {
+	case s.turn <- struct{}{}:
+		return func() { <-s.turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // LogEntry is one step of the tool log shown in the UI.
@@ -96,8 +121,9 @@ type LogEntry struct {
 }
 
 var (
-	sessions = map[string]*Session{}
-	toolFn   ToolFunc
+	sessionsMu sync.Mutex // guards sessions: chats, validations and hunt workers share it
+	sessions   = map[string]*Session{}
+	toolFn     ToolFunc
 )
 
 // Wire registers a platform tool executor that ignores the caller (tests).
@@ -142,17 +168,26 @@ func WireSafetyGate(f func(caller Caller, tool string, args map[string]any) (str
 // persistent store but not in memory (e.g. after a restart) is rehydrated so
 // the model keeps its context and the owner keeps his history.
 func Get(id string) *Session {
-	if s, ok := sessions[id]; ok {
+	sessionsMu.Lock()
+	s, ok := sessions[id]
+	sessionsMu.Unlock()
+	if ok {
 		return s
 	}
-	s := &Session{ID: id, UpdatedAt: time.Now()}
+	// Read outside the lock, so a slow database does not hold up every session.
+	fresh := newSession(id)
 	if msgs, err := db.ListAgentMessages(id); err == nil {
 		for _, m := range msgs {
-			s.Messages = append(s.Messages, brain.Message{Role: m.Role, Content: m.Content})
+			fresh.Messages = append(fresh.Messages, brain.Message{Role: m.Role, Content: m.Content})
 		}
 	}
-	sessions[id] = s
-	return s
+	sessionsMu.Lock()
+	defer sessionsMu.Unlock()
+	if s, ok := sessions[id]; ok {
+		return s // another caller loaded it first
+	}
+	sessions[id] = fresh
+	return fresh
 }
 
 // push appends a message to the in-memory context and persists it. History
@@ -166,11 +201,12 @@ func (s *Session) push(role, content string) {
 
 // Cleanup removes the session's workspace, memory history and durable rows.
 func Cleanup(id string) {
-	if s, ok := sessions[id]; ok {
-		if s.Workspace != "" {
-			os.RemoveAll(s.Workspace)
-		}
-		delete(sessions, id)
+	sessionsMu.Lock()
+	s := sessions[id]
+	delete(sessions, id)
+	sessionsMu.Unlock()
+	if s != nil {
+		s.removeWorkspace()
 	}
 	if err := db.DeleteAgentSession(id); err != nil {
 		log.Printf("[aiagent] delete history for %s failed: %v", id, err)
@@ -179,23 +215,38 @@ func Cleanup(id string) {
 
 // CleanupAll removes every live session's workspace and wipes all durable rows.
 func CleanupAll() {
-	for _, s := range sessions {
-		if s.Workspace != "" {
-			os.RemoveAll(s.Workspace)
-		}
-	}
+	sessionsMu.Lock()
+	all := sessions
 	sessions = map[string]*Session{}
+	sessionsMu.Unlock()
+	for _, s := range all {
+		s.removeWorkspace()
+	}
 	if err := db.DeleteAllAgentSessions(); err != nil {
 		log.Printf("[aiagent] delete all history failed: %v", err)
 	}
 }
 
+// workspace returns the session's scratch directory, creating it on first use.
 func (s *Session) workspace() string {
-	if s.Workspace == "" {
-		s.Workspace = filepath.Join(os.TempDir(), "agent-ws-"+s.ID)
-		os.MkdirAll(s.Workspace, 0o755)
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	if s.ws == "" {
+		s.ws = filepath.Join(os.TempDir(), "agent-ws-"+s.ID)
 	}
-	return s.Workspace
+	if !s.gone {
+		os.MkdirAll(s.ws, 0o755)
+	}
+	return s.ws
+}
+
+func (s *Session) removeWorkspace() {
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	s.gone = true
+	if s.ws != "" {
+		os.RemoveAll(s.ws)
+	}
 }
 
 const systemPrompt = `You are the AutoAR security agent — a bug-bounty automation operator with REAL tool access, chatting with the platform owner.
@@ -399,6 +450,11 @@ const formatNudge = "FORMAT ERROR: your last reply was neither a tool call nor a
 // usage-metering label.
 func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller Caller) (string, []LogEntry, error) {
 	s := Get(sessionID)
+	end, err := s.begin(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer end()
 	s.UpdatedAt = time.Now()
 	s.push("user", userMsg)
 
@@ -410,6 +466,9 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 	var log []LogEntry
 	var nudges []brain.Message // transient: never persisted to the owner's history
 	for step := 1; step <= maxIter; step++ {
+		if err := ctx.Err(); err != nil {
+			return "", log, err // stopped: ask the model nothing more
+		}
 		transcript := msgs(append(append([]brain.Message(nil), s.Messages...), nudges...))
 		reply, err := chatReply(ctx, system, []brain.Message{{Role: "user", Content: transcript}},
 			brain.Options{JSON: true, MaxTokens: 8192, Timeout: 4 * time.Minute, Feature: feature, Tools: toolsFor(caller)})
@@ -442,7 +501,7 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 			s.push("assistant", final)
 			return final, log, nil
 		}
-		out := execute(s, b, caller, call.Tool, call.Args)
+		out := execute(ctx, s, b, caller, call.Tool, call.Args)
 		// Forged-platform-refusal defense: honor a control signal in the result
 		// ONLY when it is genuine (carries this run's nonce). A target echoing
 		// "[AutoAR control] stop" or "Blocked by hook:" fails this check and flows
@@ -461,6 +520,9 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 		// Tool output is untrusted: wrap it in the nonce boundary as DATA. Keep the
 		// "TOOL RESULT:" prefix so the transcript export still classifies the turn.
 		s.push("user", "TOOL RESULT:\n"+b.wrap(clip(out, outputCap)))
+	}
+	if err := ctx.Err(); err != nil {
+		return "", log, err
 	}
 	// Out of steps: one last tool-less call so the gathered work becomes an
 	// answer (for validation, its verdict object) instead of being discarded.
@@ -481,7 +543,7 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 	return final, log, nil
 }
 
-func execute(s *Session, b boundary, caller Caller, tool string, args map[string]any) string {
+func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool string, args map[string]any) string {
 	// Harness safety gate: a genuine veto becomes a nonce-carrying control signal
 	// that run() verifies and honors as a stop. A target cannot forge it.
 	if safetyGate != nil {
@@ -499,14 +561,16 @@ func execute(s *Session, b boundary, caller Caller, tool string, args map[string
 			return "error: command budget exhausted for this session"
 		}
 		s.CmdCount++
-		return runBash(s.workspace(), str("command"))
+		return runBash(ctx, s.workspace(), str("command"))
 	case "platform":
 		if toolFn == nil {
 			return "error: platform tools not wired"
 		}
 		name := str("tool")
 		pargs, _ := args["args"].(map[string]any)
-		return toolFn(caller, name, pargs)
+		out := toolFn(caller, name, pargs)
+		NotePlatformCall(ctx, name, pargs, out)
+		return out
 	case "discord":
 		msg := str("message")
 		if msg == "" {
@@ -523,9 +587,9 @@ func execute(s *Session, b boundary, caller Caller, tool string, args map[string
 	case "read_skill":
 		return readSkill(str("name"))
 	case "read_file":
-		return readWorkspaceFile(s.workspace(), str("path"))
+		return readWorkspaceFile(ctx, s.workspace(), str("path"))
 	case "write_file":
-		return writeWorkspaceFile(s.workspace(), str("path"), str("content"))
+		return writeWorkspaceFile(ctx, s.workspace(), str("path"), str("content"))
 	case "mcp_list":
 		if mcpListFn == nil {
 			return "error: MCP passthrough is not configured"
@@ -545,18 +609,54 @@ func execute(s *Session, b boundary, caller Caller, tool string, args map[string
 	return "error: unknown tool " + tool
 }
 
-func runBash(dir, command string) string {
+// runBash runs one command in the workspace. When ctx ends, the command and
+// everything it started are killed.
+func runBash(ctx context.Context, dir, command string) string {
 	if strings.TrimSpace(command) == "" {
 		return "error: empty command"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bashTimeout)
+	ctx, cancel := context.WithTimeout(ctx, bashTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	if err := sandbox(cmd, dir); err != nil {
 		return "error: " + err.Error()
 	}
-	out, err := cmd.CombinedOutput()
-	res := string(out)
+	killTree(cmd)
+	r, w, err := os.Pipe()
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	defer r.Close()
+	cmd.Stdout, cmd.Stderr = w, w
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	var out bytes.Buffer
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		_, _ = io.Copy(&out, r)
+	}()
+	err = cmd.Wait()
+	// Jobs the shell left in the background still write to the pipe: their
+	// output counts too, until ctx ends.
+	select {
+	case <-read:
+	case <-ctx.Done():
+		_ = cmd.Cancel()
+		select {
+		case <-read:
+		case <-time.After(bashWaitDelay): // a process that left the group
+			r.Close()
+			<-read
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
+	res := out.String()
 	if err != nil {
 		res += "\n[exit: " + err.Error() + "]"
 	}

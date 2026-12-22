@@ -33,7 +33,8 @@ var dbBackupCmd = &cobra.Command{
 
 With --upload-r2 the dump is uploaded to the PRIVATE bucket named by
 R2_BACKUP_BUCKET_NAME (never the public artifact bucket) and old backups beyond
-AUTOAR_BACKUP_KEEP are pruned.`,
+AUTOAR_BACKUP_KEEP are pruned. With AUTOAR_HUNT_PG_DSN set, the hunt engine's
+database is uploaded too, as its own file.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := db.Init(); err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)
@@ -53,18 +54,21 @@ AUTOAR_BACKUP_KEEP are pruned.`,
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Minute)
 		defer cancel()
-		m, err := svc.BackupNow(ctx)
-		if err != nil {
-			return err
+		m, backupErr := svc.BackupNow(ctx)
+		if m.Key == "" {
+			return backupErr
 		}
 		fmt.Printf("Uploaded to bucket %q: %s (%s, %d scans, %d findings)\n",
 			cfg.Bucket, m.Key, humanBytes(m.SizeBytes), m.Counts.Scans, m.Counts.Findings)
+		if m.Hunt != nil {
+			fmt.Printf("Hunt engine database: %s (%s)\n", m.Hunt.Key, humanBytes(m.Hunt.SizeBytes))
+		}
 		if n, err := svc.Retain(ctx, cfg.Keep); err != nil {
 			fmt.Printf("warning: retention failed: %v\n", err)
 		} else if n > 0 {
 			fmt.Printf("Pruned %d old backup(s) (keeping %d)\n", n, cfg.Keep)
 		}
-		return nil
+		return backupErr // set when only the hunt engine's database failed
 	},
 }
 
@@ -85,6 +89,11 @@ var dbBackupsCmd = &cobra.Command{
 			return nil
 		}
 		for _, m := range ms {
+			if m.Kind == dbbackup.KindHunt {
+				fmt.Printf("%s  %8s  hunt engine database  v%s  %s\n",
+					m.CreatedAt.Format("2006-01-02 15:04Z"), humanBytes(m.SizeBytes), m.Version, m.Key)
+				continue
+			}
 			fmt.Printf("%s  %8s  scans=%-6d findings=%-7d v%s  %s\n",
 				m.CreatedAt.Format("2006-01-02 15:04Z"), humanBytes(m.SizeBytes),
 				m.Counts.Scans, m.Counts.Findings, m.Version, m.Key)
@@ -100,7 +109,12 @@ var dbRestoreCmd = &cobra.Command{
 
 This REPLACES the database contents, so it is refused unless the instance holds
 no scans and no findings, or --force is given. It is all-or-nothing (a single
-transaction). Restart AutoAR afterwards so it reloads settings and keys.`,
+transaction). Restart AutoAR afterwards so it reloads settings and keys.
+
+The hunt engine's database (AUTOAR_HUNT_PG_DSN) is restored only by its own key.
+Stop the engine first:
+
+  autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := db.Init(); err != nil {
 			return fmt.Errorf("failed to initialize database: %w", err)

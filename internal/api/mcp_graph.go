@@ -163,7 +163,7 @@ func mcpGraph(role, actor, base string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		return mcpText(fmt.Sprintf("%d nodes, %d edges:\n%s", len(nodes), len(edges),
-			mcpJSON(map[string]any{"nodes": nodes, "edges": edges})))
+			mcpJSON(map[string]any{"nodes": huntNodesView(nodes, role == mcpRoleAdmin), "edges": edges})))
 
 	case "add_node":
 		runID := argStr(args, "run_id")
@@ -211,7 +211,7 @@ func mcpGraph(role, actor, base string, args map[string]any) map[string]any {
 		if nodes == nil {
 			nodes = []*db.HuntNode{}
 		}
-		return mcpText(fmt.Sprintf("%d node(s):\n%s", len(nodes), mcpJSON(nodes)))
+		return mcpText(fmt.Sprintf("%d node(s):\n%s", len(nodes), mcpJSON(huntNodesView(nodes, role == mcpRoleAdmin))))
 
 	default:
 		return mcpErr(fmt.Errorf("graph: action must be one of add_asset | add_asset_edge | list_assets | asset_graph | neighbors | stats | run_graph | add_node | add_edge | list_nodes"))
