@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -269,7 +270,7 @@ func newHuntHit(c *gin.Context, suffix string, now time.Time) db.HuntCallbackHit
 	if r.ContentLength != 0 {
 		_ = http.NewResponseController(c.Writer).SetReadDeadline(now.Add(huntHitWait))
 		body, _ := io.ReadAll(io.LimitReader(r.Body, huntHitBody))
-		h.Body = hitText(string(body))
+		h.Body = hitBody(string(body))
 	}
 	return h
 }
@@ -282,14 +283,24 @@ func pageOnly(raw string) string {
 	return clipRunes(hitText(raw), huntHitValue)
 }
 
-// hitText is s without what does not belong into a text.
+// hitText is s without what does not belong into a text. Agents read hits as lines,
+// so a value with a line break of its own would pass for another hit.
 func hitText(s string) string {
 	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r < ' ' && r != '\n' && r != '\t' || r == 0x7f {
+		if !unicode.IsPrint(r) {
 			return -1
 		}
 		return r
 	}, strings.ToValidUTF8(s, "")))
+}
+
+// hitBody keeps the lines of a body.
+func hitBody(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = hitText(strings.ReplaceAll(line, "\t", " "))
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
 // callbackSource is the address a request came from. When AutoAR is not told to

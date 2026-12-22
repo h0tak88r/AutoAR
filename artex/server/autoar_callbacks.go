@@ -106,7 +106,8 @@ func (h callbackHit) text() string {
 	}
 	lines = append(lines, h.Headers...)
 	if h.Body != "" {
-		lines = append(lines, "Body: "+h.Body)
+		// Indented, so that no line of a body reads like the first line of a hit.
+		lines = append(lines, "Body: "+strings.ReplaceAll(h.Body, "\n", "\n  "))
 	}
 	return clipBytes(strings.Join(lines, "\n"), callbackHitText)
 }
