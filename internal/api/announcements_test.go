@@ -320,6 +320,24 @@ func TestAnnouncementsSessionFeedLimits(t *testing.T) {
 	}
 }
 
+// The timer's loop must live through a crash while telling people about news.
+func TestAnnouncementsSyncSurvivesACrash(t *testing.T) {
+	f := newFakeAnnouncements(t)
+	f.run(t, 0)
+	f.rows["acme"] = []bugcrowd.Announcement{f.post("acme", "a1", "News", f.now)}
+	f.engs[0].LastUpdatedAt = "2"
+	announcementsBell = func(db.Notification) error { panic("bell") }
+	f.now = f.now.Add(2 * announcementsEvery)
+	if !runAnnouncementsSync() || announcementsRunning.Load() {
+		t.Fatal("the sync did not run to its end")
+	}
+	announcementsMu.Lock()
+	defer announcementsMu.Unlock()
+	if announcementsRunErr == "" {
+		t.Error("the page must say that the sync failed")
+	}
+}
+
 func TestAnnouncementsSyncDoesNotOverlap(t *testing.T) {
 	f := newFakeAnnouncements(t)
 	announcementsRunning.Store(true)

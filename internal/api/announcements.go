@@ -124,7 +124,9 @@ func announcementsSync() {
 	if !utils.GuardedRun("announcements-sync:bc", syncBCAnnouncements) {
 		runErr = "the sync stopped on an internal error"
 	}
-	if err := announceAnnouncements(); err != nil {
+	err := errors.New("internal error")
+	utils.GuardedRun("announcements-sync:notify", func() { err = announceAnnouncements() })
+	if err != nil {
 		log.Printf("[announcements] notify: %v", err)
 		runErr = "new announcements could not be notified"
 	}
