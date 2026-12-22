@@ -18,9 +18,9 @@ const (
 )
 
 var (
-	ErrTaskTemplateInvalid      = errors.New("invalid task template")
-	ErrTaskTemplateNameConflict = errors.New("task template name already exists")
-	ErrTaskTemplateNotFound     = errors.New("task template not found")
+	ErrTaskTemplateInvalid      = errors.New("invalid hunt template")
+	ErrTaskTemplateNameConflict = errors.New("hunt template name already exists")
+	ErrTaskTemplateNotFound     = errors.New("hunt template not found")
 )
 
 // TaskTemplate is a reusable task preset (description/goal + optional category

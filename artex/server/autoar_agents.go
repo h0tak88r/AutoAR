@@ -45,7 +45,7 @@ const toolLull = 15 * time.Minute
 func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil || t.Store == nil {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	models, err := s.m.PG().LastModels(t.Store.ID())
@@ -117,6 +117,10 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	status := s.resolvedTaskStatus(t)
 	halted := status == "paused" || isTerminalStatus(status)
 
+	// After a restart an intent stays claimed by the stopped server until its hunt resumes.
+	if _, waits := s.pendingResume.Load(t.ID); waits {
+		running = nil
+	}
 	out := []workingAgent{}
 	for _, n := range running {
 		if n.Inherited {
@@ -187,7 +191,11 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	for _, q := range open {
 		questions = append(questions, workerQuestion{Key: "intent:" + strconv.FormatInt(q.IntentID, 10), Text: hide(q.Question)})
 	}
-	writeJSON(w, 200, map[string]any{"agents": out, "status": status, "questions": questions})
+	answer := map[string]any{"agents": out, "status": status, "questions": questions}
+	if at := s.engine.modelRetryAt(t.ID); !halted && !at.IsZero() {
+		answer["model_retry_at"] = at
+	}
+	writeJSON(w, 200, answer)
 }
 
 // agentBefore orders the agents by role, and those of one role by the number in their key.
@@ -243,7 +251,7 @@ func (s *Server) answeredModel(w http.ResponseWriter, r *http.Request) {
 	if task := r.URL.Query().Get("task"); task != "" {
 		t := s.m.ResolveTask(task)
 		if t == nil || t.Store == nil {
-			writeErr(w, 404, "task not found")
+			writeErr(w, 404, "hunt not found")
 			return
 		}
 		session = "exp" + strconv.FormatInt(t.Store.ID(), 10) + "-" + session

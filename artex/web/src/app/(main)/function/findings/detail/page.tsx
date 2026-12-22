@@ -181,7 +181,7 @@ function FindingDetailInner() {
           <ReportStateBadge state={finding.report_state} />
           <VerificationBadge finding={finding} />
           {finding.inherited && finding.source_task_id && (
-            <Badge variant="outline">{t("Source task #{id} · read-only", { id: finding.source_task_id })}</Badge>
+            <Badge variant="outline">{t("Source hunt #{id} · read-only", { id: finding.source_task_id })}</Badge>
           )}
         </div>
         <TabsList>
@@ -402,12 +402,12 @@ function FindingDetailInner() {
                 </FieldRow>
 
                 {/* Task */}
-                <FieldRow label={t("Task")}>
+                <FieldRow label={t("Hunt")}>
                   {finding.task_id ? (
                     <Link
                       href={`/function/tasks/detail?id=${finding.task_id}`}
                       className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
-                      title={finding.task_description}
+                      title={finding.task_name || finding.task_description}
                     >
                       <span className="truncate">
                         {finding.task_name || finding.task_description || `#${finding.task_id}`}
@@ -415,7 +415,7 @@ function FindingDetailInner() {
                       <ArrowUpRightIcon className="size-3 shrink-0" />
                     </Link>
                   ) : (
-                    <span className="text-muted-foreground">{t("— (task deleted)")}</span>
+                    <span className="text-muted-foreground">{t("— (hunt deleted)")}</span>
                   )}
                 </FieldRow>
 

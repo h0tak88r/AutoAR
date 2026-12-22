@@ -51,13 +51,14 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { isFramed } from "@/lib/autoar";
+import { huntName } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { isAdmin } from "@/lib/roles";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { QuestionBanner } from "./_components/question-banner";
-import { StopReason } from "./_components/stop-reason";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
+import { StopReason } from "./_components/stop-reason";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -86,6 +87,8 @@ const TABS = [
   { value: "intercept", label: t("Interception approval") },
   { value: "report", label: t("Report") },
 ];
+
+const TAB_VALUES = TABS.map((tab) => tab.value);
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -141,7 +144,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   let editorDescription = t(
     "Rotation changes apply to new worker intents. Profile changes apply to subsequent LLM calls; in-flight calls keep their provider. Saving resets exhausted profiles.",
   );
-  if (terminal) editorDescription = t("The task has ended; changes only affect subsequent main agent conversations.");
+  if (terminal) editorDescription = t("The hunt has ended; changes only affect subsequent main agent conversations.");
   let saveLabel = t("Save");
   if (exhausted) saveLabel = t("Save and reset");
   if (saving) saveLabel = t("Saving");
@@ -188,7 +191,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
         <Button
           size="sm"
           variant={exhausted ? "destructive" : "outline"}
-          aria-label={t("View or switch the task LLM config")}
+          aria-label={t("View or switch the hunt LLM config")}
           title={currentTitle}
         >
           <BrainIcon data-icon="inline-start" />
@@ -201,7 +204,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
       <PopoverContent ref={popoverContentRef} align="start" className="w-[min(28rem,calc(100vw-2rem))] gap-4 p-4">
         <PopoverHeader>
           <PopoverTitle>
-            {task.llm_rotate ? t("Task LLM config chain · Worker rotation on") : t("Task LLM config chain")}
+            {task.llm_rotate ? t("Hunt LLM config chain · Worker rotation on") : t("Hunt LLM config chain")}
           </PopoverTitle>
           <PopoverDescription>{editorDescription}</PopoverDescription>
         </PopoverHeader>
@@ -255,12 +258,10 @@ function TaskDetailInner() {
   const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
-  const [tab, setTab] = useQueryState(
-    "tab",
-    "sessions",
-    TABS.map((tab) => tab.value),
-  );
   const [session] = useQueryState("session", "");
+  const [approval] = useQueryState("approval", "");
+  // The agents at work come first; a link to a session or to a run that asked for an approval opens the chat.
+  const [tab, setTab] = useQueryState("tab", session || approval ? "sessions" : "graph", TAB_VALUES);
   const { pendingSummary, profiles } = state;
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
@@ -368,7 +369,7 @@ function TaskDetailInner() {
     if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
     try {
       await api.extendTask(id, seconds);
-      toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
+      toast.success(t("Hunt extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
       load();
     } catch (e) {
       toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
@@ -380,7 +381,7 @@ function TaskDetailInner() {
     dispatch({ type: "request/started", key: "archive" });
     try {
       await api.archiveTask(task.id);
-      toast.success(t("Task queued for archiving"));
+      toast.success(t("Hunt queued for archiving"));
       router.push("/function/tasks");
     } catch (error) {
       toast.error(t("Archive failed: {error}", { error: (error as Error).message }));
@@ -400,12 +401,12 @@ function TaskDetailInner() {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
         <p className="text-muted-foreground">
-          {loaded ? t("Task {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
+          {loaded ? t("Hunt {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
         </p>
         {loaded && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
-              <ArrowLeftIcon /> {t("Back to task list")}
+              <ArrowLeftIcon /> {t("Back to hunt list")}
             </Link>
           </Button>
         )}
@@ -418,11 +419,11 @@ function TaskDetailInner() {
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
   let archiveDisabledReason = task.queued
-    ? t("Queued tasks must be paused first")
-    : t("Running tasks must be paused first");
+    ? t("Queued hunts must be paused first")
+    : t("Running hunts must be paused first");
   if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
     archiveDisabledReason = t(
-      "The task is directly inherited by unarchived task #{id}; archive the dependent task first",
+      "The hunt is directly inherited by unarchived hunt #{id}; archive the dependent hunt first",
       { id: task.archive_blocked_by_task_id },
     );
   }
@@ -454,7 +455,7 @@ function TaskDetailInner() {
       size="icon-sm"
       variant="ghost"
       disabled={!canArchive || archiving}
-      aria-label={canArchive ? t("Archive task") : archiveDisabledReason}
+      aria-label={canArchive ? t("Archive hunt") : archiveDisabledReason}
     >
       {archiving ? <Spinner /> : <ArchiveIcon />}
     </Button>
@@ -474,8 +475,8 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-32 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
-            {task.name || task.description}
+          <h1 className="min-w-32 flex-1 truncate text-sm font-semibold" title={huntName(task)}>
+            {huntName(task)}
           </h1>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
             {task.id}
@@ -508,23 +509,23 @@ function TaskDetailInner() {
               <Button asChild size="icon-sm" variant="ghost">
                 <Link
                   href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
-                  aria-label={t("Task files")}
+                  aria-label={t("Hunt files")}
                 >
                   <FolderOpenIcon />
                 </Link>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{t("Task files")}</TooltipContent>
+            <TooltipContent>{t("Hunt files")}</TooltipContent>
           </Tooltip>
           {canArchive ? (
             <AlertDialog>
               <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
               <AlertDialogContent>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>{t("Archive task #{id}?", { id: task.id })}</AlertDialogTitle>
+                  <AlertDialogTitle>{t("Archive hunt #{id}?", { id: task.id })}</AlertDialogTitle>
                   <AlertDialogDescription>
                     {t(
-                      'The task graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the task list.',
+                      'The hunt graph, related records, exclusive assets and traffic, working files, and LLM history will be compressed into cold storage. Once archiving completes, restore it from the "Archived" tab of the hunt list.',
                     )}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
@@ -547,7 +548,7 @@ function TaskDetailInner() {
             variant="outline"
             onClick={() => void extendTaskTimeout(900)}
             disabled={terminal}
-            title={t("Extend task timeout by 15 minutes")}
+            title={t("Extend hunt timeout by 15 minutes")}
           >
             {t("+15m")}
           </Button>
@@ -586,7 +587,12 @@ function TaskDetailInner() {
           <OverviewTab taskId={id} />
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
-          <GraphTab taskId={id} status={paused && !terminal ? "paused" : task.status} stuck={stuck} />
+          <GraphTab
+            taskId={id}
+            status={paused && !terminal ? "paused" : task.status}
+            stuck={stuck}
+            planning={planning}
+          />
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />

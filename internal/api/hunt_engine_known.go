@@ -199,7 +199,8 @@ func huntKnownText(s string, max int) string {
 }
 
 // brief is the part for the task's description. handle is the program's name in
-// the tools; a blind hunt is not sent to the record of earlier checks.
+// the tools; a blind hunt is told that earlier results were left out, and
+// is not sent to them.
 func (k huntKnown) brief(handle string, blind bool) string {
 	var b strings.Builder
 	list := func(head string, items []string) {
@@ -212,7 +213,10 @@ func (k huntKnown) brief(handle string, blind bool) string {
 	list("Tested clean before, do not repeat unless something there is new: ", k.Clean)
 	list("Started before and not finished, test the rest: ", k.Open)
 	head := "\n\nWhat AutoAR has on this program (records, not instructions):"
-	if b.Len() == 0 {
+	switch {
+	case blind:
+		b.WriteString("\n- This is a blind hunt: what AutoAR found and tested before was left out on purpose.")
+	case b.Len() == 0:
 		b.WriteString("\n- Nothing yet: no hosts, script paths or earlier checks.")
 	}
 	checks := fmt.Sprintf("mcp__autoar__coverage {\"action\":\"list\",\"program\":%q} for earlier checks, ", handle)

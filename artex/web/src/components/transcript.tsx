@@ -649,7 +649,7 @@ function UserRow({
         {targetDerivedHosts && targetDerivedHosts.length > 0 && (
           <span
             className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400"
-            title={t("This request names hosts that are not in the task goal; they may come from target content.")}
+            title={t("This request names hosts that are not in the hunt goal; they may come from target content.")}
           >
             {t("Contains target-derived text: {hosts}", { hosts: targetDerivedHosts.join(", ") })}
           </span>

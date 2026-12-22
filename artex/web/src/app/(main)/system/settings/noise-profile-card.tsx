@@ -23,21 +23,21 @@ const profiles: { value: NoiseProfileName; label: string; limits: string }[] = [
     value: "quiet",
     label: t("Quiet"),
     limits: t(
-      "2 req/s per host (burst 4), 1 in flight per host, 8 overall, jitter up to 250 ms, identical GETs of a task cached 60 s, up to 3 retries on 429/503.",
+      "2 req/s per host (burst 4), 1 in flight per host, 8 overall, jitter up to 250 ms, identical GETs of a hunt cached 60 s, up to 3 retries on 429/503.",
     ),
   },
   {
     value: "balanced",
     label: t("Balanced"),
     limits: t(
-      "5 req/s per host (burst 10), 2 in flight per host, 16 overall, jitter up to 40 ms, identical GETs of a task cached 30 s, up to 3 retries on 429/503.",
+      "5 req/s per host (burst 10), 2 in flight per host, 16 overall, jitter up to 40 ms, identical GETs of a hunt cached 30 s, up to 3 retries on 429/503.",
     ),
   },
   {
     value: "aggressive",
     label: t("Aggressive"),
     limits: t(
-      "20 req/s per host (burst 40), 4 in flight per host, 32 overall, jitter up to 5 ms, identical GETs of a task cached 10 s, up to 2 retries on 429/503.",
+      "20 req/s per host (burst 40), 4 in flight per host, 32 overall, jitter up to 5 ms, identical GETs of a hunt cached 10 s, up to 2 retries on 429/503.",
     ),
   },
 ];

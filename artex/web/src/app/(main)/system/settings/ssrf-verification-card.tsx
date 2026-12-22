@@ -52,7 +52,7 @@ export function SSRFVerificationCard() {
         <CardTitle>{t("SSRF verification")}</CardTitle>
         <CardDescription>
           {t(
-            "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including tasks for other programs. Clear it to restore default behavior.",
+            "Use the exact HTTP(S) verification URL required by your SRC program. This global setting applies to new agent runs, including hunts for other programs. Clear it to restore default behavior.",
           )}
         </CardDescription>
       </CardHeader>

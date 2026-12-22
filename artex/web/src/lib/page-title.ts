@@ -2,7 +2,7 @@ import { t } from "@/i18n";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
 const DETAIL_TITLES: Record<string, (id: string) => string> = {
-  "/function/tasks/detail": (id) => t("Task #{id}", { id }),
+  "/function/tasks/detail": (id) => t("Hunt #{id}", { id }),
   "/function/findings/detail": (id) => t("Finding #{id}", { id }),
 };
 

@@ -131,7 +131,7 @@ export function ProgramTaskFields({
           />
         </div>
         <div className="grid content-start gap-2">
-          <Label htmlFor="program-task-timeout">{t("Task timeout (minutes, optional)")}</Label>
+          <Label htmlFor="program-task-timeout">{t("Hunt timeout (minutes, optional)")}</Label>
           <Input
             id="program-task-timeout"
             type="number"

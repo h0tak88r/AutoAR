@@ -1053,7 +1053,7 @@ export default function SkillsPage() {
                     </div>
                     <div className="rounded-md border p-2">
                       <p className="text-lg font-semibold tabular-nums">{selectedSkill.tasks}</p>
-                      <p className="text-xs text-muted-foreground">{t("Tasks covered")}</p>
+                      <p className="text-xs text-muted-foreground">{t("Hunts covered")}</p>
                     </div>
                     <div className="rounded-md border p-2">
                       <p
@@ -1099,7 +1099,7 @@ export default function SkillsPage() {
                             </Badge>
                             <span className="ml-auto text-muted-foreground">
                               {c.task_id > 0
-                                ? t("Task #{id}", { id: c.task_id })
+                                ? t("Hunt #{id}", { id: c.task_id })
                                 : c.session_id
                                   ? t("Chat session")
                                   : "—"}

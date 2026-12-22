@@ -69,7 +69,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>
-            {t("Failed to load task vulnerabilities: {error}", { error })}
+            {t("Failed to load hunt vulnerabilities: {error}", { error })}
             <Button variant="outline" size="sm" onClick={refresh}>
               {t("Retry")}
             </Button>
@@ -84,7 +84,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               {data ? ` · ${data.total}` : ""}
             </CardTitle>
             <CardDescription>
-              {t("View retest history for this task's vulnerabilities, or start a new retest.")}
+              {t("View retest history for this hunt's vulnerabilities, or start a new retest.")}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex max-h-[32rem] flex-col overflow-y-auto">
@@ -112,7 +112,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                 <EmptyHeader>
                   <EmptyTitle>{t("No vulnerabilities to retest")}</EmptyTitle>
                   <EmptyDescription>
-                    {t("Once this task discovers vulnerabilities, you can manually start a retest here.")}
+                    {t("Once this hunt discovers vulnerabilities, you can manually start a retest here.")}
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>

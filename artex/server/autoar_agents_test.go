@@ -60,9 +60,10 @@ func TestWorkingAgents(t *testing.T) {
 		_, _, _, _ = r.Complete(ctx, llm.CompletionRequest{})
 	}
 	type reply struct {
-		Agents    []workingAgent
-		Status    string
-		Questions []workerQuestion
+		Agents       []workingAgent
+		Status       string
+		Questions    []workerQuestion
+		ModelRetryAt *time.Time `json:"model_retry_at"`
 	}
 	get := func(role, path string, out any) int {
 		t.Helper()
@@ -206,11 +207,29 @@ func TestWorkingAgents(t *testing.T) {
 	if got := agents("admin"); got[0].Role != "planner" || got[0].Tool != "graph_overview" {
 		t.Fatalf("planner in a tool = %+v", got)
 	}
+	// Right after a restart nobody works on the intent of the stopped server yet.
+	s.pendingResume.Store(task.ID, true)
+	for _, a := range agents("member") {
+		if a.Role == "worker" {
+			t.Fatalf("a worker of the stopped server is at work: %+v", a)
+		}
+	}
+	s.pendingResume.Delete(task.ID)
+
+	// While no model answers, the page is told when the hunt tries again.
+	var out reply
+	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.ModelRetryAt != nil {
+		t.Fatalf("a hunt whose model answers tries again at %v", out.ModelRetryAt)
+	}
+	s.engine.modelFailed(task.ID, intent, time.Now())
+	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.ModelRetryAt == nil || time.Until(*out.ModelRetryAt) > time.Minute {
+		t.Fatalf("a hunt without a model tries again at %v", out.ModelRetryAt)
+	}
 	if err := m.ApplyTaskPause(task.ID); err != nil {
 		t.Fatal(err)
 	}
-	var out reply
-	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.Status != "paused" {
+	out = reply{}
+	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.Status != "paused" || out.ModelRetryAt != nil {
 		t.Fatalf("status of a paused task = %q", out.Status)
 	}
 	for _, a := range out.Agents {

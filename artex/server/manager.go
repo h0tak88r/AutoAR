@@ -1684,7 +1684,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
+		return fmt.Errorf("hunt %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
 	if err != nil {
 		return err
@@ -1746,7 +1746,7 @@ func (m *Manager) applyTaskPause(id, reason string) error {
 		  AND status NOT IN ('done','failed','timeout')
 		RETURNING COALESCE(queue_mode,'')`, n, reason).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("task %s is unavailable for pause", id)
+		return fmt.Errorf("hunt %s is unavailable for pause", id)
 	}
 	if err != nil {
 		return err
@@ -1788,7 +1788,7 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 		WHERE id=$1 AND deleted_at IS NULL
 		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("task %s is unavailable for enqueue", id)
+		return fmt.Errorf("hunt %s is unavailable for enqueue", id)
 	}
 	if err != nil {
 		return err

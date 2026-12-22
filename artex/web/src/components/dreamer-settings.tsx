@@ -90,7 +90,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         <CardDescription id="dreamer-effects" className="space-y-1">
           <p>
             {t(
-              "When you enable Brainstormer and save, it reviews task records and adds unverified facts or open intents without further approval. These can affect what the task does next.",
+              "When you enable Brainstormer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.",
             )}
           </p>
           <p>
@@ -103,7 +103,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
       <CardContent className="space-y-4">
         <div className="flex items-center justify-between gap-4">
           <label htmlFor="dreamer-enabled" className="font-medium text-sm">
-            {t("Enable Brainstormer for this task")}
+            {t("Enable Brainstormer for this hunt")}
           </label>
           <Switch
             id="dreamer-enabled"
@@ -115,7 +115,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         </div>
         <p className="text-sm text-muted-foreground">
           {t(
-            "Off by default. Runs only while the task is active, with at least five minutes between attempts and up to 48 attempts per day.",
+            "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.",
           )}
         </p>
         {stored && (

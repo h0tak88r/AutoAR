@@ -76,10 +76,10 @@ func TestTaskCategoryBatchRoute(t *testing.T) {
 	if len(response.Items) != 2 {
 		t.Fatalf("items=%+v, want 2 after de-duplication", response.Items)
 	}
-	if response.Items[0].ID != "999999999" || response.Items[0].OK || response.Items[0].Error != "task not found" {
+	if response.Items[0].ID != "999999999" || response.Items[0].OK || response.Items[0].Error != "hunt not found" {
 		t.Fatalf("unknown id entry=%+v", response.Items[0])
 	}
-	if response.Items[1].ID != "abc" || response.Items[1].OK || response.Items[1].Error != "bad task id" {
+	if response.Items[1].ID != "abc" || response.Items[1].OK || response.Items[1].Error != "bad hunt id" {
 		t.Fatalf("malformed id entry=%+v", response.Items[1])
 	}
 	if response.Category != nil {

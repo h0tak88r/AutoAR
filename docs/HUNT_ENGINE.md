@@ -169,7 +169,8 @@ starts with those.
 
 ## Your own MCP servers
 
-Add them under Settings > Hunt Connectors, each with its token. Every hunt gets them. Tick **Sensitive** for phone
+Add them under Settings > Hunt Connectors, each with its token. Every hunt gets them. **Test** says within seconds whether the server answers with
+this address and token and how many tools it has. **Edit** changes one; an empty token field keeps the saved token, unless the address changes. Tick **Sensitive** for phone
 numbers, mailboxes, account creation or payments: such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in
 AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode.
 

@@ -21,11 +21,13 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { allowedOr } from "@/lib/api-fetch";
 import { formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { isAdmin } from "@/lib/roles";
 import type { Activity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
@@ -118,6 +120,8 @@ export default function DashboardPage() {
   // The sidebar's company switcher narrows the finding-derived panels to that
   // company (server-side `company` filter). Undefined means all companies.
   const company = useActiveCompany();
+  const { role } = useCurrentUser();
+  const admin = isAdmin(role); // only an admin may read the settings, MCP servers and profiles
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
   const { tasks, live, system, tokenView } = state;
   const { findings, stats, settings, pending, activity, convTokens } = live;
@@ -157,6 +161,7 @@ export default function DashboardPage() {
 
   // The remaining fast sources stay batched so one poll causes a single render.
   React.useEffect(() => {
+    if (!role) return;
     let alive = true;
     let loading = false;
     const load = async () => {
@@ -166,7 +171,7 @@ export default function DashboardPage() {
         const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
           api.findings(undefined, company),
           api.stats(),
-          allowedOr(api.settings(), null),
+          admin ? allowedOr(api.settings(), null) : null,
           api.interceptPending(),
           api.activity(undefined, { limit: 30 }),
           api.tokenStats(),
@@ -197,10 +202,11 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, [company]);
+  }, [company, role, admin]);
 
   // slow poll: traffic, assets, system-static (every 15s)
   React.useEffect(() => {
+    if (!role) return;
     let alive = true;
     const load = async () => {
       try {
@@ -208,10 +214,10 @@ export default function DashboardPage() {
           api.traffic(0, 50),
           api.assetCounts(),
           api.agents(),
-          allowedOr(api.mcpServers(), []),
+          admin ? allowedOr(api.mcpServers(), []) : [],
           api.skills(),
           api.tools(),
-          allowedOr(api.llmProfiles(), []),
+          admin ? allowedOr(api.llmProfiles(), []) : [],
           api.usageStats(365),
         ]);
         if (!alive) return;
@@ -239,7 +245,7 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, []);
+  }, [role, admin]);
 
   // ── derived ───────────────────────────────────────────────────────────────
 
@@ -487,7 +493,7 @@ export default function DashboardPage() {
         <Card className="gap-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <TargetIcon className="size-3" /> {t("Active tasks")}
+              <TargetIcon className="size-3" /> {t("Active hunts")}
             </div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
@@ -504,7 +510,7 @@ export default function DashboardPage() {
             {(tasksByStatus.done ?? 0) > 0 && (
               <span className="text-emerald-400">{t("Completed {count}", { count: tasksByStatus.done })}</span>
             )}
-            {tasks.length === 0 && <span className="text-muted-foreground">{t("No tasks")}</span>}
+            {tasks.length === 0 && <span className="text-muted-foreground">{t("No hunts")}</span>}
           </CardContent>
         </Card>
 
@@ -532,7 +538,7 @@ export default function DashboardPage() {
             </div>
             <div className="text-2xl font-semibold tabular-nums">{totalAssets}</div>
           </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">{t("Shared across tasks")}</CardContent>
+          <CardContent className="text-[10px] text-muted-foreground">{t("Shared across hunts")}</CardContent>
         </Card>
 
         {/* Traffic exchanges */}
@@ -604,7 +610,7 @@ export default function DashboardPage() {
                           "New: from the llm_usage metering ledger, exact per call and including aborted runs; only covers data since it was enabled",
                         )
                       : t(
-                          "Old: from activity stats (includes historical tasks); aborted runs are not counted and it cannot break down by model",
+                          "Old: from activity stats (includes earlier hunts); aborted runs are not counted and it cannot break down by model",
                         )
                   }
                   className={cn(
@@ -683,7 +689,7 @@ export default function DashboardPage() {
                 {formatTokens(displayedTokens.input + displayedTokens.output) || "—"}
               </div>
               <div className="mt-0.5 text-[10px] text-muted-foreground">
-                {t("{count} tasks", { count: displayedTokens.taskCount })}
+                {t("{count} hunts", { count: displayedTokens.taskCount })}
               </div>
             </div>
 
@@ -860,7 +866,7 @@ export default function DashboardPage() {
                 href="/function/tasks"
                 className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
               >
-                {t("View tasks")} <ArrowUpRightIcon className="size-3" />
+                {t("View hunts")} <ArrowUpRightIcon className="size-3" />
               </Link>
             </div>
           </div>
@@ -959,10 +965,10 @@ export default function DashboardPage() {
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
             <ClockIcon className="size-3.5 text-muted-foreground" />
-            {t("Tasks")}
+            {t("Hunts")}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-muted-foreground">{t("{count} tasks", { count: tasks.length })}</span>
+            <span className="text-[10px] text-muted-foreground">{t("{count} hunts", { count: tasks.length })}</span>
             <Link
               href="/function/tasks"
               className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
@@ -974,7 +980,7 @@ export default function DashboardPage() {
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="border-b">
-              {["Task", "Status", "Engine", "Goal progress", "In flight", "Last activity"].map((h) => (
+              {["Hunt", "Status", "Engine", "Goal progress", "In flight", "Last activity"].map((h) => (
                 <th
                   key={h}
                   className="px-4 py-2 text-left text-[9px] font-semibold uppercase tracking-widest text-muted-foreground first:pl-4"
@@ -988,7 +994,7 @@ export default function DashboardPage() {
             {sortedTasks.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-4 py-6 text-center text-xs text-muted-foreground">
-                  {t("No tasks")}
+                  {t("No hunts")}
                 </td>
               </tr>
             ) : (

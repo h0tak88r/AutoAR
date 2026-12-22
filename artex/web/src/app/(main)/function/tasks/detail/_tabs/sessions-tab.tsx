@@ -459,7 +459,7 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
               <div className="break-all font-mono text-xs">{asset.label.trim() || `#${asset.asset_id}`}</div>
               <div className="mt-0.5 text-xs text-muted-foreground">
                 {taskAssetTypeLabel(asset.type)} · {taskAssetSourceLabel(asset.source)}
-                {asset.inherited ? ` · ${t("from source task #{id}", { id: asset.source_task_id ?? "" })}` : ""}
+                {asset.inherited ? ` · ${t("from source hunt #{id}", { id: asset.source_task_id ?? "" })}` : ""}
               </div>
               <div className="mt-0.5 [overflow-wrap:anywhere] text-xs">{asset.source_summary}</div>
             </div>
@@ -1505,7 +1505,7 @@ export function SessionsTab({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                    <span>{t("Task total")}</span>
+                    <span>{t("Hunt total")}</span>
                     <span>·</span>
                     <TokenMetrics
                       input={taskTokens.input_tokens}
@@ -1548,7 +1548,7 @@ export function SessionsTab({
                           type="button"
                           onClick={() => dispatch({ type: "mainChanged", patch: { confirmNew: true } })}
                           disabled={creatingMain}
-                          title={t("New main agent session (clears context, task state preserved)")}
+                          title={t("New main agent session (clears context, hunt state preserved)")}
                           aria-label={t("New main agent session")}
                           className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
                         >
@@ -1675,7 +1675,7 @@ export function SessionsTab({
               {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
               {active.inherited && active.source_task_id && (
                 <Badge variant="outline">
-                  {t("Source task #{id} · read-only history", { id: active.source_task_id })}
+                  {t("Source hunt #{id} · read-only history", { id: active.source_task_id })}
                 </Badge>
               )}
               {active.live && (
@@ -2028,7 +2028,7 @@ export function SessionsTab({
                 {deleteMode === "hard"
                   ? boldMarkup(
                       t(
-                        "**Hard delete** physically removes this intent and the downstream nodes **supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the task's root facts are kept. **This action is irreversible.** The planner is notified of the deletion and re-plans accordingly.",
+                        "**Hard delete** physically removes this intent and the downstream nodes **supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the hunt's root facts are kept. **This action is irreversible.** The planner is notified of the deletion and re-plans accordingly.",
                       ),
                     )
                   : boldMarkup(
@@ -2102,7 +2102,7 @@ export function SessionsTab({
               <AlertDialogTitle>{t("Start a new session?")}</AlertDialogTitle>
               <AlertDialogDescription className="break-words whitespace-normal">
                 {t(
-                  "The current session will be archived (you can switch back anytime) and the main agent continues with a clean context. The task's graph, assets, and goals are unaffected.",
+                  "The current session will be archived (you can switch back anytime) and the main agent continues with a clean context. The hunt's graph, assets, and goals are unaffected.",
                 )}
               </AlertDialogDescription>
             </AlertDialogHeader>

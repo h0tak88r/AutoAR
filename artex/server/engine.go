@@ -981,7 +981,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 				_, _ = t.Store.AppendActivity(db.Activity{
 					Kind:    "system",
 					IsError: true,
-					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
+					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): hunt paused, no local fallback",
 				})
 			}
 			return
@@ -989,7 +989,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {
 		_, _ = t.Store.AppendActivity(db.Activity{
 			Kind:    "system",
-			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
+			Summary: "sandbox=off: hunt running without container sandbox (ARTEX_SANDBOX=off)",
 		})
 	}
 	workers := e.m.taskWorkers(t)
@@ -1188,12 +1188,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
 				} else if won {
-					summary := "All goals have been met, the direct-injected intents have finished executing, and the task is over"
+					summary := "All goals have been met, the direct-injected intents have finished executing, and the hunt is over"
 					// An operator-waived goal is settled, not met. Saying "all goals met"
 					// would hide that a human signed off on the remaining work, which is
 					// exactly the audit trail this waiver path exists to keep honest.
 					if waived, werr := t.Store.CountAbandonedGoals(); werr == nil && waived > 0 {
-						summary = fmt.Sprintf("%d goal(s) were settled by operator sign-off (waived) rather than met; the direct-injected intents have finished executing, and the task is over", waived)
+						summary = fmt.Sprintf("%d goal(s) were settled by operator sign-off (waived) rather than met; the direct-injected intents have finished executing, and the hunt is over", waived)
 					}
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 				}

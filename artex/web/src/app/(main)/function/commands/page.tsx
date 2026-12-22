@@ -135,7 +135,7 @@ export default function CommandsPage() {
           />
         </div>
         <Input
-          placeholder={t("Task ID")}
+          placeholder={t("Hunt ID")}
           className="h-8 w-28"
           value={filters.task}
           onChange={(e) => dispatch({ type: "taskFilterChanged", task: e.target.value })}
@@ -202,7 +202,7 @@ export default function CommandsPage() {
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead className="w-[130px]">{t("Time")}</TableHead>
-                  <TableHead className="w-[60px]">{t("Task")}</TableHead>
+                  <TableHead className="w-[60px]">{t("Hunt")}</TableHead>
                   <TableHead className="w-[90px]">{t("Worker")}</TableHead>
                   <TableHead className="w-[110px]">{t("Tool")}</TableHead>
                   <TableHead>{t("Input")}</TableHead>

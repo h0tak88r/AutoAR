@@ -113,3 +113,7 @@ upstream v0.7.2.
   is off, and to tools other than commands.
 - **Built-in rules:** seed v8 replaces the patterns of ten deny rules that matched words, and adds two (`db/autoar_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.
+- **Wording:** every page, note and error a person reads says "hunt" where upstream says "task". Code, addresses, API fields,
+  tool names and prompts keep "task".
+- **Connectors:** `POST /api/mcp/test` (admin) tries an MCP server with the address rules of the hunts and never repeats the
+  token (`server/autoar_connector.go`). `GET /api/exploration/agents` carries `model_retry_at` while no model answers.

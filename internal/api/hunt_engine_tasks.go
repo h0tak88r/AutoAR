@@ -176,7 +176,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		log.Printf("[hunt-engine] remember program of task %s: %v", made.ID, err)
 	}
 	for _, a := range accounts {
-		auditActor(user, "hunt.engine.test_account", testAccountAuditTarget(a), "task "+made.ID)
+		auditActor(user, "hunt.engine.test_account", testAccountAuditTarget(a), "hunt "+made.ID)
 	}
 	auditActor(user, "hunt.engine.create", made.ID, p.id.Platform+" "+p.id.Handle)
 	huntStatusReset()

@@ -18,10 +18,10 @@ const MaxTaskCategoryNameRunes = 80
 const MaxTaskCategoryBatchSize = 100
 
 var (
-	ErrTaskCategoryInvalid      = errors.New("invalid task category")
-	ErrTaskCategoryNameConflict = errors.New("task category name already exists")
-	ErrTaskCategoryNotFound     = errors.New("task category not found")
-	ErrTaskCategoryTaskNotFound = errors.New("task not found")
+	ErrTaskCategoryInvalid      = errors.New("invalid hunt category")
+	ErrTaskCategoryNameConflict = errors.New("hunt category name already exists")
+	ErrTaskCategoryNotFound     = errors.New("hunt category not found")
+	ErrTaskCategoryTaskNotFound = errors.New("hunt not found")
 )
 
 // TaskCategory is a globally reusable task grouping label.
@@ -211,14 +211,14 @@ FROM selected, updated`, taskID, *categoryID))
 // whose task_count already reflects this move.
 func (d *DB) SetTasksCategory(taskIDs []int64, categoryID *int64) ([]int64, *TaskCategory, error) {
 	if len(taskIDs) == 0 {
-		return nil, nil, fmt.Errorf("%w: task ids are required", ErrTaskCategoryInvalid)
+		return nil, nil, fmt.Errorf("%w: hunt ids are required", ErrTaskCategoryInvalid)
 	}
 	if len(taskIDs) > MaxTaskCategoryBatchSize {
-		return nil, nil, fmt.Errorf("%w: at most %d tasks per request", ErrTaskCategoryInvalid, MaxTaskCategoryBatchSize)
+		return nil, nil, fmt.Errorf("%w: at most %d hunts per request", ErrTaskCategoryInvalid, MaxTaskCategoryBatchSize)
 	}
 	for _, id := range taskIDs {
 		if id <= 0 {
-			return nil, nil, fmt.Errorf("%w: task id must be positive", ErrTaskCategoryInvalid)
+			return nil, nil, fmt.Errorf("%w: hunt id must be positive", ErrTaskCategoryInvalid)
 		}
 	}
 	if categoryID != nil && *categoryID <= 0 {

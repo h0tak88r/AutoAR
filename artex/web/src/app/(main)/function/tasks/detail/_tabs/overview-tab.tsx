@@ -454,7 +454,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <TargetIcon className="size-4 text-primary" /> {t("Task description & goal")}
+            <TargetIcon className="size-4 text-primary" /> {t("Hunt description & goal")}
           </CardTitle>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -475,7 +475,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           <CardTitle className="flex items-center gap-2 text-base">
             <ListChecksIcon className="size-4 text-primary" /> {t("Goal management")}
             <span className="text-muted-foreground text-xs font-normal">
-              {t("(final verifiable goals, {count} in total; adds/edits notify the planner and revive the task)", {
+              {t("(final verifiable goals, {count} in total; adds/edits notify the planner and revive the hunt)", {
                 count: goals.length,
               })}
             </span>
@@ -792,7 +792,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           ) : (
             <p className="text-muted-foreground text-sm">
               {t(
-                "No operation constraints yet. They are extracted automatically from the description/goal at task creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
+                "No operation constraints yet. They are extracted automatically from the description/goal when the hunt is created; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
               )}
             </p>
           )}
@@ -1051,7 +1051,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </>
           ) : (
             <p className="text-muted-foreground text-sm">
-              {t("No LLM usage yet (the task has made no calls, or records are still being written).")}
+              {t("No LLM usage yet (the hunt has made no calls, or records are still being written).")}
             </p>
           )}
         </CardContent>
@@ -1306,12 +1306,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Stat cards */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
         <StatCard label={t("Open intents")} value={open.length} icon={ShieldCheckIcon} sub={t("frontier open")} />
-        <StatCard label={t("Confirmed findings")} value={taskFindings.length} icon={BugIcon} sub={t("this task")} />
+        <StatCard label={t("Confirmed findings")} value={taskFindings.length} icon={BugIcon} sub={t("this hunt")} />
         <StatCard
           label={t("Total intents")}
           value={intents.length}
           icon={AlertTriangleIcon}
-          sub={t("all intents of this task")}
+          sub={t("all intents of this hunt")}
         />
       </div>
     </div>
@@ -1376,7 +1376,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     <Card>
       <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
         <CardTitle className="flex items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Task egress")}
+          <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Hunt egress")}
           {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
         </CardTitle>
         <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
@@ -1399,12 +1399,12 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
             </div>
           ) : (
             <p className="text-xs text-amber-600 dark:text-amber-400">
-              {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
+              {t("The allowlist is empty: the proxy denies every connection until an operator approves hunt scope.")}
             </p>
           )}
           {allowRuleCount > 0 ? (
             <p className="text-muted-foreground text-xs">
-              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
+              {t("Hunt allow rules also grant egress: {count}.", { count: allowRuleCount })}
             </p>
           ) : null}
         </div>
@@ -1417,7 +1417,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
               {t("decisions from egress.jsonl")}
             </span>
           ) : (
-            <span>{t("The per-task audit file is not being written yet.")}</span>
+            <span>{t("The per-hunt audit file is not being written yet.")}</span>
           )}
         </div>
 
@@ -1646,9 +1646,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-sky-500" /> {t("Task-level asset intercept / allow")}
+          <ShieldCheckIcon className="size-4 text-sky-500" /> {t("Hunt-level asset intercept / allow")}
           <span className="text-muted-foreground text-xs font-normal">
-            {t("(this task only, never global; block rules evaluate before allow rules, {count} in total)", {
+            {t("(this hunt only, never global; block rules evaluate before allow rules, {count} in total)", {
               count: rules.length,
             })}
           </span>
@@ -1703,7 +1703,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           {gateErr && targetGate !== undefined && <span className="text-xs text-red-500">{gateErr}</span>}
           {taskFinished && (
             <span className="text-muted-foreground text-xs">
-              {t("This task has finished, so no tool call reads this gate.")}
+              {t("This hunt has finished, so no tool call reads this gate.")}
             </span>
           )}
         </div>
@@ -1732,9 +1732,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                 ? t("This server does not report Turbo mode.")
                 : turbo
                   ? t(
-                      "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.",
+                      "On: approvals of this hunt are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.",
                     )
-                  : t("Off: approvals of this task wait for an operator.")}
+                  : t("Off: approvals of this hunt wait for an operator.")}
           </span>
           {turboErr && <span className="text-red-500 text-xs">{turboErr}</span>}
         </div>
@@ -1894,7 +1894,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         ) : (
           <p className="text-muted-foreground text-sm">
             {t(
-              'No task-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this task only permits assets that match an allow rule (no whitelist when unconfigured).',
+              'No hunt-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this hunt only permits assets that match an allow rule (no whitelist when unconfigured).',
             )}
           </p>
         )}

@@ -69,7 +69,7 @@ function originLabel(row: InterceptApprovalRow) {
 
 function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; detail?: boolean }) {
   const [locating, setLocating] = React.useState(false);
-  const label = detail && row.task_id ? t("Task {id}", { id: row.task_id }) : originLabel(row);
+  const label = detail && row.task_id ? t("Hunt {id}", { id: row.task_id }) : originLabel(row);
   const query = new URLSearchParams({ approval: String(row.id) });
   let href: string | undefined;
   if (row.conversation_id) {
@@ -293,13 +293,13 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
           {input.task ? (
             <>
               <CodeBlock
-                label={t("Task description (legacy)")}
+                label={t("Hunt description (legacy)")}
                 text={input.task.description}
                 truncated={input.task.truncated}
               />
-              <CodeBlock label={t("Task goals (legacy)")} text={input.task.goal} truncated={input.task.truncated} />
+              <CodeBlock label={t("Hunt goals (legacy)")} text={input.task.goal} truncated={input.task.truncated} />
               <CodeBlock
-                label={t("Task operation constraints (legacy)")}
+                label={t("Hunt operation constraints (legacy)")}
                 text={JSON.stringify(input.task.constraints, null, 2)}
               />
             </>

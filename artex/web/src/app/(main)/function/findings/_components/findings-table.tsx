@@ -225,7 +225,7 @@ export function FindingsTable({
           <TableHead className="w-44">{t("Asset")}</TableHead>
           <TableHead className="w-28">{t("Status")}</TableHead>
           <TableHead className="w-36">{t("Report")}</TableHead>
-          <TableHead className="w-32">{t("Task")}</TableHead>
+          <TableHead className="w-32">{t("Hunt")}</TableHead>
           <TableHead className="w-24">{t("Time")}</TableHead>
           <TableHead className="w-48">{t("Actions")}</TableHead>
         </TableRow>
@@ -357,7 +357,7 @@ export function FindingsTable({
                       href={`/function/tasks/detail?id=${f.task_id}`}
                       onClick={(e) => e.stopPropagation()}
                       className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
-                      title={f.task_description}
+                      title={f.task_name || f.task_description}
                     >
                       <span className="truncate">{f.task_name || f.task_description || `#${f.task_id}`}</span>
                       <ArrowUpRightIcon className="size-3 shrink-0" />
@@ -413,7 +413,7 @@ export function FindingsTable({
                             <AlertDialogTitle>{t("Delete this vulnerability?")}</AlertDialogTitle>
                             <AlertDialogDescription className="[overflow-wrap:anywhere]">
                               {t(
-                                '"{name}" will be permanently deleted and removed from the findings list, the task findings tab, and the exploration graph. This action cannot be undone.',
+                                '"{name}" will be permanently deleted and removed from the findings list, the hunt findings tab, and the exploration graph. This action cannot be undone.',
                                 { name: f.name || f.vulnclass || f.summary || `#${f.finding_id}` },
                               )}
                             </AlertDialogDescription>

@@ -687,6 +687,7 @@ func SetupAPI() *gin.Engine {
 		}
 		apiGroup.GET("/hunt/connectors", auth, apiHuntListConnectors)
 		apiGroup.POST("/hunt/connectors", auth, requireAdmin(), apiHuntSaveConnector)
+		apiGroup.POST("/hunt/connectors/test", auth, requireAdmin(), apiHuntTestConnector)
 		apiGroup.DELETE("/hunt/connectors/:id", auth, requireAdmin(), apiHuntDeleteConnector)
 		// Asset graph (dual-graph layer 1): what exists on the target.
 		assets := apiGroup.Group("/assets/graph")

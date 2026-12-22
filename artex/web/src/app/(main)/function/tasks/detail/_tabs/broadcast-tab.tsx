@@ -60,7 +60,7 @@ const KIND_META: Record<string, KindMeta> = {
     chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
   },
   task: {
-    label: t("Root task"),
+    label: t("Root hunt"),
     icon: FlagIcon,
     dot: "bg-slate-500",
     chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
@@ -677,7 +677,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
           <p className="py-10 text-center text-sm text-muted-foreground">
             {query || kinds.length > 0
               ? t("No broadcasts match the filters.")
-              : t("This task has not produced any exploration nodes yet.")}
+              : t("This hunt has not produced any exploration nodes yet.")}
           </p>
         ) : (
           groups.map((group) => (

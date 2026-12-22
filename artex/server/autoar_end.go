@@ -54,14 +54,22 @@ func (e *Engine) outage(taskID string) *huntOutage {
 
 // modelHeld reports whether the hunt waits for the model to come back.
 func (e *Engine) modelHeld(taskID string) bool {
+	return !e.modelRetryAt(taskID).IsZero()
+}
+
+// modelRetryAt is when a hunt that waits for the model tries again, or zero.
+func (e *Engine) modelRetryAt(taskID string) time.Time {
 	v, ok := e.outages.Load(taskID)
 	if !ok {
-		return false
+		return time.Time{}
 	}
 	o := v.(*huntOutage)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return time.Now().Before(o.until)
+	if !time.Now().Before(o.until) {
+		return time.Time{}
+	}
+	return o.until
 }
 
 func (e *Engine) modelAnswered(taskID string) {

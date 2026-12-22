@@ -86,11 +86,11 @@ func (s *Server) dreamerTaskActive(t *Task) bool {
 func (s *Server) taskDreamerSettings(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeErr(w, 400, "invalid task id")
+		writeErr(w, 400, "invalid hunt id")
 		return
 	}
 	if _, ok := s.m.Task(i64s(id)); !ok {
-		writeErr(w, 404, "task not found")
+		writeErr(w, 404, "hunt not found")
 		return
 	}
 	if r.Method == http.MethodPut {

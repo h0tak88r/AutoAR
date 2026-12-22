@@ -1272,7 +1272,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       name: String(b.name ?? ""),
       category_id: category?.id,
       category_name: category?.name,
-      description: String(b.description ?? "New task"),
+      description: String(b.description ?? "New hunt"),
       goal: String(b.goal ?? ""),
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
@@ -2009,7 +2009,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/exploration/frontier") return D.frontier;
   if (path === "/exploration/findings/stats") {
     const vulnclasses = Array.from(new Set(mockFindings.map((f) => f.vulnclass))).sort();
-    // "By task" dropdown: tasks with findings + description + count (mock task ids are strings, used directly as ids).
+    // "By hunt" dropdown: tasks with findings + description + count (mock task ids are strings, used directly as ids).
     const taskMap = new Map<string, { name: string; description: string; count: number }>();
     for (const f of mockFindings) {
       if (!f.task_id) continue;

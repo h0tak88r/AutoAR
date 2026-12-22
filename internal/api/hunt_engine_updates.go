@@ -194,7 +194,7 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) error {
 		}
 	}
 	if created {
-		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt engine task "+strconv.FormatInt(l.TaskID, 10))
+		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt "+strconv.FormatInt(l.TaskID, 10))
 	}
 	return nil
 }

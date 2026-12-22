@@ -128,7 +128,7 @@ export const RETRY_LAYERS = {
       "The earlier layers could not save it: the worker ends with model_error — inner retries all exhausted, or the stream broke only after output delivery had started (when replay is unsafe and only a full rerun works).",
     ),
     skips: t(
-      "Quota exhaustion is already handled by the pool switching configs and is not rerun here; when the task is paused / aborted / wrapping up it yields immediately, spending no backoff time.",
+      "Quota exhaustion is already handled by the pool switching configs and is not rerun here; when the hunt is paused / aborted / wrapping up it yields immediately, spending no backoff time.",
     ),
     desc: t(
       "Reruns the whole intent from scratch. It is the outermost layer, so one rerun multiplies the inner layers' attempt counts once more.",

@@ -253,3 +253,11 @@ test('a test a hunt recorded opens that hunt', () => {
   assert.doesNotMatch(html(window.CoveragePage, 'hunt x"12'), /data-eg="hunt"/);
   assert.doesNotMatch(html(page, 'hunt 12'), /data-eg="hunt"/, 'no hunt pages on this server');
 });
+
+test('an engagement of a program starts a hunt on it, when this server has hunts', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  assert.doesNotMatch(page.peekHTML(rows[1]), /data-eg="new-hunt"/, 'no hunt engine');
+  page._state.hunts = true;
+  assert.match(page.peekHTML(rows[1]), /data-eg="new-hunt"/);
+  assert.doesNotMatch(page.peekHTML({ ...rows[1], program: '' }), /data-eg="new-hunt"/, 'no program');
+});

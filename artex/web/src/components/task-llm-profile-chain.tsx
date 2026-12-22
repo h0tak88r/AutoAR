@@ -131,7 +131,7 @@ export function TaskLLMProfileChain({
           {rotate && workerBinding != null && (
             <p role="alert" className="text-amber-600 text-xs">
               {t(
-                "Worker has a fixed model binding, which overrides rotation. Set Worker’s model to follow the task in Agent settings to use these profiles.",
+                "Worker has a fixed model binding, which overrides rotation. Set Worker’s model to follow the hunt in Agent settings to use these profiles.",
               )}
             </p>
           )}
@@ -145,7 +145,7 @@ export function TaskLLMProfileChain({
           {rotate && (
             <p className="text-muted-foreground text-xs">
               {t(
-                "Set concurrent worker count to at least 2 in System settings before starting the task. In-flight calls keep their provider. Exhausted profiles are skipped until the chain is reset.",
+                "Set concurrent worker count to at least 2 in System settings before starting the hunt. In-flight calls keep their provider. Exhausted profiles are skipped until the chain is reset.",
               )}
             </p>
           )}
@@ -197,7 +197,7 @@ export function TaskLLMProfileChain({
 
       {value.length === 0 ? (
         <p className="text-muted-foreground text-xs">
-          {t("When no profile is set, the task follows the agent or the global active profile.")}
+          {t("When no profile is set, the hunt follows the agent or the global active profile.")}
         </p>
       ) : (
         <div className="flex flex-col divide-y rounded-lg border">
