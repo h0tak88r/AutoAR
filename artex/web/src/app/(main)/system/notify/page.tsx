@@ -369,7 +369,7 @@ export default function NotifyPage() {
             <Input
               id="n-base"
               disabled={globalDisabled}
-              placeholder="https://artex.example.com"
+              placeholder="https://autoar.example.com/hunts"
               value={baseURL}
               onChange={(e) => dispatch({ type: "globalsChanged", patch: { baseURL: e.target.value } })}
             />
