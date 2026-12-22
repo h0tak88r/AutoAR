@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -578,18 +579,71 @@ func TestHuntEngineScopeRulesKeepLongerNames(t *testing.T) {
 // the address ranges that programs list.
 func TestHuntEngineScopeLeavesOutWhatIsNoDomain(t *testing.T) {
 	var p huntProgram
-	for _, a := range []string{"acme.com", "203.0.113.10-203.0.113.20", "a..acme.org", "*.203.0.113"} {
+	for _, a := range []string{"acme.com", "203.0.113.20-203.0.113.10", "a..acme.org", "*.203.0.113"} {
 		p.In = append(p.In, db.ProgramScopeAsset{Asset: a, TypeClass: db.ProgramAssetWeb, InScope: true})
 	}
-	for _, a := range []string{"blog.acme.com", "198.51.100.1-198.51.100.9", "*.b..acme.org"} {
+	for _, a := range []string{"blog.acme.com", "198.51.100.1-198.51.100.999", "*.b..acme.org"} {
 		p.Out = append(p.Out, db.ProgramScopeAsset{Asset: a, TypeClass: db.ProgramAssetWeb})
 	}
 	rules, grants, words := p.engineScope()
 	if len(rules) != 2 || rules[0].Pattern != "acme.com" || rules[1].Pattern != "blog.acme.com" || len(grants) != 1 {
 		t.Errorf("rules = %+v, grants = %+v", rules, grants)
 	}
-	if n := strings.Join(words, "\n"); !strings.Contains(n, "203.0.113.10-203.0.113.20") || !strings.Contains(n, "198.51.100.1-198.51.100.9") {
+	if n := strings.Join(words, "\n"); !strings.Contains(n, "203.0.113.20-203.0.113.10") || !strings.Contains(n, "198.51.100.1-198.51.100.999") {
 		t.Errorf("words = %q", words)
+	}
+}
+
+// A range of addresses reaches the engine as networks that cover it exactly.
+func TestHuntEngineScopeRanges(t *testing.T) {
+	inRange := func(rules []huntRule, action, addr string) bool {
+		a := netip.MustParseAddr(addr)
+		for _, r := range rules {
+			if r.Action != action {
+				continue
+			}
+			if r.Kind == "exact_ip" && r.Pattern == addr {
+				return true
+			}
+			if r.Kind == "cidr" && netip.MustParsePrefix(r.Pattern).Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, write := range []string{"203.0.113.10-203.0.113.50", "203.0.113.10 - 203.0.113.50", "203.0.113.10–50"} {
+		p := huntProgram{
+			In:  []db.ProgramScopeAsset{{Asset: "198.51.100.0-198.51.101.255", TypeClass: db.ProgramAssetWeb, InScope: true}, {Asset: "203.0.113.0/24", TypeClass: db.ProgramAssetWeb, InScope: true}},
+			Out: []db.ProgramScopeAsset{{Asset: write, TypeClass: db.ProgramAssetWeb}},
+		}
+		rules, grants, words := p.engineScope()
+		if len(words) != 0 || len(grants) != 2 || grants[0].Value != "198.51.100.0/23" {
+			t.Errorf("%s: grants = %+v, words = %q", write, grants, words)
+		}
+		for n := 0; n < 256; n++ {
+			addr := "203.0.113." + strconv.Itoa(n)
+			if got, want := inRange(rules, "block", addr), n >= 10 && n <= 50; got != want {
+				t.Errorf("%s: %s blocked = %v", write, addr, got)
+			}
+		}
+		for target, want := range map[string]string{
+			"203.0.113.9": "in", "203.0.113.10": "out", "203.0.113.50": "out", "203.0.113.51": "in", "203.0.113.40-203.0.113.60": "out",
+			"198.51.101.7": "in", "198.51.100.200-198.51.101.3": "in", "198.51.101.0-198.51.102.0": "unknown", "203.0.113.0/24": "out",
+		} {
+			if got := p.verdict(target); got != want {
+				t.Errorf("%s: verdict(%s) = %s, want %s", write, target, got, want)
+			}
+		}
+	}
+	for r, n := range map[[2]string]int{{"0.0.0.1", "255.255.255.254"}: 62, {"0.0.0.0", "255.255.255.255"}: 1, {"10.0.0.7", "10.0.0.7"}: 1, {"2001:db8::1", "2001:db8::4"}: 3} {
+		if got := huntRangeNets(netip.MustParseAddr(r[0]), netip.MustParseAddr(r[1])); len(got) != n {
+			t.Errorf("%v: %d networks, want %d: %v", r, len(got), n, got)
+		}
+	}
+	for _, no := range []string{"a-b.example.com", "203.0.113.9-203.0.113.1", "203.0.113.1-2001:db8::1", "203.0.113.1-", "app-1.2.3.4"} {
+		if _, _, ok := huntAssetRange(no); ok {
+			t.Errorf("%q was read as addresses", no)
+		}
 	}
 }
 
