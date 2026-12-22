@@ -1731,7 +1731,8 @@ func (m *Manager) ApplyTaskPause(id string) error {
 }
 
 // applyTaskPause is ApplyTaskPause with the reason the task page shows when the
-// engine, not a person, paused the task.
+// engine, not a person, paused the task. captureOffPause keeps queued_at:
+// resumeRecorded gives the task its place in the queue back.
 func (m *Manager) applyTaskPause(id, reason string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
@@ -1741,10 +1742,10 @@ func (m *Manager) applyTaskPause(id, reason string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, paused_at=now(), pause_reason=$2
+		SET paused=true, queued=false, queued_at=CASE WHEN $3 THEN queued_at END, paused_at=now(), pause_reason=$2
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n, reason).Scan(&mode)
+		RETURNING COALESCE(queue_mode,'')`, n, reason, reason == captureOffPause).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("hunt %s is unavailable for pause", id)
 	}
@@ -1757,11 +1758,31 @@ func (m *Manager) applyTaskPause(id, reason string) error {
 			state.Paused = true
 			state.PauseReason = reason
 			state.Queued = false
-			state.QueuedAt = 0
+			if reason != captureOffPause {
+				state.QueuedAt = 0
+			}
 			state.QueueMode = mode
 		})
 	}
 	m.mu.Unlock()
+	return nil
+}
+
+// keepTaskPaused makes a pause of the engine one of a person, which does not end by
+// itself.
+func (m *Manager) keepTaskPaused(id string) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	res, err := m.pg.Exec(`UPDATE tasks SET pause_reason='', queued_at=NULL WHERE id=$1 AND deleted_at IS NULL AND paused`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("hunt %s is unavailable for pause", id)
+	}
+	if t, ok := m.Task(id); ok {
+		t.updateLifecycle(func(state *taskLifecycleState) { state.PauseReason, state.QueuedAt = "", 0 })
+	}
 	return nil
 }
 

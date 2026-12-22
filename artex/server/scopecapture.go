@@ -1,7 +1,9 @@
 package server
 
 import (
+	"cmp"
 	"log"
+	"slices"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -72,15 +74,22 @@ func (s *Server) pauseUnrecorded() {
 }
 
 // resumeRecorded starts the hunts again that pauseUnrecorded paused, once traffic
-// capture is on.
+// capture is on: first those that ran, then the others in the order they waited.
 func (s *Server) resumeRecorded() {
 	if s.autoar == nil || s.guardProblem() != "" {
 		return
 	}
+	var paused []*Task
 	for _, t := range s.m.List() {
-		if l := t.lifecycleSnapshot(); !l.Paused || l.PauseReason != captureOffPause {
-			continue
+		if l := t.lifecycleSnapshot(); l.Paused && l.PauseReason == captureOffPause {
+			paused = append(paused, t)
 		}
+	}
+	slices.SortFunc(paused, func(a, b *Task) int {
+		return cmp.Or(cmp.Compare(a.lifecycleSnapshot().QueuedAt, b.lifecycleSnapshot().QueuedAt),
+			cmp.Compare(len(a.ID), len(b.ID)), cmp.Compare(a.ID, b.ID))
+	})
+	for _, t := range paused {
 		if _, err := s.applyTaskControl(t, "resume"); err != nil {
 			log.Printf("[scope] task %s: resume it now that traffic capture is on: %v", t.ID, err)
 		}
