@@ -179,7 +179,12 @@
     ui.list.replaceChildren(...(items.length ? items.map(card)
       : [filtered ? empty('Nothing matches', 'Change the search or the filters.') : empty('No announcements yet', 'They appear here after the first sync.')]));
     const total = (l && l.total) || 0;
-    const go = (d) => () => { S.offset = Math.max(0, S.offset + d); loadList(); };
+    const go = (d) => () => {
+      // Ones read on this page have left the unread list, so what follows moved up.
+      const gone = d > 0 && S.unreadOnly ? items.filter((a) => a.read).length : 0;
+      S.offset = Math.max(0, S.offset + d - gone);
+      loadList();
+    };
     ui.pager.replaceChildren(...(total > PER_PAGE || S.offset > 0 ? [
       Object.assign(button('Newer', 'btn-ghost', go(-PER_PAGE)), { disabled: S.offset === 0 }),
       h('span', {}, `${total ? Math.min(S.offset + 1, total) : 0} to ${Math.min(S.offset + PER_PAGE, total)} of ${total}`),
