@@ -78,6 +78,7 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		}
 		c.Set("auth_sub", sub)
 		c.Set("auth_role", role)
+		c.Set("auth_program", madeForProgram(raw))
 		if role == roleAdmin {
 			// AI calls made while serving this request may use the admin's own
 			// Claude Code plan (brain.WithAdmin). Open no-auth mode never does.

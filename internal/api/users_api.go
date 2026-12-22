@@ -298,17 +298,16 @@ func apiAuthMe(c *gin.Context) {
 }
 
 // POST /api/auth/token — a sign-in token of the caller for a program that cannot sign in
-// by itself: the hunt engine's browser extension and MCP server. It is the one "remember
-// this device" gives: the caller's role, a month, and it ends with the other sessions.
+// by itself: the hunt engine's browser extension and MCP server. It has the caller's role,
+// lasts a month and ends with the other sessions. It cannot make the next one, or whoever
+// got hold of it could keep it alive for ever.
 func apiAuthToken(c *gin.Context) {
-	mode := tokenModeOpen
-	if usersExist() {
-		mode = tokenModeDB
-	} else if localAuthEnabled() {
-		mode = tokenModeEnv
+	if c.GetBool("auth_program") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "a token cannot make another one, sign in to AutoAR for that"})
+		return
 	}
 	sub := currentUsername(c)
-	tok, err := issueLocalJWTTTL(sub, c.GetString("auth_role"), mode, rememberTokenTTL)
+	tok, err := issueLocalJWTTTL(sub, c.GetString("auth_role"), tokenModeProgram, rememberTokenTTL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not issue token"})
 		return

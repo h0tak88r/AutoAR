@@ -206,8 +206,9 @@ admin's approval, also in Turbo mode.
 ## Your own browser
 
 **Record your browser** on the Traffic page has ARTEX's extension for Chrome, the steps, the address to type and a token. The
-extension copies the requests and answers of one tab into Traffic, from every host the tab talks to, while you work in it. It leaves
-out images, fonts and the cookies the browser adds by itself, and cuts bodies at 256 KB.
+extension copies the requests and answers of one tab into Traffic while you work in it, whatever host they go to. Passwords and
+tokens the page sends are among them, and everybody with an account here can read them. It leaves out cookies, the content of images
+and fonts, frames of another site, and AutoAR itself, and cuts bodies at 256 KB.
 
 The token signs in as you, with your rights, for 30 days. It ends earlier when you sign out, change your password or lose
 your account.
