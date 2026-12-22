@@ -251,3 +251,69 @@ func TestHuntLeakedSecretIsOneRow(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// A key was refused at first and opens something later, in this hunt or the next
+// one: the row must say so. What a person wrote about it stays.
+func TestHuntRefusedSecretOpensLater(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	key := func(id, task int, secret, reach, opened string) map[string]any {
+		return map[string]any{"id": id, "task_id": task, "kind": "api_key", "name": "Key", "location": "https://shop.example/app.js", "secret": secret, "reach": reach, "opened": opened}
+	}
+	row := func(secret string) *db.FoundSecret {
+		t.Helper()
+		s, err := db.FoundSecretOnHost("shop.example", secret)
+		if err != nil || s == nil {
+			t.Fatal(s, err)
+		}
+		return s
+	}
+	e.secrets = []map[string]any{key(1, 7, "leaked-value-1234", "refused", ""), key(2, 7, "leaked-value-5678", "refused", "")}
+	huntUpdates(t)
+	checked, status := "Checked by hand: revoked.", db.SecretInvalid
+	if err := db.UpdateFoundSecret(row("leaked-value-5678").ID, db.FoundSecretEdit{Status: &status, Access: &checked}); err != nil {
+		t.Fatal(err)
+	}
+	e.secrets = append(e.secrets, key(3, 8, "leaked-value-1234", "opens", "GET /v1/orders returned the orders of the shop"),
+		key(4, 8, "leaked-value-5678", "opens", "GET /v1/orders returned the orders of the shop"))
+	huntUpdates(t)
+	if s := row("leaked-value-1234"); s.Status != db.SecretValid || !strings.Contains(s.Access, "orders of the shop") {
+		t.Errorf("a key that opens something is still %s: %s", s.Status, s.Access)
+	}
+	if s := row("leaked-value-5678"); s.Status != db.SecretInvalid || s.Access != checked {
+		t.Errorf("a person's words are gone: %+v", s)
+	}
+}
+
+// Two workers report the same route. One finding is proven, the other one is no
+// bug: the route still has one.
+func TestHuntRejectedFindingLeavesTheOtherOnesCoverage(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntCatchNotifications(t)
+	real, wrong := huntTestFinding(1, "assets", huntAt("api/orders/7"), "traffic_count", 0), huntTestFinding(2, "assets", huntAt("api/orders/8"), "traffic_count", 0)
+	huntVerify(real)
+	e.findings = []map[string]any{real}
+	huntSync(t)
+	huntReject(wrong, "Not reported: the account's own order")
+	e.findings = append(e.findings, wrong)
+	huntSync(t)
+	cells := huntCells(t)
+	if len(cells) != 1 {
+		t.Fatalf("%d cells", len(cells))
+	}
+	for _, c := range cells {
+		if c.Result != db.CoverageFinding {
+			t.Errorf("%s %s is %s: %s", c.Area, c.Class, c.Result, c.Detail)
+		}
+	}
+	// With the last one gone it is clean.
+	real["status"] = "false_positive"
+	huntSync(t)
+	for _, c := range huntCells(t) {
+		if c.Result != db.CoverageClean {
+			t.Errorf("%s %s is %s: %s", c.Area, c.Class, c.Result, c.Detail)
+		}
+	}
+}

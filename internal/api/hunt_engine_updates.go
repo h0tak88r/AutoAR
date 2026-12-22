@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -127,8 +128,12 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	return notifyHuntWaiting(ctx, cl, questions, hide)
 }
 
-// huntReachUnknown stands where the access of a leaked value belongs.
-const huntReachUnknown = "Not known: the hunt did not try what it opens."
+// What the sync writes where the access of a leaked value belongs.
+const (
+	huntReachUnknown = "Not known: the hunt did not try what it opens."
+	huntReachRefused = "Tried by the hunt, it was refused."
+	huntReachPublic  = "A public client key: it opens only what the page itself shows."
+)
 
 // storeHuntSecret puts a leaked value into Found Secrets, which only the admin
 // reads. One that Found Secrets never takes is left out; any other failure is
@@ -150,9 +155,9 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) error {
 	case "opens":
 		in.Status, in.Access = db.SecretValid, l.Opened
 	case "refused":
-		in.Status, in.Access = db.SecretInvalid, "Tried by the hunt, it was refused."
+		in.Status, in.Access = db.SecretInvalid, huntReachRefused
 	case "public":
-		in.Status, in.Access = db.SecretInvalid, "A public client key: it opens only what the page itself shows."
+		in.Status, in.Access = db.SecretInvalid, huntReachPublic
 	default:
 		in.Access = huntReachUnknown
 	}
@@ -168,9 +173,21 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) error {
 	if err != nil {
 		return err
 	}
-	if same != nil && same.Access == huntReachUnknown && in.Access != huntReachUnknown {
-		if err := db.UpdateFoundSecret(id, db.FoundSecretEdit{Access: &in.Access}); err != nil {
-			return err
+	if same != nil {
+		edit := db.FoundSecretEdit{Access: &in.Access}
+		switch {
+		case in.Access == huntReachUnknown:
+			edit.Access = nil
+		case same.Access == huntReachUnknown:
+		case l.Reach == "opens" && same.Status == db.SecretInvalid && (same.Access == huntReachRefused || same.Access == huntReachPublic):
+			edit.Status = &in.Status // it opens something after all
+		default:
+			edit.Access = nil // what was shown, or a person's words
+		}
+		if edit.Access != nil {
+			if err := db.UpdateFoundSecret(id, edit); err != nil {
+				return err
+			}
 		}
 	}
 	if created {
@@ -350,11 +367,43 @@ func huntFindingCoverage(f huntFinding, rec *db.Finding) {
 		cell.Area = ""
 	}
 	if f.Status == "false_positive" || f.Verification == "false_positive" {
+		if other, err := huntOtherFindingAt(cell, rec.FKey); err != nil || other {
+			if err != nil {
+				log.Printf("[hunt-engine] coverage of finding %d: %v", f.id(), err)
+			}
+			return
+		}
 		cell.Result, cell.Detail = db.CoverageClean, "Reported, then found to be a false positive: "+cell.Detail
 	}
 	if _, _, err := db.RecordHuntCoverage(cell); err != nil && db.NormalizeCoverageClass(f.Class) != "" {
 		log.Printf("[hunt-engine] coverage of finding %d: %v", f.id(), err)
 	}
+}
+
+// huntOtherFindingAt reports whether an open finding other than the one with fkey
+// belongs in the cell.
+func huntOtherFindingAt(cell db.HuntCoverage, fkey string) (bool, error) {
+	list, err := db.FindingsOnHost(cell.Host)
+	if err != nil {
+		return false, err
+	}
+	for _, o := range list {
+		u, err := url.Parse(o.MatchedAt)
+		if err != nil || u.Host == "" || huntCoverageArea(u.EscapedPath()) != cell.Area || !huntSameClass(cell.Class, o) {
+			continue
+		}
+		full, err := db.GetFinding(o.ID)
+		if errors.Is(err, db.ErrFindingNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if full.FKey != fkey && huntEntryRank(full) != huntRankClosed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ── A hunt that waits ────────────────────────────────────────────────────────
