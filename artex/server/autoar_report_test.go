@@ -292,7 +292,7 @@ func TestBountyReportDuplicateKeepsOne(t *testing.T) {
 	}
 	call := func(node int64, of any) (string, bool) {
 		t.Helper()
-		args := map[string]any{"finding_id": node, "report": "", "verdict": verdictDuplicate, "verdict_reason": "the same missing owner check on the same route", "duplicate_of": of}
+		args := map[string]any{"finding_id": node, "report": "", "verdict": verdictDuplicate, "verdict_reason": "the same missing owner check on the same route", "duplicate_of": of, "compared": "same"}
 		raw, _ := json.Marshal(args)
 		res, err := s.toolUpdateFindingReport().Call(findingTaskContext(t, s, node), raw, nil)
 		if err != nil {
@@ -322,4 +322,126 @@ func TestBountyReportDuplicateKeepsOne(t *testing.T) {
 	if out, bad := call(f.NodeID, id); !bad || !strings.Contains(out, "is closed itself") {
 		t.Fatalf("both findings were closed: %s", out)
 	}
+}
+
+// secondFinding is another finding of the same task with proof of its own.
+func secondFinding(t *testing.T, s *Server, first *db.RecordedFinding, traffic string) *db.RecordedFinding {
+	t.Helper()
+	a, err := s.m.pg.GetFinding(first.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := s.m.ResolveTask(fmt.Sprint(*a.TaskID))
+	seedServerEvidenceFlow(t, s, traffic, []byte(verificationBody))
+	f, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: *a.TaskID, ExplorationID: task.ExpID, Worker: "test", VulnClass: "bac", Name: "again", Summary: "the same bug", Severity: "low"},
+		[]db.TrafficRef{{TrafficID: traffic, Role: "proof"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Of two findings about one bug the one that proves more is reported, also when
+// the other one had its report first.
+func TestBountyReportKeepsTheStrongerFinding(t *testing.T) {
+	s, weak, _ := verificationFixture(t, "proof")
+	s.autoar = testAutoARMode("")
+	strong, third := secondFinding(t, s, weak, "b"), secondFinding(t, s, weak, "c")
+	call := func(f *db.RecordedFinding, args map[string]any) (string, bool) {
+		t.Helper()
+		args["finding_id"] = f.NodeID
+		raw, _ := json.Marshal(args)
+		res, err := s.toolUpdateFindingReport().Call(findingTaskContext(t, s, f.NodeID), raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Flatten(), res.IsError
+	}
+	submit := func(vector string, replaces int64) map[string]any {
+		return map[string]any{"verdict": verdictSubmit, "title": bountyInput().Title, "report": strings.ReplaceAll(goodBountyReport, "GET /a ", "GET / "), "cvss_vector": vector,
+			"replaces": replaces, "poe_level": 3, "evidence_quotes": []string{"user admin: x7"}}
+	}
+	duplicate := func(of int64, compared, vector string) map[string]any {
+		return map[string]any{"verdict": verdictDuplicate, "verdict_reason": "the same missing role check on the route", "duplicate_of": of, "compared": compared, "cvss_vector": vector, "report": ""}
+	}
+	const low, high = "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:L/A:N", "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"
+	must := func(want string, wantBad bool) func(string, bool) {
+		return func(out string, bad bool) {
+			t.Helper()
+			if bad != wantBad || !strings.Contains(out, want) {
+				t.Fatalf("want %q (refused %v), got %s", want, wantBad, out)
+			}
+		}
+	}
+	must("verification: verified", false)(call(weak, submit(low, 0)))
+	must("is closed as duplicate", false)(call(third, duplicate(weak.FindingID, "same", low)))
+	must("compared is required", true)(call(strong, duplicate(weak.FindingID, "", "")))
+	must("proves more than finding", true)(call(strong, duplicate(weak.FindingID, "stronger", "")))
+	must("proves more than finding", true)(call(strong, duplicate(weak.FindingID, "same", high)))
+	must("no finding", true)(call(strong, submit(high, 1<<40)))
+	must("is closed as a duplicate of this one", false)(call(strong, submit(high, weak.FindingID)))
+
+	want := fmt.Sprintf("Duplicate: of finding %d. ", strong.FindingID)
+	for _, f := range []*db.RecordedFinding{weak, third} {
+		if status, _, note, report := storedVerification(t, s, f.FindingID); status != db.VerificationFalsePositive || !strings.HasPrefix(note, want) || report != note {
+			t.Fatalf("finding %d: %s %q %q", f.FindingID, status, note, report)
+		}
+	}
+	if got, _ := s.m.pg.GetFinding(strong.FindingID); got.VerificationStatus != db.VerificationVerified || got.Severity != "high" {
+		t.Fatalf("%+v", got)
+	}
+	// The writer of the other one cannot take it back.
+	must("is closed as a duplicate of finding", true)(call(weak, submit(low, 0)))
+	must("is reported with CVSS 8.1", true)(call(weak, submit(low, strong.FindingID)))
+	must("is reported with CVSS 8.1", true)(call(weak, submit(high, strong.FindingID)))
+
+	// What a person confirmed stays, beside the stronger one.
+	if _, err := s.m.pg.SetFindingStatus(strong.FindingID, db.FindingConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	other := secondFinding(t, s, weak, "d")
+	out, bad := call(other, submit(high, strong.FindingID))
+	if got, _ := s.m.pg.GetFinding(strong.FindingID); bad || strings.Contains(out, "is closed as") || got.VerificationStatus != db.VerificationVerified {
+		t.Fatalf("%s\n%+v", out, got)
+	}
+}
+
+// The planner is told what a lead still needs, once.
+func TestLeadAsksThePlannerForItsProof(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	s.autoar = testAutoARMode("")
+	for range 2 {
+		in := bountyArgs(verdictLead, bountyInput().Title, "## Summary\nSeen once.\n", `,"verdict_reason":"Another request set the role too. Put it back and send this one alone."`)
+		if res, err := s.toolUpdateFindingReport().Call(findingTaskContext(t, s, f.NodeID), json.RawMessage(fmt.Sprintf(`{"finding_id":%d%s}`, f.NodeID, in)), nil); err != nil || res.IsError {
+			t.Fatal(err, res.Flatten())
+		}
+	}
+	a, _ := s.m.pg.GetFinding(f.FindingID)
+	hints, err := s.m.ResolveTask(fmt.Sprint(*a.TaskID)).Store.ListByKind(db.KindHint, 0)
+	if err != nil || len(hints) != 1 || !strings.Contains(string(hints[0].Payload), "send this one alone") {
+		t.Fatalf("%d hints, %v", len(hints), err)
+	}
+}
+
+// A worker's finding is not swallowed by one that proves less or is not proven.
+func TestCoversFinding(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	a, _ := s.m.pg.GetFinding(f.FindingID)
+	store := s.m.ResolveTask(fmt.Sprint(*a.TaskID)).Store
+	check := func(severity string, want bool) {
+		t.Helper()
+		if got := store.CoversFinding(f.FindingID, severity); got != want {
+			t.Errorf("%s: %v", severity, got)
+		}
+	}
+	check("low", true)
+	check("High", false)
+	if _, err := s.m.pg.SaveFindingReport(t.Context(), f.NodeID, "text", nil, &db.FindingVerdict{Status: db.VerificationUnverified, Note: leadNotePrefix + "x"}); err != nil {
+		t.Fatal(err)
+	}
+	check("low", false)
+	if _, err := s.m.pg.SaveFindingReport(t.Context(), f.NodeID, "text", nil, &db.FindingVerdict{Status: db.VerificationVerified, PoE: 3}); err != nil {
+		t.Fatal(err)
+	}
+	check("low", true)
 }
