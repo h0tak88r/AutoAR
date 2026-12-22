@@ -79,3 +79,7 @@ upstream v0.7.2.
 - **Retention:** in AutoAR mode the hourly sweep also caps recorded traffic at 10 GB of bodies and trims logs and hunts that
   ended 30 days ago (`server/autoar_retention.go`, `traffic/autoar_cap.go`).
 - **Updates:** the check for new ARTEX releases is always off.
+- **Wording:** every page, note and error a person reads says "hunt" where upstream says "task". Code, addresses, API fields,
+  tool names and prompts keep "task".
+- **Connectors:** `POST /api/mcp/test` (admin) tries an MCP server with the address rules of the hunts and never repeats the
+  token (`server/autoar_connector.go`). `GET /api/exploration/agents` carries `model_retry_at` while no model answers.
