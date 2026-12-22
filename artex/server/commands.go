@@ -20,7 +20,7 @@ func (s *Server) pgListCommands(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"commands": records, "total": total})
+	s.writeMasked(w, r, "", map[string]any{"commands": records, "total": total})
 }
 
 // pgToolStats returns per-tool call counts for the tool-execution history, under

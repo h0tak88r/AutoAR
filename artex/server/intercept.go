@@ -239,6 +239,14 @@ type interceptPendingDTO struct {
 	Risk intercept.RiskReport `json:"risk"`
 }
 
+// optionalTask is a row's task id, "" outside a task.
+func optionalTask(id *string) string {
+	if id == nil {
+		return ""
+	}
+	return *id
+}
+
 func pendingDTO(p db.InterceptPending) interceptPendingDTO {
 	return interceptPendingDTO{InterceptPending: p, Risk: intercept.ScoreRisk(p.ToolName, p.ToolInput)}
 }
@@ -257,7 +265,7 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 	for _, p := range pending {
 		out = append(out, pendingDTO(p))
 	}
-	writeJSON(w, 200, map[string]any{"pending": out})
+	s.writeMasked(w, r, "", map[string]any{"pending": out})
 }
 
 func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +287,7 @@ func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	writeJSON(w, 200, pendingDTO(*p))
+	s.writeMasked(w, r, optionalTask(p.TaskID), pendingDTO(*p))
 }
 
 func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +315,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		s.writeMasked(w, r, taskID, map[string]any{"items": items, "total": len(items)})
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -319,7 +327,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	s.writeMasked(w, r, taskID, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
 
 func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
@@ -342,7 +350,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		if items == nil {
 			items = []db.InterceptApprovalRow{}
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		s.writeMasked(w, r, "", map[string]any{"items": items, "total": len(items)})
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -354,7 +362,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	s.writeMasked(w, r, "", map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
 
 func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
@@ -869,7 +877,7 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 			out.AlwaysAllowPrefix = strings.Join(prefix, " ")
 		}
 	}
-	writeJSON(w, 200, out)
+	s.writeMasked(w, r, optionalTask(detail.TaskID), out)
 }
 
 // The navigation endpoint returns only the original call and its paired result.
@@ -914,5 +922,5 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "The approval record has been deleted or does not exist")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"conversation_id": target.ConversationID, "task_id": target.TaskID, "session": target.Session, "seq": target.Seq, "items": activityDTOs(target.Items)})
+	writeJSON(w, 200, map[string]any{"conversation_id": target.ConversationID, "task_id": target.TaskID, "session": target.Session, "seq": target.Seq, "items": activityDTOs(maskActivities(s.secretMasker(r, optionalTask(target.TaskID)), target.Items))})
 }

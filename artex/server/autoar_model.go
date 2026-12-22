@@ -1,9 +1,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"log"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,12 +59,17 @@ func (s *Server) taskStarter(taskID string) starter {
 	return starter{Role: roleMember}
 }
 
-// taskModelCaller names a model call of a task. Without AutoAR it does nothing.
+// taskModelCaller names a model call of a task. It is for the person whose chat
+// turn it is, else for whoever started the task. Without AutoAR it does nothing.
 func (s *Server) taskModelCaller(ctx context.Context, taskID, agentKey string) context.Context {
 	if s.autoar == nil {
 		return ctx
 	}
-	return withModelCaller(ctx, modelCaller{Task: taskID, Agent: agentKey, Role: s.taskStarter(taskID).Role})
+	role := s.taskStarter(taskID).Role
+	if st, ok := starterFromContext(ctx); ok && st.Role != "" {
+		role = st.Role
+	}
+	return withModelCaller(ctx, modelCaller{Task: taskID, Agent: agentKey, Role: role})
 }
 
 // chatModelCaller names the model calls of a chat turn outside a task.
@@ -161,29 +172,153 @@ func (s *Server) configTool(name, desc string, schema map[string]any, run func(c
 	})
 }
 
-// secretMasker hides the passwords of a task's test accounts from members.
-// It returns nil for everybody else and when the task has none.
-func (s *Server) secretMasker(r *http.Request, taskID string) *strings.Replacer {
-	if !isMember(r) {
+// secretMasker hides the passwords of test accounts from members. It returns nil
+// for everybody else and when no task has a password. taskID names the task
+// whose data is shown, "" for data of no single task (captured traffic).
+//
+// The passwords of every task count: a task shows what it inherits from others,
+// and traffic is recorded without its task.
+func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
+	if !isMember(r) || s.m == nil || s.m.PG() == nil {
 		return nil
 	}
+	secrets, err := s.m.PG().TaskSecrets(r.Context())
+	if err != nil {
+		log.Printf("[autoar] test account passwords could not be read, hiding the texts from a member: %v", err)
+		return &textMasker{}
+	}
 	var pairs []string
-	for _, secret := range s.bridgeTaskSecrets(taskID) {
-		if len(secret) < 4 {
-			continue // too short to tell from ordinary text
+	seen := map[string]bool{}
+	for _, c := range secrets {
+		least := 6 // shorter ones would blank ordinary words in other tasks' data
+		if strconv.FormatInt(c.TaskID, 10) == taskID {
+			least = 4
 		}
-		pairs = append(pairs, secret, secretMask)
-		// The same password inside a JSON string.
-		if b, err := json.Marshal(secret); err == nil {
-			if esc := string(b[1 : len(b)-1]); esc != secret {
-				pairs = append(pairs, esc, secretMask)
+		if len(c.Password) < least {
+			continue
+		}
+		for _, form := range secretForms(c.Username, c.Password) {
+			if !seen[form] {
+				seen[form] = true
+				pairs = append(pairs, form, secretMask)
 			}
 		}
 	}
 	if len(pairs) == 0 {
 		return nil
 	}
-	return strings.NewReplacer(pairs...)
+	return &textMasker{replacer: strings.NewReplacer(pairs...)}
+}
+
+// secretForms returns password as it appears in commands, requests and records:
+// as is, URL-encoded, in Basic authorization, and inside a JSON string or a JSON
+// string within one.
+func secretForms(username, password string) []string {
+	query := url.QueryEscape(password)
+	component := strings.ReplaceAll(query, "+", "%20")
+	browser := strings.NewReplacer("%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(component) // encodeURIComponent
+	out := []string{password, base64.StdEncoding.EncodeToString([]byte(username + ":" + password)),
+		query, component, browser, strings.ReplaceAll(query, "%2A", "*"), url.PathEscape(password)}
+	for _, f := range out[2:] {
+		out = append(out, percentEscape.ReplaceAllStringFunc(f, strings.ToLower))
+	}
+	level := []string{password}
+	for range 2 {
+		var next []string
+		for _, f := range level {
+			for _, html := range []bool{true, false} {
+				var b strings.Builder
+				enc := json.NewEncoder(&b)
+				enc.SetEscapeHTML(html)
+				if enc.Encode(f) == nil {
+					next = append(next, strings.Trim(b.String(), "\n")[1:b.Len()-2])
+				}
+			}
+		}
+		out, level = append(out, next...), next
+	}
+	return out
+}
+
+var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+// textMasker replaces secrets in text. A nil one changes nothing; one without a
+// replacer hides every text, because the secrets are not known.
+type textMasker struct{ replacer *strings.Replacer }
+
+func (m *textMasker) Replace(text string) string {
+	switch {
+	case m == nil || text == "":
+		return text
+	case m.replacer == nil:
+		return secretMask
+	}
+	return m.replacer.Replace(text)
+}
+
+// json masks the strings of a JSON document. Numbers and field names stay, so it
+// remains valid JSON.
+func (m *textMasker) json(raw []byte) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		b, _ := json.Marshal(m.Replace(string(raw)))
+		return b
+	}
+	b, _ := json.Marshal(m.value(v, ""))
+	return b
+}
+
+// plainFields hold fixed words the pages depend on, never text of an agent or a
+// target.
+var plainFields = []string{"status", "kind", "tool", "tool_name", "worker", "agent_name", "decision_source", "decided_by", "encoding", "direction"}
+
+func (m *textMasker) value(v any, field string) any {
+	switch x := v.(type) {
+	case string:
+		if slices.Contains(plainFields, field) {
+			return x
+		}
+		return m.Replace(x)
+	case []any:
+		for i := range x {
+			x[i] = m.value(x[i], "")
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = m.value(x[k], k)
+		}
+	}
+	return v
+}
+
+// maskBody returns a stored body with the secrets masked, and its new length.
+func maskBody(m *textMasker, f io.ReadSeeker, size int64) (io.ReadSeeker, int64, error) {
+	if m == nil {
+		return f, size, nil
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, 0, err
+	}
+	masked := m.Replace(string(raw))
+	return strings.NewReader(masked), int64(len(masked)), nil
+}
+
+// writeMasked is writeJSON for data that can hold a test account's password.
+func (s *Server) writeMasked(w http.ResponseWriter, r *http.Request, taskID string, v any) {
+	m := s.secretMasker(r, taskID)
+	if m == nil {
+		writeJSON(w, 200, v)
+		return
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, m.json(raw))
 }
 
 const secretMask = "[hidden]"
@@ -204,7 +339,7 @@ func memberWorkspacePath(rel string, write bool) bool {
 }
 
 // maskActivities applies m to the texts of items; a nil m changes nothing.
-func maskActivities(m *strings.Replacer, items []db.Activity) []db.Activity {
+func maskActivities(m *textMasker, items []db.Activity) []db.Activity {
 	if m == nil {
 		return items
 	}
@@ -212,7 +347,7 @@ func maskActivities(m *strings.Replacer, items []db.Activity) []db.Activity {
 	for i := range out {
 		out[i].Summary, out[i].Detail = m.Replace(out[i].Summary), m.Replace(out[i].Detail)
 		if len(out[i].Metadata) > 0 {
-			out[i].Metadata = json.RawMessage(m.Replace(string(out[i].Metadata)))
+			out[i].Metadata = m.json(out[i].Metadata)
 		}
 	}
 	return out

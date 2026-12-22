@@ -338,7 +338,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.secretMasker(r, ""), items)), "cursor": cursor, "running": running, "hasMore": false})
 		return
 	}
 
@@ -355,7 +355,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.secretMasker(r, ""), items)), "cursor": cursor, "running": running, "hasMore": hasMore})
 }
 
 // convMessageLimit clamps a page size. Missing or invalid values use def; the
@@ -387,7 +387,7 @@ func (s *Server) pgConversationMsgDetail(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"detail": detail})
+	writeJSON(w, 200, map[string]any{"detail": s.secretMasker(r, "").Replace(detail)})
 }
 
 // pgStopConversation aborts the in-flight run for one conversation (manual stop —

@@ -1,0 +1,155 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
+)
+
+func TestSecretFormsAreMasked(t *testing.T) {
+	const password = `S3 "pw&1'!*`
+	var pairs []string
+	for _, f := range secretForms("alice", password) {
+		pairs = append(pairs, f, secretMask)
+	}
+	m := &textMasker{replacer: strings.NewReplacer(pairs...)}
+	for name, text := range map[string]string{
+		"raw":                password,
+		"form":               "pw=S3+%22pw%261%27%21*&x=1",
+		"curl":               "pw=S3%20%22pw%261%27%21%2A",
+		"lower case hex":     "pw=S3%20%22pw%261%27%21%2a",
+		"encodeURIComponent": "pw=S3%20%22pw%261'!*",
+		"basic":              "Authorization: Basic YWxpY2U6UzMgInB3JjEnISo=",
+		"json":               `{"pw":"S3 \"pw&1'!*"}`,
+		"json from Go":       `{"pw":"S3 \"pw\u00261'!*"}`,
+		"json in json":       `{"arguments":"{\"pw\":\"S3 \\\"pw&1'!*\"}"}`,
+	} {
+		if got := m.Replace(text); !strings.Contains(got, secretMask) || strings.Contains(got, "pw&1") || strings.Contains(got, "pw%261") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	// A password of digits must not break a document's numbers or fields.
+	m = &textMasker{replacer: strings.NewReplacer("123456", secretMask)}
+	if got := string(m.json([]byte(`{"123456":123456,"status":"123456","x":["a123456"]}`))); got != `{"123456":123456,"status":"123456","x":["a[hidden]"]}` {
+		t.Errorf("json = %s", got)
+	}
+	if got := (&textMasker{}).Replace("text"); got != secretMask {
+		t.Errorf("unknown secrets: %q", got)
+	}
+}
+
+func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	m.traffic = tr
+	s := &Server{m: m, autoar: testAutoARMode("")}
+	task, id := resumeTestTask(t, m)
+	secret := fmt.Sprintf("Hunter2-&%d", time.Now().UnixNano())
+	encoded := strings.ReplaceAll(secret, "&", "%26")
+	// The password was replaced since: records made with it stay hidden.
+	for _, p := range []string{secret, "another-one"} {
+		if _, err := m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "shop.example", Username: "alice", Password: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	big := strings.Repeat("x", 300<<10) + secret
+	if err := tr.RecordExternal(traffic.ExternalExchange{Method: "POST", URL: "https://shop.example/login?pw=" + encoded, Status: 200,
+		RequestHeaders: map[string]string{"X-Pw": secret}, RequestBody: "pw=" + encoded, ResponseBody: big}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"tool_use", "tool_result"} {
+		if _, err := task.Store.AppendActivity(db.Activity{Worker: "work#1", Kind: kind, Tool: "Bash", Summary: "Bash curl -d pw=" + secret, Detail: "curl -d pw=" + secret}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input, _ := json.Marshal(map[string]any{"command": "curl -d pw=" + secret, "timeout": 5})
+	var pending int64
+	if err := m.pg.QueryRow(`INSERT INTO intercept_pending (task_id, agent_name, tool_name, tool_input, status, reason) VALUES ($1,'worker','Bash',$2,'pending',$3) RETURNING id`,
+		task.ID, input, "sends "+secret).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler()
+	get := func(role, path string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, signAs(httptest.NewRequest("GET", path, nil), "alice", role, time.Now()))
+		return w.Code, w.Body.String()
+	}
+	_, list := get("admin", "/api/traffic?host=shop.example")
+	var page struct{ Exchanges []struct{ ID string } }
+	if err := json.Unmarshal([]byte(list), &page); err != nil || len(page.Exchanges) != 1 {
+		t.Fatalf("traffic list: %v %s", err, list)
+	}
+	exchange := page.Exchanges[0].ID
+	_, detail := get("admin", "/api/traffic/exchange?id="+exchange)
+	paths := []string{
+		"/api/traffic?host=shop.example",
+		"/api/traffic/exchange?id=" + exchange,
+		"/api/traffic/export/har?host=shop.example",
+		"/api/commands?q=curl",
+		"/api/intercept/pending",
+		"/api/intercept/pending/" + strconv.FormatInt(pending, 10),
+		"/api/intercept/history",
+		"/api/intercept/history?page=1&size=50",
+		"/api/intercept/history/" + strconv.FormatInt(pending, 10),
+		"/api/intercept/task/" + task.ID,
+	}
+	if hash := blobHash(detail); hash != "" {
+		paths = append(paths, "/api/traffic/blob?hash="+hash)
+	} else {
+		t.Fatalf("the large body has no blob: %.300s", detail)
+	}
+	escaped, _ := json.Marshal(secret)
+	shows := func(body string) bool {
+		for _, f := range []string{secret, encoded, strings.Trim(string(escaped), `"`)} {
+			if strings.Contains(body, f) {
+				return true
+			}
+		}
+		return false
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, p := range paths {
+			if code, body := get("admin", p); code != http.StatusOK || !shows(body) {
+				t.Errorf("%s: admin %s: %d without the password: %.200s", when, p, code, body)
+			}
+			code, body := get("member", p)
+			if code != http.StatusOK || shows(body) || !strings.Contains(body, secretMask) {
+				t.Errorf("%s: member %s: %d %.300s", when, p, code, body)
+			}
+			if !strings.Contains(p, "blob") && !json.Valid([]byte(body)) {
+				t.Errorf("%s: member %s: not JSON", when, p)
+			}
+		}
+	}
+	check("replaced")
+}
+
+// blobHash finds the reference a large body leaves in an exchange.
+func blobHash(detail string) string {
+	for _, w := range strings.FieldsFunc(detail, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) {
+		if len(w) == 64 || len(w) == 40 {
+			return w
+		}
+	}
+	return ""
+}

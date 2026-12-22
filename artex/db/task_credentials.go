@@ -112,6 +112,37 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 	return out, rows.Err()
 }
 
+// TaskSecret is a password of a task's test account, in use or replaced.
+type TaskSecret struct {
+	TaskID   int64
+	Username string
+	Password string
+}
+
+// TaskSecrets returns the passwords of every task's test accounts, with the ones
+// that were changed or deleted since: recorded commands and traffic keep them.
+func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
+	rows, err := d.QueryContext(ctx, `
+		SELECT task_id, username, password FROM task_credentials WHERE password <> ''
+		UNION SELECT task_id, username, password FROM task_credential_history`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskSecret
+	for rows.Next() {
+		var c TaskSecret
+		if err := rows.Scan(&c.TaskID, &c.Username, &c.Password); err != nil {
+			return nil, err
+		}
+		if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale
 // request cannot cross tasks.
 func (d *DB) DeleteTaskCredential(taskID, id int64) error {

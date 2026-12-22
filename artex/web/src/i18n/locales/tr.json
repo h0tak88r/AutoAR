@@ -2979,5 +2979,6 @@
   "Only an admin can do this ({request}).": "Bunu yalnızca bir yönetici yapabilir ({request}).",
   "Finding #{id}": "Bulgu #{id}",
   "Graphite": "Grafit",
-  "Midnight": "Gece yarısı"
+  "Midnight": "Gece yarısı",
+  "An admin sets up the data source.": "Veri kaynağını bir yönetici ayarlar."
 }

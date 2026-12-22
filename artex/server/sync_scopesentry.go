@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -58,6 +59,16 @@ func (s *Server) scopeSentryClient(ctx context.Context) (*mcphttp.Client, error)
 	return mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
 }
 
+// syncError is err as r's caller may read it. A connection error names the
+// address of the data source, which members do not see.
+func syncError(r *http.Request, err error) string {
+	if !isMember(r) {
+		return err.Error()
+	}
+	log.Printf("[sync] %s: %v", scopeSentryMCPName, err)
+	return "the data source did not answer; ask an admin to check its address and key"
+}
+
 // envHasValue reports whether the env/header map has any non-empty value
 // (i.e. an API key / Authorization header was filled in).
 func envHasValue(raw json.RawMessage) bool {
@@ -94,7 +105,9 @@ func (s *Server) syncSSStatus(w http.ResponseWriter, r *http.Request) {
 	configured := m.URL != "" && envHasValue(m.Env)
 	resp["configured"] = configured
 	resp["enabled"] = m.Enabled
-	resp["url"] = m.URL
+	if !isMember(r) {
+		resp["url"] = m.URL
+	}
 	if m.Tools != nil {
 		resp["tools"] = m.Tools
 	}
@@ -171,7 +184,7 @@ func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	cl, err := s.scopeSentryClient(ctx)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 502, syncError(r, err))
 		return
 	}
 	defer cl.Close()
@@ -185,7 +198,7 @@ func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	text, err := cl.Call(ctx, "list_projects_data", args)
 	if err != nil {
-		writeErr(w, 502, "list_projects_data failed: "+err.Error())
+		writeErr(w, 502, "list_projects_data failed: "+syncError(r, err))
 		return
 	}
 	// {result:{All:[{id,name,logo,AssetCount,tag}], <tag>:[...]}, tag:{...}}
@@ -214,7 +227,7 @@ func (s *Server) syncSSTasks(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	cl, err := s.scopeSentryClient(ctx)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 502, syncError(r, err))
 		return
 	}
 	defer cl.Close()
@@ -228,7 +241,7 @@ func (s *Server) syncSSTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	text, err := cl.Call(ctx, "list_tasks", args)
 	if err != nil {
-		writeErr(w, 502, "list_tasks failed: "+err.Error())
+		writeErr(w, 502, "list_tasks failed: "+syncError(r, err))
 		return
 	}
 	var env struct {
@@ -290,7 +303,7 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	cl, err := s.scopeSentryClient(ctx)
 	if err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, 502, syncError(r, err))
 		return
 	}
 	defer cl.Close()
@@ -308,7 +321,7 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 			if req.CreateCompany {
 				name, roots, perr := s.ssProjectMeta(ctx, cl, target)
 				if perr != nil {
-					warnings = append(warnings, fmt.Sprintf("failed to fetch details of project %s: %v", target, perr))
+					warnings = append(warnings, fmt.Sprintf("failed to fetch details of project %s: %s", target, syncError(r, perr)))
 				} else if name != "" {
 					cid, cerr := cs.UpsertByName(name)
 					if cerr != nil {
@@ -336,7 +349,7 @@ func (s *Server) syncSSRun(w http.ResponseWriter, r *http.Request) {
 			}
 			items, truncated, ferr := s.ssPageAll(ctx, cl, ssType, filter, pageSize)
 			if ferr != nil {
-				errs = append(errs, fmt.Sprintf("%s(%s) fetch failed: %v", at, target, ferr))
+				errs = append(errs, fmt.Sprintf("%s(%s) fetch failed: %s", at, target, syncError(r, ferr)))
 				continue
 			}
 			if truncated {
