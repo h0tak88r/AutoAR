@@ -57,6 +57,7 @@ func TestBrowserPageParts(t *testing.T) {
 		{"script by POST", "POST /post", append(meta("script", "no-cors", "cross-site"), "Content-Length: 0"), no},
 		{"body", "GET /body", append(meta("script", "no-cors", "cross-site"), "Content-Length: 1", "", "x"), no},
 		{"worker", "GET /worker", meta("worker", "same-origin", "same-origin"), no},
+		{"icon of a page of its own", "GET /favicon.ico", meta("image", "no-cors", "same-origin"), no},
 		{"service worker", "GET /sw", meta("serviceworker", "same-origin", "same-origin"), no},
 		{"WebSocket", "GET /ws", append(meta("websocket", "websocket", "cross-site"), "Connection: Upgrade", "Upgrade: websocket"), no},
 		{"no metadata", "GET /curl", []string{"X: y"}, no},
@@ -70,7 +71,7 @@ func TestBrowserPageParts(t *testing.T) {
 	if w.dialed != nil {
 		t.Errorf("a refused request still made a connection to %v", w.dialed)
 	}
-	for _, m := range [][]string{script, meta("style", "no-cors", "cross-site"), meta("font", "cors", "same-site"), meta("image", "no-cors", "same-origin")} {
+	for _, m := range [][]string{script, meta("style", "no-cors", "cross-site"), meta("font", "cors", "same-site"), meta("image", "no-cors", "same-site")} {
 		if got := part(t, s, "cdn.test", "GET /part", append(m, "Cookie: sid=1", "Authorization: Bearer x")...); got != ok {
 			t.Errorf("%v: got %q", m, got)
 		}

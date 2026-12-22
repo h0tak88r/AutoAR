@@ -167,9 +167,11 @@ func isPagePart(r *http.Request) bool {
 		return false
 	}
 	switch one("Sec-Fetch-Site") {
-	case "cross-site", "same-site", "same-origin":
+	case "cross-site", "same-site":
 		return true
 	}
+	// "same-origin" is a page of the host itself, like the icon of the page that
+	// stands in for a refused one.
 	return false
 }
 

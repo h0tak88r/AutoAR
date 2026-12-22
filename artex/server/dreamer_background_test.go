@@ -659,3 +659,44 @@ func TestAutoARTrimsUnusedToolsOnce(t *testing.T) {
 	set(`DELETE FROM settings WHERE key=$1`, flag)
 	set(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker')`)
 }
+
+// The browser is switched on once, and an admin who switches it off or hides it
+// keeps that.
+func TestAutoARSwitchesTheBrowserOnOnce(t *testing.T) {
+	s, _, _ := dreamerFixture(t)
+	exec := func(q string, a ...any) {
+		t.Helper()
+		if _, err := s.m.pg.Exec(q, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func() (on bool, seen int) {
+		t.Helper()
+		if err := s.m.pg.QueryRow(`SELECT enabled FROM mcp_servers WHERE name='browser'`).Scan(&on); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.m.pg.QueryRow(`SELECT count(*) FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id WHERE v.skill_name='browser' AND v.enabled AND a.key IN ('worker','pentest','retester')`).Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	reset := func() {
+		exec(`DELETE FROM settings WHERE key='autoar_browser_v1'`)
+		exec(`DELETE FROM agent_skill_visibility WHERE skill_name='browser'`)
+		exec(`UPDATE mcp_servers SET enabled=false WHERE name='browser'`)
+	}
+	exec(`INSERT INTO agents(key,name,role) VALUES('retester','retester','assistant') ON CONFLICT (key) DO NOTHING`)
+	reset()
+	defer reset()
+	mode := testAutoARMode("")
+	mode.enableBrowser(s)
+	if on, seen := state(); !on || seen != 3 {
+		t.Fatalf("on=%v, %d agents see the skill", on, seen)
+	}
+	exec(`UPDATE mcp_servers SET enabled=false WHERE name='browser'`)
+	exec(`UPDATE agent_skill_visibility SET enabled=false WHERE skill_name='browser'`)
+	mode.enableBrowser(s)
+	if on, seen := state(); on || seen != 0 {
+		t.Fatalf("an admin's choice was undone: on=%v, %d agents see the skill", on, seen)
+	}
+}
