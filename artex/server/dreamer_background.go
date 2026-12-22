@@ -314,9 +314,15 @@ func (s *Server) brainstormSnapshot(ctx context.Context, t *Task) (agent.Dreamer
 	if err != nil {
 		return out, nil, err
 	}
+	// What is forbidden or reported already comes first: a big program's list of
+	// hosts alone is longer than the block.
 	var rules strings.Builder
-	for _, c := range limits {
-		rules.WriteString(c.Kind + ": " + c.Text + "\n")
+	for _, kind := range []string{"deny", "allow"} {
+		for _, c := range limits {
+			if c.Kind == kind {
+				rules.WriteString(c.Kind + ": " + c.Text + "\n")
+			}
+		}
 	}
 	out.Limits = chatbridge.SafeText(rules.String(), secrets, brainstormLimitsRunes)
 	for _, n := range nodes {
