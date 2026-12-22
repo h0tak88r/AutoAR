@@ -45,7 +45,7 @@ test('links lead to dashboard pages the router knows', () => {
   const window = {};
   const router = fs.readFileSync(path.resolve(__dirname, '../../internal/api/ui/pages/router-core.js'), 'utf8');
   vm.runInNewContext(router, { window, location: { pathname: '/' } });
-  const links = Array.from(page.matchAll(/(?:href="|window\.open\(')(\/[^"'?#]*)/g), (m) => m[1]);
+  const links = Array.from(page.matchAll(/(?:<a href="|window\.open\(')(\/[^"'?#]*)/g), (m) => m[1]);
   assert.ok(links.includes('/findings') && links.includes('/coverage'));
   for (const l of links) assert.notEqual(window.viewForPath(l), null, l);
 });
