@@ -55,6 +55,13 @@ func TestOwnRequestsKeepToTheRules(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+	if _, err := tr.RecordWireExchange(traffic.WireExchange{TaskID: task.ID, Method: "POST", URL: srv.URL + "/api/items",
+		RequestHead:  []byte("POST /api/items HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"),
+		RequestBody:  []byte(`{"name":"probe"}`),
+		ResponseHead: []byte("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n"),
+		ResponseBody: []byte(`{"id":41,"name":"probe"}`)}); err != nil {
+		t.Fatal(err)
+	}
 	arrived := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -127,6 +134,7 @@ func TestOwnRequestsKeepToTheRules(t *testing.T) {
 		{"an HTTP tool to an excluded address", tool, "GET", "/legal/terms", nil},
 		{"an HTTP tool led to an excluded address", tool, "GET", "/moved", []string{"GET /moved"}},
 		{"an HTTP tool that deletes", tool, "DELETE", "/api/items/9", nil},
+		{"an HTTP tool that deletes what the hunt made", tool, "DELETE", "/api/items/41", []string{"DELETE /api/items/41"}},
 		{"an HTTP tool with a GET that deletes", tool, "GET", "/admin/delete?username=victim", nil},
 		{"WebFetch of an excluded address", fetch, "GET", "/legal/terms", nil},
 		{"WebFetch led to an excluded address", fetch, "GET", "/moved", []string{"GET /moved"}},
