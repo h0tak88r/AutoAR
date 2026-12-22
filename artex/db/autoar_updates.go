@@ -21,6 +21,9 @@ type CoverageUpdate struct {
 	Outcome  string    `json:"outcome"`
 	Evidence string    `json:"evidence"`
 	Reason   string    `json:"reason"`
+	Methods  string    `json:"methods"` // sent to this route by the hunt, "GET PUT"
+	Missing  string    `json:"missing"` // known for it and never sent
+	Accounts int       `json:"accounts"`
 	Hosts    []string  `json:"hosts"` // hosts of the assets the intent was about
 	At       time.Time `json:"at"`
 }
@@ -39,7 +42,7 @@ func (d *DB) CoverageUpdates(ctx context.Context, after int64, limit int) ([]Cov
 	// The last seconds are left for the next call: ids are given out before the
 	// rows are visible, so a newer one can be there before an older one.
 	rows, err := d.QueryContext(ctx, `
-SELECT h.id, h.task_id, h.surface, h.risk_area, COALESCE(h.actor,''), h.outcome, h.evidence, h.reason, h.recorded_at,
+SELECT h.id, h.task_id, h.surface, h.risk_area, COALESCE(h.actor,''), h.outcome, h.evidence, h.reason, h.recorded_at, h.methods, h.missing, h.accounts,
   COALESCE((SELECT string_agg(DISTINCT COALESCE(NULLIF(a.domain,''), a.ip), ' ') FROM exploration_anchors x JOIN assets a ON a.id=x.asset_id
         WHERE x.node_id=h.intent_id), '')
 FROM coverage_ledger_history h
@@ -52,7 +55,7 @@ WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT
 	for rows.Next() {
 		var u CoverageUpdate
 		var hosts string
-		if err := rows.Scan(&u.ID, &u.TaskID, &u.Surface, &u.RiskArea, &u.Actor, &u.Outcome, &u.Evidence, &u.Reason, &u.At, &hosts); err != nil {
+		if err := rows.Scan(&u.ID, &u.TaskID, &u.Surface, &u.RiskArea, &u.Actor, &u.Outcome, &u.Evidence, &u.Reason, &u.At, &u.Methods, &u.Missing, &u.Accounts, &hosts); err != nil {
 			return nil, 0, err
 		}
 		u.Hosts = strings.Fields(hosts)

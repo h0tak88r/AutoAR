@@ -157,6 +157,10 @@ target leaked into Found Secrets (admin only). There is one row per value and ho
 value opens, or that nobody tried. When a hunt waits for an answer or an approval, it sends one notification
 in the app and on the monitoring channel.
 
+A test in Coverage says which methods the hunt really sent and with how many accounts. An access control test stays
+**In progress** while the app has a write method for that path that nobody sent, or only one account was used. The next hunt
+starts with those.
+
 ## Your own MCP servers
 
 Add them under Settings > Hunt Connectors, each with its token. Every hunt gets them. Tick **Sensitive** for phone

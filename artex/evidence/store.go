@@ -210,6 +210,14 @@ func (s *Store) TrafficExists(ctx context.Context, trafficID string) (bool, erro
 	return s.Traffic.ExchangeExists(ctx, trafficID)
 }
 
+// TaskRoutes reports what a hunt sent to which route, for its coverage.
+func (s *Store) TaskRoutes(ctx context.Context, taskID int64, facts []string) ([]traffic.Route, error) {
+	if s == nil {
+		return nil, nil
+	}
+	return s.Traffic.TaskRoutes(ctx, taskID, facts)
+}
+
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {

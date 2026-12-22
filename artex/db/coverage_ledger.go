@@ -71,6 +71,11 @@ type CoverageEntry struct {
 	Worker    string    `json:"worker,omitempty"`
 	IntentID  int64     `json:"intent_id,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Read from the recorded requests of the hunt, never from a worker: the methods
+	// sent to this route, the known ones nobody sent, and the accounts that sent them.
+	Methods  string `json:"methods,omitempty"`
+	Missing  string `json:"missing,omitempty"`
+	Accounts int    `json:"accounts,omitempty"`
 }
 
 // CoverageGap is one open item: a follow-up, an unrecorded mandatory class, or an
@@ -178,15 +183,16 @@ func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
 	if !exists && current >= MaxCoverageRowsPerTask {
 		return fmt.Errorf("coverage ledger full for this task (max %d entries): update an existing surface and risk_area instead", MaxCoverageRowsPerTask)
 	}
-	args := []any{taskID, e.Surface, e.RiskArea, e.Actor, e.Outcome, e.Evidence, e.Reason, e.Worker, nullID(e.IntentID)}
-	if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, args...); err != nil {
+	args := []any{taskID, e.Surface, e.RiskArea, e.Actor, e.Outcome, e.Evidence, e.Reason, e.Worker, nullID(e.IntentID), e.Methods, e.Missing, e.Accounts}
+	if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id, methods, missing, accounts)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, args...); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+	if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id, methods, missing, accounts)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 ON CONFLICT (task_id, surface, risk_area) DO UPDATE SET actor=EXCLUDED.actor, outcome=EXCLUDED.outcome, evidence=EXCLUDED.evidence,
-  reason=EXCLUDED.reason, worker=EXCLUDED.worker, intent_id=EXCLUDED.intent_id, updated_at=now()`, args...); err != nil {
+  reason=EXCLUDED.reason, worker=EXCLUDED.worker, intent_id=EXCLUDED.intent_id,
+  methods=EXCLUDED.methods, missing=EXCLUDED.missing, accounts=EXCLUDED.accounts, updated_at=now()`, args...); err != nil {
 		return err
 	}
 	if err := syncFrontierFromEntryTx(tx, taskID, e); err != nil {
@@ -213,7 +219,7 @@ func (s *AssetStore) CoverageEntryCount(taskID int64) (int, error) {
 // classes (goal vulnclass), the findings per class and the task's end state.
 func (s *AssetStore) CoverageLedger(taskID int64) (*CoverageLedger, error) {
 	var entries []CoverageEntry
-	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(actor,''), outcome, evidence, reason, worker, COALESCE(intent_id,0), updated_at
+	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(actor,''), outcome, evidence, reason, worker, COALESCE(intent_id,0), updated_at, methods, missing, accounts
 FROM coverage_ledger WHERE task_id=$1 ORDER BY risk_area, surface`, taskID)
 	if err != nil {
 		return nil, err
@@ -221,7 +227,7 @@ FROM coverage_ledger WHERE task_id=$1 ORDER BY risk_area, surface`, taskID)
 	defer rows.Close()
 	for rows.Next() {
 		var e CoverageEntry
-		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason, &e.Worker, &e.IntentID, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason, &e.Worker, &e.IntentID, &e.UpdatedAt, &e.Methods, &e.Missing, &e.Accounts); err != nil {
 			return nil, err
 		}
 		entries = append(entries, e)

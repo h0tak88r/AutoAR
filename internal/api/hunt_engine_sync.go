@@ -821,7 +821,7 @@ var huntClasses = []struct {
 	re    *regexp.Regexp
 }{
 	{"idor", regexp.MustCompile(`(?i)\b(?:idor|bola|insecure direct object|(?:broken )?object[ -]level)`)},
-	{huntWideClass, regexp.MustCompile(`(?i)\b(?:bac\b|bfla|function[ -]level|broken access|missing auth|privilege escalation|privesc|access[ -]control)`)},
+	{huntWideClass, regexp.MustCompile(`(?i)\b(?:bac\b|bfla|function[ -]level|broken access|missing auth|authori[sz]ation\b|authz\b|privilege escalation|privesc|access[ -]control)`)},
 	{"auth-bypass", regexp.MustCompile(`(?i)\b(?:auth(?:entication)?[ -]bypass|jwt)`)},
 	{"sqli", regexp.MustCompile(`(?i)\b(?:sqli|sql injection|nosql)`)},
 	{"xss", regexp.MustCompile(`(?i)\b(?:xss|cross[ -]site scripting)`)},
@@ -847,6 +847,8 @@ const huntWideClass = "access-control"
 
 // huntClass is the short name of a class a worker wrote in its own words.
 func huntClass(s string) string {
+	name := db.NormalizeCoverageClass(s)
+	s = strings.NewReplacer("-", " ", "_", " ").Replace(s) // "sql-injection" is SQL injection
 	best, at, wide := "", len(s), false
 	for _, c := range huntClasses {
 		m := c.re.FindStringIndex(s)
@@ -864,7 +866,7 @@ func huntClass(s string) string {
 	if best != "" {
 		return best
 	}
-	return db.NormalizeCoverageClass(s)
+	return name
 }
 
 func huntSeverity(s string) string {
