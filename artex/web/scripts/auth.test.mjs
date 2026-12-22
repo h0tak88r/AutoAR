@@ -191,8 +191,8 @@ test("AutoAR's own API is called without the /hunt prefix, with the same token",
   assert.equal(url.searchParams.get("q"), "a c&me");
   assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
 
-  const c = browser(() => ({ status: 201, body: '{"id":3,"path":"/function/tasks/detail/?id=3"}' }));
-  const created = await c.api.createHuntTask({ name: "", goal: "g", platform: "h1", handle: "acme", targets: [] });
+  const c = browser(() => ({ status: 201, body: '{"id":"3","path":"/function/tasks/detail/?id=3"}' }));
+  const created = await c.api.createTask({ description: "", goal: "g" }, { platform: "h1", handle: "acme" });
   assert.equal(created.path, "/function/tasks/detail/?id=3");
   assert.equal(c.requests[0].url, "/api/hunt/engine/tasks");
   assert.equal(c.requests[0].init.method, "POST");
@@ -215,7 +215,8 @@ const callers = {
   interceptGetToolConfig: (b) => b.api.interceptGetToolConfig(),
   interceptSetToolConfig: (b) => b.api.interceptSetToolConfig([]),
   huntProgram: (b) => b.api.huntProgram("h1", "acme"),
-  createHuntTask: (b) => b.api.createHuntTask({}),
+  createTask: (b) => b.api.createTask({}),
+  "createTask with a program": (b) => b.api.createTask({}, {}),
 };
 
 for (const [name, call] of Object.entries(callers)) {
@@ -225,7 +226,7 @@ for (const [name, call] of Object.entries(callers)) {
     assert.equal(b.requests.length, 1);
     assert.ok(
       b.requests[0].url.startsWith(
-        name.includes("untProgram") || name.includes("untTask") ? "/api/hunt/engine/" : "/hunt/api/",
+        name.includes("untProgram") || name.includes("with a program") ? "/api/hunt/engine/" : "/hunt/api/",
       ),
       b.requests[0].url,
     );
