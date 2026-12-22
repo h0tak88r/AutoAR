@@ -34,6 +34,12 @@ var mcpHuntRunsTool = mcpTool{
 		"test_account_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts the agents sign in with, ids from test_accounts action=list (action=create, the admin's token only; their passwords go to the AI models)"},
 		"blind":            boolProp("do not tell the agents what AutoAR already found or tested on the program (action=create; default false)"),
 		"timeout_minutes":  intProp("time limit, 0=none (action=create)"),
+		"mode":             strProp("goal: ends when the goals are reached | coverage: goes on until everything is tested for the risks of the profile (action=create; default goal)"),
+		"profile":          strProp("risks of the coverage mode: web_api | auth_access | recon_surface | android_apk (action=create; default web_api)"),
+		"linked_hunts":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "numbers of up to 8 hunts whose results this one builds on (action=create)"},
+		"category":         strProp("name of a hunt category that exists (action=create)"),
+		"heartbeat":        intProp("minutes without news after which the planner looks again (action=create; default 10, the least)"),
+		"turbo":            boolProp("accept approval requests automatically; the hunt stays in scope (action=create; default false)"),
 	}, "action"),
 }
 

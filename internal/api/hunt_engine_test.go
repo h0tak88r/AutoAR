@@ -47,6 +47,11 @@ type fakeEngine struct {
 	coverage, questions, secrets []map[string]any
 	coverageAfter                int64
 
+	unguarded  bool           // the scope guard is off
+	companies  map[string]any // the answer for each company
+	scopes     map[string]any // the approved scope of each task
+	categories []map[string]any
+
 	writes int
 	fail   map[string]int // path suffix -> status
 	hits   map[string]int
@@ -105,7 +110,7 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch route := r.Method + " " + r.URL.Path; {
 	case route == "GET /api/health":
-		reply(200, map[string]any{"ok": true, "service": "artex", "version": "v0.7.2"})
+		reply(200, map[string]any{"ok": true, "service": "artex", "version": "v0.7.2", "scope_guard": !e.unguarded})
 	case route == "GET /api/agents":
 		reply(200, map[string]any{"agents": e.agents})
 	case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/agents/"):
@@ -241,6 +246,12 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		e.deleted = append(e.deleted, parts[2])
 		reply(200, map[string]any{"ok": true})
+	case route == "GET /api/task-categories":
+		reply(200, map[string]any{"categories": e.categories})
+	case r.Method == "GET" && parts[1] == "companies" && e.companies[parts[2]] != nil:
+		reply(200, e.companies[parts[2]])
+	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/scope") && e.scopes[parts[2]] != nil:
+		reply(200, map[string]any{"scope": []any{}, "egress": e.scopes[parts[2]]})
 	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		for _, t := range e.tasks {
 			if t["id"] == parts[2] {
@@ -737,6 +748,134 @@ func TestHuntEngineCreateTask(t *testing.T) {
 	}
 }
 
+// A hunt on a program has every option of the engine's own form.
+func TestHuntEngineCreateOptions(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.companies = map[string]any{"5": map[string]any{"company": map[string]any{"name": "Acme Group"}, "scope": []any{
+		map[string]any{"kind": "domain", "domain": "acme.example", "raw": "acme.example"}, map[string]any{"kind": "domain", "domain": "shop.example", "raw": "shop.example"},
+		map[string]any{"kind": "ip", "net": "192.0.2.9/32", "raw": "192.0.2.9"}, map[string]any{"kind": "keyword", "value": "acme", "raw": "acme"}}}}
+	e.scopes = map[string]any{"7": []any{map[string]any{"kind": "domain", "value": "api.acme.example"}, map[string]any{"kind": "cidr", "value": "192.0.2.0/25"}}, "8": []any{}}
+	options := map[string]any{
+		"category_id": 4, "llm_profile_ids": []int{3, 1}, "llm_rotate": true, "source_task_ids": []string{"7", "8"}, "company_ids": []int{5},
+		"timeout_seconds": 5400, "plan_heartbeat_seconds": 1200, "seed_first_intent": true, "coverage_enabled": false,
+		"task_mode": "coverage", "coverage_profile": "android_apk", "target_gate": false, "turbo": true,
+	}
+	in := map[string]any{"platform": "h1", "handle": "acme", "goal": "Find IDOR", "description": "The app is in\n- /data/drafts/1/app.apk (3 MB)",
+		"intercept_rules": []huntRule{{true, "allow", "domain_suffix", "*.app.acme.example", ""}, {true, "allow", "exact_ip", "192.0.2.7", ""}, {true, "block", "fuzzy_url", "/logout", "ends the session"}},
+		"credentials":     []huntCredential{{"app.acme.example", "bob", "typed-NEVER-SHOWN", "buyer"}, {"shop.example", "eve", "", ""}}}
+	for k, v := range options {
+		in[k] = v
+	}
+	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", in); code != 201 || strings.Contains(raw, "NEVER") {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	task := e.created[0]
+	for k, v := range options {
+		if fmt.Sprint(task[k]) != fmt.Sprint(v) {
+			t.Errorf("%s = %v, want %v", k, task[k], v)
+		}
+	}
+	if d := task["description"].(string); !strings.HasPrefix(d, "Bug bounty hunt on Acme") || !strings.Contains(d, "/data/drafts/1/app.apk") {
+		t.Errorf("description = %s", d)
+	}
+	creds := huntSent(task, "credentials")
+	if len(creds) != 2 || creds[0]["username"] != "bob" || creds[0]["password"] != "typed-NEVER-SHOWN" || creds[0]["note"] != "buyer" || creds[1]["password"] != "" {
+		t.Errorf("credentials = %v", creds)
+	}
+	// The person's rules come on top of the program's.
+	rules := fmt.Sprint(huntSent(task, "intercept_rules"))
+	for _, want := range []string{"careers.acme.example", "*.app.acme.example", "/logout", "ends the session"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("the rules lack %q: %s", want, rules)
+		}
+	}
+
+	// Without a word it is as it always was, and the rest is the engine's default.
+	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"}); code != 201 {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	task = e.created[1]
+	for k := range options {
+		switch v, sent := task[k]; k {
+		case "target_gate", "turbo", "timeout_seconds":
+		default:
+			if sent {
+				t.Errorf("%s = %v without being asked for", k, v)
+			}
+		}
+	}
+	if task["target_gate"] != true || task["turbo"] != false || task["timeout_seconds"] != 0.0 {
+		t.Errorf("defaults: %v", task)
+	}
+}
+
+// Nothing a person adds opens more than the program's scope. The refusal names it.
+func TestHuntEngineOptionsKeepTheScope(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	scope := func(kind, value string) []any {
+		return []any{map[string]any{"kind": "domain", "domain": "acme.example", "value": "acme.example"}, map[string]any{"kind": kind, "value": value}}
+	}
+	company := func(kind, value string) map[string]any {
+		return map[string]any{"company": map[string]any{"name": "Group"}, "scope": scope(kind, value)}
+	}
+	e.companies = map[string]any{"1": company("domain", "beta.example"), "2": company("cidr", "192.0.2.0/23"), "3": company("domain", "careers.acme.example")}
+	e.scopes = map[string]any{"1": scope("domain", "beta.example")}
+	rule := func(action, kind, pattern string) any {
+		return []huntRule{{Enabled: true, Action: action, Kind: kind, Pattern: pattern}}
+	}
+	account := func(host string) any { return []huntCredential{{host, "bob", "typed-NEVER-SHOWN", ""}} }
+	for name, c := range map[string]struct {
+		field string
+		value any
+		code  int
+		says  string
+	}{
+		"rule for another program":        {"intercept_rules", rule("allow", "exact_domain", "beta.example"), 400, "rule for beta.example goes beyond the scope of Acme"},
+		"rule for an excluded host":       {"intercept_rules", rule("allow", "exact_domain", "careers.acme.example"), 400, "careers.acme.example"},
+		"rule below a host listed alone":  {"intercept_rules", rule("allow", "domain_suffix", "shop.example"), 400, "*.shop.example"},
+		"rule for a wider network":        {"intercept_rules", rule("allow", "cidr", "192.0.0.0/16"), 400, "192.0.0.0/16"},
+		"rule for a foreign address":      {"intercept_rules", rule("allow", "exact_url", "https://beta.example/x"), 400, "beta.example/x"},
+		"rule nobody can check":           {"intercept_rules", rule("allow", "fuzzy_domain", "example"), 400, "cannot be checked"},
+		"account of another program":      {"credentials", account("beta.example"), 400, "test account bob is for \"beta.example\""},
+		"account without a host":          {"credentials", account(""), 400, "not in the scope"},
+		"company with a foreign domain":   {"company_ids", []int{1}, 400, "company Group has beta.example in its scope"},
+		"company with a wider network":    {"company_ids", []int{2}, 400, "192.0.2.0/23"},
+		"company with an excluded domain": {"company_ids", []int{3}, 400, "careers.acme.example"},
+		"company that is gone":            {"company_ids", []int{9}, 404, "not started"},
+		"hunt with a foreign domain":      {"source_task_ids", []string{"1"}, 400, "linked hunt 1 has beta.example in its scope"},
+		"hunt that is gone":               {"source_task_ids", []string{"9"}, 404, "not started"},
+	} {
+		code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", c.field: c.value})
+		if code != c.code || !strings.Contains(fmt.Sprint(out["error"]), c.says) || strings.Contains(raw, "NEVER") {
+			t.Errorf("%s = %d %s, want %d %q", name, code, raw, c.code, c.says)
+		}
+	}
+	// Without the scope guard the target gate is what keeps a hunt in scope.
+	for _, unguarded := range []bool{true, false} {
+		e.mu.Lock()
+		e.unguarded = unguarded
+		e.mu.Unlock()
+		for field, value := range map[string]bool{"target_gate": false, "turbo": true} {
+			code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", field: value})
+			if unguarded && (code != 409 || !strings.Contains(fmt.Sprint(out["error"]), "scope guard is off")) || !unguarded && code != 201 {
+				t.Errorf("%s=%t, unguarded=%t: %d %s", field, value, unguarded, code, raw)
+			}
+		}
+	}
+	if len(e.created) != 2 {
+		t.Errorf("%d hunts reached the engine, want the two with the guard on", len(e.created))
+	}
+}
+
+// The engine refuses a goal of fewer than 80 characters (artex/server/goal_gate.go).
+func TestHuntGoalIsLongEnough(t *testing.T) {
+	if g := huntGoal(&huntProgram{Name: "X"}, "X", []string{"a.io"}, nil, nil); len(g) < 80 {
+		t.Errorf("%d characters: %s", len(g), g)
+	}
+}
+
 // The limits of a hunt are the standard ones until the form, or a caller of MCP,
 // sends others. No entries at all are respected too.
 func TestHuntLimits(t *testing.T) {
@@ -907,13 +1046,16 @@ func TestHuntEngineCreateFails(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	acc := huntTestAccount(t, "app.acme.example", "acme")
-	in := map[string]any{"platform": "h1", "handle": "acme", "test_account_ids": []int64{acc}}
+	in := map[string]any{"platform": "h1", "handle": "acme"}
 	e.fail = map[string]int{"POST /api/tasks": 400}
 	// The fake engine repeats the body in its error, as a real one could.
-	if code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 502 || !strings.Contains(fmt.Sprint(out["error"]), "not started") || strings.Contains(raw, "NEVER") {
-		t.Errorf("engine refusal with a password = %d %s", code, raw)
+	for k, v := range map[string]any{"test_account_ids": []int64{acc}, "credentials": []huntCredential{{"app.acme.example", "bob", "typed-NEVER-SHOWN", ""}}} {
+		in[k] = v
+		if code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 502 || !strings.Contains(fmt.Sprint(out["error"]), "not started") || strings.Contains(raw, "NEVER") {
+			t.Errorf("engine refusal with %s = %d %s", k, code, raw)
+		}
+		delete(in, k)
 	}
-	delete(in, "test_account_ids")
 	if code, out, _ := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "refused") {
 		t.Errorf("engine refusal = %d %v", code, out)
 	}
@@ -1712,6 +1854,23 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	if _, out, _ := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil); len(out["hunts"].([]any)) != 3 ||
 		out["hunts"].([]any)[0].(map[string]any)["path"] != huntTaskPath(last) {
 		t.Errorf("hunts of the program: %v", out["hunts"])
+	}
+	e.categories, e.scopes = []map[string]any{{"id": 6, "name": "Web"}}, map[string]any{"7": []any{}, "8": []any{}}
+	args = map[string]any{"action": "create", "program": "acme", "platform": "h1", "mode": "coverage", "profile": "auth_access",
+		"linked_hunts": []any{7, "8"}, "category": "web", "heartbeat": 20, "turbo": true}
+	if text, isErr := call(member, args); isErr {
+		t.Errorf("create with options: %s", text)
+	}
+	sent := e.created[len(e.created)-1]
+	for k, want := range map[string]any{"task_mode": "coverage", "coverage_profile": "auth_access", "source_task_ids": "[7 8]", "category_id": 6, "plan_heartbeat_seconds": 1200, "turbo": true, "target_gate": true} {
+		if fmt.Sprint(sent[k]) != fmt.Sprint(want) {
+			t.Errorf("%s = %v, want %v", k, sent[k], want)
+		}
+	}
+	for k, v := range map[string]any{"category": "mobile", "linked_hunts": []any{"x"}} {
+		if text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", k: v}); !isErr {
+			t.Errorf("%s %v accepted: %s", k, v, text)
+		}
 	}
 	made := len(e.created)
 	id := e.tasks[0]["id"].(string)
