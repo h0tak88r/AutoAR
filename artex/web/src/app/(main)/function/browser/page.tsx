@@ -83,6 +83,7 @@ export default function BrowserPage() {
   const [id, setId] = useQueryState("id", "");
   const [list, setList] = React.useState<{ shared: boolean; items: RunBrowser[] }>();
   const [error, setError] = React.useState<Error | null>(null);
+  const { username } = useCurrentUser();
   const shared = MOCK || list?.shared;
 
   const load = React.useCallback(
@@ -121,25 +122,26 @@ export default function BrowserPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>{t("Hunt")}</TableHead>
-                <TableHead>{t("Agent")}</TableHead>
-                <TableHead className="w-1/2">{t("Page")}</TableHead>
+                <TableHead className="w-2/3">{t("Page")}</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
             <TableBody>
               {list.items.map((b) => (
                 <TableRow key={b.id} className="cursor-pointer" onClick={() => setId(b.id)}>
-                  <TableCell>
+                  <TableCell className="whitespace-normal">
                     <button type="button" className="text-left font-medium">
                       {b.name}
                     </button>
+                    <div className="text-muted-foreground text-xs">{b.agent}</div>
                   </TableCell>
-                  <TableCell className="text-muted-foreground text-xs">{b.agent}</TableCell>
-                  <TableCell className="max-w-0">
+                  <TableCell className="min-w-40 max-w-0">
                     <div className="truncate">{b.title}</div>
                     <div className="truncate font-mono text-muted-foreground text-xs">{b.url}</div>
                   </TableCell>
-                  <TableCell>{b.operator && <ControlBadge name={b.operator_name ?? ""} />}</TableCell>
+                  <TableCell>
+                    {b.operator && <ControlBadge name={b.operator_name === username ? "" : b.operator_name} />}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -151,7 +153,7 @@ export default function BrowserPage() {
 }
 
 // Who holds the browser; no name is you.
-function ControlBadge({ name }: { name: string }) {
+function ControlBadge({ name }: { name?: string }) {
   return (
     <Badge className="gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300">
       <HandIcon className="size-3" />
@@ -171,7 +173,8 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
   const imgRef = React.useRef<HTMLImageElement>(null);
   const queue = React.useRef<SharedBrowserInput[]>([]);
   const flushTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pressed = React.useRef(false);
+  // Where the picture was at the press. Taking control moves it, and the release belongs to the same place.
+  const pressed = React.useRef<DOMRect | null>(null);
   const lastMove = React.useRef(0);
   const operatorRef = React.useRef(false);
 
@@ -279,7 +282,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
 
   // Pointer position as fractions of the frame; the server maps them to page pixels.
   const point = (e: { clientX: number; clientY: number }) => {
-    const r = imgRef.current?.getBoundingClientRect();
+    const r = pressed.current ?? imgRef.current?.getBoundingClientRect();
     if (!r || r.width === 0 || r.height === 0) return { x: 0, y: 0 };
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   };
@@ -287,7 +290,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
   const onMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     viewRef.current?.focus({ preventScroll: true }); // or the click lands beside its target
-    pressed.current = true;
+    pressed.current = imgRef.current?.getBoundingClientRect() ?? null;
     send({
       kind: "mouse",
       type: "mousePressed",
@@ -299,7 +302,6 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
   };
   const onMouseUp = (e: React.MouseEvent) => {
     e.preventDefault();
-    pressed.current = false;
     send({
       kind: "mouse",
       type: "mouseReleased",
@@ -308,6 +310,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
       clickCount: e.detail || 1,
       modifiers: modifiers(e),
     });
+    pressed.current = null;
   };
   const onMouseMove = (e: React.MouseEvent) => {
     // Hover only matters once you hold control (sliders, press-and-hold checks).
