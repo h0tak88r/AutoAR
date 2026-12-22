@@ -20,7 +20,9 @@
  // works. popstate-driven navigation passes noHistory to avoid re-pushing.
  if (!opts.noHistory) {
  const target = window.pathForView ? window.pathForView(view) : '/ui';
- if (location.pathname !== target) {
+ // Inside /hunts the frame's own history moves the address, not this.
+ const here = view === 'hunt-engine' && window.viewForPath(location.pathname) === view;
+ if (!here && location.pathname !== target) {
  try { history.pushState({ view }, '', target); } catch (e) { /* ignore */ }
  }
  }
@@ -62,6 +64,8 @@
  }, 30);
  }
  }
+
+ if (view !== 'hunt-engine' && window.HuntEnginePage) window.HuntEnginePage.leave();
 
  // Reset group-head "contains the active view" markers; recomputed in the loop below.
  document.querySelectorAll('.nav-group-head').forEach((h) => h.classList.remove('has-active-child'));

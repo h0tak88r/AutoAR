@@ -15,10 +15,15 @@
  'cve-radar': '/cve-radar', 'findings': '/findings', 'ports': '/ports', keyhacks: '/keyhacks', r2: '/r2',
  settings: '/settings', 'report-templates': '/report-templates', money: '/money', tasks: '/tasks', coverage: '/coverage', 'blind-xss': '/blind-xss',
  };
- function pathForView(view) { return VIEW_PATHS[view] || '/ui'; }
+ // The hunt engine's pages are /hunts + the engine's own path (pages/hunt-engine.js).
+ function pathForView(view) {
+ if (view === 'hunt-engine') return window.HuntEnginePage ? window.HuntEnginePage.currentURL() : '/hunts';
+ return VIEW_PATHS[view] || '/ui';
+ }
  function viewForPath(pathname) {
  const p = (String(pathname || '/').replace(/\/+$/, '')) || '/';
  if (p === '/' || p === '/ui') return 'overview';
+ if (p === '/hunts' || p.startsWith('/hunts/')) return 'hunt-engine';
  if (p === '/triage') return 'findings'; // AI Triage merged into Findings
  if (p === '/credentials') return 'programs'; // Credentials merged into Programs (v4.88.0)
  if (p === '/program-lookup') { window.__programsOpenTab = 'lookup'; return 'programs'; } // Program Lookup merged into Programs
@@ -39,6 +44,7 @@
  }
  state.scanDetailId = scanId;
  state.view = 'scan-detail';
+ if (window.HuntEnginePage) window.HuntEnginePage.leave();
  (window.VIEWS || []).forEach((v) => {
  document.getElementById(`view-${v}`)?.classList.remove('active');
  document.getElementById(`nav-${v}`)?.classList.remove('active');

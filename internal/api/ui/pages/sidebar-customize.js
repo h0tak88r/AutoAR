@@ -64,15 +64,17 @@
   // Remove old cloned pin items (keep the label).
   container.querySelectorAll('.nav-item').forEach((el) => el.remove());
 
-  if (!pins.length) {
+  // An item the menu hides (Hunt Runs while the hunt engine is on) keeps its pin
+  // but is not shown.
+  const shown = pins.map((id) => document.getElementById(id)).filter((el) => el && el.style.display !== 'none');
+  if (!shown.length) {
    container.classList.remove('has-pins');
    return;
   }
   container.classList.add('has-pins');
 
-  pins.forEach((id) => {
-   const original = document.getElementById(id);
-   if (!original) return;
+  shown.forEach((original) => {
+   const id = original.id;
    const clone = original.cloneNode(true);
    clone.id = id + '-pin';
    clone.classList.remove('active');
@@ -167,6 +169,10 @@
    if (!label) return;
    const section = label.parentElement;
    if (!section) return;
+   // Items added after the order was saved stay behind the one they follow.
+   const added = Array.from(section.querySelectorAll(':scope > .nav-item, :scope > .nav-group'))
+    .filter((el) => !ids.includes(el.id) && !ids.includes(el.querySelector('.nav-group-head')?.id))
+    .map((el) => [el, el.previousElementSibling]);
    ids.forEach((id) => {
     const el = document.getElementById(id) || section.querySelector(`#${CSS.escape(id)}`);
     if (el) {
@@ -174,6 +180,7 @@
      if (movable.parentNode === section) section.appendChild(movable);
     }
    });
+   added.forEach(([el, prev]) => { if (prev && !prev.classList.contains('nav-section-label')) prev.after(el); });
   });
  }
 
