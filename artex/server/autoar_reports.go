@@ -16,11 +16,12 @@ const (
 var reportsWait = 30 * time.Second // changed by tests
 
 // reportsAgain starts the report writer once more for new findings that have no report.
-// ARTEX starts it when a finding is recorded; a restart or a model outage ends that run for
-// good, and here both are routine. It is called after each of them.
+// ARTEX starts it when a finding is recorded; a restart, a model outage or one failed model
+// call ends that run for good. It is called after a restart, after an outage and at the end
+// of a hunt.
 func (s *Server) reportsAgain() {
-	if !s.reportsMu.TryLock() {
-		return // another call waits already
+	if s.m.pg == nil || !s.reportsMu.TryLock() {
+		return // no database, or another call waits already
 	}
 	defer s.reportsMu.Unlock()
 	for {

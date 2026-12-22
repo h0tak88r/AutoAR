@@ -181,7 +181,8 @@ A hunt ends when its goals are reached or its time limit is over, as in ARTEX. A
 
 - after 1000 checks it pauses. Resume it for another 1000;
 - while no model answers it waits, 30 minutes at most between two tries, and goes on when one does. After 24 hours it pauses;
-- hunts that were running go on by themselves after a restart or an update, and so do reports that were being written.
+- hunts that were running go on by themselves after a restart or an update, and so do reports that were being written;
+- a report that failed is written again when the hunt ends.
 
 The engine deletes every hour: captured traffic older than 30 days (System Settings, 0 keeps it for ever) and the oldest
 above 10 GB of bodies; log lines older than 30 days; and of a hunt that ended 30 days ago its working transcripts and files
