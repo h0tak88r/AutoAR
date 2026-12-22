@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -390,6 +391,99 @@ func TestMemberNotificationLinkToAFinding(t *testing.T) {
 func memberNotificationsText(t *testing.T) string {
 	t.Helper()
 	return mcpCallToolRole(mcpRoleMember, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
+}
+
+// What a member may not see takes no place in their list, counts nowhere and
+// stays as it is, whatever they ask for.
+func TestMemberNotificationsAreTheirOwn(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	r := gin.New()
+	g := r.Group("/api", supabaseJWTAuth())
+	g.GET("/notifications", apiListNotifications)
+	g.POST("/notifications/read", apiReadNotifications)
+	priv := &db.Finding{Title: "p", Host: "p.example.com", ScanID: "scan-p"}
+	if err := db.CreateFinding(priv); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetScanPrivate("scan-p", "adm", true)
+	create := func(n db.Notification) {
+		t.Helper()
+		if err := db.CreateNotification(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"})
+	for i := range 60 {
+		create(db.Notification{Kind: "credentials", Title: "creds claimed"})
+		create(db.Notification{Kind: "reminder", Title: "private reminder", Link: fmt.Sprintf("/findings?id=%d&n=%d", priv.ID, i)})
+	}
+	feed := func(token string) (ids map[string]int64, unread int) {
+		t.Helper()
+		var out struct {
+			List   []db.Notification `json:"notifications"`
+			Unread int               `json:"unread"`
+		}
+		decodeJSON(t, req(t, r, http.MethodGet, "/api/notifications?limit=50", token, nil).Body.Bytes(), &out)
+		ids = map[string]int64{}
+		for _, n := range out.List {
+			ids[n.Title] = n.ID
+		}
+		return ids, out.Unread
+	}
+	mine, unread := feed(env.member)
+	if len(mine) != 1 || mine["AutoAR Hunt needs you"] == 0 || unread != 1 {
+		t.Errorf("a member sees %v, %d unread", mine, unread)
+	}
+	if text := memberNotificationsText(t); !strings.HasPrefix(text, "1 unread") || !strings.Contains(text, "AutoAR Hunt needs you") {
+		t.Errorf("over MCP: %s", text)
+	}
+
+	theirs, before := feed(env.admin)
+	if before != 121 {
+		t.Fatalf("%d unread for the admin", before)
+	}
+	for _, id := range []int64{theirs["creds claimed"], theirs["private reminder"], 999999} {
+		if w := req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]int64{"id": id}); w.Code != http.StatusNotFound {
+			t.Errorf("a member reads notice %d: %d %s", id, w.Code, w.Body)
+		}
+		if res := mcpCallToolRole(mcpRoleMember, "mark_notification_read", map[string]any{"id": float64(id)}); res["isError"] != true {
+			t.Errorf("a member reads notice %d over MCP: %v", id, res)
+		}
+	}
+	if _, now := feed(env.admin); now != before {
+		t.Errorf("a member changed the admin's unread notices from %d to %d", before, now)
+	}
+	for range 2 { // again is no error
+		if w := req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]int64{"id": mine["AutoAR Hunt needs you"]}); w.Code != http.StatusOK {
+			t.Errorf("a member reads their own notice: %d %s", w.Code, w.Body)
+		}
+	}
+	if _, unread := feed(env.member); unread != 0 {
+		t.Errorf("%d unread for the member", unread)
+	}
+	if res := mcpCallToolRole(mcpRoleAdmin, "mark_notification_read", map[string]any{"id": float64(theirs["creds claimed"])}); res["isError"] == true {
+		t.Errorf("the admin reads a notice: %v", res)
+	}
+
+	// "All" reaches a member's older notices too, and still none of the admin's.
+	for range 210 {
+		create(db.Notification{Kind: "health", Title: "disk ok"})
+	}
+	for _, all := range []func(){
+		func() {
+			req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]bool{"all": true})
+		},
+		func() { mcpCallToolRole(mcpRoleMember, "mark_notification_read", map[string]any{"all": true}) },
+	} {
+		all()
+		if _, unread := feed(env.member); unread != 0 {
+			t.Errorf("%d unread for the member after reading all", unread)
+		}
+		if _, now := feed(env.admin); now != before-2 {
+			t.Errorf("%d unread for the admin, want %d", now, before-2)
+		}
+		create(db.Notification{Kind: "health", Title: "disk ok"}) // for the next round
+	}
 }
 
 func TestMemberAutopilotRunsHidePrivate(t *testing.T) {

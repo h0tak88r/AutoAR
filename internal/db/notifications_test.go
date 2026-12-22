@@ -14,14 +14,14 @@ func TestNotificationsCRUD(t *testing.T) {
 		t.Fatalf("list=%d unread=%d err=%v", len(list), unread, err)
 	}
 	// Mark one read → unread drops to 2.
-	if err := MarkNotificationRead(list[0].ID); err != nil {
-		t.Fatalf("mark read: %v", err)
+	if found, err := (NotificationView{}).MarkRead(list[0].ID); err != nil || !found {
+		t.Fatalf("mark read: %v %v", found, err)
 	}
 	if _, unread, _ = ListNotifications(10); unread != 2 {
 		t.Fatalf("unread after one read = %d, want 2", unread)
 	}
 	// Mark all → unread 0.
-	if err := MarkAllNotificationsRead(); err != nil {
+	if err := (NotificationView{}).MarkAllRead(); err != nil {
 		t.Fatalf("mark all: %v", err)
 	}
 	if _, unread, _ = ListNotifications(10); unread != 0 {
