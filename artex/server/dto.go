@@ -49,6 +49,7 @@ type TaskDTO struct {
 	LastActivity        int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
 	Paused              bool               `json:"paused"`
 	PauseReason         string             `json:"pause_reason,omitempty"` // why the engine paused the task itself
+	EndReason           string             `json:"end_reason,omitempty"`   // why a task failed or the engine ended it; only in the answer for one task
 	Queued              bool               `json:"queued"`
 	StartedBy           string             `json:"started_by"`      // AutoAR user the task runs for; "" without AutoAR
 	StartedByRole       string             `json:"started_by_role"` // admin | member

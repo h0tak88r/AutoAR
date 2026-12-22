@@ -252,7 +252,9 @@
 
   function paint(path) {
     const item = highlight(path);
-    const title = (framePath && samePath(path, framePath) && frameTitle) || item?.dataset.label || 'Hunt';
+    // A page of the menu is called what the menu calls it: "Hunts", not "Tasks".
+    const own = item && samePath(path.split(/[?#]/)[0], item.dataset.huntPath);
+    const title = (!own && framePath && samePath(path, framePath) && frameTitle) || item?.dataset.label || 'Hunt';
     const bar = $('topbar-title');
     if (bar) bar.textContent = title;
     document.title = `${title} - AutoAR`;

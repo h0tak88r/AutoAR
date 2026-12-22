@@ -177,9 +177,9 @@ function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; show
           <BotIcon />
           <span className="truncate">{t("Model decision")}</span>
         </Badge>
-      ) : (
+      ) : row.rule_name || !reason ? (
         <span className="truncate">{row.rule_name || t("Rule not recorded or deleted")}</span>
-      )}
+      ) : null}
       {showReason ? (
         <p className="truncate text-muted-foreground text-xs" title={reason}>
           {reason || t("No reason recorded")}

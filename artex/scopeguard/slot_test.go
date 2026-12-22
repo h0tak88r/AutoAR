@@ -141,7 +141,7 @@ func newSlot(t *testing.T, record bool) (*slot, *world) {
 				}
 				return nil, errors.New("no such host")
 			}
-			p.BlockedURL = func(raw string) (string, bool) { return "excluded", strings.Contains(raw, "shop.test/legal") }
+			p.BlockedURL = func(raw string) (string, bool) { return "excluded", strings.Contains(raw, "shop.test/legal") || strings.Contains(raw, "cdn.test/legal") }
 			return p, p.SetDeny([]sandbox.DenyRule{{Kind: "exact_domain", Pattern: "admin.wild.test"}})
 		},
 		Recorder: func() Recorder {

@@ -616,12 +616,34 @@ func apiHuntSaveConnector(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id is required"})
 		return
 	}
+	if cc.Kind == "mcp_server" {
+		if _, ok := huntConnectorMCP(cc); !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "the endpoint must be an http:// or https:// address, or stdio: and a command"})
+			return
+		}
+	}
+	// Saving a connector again without a token keeps the saved one, but never sends
+	// it to another address.
+	if cc.AuthToken == "" {
+		var old ConnectorConfig
+		saved, err := db.GetSetting(connectorSettingPrefix + cc.ID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if json.Unmarshal([]byte(saved), &old) == nil && old.Endpoint == cc.Endpoint {
+			cc.AuthToken = old.AuthToken
+		}
+	}
 	raw, _ := json.Marshal(cc)
 	if err := db.SetSetting(connectorSettingPrefix+cc.ID, string(raw)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	audit(c, "hunt.connector.save", cc.ID, cc.Kind)
+	if cc.AuthToken != "" {
+		cc.AuthToken = "[hidden]"
+	}
 	c.JSON(http.StatusOK, gin.H{"status": "saved", "connector": cc})
 }
 

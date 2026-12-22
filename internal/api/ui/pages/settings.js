@@ -68,7 +68,8 @@
  window.state.config = await window.apiFetch('/api/config');
  if (window.state.view === 'settings') renderSettings();
  // Health is a second call so a slow or failing one never blocks the page.
- loadProviderHealth();
+ // It is for the admin only; at the start of the app the role is not known yet.
+ if (window.state._me && window.state._me.role !== 'member') loadProviderHealth();
  // Hide operator-only controls (the global Nuclei sweep) on tenant instances.
  if (typeof window.applyTenantUI === 'function') window.applyTenantUI();
  // Update status dot if it exists
@@ -2420,7 +2421,7 @@
  const panel = document.getElementById('proxy-pool-panel');
  if (!panel) return;
  try {
- const res = await fetch('/api/proxies', { headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch('/api/proxies', { headers: await window.buildAuthHeaders() });
  if (!res.ok) throw new Error(await res.text());
  const proxies = await res.json();
  renderProxyPool(panel, proxies);
@@ -2498,7 +2499,7 @@
  const method = _proxyEditId ? 'PATCH' : 'POST';
  const endpoint = _proxyEditId ? `/api/proxies/${_proxyEditId}` : '/api/proxies';
  try {
- const res = await fetch(endpoint, { method, headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + window.state.token }, body: JSON.stringify({ label, url, region, enabled }) });
+ const res = await fetch(endpoint, { method, headers: await window.buildAuthHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ label, url, region, enabled }) });
  if (!res.ok) throw new Error((await res.json()).error || 'Failed');
  window.showToast('success', 'Saved', _proxyEditId ? 'Proxy updated.' : 'Proxy added.');
  _proxyEditId = null;
@@ -2508,7 +2509,7 @@
 
  async function editProxyItem(id) {
  try {
- const res = await fetch('/api/proxies', { headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch('/api/proxies', { headers: await window.buildAuthHeaders() });
  const proxies = await res.json();
  const p = proxies.find(x => x.id === id);
  if (p) showProxyForm(p);
@@ -2518,7 +2519,7 @@
  async function deleteProxyItem(id) {
  if (!confirm('Delete this proxy?')) return;
  try {
- const res = await fetch(`/api/proxies/${id}`, { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch(`/api/proxies/${id}`, { method: 'DELETE', headers: await window.buildAuthHeaders() });
  if (!res.ok) throw new Error('Failed to delete');
  window.showToast('success', 'Deleted', 'Proxy removed.');
  loadProxyPool();
@@ -2530,7 +2531,7 @@
  btn.textContent = '…';
  btn.disabled = true;
  try {
- const res = await fetch(`/api/proxies/${id}/test`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch(`/api/proxies/${id}/test`, { method: 'POST', headers: await window.buildAuthHeaders() });
  const data = await res.json();
  if (data.status === 'healthy') window.showToast('success', 'Healthy', `${data.latency_ms}ms`);
  else window.showToast('error', data.status, data.error || 'Probe failed');

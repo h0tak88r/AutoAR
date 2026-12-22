@@ -54,11 +54,11 @@ function Row({
   const [open, setOpen] = React.useState(false);
   return (
     <div className="border-b last:border-b-0">
-      <div className="flex w-full items-center gap-3 px-4 py-3 text-sm hover:bg-accent/40">
+      <div className="flex w-full flex-wrap items-center gap-3 px-4 py-3 text-sm hover:bg-accent/40 sm:flex-nowrap">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex w-full min-w-0 items-center gap-3 text-left sm:w-auto sm:flex-1"
         >
           <ChevronRightIcon
             className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -66,7 +66,7 @@ function Row({
           <StatusBadge domain="severity" value={f.severity} dot />
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate font-medium">{findingLabel(f)}</span>
+              <span className="line-clamp-2 break-words font-medium">{findingLabel(f)}</span>
               {f.inherited && f.source_task_id && (
                 <Badge variant="outline" className="shrink-0">
                   {t("Source #{id} · read-only", { id: f.source_task_id })}

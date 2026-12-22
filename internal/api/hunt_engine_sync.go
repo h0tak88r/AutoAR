@@ -671,7 +671,7 @@ var (
 	huntStandIn = regexp.MustCompile(`^(?i:(?:bearer|basic|token|apikey)[ \t]+)?` + huntStandInItem + `(?:;[ \t]*` + huntStandInItem + `)*;?$`)
 )
 
-const huntStandInItem = `(?:[\w.-]+=)?(?:<[A-Za-z][A-Za-z0-9 _'.-]{0,60}>|\$\{?[A-Za-z_]\w*\}?|\{\{?[A-Za-z_][\w .-]{0,60}\}?\}|[A-Z]{3,}(?:_[A-Z]{2,})+|\(hidden[^)]*\))`
+const huntStandInItem = `(?:[\w.-]+=)?(?:<[A-Za-z][A-Za-z0-9 _'.-]{0,60}>|\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z]+)*)\}?|\{\{?[A-Za-z_][\w .-]{0,60}\}?\}|[A-Z]{3,}(?:_[A-Z]{2,})+|\(hidden[^)]*\))`
 
 // hideHuntValue replaces what re finds with its first group and "(hidden)",
 // unless the rest is a stand-in.

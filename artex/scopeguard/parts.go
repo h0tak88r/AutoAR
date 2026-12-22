@@ -135,11 +135,17 @@ func (s *slot) recordParts(ctx context.Context, t target, reached *atomic.Pointe
 func (s *slot) checkPart(t target, r *http.Request) (why error, background bool) {
 	mode, dest := r.Header.Get("Sec-Fetch-Mode"), r.Header.Get("Sec-Fetch-Dest")
 	background = mode != "navigate" || dest != "document"
-	if _, err := s.scope(); err != nil {
+	p, err := s.scope()
+	if err != nil {
 		return err, background
 	}
 	if !isPagePart(r) || !strings.EqualFold(hostOf(r), t.host) {
 		return errors.New(partsOnly), background
+	}
+	if p.BlockedURL != nil {
+		if why, hit := p.BlockedURL("https://" + t.host + r.URL.RequestURI()); hit {
+			return fmt.Errorf("the address %s is %s", clean(r.URL.Path), why), true
+		}
 	}
 	return nil, true
 }

@@ -130,7 +130,7 @@ import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
-import { canOpen } from "@/lib/roles";
+import { canOpen, isAdmin } from "@/lib/roles";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
   Company,
@@ -3260,12 +3260,16 @@ function CreateTaskSheet({
       .catch((e) => toast.error(t("Could not load the scope: {error}", { error: (e as Error).message })));
   }, []);
 
-  // load LLM profiles once for the create-task profile picker.
+  // load LLM profiles once for the create-task profile picker; only an admin may read them.
+  const admin = isAdmin(role);
   React.useEffect(() => {
+    if (!admin) return;
     api
       .llmProfiles()
       .then((next) => dispatch({ type: "profilesLoaded", profiles: next }))
       .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
+  }, [admin]);
+  React.useEffect(() => {
     api
       .companies()
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))

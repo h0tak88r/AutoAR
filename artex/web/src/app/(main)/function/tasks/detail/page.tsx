@@ -46,14 +46,17 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { isFramed } from "@/lib/autoar";
 import { setVisibleInterval } from "@/lib/polling";
+import { isAdmin } from "@/lib/roles";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { QuestionBanner } from "./_components/question-banner";
+import { StopReason } from "./_components/stop-reason";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
@@ -263,12 +266,14 @@ function TaskDetailInner() {
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
 
+  const admin = isAdmin(useCurrentUser().role); // only an admin may read the profiles
   React.useEffect(() => {
+    if (!admin) return;
     api
       .llmProfiles()
       .then((items) => dispatch({ type: "profilesLoaded", profiles: items }))
       .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
-  }, []);
+  }, [admin]);
 
   React.useEffect(() => {
     let alive = true;
@@ -382,6 +387,14 @@ function TaskDetailInner() {
       dispatch({ type: "request/finished", key: "archive" });
     }
   }
+
+  // The row of tabs is wider than most screens: keep the open one in sight.
+  const tabsRef = React.useRef<HTMLDivElement>(null);
+  const hasTask = task !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tab and hasTask say when to look again.
+  React.useEffect(() => {
+    tabsRef.current?.querySelector("[data-state=active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab, hasTask]);
 
   if (!task) {
     return (
@@ -544,10 +557,11 @@ function TaskDetailInner() {
           </Button>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        <StopReason task={task} />
         <QuestionBanner taskId={id} openSession={tab === "sessions" ? session : ""} />
         <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
-        <div className="no-scrollbar min-w-0 overflow-x-auto">
+        <div ref={tabsRef} className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
             {TABS.map((tabItem) => (
               <TabsTrigger key={tabItem.value} value={tabItem.value}>
