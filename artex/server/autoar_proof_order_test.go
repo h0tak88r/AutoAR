@@ -83,6 +83,12 @@ func TestProofOrder(t *testing.T) {
 		"a read that was refused before": {[]string{
 			"GET /api/admin/users 403 mia -", `PATCH /api/teams/one/members/4 200 mia - {"role":"admin"}`, "GET /api/admin/users 200 mia proof"},
 			`"email": "adam@example.test"`, "was refused this request before", ""},
+		"a request that was wrong before": {[]string{
+			"GET /api/export 400 mia -", `POST /api/notes 200 mia - {"text":"x"}`, "GET /api/export 200 mia proof"},
+			`"email": "adam@example.test"`, "", ""},
+		"another GraphQL query was refused before": {[]string{
+			`POST /graphql 403 mia - {"query":"{ audit { id } }"}`, `POST /graphql 200 mia - {"query":"mutation { addNote(text:\"x\"){ id } }"}`,
+			`POST /graphql 200 mia proof {"query":"{ user(id:7) { email } }"}`}, `"email": "adam@example.test"`, "", ""},
 		"a chain that names its step": {[]string{
 			"GET /api/admin/users 403 mia baseline", `PATCH /api/teams/one/members/4 200 mia supporting {"role":"admin"}`, "GET /api/admin/users 200 mia proof"},
 			`"email": "adam@example.test"`, "", ""},

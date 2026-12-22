@@ -246,6 +246,11 @@ func (st orderStep) creates() bool {
 	return st.method == http.MethodPost && st.status == http.StatusCreated
 }
 
+// refused: for want of a right, not because the request was wrong or too early.
+func (st orderStep) refused() bool {
+	return st.status == http.StatusUnauthorized || st.status == http.StatusForbidden || st.status == http.StatusNotFound
+}
+
 func (st orderStep) text() string {
 	s := st.method + " " + st.path
 	if st.body != "" {
@@ -299,7 +304,7 @@ func judgeProofOrder(steps []orderStep, quotes []string) (out proofOrder) {
 		st := steps[i]
 		same := st.sameSession(subject)
 		switch {
-		case action < 0 && same && st.method == subject.method && st.path == subject.path && st.status >= 400 && st.status < 500 && st.status != http.StatusTooManyRequests:
+		case action < 0 && same && st.method == subject.method && st.path == subject.path && st.body == subject.body && st.refused():
 			start, refused = i, true
 		case st.role == "baseline" && (action >= 0 || same):
 			start = i
