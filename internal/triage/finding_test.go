@@ -1,6 +1,7 @@
 package triage
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -41,5 +42,35 @@ func TestDiscordMessageText(t *testing.T) {
 	}
 	if got := DiscordMessage(&db.Finding{ID: 8, Title: "Note", Platform: "h1"}, false, ""); got != "**Note**\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestScanMessage(t *testing.T) {
+	scan := &db.ScanRecord{ScanID: "s-1", ScanType: "nuclei", Target: "acme.com"}
+	fs := []*db.Finding{
+		{ID: 12, Title: "Exposed .env", Severity: "high", Host: "app.acme.com"},
+		{ID: 13, Title: "[Open](https://evil) redirect @everyone", Severity: "medium", Host: "www.acme.com"},
+	}
+	want := "**7 new findings, medium and up:** nuclei acme.com\n" +
+		"• high: Exposed .env, app.acme.com <https://autoar.example.com/findings?id=12>\n" +
+		"• medium: \\[Open\\]\\(https://evil\\) redirect @\u200beveryone, www.acme.com <https://autoar.example.com/findings?id=13>\n" +
+		"and 5 more\n" +
+		"Scan: <https://autoar.example.com/scans/s-1>"
+	if got := ScanMessage(scan, 7, fs, "https://autoar.example.com"); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	scan.Name = "Weekly acme"
+	if got := ScanMessage(scan, 1, fs[:1], ""); got != "**1 new finding, medium and up:** Weekly acme\n• high: Exposed .env, app.acme.com\n" {
+		t.Fatalf("got %q", got)
+	}
+
+	// Long titles never make a second message.
+	var many []*db.Finding
+	for i := range 25 {
+		many = append(many, &db.Finding{ID: int64(i), Title: strings.Repeat("*", 200), Severity: "critical", Host: strings.Repeat("a", 200)})
+	}
+	got := ScanMessage(scan, 4000, many, "https://autoar.example.com")
+	if n := strings.Count(got, "•"); len(got) > 1900 || n < 3 || !strings.Contains(got, fmt.Sprintf("\nand %d more\n", 4000-n)) {
+		t.Fatalf("%d bytes: %s", len(got), got)
 	}
 }

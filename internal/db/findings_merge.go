@@ -68,6 +68,32 @@ func RecordScanFinding(f *Finding) (created bool, err error) {
 	return true, CreateFinding(f)
 }
 
+// NewScanFindings returns the findings a scan was the first to see, of medium
+// severity and up: the worst first, at most limit of them, and how many there
+// are. One that was labelled "Not reportable" before and is back is left out.
+func NewScanFindings(scanID string, limit int) (worst []*Finding, total int, err error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, 0, err
+	}
+	// source names the scan that created the finding; scan_id is the latest one.
+	from := findingFrom + `WHERE f.source = ? AND LOWER(f.severity) IN ('critical', 'high', 'medium')
+		AND (` + findingStageExpr() + `) <> 'not_reportable'`
+	if err := c.query(`SELECT COUNT(*)`+from, func(r rowScanner) error { return r.Scan(&total) }, "scan:"+scanID); err != nil {
+		return nil, 0, err
+	}
+	err = c.query(`SELECT `+findingCols+`, `+findingAICols+from+`
+		ORDER BY CASE LOWER(f.severity) WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END, f.id LIMIT ?`,
+		func(r rowScanner) error {
+			f, err := scanFinding(r, false)
+			if err == nil {
+				worst = append(worst, f)
+			}
+			return err
+		}, "scan:"+scanID, limit)
+	return worst, total, err
+}
+
 // ValidReportRef accepts a platform report id ("H1#2401337") or an http(s)
 // URL. The dashboard renders links, so no other URL scheme may be stored.
 func ValidReportRef(ref string) error {

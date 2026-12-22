@@ -596,7 +596,7 @@
  <div class="settings-item">
  <div class="settings-label">
  <div class="settings-title"> Findings Webhook</div>
- <div class="settings-hint">One message per finished scan with its new findings of medium severity and up, and the findings you send from the Findings page. ${whBadge(cfg.webhook_findings_muted || cfg.webhook_mute_all, cfg.webhook_findings_set)}</div>
+ <div class="settings-hint">One message per finished scan with its new findings of medium severity and up, reminders, and the findings you send yourself. ${whBadge(cfg.webhook_findings_muted || cfg.webhook_mute_all, cfg.webhook_findings_set)}</div>
  </div>
  <div class="settings-control">
  <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_findings_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_findings_muted', this.checked, 'Findings')"> Mute</label>

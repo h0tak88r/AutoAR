@@ -52,6 +52,45 @@ func DiscordMessage(f *db.Finding, report bool, base string) string {
 	return b.String()
 }
 
+// ScanMessage is the text for a finished scan: how many findings of medium
+// severity and up are new, and the worst of them, one per line. It is always one
+// message, so a sweep with many hits lists what fits and counts the rest.
+func ScanMessage(scan *db.ScanRecord, total int, worst []*db.Finding, base string) string {
+	name := scan.Name
+	if name == "" {
+		name = scan.ScanType + " " + scan.Target
+	}
+	word, end := "findings", ""
+	if total == 1 {
+		word = "finding"
+	}
+	head := fmt.Sprintf("**%d new %s, medium and up:** %s\n", total, word, utils.DiscordEscapeTrunc(name, 100))
+	if base != "" {
+		end = fmt.Sprintf("Scan: <%s/scans/%s>", base, scan.ScanID)
+	}
+	var list strings.Builder
+	listed := 0
+	for _, f := range worst {
+		line := fmt.Sprintf("• %s: %s, %s", f.Severity, utils.DiscordEscapeTrunc(f.Title, 100), utils.DiscordEscapeTrunc(f.Host, 100))
+		if base != "" {
+			line += " " + findingLink(f, base)
+		}
+		if len(head)+list.Len()+len(line)+len(end) > maxScanMessage {
+			break
+		}
+		list.WriteString(line + "\n")
+		listed++
+	}
+	if total > listed {
+		fmt.Fprintf(&list, "and %d more\n", total-listed)
+	}
+	return head + list.String() + end
+}
+
+// maxScanMessage keeps ScanMessage, with its "and N more", under the length at
+// which utils splits a message.
+const maxScanMessage = 1800
+
 // findingLink is a finding's page in AutoAR; the brackets keep Discord from
 // adding a preview.
 func findingLink(f *db.Finding, base string) string {

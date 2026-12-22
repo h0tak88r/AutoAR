@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/triage"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -27,6 +28,7 @@ type scanImport struct {
 	ScanID      string
 	Reason      string // for the log
 	IncludeInfo bool   // also info-level nuclei detections
+	Finished    bool   // the scan is over: tell Discord what it found
 }
 
 type scanImportQueue struct {
@@ -46,6 +48,7 @@ func queueScanImport(job scanImport, front bool) {
 	for i := range q.pending {
 		if q.pending[i].ScanID == job.ScanID {
 			q.pending[i].IncludeInfo = q.pending[i].IncludeInfo || job.IncludeInfo
+			q.pending[i].Finished = q.pending[i].Finished || job.Finished
 			q.mu.Unlock()
 			return
 		}
@@ -76,6 +79,27 @@ func (q *scanImportQueue) next() (scanImport, bool) {
 func runScanImport(j scanImport) {
 	hits, created := ingestScanFindings(j.ScanID, j.IncludeInfo)
 	log.Printf("[findings] %s (%s): hits=%d new=%d", j.ScanID, j.Reason, hits, created)
+	if j.Finished {
+		sendNewFindings(j.ScanID)
+	}
+}
+
+// sendNewFindings posts one message to the findings channel with what a finished
+// scan was the first to find.
+func sendNewFindings(scanID string) {
+	if utils.PurposeWebhookURL("findings") == "" {
+		return
+	}
+	worst, total, err := db.NewScanFindings(scanID, 25)
+	if err == nil && total > 0 {
+		var scan *db.ScanRecord
+		if scan, err = db.GetScan(scanID); err == nil {
+			err = utils.SendPurposeWebhookErr("findings", triage.ScanMessage(scan, total, worst, publicOrigin()))
+		}
+	}
+	if err != nil {
+		log.Printf("[findings] %s: telling Discord: %v", scanID, err)
+	}
 }
 
 // queueFinishedScans queues the scans that finished since the watermark. The
@@ -102,7 +126,7 @@ func queueFinishedScans() {
 	}
 	sort.Slice(done, func(i, j int) bool { return done[i].CompletedAt.Before(*done[j].CompletedAt) })
 	for _, s := range done {
-		queueScanImport(scanImport{ScanID: s.ScanID, Reason: "finished: " + s.ScanType + " " + s.Target}, s.Target == "race-pass")
+		queueScanImport(scanImport{ScanID: s.ScanID, Reason: "finished: " + s.ScanType + " " + s.Target, Finished: true}, s.Target == "race-pass")
 		if t := s.CompletedAt.Unix(); t > wm {
 			wm = t
 		}

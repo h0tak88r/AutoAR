@@ -43,17 +43,74 @@ func TestFinishedScansAreQueuedOnce(t *testing.T) {
 	_ = db.UpdateScanStatus("rp", "completed")
 	queueFinishedScans()
 	queueFinishedScans()
-	if p := scanImports.pending; len(p) != 2 || p[0].ScanID != "rp" {
+	if p := scanImports.pending; len(p) != 2 || p[0].ScanID != "rp" || !p[0].Finished || !p[1].Finished {
 		t.Fatalf("pending %+v (each once, the race pass first, the running scan not at all)", p)
 	}
 
 	// Import scan on one that waits already changes that entry.
 	queueScanImport(scanImport{ScanID: "old", IncludeInfo: true}, true)
-	if p := scanImports.pending; len(p) != 2 || p[0].IncludeInfo || !p[1].IncludeInfo {
+	if p := scanImports.pending; len(p) != 2 || p[0].IncludeInfo || !p[1].IncludeInfo || !p[1].Finished {
 		t.Fatalf("pending %+v", p)
 	}
 	if j, ok := scanImports.next(); !ok || j.ScanID != "rp" || len(scanImports.pending) != 1 {
 		t.Fatalf("next = %+v, %v", j, ok)
+	}
+}
+
+// A finished scan is one message with all its new findings of medium severity
+// and up. Imports while it runs, a scan without news and an empty webhook are none.
+func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
+	withTestSQLite(t)
+	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example.com")
+	t.Setenv("MONITOR_WEBHOOK_URL", "")
+	var posts []string
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Content string `json:"content"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		posts = append(posts, body.Content)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer hook.Close()
+	t.Setenv("WEBHOOK_FINDINGS", hook.URL)
+
+	hit := func(name, severity, host string) string {
+		return `{"template-id":"` + severity + `-t","info":{"name":"` + name + `","severity":"` + severity + `"},"type":"http","host":"https://` + host + `","matched-at":"https://` + host + `/x"}` + "\n"
+	}
+	env, redirect, banner := hit("Exposed .env", "high", "app.acme.com"), hit("Open redirect", "medium", "www.acme.com"), hit("Verbose banner", "low", "acme.com")
+	scan := func(id, results string) {
+		t.Helper()
+		if err := db.CreateScan(&db.ScanRecord{ScanID: id, ScanType: "nuclei", Target: "acme.com", Status: "running", StartedAt: time.Now(), LastUpdate: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.AppendScanArtifact(&db.ScanArtifact{ScanID: id, FileName: "nuclei-results.jsonl", LocalPath: writeScanFile(t, id, "nuclei-results.jsonl", results), Module: "nuclei"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scan("scan-msg-1", redirect)
+	runScanImport(scanImport{ScanID: "scan-msg-1"})
+	if len(posts) != 0 {
+		t.Fatalf("a scan that still runs: %q", posts)
+	}
+	writeScanFile(t, "scan-msg-1", "nuclei-results.jsonl", redirect+banner+env)
+	runScanImport(scanImport{ScanID: "scan-msg-1", Finished: true})
+	want := "**2 new findings, medium and up:** nuclei acme.com\n" +
+		"• high: Exposed .env, app.acme.com <https://autoar.example.com/findings?id=3>\n" +
+		"• medium: Open redirect, www.acme.com <https://autoar.example.com/findings?id=1>\n" +
+		"Scan: <https://autoar.example.com/scans/scan-msg-1>"
+	if len(posts) != 1 || posts[0] != want {
+		t.Fatalf("got %q\nwant %q", posts, want)
+	}
+
+	scan("scan-msg-2", redirect+banner+env)
+	runScanImport(scanImport{ScanID: "scan-msg-2", Finished: true})
+	t.Setenv("WEBHOOK_FINDINGS", "")
+	scan("scan-msg-3", hit("SQL injection", "critical", "shop.acme.com"))
+	runScanImport(scanImport{ScanID: "scan-msg-3", Finished: true})
+	if len(posts) != 1 {
+		t.Fatalf("nothing new, or no webhook: %q", posts[1:])
 	}
 }
 
