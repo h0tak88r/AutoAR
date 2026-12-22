@@ -338,22 +338,6 @@ func FoundSecretOnHost(host, secret string) (same *FoundSecret, err error) {
 	return same, err
 }
 
-// FoundSecretOpens reports whether this value is already known to open
-// something, on whatever host it was found.
-func FoundSecretOpens(secret string) (known bool, err error) {
-	c, err := foundSecretDB()
-	if err != nil {
-		return false, err
-	}
-	err = c.query(`SELECT COUNT(*) FROM found_secrets WHERE secret = ? AND status IN (?, ?)`, func(r rowScanner) error {
-		n := 0
-		err := r.Scan(&n)
-		known = n > 0
-		return err
-	}, strings.TrimSpace(secret), SecretValid, SecretReported)
-	return known, err
-}
-
 // FoundSecretEdit is a partial update; nil fields are left alone.
 type FoundSecretEdit struct {
 	Name      *string

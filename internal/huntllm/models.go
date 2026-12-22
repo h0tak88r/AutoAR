@@ -13,8 +13,8 @@ import (
 
 // Settings keys for the models the engine's agents run on.
 const (
-	PlannerModelEnv    = "HUNT_PLANNER_MODEL"    // goals, planner, chat
-	BrainstormModelEnv = "HUNT_BRAINSTORM_MODEL" // hypotheses
+	PlannerModelEnv    = "HUNT_PLANNER_MODEL"    // goals, planner
+	BrainstormModelEnv = "HUNT_BRAINSTORM_MODEL" // the background Dreamer
 	WorkerModelEnv     = "HUNT_WORKER_MODEL"     // every other agent
 
 	// PlanMaxCallsEnv caps the calls one hunt's planning may make on the Claude

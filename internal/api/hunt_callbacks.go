@@ -61,6 +61,7 @@ var (
 func registerHuntCallbackRoutes(r *gin.Engine) {
 	g := r.Group(huntengine.CallbacksPath, huntEngineTokenOnly)
 	g.POST("", huntCreateCallback)
+	g.GET("", huntUnreadCallbacks)
 	g.GET("/:id", huntReadCallback)
 }
 
@@ -109,6 +110,22 @@ func huntReadCallback(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, huntCallbackView(cb, publicOrigin()))
+}
+
+// huntUnreadCallbacks is what the engine asks for while a hunt runs: a late hit is
+// news for it.
+func huntUnreadCallbacks(c *gin.Context) {
+	list, err := db.UnreadHuntCallbacks(c.Query("owner"))
+	if err != nil {
+		log.Printf("[hunt-callback] new hits: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "AutoAR could not read the addresses."})
+		return
+	}
+	out, base := make([]gin.H, 0, len(list)), publicOrigin()
+	for _, cb := range list {
+		out = append(out, huntCallbackView(cb, base))
+	}
+	c.JSON(http.StatusOK, gin.H{"callbacks": out})
 }
 
 func huntCallbackView(cb db.HuntCallback, base string) gin.H {

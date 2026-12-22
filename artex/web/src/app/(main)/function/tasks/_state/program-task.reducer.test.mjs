@@ -9,6 +9,7 @@ const detail = {
   in_scope: ["a.example.com", "b.example.com"],
   out_of_scope: [],
   policy_notes: [],
+  limits: ["No load tests.", "Own accounts only."],
 };
 const run = (...actions) => actions.reduce(programTaskReducer, initialProgramTaskState);
 const chosen = [
@@ -31,6 +32,7 @@ test("every asset is ticked at first and sent as an empty list", () => {
     handle: "acme",
     targets: [],
     instructions: "",
+    limits: ["No load tests.", "Own accounts only."],
     test_account_ids: [],
     workers: 0,
     timeout_minutes: 0,
@@ -42,6 +44,15 @@ test("a blind hunt stays blind when another program is chosen", () => {
   const state = run(...chosen, { type: "blindTicked", ticked: true });
   assert.equal(programTaskInput(state).input.blind, true);
   assert.equal(programTaskReducer(state, { type: "programChosen", program }).blind, true);
+});
+
+test("the standard limits are sent until somebody edits them, none included", () => {
+  const typed = (value) => run(...chosen, { type: "fieldChanged", field: "limits", value });
+  const edited = typed(" No load tests. \n\nNo requests at night.\n");
+  assert.deepEqual(programTaskInput(edited).input.limits, ["No load tests.", "No requests at night."]);
+  assert.deepEqual(programTaskInput(typed("")).input.limits, []);
+  const other = programTaskReducer(edited, { type: "programChosen", program: { ...program, handle: "other" } });
+  assert.equal(other.limits, edited.limits);
 });
 
 test("only the ticked assets are sent, and none ticked never becomes all", () => {

@@ -1737,10 +1737,10 @@
 
  // Models of the hunt engine's agents — appended under the provider rows.
  const HUNT_MODELS = {
- hunt_planner_model: ['Planner', 'Sets the goals, plans each step and answers in chat.'],
+ hunt_planner_model: ['Planner', 'Sets the goals and plans each step.'],
  hunt_brainstorm_model: ['Brainstormer', 'Comes up with new ideas to test.'],
- hunt_worker_model: ['Workers', 'Every other agent: testing, checking and writing up.'],
- hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit; your chat does not count.'],
+ hunt_worker_model: ['Workers', 'Every other agent: testing, writing up and chat.'],
+ hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit.'],
  };
  function renderHuntModels(host, models) {
  const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);

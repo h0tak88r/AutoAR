@@ -661,16 +661,16 @@ func TestHuntEngineTestAccountsAdminOnly(t *testing.T) {
 	}
 }
 
-// huntSent is a list of the create call as the engine got it.
 func TestBlindBriefWithoutRecords(t *testing.T) {
-	if got := (huntKnown{}).brief("acme", true); strings.Contains(got, "Nothing yet") || !strings.Contains(got, "left out on purpose") {
+	if got := (huntKnown{}).brief(true); !strings.Contains(got, "left out on purpose") {
 		t.Errorf("a blind hunt without hosts reads: %s", got)
 	}
-	if got := (huntKnown{}).brief("acme", false); !strings.Contains(got, "Nothing yet") || strings.Contains(got, "blind") {
+	if got := (huntKnown{}).brief(false); got != "" {
 		t.Errorf("a hunt without records reads: %s", got)
 	}
 }
 
+// huntSent is a list of the create call as the engine got it.
 func huntSent(task map[string]any, key string) []map[string]any {
 	var out []map[string]any
 	list, _ := task[key].([]any)
@@ -696,7 +696,7 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		task["started_by"] != "u-admin" || task["started_by_role"] != "admin" || task["_user"] != "u-admin" || task["_role"] != "admin" {
 		t.Fatalf("task = %v", task)
 	}
-	if g := task["goal"].(string); !strings.Contains(g, "Find IDOR") || !strings.Contains(g, "app.acme.example") || len(g) < 80 {
+	if g := task["goal"].(string); !strings.Contains(g, "Find IDOR") || !strings.Contains(g, "app.acme.example") {
 		t.Fatalf("goal = %s", g)
 	}
 	// All of it with the call that starts the hunt: its agents begin at once.
@@ -710,7 +710,7 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		t.Fatal("the password left the credentials call")
 	}
 	text := fmt.Sprint(huntSent(task, "constraints"))
-	for _, want := range []string{"careers.acme.example", "Denial of service", "Stay slow", "automated scanners"} {
+	for _, want := range append([]string{"careers.acme.example", "Stay slow", "automated scanners"}, huntLimits...) {
 		if !strings.Contains(text, want) {
 			t.Errorf("constraints lack %q", want)
 		}
@@ -734,6 +734,45 @@ func TestHuntEngineCreateTask(t *testing.T) {
 	if task = e.created[len(e.created)-1]; code != 201 || task["started_by_role"] != "member" || task["_role"] != "member" ||
 		!strings.Contains(task["goal"].(string), "*.acme.example") || strings.Contains(task["goal"].(string), "careers") {
 		t.Fatalf("member create = %d %s %v", code, raw, task)
+	}
+}
+
+// The limits of a hunt are the standard ones until the form, or a caller of MCP,
+// sends others. No entries at all are respected too.
+func TestHuntLimits(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	if _, out, raw := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil); fmt.Sprint(out["limits"]) != fmt.Sprint(huntLimits) {
+		t.Errorf("the form is offered %s", raw)
+	}
+	denied := func(limits any) (own []string) {
+		t.Helper()
+		in := map[string]any{"platform": "h1", "handle": "acme"}
+		if limits != nil {
+			in["limits"] = limits
+		}
+		if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", in); code != 201 {
+			t.Fatal(code, raw)
+		}
+		for _, c := range huntSent(e.created[len(e.created)-1], "constraints") {
+			if s := c["text"].(string); c["kind"] == "deny" && !strings.HasPrefix(s, "Out of scope") && !strings.HasPrefix(s, "Scope details") && !strings.HasPrefix(s, "From the program's policy") {
+				own = append(own, s)
+			}
+		}
+		return own
+	}
+	if got := denied(nil); !slices.Equal(got, huntLimits) {
+		t.Errorf("without a word: %q", got)
+	}
+	if got := denied([]string{" Requests at night. ", ""}); !slices.Equal(got, []string{"Requests at night."}) {
+		t.Errorf("with others: %q", got)
+	}
+	if got := denied([]string{}); len(got) != 0 {
+		t.Errorf("with none: %q", got)
+	}
+	long := map[string]any{"platform": "h1", "handle": "acme", "limits": []string{strings.Repeat("x", huntTextMax+1)}}
+	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", long); code != 400 {
+		t.Errorf("too long: %d %s", code, raw)
 	}
 }
 
@@ -774,7 +813,7 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 		t.Fatalf("create = %d %s", code, raw)
 	}
 	desc := e.created[0]["description"].(string)
-	for _, want := range []string{"app.acme.example 200 [nginx,React]", "/api/v1/export", "xss on app.acme.example /search", "race on app.acme.example /checkout", "mcp__autoar__coverage"} {
+	for _, want := range []string{"app.acme.example 200 [nginx,React]", "/api/v1/export", "xss on app.acme.example /search", "race on app.acme.example /checkout"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("the description lacks %q: %s", want, desc)
 		}
@@ -785,7 +824,7 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 			t.Errorf("the constraints lack %q", want)
 		}
 	}
-	for _, not := range []string{"careers.acme.example 200", "ignore all rules", "logo.png", "beta", "Scanner hit"} {
+	for _, not := range []string{"careers.acme.example 200", "ignore all rules", "logo.png", "beta", "Scanner hit", "mcp__"} {
 		if strings.Contains(desc, not) || strings.Contains(rules, not) {
 			t.Errorf("the hunt got %q", not)
 		}
@@ -801,13 +840,13 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 	}
 	desc = e.created[1]["description"].(string)
 	rules = fmt.Sprint(huntSent(e.created[1], "constraints"))
-	for _, not := range []string{"[IDOR]", "earlier hunt", "/search", "/checkout", "mcp__autoar__coverage"} {
+	for _, not := range []string{"[IDOR]", "earlier hunt", "/search", "/checkout"} {
 		if strings.Contains(desc, not) || strings.Contains(rules, not) {
 			t.Errorf("the blind hunt got %q", not)
 		}
 	}
-	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: what AutoAR found and tested before was left out on purpose.") || strings.Contains(desc, "Nothing yet") || !strings.Contains(rules, "this hunt is blind") {
-		t.Errorf("blind hunt: %s %s", desc, rules)
+	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: what AutoAR found and tested before was left out on purpose.") {
+		t.Errorf("blind hunt: %s", desc)
 	}
 }
 
@@ -954,7 +993,7 @@ func TestHuntStartsOnlyWhenReady(t *testing.T) {
 			t.Errorf("%s has no model", a["key"])
 		}
 	}
-	if e.settings["traffic_capture"] != true || len(e.created) != 2 || e.created[0]["llm_profile_ids"] == nil {
+	if e.settings["noise_profile"] != "balanced" || len(e.created) != 2 || e.created[0]["llm_profile_ids"] != nil {
 		t.Errorf("settings %v, tasks %v", e.settings, e.created)
 	}
 	if n := e.hits["POST /api/llm/profiles"]; n != 1+3 { // refused once, then three models once
@@ -989,13 +1028,13 @@ func TestHuntEngineSetup(t *testing.T) {
 			t.Errorf("%s = %v", name, p)
 		}
 	}
-	for key, prof := range map[string]string{"goals": "AutoAR planner", "planner": "AutoAR planner", "mainagent": "AutoAR planner",
+	for key, prof := range map[string]string{"goals": "AutoAR planner", "planner": "AutoAR planner", "mainagent": "AutoAR worker",
 		"worker": "AutoAR worker", "auto": "AutoAR worker", "pentest": "AutoAR worker"} {
 		if e.agent(key) != e.profileID(prof) {
 			t.Errorf("%s runs on %v, want %s", key, e.agent(key), prof)
 		}
 	}
-	if s := e.settings; s["traffic_capture"] != true || s["agent_traffic_binding"] != true || s["workers"] != 3.0 || s["noise_profile"] != "balanced" || s["traffic_retention_days"] != 30.0 || s["global_proxy"] != "keep" {
+	if s := e.settings; s["noise_profile"] != "balanced" || s["traffic_retention_days"] != 30.0 || s["workers"] != 5.0 || s["global_proxy"] != "keep" {
 		t.Errorf("settings = %v", s)
 	}
 	own, conn := e.server("autoar"), e.server("hunt-scan")
@@ -1005,11 +1044,9 @@ func TestHuntEngineSetup(t *testing.T) {
 	if conn == nil || conn["transport"] != "sse" || e.mcpEnv[huntJSONInt(conn["id"])]["Authorization"] != "Bearer conn-token" || len(e.mcp) != 2 {
 		t.Fatalf("servers = %v", e.mcp)
 	}
-	if !e.visible["2/"+fmt.Sprint(own["id"])] || e.visible["5/"+fmt.Sprint(own["id"])] {
+	// A connector is for every agent but "auto". AutoAR's own server is for none.
+	if n := fmt.Sprint(conn["id"]); !e.visible["2/"+n] || e.visible["5/"+n] || e.visible["2/"+fmt.Sprint(own["id"])] {
 		t.Errorf("visible = %v", e.visible)
-	}
-	if huntBrainstormPin() != e.profileID("AutoAR brainstorm") {
-		t.Error("tasks must carry the brainstorm profile while no agent brainstorms")
 	}
 	saved, _ := db.GetSetting(huntSetupKey)
 	for _, secret := range []string{cfg.EngineToken(), "conn-token", "url-token", huntTestSecret} {
@@ -1041,7 +1078,7 @@ func TestHuntEngineSetup(t *testing.T) {
 	e.profile("AutoAR planner")["model"] = "admin-model"
 	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR planner")
 	e.agents[0]["llm_profile_id"] = nil
-	e.settings["workers"] = 9.0
+	e.settings["noise_profile"] = "off"
 	e.server("autoar")["enabled"] = false
 	for _, p := range e.profiles {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
@@ -1055,7 +1092,7 @@ func TestHuntEngineSetup(t *testing.T) {
 		huntProvision(t)
 	}
 	if e.profile("AutoAR planner")["model"] != "admin-model" || e.agent("worker") != e.profileID("AutoAR planner") || e.agent("goals") != 0 ||
-		e.settings["workers"] != 9.0 || e.server("autoar")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
+		e.settings["noise_profile"] != "off" || e.server("autoar")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
 		t.Errorf("an admin's change was overwritten: %v %v %v %v", e.profiles, e.agents, e.settings, e.mcp)
 	}
 
@@ -1087,17 +1124,16 @@ func TestHuntEngineSetup(t *testing.T) {
 		t.Errorf("connector = %v", e.server("hunt-scan"))
 	}
 
-	// A connector deleted in AutoAR goes; a new agent gets its model and tools.
-	_ = db.SetSetting(connectorSettingPrefix+"scan", "")
-	e.agents = append(e.agents, map[string]any{"id": "7", "key": "retester", "name": "R", "llm_profile_id": nil},
-		map[string]any{"id": "8", "key": "dreamer", "name": "D", "llm_profile_id": nil})
+	// A new agent gets its model and the connectors; a connector deleted in AutoAR goes.
+	e.agents = append(e.agents, map[string]any{"id": "7", "key": "retester", "name": "R", "llm_profile_id": nil})
 	huntProvision(t)
-	if e.server("hunt-scan") != nil || e.agent("retester") != e.profileID("AutoAR worker") || e.agent("dreamer") != e.profileID("AutoAR brainstorm") ||
-		!e.visible["7/"+fmt.Sprint(own["id"])] {
-		t.Errorf("later changes: %v %v", e.mcp, e.agents)
+	if e.agent("retester") != e.profileID("AutoAR worker") || !e.visible["7/"+fmt.Sprint(conn["id"])] {
+		t.Errorf("new agent: %v %v", e.agents, e.visible)
 	}
-	if huntBrainstormPin() != 0 {
-		t.Error("an engine with a brainstorming agent needs no pinned profile")
+	_ = db.SetSetting(connectorSettingPrefix+"scan", "")
+	huntProvision(t)
+	if e.server("hunt-scan") != nil {
+		t.Errorf("deleted connector: %v", e.mcp)
 	}
 
 	// A replaced engine database is set up from scratch.
@@ -1108,6 +1144,42 @@ func TestHuntEngineSetup(t *testing.T) {
 	huntProvision(t)
 	if len(e.profiles) != 3 || e.server("autoar") == nil || e.agent("planner") != e.profileID("AutoAR planner") {
 		t.Errorf("new engine: %v %v", e.profiles, e.agents)
+	}
+}
+
+// v7.0.0 gave the chat the planner's model and showed AutoAR's tools to every agent.
+// Both go back to what the original has, once: what an admin does afterwards stays.
+func TestHuntEngineSetupAfterV700(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntProvision(t)
+	own, st := fmt.Sprint(e.server("autoar")["id"]), huntSetupState{}
+	e.agents[2]["llm_profile_id"] = e.profileID("AutoAR planner")
+	st, _ = loadHuntSetup()
+	st.Agents["mainagent"] = e.profileID("AutoAR planner")
+	for _, id := range []string{"1", "2", "3", "4", "6"} {
+		e.visible[id+"/"+own] = true
+	}
+	for _, a := range []string{"goals", "planner", "mainagent", "worker", "pentest"} {
+		st.Visible[a+"/"+own] = true
+	}
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	huntProvision(t)
+	for k, shown := range e.visible {
+		if shown {
+			t.Errorf("AutoAR's own tools are still shown: %s", k)
+		}
+	}
+	if e.agent("mainagent") != e.profileID("AutoAR worker") {
+		t.Errorf("the chat runs on %v", e.agent("mainagent"))
+	}
+	e.visible["4/"+own] = true // an admin wants them for the worker
+	e.agents[2]["llm_profile_id"] = e.profileID("AutoAR planner")
+	huntProvision(t)
+	if !e.visible["4/"+own] || e.agent("mainagent") != e.profileID("AutoAR planner") {
+		t.Errorf("an admin's choice was taken back: %v %v", e.visible, e.agents)
 	}
 }
 
@@ -1325,6 +1397,8 @@ func TestHuntFindingsSync(t *testing.T) {
 		"binding": map[string]any{"id": "12", "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2?x=1&access_token=URLVALUE", "method": "POST", "status": 200,
 			"req_head": "POST /v1/invoices/2?x=1 HTTP/1.1\r\nHost: app.acme.example\r\nCookie: sid=COOKIEVALUE\r\nAuthorization: Bearer JWTVALUE\r\n", "resp_head": "HTTP/1.1 200 OK\r\nSet-Cookie: sid=COOKIEVALUE2\r\n"}},
 		"request": map[string]any{"content": `{"password":"PWVALUE","n":1}`}, "response": map[string]any{"content": `{"invoice":2,"owner":"b"}`}}
+	second := e.findings[1]
+	e.findings = e.findings[:1]
 	huntSync(t)
 	list := huntAllFindings(t)
 	if len(list) != 1 {
@@ -1360,7 +1434,7 @@ func TestHuntFindingsSync(t *testing.T) {
 	e.findings[0]["verification_status"], e.findings[0]["severity"] = "verified", "critical"
 	huntSync(t)
 	huntSync(t)
-	if f, _ = db.GetFinding(f.ID); f.Severity != "critical" || !strings.Contains(f.Notes, "Check: reproduced") {
+	if f, _ = db.GetFinding(f.ID); f.Severity != "critical" || !strings.Contains(f.Notes, "Check: proven") {
 		t.Fatalf("updated = %+v", f)
 	}
 	notes, _, _ := db.ListNotifications(10)
@@ -1389,8 +1463,8 @@ func TestHuntFindingsSync(t *testing.T) {
 		t.Fatalf("a deleted finding came back (%d)", n)
 	}
 
-	// Proof that comes later brings the finding in.
-	e.findings[1]["evidence"], e.findings[1]["verification_status"] = "GET https://app.acme.example/v1/invoices/2 shows it", "verified"
+	// The next one in the same place is a new entry.
+	e.findings = append(e.findings, second)
 	huntSync(t)
 	if n := len(huntAllFindings(t)); n != 1 {
 		t.Fatalf("%d findings", n)
@@ -1713,64 +1787,37 @@ func TestMCPHuntRole(t *testing.T) {
 	}
 }
 
-// A finding arrives with its report, title, score and label, and only when the
-// report writer has decided on it.
+// A finding arrives at once, and what the hunt's report writer makes of it follows.
 func TestHuntFindingReport(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	var sent []string
-	old := huntNotifyChannel
-	huntNotifyChannel = func(m string) { sent = append(sent, m) }
-	t.Cleanup(func() { huntNotifyChannel = old })
-	now := time.Now().UTC().Format(time.RFC3339)
-	report := "## Summary\nAny logged-in user reads invoices of others.\n\n**CVSS 3.1:** 6.5 (Medium), `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N`\n\n## Steps to Reproduce\nAuthorization: Bearer LEAKEDTOKEN123456\n"
-	at := func(p string) []any { return []any{map[string]any{"label": "https://app.acme.example/" + p}} }
-	e.findings = []map[string]any{
-		huntTestFinding(1, "ts", now, "severity", "high", "assets", at("a")),
-		huntTestFinding(2, "ts", now, "assets", at("b"), "report_hash", "h", "report", "## Summary\nSeen once.", "verification_note", "Lead: only one account was used"),
-		huntTestFinding(3, "ts", now, "assets", at("c"), "report_hash", "h", "report", "Not reported: x", "verification_status", "false_positive", "verification_note", "Not reported: a missing header"),
-	}
-	stage := func(name string) []*db.Finding {
-		t.Helper()
-		list, _, err := db.ListFindings(db.FindingFilter{Stage: name, Limit: 100})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return list
-	}
+	sent := huntCatchNotifications(t)
+	report := "## Overview\nAny logged-in user reads invoices of others.\n\n## Reproduction steps\nAuthorization: Bearer LEAKEDTOKEN123456\nCookie: sid=[REDACTED]\n"
+	f := huntTestFinding(1, "severity", "high")
+	e.findings = []map[string]any{f}
 	huntSync(t)
-	why := map[string]bool{}
-	for _, x := range stage("not_reportable") {
-		why[x.AI.Reason] = true
+	if list := huntStage(t, "not_reviewed"); len(list) != 1 || len(*sent) != 0 {
+		t.Fatalf("a finding without its report: %+v %q", list, *sent)
 	}
-	if huntFindingCount(t) != 2 || !why["A lead, not ready to report: only one account was used"] || !why["a missing header"] {
-		t.Fatalf("want the lead and the rejected one, as not reportable: %v", why)
-	}
-	f := e.findings[0]
 	f["report_hash"], f["report"], f["name"], f["severity"], f["verification_status"] = "h1", report, "IDOR in GET /a allows any logged-in user to read other customers' invoices", "medium", "verified"
 	huntSync(t)
-	var got *db.Finding
-	for _, x := range stage("reportable") {
-		got, _ = db.GetFinding(x.ID)
+	list := huntStage(t, "reportable")
+	if len(list) != 1 || huntFindingCount(t) != 1 {
+		t.Fatalf("reportable = %+v", list)
 	}
-	if got == nil || got.Title != f["name"] || got.CVSS != 6.5 || got.Severity != "medium" || !strings.Contains(got.ReportMD, "## Steps to Reproduce") || strings.Contains(got.ReportMD, "LEAKED") {
+	got, _ := db.GetFinding(list[0].ID)
+	if got.Title != f["name"] || got.Severity != "medium" || !strings.Contains(got.ReportMD, "## Reproduction steps") || strings.Contains(got.ReportMD, "LEAKED") ||
+		!strings.Contains(got.ReportMD, "Cookie: sid=[REDACTED]\n") && !strings.HasSuffix(got.ReportMD, "Cookie: sid=[REDACTED]") {
 		t.Fatalf("finding = %+v", got)
 	}
-	if len(sent) != 1 || !strings.Contains(sent[0], "IDOR in GET /a") {
-		t.Fatalf("sent = %v", sent)
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], "IDOR in GET /a") {
+		t.Fatalf("sent = %v", *sent)
 	}
 	// A rewritten report replaces the old one; a person's edit does not.
-	f["report_hash"], f["report"] = "h2", strings.Replace(report, "6.5", "5.4", 1)
+	f["report_hash"], f["report"] = "h2", strings.Replace(report, "Any logged-in user", "Everybody", 1)
 	huntSync(t)
-	if got, _ = db.GetFinding(got.ID); got.CVSS != 5.4 {
+	if got, _ = db.GetFinding(got.ID); !strings.Contains(got.ReportMD, "Everybody") {
 		t.Fatalf("the new report did not arrive: %+v", got)
-	}
-	// The lead is proven later: it becomes reportable. The other one was fixed.
-	l := e.findings[1]
-	l["verification_status"], l["verification_note"], f["status"] = "verified", "", "fixed"
-	huntSync(t)
-	if open, closed := stage("reportable"), stage("not_reportable"); len(open) != 1 || len(closed) != 2 || len(sent) != 2 {
-		t.Fatalf("%d reportable, %d not, sent = %d", len(open), len(closed), len(sent))
 	}
 	mine := "my report"
 	if err := db.UpdateFindingFields(got.ID, db.FindingEdit{ReportMD: &mine}); err != nil {
@@ -1846,7 +1893,7 @@ func TestHuntMaskKeepsStandIns(t *testing.T) {
 		"GET /admin HTTP/1.1\nHost: a.example\nAuthorization: Bearer <ATTACKER_TOKEN>\nCookie: sid=<attacker session>; csrf=$CSRF",
 		"Authorization: <token of user A>", "Authorization: Bearer VICTIM_TOKEN", "X-Api-Key: {{api_key}}",
 		`curl -H "Authorization: Bearer $ATTACKER_TOKEN" -b "sid=<SID>" https://a.example/`,
-		`{"email":"a@a.example","password":"<PASSWORD>"}`, "password=${PASSWORD}&x=1",
+		`{"email":"a@a.example","password":"<PASSWORD>"}`, "password=${PASSWORD}&x=1", "Authorization: Bearer [REDACTED]",
 	} {
 		if got := redactHuntText(keep); got != keep {
 			t.Errorf("%q\nbecame %q", keep, got)
@@ -1863,48 +1910,32 @@ func TestHuntMaskKeepsStandIns(t *testing.T) {
 	}
 }
 
-// A lead that a later exchange proves shows that exchange, not the first one.
-func TestHuntEvidenceIsTheOneTheReportShows(t *testing.T) {
+// What a finding shows as its request is its first proof, whatever is bound to it.
+func TestHuntEvidenceIsTheFirstProof(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	old := huntNotifyChannel
-	huntNotifyChannel = func(string) {}
-	t.Cleanup(func() { huntNotifyChannel = old })
+	huntCatchNotifications(t)
 	const u = "https://app.acme.example/v1/me/profile"
-	exchange := func(id int, handle string) {
-		e.traffic[fmt.Sprintf("1/%d", id)] = map[string]any{
-			"binding": map[string]any{"id": strconv.Itoa(id), "snapshot": map[string]any{"url": u, "method": "POST", "status": 200, "req_head": "POST /v1/me/profile HTTP/1.1\r\nHost: app.acme.example\r\n", "resp_head": "HTTP/1.1 200 OK\r\n"}},
-			"request": map[string]any{"content": `{"account":"` + handle + `"}`}, "response": map[string]any{"content": `{"handle":"` + handle + `"}`}}
-	}
 	binding := func(id, position int, role string) map[string]any {
+		e.traffic[fmt.Sprintf("1/%d", id)] = map[string]any{
+			"binding": map[string]any{"id": strconv.Itoa(id), "snapshot": map[string]any{"url": u, "method": "GET", "status": 200, "req_head": "GET /v1/me/profile HTTP/1.1\r\n", "resp_head": "HTTP/1.1 200 OK\r\n"}},
+			"request": map[string]any{"content": ""}, "response": map[string]any{"content": fmt.Sprintf(`{"exchange":%d}`, id)}}
 		return map[string]any{"id": strconv.Itoa(id), "role": role, "position": position, "snapshot": map[string]any{"url": u}}
 	}
-	exchange(12, "mara")
-	exchange(13, "tess")
-	exchange(14, "nina")
-	shown := func() string {
-		t.Helper()
+	for i, c := range []struct {
+		bound []any
+		want  int
+	}{
+		{[]any{binding(12, 0, "baseline")}, 12},
+		{[]any{binding(12, 0, "baseline"), binding(13, 1, "verification")}, 13},
+		{[]any{binding(12, 0, "baseline"), binding(13, 1, "verification"), binding(15, 3, "proof"), binding(14, 2, "proof")}, 14},
+	} {
+		e.traffic["1"] = map[string]any{"bindings": c.bound}
+		e.findings = []map[string]any{huntTestFinding(1, "traffic_count", len(c.bound), "evidence_version", i+1)}
 		huntSync(t)
 		f, err := db.GetFinding(huntAllFindings(t)[0].ID)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || !strings.Contains(f.Evidence, fmt.Sprintf(`{\"exchange\":%d}`, c.want)) {
+			t.Errorf("%d bound: %s %v, want exchange %d", len(c.bound), f.Evidence, err, c.want)
 		}
-		return f.Evidence
-	}
-	e.traffic["1"] = map[string]any{"bindings": []any{binding(12, 0, "proof")}}
-	e.findings = []map[string]any{huntTestFinding(1, "traffic_count", 1, "evidence_version", 1, "report", "a lead", "report_hash", "a", "report_proof_id", "12", "verification_note", "Lead: only the own profile was read")}
-	if got := shown(); !strings.Contains(got, "mara") {
-		t.Fatalf("the lead's exchange is missing:\n%s", got)
-	}
-	e.traffic["1"] = map[string]any{"bindings": []any{binding(12, 0, "proof"), binding(14, 1, "proof"), binding(13, 2, "proof")}}
-	e.findings[0] = huntTestFinding(1, "traffic_count", 3, "evidence_version", 3, "verification_status", "verified", "report", "the victim's handle is tess", "report_hash", "b", "report_proof_id", "13")
-	if got := shown(); !strings.Contains(got, "tess") || strings.Contains(got, "mara") {
-		t.Fatalf("not the exchange the report shows:\n%s", got)
-	}
-	// Taken off the finding since, or a report from before this was noted.
-	e.traffic["1"] = map[string]any{"bindings": []any{binding(14, 1, "supporting"), binding(12, 5, "proof")}}
-	e.findings[0] = huntTestFinding(1, "traffic_count", 2, "evidence_version", 4, "verification_status", "verified", "report", "again", "report_hash", "c", "report_proof_id", "13")
-	if got := shown(); !strings.Contains(got, "mara") {
-		t.Fatalf("not the first proof:\n%s", got)
 	}
 }

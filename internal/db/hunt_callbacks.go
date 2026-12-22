@@ -60,8 +60,9 @@ type HuntCallback struct {
 	// outside, the hunt's own; each oldest first.
 	Hits []HuntCallbackHit `json:"hits"`
 
-	own    []string // the addresses the engine's own requests come from
-	readTo int64    // the last hit the hunt has read
+	own     []string // the addresses the engine's own requests come from
+	readTo  int64    // the last hit the hunt has read
+	lastHit int64    // the last hit of Hits
 }
 
 // HuntCallbackHit is one request that arrived.
@@ -267,16 +268,37 @@ func ReadHuntCallback(id, owner string) (cb HuntCallback, ok bool, err error) {
 	if err != nil {
 		return cb, false, err
 	}
-	last, err := huntCallbackHits(c, &cb, 0)
-	if err == nil && last > cb.readTo {
-		err = c.exec(`UPDATE hunt_callbacks SET read_to = ? WHERE id = ?`, last, id)
+	if err = huntCallbackHits(c, &cb, 0); err == nil {
+		err = cb.noteRead(c)
 	}
 	return cb, err == nil, err
 }
 
-// huntCallbackHits adds the hits after the given one to cb and returns the last.
-func huntCallbackHits(c triageConn, cb *HuntCallback, after int64) (last int64, err error) {
-	return last, c.query(`SELECT id, data, own FROM hunt_callback_hits WHERE callback_id = ? AND id > ?
+// UnreadHuntCallbacks returns the addresses of a hunt that something from outside
+// arrived at since it last looked, with their new hits, which count as read then.
+func UnreadHuntCallbacks(owner string) ([]HuntCallback, error) {
+	c, err := huntCallbackDB()
+	if err != nil {
+		return nil, err
+	}
+	list, err := huntCallbacksWhere(c, true, `owner = ? AND EXISTS (SELECT 1 FROM hunt_callback_hits h
+		WHERE h.callback_id = hunt_callbacks.id AND h.own = 0 AND h.id > read_to) ORDER BY created_at, id`, owner)
+	for i := 0; err == nil && i < len(list); i++ {
+		err = list[i].noteRead(c)
+	}
+	return list, err
+}
+
+func (cb HuntCallback) noteRead(c triageConn) error {
+	if cb.lastHit <= cb.readTo {
+		return nil
+	}
+	return c.exec(`UPDATE hunt_callbacks SET read_to = ? WHERE id = ?`, cb.lastHit, cb.ID)
+}
+
+// huntCallbackHits adds the hits after the given one to cb.
+func huntCallbackHits(c triageConn, cb *HuntCallback, after int64) error {
+	return c.query(`SELECT id, data, own FROM hunt_callback_hits WHERE callback_id = ? AND id > ?
 		ORDER BY own, CASE kind WHEN 'page' THEN 0 ELSE 1 END, id`, func(r rowScanner) error {
 		var id int64
 		var data string
@@ -284,7 +306,7 @@ func huntCallbackHits(c triageConn, cb *HuntCallback, after int64) (last int64, 
 		if err := r.Scan(&id, &data, &own); err != nil {
 			return err
 		}
-		last = max(last, id)
+		cb.lastHit = max(cb.lastHit, id)
 		var h HuntCallbackHit
 		if err := json.Unmarshal([]byte(data), &h); err != nil {
 			return err
@@ -352,7 +374,7 @@ func huntCallbacksWhere(c triageConn, unread bool, where string, args ...any) ([
 		if unread {
 			after = list[i].readTo
 		}
-		if _, err := huntCallbackHits(c, &list[i], after); err != nil {
+		if err := huntCallbackHits(c, &list[i], after); err != nil {
 			return nil, err
 		}
 	}
