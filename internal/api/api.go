@@ -949,6 +949,7 @@ func SetupAPI() *gin.Engine {
 		// System & Templates
 		apiGroup.GET("/system/metrics", apiGetSystemMetrics)
 		apiGroup.GET("/system/limits", requireAdmin(), apiGetRuntimeLimits)
+		apiGroup.GET("/system/heap", requireAdmin(), apiHeapProfile)
 		apiGroup.GET("/nuclei/templates", apiListNucleiTemplates)
 		// Security Lab — JWT HMAC secret brute-force (client-side analyzer calls this)
 		apiGroup.POST("/jwt/brute", apiJWTBrute)

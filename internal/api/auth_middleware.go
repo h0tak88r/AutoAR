@@ -134,6 +134,7 @@ var memberAdminOnlyPrefixes = []string{
 	"/api/ai/usage",
 	"/api/health/detailed",
 	"/api/system/limits",
+	"/api/system/heap", // memory profile of the API process
 	"/api/notifications/test",
 	"/api/money",
 	"/api/credentials",

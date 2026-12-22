@@ -25,6 +25,9 @@ import (
 func StartAPI() error {
 	fmt.Println("Starting AutoAR API Server...")
 
+	// Before .env is loaded: Go reads GOMEMLIMIT only from the real environment.
+	api.LimitMemory()
+
 	// Load .env file if it exists
 	if err := envloader.LoadEnv(); err != nil {
 		log.Printf("[WARN] Failed to load .env file: %v", err)
