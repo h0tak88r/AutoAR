@@ -95,3 +95,56 @@ WHERE n.kind='intent' AND n.state='paused' ORDER BY q.id LIMIT 200`, prefix)
 	}
 	return out, rows.Err()
 }
+
+// LeakedSecret is a key, token or password a target leaked.
+type LeakedSecret struct {
+	ID       int64  `json:"id"`
+	TaskID   int64  `json:"task_id"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Location string `json:"location"`
+	Login    string `json:"login"`
+	Secret   string `json:"secret"`
+	Note     string `json:"note"`
+}
+
+// RecordLeakedSecret stores one, encrypted like the test accounts' passwords.
+func (d *DB) RecordLeakedSecret(ctx context.Context, in LeakedSecret) error {
+	sealed, err := sealSecret(colLeaked, in.Secret)
+	if err != nil {
+		return err
+	}
+	_, err = d.ExecContext(ctx, `INSERT INTO leaked_secrets(task_id,kind,name,location,login,secret,note) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		in.TaskID, in.Kind, in.Name, in.Location, in.Login, sealed, in.Note)
+	return err
+}
+
+// LeakedSecrets returns those after the one with id after, and the id to
+// continue from, like CoverageUpdates: only the ones older than age.
+func (d *DB) LeakedSecrets(ctx context.Context, after int64, age time.Duration, limit int) ([]LeakedSecret, int64, error) {
+	var last int64
+	if err := d.QueryRowContext(ctx, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM leaked_secrets_id_seq`).Scan(&last); err != nil {
+		return nil, 0, err
+	}
+	if after > last || after < 0 {
+		after = 0
+	}
+	rows, err := d.QueryContext(ctx, `SELECT id,task_id,kind,name,location,login,secret,note FROM leaked_secrets
+WHERE id>$1 AND created_at <= now()-make_interval(secs => $2) ORDER BY id LIMIT $3`, after, age.Seconds(), limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []LeakedSecret{}
+	for rows.Next() {
+		var l LeakedSecret
+		if err := rows.Scan(&l.ID, &l.TaskID, &l.Kind, &l.Name, &l.Location, &l.Login, &l.Secret, &l.Note); err != nil {
+			return nil, 0, err
+		}
+		if l.Secret, err = openSecret(colLeaked, l.Secret); err != nil {
+			return nil, 0, err
+		}
+		out, after = append(out, l), l.ID
+	}
+	return out, after, rows.Err()
+}

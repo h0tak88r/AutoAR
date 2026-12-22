@@ -42,8 +42,8 @@ type fakeEngine struct {
 	pending  []map[string]any
 	rules    []map[string]any
 
-	coverage, questions []map[string]any
-	coverageAfter       int64
+	coverage, questions, secrets []map[string]any
+	coverageAfter                int64
 
 	writes int
 	fail   map[string]int // path suffix -> status
@@ -215,7 +215,8 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				rows, next = append(rows, c), cid
 			}
 		}
-		reply(200, map[string]any{"coverage": rows, "coverage_next": next, "more": false, "questions": e.questions})
+		reply(200, map[string]any{"coverage": rows, "coverage_next": next, "more": false, "questions": e.questions,
+			"secrets": e.secrets, "secrets_next": len(e.secrets)})
 	case route == "GET /api/tasks":
 		reply(200, map[string]any{"tasks": e.tasks})
 	case route == "POST /api/tasks":

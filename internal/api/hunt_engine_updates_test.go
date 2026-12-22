@@ -91,6 +91,31 @@ func TestHuntCoverageSync(t *testing.T) {
 	}
 }
 
+func TestHuntLeakedSecretsReachFoundSecrets(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	e.secrets = []map[string]any{
+		{"id": 1, "task_id": 7, "kind": "api_key", "name": "Key in app.js", "location": "https://shop.example/app.js", "secret": "leaked-value-1234"},
+		{"id": 2, "task_id": 7, "kind": "token", "name": "", "location": "x", "secret": "no name, cannot be stored"},
+	}
+	huntUpdates(t)
+	list, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 10})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("%v %v", list, err)
+	}
+	if s := list[0]; s.Host != "shop.example" || s.Program != "acme" || s.Session != "hunt 7" || s.Source != "autoar-hunt" || s.Status != db.SecretUnverified {
+		t.Errorf("%+v", s)
+	}
+	huntUpdates(t)
+	if v, _ := db.GetSetting(huntSecretsCursorKey); v != "2" {
+		t.Errorf("cursor %q", v)
+	}
+}
+
 func TestHuntFindingFillsCoverage(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)

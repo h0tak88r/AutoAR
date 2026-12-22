@@ -1,11 +1,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -19,6 +23,7 @@ func TestAutoarUpdates(t *testing.T) {
 	task, id := resumeTestTask(t, m)
 	type answer struct {
 		Coverage  []db.CoverageUpdate   `json:"coverage"`
+		Secrets   []db.LeakedSecret     `json:"secrets"`
 		Next      int64                 `json:"coverage_next"`
 		Questions []db.OperatorQuestion `json:"questions"`
 	}
@@ -65,6 +70,32 @@ func TestAutoarUpdates(t *testing.T) {
 	// The id of another database is ahead of this one.
 	if again := get(got.Next + 1_000_000); len(again.Coverage) == 0 {
 		t.Error("nothing is read after the database was replaced")
+	}
+
+	tool := s.toolRecordLeakedSecret()
+	record := func(ctx context.Context) string {
+		res, err := tool.Call(ctx, json.RawMessage(`{"kind":"api_key","name":"key in app.js","location":"https://app.example.test/app.js","secret":"leaked-value-1234"}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(res)
+	}
+	if out := record(context.Background()); !strings.Contains(out, "only available inside a task") {
+		t.Errorf("outside a task: %s", out)
+	}
+	if out := record(agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: id})); !strings.Contains(out, "stored") || strings.Contains(out, "leaked-value") {
+		t.Fatalf("record_leaked_secret: %s", out)
+	}
+	if _, err := m.pg.Exec(`UPDATE leaked_secrets SET created_at=now()-interval '1 minute' WHERE task_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if l := get(0).Secrets; len(l) == 0 || l[len(l)-1].Secret != "leaked-value-1234" || l[len(l)-1].TaskID != id {
+		t.Errorf("secrets: %+v", l)
+	}
+	// A member who opens the hunt's transcript does not see it.
+	member := withPrincipal(httptest.NewRequest("GET", "/x", nil), Principal{Username: "bob", Method: AuthAutoAR, Role: roleMember})
+	if got := s.secretMasker(member, strconv.FormatInt(id, 10)).Replace("found leaked-value-1234 in app.js"); strings.Contains(got, "leaked-value") {
+		t.Errorf("a member reads %q", got)
 	}
 
 	ask := func(q string) {

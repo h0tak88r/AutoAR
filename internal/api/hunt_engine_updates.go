@@ -18,11 +18,12 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// What the engine's workers tested goes into AutoAR's Coverage, and a hunt that
-// waits for a person says so.
+// What the engine's workers tested goes into AutoAR's Coverage, the secrets
+// targets leaked into Found Secrets, and a hunt that waits for a person says so.
 
 const (
 	huntCoverageCursorKey = "hunt_engine.coverage_after"
+	huntSecretsCursorKey  = "hunt_engine.secrets_after"
 	huntWaitingKey        = "hunt_engine.waiting"
 	huntUpdatePagesMax    = 20
 	huntCoverageSource    = "autoar-hunt"
@@ -40,6 +41,17 @@ type huntCoverageUpdate struct {
 	Hosts    []string `json:"hosts"`
 }
 
+type huntLeakedSecret struct {
+	ID       int64  `json:"id"`
+	TaskID   int64  `json:"task_id"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Location string `json:"location"`
+	Login    string `json:"login"`
+	Secret   string `json:"secret"`
+	Note     string `json:"note"`
+}
+
 type huntQuestion struct {
 	ID       string `json:"id"`
 	TaskID   int64  `json:"task_id"`
@@ -47,8 +59,8 @@ type huntQuestion struct {
 	Question string `json:"question"`
 }
 
-// syncHuntUpdates copies the coverage recorded since the last round and tells
-// about new questions and approvals.
+// syncHuntUpdates copies the coverage and the leaked secrets recorded since the
+// last round and tells about new questions and approvals.
 func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	hide, err := huntAccountMask()
 	if err != nil {
@@ -59,16 +71,22 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 		return err
 	}
 	after, _ := strconv.ParseInt(saved, 10, 64)
+	if saved, err = db.GetSetting(huntSecretsCursorKey); err != nil {
+		return err
+	}
+	secretsAfter, _ := strconv.ParseInt(saved, 10, 64)
 	programs := map[int64]*huntProgram{}
 	var questions []huntQuestion
 	for range huntUpdatePagesMax {
 		var out struct {
 			Coverage  []huntCoverageUpdate `json:"coverage"`
 			Next      int64                `json:"coverage_next"`
+			Secrets   []huntLeakedSecret   `json:"secrets"`
+			SecretsTo int64                `json:"secrets_next"`
 			More      bool                 `json:"more"`
 			Questions []huntQuestion       `json:"questions"`
 		}
-		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d", after), nil, &out); err != nil {
+		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d", after, secretsAfter), nil, &out); err != nil {
 			return err
 		}
 		questions = out.Questions
@@ -88,11 +106,41 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 				return err
 			}
 		}
+		for _, l := range out.Secrets {
+			storeHuntSecret(l, huntTaskProgram(programs, l.TaskID))
+		}
+		if out.SecretsTo != secretsAfter {
+			secretsAfter = out.SecretsTo
+			if err := db.SetSetting(huntSecretsCursorKey, strconv.FormatInt(secretsAfter, 10)); err != nil {
+				return err
+			}
+		}
 		if !out.More {
 			break
 		}
 	}
 	return notifyHuntWaiting(ctx, cl, questions, hide)
+}
+
+// storeHuntSecret puts a leaked value into Found Secrets, which only the admin
+// reads. The log never holds the value.
+func storeHuntSecret(l huntLeakedSecret, p *huntProgram) {
+	host, _ := huntSurface(l.Location, nil, p)
+	in := db.FoundSecret{Kind: l.Kind, Name: l.Name, Host: host, Location: l.Location, Login: l.Login, Secret: l.Secret, Note: l.Note,
+		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(l.TaskID)}
+	if host != "" {
+		in.Platform, in.Program = huntCellProgram(host, p)
+	} else if p != nil {
+		in.Platform, in.Program = p.id.Platform, p.id.Handle
+	}
+	id, created, err := db.AddFoundSecret(in)
+	if err != nil {
+		log.Printf("[hunt-engine] leaked secret %d of task %d was not stored: %v", l.ID, l.TaskID, err)
+		return
+	}
+	if created {
+		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt engine task "+strconv.FormatInt(l.TaskID, 10))
+	}
 }
 
 // huntTaskProgram is the program a task was started for, or nil.

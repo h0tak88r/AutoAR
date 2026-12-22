@@ -20,6 +20,7 @@ func (s *Server) platformTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		s.toolMCPStatus(),
 		s.toolAskOperator(),
+		s.toolRecordLeakedSecret(),
 		s.toolCreateSkill(),
 		s.toolUpdateSkillFile(),
 		s.toolCreateCustomTool(),
