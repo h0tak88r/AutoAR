@@ -1,0 +1,115 @@
+package intercept
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func huntMode(t *testing.T) {
+	t.Helper()
+	SetHuntLeases(true)
+	t.Cleanup(func() { SetHuntLeases(false) })
+}
+
+// Signing in and asking are free in a hunt; everything else stays a change.
+func TestHuntRequestsThatOnlyAsk(t *testing.T) {
+	const h = "http://shop.acme.test"
+	for command, free := range map[string]bool{
+		`curl -s -X POST ` + h + `/api/login -H 'Content-Type: application/json' -d '{"username":"a","password":"b"}'`:                               true,
+		`A=$(curl -s "` + h + `/api/login" -d "{\"username\":\"a\"}" | jq -r .token); curl -s ` + h + `/api/users/102 -H "Authorization: Bearer $A"`: true,
+		"curl -s " + h + "/oauth/token -d grant_type=password\ncurl -s " + h + "/api/orders/1":                                                       true,
+		`curl -s -XPOST ` + h + `/api/v1/auth/refresh`:                                                                                               true,
+		`curl -s -X POST ` + h + `/api/sessions -d x=1`:                                                                                              true,
+		`curl -s ` + h + `/graphql -d '{"query":"query { me { id } }"}'`:                                                                             true,
+		`curl -s ` + h + `/index/_search -d '{"size":1}'`:                                                                                            true,
+		`python3 -c 'import requests; r = requests.post("` + h + `/api/login", json={}); print(requests.get("` + h + `/me").text)'`:                  true,
+
+		`curl -s ` + h + `/api/login -d a=1; curl -s -X PATCH ` + h + `/api/users/101 -d '{"role":"admin"}'`:               false,
+		`curl -s -X DELETE ` + h + `/api/session`:                                                                          false,
+		`curl -s -X POST ` + h + `/api/orders -H "Referer: ` + h + `/login" -d '{"next":"/login"}'`:                        false,
+		`curl -s ` + h + `/graphql -d '{"query":"mutation { pay }"}'`:                                                      false,
+		`curl -s -X POST ` + h + `/api/users/101/token`:                                                                    false,
+		`curl -s -X POST ` + h + `/api/login/reset -d a=1`:                                                                 false,
+		`M=" -X POST"; curl $M ` + h + `/api/login`:                                                                        false,
+		`python3 -c 'import requests; requests.post("` + h + `/api/login", json={}); requests.post("` + h + `/api/cart")'`: false,
+		`node -e "fetch('` + h + `/api/orders', {method: 'POST'})"`:                                                        false,
+		`curl -s -T shell.php ` + h + `/search`:                                                                            true, // a search path, whatever is sent
+		`python3 exploit.py --url ` + h + `/api/login --data x`:                                                            false,
+	} {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		if _, changes := ClassifyHTTPAction("Bash", input, "", ""); !changes {
+			t.Errorf("without hunt mode %q does not count as a change", command)
+		}
+		huntMode(t)
+		if hosts, changes := ClassifyHTTPAction("Bash", input, "", ""); changes == free || len(hosts) == 0 {
+			t.Errorf("in a hunt %q: change = %v, want %v (hosts %v)", command, changes, !free, hosts)
+		}
+		SetHuntLeases(false)
+	}
+	huntMode(t)
+	if _, changes := ClassifyHTTPAction("login", nil, h+"/api/login", "POST"); changes {
+		t.Error("an HTTP tool that signs in counts as a change")
+	}
+	if _, changes := ClassifyHTTPAction("pay", nil, h+"/api/pay", "POST"); !changes {
+		t.Error("an HTTP tool that pays does not count as a change")
+	}
+}
+
+// A holder that only reads makes room a while after its last change ended.
+func TestHuntLeaseEndsAfterTheLastChange(t *testing.T) {
+	huntMode(t)
+	g := NewStatefulTargetGuard()
+	now := time.Unix(1_800_000_000, 0)
+	g.SetClock(func() time.Time { return now })
+	if ok, _ := g.AcquireMutationLease("1", "h", 7); !ok {
+		t.Fatal("no lease")
+	}
+	step := func(d time.Duration) { now = now.Add(d); g.Heartbeat("1", 7) }
+	step(50 * time.Second)
+	g.changed("1", []string{"H."}, 7) // the end of a long call
+	g.changed("1", []string{"h"}, 8)  // not the holder
+	step(50 * time.Second)
+	if ok, by := g.AcquireMutationLease("1", "h", 8); ok || by != 7 {
+		t.Fatalf("taken over 50 s after a change: %v %d", ok, by)
+	}
+	step(11 * time.Second)
+	if st := g.LeaseStatuses("1", "h"); len(st) != 0 { // "stale" would tell the planner to kill the worker
+		t.Errorf("status = %+v, want no lease", st)
+	}
+	if ok, _, _ := g.AcquireMutationLeasesStatus("1", []string{"h"}, 8); !ok {
+		t.Error("still held by a worker that only reads")
+	}
+	SetHuntLeases(false)
+	step(5 * time.Minute)
+	g.Heartbeat("1", 8)
+	if ok, _ := g.AcquireMutationLease("1", "h", 7); ok {
+		t.Error("outside a hunt the lease ended although its holder works")
+	}
+}
+
+// A blocked call waits for its turn, and gives up when its run ends.
+func TestHuntCallWaitsForItsTurn(t *testing.T) {
+	huntMode(t)
+	g := NewStatefulTargetGuard()
+	g.RecordBaseline("1", "shop.acme.test")
+	g.AcquireMutationLease("1", "shop.acme.test", 7)
+	input := json.RawMessage(`{"command":"curl -X POST http://shop.acme.test/api/orders -d a=1"}`)
+	ctx := WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", 8)
+
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if err := CheckStatefulTool(short, "Bash", input, "", ""); err == nil || !strings.Contains(err.Error(), "held by intent #7") {
+		t.Fatalf("err = %v", err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() { g.ReleaseIntent("1", 7) })
+	began := time.Now()
+	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil || time.Since(began) < 250*time.Millisecond {
+		t.Fatalf("after %s: %v", time.Since(began), err)
+	}
+	if st := g.LeaseStatuses("1", ""); len(st) != 1 || st[0].HolderIntentID != 8 {
+		t.Errorf("leases = %+v", st)
+	}
+}

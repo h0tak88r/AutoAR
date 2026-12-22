@@ -130,12 +130,27 @@ export function ProgramTaskFields({
             id="program-task-timeout"
             type="number"
             min={0}
-            placeholder={t("Empty = default")}
+            placeholder={t("Empty = no limit")}
             value={state.timeoutMin}
             onChange={(e) => dispatch({ type: "fieldChanged", field: "timeoutMin", value: e.target.value })}
           />
         </div>
       </div>
+
+      {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
+      <label className="flex cursor-pointer items-start gap-2 text-sm">
+        <Checkbox
+          className="mt-0.5"
+          checked={state.blind}
+          onCheckedChange={(checked) => dispatch({ type: "blindTicked", ticked: checked === true })}
+        />
+        <span>
+          {t("Blind hunt")}
+          <span className="block text-muted-foreground text-xs">
+            {t("The agents are not told what AutoAR already found or tested on this program.")}
+          </span>
+        </span>
+      </label>
     </div>
   );
 }
@@ -239,6 +254,8 @@ function AccountPicker({ state, dispatch }: { state: ProgramTaskState; dispatch:
         <p className="text-destructive text-xs" role="alert">
           {t("Could not load the test accounts: {error}", { error: state.accountsError })}
         </p>
+      ) : state.accounts === null ? (
+        <p className="text-muted-foreground text-xs">{t("Loading…")}</p>
       ) : state.accounts.length === 0 ? (
         <p className="text-muted-foreground text-xs">{t("No test accounts saved for this program.")}</p>
       ) : (

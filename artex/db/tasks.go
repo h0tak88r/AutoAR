@@ -14,6 +14,7 @@ type Task struct {
 	ID            int64      `json:"id"`
 	StartedBy     string     `json:"started_by,omitempty"`      // AutoAR user the task runs for
 	StartedByRole string     `json:"started_by_role,omitempty"` // admin | member
+	Workers       int        `json:"workers,omitempty"`         // workers at once; 0 = the global setting
 	PauseReason   string     `json:"pause_reason,omitempty"`    // why the engine paused the task itself
 	Name          string     `json:"name"`                      // optional task name; empty=unnamed
 	CategoryID    *int64     `json:"category_id,omitempty"`
@@ -224,6 +225,8 @@ type TaskCreateOptions struct {
 	// without AutoAR.
 	StartedBy     string
 	StartedByRole string
+	// Workers is how many workers the task may have at once; 0 = the global setting.
+	Workers int
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -313,6 +316,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		CoverageRiskClasses: coverageRiskClasses,
 		StartedBy:           opts.StartedBy,
 		StartedByRole:       opts.StartedByRole,
+		Workers:             opts.Workers,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -334,8 +338,8 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
-	if opts.StartedBy != "" || opts.StartedByRole != "" {
-		if _, err := tx.Exec(`UPDATE tasks SET started_by=$2, started_by_role=$3 WHERE id=$1`, t.ID, opts.StartedBy, opts.StartedByRole); err != nil {
+	if opts.StartedBy != "" || opts.StartedByRole != "" || opts.Workers != 0 {
+		if _, err := tx.Exec(`UPDATE tasks SET started_by=$2, started_by_role=$3, workers=$4 WHERE id=$1`, t.ID, opts.StartedBy, opts.StartedByRole, opts.Workers); err != nil {
 			return nil, err
 		}
 	}
@@ -547,12 +551,12 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, started_by, started_by_role, pause_reason`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, started_by, started_by_role, pause_reason, workers`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &t.StartedBy, &t.StartedByRole, &t.PauseReason); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &t.StartedBy, &t.StartedByRole, &t.PauseReason, &t.Workers); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {

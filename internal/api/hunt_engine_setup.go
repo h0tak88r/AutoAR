@@ -10,12 +10,16 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/hunt"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 	"github.com/h0tak88r/AutoAR/internal/huntllm"
 )
@@ -104,12 +108,17 @@ type huntSetMCP struct {
 
 var huntSetupMu sync.Mutex
 
-func loadHuntSetup() huntSetupState {
+// loadHuntSetup returns the remembered setup. A failed read is an error, not an
+// empty setup: with that, AutoAR would take over what an admin changed.
+func loadHuntSetup() (huntSetupState, error) {
 	var st huntSetupState
-	raw, _ := db.GetSetting(huntSetupKey)
+	raw, err := db.GetSetting(huntSetupKey)
+	if err != nil {
+		return st, fmt.Errorf("read the remembered setup: %w", err)
+	}
 	_ = json.Unmarshal([]byte(raw), &st)
 	st.fill()
-	return st
+	return st, nil
 }
 
 func (st *huntSetupState) fill() {
@@ -150,7 +159,11 @@ func huntHash(s string) string {
 // brainstorming: it uses the task's own profile, which every other agent
 // overrides with the one it is bound to. 0 once the engine has such an agent.
 func huntBrainstormPin() int64 {
-	st := loadHuntSetup()
+	st, err := loadHuntSetup()
+	if err != nil {
+		log.Printf("[hunt-engine] brainstorming model: %v", err)
+		return 0
+	}
 	for _, k := range []string{"dreamer", "hypothesis"} {
 		if _, ok := st.Agents[k]; ok {
 			return 0
@@ -187,7 +200,10 @@ func (s huntEngineMCP) address() string {
 func provisionHuntEngine(ctx context.Context, cl *huntengine.Client) error {
 	huntSetupMu.Lock()
 	defer huntSetupMu.Unlock()
-	st := loadHuntSetup()
+	st, err := loadHuntSetup()
+	if err != nil {
+		return err
+	}
 	var profiles struct {
 		Profiles []map[string]any `json:"profiles"`
 	}
@@ -220,7 +236,9 @@ func provisionHuntEngine(ctx context.Context, cl *huntengine.Client) error {
 	step("models", huntSetProfiles(ctx, cl, &st, profiles.Profiles))
 	step("agents", huntBindAgents(ctx, cl, &st))
 	step("settings", huntSetSettings(ctx, cl, &st))
-	step("tools", huntSetMCPServers(ctx, cl, &st, servers.Servers))
+	sensitive := huntSetSensitiveRules(ctx, cl, servers.Servers)
+	step("tools", huntSetMCPServers(ctx, cl, &st, servers.Servers, sensitive == nil))
+	step("approvals", sensitive)
 	return firstErr
 }
 
@@ -447,7 +465,9 @@ func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupSta
 }
 
 func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
-	want := map[string]any{"traffic_capture": true, "agent_traffic_binding": true, "workers": huntWorkersWanted}
+	want := map[string]any{"traffic_capture": true, "agent_traffic_binding": true, "workers": huntWorkersWanted,
+		// 5 requests a second per host, enforced by the engine's traffic proxy.
+		"noise_profile": "balanced"}
 	var cur map[string]any
 	if err := cl.JSON(ctx, http.MethodGet, "/api/settings", nil, &cur); err != nil {
 		return err
@@ -485,6 +505,7 @@ type huntWantedMCP struct {
 	token     string
 	extra     map[string]string // more headers, or the environment of a local command
 	enabled   bool
+	sensitive bool // a person approves every call
 }
 
 // env is what the engine stores as the server's environment: the HTTP headers,
@@ -558,7 +579,8 @@ func huntConnectors() ([]ConnectorConfig, error) {
 }
 
 func huntConnectorMCP(c ConnectorConfig) (huntWantedMCP, bool) {
-	w := huntWantedMCP{name: huntConnMCPPrefix + db.NormalizeCoverageClass(c.ID), token: strings.TrimSpace(c.AuthToken), extra: c.Extra, enabled: c.Enabled}
+	w := huntWantedMCP{name: huntConnMCPPrefix + db.NormalizeCoverageClass(c.ID), token: strings.TrimSpace(c.AuthToken), extra: c.Extra,
+		enabled: c.Enabled && (!c.Sensitive || huntSensitiveAllowed()), sensitive: c.Sensitive}
 	ep := strings.TrimSpace(c.Endpoint)
 	if w.name == huntConnMCPPrefix || ep == "" {
 		return w, false
@@ -582,7 +604,96 @@ func huntConnectorMCP(c ConnectorConfig) (huntWantedMCP, bool) {
 	return w, true
 }
 
-func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetupState, have []huntEngineMCP) error {
+// huntSensitiveAllowed is the switch for connectors that cost money or act for the
+// owner: phone numbers, mailboxes, account creation, payments.
+func huntSensitiveAllowed() bool { return strings.TrimSpace(os.Getenv(hunt.AllowSensitiveEnv)) == "1" }
+
+const huntRulePrefix = "AutoAR: "
+
+type huntEngineRule struct {
+	ID          int64  `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
+	Priority    int    `json:"priority"`
+	MatchTarget string `json:"match_target"`
+	MatchType   string `json:"match_type"`
+	Pattern     string `json:"pattern"`
+	Action      string `json:"action"`
+	Message     string `json:"message"`
+	// Without a timeout it waits until someone decides.
+	TimeoutEnabled bool   `json:"timeout_enabled"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	TimeoutAction  string `json:"timeout_action"`
+}
+
+func huntToolPattern(server string) string { return "^mcp__" + regexp.QuoteMeta(server) + "__" }
+
+// huntSetSensitiveRules makes every call to a sensitive connector wait for a
+// person, and puts the rules back when someone removed or loosened them. The deny
+// rule behind the ask never decides: it keeps a task's Turbo mode, which approves
+// by itself, from answering the ask.
+func huntSetSensitiveRules(ctx context.Context, cl *huntengine.Client, servers []huntEngineMCP) error {
+	conns, err := huntConnectors()
+	if err != nil {
+		return err
+	}
+	want := map[string]huntEngineRule{}
+	clear := map[string]bool{} // the owner took the mark off a connector
+	for _, c := range conns {
+		w, ok := huntConnectorMCP(c)
+		if ok && !w.sensitive {
+			clear[huntToolPattern(w.name)] = true
+		}
+		if !ok || !w.sensitive {
+			continue
+		}
+		r := huntEngineRule{Name: huntRulePrefix + "approve every call to " + w.name, Enabled: true, Priority: 1000, MatchTarget: "tool_name",
+			MatchType: "regex", Pattern: huntToolPattern(w.name), Action: "ask", TimeoutAction: "deny",
+			Message: "This connector is marked sensitive in AutoAR (phone numbers, mail, accounts or payments). A person approves every call."}
+		want[r.Name] = r
+		r.Name, r.Priority, r.Action = huntRulePrefix+"never approve "+w.name+" automatically", 999, "deny"
+		want[r.Name] = r
+	}
+	var have struct {
+		Rules []huntEngineRule `json:"rules"`
+	}
+	if err := cl.JSON(ctx, http.MethodGet, "/api/intercept/rules", nil, &have); err != nil {
+		return err
+	}
+	for _, r := range have.Rules {
+		w, ok := want[r.Name]
+		if !ok {
+			// A rule stays as long as its server is still there.
+			inUse := slices.ContainsFunc(servers, func(s huntEngineMCP) bool {
+				return s.Enabled && huntToolPattern(s.Name) == r.Pattern && !clear[r.Pattern]
+			})
+			if strings.HasPrefix(r.Name, huntRulePrefix) && !inUse {
+				if err := cl.JSON(ctx, http.MethodDelete, "/api/intercept/rules/"+strconv.FormatInt(r.ID, 10), nil, nil); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		delete(want, r.Name)
+		if w.ID = r.ID; w == r {
+			continue
+		}
+		w.ID = 0
+		if err := cl.JSON(ctx, http.MethodPut, "/api/intercept/rules/"+strconv.FormatInt(r.ID, 10), w, nil); err != nil {
+			return err
+		}
+	}
+	for _, w := range want {
+		if err := cl.JSON(ctx, http.MethodPost, "/api/intercept/rules", w, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// huntSetMCPServers leaves a sensitive server off unless its approval rules are
+// in place (gated).
+func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetupState, have []huntEngineMCP, gated bool) error {
 	want, err := huntWantedServers(cl.Config())
 	if err != nil {
 		return err
@@ -605,6 +716,7 @@ func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetup
 	wanted := map[string]bool{}
 	for _, w := range want {
 		wanted[w.name] = true
+		w.enabled = w.enabled && (!w.sensitive || gated)
 		cur, exists := byName[w.name]
 		last, known := st.MCP[w.name]
 		if known && !exists {
@@ -713,7 +825,7 @@ func huntSetupFingerprint(cfg huntengine.Config) string {
 	servers, _ := huntWantedServers(cfg)
 	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback}
 	for _, s := range servers {
-		parts = append(parts, s.name, s.transport, s.url, s.command, s.argsJSON(), s.secretHash(), strconv.FormatBool(s.enabled))
+		parts = append(parts, s.name, s.transport, s.url, s.command, s.argsJSON(), s.secretHash(), strconv.FormatBool(s.enabled), strconv.FormatBool(s.sensitive))
 	}
 	return huntHash(strings.Join(parts, "\x00"))
 }

@@ -172,6 +172,26 @@ func GetHuntEngineTask(id int64) (t HuntEngineTask, ok bool, err error) {
 	return t, ok, err
 }
 
+// HuntEngineTasksOf returns the tasks started for a program, newest first.
+func HuntEngineTasksOf(platform, handle string) ([]HuntEngineTask, error) {
+	c, err := huntEngineDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []HuntEngineTask
+	err = c.query(`SELECT task_id, platform, handle, started_by, created_at FROM hunt_engine_tasks
+		WHERE LOWER(platform) = LOWER(?) AND LOWER(handle) = LOWER(?) ORDER BY task_id DESC LIMIT 50`,
+		func(r rowScanner) error {
+			var t HuntEngineTask
+			if err := r.Scan(&t.TaskID, &t.Platform, &t.Handle, &t.StartedBy, &t.CreatedAt); err != nil {
+				return err
+			}
+			out = append(out, t)
+			return nil
+		}, platform, handle)
+	return out, err
+}
+
 // HuntFindingFields hashes what a person can change on a finding. Program and
 // owner are left out: AutoAR fills those in by itself.
 func HuntFindingFields(f *Finding) string {
@@ -183,10 +203,10 @@ func HuntFindingFields(f *Finding) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// UpdateHuntFinding writes severity, notes and evidence to a finding made by the
+// UpdateHuntFinding writes what the engine knows by now to a finding made by the
 // sync, only while it still is what the sync left there (fields is that hash).
 // It returns the new hash, or ok=false when somebody changed the finding.
-func UpdateHuntFinding(id int64, fields, severity, notes, evidence string) (newFields string, ok bool, err error) {
+func UpdateHuntFinding(id int64, fields string, to *Finding) (newFields string, ok bool, err error) {
 	cur, err := GetFinding(id)
 	if err != nil {
 		return "", false, err
@@ -194,8 +214,11 @@ func UpdateHuntFinding(id int64, fields, severity, notes, evidence string) (newF
 	if HuntFindingFields(cur) != fields {
 		return "", false, nil
 	}
-	evidence = clipText(evidence, MaxFindingEvidence)
-	if err := CheckPoCGate(severity, cur.Status, evidence, cur.PocRef); err != nil {
+	if !ValidFindingStatuses[to.Status] {
+		return "", false, fmt.Errorf("invalid status %q", to.Status)
+	}
+	evidence := clipText(to.Evidence, MaxFindingEvidence)
+	if err := CheckPoCGate(to.Severity, to.Status, evidence, cur.PocRef); err != nil {
 		return "", false, err
 	}
 	c, _, err := findingDB()
@@ -203,10 +226,11 @@ func UpdateHuntFinding(id int64, fields, severity, notes, evidence string) (newF
 		return "", false, err
 	}
 	// The WHERE repeats the check for an edit that lands in between.
-	err = c.query(`UPDATE findings SET severity = ?, notes = ?, evidence = ?, updated_at = ?
+	err = c.query(`UPDATE findings SET title = ?, severity = ?, cvss = ?, status = ?, template_id = ?, matched_at = ?, notes = ?,
+		evidence = ?, report_md = ?, updated_at = ?
 		WHERE id = ? AND title = ? AND severity = ? AND status = ? AND notes = ? AND updated_at = ? RETURNING id`,
 		func(r rowScanner) error { ok = true; return r.Scan(&id) },
-		severity, notes, evidence, time.Now().UTC().Unix(),
+		to.Title, to.Severity, to.CVSS, to.Status, to.TemplateID, to.MatchedAt, to.Notes, evidence, to.ReportMD, time.Now().UTC().Unix(),
 		id, cur.Title, cur.Severity, cur.Status, cur.Notes, cur.UpdatedAt)
 	if err != nil || !ok {
 		return "", false, err
@@ -244,23 +268,32 @@ func FindingsOnHost(host string) ([]*Finding, error) {
 	return out, err
 }
 
-// ListProgramOutOfScopeAssets returns what a program excludes, from the synced
-// scope inventory.
+// ListProgramOutOfScopeAssets returns everything a program excludes, from the
+// synced scope inventory. No limit: an exclusion left out would be hunted.
 func ListProgramOutOfScopeAssets(platform, handle string) ([]ProgramScopeAsset, error) {
+	return allProgramAssets(platform, handle, 0)
+}
+
+// AllProgramInScopeAssets is ListProgramInScopeAssets without its limit.
+func AllProgramInScopeAssets(platform, handle string) ([]ProgramScopeAsset, error) {
+	return allProgramAssets(platform, handle, 1)
+}
+
+func allProgramAssets(platform, handle string, inScope int) ([]ProgramScopeAsset, error) {
 	c, err := programScopeAssetsDB()
 	if err != nil {
 		return nil, err
 	}
 	var out []ProgramScopeAsset
 	err = c.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
-		WHERE platform = ? AND lower(handle) = ? AND in_scope = 0 AND present = 1
-		ORDER BY type_class, asset LIMIT 5000`,
+		WHERE platform = ? AND lower(handle) = ? AND in_scope = ? AND present = 1
+		ORDER BY CASE WHEN type_class = 'web' THEN 0 ELSE 1 END, type_class, asset`,
 		func(r rowScanner) error {
 			a, err := scanProgramScopeAsset(r)
 			if err == nil {
 				out = append(out, a)
 			}
 			return err
-		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
+		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)), inScope)
 	return out, err
 }

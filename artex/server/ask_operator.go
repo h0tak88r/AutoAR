@@ -70,7 +70,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+			text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 			if s.browser != nil {
 				// The question releases the CAPTCHA block of this run's browser tools, and
 				// a run that was driving the shared browser points the operator at it.

@@ -718,3 +718,35 @@ func TestAddFindingFollowUpIntent(t *testing.T) {
 		t.Fatalf("missing source node: want ErrFindingOriginUnavailable, got %v", err)
 	}
 }
+
+// Every finding query names the task it came from: hunts of one program share
+// their description, so only the name tells them apart.
+func TestFindingCarriesTaskName(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	named, err := d.CreateTask("same description", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(named.ID)
+	if _, err := d.Exec(`UPDATE tasks SET name='Order API' WHERE id=$1`, named.ID); err != nil {
+		t.Fatal(err)
+	}
+	vc := fmt.Sprintf("task-name-%d", named.ID)
+	defer d.Exec(`DELETE FROM findings WHERE vulnclass=$1`, vc)
+	id, err := d.AddFinding(named.ID, 0, vc, "", "high", "s", "", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := d.GetFinding(id)
+	if err != nil || f.TaskName != "Order API" || f.TaskDescription != "same description" {
+		t.Fatalf("GetFinding: %+v err=%v", f, err)
+	}
+	items, _, err := d.ListFindingsPage(FindingFilter{VulnClass: vc}, 1, 10)
+	if err != nil || len(items) != 1 || items[0].TaskName != "Order API" {
+		t.Fatalf("ListFindingsPage: %+v err=%v", items, err)
+	}
+}

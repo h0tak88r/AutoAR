@@ -396,12 +396,14 @@ type FindingDTO struct {
 	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
 	Summary     string `json:"summary"`
 	Evidence    string `json:"evidence"`
+	ReportHash  string `json:"report_hash"`      // changes with the report; "" without one
 	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
 	TaskID          string            `json:"task_id,omitempty"`
 	TaskDescription string            `json:"task_description,omitempty"`
+	TaskName        string            `json:"task_name,omitempty"`
 	SourceTaskID    string            `json:"source_task_id,omitempty"`
 	Inherited       bool              `json:"inherited,omitempty"`
 	Assets          []FindingAssetDTO `json:"assets,omitempty"`
@@ -540,6 +542,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportState: reportState,
 		Summary:     f.Summary,
 		Evidence:    f.Evidence,
+		ReportHash:  f.ReportHash,
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
 	}
@@ -547,6 +550,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 	if f.TaskID != nil {
 		d.TaskID = i64s(*f.TaskID)
 		d.TaskDescription = f.TaskDescription
+		d.TaskName = f.TaskName
 	}
 	if f.NodeID != nil {
 		d.IntentID = "" // node_id is the finding node, not the intent; keep IntentID empty

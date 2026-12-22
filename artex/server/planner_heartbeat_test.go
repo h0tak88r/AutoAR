@@ -116,3 +116,23 @@ func TestPlannerProgressResumeDuringFailingRound(t *testing.T) {
 	waitPlanning(t, 5*time.Second, func() bool { return provider.calls.Load() >= 2 })
 	e.StopTask(task.ID)
 }
+
+// A heartbeat right after a round that nothing followed would only repeat it.
+func TestIdleHeartbeat(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		edgeSkipped bool
+		lastEnd     time.Time
+		want        bool
+	}{
+		"a minute after a round":              {false, now.Add(-time.Minute), true},
+		"a worker finished since":             {true, now.Add(-time.Minute), false},
+		"a full interval without any news":    {false, now.Add(-10 * time.Minute), false},
+		"no round yet in this process":        {false, time.Time{}, false},
+		"finished work and an old last round": {true, now.Add(-time.Hour), false},
+	} {
+		if got := idleHeartbeat(tc.edgeSkipped, tc.lastEnd, 10*time.Minute, now); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}

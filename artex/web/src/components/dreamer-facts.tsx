@@ -46,9 +46,13 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
   }, [taskId, before, live, reload]);
 
   return (
-    <section className="space-y-3 border-b px-4 py-3" data-testid="dreamer-facts" aria-label={t("Dreamer candidates")}>
+    <section
+      className="space-y-3 border-b px-4 py-3"
+      data-testid="dreamer-facts"
+      aria-label={t("Brainstormer candidates")}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-medium text-sm">{t("Dreamer candidates")}</h3>
+        <h3 className="font-medium text-sm">{t("Brainstormer candidates")}</h3>
         <Button
           size="sm"
           variant="ghost"
@@ -66,20 +70,22 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
       </div>
       <p className="text-xs text-muted-foreground">
         {t(
-          "When enabled, Dreamer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.",
+          "When enabled, Brainstormer automatically adds new candidates to this task as unverified facts or open intents. Turning it off leaves existing candidates and task records in place.",
         )}
       </p>
       {error && (
         <p role="alert" className="text-sm text-destructive">
-          {t("Could not load Dreamer candidates. Reload to retry.")}
+          {t("Could not load Brainstormer candidates. Reload to retry.")}
         </p>
       )}
       {!page && !error && <p className="text-xs">{t("Loading…")}</p>}
-      {page?.items.length === 0 && <p className="text-xs text-muted-foreground">{t("No Dreamer candidates yet.")}</p>}
+      {page?.items.length === 0 && (
+        <p className="text-xs text-muted-foreground">{t("No Brainstormer candidates yet.")}</p>
+      )}
       {page?.items.map((batch) => (
         <div key={batch.id} className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Dreamer #{batch.id} · {new Date(batch.created_at).toLocaleString(intlLocale)}
+            Brainstormer #{batch.id} · {new Date(batch.created_at).toLocaleString(intlLocale)}
           </p>
           {batch.proposals.map((proposal, index) => (
             <details key={`${batch.id}-${index}`} className="rounded-md border p-3">

@@ -152,6 +152,12 @@ jobs:
           submodules: false
           fetch-depth: 0
 
+      # Not github.sha: a manual run is started from a branch, so its sha is not the
+      # tag's. deploy.sh compares this label with the tag's commit.
+      - name: Resolve revision
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       # The build (golang+debian images, apt, trufflehog, the nuclei/katana/
       # naabu module tree, CGO) plus an imported layer cache overflowed the
       # runner's ~14GB SSD mid-build — the runner died so hard its logs never
@@ -192,6 +198,8 @@ jobs:
             type=semver,pattern={{version}},value=${{ steps.tag.outputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ steps.tag.outputs.tag }}
             type=semver,pattern={{major}},value=${{ steps.tag.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6

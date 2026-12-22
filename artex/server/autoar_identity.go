@@ -12,9 +12,11 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/mcphttp"
 )
 
@@ -45,6 +47,9 @@ type autoarMode struct {
 	secret []byte
 	origin *url.URL // nil when AUTOAR_URL is not set
 	userID int64    // users.id of the ARTEX row, which stands for every AutoAR user
+
+	planLimits sync.Map    // task id -> the limit on planning calls its last note named
+	reports    reportTries // the report writer's refused and repeated runs (autoar_report.go)
 }
 
 // AutoARFromEnv reads AutoAR mode from the environment. The option does nothing
@@ -74,7 +79,9 @@ func (a *autoarMode) start(s *Server) {
 		return
 	}
 	agent.SetHuntingRules(true)
+	intercept.SetHuntLeases(true)
 	mcphttp.SetTrustedOrigin(a.origin)
+	go reapOrphans(s.ctx) // agent commands run as children of this process
 	if a.origin == nil {
 		log.Printf("[autoar] %s is not set: models and tools served by AutoAR are refused when its address is private", AutoARURLEnv)
 	}

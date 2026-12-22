@@ -96,9 +96,11 @@ RUN install -d /usr/share/postgresql-common/pgdg \
 # Claude Code CLI: the admin-only AI provider that runs on the operator's own
 # Claude plan (internal/brain/claudecode.go). The native installer writes to
 # root's home, so the binary is copied onto PATH for the autoar user and the
-# installer's files are removed. Pin with --build-arg CLAUDE_CODE_VERSION=<ver>
-# (empty = the installer's default channel). Auto-updates are off at runtime.
-ARG CLAUDE_CODE_VERSION=
+# installer's files are removed. The version is fixed because the hunt engine's
+# planning depends on its flags and prompt cache: before raising it, run
+# TestLivePromptCache (internal/huntllm) with the new one. Auto-updates are off
+# at runtime.
+ARG CLAUDE_CODE_VERSION=2.1.354
 RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_CODE_VERSION} \
     && install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
     && /usr/local/bin/claude --version \

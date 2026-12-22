@@ -347,6 +347,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			if err := m.pg.EnsureDreamerAgent(); err != nil {
 				log.Printf("[dreamer] seed the agent row: %v", err)
 			}
+			s.useBountyReporter()
+			go s.retryReportsLoop()
+			s.autoar.trimTools(s)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
@@ -1050,6 +1053,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/tokens", perm.Authenticated, s.tokenStats)
 	s.handle(mux, "GET /api/exploration/agents", perm.Authenticated, s.workingAgents)
 	s.handle(mux, "GET /api/llm/answered", perm.Authenticated, s.answeredModel)
+	s.handle(mux, "GET /api/autoar/updates", perm.Admin, s.autoarUpdates)
 	s.handle(mux, "GET /api/tokens/daily", perm.Authenticated, s.tokenDailyStats)
 	s.handle(mux, "GET /api/tokens/conversations", perm.Authenticated, s.conversationTokens)
 	s.handle(mux, "GET /api/tokens/usage", perm.Authenticated, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
@@ -2051,14 +2055,17 @@ type createTaskReq struct {
 	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-	// Credentials: test accounts declared at creation (#3). An empty password means
-	// "agent generates": the agent registers that account and records it back.
-	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	taskStartReq
 	// StartedBy and StartedByRole name the AutoAR user the task runs for. Read
 	// only from AutoAR itself (role service); for others it is the signed-in user.
 	StartedBy     string `json:"started_by,omitempty"`
 	StartedByRole string `json:"started_by_role,omitempty"`
+	// Workers is how many workers the task may have at once; 0 = the global setting.
+	Workers int `json:"workers,omitempty"`
 }
+
+// maxTaskWorkers bounds createTaskReq.Workers.
+const maxTaskWorkers = 20
 
 type taskCredentialReq struct {
 	Domain   string `json:"domain"`
@@ -2071,6 +2078,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	if req.Workers < 0 || req.Workers > maxTaskWorkers {
+		writeErr(w, 400, fmt.Sprintf("workers must be between 0 and %d", maxTaskWorkers))
 		return
 	}
 	by, err := starterFor(r, req.StartedBy, req.StartedByRole)
@@ -2142,7 +2153,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-		StartedBy: by.User, StartedByRole: by.Role,
+		StartedBy: by.User, StartedByRole: by.Role, Workers: req.Workers,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2161,19 +2172,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
-	// Task credentials (#3): rows land after the task row commits; a bad entry
-	// fails the whole request so the UI never shows a half-configured task.
-	if len(req.Credentials) > 0 {
-		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
-		for _, c := range req.Credentials {
-			if _, err := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
-				Domain: c.Domain, Username: c.Username, Password: c.Password,
-				Source: "user", Note: c.Note,
-			}); err != nil {
-				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
-				return
-			}
-		}
+	if err := s.prepareTask(t, req.taskStartReq); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.

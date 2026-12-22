@@ -2868,6 +2868,9 @@ func (t *guardedModelTransport) RoundTrip(req *http.Request) (*http.Response, er
 	// Not through a proxy: it would read the headers too.
 	if t.guard.s != nil && t.proxy == "" {
 		req = t.guard.s.autoar.modelRequest(req)
+		res, err := t.base.RoundTrip(req)
+		t.guard.s.notePlanLimit(req, res)
+		return res, err
 	}
 	return t.base.RoundTrip(req)
 }

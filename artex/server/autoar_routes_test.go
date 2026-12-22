@@ -21,6 +21,7 @@ var routeClasses = map[perm.Perm][]string{
 		"GET /api/ready",
 	},
 	perm.Admin: {
+		"GET /api/autoar/updates",
 		"POST /api/agents",
 		"DELETE /api/agents/{key}",
 		"PATCH /api/agents/{key}",

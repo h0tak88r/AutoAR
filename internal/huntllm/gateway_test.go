@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/brain"
@@ -350,6 +351,20 @@ func TestAllProvidersFail(t *testing.T) {
 	}
 	if r.calls() != "commandcode,deepseek" {
 		t.Fatalf("calls = %s, want no second round during the cooldown", r.calls())
+	}
+}
+
+// Postgres refuses a row with half a character in it, so the call would be
+// missing on the usage page.
+func TestLongErrorKeepsWholeCharacters(t *testing.T) {
+	for pad := range 3 {
+		r := newRig(t, map[string]http.HandlerFunc{
+			"deepseek": status(500, `{"error":{"message":"`+strings.Repeat("x", pad)+strings.Repeat("模型错误", 200)+`"}}`),
+		})
+		r.post(t, "member", workerReq)
+		if u := r.nextUsage(t); u.Error == "" || !utf8.ValidString(u.Error) {
+			t.Fatalf("recorded error = %q", u.Error)
+		}
 	}
 }
 
@@ -740,6 +755,43 @@ func TestMembersNeverReachThePlan(t *testing.T) {
 	}
 }
 
+// After its limit a hunt plans on the worker model; a person's chat, which sends
+// no count, still reaches the plan.
+func TestPlanningCallsAreLimited(t *testing.T) {
+	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
+	dir := fakeClaude(t, toolReply)
+	for _, c := range []struct{ setting, calls, served, limit string }{
+		{"", "499", "claudecode", ""},
+		{"", "500", "commandcode", "500"},
+		{"3", "2", "claudecode", ""},
+		{"3", "3", "commandcode", "3"},
+		{"3", "", "claudecode", ""},
+		{"0", "100000", "claudecode", ""},
+	} {
+		t.Setenv(PlanMaxCallsEnv, c.setting)
+		req, _ := http.NewRequest("POST", r.url+"/chat/completions", strings.NewReader(claudeReq("")))
+		req.Header.Set(HeaderRole, "admin")
+		if c.calls != "" {
+			req.Header.Set(HeaderPlanCalls, c.calls)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		served, _, _ := strings.Cut(res.Header.Get(HeaderServedBy), "/")
+		if limit := res.Header.Get(HeaderPlanLimit); served != c.served || limit != c.limit {
+			t.Errorf("setting %q after %q calls: %s, limit %q", c.setting, c.calls, served, limit)
+		}
+	}
+	if n := runs(t, dir); n != 4 {
+		t.Errorf("claude ran %d times", n)
+	}
+	if l := r.noticeList(); len(l) != 1 || !strings.Contains(l[0], "has used its 500 planning calls") {
+		t.Errorf("notices = %v", l)
+	}
+}
+
 func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 	bad := map[string]string{
 		"not a list":    claudeAnswers("", `{"name":"scan"}`),
@@ -749,6 +801,7 @@ func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 		"missing":       claudeAnswers("", `[{"name":"scan","arguments":{}}]`),
 		"extra field":   claudeAnswers("", `[{"name":"scan","arguments":{"host":"a","x":1}}]`),
 		"not accepted":  outOfTurns(claudeUses("", brain.StructuredOutput, `{"tool_calls":[{"arguments":{}}]}`)),
+		"native call":   outOfTurns(claudeUses("", "scan", `{"arguments":{"host":"example.com"}}`)),
 		"native markup": claudeSays("ok\n<function_calls>\n<invoke name=\"scan\">"),
 		"old markup":    claudeSays("ok\n<tool_calls>\n[{\"name\":\"note\",\"arguments\":{}}]\n</tool_calls>"),
 		"copied format": claudeSays(`{"role":"assistant","content":"hi","tool_calls":[{"name":"note","arguments":{}}]}`),
@@ -1010,8 +1063,10 @@ func TestClaudeReplyShapes(t *testing.T) {
 		"text next to the call": {claudeUses("Looking.", brain.StructuredOutput, `{"content":"","tool_calls":[{"name":"note","arguments":{}}]}`), "Looking.", []string{"note {}"}},
 		"one call per tool": {claudeUses("", brain.StructuredOutput, `{"content":"a","tool_calls":[{"name":"note","arguments":{"n":1}}]}`,
 			`{"content":"","tool_calls":[{"name":"note","arguments":{"n":2}}]}`), "a", []string{`note {"n":1}`, `note {"n":2}`}},
-		"list as a string":    {claudeAnswers("", `"[{\"name\":\"note\",\"arguments\":{}}]"`), "", []string{"note {}"}},
-		"the tool's own name": {outOfTurns(claudeUses("", "scan", `{"host":"example.com"}`)), "", []string{`scan {"host":"example.com"}`}},
+		"list as a string": {claudeAnswers("", `"[{\"name\":\"note\",\"arguments\":{}}]"`), "", []string{"note {}"}},
+		"own name only":    {outOfTurns(claudeUses("", "scan", `{"host":"example.com"}`)), "", []string{`scan {"host":"example.com"}`}},
+		"own name as well": {claudeEvents("{}", "tool_use", obj{"type": "tool_use", "name": "note", "input": obj{"arguments": "{}"}},
+			obj{"type": "tool_use", "name": brain.StructuredOutput, "input": json.RawMessage(`{"content":"","tool_calls":[{"name":"note","arguments":{}}]}`)}), "", []string{"note {}"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, nil)

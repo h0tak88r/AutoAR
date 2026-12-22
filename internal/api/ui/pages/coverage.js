@@ -501,6 +501,7 @@
     const detail = String(x.detail || '');
     const long = detail.length > DETAIL_CLAMP;
     const opened = state.more.has(String(x.id));
+    const hunt = window.HuntEnginePage ? (/^hunt (\d+)$/.exec(x.session || '') || [])[1] : '';
     const acts = x.result === 'blocked' || x.result === 'retry' || x.result === 'partial'
       ? `${x.result === 'blocked' ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="resolve" data-id="${esc(String(x.id))}" title="You fixed what blocked it: the agents test it again">Cleared it</button>` : ''}
          <button type="button" class="btn btn-ghost btn-sm" data-eg="skip" data-id="${esc(String(x.id))}" title="Don't test this: the agents leave it alone">Won't do</button>`
@@ -510,7 +511,7 @@
       <td><div class="eg-test-what"><strong>${esc(x.class)}</strong> <span class="eg-dim">on</span> <span class="eg-host">${esc(x.host)}</span>${x.area ? ` <code class="cv-area">${esc(x.area)}</code>` : ''}</div></td>
       <td><span class="eg-rchip cv-r-${esc(x.result)}">${esc(RESULT_LABELS[x.result] || x.result)}</span></td>
       <td>${x.result === 'blocked' ? `<span class="eg-why" data-why="${esc(x.reason || '')}">${esc(REASON_SHORT[x.reason || ''] || x.reason)}</span>` : ''}</td>
-      <td class="eg-dim eg-small eg-who" title="${esc(who)}"><div>${esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></td>
+      <td class="eg-dim eg-small eg-who" title="${esc(who)}"><div>${hunt ? `<button type="button" class="cv-more" data-eg="hunt" data-id="${hunt}" title="Open the hunt that tested it">Hunt ${hunt}</button>` : esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></td>
       <td colspan="3">${detail ? `<p class="eg-detail${long && !opened ? ' cv-clamp' : ''}">${esc(detail)}</p>${long ? `<button type="button" class="cv-more" data-eg="more" data-id="${esc(String(x.id))}">${opened ? 'Less' : 'More'}</button>` : ''}` : ''}
         ${acts ? `<div class="eg-test-acts">${acts}</div>` : ''}</td>
     </tr>`;
@@ -989,6 +990,7 @@
       switch (a.dataset.eg) {
         case 'open': openPeek(a.dataset.key); break;
         case 'close': closePeek(); break;
+        case 'hunt': window.HuntEnginePage.open(`/function/tasks/detail/?id=${a.dataset.id}`); break;
         case 'view': applyView(a.dataset.v); render(); break;
         case 'save-view': await saveView(); break;
         case 'del-view': {

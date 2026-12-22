@@ -15,7 +15,7 @@ func TestPromptSeedsCarryFindingQualityGates(t *testing.T) {
 				"attacker's goal achieved end to end",
 				"a number with its denominator",
 				"State the proof basis",
-				"at most three non-owned objects",
+				"one object of the second test account",
 			} {
 				if !strings.Contains(tmpl, marker) {
 					t.Errorf("%s seed missing quality-gate marker %q", name, marker)

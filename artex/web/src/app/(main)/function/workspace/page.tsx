@@ -25,10 +25,12 @@ import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { canChangeFile } from "@/lib/roles";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -58,6 +60,7 @@ function sheetView(file: WorkspaceFile): "image" | "text" | "tail" | "none" {
 }
 
 export default function WorkspacePage() {
+  const { role } = useCurrentUser();
   const [path, navigateTo] = useQueryState("path", "");
   const [state, dispatch] = React.useReducer(workspacePageReducer, path, (initialPath) => ({
     ...initialWorkspacePageState,
@@ -227,12 +230,16 @@ export default function WorkspacePage() {
           ))}
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => dispatch({ type: "mkdirOpenChanged", open: true })}>
-            <FolderPlusIcon /> {t("New folder")}
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => uploadRef.current?.click()}>
-            <UploadIcon /> {t("Upload")}
-          </Button>
+          {canChangeFile(`${path && `${path}/`}new`, role) && (
+            <Button variant="outline" size="sm" onClick={() => dispatch({ type: "mkdirOpenChanged", open: true })}>
+              <FolderPlusIcon /> {t("New folder")}
+            </Button>
+          )}
+          {canChangeFile(path, role) && (
+            <Button variant="outline" size="sm" onClick={() => uploadRef.current?.click()}>
+              <UploadIcon /> {t("Upload")}
+            </Button>
+          )}
           <Button variant="ghost" size="icon" className="size-8" onClick={refresh} title={t("Refresh")}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
           </Button>
@@ -305,15 +312,17 @@ export default function WorkspacePage() {
                           <DownloadIcon className="size-3.5" />
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="text-destructive size-7"
-                        title={t("Delete")}
-                        onClick={() => del(e)}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
+                      {canChangeFile(e.path, role) && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-destructive size-7"
+                          title={t("Delete")}
+                          onClick={() => del(e)}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

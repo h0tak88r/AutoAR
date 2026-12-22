@@ -238,6 +238,8 @@ func buildConfigPayload() gin.H {
 		"hunt_planner_model":    huntPlanner,
 		"hunt_brainstorm_model": huntBrainstorm,
 		"hunt_worker_model":     huntWorker,
+		// Planning calls one hunt may make on the Claude plan; 0 = no limit.
+		"hunt_planner_max_calls": huntllm.PlanMaxCalls(),
 		// Scan phase timeouts — read from DB first (survives redeployments), then env, then defaults.
 		// DB key format: timeout_<name>. Env key format: AUTOAR_TIMEOUT_<NAME>.
 		"timeout_zerodays":  utils.GetTimeout("zerodays", 600),
@@ -329,6 +331,7 @@ type UpdateSettingsBody struct {
 	HuntPlannerModel    *string `json:"hunt_planner_model,omitempty"`
 	HuntBrainstormModel *string `json:"hunt_brainstorm_model,omitempty"`
 	HuntWorkerModel     *string `json:"hunt_worker_model,omitempty"`
+	HuntPlannerMaxCalls *string `json:"hunt_planner_max_calls,omitempty"`
 	// Scan phase timeouts (seconds; 0 = unlimited, omit to keep current)
 	TimeoutZerodays  *int `json:"timeout_zerodays,omitempty"`
 	TimeoutNuclei    *int `json:"timeout_nuclei,omitempty"`
@@ -417,6 +420,12 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	for _, m := range []*string{body.HuntPlannerModel, body.HuntBrainstormModel, body.HuntWorkerModel} {
 		if m != nil && strings.TrimSpace(*m) != "" && !huntllm.ValidModel(*m) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "that hunt model is not a model id"})
+			return
+		}
+	}
+	if v := body.HuntPlannerMaxCalls; v != nil && strings.TrimSpace(*v) != "" {
+		if _, ok := huntllm.ParsePlanMaxCalls(*v); !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "the planning calls per hunt must be a whole number, 0 for no limit"})
 			return
 		}
 	}
@@ -713,6 +722,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel(huntllm.PlannerModelEnv, body.HuntPlannerModel)
 	saveModel(huntllm.BrainstormModelEnv, body.HuntBrainstormModel)
 	saveModel(huntllm.WorkerModelEnv, body.HuntWorkerModel)
+	saveModel(huntllm.PlanMaxCallsEnv, body.HuntPlannerMaxCalls)
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
 	// immediately in this process via os.Setenv (fallback for non-DB reads).

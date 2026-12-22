@@ -33,3 +33,23 @@ export function appPath(path: unknown): string | null {
     return null;
   }
 }
+
+// The pages AutoAR's own menu links to (the data-hunt-path entries in its
+// index.html; autoar.test.mjs keeps the two equal). The More menu has the rest.
+export const AUTOAR_MENU_PATHS = [
+  "/function/tasks/",
+  "/function/findings/",
+  "/function/traffic/",
+  "/function/assets/",
+  "/chat/",
+  "/system/intercept/",
+  "/system/llm/",
+  "/system/mcp/",
+  "/system/skills/",
+  "/system/agents/",
+  "/system/settings/",
+];
+
+export function inAutoarMenu(url: string): boolean {
+  return AUTOAR_MENU_PATHS.includes(routePath(url, ""));
+}

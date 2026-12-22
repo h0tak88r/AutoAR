@@ -49,9 +49,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
+import { isAdmin } from "@/lib/roles";
 import {
   buildMatchers,
   DEFAULT_REQUEST_HOOK_SOURCE,
@@ -113,6 +115,8 @@ function editorFromHook(h: TamperHook): EditorState {
 }
 
 export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: TrafficExchange[] }) {
+  // Members see which hooks run; only an admin may write, test or switch them.
+  const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(tamperHooksPanelReducer, initialTamperHooksPanelState);
   const { list, editor, deleteTarget, versionHistory, dryRun, requests } = state;
   const { hooks, enabledByEnv, loading } = list;
@@ -349,14 +353,16 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
             <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             {t("Refresh")}
           </Button>
-          <Button
-            size="sm"
-            className="h-8"
-            onClick={() => dispatch({ type: "editorOpened", form: emptyEditor("request") })}
-          >
-            <PlusIcon className="size-3.5" />
-            {t("New hook")}
-          </Button>
+          {admin && (
+            <Button
+              size="sm"
+              className="h-8"
+              onClick={() => dispatch({ type: "editorOpened", form: emptyEditor("request") })}
+            >
+              <PlusIcon className="size-3.5" />
+              {t("New hook")}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -404,7 +410,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                   <TableCell>
                     <Switch
                       checked={hook.enabled}
-                      disabled={list.togglingId === hook.id}
+                      disabled={!admin || list.togglingId === hook.id}
                       aria-label={t("Toggle hook {name}", { name: hook.name })}
                       onCheckedChange={(checked) => void handleToggle(hook, checked)}
                     />
@@ -441,20 +447,22 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("Dry-run")}
-                        aria-label={t("Dry-run")}
-                        onClick={() =>
-                          dispatch({
-                            type: "dryRunOpened",
-                            target: { label: `${hook.name} (v${hook.version}, ${hook.phase})`, hookId: hook.id },
-                          })
-                        }
-                      >
-                        <PlayIcon className="size-3.5" />
-                      </Button>
+                      {admin && (
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          title={t("Dry-run")}
+                          aria-label={t("Dry-run")}
+                          onClick={() =>
+                            dispatch({
+                              type: "dryRunOpened",
+                              target: { label: `${hook.name} (v${hook.version}, ${hook.phase})`, hookId: hook.id },
+                            })
+                          }
+                        >
+                          <PlayIcon className="size-3.5" />
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="icon-xs"
@@ -464,25 +472,29 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                       >
                         <HistoryIcon className="size-3.5" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("Edit")}
-                        aria-label={t("Edit")}
-                        onClick={() => dispatch({ type: "editorOpened", form: editorFromHook(hook) })}
-                      >
-                        <PencilIcon className="size-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("Delete")}
-                        aria-label={t("Delete")}
-                        className="text-destructive hover:text-destructive"
-                        onClick={() => dispatch({ type: "deleteRequested", hook })}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
+                      {admin && (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            title={t("Edit")}
+                            aria-label={t("Edit")}
+                            onClick={() => dispatch({ type: "editorOpened", form: editorFromHook(hook) })}
+                          >
+                            <PencilIcon className="size-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            title={t("Delete")}
+                            aria-label={t("Delete")}
+                            className="text-destructive hover:text-destructive"
+                            onClick={() => dispatch({ type: "deleteRequested", hook })}
+                          >
+                            <Trash2Icon className="size-3.5" />
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -852,7 +864,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                         <Code2Icon className="size-3.5" />
                         {isExpanded ? t("Hide source") : t("View source")}
                       </Button>
-                      {!isCurrent && (
+                      {admin && !isCurrent && (
                         <Button
                           variant="outline"
                           size="sm"

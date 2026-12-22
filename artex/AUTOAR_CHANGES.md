@@ -15,11 +15,35 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
 - **Models:** requests to `AUTOAR_URL` carry the task, the agent and the role of the person the work is for. That
   origin is the one private model address, and the one loopback MCP address, that is allowed. Context summaries use
   the worker's model, and the background reviewer has an agent row, `dreamer`, so a model can be chosen for it.
+- **Creating a task:** `POST /api/tasks` also takes `constraints` and `scope`, and stores them with the test accounts before the
+  first agent starts; a refused entry leaves no task behind (`server/autoar_create.go`).
 - **Restarts:** running tasks resume about 20 seconds after a start, one after the other. A task resumed 3 times within
   6 hours without progress is paused with a reason.
 - **Evidence:** workers can link captured traffic to a finding themselves, not only the report writer.
+- **Reports:** the report writer has its own prompt (`agent/bounty_reporter.go`) and first gives a verdict: submit, lead,
+  duplicate or reject. The server (`server/autoar_report.go`) refuses a report without the title form, the steps, a real
+  request and response, or with theoretical wording, more than 600 words or a never-submit bug; after 3 refusals it is
+  saved as a lead. It hides sessions and passwords, and computes the CVSS score and the severity from the vector. A
+  duplicate must name a finding that stays open. Findings without a current report get another run after 10 minutes.
 - **Models shown:** the ledger of model calls keeps the model each reply names and the session (migration `0038`).
   `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that answered a session last.
+- **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR
+  limits that number, and the task gets a note when the worker model takes over.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents
-  (`agent/hunting_rules.go`).
+  (`agent/hunting_rules.go`); goals, planner and worker also get a block of their own there. Upstream's text allowed a
+  worker to prove an access bug on up to three objects of strangers: it now names one object of the second test account
+  (`agent/worker.go`, `agent/promptcatalog.go`).
+- **Brainstorming:** when AutoAR runs the engine, the "dreamer" pass proposes attack ideas instead of notes on the log
+  (`brainstormSystem` in `agent/dreamer.go`), reads the state of the hunt (`BrainstormNodes`), makes no model call while
+  no worker has recorded anything new, and hands its ideas to the planner as hints. Upstream writes intents, which go
+  straight to a worker.
+- **Tools:** once per database, tools a web bounty has no use for are unbound from the worker and the planner, and their
+  interactive shell is switched off (`server/autoar_hunt_tools.go`). The planner carries no Edit, MultiEdit, Glob or Grep.
+- **Skills:** `skills/bounty-checks` is AutoAR's own and is shown to workers. `skills/api-recon` says when it is not needed
+  and that a hunt with test accounts signs in.
+- **Handed to AutoAR:** workers are asked to record what they tested (`record_coverage`) and get `record_leaked_secret`,
+  whose values are stored encrypted (table `leaked_secrets`) and hidden from members. `GET /api/autoar/updates` gives
+  AutoAR both, and the questions agents asked a person.
+- **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
+  has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).
 - **Updates:** the check for new ARTEX releases is always off.

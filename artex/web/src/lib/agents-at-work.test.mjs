@@ -37,7 +37,8 @@ test("shortModel makes model ids readable", () => {
 test("roleName keeps the names of the app and shows unknown roles as they are", () => {
   assert.equal(roleName("mainagent"), "Main Agent");
   assert.equal(roleName("planner"), "Planner");
-  assert.equal(roleName("retester"), "retester");
+  assert.equal(roleName("reporter"), "Report writer");
+  assert.equal(roleName("auditor"), "auditor");
   assert.equal(roleName("constructor"), "constructor");
 });
 
@@ -46,6 +47,13 @@ test("agentStep: an agent that waits for its model thinks, whatever its last ste
   assert.deepEqual(step, { kind: "thinking", text: "Thinking about the next step" });
   assert.equal(agentStep({ role: "planner", thinking: true }).text, "Planning the next steps");
   assert.equal(agentStep({ role: "judge", thinking: false }).text, "Checking whether a command may run");
+});
+
+test("agentStep: a call that needs approval says so", () => {
+  assert.deepEqual(agentStep(worker("1", { approval: true, tool: "Bash", doing: "Bash {}" })), {
+    kind: "approval",
+    text: "Waiting for your approval",
+  });
 });
 
 test("agentStep takes the telling value out of a tool's input", () => {

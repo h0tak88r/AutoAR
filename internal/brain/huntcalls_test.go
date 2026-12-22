@@ -49,7 +49,7 @@ func TestClassifyClaudeError(t *testing.T) {
 func TestRunClaudeCodeKeepsTheIsolation(t *testing.T) {
 	dir := fakeClaude(t, printJSON(`{"type":"assistant","message":{"model":"claude-x-1"}}`+"\n"+fakeClaudeOK))
 	t.Setenv("DEEPSEEK_API_KEY", "sk-parent-deepseek")
-	call := ClaudeCall{Model: "claude-x", System: "sys", Blocks: []string{"a", "b"}}
+	call := ClaudeCall{Model: "claude-x", System: "sys", Blocks: []string{"a\n", "b\n"}}
 	if _, err := RunClaudeCode(context.Background(), call); !errors.Is(err, errAdminOnly) || ranFake(dir) {
 		t.Fatalf("without an admin: %v", err)
 	}
@@ -58,14 +58,34 @@ func TestRunClaudeCodeKeepsTheIsolation(t *testing.T) {
 		t.Fatalf("reply = %+v, %v", r, err)
 	}
 	env := readFile(t, filepath.Join(dir, "env"))
-	if strings.Contains(env, "sk-parent") || !strings.Contains(env, "CLAUDE_CODE_DISABLE_ATTACHMENTS=1") {
+	if strings.Contains(env, "sk-parent") || !strings.Contains(env, "CLAUDE_CODE_DISABLE_ATTACHMENTS=1") ||
+		!strings.Contains(env, "CLAUDE_CODE_PROMPT_CACHE_TTL=1h") || !strings.Contains(env, "CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL=5m") {
 		t.Errorf("env = %s", env)
 	}
 	if args := readFile(t, filepath.Join(dir, "args")); !strings.Contains(args, "--tools\n\n--disallowedTools\nmcp__*\n--strict-mcp-config\n") {
 		t.Errorf("args = %s", args)
 	}
-	if in := readFile(t, filepath.Join(dir, "stdin")); in != `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}`+"\n" {
+	if in := readFile(t, filepath.Join(dir, "stdin")); in != `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"\nb","cache_control":{"type":"ephemeral","ttl":"5m"}}]}}`+"\n" {
 		t.Errorf("stdin = %s", in)
+	}
+}
+
+func TestRefusedCacheMarkIsLeftOut(t *testing.T) {
+	t.Cleanup(func() { claudeNoMark.Store(false) })
+	refused := `{"type":"result","subtype":"success","is_error":true,"result":"API Error: 400 A maximum of 4 blocks with cache_control may be provided. Found 5."}`
+	dir := fakeClaude(t, `if grep -q cache_control "$(dirname "$0")/stdin"; then
+`+printJSON(refused)+`
+else
+`+printJSON(fakeClaudeOK)+`
+fi`)
+	call := ClaudeCall{Model: "claude-x", Blocks: []string{"a"}}
+	for range 2 {
+		if r, err := RunClaudeCode(WithAdmin(context.Background()), call); err != nil || r.Text != "from-claude" {
+			t.Fatalf("reply = %+v, %v", r, err)
+		}
+	}
+	if !claudeNoMark.Load() || strings.Contains(readFile(t, filepath.Join(dir, "stdin")), "cache_control") {
+		t.Error("the mark was sent again")
 	}
 }
 

@@ -1212,6 +1212,7 @@
  ${metricsHTML}
  <section class="tri-sec" id="pd-policy"><h3>Policy</h3><p class="tri-why fx-muted"><span class="t-shimmer" data-text="Loading policy…">Loading policy…</span></p></section>
  <section class="tri-sec"><h3>Discovered subdomains${discTotal ? ' (' + discTotal.toLocaleString() + ')' : ''}</h3>${discoveredHTML}</section>
+ <section class="tri-sec" id="pd-hunts" hidden></section>
  ${d.findings ? `<section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>` : ''}
  ${credsHTML}
  ${admin ? '<section class="tri-sec" id="pd-test-accounts"><h3>Test accounts</h3><p class="tri-why fx-muted">Loading…</p></section>' : ''}
@@ -1238,6 +1239,24 @@
  }
  })();
 
+ // Hunts of this program, and a new one with it already chosen.
+ (async () => {
+ const sec = overlay.querySelector('#pd-hunts');
+ const hunts = window.HuntEnginePage;
+ if (!sec || !hunts) return;
+ const st = await hunts.loadStatus();
+ if (!st || !st.enabled) return;
+ let list = [];
+ try {
+ const prog = await window.apiFetch(`/api/hunt/engine/programs/${encodeURIComponent(p.platform || '')}/${encodeURIComponent(p.handle || '')}`);
+ list = prog.hunts || [];
+ } catch (_) { return; } // a program without a scope cannot be hunted
+ sec.innerHTML = `<h3>Hunts${list.length ? ` (${list.length})` : ''}</h3>
+ ${list.map((h) => `<div style="font-size:12px;padding:3px 0;"><button type="button" class="tri-link" data-act="hunt" data-path="${esc(h.path)}">${esc(h.name || `Hunt ${h.id}`)}</button> <span class="fx-muted">${esc(h.status || '')}</span></div>`).join('')}
+ <button type="button" class="btn btn-secondary" data-act="hunt" data-path="${esc('/function/tasks/?' + new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' }))}" style="margin-top:8px;">New hunt</button>`;
+ sec.hidden = false;
+ })();
+
  // Test accounts load lazily too (admins only: rows hold passwords).
  const loadTestAccounts = async () => {
  const sec = overlay.querySelector('#pd-test-accounts');
@@ -1260,6 +1279,7 @@
  if (!btn) return;
  const act = btn.getAttribute('data-act');
  if (act === 'close') { close(); return; }
+ if (act === 'hunt') { close(); window.HuntEnginePage.open(btn.getAttribute('data-path')); return; }
  if (act === 'findings') { close(); if (window.FindingsPage && window.FindingsPage.focusProgram) window.FindingsPage.focusProgram(p.platform, (d.findings && d.findings.program_value) || p.name); else if (window.navigateTo) window.navigateTo('findings'); return; }
  if (act === 'reveal') {
  const id = btn.getAttribute('data-cred-id'); const box = overlay.querySelector('#pd-cred-reveal');

@@ -121,6 +121,7 @@ type TaskSecret struct {
 
 // TaskSecrets returns the passwords of every task's test accounts, with the ones
 // that were changed or deleted since: recorded commands and traffic keep them.
+// What a target leaked is a secret too.
 func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	rows, err := d.QueryContext(ctx, `
 		SELECT task_id, username, password FROM task_credentials WHERE password <> ''
@@ -140,7 +141,17 @@ func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	leaked, _, err := d.LeakedSecrets(ctx, 0, 0, 10000)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range leaked {
+		out = append(out, TaskSecret{TaskID: l.TaskID, Username: l.Login, Password: l.Secret})
+	}
+	return out, nil
 }
 
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale

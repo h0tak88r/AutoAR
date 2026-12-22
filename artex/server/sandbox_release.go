@@ -66,9 +66,16 @@ func (s *Server) canReapTaskSandbox(taskID string) bool {
 // releaseFinishedTaskSandbox asynchronously removes the worker, egress proxy,
 // MCP containers, and per-task network once a terminal task becomes quiescent.
 // Workspace files on disk are preserved; a later chat or revive recreates the
-// worker on demand.
+// worker on demand. In AutoAR mode, which has no sandbox, it stops the local
+// processes the task's agents left running.
 func (s *Server) releaseFinishedTaskSandbox(taskID string) {
-	if s == nil || s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
+	if s == nil {
+		return
+	}
+	release := s.releaseTaskSandboxWhenQuiet
+	if s.autoar != nil && s.sandboxMode == sandbox.ModeOff {
+		release = s.stopFinishedTaskProcesses
+	} else if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
 		return
 	}
 	baseCtx := s.ctx
@@ -78,7 +85,7 @@ func (s *Server) releaseFinishedTaskSandbox(taskID string) {
 	s.conversationWG.Add(1)
 	go func() {
 		defer s.conversationWG.Done()
-		s.releaseTaskSandboxWhenQuiet(baseCtx, taskID)
+		release(baseCtx, taskID)
 	}()
 }
 

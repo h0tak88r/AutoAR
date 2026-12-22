@@ -8,10 +8,12 @@ const roleNames: Record<string, string> = {
   mainagent: t("Main Agent"),
   goals: t("Goals"),
   planner: t("Planner"),
-  dreamer: "Dreamer",
+  dreamer: "Brainstormer",
   worker: t("Worker"),
   judge: t("Judge"),
   btw: t("Side question"),
+  reporter: t("Report writer"),
+  retester: t("Vulnerability retest"),
   compactor: t("Summarizer"),
 };
 
@@ -26,6 +28,8 @@ const roleThoughts: Record<string, string> = {
   dreamer: t("Looking for new ideas to test"),
   judge: t("Checking whether a command may run"),
   btw: t("Answering a side question"),
+  reporter: t("Writing the report of a finding"),
+  retester: t("Testing a finding again"),
   compactor: t("Summarizing earlier work"),
 };
 
@@ -52,14 +56,15 @@ export function shortModel(id: string): string {
 }
 
 export type AgentStep = {
-  kind: "thinking" | "tool" | "text" | "waiting";
+  kind: "thinking" | "tool" | "text" | "waiting" | "approval";
   tool?: string;
   text: string;
 };
 
 // agentStep is what an agent does now.
-export function agentStep(a: Pick<WorkingAgent, "role" | "thinking" | "tool" | "doing">): AgentStep {
+export function agentStep(a: Pick<WorkingAgent, "role" | "thinking" | "tool" | "doing" | "approval">): AgentStep {
   const thought = Object.hasOwn(roleThoughts, a.role) ? roleThoughts[a.role] : t("Thinking about the next step");
+  if (a.approval) return { kind: "approval", text: t("Waiting for your approval") };
   if (a.thinking) return { kind: "thinking", text: thought };
   const doing = a.doing?.trim() ?? "";
   if (a.tool) {
