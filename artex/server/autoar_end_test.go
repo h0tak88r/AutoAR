@@ -175,7 +175,7 @@ func TestAutoarUpdatesTellAboutAPausedHunt(t *testing.T) {
 	e, task, id := endTestHunt(t)
 	asked := func() (out []db.OperatorQuestion) {
 		t.Helper()
-		qs, err := e.m.pg.OperatorQuestions(context.Background(), operatorQuestionLead)
+		qs, err := e.m.pg.OperatorQuestions(context.Background(), operatorQuestionLead, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
