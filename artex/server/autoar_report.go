@@ -93,6 +93,22 @@ type reportTries struct {
 	dup  sync.Mutex // one duplicate decision at a time
 	n    map[int64]int
 	next map[int64]reportRetry
+
+	asked map[int64]string // what a writer was asked about the order of the requests
+}
+
+// ask reports whether q is new for the finding; the same question is asked once.
+func (t *reportTries) ask(id int64, q string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.asked[id] == q {
+		return false
+	}
+	if t.asked == nil {
+		t.asked = map[int64]string{}
+	}
+	t.asked[id] = q
+	return true
 }
 
 type reportRetry struct {
@@ -114,6 +130,7 @@ func (t *reportTries) saved(id int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.n, id)
+	delete(t.asked, id)
 }
 
 // due reports whether another report run may start now, and plans the one after
@@ -239,6 +256,15 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	})
 	vector, score, rating, verr := cvss31Score(in.CVSSVector)
 	proof, style := bountyReportProblems(in, report, f, tr.Bindings, rating, verr)
+	var order proofOrder
+	if !lead {
+		order = s.checkProofOrder(ctx, tr, quotes, secrets)
+		proof = append(proof, order.refuse...)
+		if q := strings.Join(order.ask, "\n- "); len(proof)+len(style) == 0 && q != "" && s.autoar.reports.ask(f.ID, q) {
+			return actool.Errorf("report not saved yet. Between the state before and the proof:\n- " + q +
+				"\nIf that is a step of the attack or its preparation, bind it as supporting and write it into the steps. If it explains the answer, use verdict lead: the check has to be repeated alone. If it has nothing to do with it, call update_finding_report again unchanged."), nil
+		}
+	}
 	if len(proof)+len(style) > 0 {
 		if n := s.autoar.reports.refused(f.ID); n < bountyReportTries {
 			return actool.Errorf("report not saved. Fix this and call update_finding_report again:\n- " + strings.Join(append(proof, style...), "\n- ")), nil
@@ -262,6 +288,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	status, note := db.VerificationUnverified, leadNotePrefix+in.Reason
 	if !lead {
 		status, note = s.assessFindingVerification(ctx, f.ID, poe, quotes)
+		note = strings.TrimSpace(note + " " + order.note)
 	}
 	if err := save(report, status, note); err != nil {
 		return actool.Errorf(err.Error()), nil
