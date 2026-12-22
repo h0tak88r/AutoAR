@@ -110,3 +110,15 @@ test('auto refresh waits for the answer before it asks again', async () => {
   b.auto();
   assert.equal(b.waiting.length, 2);
 });
+
+test('opening a run takes the one before off the board while it loads', () => {
+  const nodes = {};
+  const $ = (id) => (nodes[id] ||= { textContent: 'run a', innerHTML: 'run a', disabled: false, classList: { add() {}, remove() {} } });
+  ['#run-title', '#run-meta', '#btn-start', '#btn-stop', '#btn-resume', '#op-banner', '#col-goal', '#col-intent', '#col-fact'].forEach($);
+  const ctx = { $ };
+  vm.runInNewContext("let activeRun = 'a', boardTab; const setChecksView = () => {}, showBoard = () => {}, show = () => {}, refreshRun = () => new Promise(() => {});"
+    + cut('  async function openRun(', '  }') + '\nopenRun("b");', ctx);
+  assert.equal(nodes['#run-title'].textContent, '\u2014');
+  for (const id of ['#run-meta', '#col-goal', '#col-intent', '#col-fact']) assert.equal(nodes[id].innerHTML, '', id);
+  assert.ok(nodes['#btn-start'].disabled && nodes['#btn-stop'].disabled, 'they would act on the run that is not shown yet');
+});

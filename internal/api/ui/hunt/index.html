@@ -469,6 +469,11 @@
   let activeRun = null, autoTimer = null, boardTab = 'plan', checksView = 'run', refreshing = 0;
   async function openRun(id) {
     activeRun = id; boardTab = 'plan';
+    // Nothing of the run before may stay: the buttons already act on this one.
+    $('#run-title').textContent = '—';
+    ['#run-meta', '#col-goal', '#col-intent', '#col-fact', '#graph-canvas', '#checks-table tbody', '#findings-table tbody'].forEach((s) => { $(s).innerHTML = ''; });
+    $('#btn-start').disabled = $('#btn-stop').disabled = true;
+    ['#btn-resume', '#op-banner'].forEach((s) => $(s).classList.add('hide'));
     setChecksView('run');
     $('#tab-run').classList.remove('hide');
     showBoard('plan');
