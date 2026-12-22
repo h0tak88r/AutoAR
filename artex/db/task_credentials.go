@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -121,11 +122,12 @@ type TaskSecret struct {
 
 // TaskSecrets returns the passwords of every task's test accounts, with the ones
 // that were changed or deleted since: recorded commands and traffic keep them.
-// What a target leaked is a secret too.
+// What a target leaked is a secret too, and so is a token in the note of an account:
+// one with a password and a token has no other place for it.
 func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	rows, err := d.QueryContext(ctx, `
-		SELECT task_id, username, password FROM task_credentials WHERE password <> ''
-		UNION SELECT task_id, username, password FROM task_credential_history`)
+		SELECT task_id, username, password, note FROM task_credentials WHERE password <> '' OR note <> ''
+		UNION SELECT task_id, username, password, '' FROM task_credential_history`)
 	if err != nil {
 		return nil, err
 	}
@@ -133,8 +135,15 @@ func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	var out []TaskSecret
 	for rows.Next() {
 		var c TaskSecret
-		if err := rows.Scan(&c.TaskID, &c.Username, &c.Password); err != nil {
+		var note string
+		if err := rows.Scan(&c.TaskID, &c.Username, &c.Password, &note); err != nil {
 			return nil, err
+		}
+		for _, token := range noteTokens(note) {
+			out = append(out, TaskSecret{TaskID: c.TaskID, Username: c.Username, Password: token})
+		}
+		if c.Password == "" {
+			continue
 		}
 		if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
 			return nil, err
@@ -152,6 +161,25 @@ func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 		out = append(out, TaskSecret{TaskID: l.TaskID, Username: l.Login, Password: l.Secret})
 	}
 	return out, nil
+}
+
+var (
+	noteWord = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_.~+/-]{15,}={0,2}`)
+	noteHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(/|$)`)
+)
+
+// noteTokens are the words of a note that look like a key: long, with letters and
+// digits, and no address.
+func noteTokens(note string) []string {
+	var out []string
+	for _, at := range noteWord.FindAllStringIndex(note, -1) {
+		w := strings.TrimRight(note[at[0]:at[1]], ".")
+		mail := at[1] < len(note) && note[at[1]] == '@' || at[0] > 0 && note[at[0]-1] == '@'
+		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !noteHost.MatchString(w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale
