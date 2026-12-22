@@ -120,6 +120,19 @@ func HuntEngineFindings() (map[string]HuntEngineFinding, error) {
 	return out, err
 }
 
+// HuntEngineFindingCopy returns the AutoAR finding of an engine finding, 0 when
+// there is none. A number used again after the engine's database was replaced
+// means the newest.
+func HuntEngineFindingCopy(engineID int64) (id int64, err error) {
+	c, err := huntEngineDB()
+	if err != nil {
+		return 0, err
+	}
+	err = c.query(`SELECT finding_id FROM hunt_engine_findings WHERE engine_id = ? ORDER BY created_at DESC, engine_created DESC LIMIT 1`,
+		func(r rowScanner) error { return r.Scan(&id) }, engineID)
+	return id, err
+}
+
 // HuntEngineFindingKey identifies one engine finding. It is also the fkey of the
 // AutoAR finding made from it, so one engine finding is never added twice.
 func HuntEngineFindingKey(engineID int64, created string) string {
@@ -218,8 +231,11 @@ func UpdateHuntFinding(id int64, fields string, to *Finding) (newFields string, 
 		return "", false, fmt.Errorf("invalid status %q", to.Status)
 	}
 	evidence := clipText(to.Evidence, MaxFindingEvidence)
-	if err := CheckPoCGate(to.Severity, to.Status, evidence, cur.PocRef); err != nil {
-		return "", false, err
+	// Closing a finding or correcting its text makes no new claim.
+	if to.Severity != cur.Severity || (pocGatedStatuses[to.Status] && to.Status != cur.Status) {
+		if err := CheckPoCGate(to.Severity, to.Status, evidence, cur.PocRef); err != nil {
+			return "", false, err
+		}
 	}
 	c, _, err := findingDB()
 	if err != nil {

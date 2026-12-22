@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,8 @@ const (
 	huntReportWait = 30 * time.Minute
 
 	huntLeadPrefix     = "Lead: " // starts the engine's note on a finding whose proof is not complete
+	huntRejectPrefix   = "Not reported: "
+	huntDuplicateStart = "Duplicate: "
 	huntReviewProvider = "autoar-hunt"
 
 	// huntEvidenceWait is how long a finding waits for a captured request the
@@ -98,6 +101,52 @@ func (f huntFinding) dismissed() bool {
 	return f.Verification == "false_positive"
 }
 
+// How far a finding got. One that got further is never hidden behind another.
+const (
+	huntRankClosed = iota
+	huntRankOpen
+	huntRankProven
+)
+
+func (f huntFinding) rank() int {
+	switch {
+	case f.dismissed():
+		return huntRankClosed
+	case f.confirmed():
+		return huntRankProven
+	}
+	return huntRankOpen
+}
+
+// closedReason says in plain words why the hunt does not report a finding.
+func (f huntFinding) closedReason() string {
+	switch f.Status {
+	case "false_positive":
+		return "Marked as a false positive in the hunt."
+	case "ignored":
+		return "Marked as ignored in the hunt."
+	case "risk_accepted":
+		return "Marked as an accepted risk in the hunt."
+	case "fixed":
+		return "The hunt found it fixed."
+	}
+	note := strings.TrimSpace(f.VerifyNote)
+	if m := huntDuplicateOf.FindStringSubmatch(note); m != nil {
+		of := "hunt finding " + m[1]
+		n, _ := strconv.ParseInt(m[1], 10, 64)
+		if id, err := db.HuntEngineFindingCopy(n); err == nil && id > 0 {
+			of = "finding #" + strconv.FormatInt(id, 10)
+		}
+		return strings.TrimSpace("The same bug as " + of + ". " + m[2])
+	}
+	if f.Status == "duplicate" {
+		return "Marked as a duplicate in the hunt."
+	}
+	return firstNonEmptyStr(strings.TrimPrefix(note, huntRejectPrefix), "The hunt found that it is not a bug.")
+}
+
+var huntDuplicateOf = regexp.MustCompile(`(?s)^` + huntDuplicateStart + `of finding ([0-9]+)\.?\s*(.*)$`)
+
 // state is what the sync copies; a new value means there is something to update.
 func (f huntFinding) state() string {
 	return huntHash(strings.Join([]string{f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}, "\x00"))
@@ -132,6 +181,15 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 				f.Created = at.UTC().Format(time.RFC3339)
 			}
 			m, ok := known[db.HuntEngineFindingKey(f.id(), f.Created)]
+			if ok && m.Linked && m.FindingID > 0 {
+				hidden, err := huntHiddenBehind(f, m.FindingID)
+				if err != nil {
+					return err
+				}
+				if hidden { // it needs an entry of its own now
+					m = db.HuntEngineFinding{}
+				}
+			}
 			if ok && m.FindingID > 0 && m.State == f.state() {
 				continue
 			}
@@ -156,7 +214,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	if m.FindingID > 0 {
 		return updateHuntFinding(ctx, cl, f, m, hide)
 	}
-	if f.dismissed() || (strings.TrimSpace(f.Evidence) == "" && f.TrafficCount == 0) || f.waitsForReport(time.Now()) {
+	if !f.dismissed() && f.waitsForReport(time.Now()) {
 		return nil // looked at again on the next round
 	}
 	if err := loadHuntReport(ctx, cl, &f); err != nil {
@@ -169,7 +227,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	m = db.HuntEngineFinding{EngineID: f.id(), EngineCreated: f.Created, State: f.state()}
 	key := db.HuntEngineFindingKey(m.EngineID, m.EngineCreated)
 	rec := huntFindingRecord(f, ev, hide)
-	rec.FKey = key
+	rec.FKey, rec.Status = key, huntClosedStatus(f)
 
 	// A finding written just before a crash already carries the key.
 	id, err := db.FindingIDByFKey(key)
@@ -178,7 +236,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	}
 	isNew := id == 0
 	if id == 0 {
-		if id, err = existingHuntFinding(rec); err != nil {
+		if id, err = existingHuntFinding(rec, f.rank()); err != nil {
 			return err
 		}
 		if id > 0 {
@@ -186,7 +244,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 			if err := db.SaveHuntEngineFinding(m); err != nil {
 				return err
 			}
-			if _, err := db.AddFindingComment(id, "AutoAR Hunt", "Found again by a hunt: "+rec.Title+"\nOpen in AutoAR Hunt: "+huntFindingLink(f)); err != nil {
+			if _, err := db.AddFindingComment(id, "AutoAR Hunt", huntAgainText(f, rec, hide)); err != nil {
 				log.Printf("[hunt-engine] finding %d: comment on finding %d: %v", f.id(), id, err)
 			}
 			return nil
@@ -195,16 +253,19 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 			return err
 		}
 		id = rec.ID
-		if rec.ReportMD != "" { // the insert has no column for it
-			if err := db.UpdateFindingReport(id, rec.ReportMD); err != nil {
-				return err
-			}
-		}
 	}
-	labelHuntFinding(f, rec)
+	labelHuntFinding(f, rec, hide)
 	stored, err := db.GetFinding(id)
 	if err != nil {
 		return err
+	}
+	if rec.ReportMD != "" && stored.ReportMD == "" { // the insert has no column for it
+		if err := db.UpdateFindingReport(id, rec.ReportMD); err != nil {
+			return err
+		}
+		if stored, err = db.GetFinding(id); err != nil {
+			return err
+		}
 	}
 	m.FindingID, m.Fields = id, db.HuntFindingFields(stored)
 	m.Notified = f.confirmed()
@@ -221,9 +282,20 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	return nil
 }
 
-// updateHuntFinding brings severity and verification up to date while the AutoAR
-// finding still is what the sync wrote. A deleted finding stays deleted, and one
-// AutoAR already had is left alone.
+// huntAgainText is the comment on a finding AutoAR already has.
+func huntAgainText(f huntFinding, rec *db.Finding, hide *strings.Replacer) string {
+	f.VerifyNote = hide.Replace(f.VerifyNote)
+	s := "Found again by a hunt: " + rec.Title
+	if f.dismissed() {
+		s += "\nNot reported this time either: " + clipRunes(redactHuntText(f.closedReason()), 600)
+	}
+	return s + "\nOpen in AutoAR Hunt: " + huntFindingLink(f)
+}
+
+// updateHuntFinding brings a copied finding up to date while what a person can
+// edit still is what the sync wrote. A label a person set stays, whatever the
+// hunt says later; the report and the evidence still arrive. A deleted finding
+// stays deleted, and one AutoAR already had is left alone.
 func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding, hide *strings.Replacer) error {
 	var notify *db.Finding
 	if !m.Linked {
@@ -231,7 +303,11 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 		if err != nil && !errors.Is(err, db.ErrFindingNotFound) {
 			return err
 		}
-		if err == nil && db.HuntFindingFields(cur) == m.Fields {
+		written, unedited := "", false
+		if err == nil {
+			written, unedited = huntWrittenStatus(cur, m.Fields)
+		}
+		if unedited {
 			if err := loadHuntReport(ctx, cl, &f); err != nil {
 				return err
 			}
@@ -245,23 +321,37 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 			}
 			rec.FKey = cur.FKey
 			rec.Status = huntClosedStatus(f)
+			byPerson := written != cur.Status || huntHumanVerdict(cur) != ""
+			if byPerson {
+				rec.Status = cur.Status
+			}
 			rec.Evidence = firstNonEmptyStr(rec.Evidence, cur.Evidence)
 			rec.ReportMD = firstNonEmptyStr(rec.ReportMD, cur.ReportMD)
-			fields, ok, err := db.UpdateHuntFinding(m.FindingID, m.Fields, rec)
+			if db.CheckPoCGate(rec.Severity, rec.Status, rec.Evidence, cur.PocRef) != nil {
+				rec.Severity = cur.Severity // a high severity needs evidence; the rest is still copied
+			}
+			_, ok, err := db.UpdateHuntFinding(m.FindingID, db.HuntFindingFields(cur), rec)
 			if err != nil && !errors.Is(err, db.ErrFindingNotFound) {
 				return err
 			}
 			if ok {
-				m.Fields = fields
-				labelHuntFinding(f, rec)
-				cur = rec
-				cur.ID = m.FindingID
+				labelHuntFinding(f, rec, hide)
+				stored, err := db.GetFinding(m.FindingID)
+				if err != nil {
+					return err
+				}
+				cur = stored
+				asWritten := *stored
+				if byPerson {
+					asWritten.Status = written
+				}
+				m.Fields = db.HuntFindingFields(&asWritten)
 			}
 			if !f.dismissed() || f.Status == "false_positive" || f.Verification == "false_positive" {
 				huntFindingCoverage(f, rec)
 			}
 		}
-		if err == nil && f.confirmed() && !m.Notified {
+		if err == nil && f.confirmed() && !m.Notified && !huntClosedByPerson(cur) {
 			m.Notified = true
 			notify = cur
 		}
@@ -274,6 +364,70 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 		notifyHuntFinding(notify)
 	}
 	return nil
+}
+
+// huntWrittenStatus tells whether a finding still is what the sync wrote, apart
+// from its label, and which status that was. Another one now is a person's label.
+func huntWrittenStatus(cur *db.Finding, fields string) (written string, ok bool) {
+	switch cur.Status {
+	case "discovered", "validated", "rejected", "fixed":
+	default: // drafted, sent or decided: nobody expects it to change any more
+		return cur.Status, db.HuntFindingFields(cur) == fields
+	}
+	for _, st := range []string{cur.Status, "discovered", "rejected", "fixed"} {
+		was := *cur
+		was.Status = st
+		if db.HuntFindingFields(&was) == fields {
+			return st, true
+		}
+	}
+	return "", false
+}
+
+func huntHumanVerdict(f *db.Finding) string {
+	if f.AI == nil {
+		return ""
+	}
+	return f.AI.HumanVerdict
+}
+
+func huntClosedByPerson(f *db.Finding) bool {
+	v := huntHumanVerdict(f)
+	return v == "false_positive" || v == "needs_more_impact" || slices.Contains(db.ClosedFindingStatuses, f.Status)
+}
+
+// huntEntryRank is how far an AutoAR finding got. What a person added or labelled
+// counts as proven: the hunt adds to it and never beside it.
+func huntEntryRank(f *db.Finding) int {
+	switch {
+	case f.Status == "fixed":
+		return huntRankClosed // seen again after the fix, it is news
+	case f.Module != "hunt" || huntHumanVerdict(f) != "" || (f.AI != nil && f.AI.Verdict != "" && f.AI.Provider != huntReviewProvider):
+		return huntRankProven
+	case f.AI != nil && f.AI.Verdict == "false_positive":
+		if f.Status == "rejected" || f.Status == "discovered" {
+			return huntRankClosed
+		}
+	case f.Status == "discovered" && (f.AI == nil || !f.AI.Reportable):
+		return huntRankOpen
+	}
+	return huntRankProven
+}
+
+// huntHiddenBehind reports whether a finding that is only a comment on another
+// one got further than that one: the hunt closed the other, or proved this one.
+func huntHiddenBehind(f huntFinding, id int64) (bool, error) {
+	if f.dismissed() {
+		return false, nil
+	}
+	of, err := db.GetFinding(id)
+	if errors.Is(err, db.ErrFindingNotFound) {
+		return false, nil // a person deleted it
+	}
+	if err != nil {
+		return false, err
+	}
+	return of.Status != "fixed" && huntEntryRank(of) < f.rank(), nil
 }
 
 // huntClosedStatus is the AutoAR status of a finding the engine closed after it
@@ -289,9 +443,11 @@ func huntClosedStatus(f huntFinding) string {
 }
 
 // labelHuntFinding gives a copied finding its label on the Findings page: a
-// proven one is reportable, a lead is not until its proof is complete. An AI
-// review or a person's label is left alone.
-func labelHuntFinding(f huntFinding, rec *db.Finding) {
+// proven one is reportable, a lead is not until its proof is complete, and one
+// the hunt closed is not, with the reason. An AI review or a person's label is
+// left alone.
+func labelHuntFinding(f huntFinding, rec *db.Finding, hide *strings.Replacer) {
+	f.VerifyNote = hide.Replace(f.VerifyNote)
 	if rec.FKey == "" {
 		return
 	}
@@ -304,12 +460,18 @@ func labelHuntFinding(f huntFinding, rec *db.Finding) {
 	switch {
 	case old != nil && old.Provider != huntReviewProvider:
 		return
+	case f.Status == "fixed":
+		t.Verdict, t.Reason = "likely", f.closedReason()
+	case f.dismissed():
+		t.Verdict, t.Reason = "false_positive", clipRunes(redactHuntText(f.closedReason()), 700)
 	case f.lead():
 		t.Verdict = "needs_more_impact"
 		t.Reason = "A lead, not ready to report: " + clipRunes(redactHuntText(strings.TrimPrefix(f.VerifyNote, huntLeadPrefix)), 600)
 	case f.confirmed():
 		t.Verdict, t.Reportable, t.Confidence = "likely", true, 80
 		t.Reason = "The hunt checked the proof against the captured response. Replay the request before you submit it."
+	case strings.TrimSpace(rec.Evidence) == "":
+		t.Verdict, t.Reason = "needs_more_impact", "The hunt ended with no evidence for it. Test it again before you report it."
 	case old == nil:
 		return
 	default:
@@ -716,8 +878,9 @@ func huntFindingURL(f huntFinding, ev huntEvidence) string {
 
 // existingHuntFinding finds a finding AutoAR already has for the same host, class,
 // endpoint and kind of access. Another id or payload in the same place is the
-// same bug.
-func existingHuntFinding(rec *db.Finding) (int64, error) {
+// same bug. A finding that got further than the one AutoAR has is a new entry,
+// and one the hunt closed is only added to another closed one.
+func existingHuntFinding(rec *db.Finding, rank int) (int64, error) {
 	if rec.Host == "" || rec.TemplateID == "" || !strings.Contains(rec.MatchedAt, "://") {
 		return 0, nil // without the exact address two different bugs look the same
 	}
@@ -735,6 +898,16 @@ func existingHuntFinding(rec *db.Finding) (int64, error) {
 		}
 		// Reading and changing the same object are two bugs.
 		if other := huntFindingMethod(f); method != "" && other != "" && huntReads(method) != huntReads(other) {
+			continue
+		}
+		full, err := db.GetFinding(f.ID)
+		if errors.Is(err, db.ErrFindingNotFound) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if rank == huntRankClosed && !slices.Contains(db.ClosedFindingStatuses, full.Status) || rank > huntEntryRank(full) {
 			continue
 		}
 		return f.ID, nil
