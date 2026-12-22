@@ -25,8 +25,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   ARTEX leaves it at `created`, and its Dreamer works only on running tasks. Arguments a model wrote as text get the type of the tool's
   schema (`llmrec/arguments.go`).
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials` and `identity` and
-  stores them before the first agent starts. With `scope`, a host that only the goal names is not opened. The form has one more
-  field, the program, and a task template keeps it.
+  stores them before the first agent starts. With `scope`, a host that only the goal names is not opened, and the first asset is
+  read from the goal alone. The form has one more field, the program, and a task template keeps it.
 - **Copying to AutoAR** (`server/autoar_updates.go`, `db/autoar_updates.go`): `GET /api/autoar/updates` gives the coverage, the credentials agents
   wrote on assets, and the open questions. `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that
   answered a session last.
