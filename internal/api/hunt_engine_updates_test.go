@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"os"
 	"strings"
 	"testing"
 
@@ -113,6 +115,40 @@ func TestHuntLeakedSecretsReachFoundSecrets(t *testing.T) {
 	huntUpdates(t)
 	if v, _ := db.GetSetting(huntSecretsCursorKey); v != "2" {
 		t.Errorf("cursor %q", v)
+	}
+}
+
+// A database that is busy or away must not lose a leaked key: the next round
+// brings it again.
+func TestHuntLeakedSecretSurvivesADatabaseError(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	if _, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", os.Getenv("DB_HOST"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`ALTER TABLE found_secrets RENAME TO away`); err != nil {
+		t.Fatal(err)
+	}
+	e.secrets = []map[string]any{{"id": 1, "task_id": 7, "kind": "api_key", "name": "Key in app.js", "location": "https://shop.example/app.js", "secret": "leaked-value-1234"}}
+	cl, _ := huntengine.NewClient()
+	err = syncHuntUpdates(context.Background(), cl)
+	if err == nil {
+		t.Error("the failure is not reported")
+	} else if strings.Contains(err.Error(), "leaked-value") {
+		t.Errorf("the error holds the value: %v", err)
+	}
+	if _, err := raw.Exec(`ALTER TABLE away RENAME TO found_secrets`); err != nil {
+		t.Fatal(err)
+	}
+	huntUpdates(t)
+	if list, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 10}); err != nil || len(list) != 1 {
+		t.Fatalf("%v %v", list, err)
 	}
 }
 
