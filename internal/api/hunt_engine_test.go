@@ -1275,7 +1275,7 @@ func TestHuntFindingWithLostEvidence(t *testing.T) {
 	e.fail["/traffic/12"] = 422
 	e.findings[0]["severity"] = "critical"
 	huntSync(t)
-	if f, _ := db.GetFinding(huntAllFindings(t)[0].ID); f.Severity != "critical" || !strings.Contains(f.Notes, "KEPT") || !strings.Contains(f.Evidence, "KEPT") {
+	if f, _ := db.GetFinding(huntAllFindings(t)[0].ID); f.Severity != "critical" || !strings.Contains(f.Evidence, "KEPT") {
 		t.Fatalf("after the evidence was lost: %+v", f)
 	}
 	// Being refused is not lost evidence.

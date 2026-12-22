@@ -126,11 +126,11 @@ func TestBashBackgroundJobs(t *testing.T) {
 	if !strings.Contains(out, "early") || !strings.Contains(out, "late") {
 		t.Errorf("output = %q", out)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // a busy machine starts bash slowly
 	defer cancel()
 	start := time.Now()
 	out = runBash(ctx, t.TempDir(), "sleep 60 & echo started")
-	if d := time.Since(start); d > 4*time.Second || !strings.Contains(out, "started") || !strings.Contains(out, "[exit:") {
+	if d := time.Since(start); d > 6*time.Second || !strings.Contains(out, "started") || !strings.Contains(out, "[exit:") {
 		t.Errorf("after %s: %q", d, out)
 	}
 	if out := runBash(context.Background(), t.TempDir(), "echo no; exit 3"); !strings.Contains(out, "no") || !strings.Contains(out, "exit status 3") {

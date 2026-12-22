@@ -240,8 +240,8 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 				return err
 			}
 			rec := huntFindingRecord(f, ev, hide)
-			if ev.Lost { // what AutoAR copied earlier says more
-				rec.Notes, rec.Evidence = cur.Notes, cur.Evidence
+			if ev.Lost && cur.Evidence != "" { // what AutoAR copied earlier says more
+				rec.Evidence = cur.Evidence
 			}
 			rec.FKey = cur.FKey
 			rec.Status = huntClosedStatus(f)
