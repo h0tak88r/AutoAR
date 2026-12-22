@@ -162,6 +162,8 @@ type Engine struct {
 	stamped      sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
+	outages      sync.Map // taskID -> *huntOutage, AutoAR mode only (autoar_end.go)
+	unattended   bool     // AutoAR mode: a hunt ends or pauses by itself (autoar_end.go)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
@@ -439,6 +441,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.outages.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
@@ -1106,6 +1109,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	armRecovery := func() {
 		recovery.Stop()
 		recoveryC = nil
+		if e.unattended {
+			e.huntStuck(ctx, t)
+		}
 		if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
 			return
 		}
@@ -1191,6 +1197,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				}
 			}
 			return // the goalless branch never enters planner.Plan
+		}
+		if e.unattended && e.huntOver(ctx, t) {
+			return
 		}
 		// Run budget (off by default): no worker affordable any more → the forced
 		// wrap-up (once) instead of a normal round.
@@ -1414,6 +1423,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 				return
 			}
 			continue // task timeout settlement in progress: claim no new intents (running ones settle themselves; the coordinator waits for them to drain)
+		}
+		if e.modelHeld(t.ID) {
+			if sleepCtx(ctx, 1000*time.Millisecond) {
+				return
+			}
+			continue // no model answers: try again later (autoar_end.go)
 		}
 		if e.budgetBlocksClaim(t.ID) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
@@ -1702,7 +1717,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	if errors.Is(err, agent.ErrSweepLoopDetected) || errors.Is(workCause, agent.ErrSweepLoopDetected) {
-		if t.turbo.Load() {
+		if t.turbo.Load() || e.unattended {
 			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after sweep loop: %v", name, t.ID, intent.ID, perr)
 				return true
@@ -1728,7 +1743,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
-		if t.turbo.Load() {
+		if t.turbo.Load() || e.unattended {
 			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after poll loop: %v", name, t.ID, intent.ID, perr)
 				return true
@@ -1757,7 +1772,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if !errors.As(err, &ferr) {
 			errors.As(workCause, &ferr)
 		}
-		if t.turbo.Load() {
+		if t.turbo.Load() || e.unattended {
 			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after failure loop: %v", name, t.ID, intent.ID, perr)
 				return true
@@ -1840,6 +1855,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	if err != nil {
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
+	}
+	if e.unattended && !hasChatMessage {
+		if !retryableWorkerModelError(reason, err) {
+			e.modelAnswered(t.ID)
+		} else if e.holdForModel(t, intent.ID, token, err) {
+			e.touch(t.ID)
+			return true
+		}
 	}
 	// Terminal routing: hitting the turn cap is not completion. max_turns → exhausted
 	// (so the planner knows this direction was tried but not truly finished and needs a different angle, instead of skipping it forever as covered); error → blocked; normal → done.

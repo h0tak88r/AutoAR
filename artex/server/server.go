@@ -348,6 +348,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				log.Printf("[dreamer] seed the agent row: %v", err)
 			}
 			s.useBountyReporter()
+			s.engine.unattended = true
 			go s.retryReportsLoop()
 			s.autoar.trimTools(s)
 			s.autoar.enableBrowser(s)
