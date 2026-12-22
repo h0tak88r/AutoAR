@@ -41,14 +41,15 @@ Read only the section of your class. The hunting rules win over everything here:
 - Template: {{7*7}}, ${7*7}, <%=7*7%> giving 49 from the server. In the browser only it is XSS.
 - Command and path: a marker in the output (id), or a file everyone may read. Stop there.
 - XXE and XML uploads (SVG, DOCX, SAML): an entity that returns a harmless file.
+- Nothing comes back (command, XXE): let it fetch an address from `dnslog` create, one per place.
 
 ## Text shown to users (XSS)
 - Send a unique marker, find it in the raw answer, note the place (text, attribute, script, URL). Then the smallest text that leaves that place. Reflected markup is only proven when it runs in a real browser on the target's origin: load the skill `browser`, it says how.
-- Stored: written by A, seen by B or a higher role. DOM: location, postMessage or storage into innerHTML, eval or a script URL.
+- Stored: written by A, seen by B or a higher role. Where only staff looks (support form, moderation, logs): the script tag from `dnslog` create, its hit names the page. DOM: location, postMessage or storage into innerHTML, eval or a script URL.
 - False alarm: encoded output, JSON content type, blocked by the page's CSP, only in your own console.
 
 ## Server fetches a URL (SSRF)
-- Webhooks, import by URL, previews, avatars by URL, PDF and image rendering. First your callback host: an HTTP request from the server, not only DNS.
+- Webhooks, import by URL, previews, avatars by URL, PDF and image rendering. First an address from `dnslog` create: an HTTP request from the server, not only DNS.
 - Then one internal address that shows reach (127.0.0.1 or the cloud metadata address), other spellings of it, or a redirect to it. Proof: the body of the internal answer. Do not go through ports or hosts.
 
 ## Cache
