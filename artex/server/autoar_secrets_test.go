@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -57,7 +58,8 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 	m.traffic = tr
-	s := &Server{m: m, autoar: testAutoARMode("")}
+	s := &Server{m: m, autoar: testAutoARMode(""), ctx: t.Context(),
+		side: &sideQuestionState{pending: map[string]sidequestion.Snapshot{}, latest: map[string]sidequestion.Snapshot{}, seen: map[string][2]int64{}, runs: map[string]sideRun{}, done: make(chan struct{})}}
 	task, id := resumeTestTask(t, m)
 	secret := fmt.Sprintf("Hunter2-&%d", time.Now().UnixNano())
 	encoded := strings.ReplaceAll(secret, "&", "%26")
@@ -77,6 +79,27 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		if _, err := task.Store.AppendActivity(db.Activity{Worker: "work#1", Kind: kind, Tool: "Bash", Summary: "Bash curl -d pw=" + secret, Detail: "curl -d pw=" + secret}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	conv, err := m.pg.CreateConversation("mainagent", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pg.DeleteConversation(conv.ID) })
+	step, err := m.pg.AppendConvActivity(conv.ID, db.Activity{Kind: "tool_use", Tool: "Bash", Summary: "curl " + secret, Detail: "curl " + secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := sidequestion.Snapshot{Parent: sidequestion.Parent{ConversationID: conv.ID}, RunID: 1, Version: 1, CapturedAt: time.Now()}
+	if err := m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	side, _, err := m.pg.StartSideRequest(t.Context(), snap, "c1", "is "+secret+" right?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	side.Status, side.Sequence = "completed", 1
+	if _, err := m.pg.UpdateSideRequest(t.Context(), *side); err != nil {
+		t.Fatal(err)
 	}
 	input, _ := json.Marshal(map[string]any{"command": "curl -d pw=" + secret, "timeout": 5})
 	var pending int64
@@ -108,7 +131,24 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		"/api/intercept/history?page=1&size=50",
 		"/api/intercept/history/" + strconv.FormatInt(pending, 10),
 		"/api/intercept/task/" + task.ID,
+		fmt.Sprintf("/api/conversations/%d/messages", conv.ID),
+		fmt.Sprintf("/api/conversations/%d/messages/%d", conv.ID, step),
+		fmt.Sprintf("/api/conversations/%d/side-questions", conv.ID),
+		"/api/side-questions/" + side.ID + "/events",
 	}
+	bound, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: id, ExplorationID: task.ExpID, Worker: "test", VulnClass: "TEST",
+		Summary: "bound evidence", Name: "Login", Severity: "low"}, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := fmt.Sprintf("/api/exploration/findings/%d/traffic", bound.FindingID)
+	_, list = get("admin", evidence)
+	var bindings struct{ Bindings []struct{ ID json.Number } }
+	if err := json.Unmarshal([]byte(list), &bindings); err != nil || len(bindings.Bindings) != 1 {
+		t.Fatalf("evidence: %v %s", err, list)
+	}
+	one := fmt.Sprintf("%s/%s", evidence, bindings.Bindings[0].ID)
+	paths = append(paths, evidence, one, one+"/body?side=request", one+"/body?side=response&download=1")
 	if hash := blobHash(detail); hash != "" {
 		paths = append(paths, "/api/traffic/blob?hash="+hash)
 	} else {
@@ -133,7 +173,7 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 			if code != http.StatusOK || shows(body) || !strings.Contains(body, secretMask) {
 				t.Errorf("%s: member %s: %d %.300s", when, p, code, body)
 			}
-			if !strings.Contains(p, "blob") && !json.Valid([]byte(body)) {
+			if !strings.Contains(p, "blob") && !strings.HasSuffix(p, "/events") && !strings.Contains(p, "download") && !json.Valid([]byte(body)) {
 				t.Errorf("%s: member %s: not JSON", when, p)
 			}
 		}

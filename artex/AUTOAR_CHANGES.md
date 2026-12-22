@@ -9,10 +9,13 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
   change-password and logout routes answer 404. The secret needs at least 32 characters.
 - **Roles:** a third route permission, `Admin`, covers the engine's configuration, stored secrets, and code or network
   access outside a task. Members keep every hunting feature. They do not see how custom tools and traffic hooks are
-  written or the passwords of a task's test accounts, and browse only the files of tasks and chats. Agents can change
-  the configuration only in a chat turn an admin sent.
+  written, and browse only the files of tasks and chats. The passwords of test accounts, in the usual encodings too,
+  are hidden from them in activity, model records, traffic, commands, approvals, chats and finding evidence, also after
+  the account was changed or deleted (migration `0039`). Members sync assets, but only an admin sees and sets the
+  address and the key of the data source. Agents can change the configuration only in a chat turn an admin sent.
 - **Tasks:** each task stores who started it and in which role, and why the engine paused it (migration `0037`).
-- **Models:** requests to `AUTOAR_URL` carry the task, the agent and the role of the person the work is for. That
+- **Models:** requests to `AUTOAR_URL` carry the task, the agent and the role of the person the work is for: in a
+  chat turn its author, otherwise whoever started the task. That
   origin is the one private model address, and the one loopback MCP address, that is allowed. Context summaries use
   the worker's model, and the background reviewer has an agent row, `dreamer`, so a model can be chosen for it.
 - **Restarts:** running tasks resume about 20 seconds after a start, one after the other. A task resumed 3 times within
