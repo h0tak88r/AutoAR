@@ -50,8 +50,13 @@ func TestPlannerAskedOnceWhyAWorkerStaysFree(t *testing.T) {
 		}
 	}
 	plan()
+	if provider.calls != 2 {
+		t.Fatalf("a round that only announces directions was not asked: %d calls", provider.calls)
+	}
+	provider.calls = 0
+	plan()
 	if provider.calls != 1 {
-		t.Fatalf("asked although nothing is open: %d calls", provider.calls)
+		t.Fatalf("asked again although nothing is new: %d calls", provider.calls)
 	}
 	_, err = s.AddNode(db.KindHint, map[string]any{"text": "Compare the archived pair as well"}, 5, "active", "dreamer", nil)
 	noErr(t, err)

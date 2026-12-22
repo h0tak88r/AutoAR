@@ -197,7 +197,11 @@ func (e *Engine) huntStuck(ctx context.Context, t *Task) {
 	silent := stalled && strings.Contains(p.Reason, "terminal=completed") && !strings.Contains(p.Reason, "provider refused the request")
 	if silent || over {
 		// Something came in after the round read the hunt: it goes on with that.
-		if now, err := t.Store.PlanningSnapshot(ctx); err != nil || now.Fingerprint != p.Fingerprint {
+		now, err := t.Store.PlanningSnapshot(ctx)
+		if err != nil || e.isSettling(t.ID) {
+			return
+		}
+		if now.Fingerprint != p.Fingerprint {
 			t.Notify()
 			return
 		}

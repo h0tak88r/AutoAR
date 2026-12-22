@@ -73,7 +73,9 @@ func idleQuestionFrom(ctx context.Context) *idleQuestion {
 
 // idleQuestionText is the message for a round that is about to end, or "" when it
 // may end: it added work, nobody is free, the planner has declared a wait or the
-// end, or what is open was asked about before.
+// end, or nothing has changed since it was last asked. It is also asked with no
+// lead on record: a model that announces directions without calling add_intent
+// leaves no other trace.
 func (p *Planner) idleQuestionText(ctx context.Context, ts *db.ExplorationStore, tools *ToolSet, before db.WorkSupply, refusals []string, env dataEnvelope) string {
 	q, workers := idleQuestionFrom(ctx), workerCountFrom(ctx)
 	if q == nil || workers <= 0 || tools.GoalMet || tools.planningOutcome.declared() {
@@ -92,7 +94,9 @@ func (p *Planner) idleQuestionText(ctx context.Context, ts *db.ExplorationStore,
 	}
 	busy := sup.Running+sup.Ready > 0
 	key := strings.Join(leads, "\n")
-	if busy && (len(leads) == 0 || !p.newLeads(ts.ID(), key)) {
+	// While other work runs, one question for each state of the hunt: another one
+	// needs a new lead, or a direction planned since.
+	if busy && !p.newLeads(ts.ID(), fmt.Sprintf("%d\n%s", sup.Planned, key)) {
 		return ""
 	}
 	if q.asked.Swap(true) {
@@ -122,7 +126,7 @@ func (p *Planner) idleQuestionText(ctx context.Context, ts *db.ExplorationStore,
 	return b.String()
 }
 
-// newLeads reports whether the planner has not been asked about exactly these yet.
+// newLeads reports whether the planner has not been asked in exactly this state yet.
 func (p *Planner) newLeads(expID int64, key string) bool {
 	p.todoMu.Lock()
 	defer p.todoMu.Unlock()
