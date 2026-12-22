@@ -890,7 +890,8 @@ func huntFindingNotes(f huntFinding, ev huntEvidence, at string) string {
 		check = s
 	}
 	b.WriteString("\nCheck: " + firstNonEmptyStr(check, "not checked yet"))
-	if n := strings.TrimSpace(f.VerifyNote); n != "" {
+	// The note is from the day of the report. A fixed bug no longer answers like that.
+	if n := strings.TrimSpace(f.VerifyNote); n != "" && f.Status != "fixed" {
 		b.WriteString(". " + clipRunes(redactHuntText(n), 500))
 	}
 	if at != "" {

@@ -189,6 +189,37 @@ func TestProofOutOfScopeIsNotSentAgain(t *testing.T) {
 	}
 }
 
+// The first proof of a lead read the attacker's own data, the one bound later the
+// victim's, from the same URL.
+func TestTheQuotedProofIsSentAgain(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	s.autoar = testAutoARMode("")
+	seedServerEvidenceFlow(t, s, "b", []byte(`{"id": 1007, "handle": "mara"}`))
+	seedServerEvidenceFlow(t, s, "c", []byte(`{"id": 1008, "handle": "tess"}`))
+	if err := s.m.pg.SetSetting(settingAgentTrafficBinding, "true"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"b", "c"} {
+		res, err := s.toolBindFindingTraffic().Call(findingTaskContext(t, s, f.NodeID), json.RawMessage(fmt.Sprintf(`{"finding_id":%d,"traffic_refs":[{"traffic_id":%q,"role":"proof"}]}`, f.FindingID, id)), nil)
+		if err != nil || res.IsError {
+			t.Fatal(err, res.Flatten())
+		}
+	}
+	tr, err := s.m.pg.GetFindingTraffic(t.Context(), f.FindingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const code = "```http\nPOST / HTTP/1.1\n```"
+	for quote, want := range map[string]string{`"handle": "mara"`: "b", "user admin: x7": "a", `"handle":  "tess"`: "c", "not in any answer": "c"} {
+		if got := s.reportedProof(tr.Bindings, code, []string{quote}); got == nil || got.Snapshot.SourceTrafficID != want {
+			t.Errorf("%s: %+v, want %s", quote, got, want)
+		}
+	}
+	if got := s.reportedProof(tr.Bindings[:0], code, nil); got != nil {
+		t.Error("a proof out of nothing")
+	}
+}
+
 func TestTrimSentence(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://a.test/x?q=alert(1).":      "https://a.test/x?q=alert(1)",

@@ -613,12 +613,7 @@ func (s *Server) replayProof(ctx context.Context, f *db.DBFinding, bindings []db
 	not := func(why string) proofReplay {
 		return proofReplay{note: "The proof request was not sent again: " + why + "."}
 	}
-	var proof *db.FindingTrafficBinding
-	for i, b := range bindings {
-		if b.Role == "proof" && (proof == nil || !reportShowsURL(code, proof.Snapshot.URL) && reportShowsURL(code, b.Snapshot.URL)) {
-			proof = &bindings[i]
-		}
-	}
+	proof := s.reportedProof(bindings, code, quotes)
 	tr := s.m.Traffic()
 	switch {
 	case proof == nil:
@@ -697,6 +692,33 @@ func (s *Server) replayProof(ctx context.Context, f *db.DBFinding, bindings []db
 		answer = b
 	}
 	return compareReplay(snap.Status, res, answer, quotes, boundSecrets(bindings))
+}
+
+// reportedProof is the bound proof the report is written from: the one whose answer
+// holds its quotes, then one whose request it shows, then the newest. Proof found
+// later is bound beside the first one, often from the same URL.
+func (s *Server) reportedProof(bindings []db.FindingTrafficBinding, code string, quotes []string) (proof *db.FindingTrafficBinding) {
+	best, store := 0, s.evidenceStore()
+	for i, b := range bindings {
+		if b.Role != "proof" {
+			continue
+		}
+		fits := 0
+		if body, err := readBoundResponse(store, b.Snapshot); err == nil {
+			for _, q := range quotes {
+				if q = normalizeEvidenceText(q); q != "" && quoteInBodies(q, []boundBody{body}) {
+					fits += 2
+				}
+			}
+		}
+		if reportShowsURL(code, b.Snapshot.URL) {
+			fits++
+		}
+		if proof == nil || fits >= best {
+			proof, best = &bindings[i], fits
+		}
+	}
+	return proof
 }
 
 // compareReplay judges the second answer to a proof request.
