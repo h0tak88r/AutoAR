@@ -152,13 +152,14 @@ function DataSourceCard({
         </Button>
       </CardHeader>
       <CardContent className="space-y-3">
-        {!mayConfigure ? (
+        {!mayConfigure && (
           <p className="text-muted-foreground text-sm">
             {status?.enabled && status.tools.length > 0
               ? t("{count} tools discovered", { count: status.tools.length })
               : t("An admin sets up the data source.")}
           </p>
-        ) : !status?.exists ? (
+        )}
+        {mayConfigure && !status?.exists && (
           <div className="flex items-center justify-between gap-4">
             <p className="text-muted-foreground text-sm">
               {t("No ScopeSentry data source yet. Creating one adds a placeholder MCP (empty URL/key, disabled).")}
@@ -167,7 +168,8 @@ function DataSourceCard({
               {t("Create data source")}
             </Button>
           </div>
-        ) : (
+        )}
+        {mayConfigure && status?.exists && (
           <>
             {!status.configured && (
               <p className="text-amber-600 text-sm dark:text-amber-500">
