@@ -83,8 +83,18 @@ func TestTypedKeysAreFound(t *testing.T) {
 		`login bob, pass: sunshine`:                              "sunshine",
 		`sshpass -p sunshine ssh bob@10.0.0.1`:                   "sunshine",
 		"-----BEGIN RSA PRIVATE KEY-----\nMIIB+a/b+c/d+e/f\n-----END RSA PRIVATE KEY-----": "MIIB+a/b+c/d+e/f",
-		`the password is sunshine`:      "sunshine",
-		"secret = 'ZGVtb0tleVZhbHVl=='": "ZGVtb0tleVZhbHVl==",
+		`headers["X-Api-Key"] = "letmein"`:                                                 "letmein",
+		`data['password'] = 'sunshine'`:                                                    "sunshine",
+		`requests.get(url, auth=("bob", "sunshine"))`:                                      "sunshine",
+		`s.auth = HTTPBasicAuth('bob', 'let me in')`:                                       "let me in",
+		`client.login("bob", "zx81spectrum")`:                                              "zx81spectrum",
+		`os.getenv("SERVICE_TOKEN", "letmein")`:                                            "letmein",
+		`req.add_header("Authorization", "Bearer sunshine")`:                               "sunshine",
+		`page.fill('#password', 'sunshine')`:                                               "sunshine",
+		`page.getByLabel("Password").fill("sunshine")`:                                     "sunshine",
+		`{"name": "password", "value": "sunshine"}`:                                        "sunshine",
+		`the password is sunshine`:                                                         "sunshine",
+		"secret = 'ZGVtb0tleVZhbHVl=='":                                                    "ZGVtb0tleVZhbHVl==",
 	} {
 		if got := newTextMasker(nil, keysIn(text)...).Replace(text); strings.Contains(got, key) || !strings.Contains(got, secretMask) {
 			t.Errorf("%s: %s", text, got)
@@ -95,6 +105,7 @@ func TestTypedKeysAreFound(t *testing.T) {
 		`password: <your password>`, `password=${PASSWORD}`, `"password": "{password}"`, `def login(password: str) -> None:`, `password = None`,
 		`token: string`, `Use OAuth2.0 tokens signed with HS256 or RS256.`, `see https://example.com/docs/api-keys/rotation-2026`,
 		`the session-id parameter`, `keys: 24 of them`, `auth/login-v2.php`, `sort --key=2,2`, `2026-12-22T10:00:00Z`, `c0ffee00-1111-2222-3333-444455556666`,
+		`["password", "passwd", "token"]`, `"required": ["token", "target"]`, `os.getenv("SERVICE_TOKEN", "")`, `login("bob", password)`, `getenv("API_KEY", "your-key")`, `auth=(user, password)`,
 		`integrity: sha512-XZ5apbzreCbXSKwPjJstu8R0zOi247w3XYwWxtwBXgpZrCyc1Ka7p9`, `http://localhost:8080/a@b`, `nuclei -u https://example.com:8443/a`, `httpx -u example.com:8443/login`, `ASSETS_RISK_WEAK_PASSWORD`,
 	} {
 		if got := keysIn(text); len(got) > 0 {
@@ -246,9 +257,11 @@ func TestMembersNeverSeeKeysAdminsTyped(t *testing.T) {
 		"/api/agents/" + id:                           {"description", "old", "prompt", "word", "wrapup"},
 		"/api/agents/" + id + "/prompts":              {"old", "prompt", "word"},
 		"/api/agents/" + id + "/triggers":             {"trigger"},
+		"/api/tools":                                  {"address", "command", "script"},
 	})
-	if body := get("member", "/api/tools"); len(shows(body)) > 0 || !strings.Contains(body, id+"http") {
-		t.Errorf("member /api/tools shows %q", shows(body))
+	// Header values, the proxy and the body are hidden from admins too.
+	if body := get("member", "/api/tools"); !strings.Contains(body, `print(API_KEY)`) || !strings.Contains(body, `api.example.com/?q={q}`) {
+		t.Errorf("a member does not read how a tool runs: %.600s", body)
 	}
 
 	// Gone from the tools, skills and prompts, and after a restart: the recordings stay hidden.

@@ -134,7 +134,7 @@ const (
 	// quotes stand around a name and a value: also escaped ones, and Markdown's stars.
 	quotes = "[\\\\*\"'`]*"
 	// gives stands between a name and its value.
-	gives = quotes + `[ \t]*(?:=>|:=|[=:])`
+	gives = quotes + `\]?[ \t]*(?:=>|:=|[=:])`
 	// bareValue is a value without quotes.
 	bareValue = "[^\\s\"'`\\\\<>(){}\\[\\],;|&]"
 	passName  = `[\w.-]*(?i:passw(?:or)?d|passphrase|pwd|[_-]pass)\d*`
@@ -142,7 +142,9 @@ const (
 		`|\b(?i:key|pass|auth)|[_-](?i:key|pass|auth)|[a-z](?:Key|Pass|Auth))(?i:s)?\d*`
 	// signIn is the start of a user and password: in an address, or curl's -u. That
 	// can also be another program's option for an address.
-	signIn = `://[^\s/:@"'<>]*:|(?:^|\s)(?:-u|--user|--proxy-user)[ =]*["']?[^\s/:"']*:|sshpass -p *["']?`
+	signIn = `://[^\s/:@"'<>]*:|(?:^|\s)(?:-u|--user|--proxy-user)[ =]*["']?[^\s/:"']*:|sshpass -p *["']?|` + signInCode
+	// signInCode is the same in code: auth=("bob", "x"), login("bob", "x").
+	signInCode = `(?i:auth(?:enticate|orize)?|log_?in\w*|sign_?in\w*|cred(?:ential)?s?)[ \t]*=?[ \t]*\([ \t]*\\*["']([^"'\\\n]*)\\*["'][ \t]*,[ \t]*\\*["']`
 )
 
 var (
@@ -156,6 +158,11 @@ var (
 	anyValue = regexp.MustCompile(`(?:` + passName + `(?:` + gives + `|` + quotes + `[ \t]+is\b)|\b(?i:pass)` + gives + `|(?:--?pass(?:w(?:or)?d)?|sshpass -p)[ \t])[ \t*]*` +
 		`(?:\\*"([^"\\\n]{4,})|\\*'([^'\\\n]{4,})|(` + bareValue + `{4,}))` +
 		`|[\w.-]*(?i:secret|token|(?:api|access|private|auth)[_-]?key)\d*` + gives + `[ \t]*\\*(?:"([^"\\\n]{6,})|'([^'\\\n]{6,}))`)
+	// argument is a key behind its name in code: getenv("TOKEN", "x"),
+	// getByLabel('Password').fill('x'), {"name": "password", "value": "x"}.
+	argument = regexp.MustCompile(`(?i:passw(?:or)?d|passphrase|pwd|secret|token|authorization|cookie|(?:api|access|private|auth)[ _-]?key)[^"'\\\n]*\\*["'][ \t]*` +
+		`(?:,(?:[ \t]*\\*["']value\\*["'][ \t]*:)?|\)\.\w+\()[ \t]*\\*["'](?i:(?:bearer|basic|token)[ \t]+)?([^"'\\\n]{4,})\\*["'][ \t]*[)}]`)
+	codePassword    = regexp.MustCompile(signInCode + `([^"'\\\n]{4,})`)
 	addressPassword = regexp.MustCompile(`://([^\s/:@"'<>]*:([^\s/@"'<>]+))@`)
 	optionPassword  = regexp.MustCompile(`(?:^|\s)(?:-u|--user|--proxy-user)[ =]*["']?([^\s/:"']*:([^\s/"'][^\s"']*))`)
 	privateKey      = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----([^-]+)-----END`)
@@ -164,7 +171,7 @@ var (
 	authScheme = regexp.MustCompile(`(?i)^(?:bearer|basic|token|digest|key)[ \t]+`)
 	// noKey is what stands in the place of a key: a variable, a placeholder, a flag,
 	// an address, a word about keys, a password everybody tries.
-	noKey = regexp.MustCompile(`^(?:\$(?:[{(].*|[A-Za-z_]+)|%\w+%|\{.*\}|<.*>|--.*|[A-Z]+(?:_[A-Z]+)+|(?i:(?:abc|mock|fake|dummy|sample|example|your|xxx)[\w-]*` +
+	noKey = regexp.MustCompile(`^(?:\$(?:[{(].*|[A-Za-z_]+)|%\w+%|\{.*\}|<.*>|--.*|[A-Z]+(?:_[A-Z]+)+|(?i:(?:abc|mock|fake|dummy|sample|example|your|xxx)[\w-]*|[\w-]*abc123` +
 		`|(?:[\w.]+[._])?(?:password|passwd|passphrase|pwd|pass)|none|null|nil|true|false|str(?:ing)?|undefined|required|optional|empty|missing|wrong|invalid|incorrect|reset|hashed|encrypted|stored` +
 		`|(?:admin|administrator|root|toor|guest|test|user|demo|default|changeme)\d*|12345\d*))$|\.\.\.|://`)
 	port = regexp.MustCompile(`^\d{2,5}(?:/|$)`)
@@ -183,7 +190,8 @@ func weakKey(values []string) *regexp.Regexp {
 	for i, v := range values {
 		values[i] = regexp.QuoteMeta(v)
 	}
-	return regexp.MustCompile(`(?i)((?:secret|token|pass|pwd|credential|key|auth|cookie|session|signature)[\w-]*[^\w\n]{1,8}(?:is[^\w\n]{1,4})?|` + signIn + `)(?:` + strings.Join(values, "|") + `)`)
+	return regexp.MustCompile(`(?i)((?:secret|token|pass|pwd|credential|key|auth|cookie|session|signature)[\w-]*[^\w\n]{1,8}` +
+		`(?:(?:is|value)[^\w\n]{1,5}|\w+\([^\w\n]{0,3})?(?:(?:bearer|basic|token)[ \t]+)?|` + signIn + `)(?:` + strings.Join(values, "|") + `)`)
 }
 
 // keysIn returns the keys in text: what a name calls one, and long random words.
@@ -208,7 +216,16 @@ func keysIn(text string) []typedKey {
 			}
 		}
 	}
-	for _, m := range append(addressPassword.FindAllStringSubmatch(text, -1), optionPassword.FindAllStringSubmatch(text, -1)...) {
+	for _, m := range argument.FindAllStringSubmatch(text, -1) {
+		if v := m[1]; !noKey.MatchString(v) && !keyNameOnly.MatchString(v) {
+			out = append(out, typedKey{v, len(v) < 8 || !keyLike(v, false)})
+		}
+	}
+	logins := append(addressPassword.FindAllStringSubmatch(text, -1), optionPassword.FindAllStringSubmatch(text, -1)...)
+	for _, m := range codePassword.FindAllStringSubmatch(text, -1) {
+		logins = append(logins, []string{"", m[1] + ":" + m[2], m[2]})
+	}
+	for _, m := range logins {
 		if login, password := m[1], m[2]; !noKey.MatchString(password) && !port.MatchString(password) {
 			out = append(out, typedKey{password, len(password) < 8 || !keyLike(password, false)}, typedKey{base64.StdEncoding.EncodeToString([]byte(login)), false})
 		}
