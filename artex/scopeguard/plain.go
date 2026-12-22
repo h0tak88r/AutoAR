@@ -87,7 +87,7 @@ func (s *slot) webSocket(w http.ResponseWriter, r *http.Request, c *plainConn) {
 	if up == nil {
 		var err error
 		if err = s.pace(r.Context(), c.t.host); err != nil {
-			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			paceRefusal(w, err)
 			return
 		}
 		if up, err = s.dial(r.Context(), c.t); err != nil {

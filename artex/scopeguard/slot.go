@@ -386,9 +386,18 @@ func (s *slot) record(ctx context.Context, t target, ready net.Conn, failed func
 }
 
 // recordTo is record; with only set, the connection leads to t and nowhere else,
-// as that of a program that connected to t by itself.
+// as that of a program that connected to t by itself. An error closes ready.
 func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool, failed func(dialFailure)) (net.Conn, error) {
+	taken := false
+	defer func() {
+		if !taken && ready != nil {
+			ready.Close()
+		}
+	}()
 	rec := s.recorder()
+	if rec == nil {
+		return nil, errors.New("traffic capture was turned off")
+	}
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "tcp", s.g.cfg.ProxyAddr.String())
 	if err != nil {
@@ -440,6 +449,7 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 		c.Close()
 		return nil, err
 	}
+	taken = true
 	return &recorded{Conn: c, end: func() {
 		release()
 		mu.Lock()
@@ -770,7 +780,7 @@ func (s *slot) serveProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.pace(r.Context(), t.host); err != nil {
-		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		paceRefusal(w, err)
 		return
 	}
 	up, err := s.dial(r.Context(), t)
@@ -836,7 +846,7 @@ func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target, from *p
 		ready := from.take()
 		if ready == nil {
 			if err := s.pace(r.Context(), t.host); err != nil {
-				http.Error(w, err.Error(), http.StatusTooManyRequests)
+				paceRefusal(w, err)
 				return
 			}
 		}
@@ -879,6 +889,13 @@ func (f flushing) Write(b []byte) (int, error) {
 func proxyRefusal(w http.ResponseWriter, msg string) {
 	w.Header().Set("X-Artex-Refused", "1")
 	http.Error(w, msg, http.StatusForbidden)
+}
+
+// paceRefusal is the 429 of this hunt's own limit. The header tells an agent that
+// it is not the target's.
+func paceRefusal(w http.ResponseWriter, err error) {
+	w.Header().Set("X-Artex-Refused", "1")
+	http.Error(w, err.Error(), http.StatusTooManyRequests)
 }
 
 func httpRefusal(c net.Conn, status int, msg string) {

@@ -114,3 +114,38 @@ func TestMailOverTLS(t *testing.T) {
 		}
 	}
 }
+
+// Capture can be switched off between the look at it and its use.
+func TestCaptureTurnedOffMeanwhile(t *testing.T) {
+	s, w := newSlot(t, true)
+	on, calls := s.hooks.Recorder, 0
+	s.hooks.Recorder = func() Recorder {
+		if calls++; calls > 1 {
+			return nil
+		}
+		return on()
+	}
+	s.remember("shop.test", []netip.Addr{netip.MustParseAddr("203.0.113.10")})
+	if got := get(connect(t, s, "203.0.113.10:80"), "shop.test", "/"); !strings.Contains(got, "turned off") {
+		t.Errorf("got %q", got)
+	}
+	time.Sleep(50 * time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.live) != 0 || len(w.requests()) != 0 {
+		t.Errorf("%d connections stay open, requests %v", len(s.live), w.requests())
+	}
+}
+
+// Agents are told to know the limit of their own hunt by the header.
+func TestOwnRateLimitIsMarked(t *testing.T) {
+	for _, req := range []string{"CONNECT shop.test:443 HTTP/1.1\r\nHost: shop.test:443\r\n\r\n", "GET http://shop.test/ HTTP/1.1\r\nHost: shop.test\r\n\r\n"} {
+		for _, record := range []bool{true, false} {
+			s, w := newSlot(t, record)
+			w.refuse = true
+			if got, _ := exchange(t, s, s.g.cfg.ProxyAddr.String(), req); !strings.HasPrefix(got, "HTTP/1.1 429") || !strings.Contains(got, "X-Artex-Refused: 1") {
+				t.Errorf("recorded %v: got %q", record, got)
+			}
+		}
+	}
+}
