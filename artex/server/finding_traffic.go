@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -394,6 +395,17 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 			id, bid := parseProfileID(a.FindingID), parseProfileID(a.BindingID)
 			if err := s.agentFindingTrafficAccess(ctx, id, false); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if len(a.BindingID) == 0 && s.autoar != nil {
+				f, err := s.m.pg.GetFinding(id)
+				if err != nil || f == nil {
+					return actool.Errorf(cmp.Or(err, db.ErrFindingNotFound).Error()), nil
+				}
+				text, err := s.reportMaterial(ctx, f)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return actool.Text(text), nil
 			}
 			if len(a.BindingID) == 0 {
 				list, err := s.m.pg.GetFindingTraffic(ctx, id)

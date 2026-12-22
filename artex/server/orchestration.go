@@ -529,6 +529,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if nodeID <= 0 {
 				return actool.Errorf("invalid finding_id"), nil
 			}
+			if own, err := s.reportTarget(ctx, nodeID); err != nil {
+				return actool.Errorf(err.Error()), nil
+			} else if own != nil {
+				nodeID = ptrInt64(own.NodeID)
+			}
 			poe := 0
 			if a.PoELevel != nil {
 				poe = *a.PoELevel

@@ -509,8 +509,9 @@ func (s *Server) runConversation(c *db.Conversation, by starter, msg, busyKey st
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, sourceTaskIDs []int64) {
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, sourceTaskIDs []int64, reportFindings ...int64) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	ctx = withReportFindings(ctx, reportFindings)
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
@@ -905,6 +906,8 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		return
 	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
+	about := s.reportFindings(item.agentKey, msg)
+	msg = s.addReportMaterial(s.ctx, about, msg)
 	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
 		log.Printf("[trigger] append msg failed: %v", err)
 	}
@@ -912,7 +915,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	s.runConversationSync(c, msg, busyKey, item.sourceTaskIDs)
+	s.runConversationSync(c, msg, busyKey, item.sourceTaskIDs, about...)
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

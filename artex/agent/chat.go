@@ -102,6 +102,9 @@ func isOrchestrationChatAgent(agentKey string) bool {
 // the session working-directory notice and active noise profile guidance.
 func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
+	if bountyReporter(agentKey) {
+		return body + untrustedContentTail(body)
+	}
 	body += huntingRulesBlock() + untrustedContentTail(body)
 	if isOrchestrationChatAgent(agentKey) {
 		return body
@@ -113,7 +116,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 // AugmentTools runs. Orchestration agents (auto) get no SDK DefaultTools so they
 // dispatch via platform/task tools instead of executing commands themselves.
 func chatBaseTools(agentKey, workDir string) []actool.CoreTool {
-	if isOrchestrationChatAgent(agentKey) {
+	if isOrchestrationChatAgent(agentKey) || bountyReporter(agentKey) {
 		return nil
 	}
 	return defaultTools(workDir) // file tools confined to sessionWorkDir (filetools.go)
@@ -127,6 +130,7 @@ func assembleChatTools(ctx context.Context, agentKey, workDir, proxyAddr, proxyC
 		base = slices.DeleteFunc(base, func(t actool.CoreTool) bool { return t.Name() == "Bash" })
 	}
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
+	tools, def = trimBountyReporter(agentKey, tools, def)
 	if !isOrchestrationChatAgent(agentKey) && agentKey != "reporter" && !noSandbox {
 		tools = withWebFetch(ctx, tools, proxyAddr, proxyCACert) // WebFetch: routed through the recording proxy for tracing; loads the proxy CA to verify MITM-resigned HTTPS certificates; every redirect hop is gated
 	}
@@ -272,6 +276,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
+	}
+	if bountyReporter(agentKey) {
+		opts.Todos = nil // one finding, one report: no list to keep
 	}
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()

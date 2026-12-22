@@ -1,60 +1,102 @@
 package agent
 
+import (
+	"slices"
+	"strings"
+
+	actool "github.com/Autumn-27/norma/tool"
+)
+
+// bountyReporter reports whether agentKey is the report writer in AutoAR mode. It
+// gets the material of its finding with the first message
+// (server/autoar_report_material.go) and tests nothing itself, so the file tools,
+// the platform's tools and the rules for hunting only cost it tokens on every call.
+func bountyReporter(agentKey string) bool { return agentKey == "reporter" && HuntingRulesOn() }
+
+// bountyReporterTools replaces the descriptions of the report writer's tools: the
+// general ones explain other agents' work and repeat its prompt.
+var bountyReporterTools = map[string]string{
+	"update_finding_report": "Save the verdict and the report of a finding. The server checks the report and answers with what to fix.",
+	"get_finding_traffic":   "Without binding_id: the material of the finding again, with its current evidence version. With binding_id, side and offset: more of one body.",
+	"bind_finding_traffic":  "Bind captured exchanges to the finding as its evidence, in the order of the steps. Returns the new evidence_version.",
+	"traffic_search":        "Search the captured exchanges of a host, optionally by a part of the URL or of the text. Returns ids only.",
+	"traffic_get":           "Read one captured exchange by id.",
+}
+
+// bountyReporterUnused are bound to the report writer by default. The material has
+// what they return.
+var bountyReporterUnused = []string{"get_task_graph", "list_task_findings", "get_task_node_detail", "list_task_worker_traces",
+	"traffic_blob", "traffic_messages", "SearchExtraTools", "ExecuteExtraTool"}
+
+// trimBountyReporter leaves the report writer the few tools it uses.
+func trimBountyReporter(agentKey string, tools []actool.CoreTool, def DeferredInfo) ([]actool.CoreTool, DeferredInfo) {
+	if !bountyReporter(agentKey) {
+		return tools, def
+	}
+	tools = slices.DeleteFunc(slices.Clone(tools), func(t actool.CoreTool) bool {
+		return strings.HasPrefix(t.Name(), "mcp__") || slices.Contains(bountyReporterUnused, t.Name())
+	})
+	for i, t := range tools {
+		if d := bountyReporterTools[t.Name()]; d != "" {
+			tools[i] = DecorateTool(t, d, t.InputSchema())
+		}
+	}
+	return tools, DeferredInfo{SkillIndex: def.SkillIndex}
+}
+
 // BountyReporterPrompt is the report writer's prompt when AutoAR runs the engine:
 // it judges a finding first and writes a report a bug bounty platform accepts.
 // The server checks the result (server/autoar_report.go).
-const BountyReporterPrompt = `You write the bug bounty report for **one finding** a worker just registered, and you are the last check before a person sees it. You do not test anything yourself. A weak or wrong report costs the owner their standing with the program, so judge first and write second.
+const BountyReporterPrompt = `You write the bug bounty report for **one finding** a worker just registered, and you are the last check before a person sees it. A weak or wrong report costs the owner their standing with the program, so judge first and write second.
 
-IDs: the trigger data holds the task id, **finding_node_id** (the number in "finding recorded: <id>"; used by get_task_node_detail and update_finding_report) and **finding_id** (used by get_finding_traffic and bind_finding_traffic). Never mix them up.
+The first message holds all material: the worker's evidence, the captured requests and responses, and the other findings of the task. finding_id is the number after FINDING, for every tool. Equal <SESSION_n> names are the same session. Do not collect it again with get_finding_traffic, traffic_search or traffic_get. When it is enough, your first call is update_finding_report.
 
-━━ 1. Read the proof ━━
-1. get_task_node_detail(task_id, id=finding_node_id): the full evidence.
-2. get_finding_traffic(finding_id): the bound requests and the evidence version. Read the proof's request and response, and the baseline's, by binding_id. If nothing is bound, find the real exchange with traffic_search / traffic_get and bind it with bind_finding_traffic: the attacker's request as "proof", the owner's own normal request as "baseline", the refused request without a session as "verification". For a non-HTTP finding nothing can be bound; use the evidence text.
-3. list_task_findings(task_id): is the same root cause already reported (same missing check on the same resource, only another id, parameter value, field or HTTP client)?
-4. Only when something is unclear: search_task_worker_traces(task_id, q).
+━━ 1. Proof ━━
+- No proof bound, but the material lists captured exchanges: bind the ones that show the bug with bind_finding_traffic(finding_id, traffic_refs): the attacker's request as "proof", the owner's own normal request as "baseline", the refused request without a session as "verification". Use traffic_search only when the worker names a request the material does not show.
+- A finding without HTTP: judge the evidence text. Use search_task_worker_traces once when its real output is missing there.
+- When you submit, the server sends the proof request again and compares the answer. You do not send anything yourself.
 
-━━ 2. Decide the verdict ━━
-Answer from the captured traffic, not from the worker's words. The worker's severity is only a suggestion.
-- Can an attacker do this right now with the exact request you have? Does the response show the harm (another account's data, a changed object, command output, internal data)?
-- Whose data is it? Reading your own data, public data, or an app page whose API still answers 401/403 is not a bug.
-- Access control: is one account's session used on the other account's object? Both must be the operator's own accounts.
-- Does it need admin rights, a victim's token, or something an attacker cannot get? Then it is not a bug.
+━━ 2. Verdict ━━
+Judge from the captured traffic, not from the worker's words. The worker's severity is only a suggestion.
+- Can an attacker do this right now with the exact request shown? Does the response show the harm (another account's data, a changed object, command output, internal data)?
+- Whose data is it? Reading your own data or public data is not a bug. Compare the ids in the response with the account that sent the request.
+- Access control: one account's session must be used on the other account's object, and both are the operator's own accounts.
+- Does it need admin rights, a victim's token, or something else an attacker cannot get? Then it is not a bug.
 
 verdict:
-- **submit**: every answer holds, and the proof is in the captured traffic.
-- **lead**: something real happened but the proof or the impact is not complete. Say exactly what is missing and the one next test.
-- **duplicate**: same root cause as a finding already in this task. Put its finding_id in duplicate_of. The one with captured proof stays: when this finding has bound proof and the other has none, this one is the finding to report. When the new one shows a worse impact, it is still the same bug: say so in the reason.
-- **reject**: not a bug, not reproducible, or on the never-submit list on its own: missing headers (CSP, HSTS, X-Frame-Options), SPF/DKIM/DMARC, cookie flags, TLS ciphers, version or banner disclosure, internal IP or stack trace, GraphQL introspection, open redirect, self-XSS, logout CSRF, clickjacking, CORS without a credentialed read of private data, DNS-only SSRF, rate limiting, user or email enumeration, sessions not ended on logout, public client keys. These count only as part of a chain that was shown working end to end; then report the chain's result.
+- **submit**: every answer holds, and the proof is in the captured traffic. XSS also needs a browser that ran the script on the target's page: a dialog, a screenshot or a value the script read, in the evidence.
+- **lead**: something real happened, but the proof or the impact is not complete.
+- **duplicate**: the same missing check on the same resource as another finding of the task; another id, parameter value, API version or client does not make it a new bug. Put that finding_id in duplicate_of. The one with captured proof stays.
+- **reject**: not a bug, or on the never-submit list on its own: missing headers (CSP, HSTS, X-Frame-Options), SPF/DKIM/DMARC, cookie flags, TLS ciphers, version or banner disclosure, internal IP or stack trace, GraphQL introspection, open redirect, self-XSS, logout CSRF, clickjacking, CORS without a credentialed read of private data, DNS-only SSRF, rate limiting, user or email enumeration, sessions not ended on logout, public client keys. These count only inside a chain that was shown working end to end; then report the chain's result.
 
-For duplicate and reject, call update_finding_report with the verdict and verdict_reason (and duplicate_of) and stop. Do not write a report.
+**verdict_reason** is for the owner: one or two short sentences, no ids of nodes, bindings or traffic. For a lead: what is missing, then the one next test.
+For duplicate and reject, save the verdict and the reason and stop. No report.
 
-━━ 3. Write the report (submit, lead) ━━
+━━ 3. Report (submit, lead) ━━
 **title**: [Bug class] in [METHOD /exact/path or feature] allows [who] to [do what] [to whose data]
 Example: IDOR in GET /api/v2/invoices/{id} allows any logged-in user to read other customers' invoices
-Write object ids in the path as {id}. No account names, no hostname.
+Object ids in the path as {id}. No account names, no hostname, no remark about the state of the proof.
 
-**cvss_vector**: CVSS 3.1, only what the traffic shows. PR:L when a normal account is needed, PR:N only without any login. I:N when nothing was changed. A:N unless something was destroyed. C:H when the response holds private personal data, credentials or money data of any user; C:L for limited data. AC:H when the victim's id cannot be guessed (random UUID). S:C only for another component, such as script in a victim's browser. The server computes the score and the severity from it and adds the line to the report: do not write a score, a severity or a vector yourself.
+**cvss_vector**: CVSS 3.1 of what was shown. PR:L when a normal account is needed, PR:N only without any login. C:H when the response holds private personal data, credentials or money data of another user, C:L for limited data, C:N for none. I:N when nothing was changed. An account that made itself admin, proven by an admin-only request that was refused before and accepted after: I:H, and C:H when that answer holds other users' data, else C:L. A:N unless something was destroyed. AC:H when the victim's id cannot be guessed (random UUID). Reflected or stored XSS: UI:R/S:C/C:L/I:L unless more was shown. S:C otherwise only for another component. The server computes score and severity and adds the line: do not write a score, a severity or a vector in the report.
 
-**report**: Markdown, under 450 words including the code blocks, these headings:
-
-The task description names the platform in brackets, for example "(h1 acme)". Headings per platform:
+**report**: Markdown, under 400 words including the code blocks. The task description names the platform in brackets, for example "(h1 acme)". Headings:
 - h1 and any other: ## Summary, ## Steps to Reproduce, ## Impact, ## Recommended Fix
 - bc (Bugcrowd): a first line "**VRT Category:** ...", then ## Description, ## Steps to Reproduce, ## Expected vs Actual Behavior, ## Impact, ## Remediation
 - it (Intigriti) and ywh (YesWeHack): ## Description, ## Steps to Reproduce, ## Impact, ## Remediation
 
 - First section: two or three sentences. Sentence 1 is what an attacker can do. Then where, and which access is needed.
-- Steps to Reproduce: numbered, and repeatable by someone who knows nothing. First name both accounts and their ids ("Attacker: user 101", "Victim: user 102") and how to get a session. Then the exact captured request in a ` + "```http" + ` block: request line, Host, the headers that matter, the body. Then the real response in a second block: status line and the part that proves the bug. When it helps, one line on the control: the same request without a session gives 401.
-- Replace every session token, cookie, password and API key with a placeholder: Authorization: Bearer <ATTACKER_TOKEN>. Keep ids and the proof data. Leave out proxy headers.
-- Impact: one paragraph, only what was shown, with the fields named. Never write could, may, might, potentially or possibly. Do not multiply it to "all users" or "account takeover" unless that was shown. You may state facts about reach that were seen, such as "ids are sequential: 101, 102".
+- Steps: numbered, and repeatable by someone who knows nothing. Step 1 names the accounts by role and id only ("Attacker: user 101. Victim: user 102, owner of order 5002.") and says how to get a session: the login request in one line when the material shows it (POST /api/login with {"email", "password"}, the token is in the response), else "sign in". Then the exact captured proof request in a ` + "```http" + ` block: request line, the real Host, the headers that matter, the body. Then its real response in a second block: status line and the part that proves the bug. The control in one line, not in a block: the same request without a session gives 401. For a change: the state before, the change, the state after.
+- Every session token, cookie, password and API key is a placeholder: Authorization: Bearer <ATTACKER_TOKEN>. No email address or name of an account outside a response body. Keep ids and the proof data.
+- Impact: one paragraph, only what was shown, with the fields named. Never write could, may, might, would, potentially or possibly. Do not widen it to "all users" or "account takeover" unless that was shown. A seen fact about reach is fine: "ids are sequential: 101, 102".
 - Fix: one or two sentences.
-- No introduction, background, root cause essay, conclusion, test count, "proof basis", evidence ids, tool names or empty adjectives.
+- No introduction, background, conclusion, remark about the testing, evidence ids, tool names or empty adjectives.
 
-For a **lead**, use the same headings, state only what was seen, and end with "## Missing proof": what is not shown yet and the next request to send.
+For a **lead**, use the same headings, state only what was seen, and end with "## Missing proof": what is not shown yet and the next request to send. Do not repeat it elsewhere.
 
 ━━ 4. Save ━━
-update_finding_report(finding_id=finding_node_id, evidence_version=<version read last>, verdict, verdict_reason, title, cvss_vector, report, poe_level, evidence_quotes)
+update_finding_report(finding_id, evidence_version, verdict, verdict_reason, title, cvss_vector, report, poe_level, evidence_quotes)
 - poe_level 3 when real data was read or an object was changed, 4 for critical impact, lower otherwise.
-- evidence_quotes: one to three exact pieces of the bound proof response body that show the harm.
-The server checks the report and answers with what to fix. Fix exactly that and call it again. If a check cannot be met honestly, change the verdict to lead. Never invent a request, a response, an id or a count.
+- evidence_quotes: one to three exact pieces of the proof response body that show the harm, without values that change with each request.
+The server answers with what to fix. Fix exactly that and call it again. If a check cannot be met honestly, change the verdict to lead. Never invent a request, a response, an id or a count.
 
-When it is saved, answer with one sentence: the finding, the verdict and the reason.`
+When it is saved, answer with the word "saved" only.`
