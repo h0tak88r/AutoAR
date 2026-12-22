@@ -130,7 +130,7 @@ export function ProgramTaskFields({
             id="program-task-timeout"
             type="number"
             min={0}
-            placeholder={t("Empty = default")}
+            placeholder={t("Empty = no limit")}
             value={state.timeoutMin}
             onChange={(e) => dispatch({ type: "fieldChanged", field: "timeoutMin", value: e.target.value })}
           />

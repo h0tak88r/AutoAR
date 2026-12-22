@@ -23,3 +23,9 @@ test("a program has no test accounts only once the answer says so", () => {
   assert.doesNotMatch(form(), /No test accounts saved/);
   assert.match(form({ type: "accountsLoaded", accounts: [] }), /No test accounts saved/);
 });
+
+test("an empty time limit is called what it is: none", () => {
+  const input = (id) => form().match(new RegExp(`<input[^>]*id="${id}"[^>]*>`))[0];
+  assert.match(input("program-task-timeout"), /placeholder="Empty = no limit"/);
+  assert.match(input("program-task-workers"), /placeholder="Empty = default"/);
+});
