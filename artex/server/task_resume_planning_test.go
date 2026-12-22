@@ -118,6 +118,11 @@ func TestResumePlanningQueuedTaskKeepsAdmissionBarrier(t *testing.T) {
 	g.s.engine.started.Store(holder.ID, true)
 	task := g.newTask(t, db.TaskCreateOptions{})
 	t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
+	// With a goal the queue resumes the task at once. Without one it starts it over in
+	// the background when the server's first queue check came before EnqueueTask.
+	if _, err := task.Store.AddNode(db.KindGoal, map[string]any{"text": "a goal"}, 0, "open", "goals", nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
