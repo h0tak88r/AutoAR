@@ -164,3 +164,31 @@ func TestHoldForModelReopensTheCheck(t *testing.T) {
 		t.Fatalf("note %q", note)
 	}
 }
+
+// AutoAR tells the operator about a hunt that paused itself, once per pause.
+func TestAutoarUpdatesTellAboutAPausedHunt(t *testing.T) {
+	e, task, id := endTestHunt(t)
+	asked := func() (out []db.OperatorQuestion) {
+		t.Helper()
+		qs, err := e.m.pg.OperatorQuestions(context.Background(), operatorQuestionLead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range qs {
+			if q.TaskID == id {
+				out = append(out, q)
+			}
+		}
+		return out
+	}
+	e.pauseHunt(task, "Paused: no model has answered for 24 hours.")
+	if q := asked(); len(q) != 1 || q[0].Question != "Paused: no model has answered for 24 hours." || q[0].Task != task.Name || q[0].ID == "" || q[0].ID != asked()[0].ID {
+		t.Fatalf("questions %+v", q)
+	}
+	if _, err := e.m.pg.Exec(`UPDATE tasks SET pause_reason='' WHERE id=$1`, id); err != nil { // paused by a person
+		t.Fatal(err)
+	}
+	if q := asked(); len(q) != 0 {
+		t.Fatalf("a pause by a person is told: %+v", q)
+	}
+}
