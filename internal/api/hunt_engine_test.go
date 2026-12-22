@@ -976,6 +976,49 @@ func TestHuntFindingsSync(t *testing.T) {
 	}
 }
 
+// A finding's identity must not depend on the time zone the engine runs in.
+func TestHuntFindingsSyncSurvivesTimeZone(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	old := huntNotifyChannel
+	huntNotifyChannel = func(string) {}
+	t.Cleanup(func() { huntNotifyChannel = old })
+	f := huntTestFinding(1, "ts", "2026-12-22T03:30:35+02:00", "verification_status", "verified", "evidence", "seen")
+	e.findings = []map[string]any{f}
+	huntSync(t)
+	f["ts"] = "2026-12-22T01:30:35Z"
+	huntSync(t)
+	if _, notes, _ := db.ListNotifications(10); huntFindingCount(t) != 1 || notes != 1 {
+		t.Fatalf("%d findings, %d notifications", huntFindingCount(t), notes)
+	}
+}
+
+// Members read findings; the test accounts and their sessions are the admin's.
+func TestHuntFindingHidesTestAccounts(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntTestAccount(t, "app.acme.example", "acme") // password pw-NEVER-SHOWN
+	e.findings = []map[string]any{huntTestFinding(1, "name", "Login with pw-NEVER-SHOWN works twice", "summary", "tester1 / pw-NEVER-SHOWN",
+		"evidence", "curl https://app.acme.example/v1/me -H 'Cookie: sid=LEAK1; a=LEAK2' -H \"authorization: Bearer LEAK3\" -b 's=LEAK4' --cookie \"t=LEAK5\"\n"+
+			`r.get(u, headers={'X-Api-Key': 'LEAK6', "Authorization": "Basic LEAK7"}) {\"password\":\"LEAK8\",\"id\":7} GET /a HTTP/1.1\nCookie: s=LEAK9\nHost: x`+
+			"\nThen Authorization: Bearer LEAK10aaaaaaaaa and eyJhbGciOiJI.eyJMRUFLMTEi.LEAK11 gave the order.\nThe cookie has no Secure flag, see -b in the manual.")}
+	huntSync(t)
+	list := huntAllFindings(t)
+	if len(list) != 1 {
+		t.Fatalf("%d findings", len(list))
+	}
+	f, _ := db.GetFinding(list[0].ID)
+	all := f.Title + f.Notes + f.Evidence
+	if strings.Contains(all, "LEAK") || strings.Contains(all, "NEVER") {
+		t.Errorf("a secret is shown: %s\n%s", f.Title, f.Evidence)
+	}
+	for _, keep := range []string{`\"id\":7`, "Host: x", "gave the order.", "The cookie has no Secure flag, see -b in the manual."} {
+		if !strings.Contains(f.Evidence, keep) {
+			t.Errorf("%q is gone: %s", keep, f.Evidence)
+		}
+	}
+}
+
 func TestHuntFindingsLinkExisting(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
