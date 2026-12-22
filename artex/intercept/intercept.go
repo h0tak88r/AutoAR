@@ -397,8 +397,6 @@ type Interceptor struct {
 	requestsWatched func() bool
 	// networkGuarded: see SetNetworkGuarded.
 	networkGuarded func() bool
-	// callbackHost: see SetCallbackHost.
-	callbackHost func() string
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string

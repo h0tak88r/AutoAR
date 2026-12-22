@@ -102,7 +102,7 @@ func (a *autoarMode) start(s *Server) {
 	if host, ok, err := s.m.pg.GetSetting(callbackHostSetting); err == nil && ok {
 		a.callbackHost.Store(&host)
 	}
-	s.m.interceptor.SetCallbackHost(func() string {
+	intercept.SetCallbackHost(func() string {
 		if host := a.callbackHost.Load(); host != nil {
 			return *host
 		}

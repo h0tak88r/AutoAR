@@ -622,6 +622,7 @@ func isMutatingHTTPMethod(method string) bool {
 // mutating HTTP request across WebFetch, Bash/shell tools, and custom tools
 // (including runScriptTool).
 func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
+	input, renderedText = withoutCallbacks(toolName, input), string(withoutCallbacks(toolName, []byte(renderedText)))
 	seen := map[string]bool{}
 	addHost := func(h string) {
 		h = canonicalHost(h)

@@ -55,7 +55,8 @@ func TestScopeGuardReplacesTheTextCheck(t *testing.T) {
 func TestCallbackAddressIsNoTarget(t *testing.T) {
 	g := newGate(t)
 	host := ""
-	g.ic.SetCallbackHost(func() string { return host })
+	SetCallbackHost(func() string { return host })
+	t.Cleanup(func() { SetCallbackHost(nil) })
 	const u = "https://autoar.example.com/c/abcdefghijklmnopqrstuvwx"
 	call := func(tool, text string) verdict {
 		return g.check(tool, string(toolInput(t, map[string]string{"text": text})))
