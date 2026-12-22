@@ -22,6 +22,10 @@ func autoarResumeServer(t *testing.T) (m *Manager, boot func() (s *Server, stop 
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { m.Close() })
+	// A start resumes every task in the database, also those other tests left.
+	if _, err := m.pg.Exec(`UPDATE tasks SET status='done' WHERE status NOT IN ('done','failed','timeout')`); err != nil {
+		t.Fatal(err)
+	}
 	oldDelay, oldSpread := autoResumeDelay, autoResumeSpread
 	autoResumeDelay, autoResumeSpread = 300*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() { autoResumeDelay, autoResumeSpread = oldDelay, oldSpread })

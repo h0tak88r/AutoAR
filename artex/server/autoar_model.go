@@ -132,13 +132,18 @@ func (a *autoarMode) modelRequest(req *http.Request) *http.Request {
 }
 
 // autoarTransport is modelRequest for a client that has no guardedModelTransport.
+// It serves the connection test, which names its caller, and the triage of a
+// running intent, which does not.
 type autoarTransport struct {
-	mode *autoarMode
+	s    *Server
 	base http.RoundTripper
 }
 
 func (t autoarTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return t.base.RoundTrip(t.mode.modelRequest(req))
+	if _, named := req.Context().Value(modelCallerKey{}).(modelCaller); !named {
+		req = req.WithContext(t.s.toolModelCaller(req.Context(), "triage"))
+	}
+	return t.base.RoundTrip(t.s.autoar.modelRequest(req))
 }
 
 // configTool is wrTool for a tool that changes the engine's configuration. In

@@ -1983,7 +1983,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	defer transport.CloseIdleConnections()
 	cfg.HTTPTransport = transport
 	if s.autoar != nil && proxyURL == nil {
-		cfg.HTTPTransport = autoarTransport{mode: s.autoar, base: transport}
+		cfg.HTTPTransport = autoarTransport{s: s, base: transport}
 	}
 	cfg.RedirectPolicy = guard
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
