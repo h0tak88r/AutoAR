@@ -355,6 +355,7 @@ type target struct {
 	host string // the name the agent used, or the address
 	port int
 	addr netip.Addr // fixed address, or the zero value: resolve host
+	auth string     // the Proxy-Authorization of the program, which names the command it belongs to
 }
 
 func (t target) String() string { return net.JoinHostPort(t.host, strconv.Itoa(t.port)) }
@@ -442,7 +443,7 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 		}
 		return 0, ""
 	}
-	release, err := rec.PinTask(ctx, c.LocalAddr(), s.taskID(), func(ctx context.Context, _, to string, _ func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	release, err := rec.PinTask(ctx, c.LocalAddr(), s.taskID(), t.auth, func(ctx context.Context, _, to string, _ func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 		host, ps, err := net.SplitHostPort(to)
 		if err != nil {
 			return nil, err
@@ -784,7 +785,7 @@ func (s *slot) serveProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		hostport, port = r.URL.Host, 80
 	}
-	t := target{host: strings.Trim(hostport, "[]"), port: port}
+	t := target{host: strings.Trim(hostport, "[]"), port: port, auth: r.Header.Get("Proxy-Authorization")}
 	if h, ps, err := net.SplitHostPort(hostport); err == nil {
 		n, err := strconv.ParseUint(ps, 10, 16)
 		if err != nil || n == 0 {

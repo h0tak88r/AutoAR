@@ -26,8 +26,9 @@ type PartGate = func(ctx context.Context, r *http.Request) (status int, text str
 
 // guardPin is what PinTask and PinParts add to the route of a PinUpstream call.
 type guardPin struct {
-	admit RequestGate
-	part  PartGate
+	admit    RequestGate
+	part     PartGate
+	bashCall string // the running command the connection belongs to
 }
 
 type guardPinKey struct{}
@@ -35,12 +36,17 @@ type guardPinKey struct{}
 // PinTask is PinUpstream for a connection the scope guard opened for a process
 // of an agent: gate decides on every request it carries, since the host a request
 // names can differ from the one the connection was opened for. The gate also
-// keeps the rate.
-func (t *Traffic) PinTask(ctx context.Context, local net.Addr, taskID string, dial PinDial, gate RequestGate) (release func(), err error) {
+// keeps the rate. auth is the Proxy-Authorization the process sent, if any: it names
+// the command (BashCallProxyURL).
+func (t *Traffic) PinTask(ctx context.Context, local net.Addr, taskID, auth string, dial PinDial, gate RequestGate) (release func(), err error) {
 	if gate == nil {
 		return nil, errors.New("pin task: no request check")
 	}
-	return t.PinUpstream(context.WithValue(ctx, guardPinKey{}, guardPin{admit: gate}), local, taskID, dial)
+	pin := guardPin{admit: gate}
+	if task, call := t.verifyTaskAttribution(auth); task == taskID {
+		pin.bashCall = call
+	}
+	return t.PinUpstream(context.WithValue(ctx, guardPinKey{}, pin), local, taskID, dial)
 }
 
 // PinParts is PinTask for a browser's connection to a host out of scope, which

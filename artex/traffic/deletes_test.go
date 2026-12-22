@@ -100,7 +100,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
+			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, "", func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
 				if strings.HasSuffix(to, ":443") {
 					return open(ctx, network, strings.TrimPrefix(secure.URL, "https://"))
 				}

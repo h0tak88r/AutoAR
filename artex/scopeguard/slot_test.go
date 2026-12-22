@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -500,5 +501,49 @@ func TestRetestDeletesWhatItsHuntMade(t *testing.T) {
 	}
 	if got := w.requests(); len(got) != 2 {
 		t.Errorf("the target saw %q", got)
+	}
+}
+
+// The recording proxy ends a command that repeats one request without an end. It
+// knows the command by the sign-in in its proxy address, which the slot passes on.
+func TestEndlessRequestsEndTheirCommand(t *testing.T) {
+	t.Setenv(traffic.BashPreemptRepeatEnv, "3")
+	for _, address := range []string{"http://shop.test/loop", "https://shop.test/loop"} {
+		s, w := newSlot(t, true)
+		rec := s.recorder().(*traffic.Traffic)
+		command := func() (get func() int, ended *atomic.Int32) {
+			ended = new(atomic.Int32)
+			call := rec.BashLoopGuard().BeginBashCall("7", func() { ended.Add(1) })
+			t.Cleanup(func() { call.Finish() })
+			proxy, err := url.Parse(rec.BashCallProxyURL("http://"+s.g.cfg.ProxyAddr.String(), "7", call.Token()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				DialContext: func(_ context.Context, _, addr string) (net.Conn, error) { return connect(t, s, addr), nil }}}
+			t.Cleanup(c.CloseIdleConnections)
+			return func() int {
+				resp, err := c.Get(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				_, _ = io.Copy(io.Discard, resp.Body)
+				return resp.StatusCode
+			}, ended
+		}
+		looping, ended := command()
+		other, otherEnded := command()
+		for i, want := range []int{200, 200, 200, 429, 429} {
+			if got := looping(); got != want {
+				t.Errorf("%s: request %d got %d, want %d", address, i+1, got, want)
+			}
+		}
+		if got := other(); got != 200 {
+			t.Errorf("%s: another command got %d", address, got)
+		}
+		if ended.Load() != 1 || otherEnded.Load() != 0 || len(w.requests()) != 4 {
+			t.Errorf("%s: ended %d, the other %d, requests that arrived: %q", address, ended.Load(), otherEnded.Load(), w.requests())
+		}
 	}
 }

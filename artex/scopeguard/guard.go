@@ -82,7 +82,7 @@ func (o Owner) ID() string {
 
 // Recorder is the recording proxy (traffic.Traffic).
 type Recorder interface {
-	PinTask(ctx context.Context, local net.Addr, taskID string, dial traffic.PinDial, gate traffic.RequestGate) (release func(), err error)
+	PinTask(ctx context.Context, local net.Addr, taskID, auth string, dial traffic.PinDial, gate traffic.RequestGate) (release func(), err error)
 	PinParts(ctx context.Context, local net.Addr, dial traffic.PinDial, gate traffic.PartGate) (release func(), err error)
 }
 
