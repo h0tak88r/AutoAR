@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Autumn-27/artex/egress"
 )
 
 // deletingApp answers like an application with an API, and notes what it was
@@ -308,6 +310,18 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 	} {
 		if !ok {
 			t.Errorf("a raw request, %s: wrong answer", name)
+		}
+	}
+	// So does WebFetch, whose requests carry the name of their hunt.
+	fetch := proxyClient(t, tr, egress.OwnerProxyURL(proxyURL, "7", 0))
+	for path, want := range map[string]int{"/api/projects": http.StatusOK, "/admin/delete?username=victim": http.StatusForbidden, "/notes/67/delete": http.StatusForbidden} {
+		resp, err := fetch.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("WebFetch of %s: %d, want %d", path, resp.StatusCode, want)
 		}
 	}
 	// Traffic outside the scope guard is not touched.

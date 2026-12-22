@@ -89,9 +89,16 @@ func (t *Traffic) guardRequest(f *mproxy.Flow, gate RequestGate) bool {
 }
 
 // identifyRequest puts on a request of WebFetch what its hunt's program demands
-// (egress.OwnerProxyURL names the hunt). It reports whether the request may go out.
+// (egress.OwnerProxyURL names the hunt). It reports whether the request may go out:
+// a GET can delete too, and this one did not come through the scope guard.
 func (t *Traffic) identifyRequest(f *mproxy.Flow, owner string) bool {
 	task, conversation := egress.ParseOwner(owner)
+	if t != nil && t.deleteHooks.Load() != nil {
+		if why := t.CheckRequest(task, f.Request.Method, f.Request.URL, f.Request.Header, nil); why != "" {
+			t.refuseRequest(f, http.StatusForbidden, why)
+			return false
+		}
+	}
 	err := intercept.Identify(flowContext(f), task, conversation, f.Request.Header)
 	if err != nil {
 		t.refuseRequest(f, http.StatusTooManyRequests, err.Error())
