@@ -138,6 +138,18 @@ test('search, program, unread and paging reach the API', async () => {
   assert.equal(last().get('offset'), '0', 'a new filter starts at the first page');
 });
 
+test('reading some of the unread ones does not make the next page skip others', async () => {
+  const p = await page({ items: Array.from({ length: 50 }, (_, i) => item({ id: i + 1 })) });
+  const offset = () => new URL(p.calls.filter((c) => c[1].startsWith('/api/announcements?')).at(-1)[1], 'https://x.example').searchParams.get('offset');
+  p.server.total = 120;
+  p.view.find((n) => n.attrs.type === 'checkbox').on.change({ target: { checked: true } });
+  await settle();
+  for (let i = 0; i < 3; i++) { p.byLabel('Mark read').on.click(); await settle(); }
+  p.byLabel('Older').on.click();
+  await settle();
+  assert.equal(offset(), '47', 'three left the unread list, so the next one is at 47');
+});
+
 test('sync button, last sync and account errors', async () => {
   const p = await page({ items: [item()], status: { accounts: [
     { platform: 'bc', account: 'main', source: 'api', error: 'this API token was revoked' },
