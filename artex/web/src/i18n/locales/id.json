@@ -2980,6 +2980,7 @@
   "Rules the agents get (out-of-scope assets: {count}, policy notes: {notes})": "Aturan untuk agen (aset di luar lingkup: {count}, catatan kebijakan: {notes})",
   "Could not load the test accounts: {error}": "Gagal memuat akun pengujian: {error}",
   "No test accounts saved for this program.": "Belum ada akun pengujian yang tersimpan untuk program ini.",
+  "The agents sign in with the accounts you tick, so their passwords are sent to the AI models.": "Agent masuk dengan akun yang Anda centang, jadi kata sandinya dikirim ke model AI.",
   "No connection. This is the last known state.": "Tidak ada koneksi. Ini keadaan terakhir yang diketahui.",
   "Agents at work": "Agen yang bekerja",
   "1 agent at work": "1 agen bekerja",

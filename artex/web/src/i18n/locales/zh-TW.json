@@ -2980,6 +2980,7 @@
   "Rules the agents get (out-of-scope assets: {count}, policy notes: {notes})": "提供給 Agent 的規則（範圍外資產：{count}，政策說明：{notes}）",
   "Could not load the test accounts: {error}": "無法載入測試帳號：{error}",
   "No test accounts saved for this program.": "此計畫沒有已儲存的測試帳號。",
+  "The agents sign in with the accounts you tick, so their passwords are sent to the AI models.": "Agent 會用您勾選的帳號登入，因此其密碼會傳送給 AI 模型。",
   "No connection. This is the last known state.": "連線中斷。這是最後已知的狀態。",
   "Agents at work": "正在工作的 Agent",
   "1 agent at work": "1 個 Agent 正在工作",

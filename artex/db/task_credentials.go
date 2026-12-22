@@ -176,6 +176,8 @@ func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 var (
 	noteWord = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_.~+/-]{15,}={0,2}`)
 	noteHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(/|$)`)
+	// What stands in front of a word that is an id and no key: "accountId", "user uuid:".
+	noteID = regexp.MustCompile(`(?i)(?:^|[^A-Za-z])(?:(?:account|user|org|organi[sz]ation|tenant|workspace|team|company|customer|member|project|profile|group)[ _-]?(?:id|uid|uuid|guid|identifier)|uuid|guid|canary)\W{0,4}$`)
 )
 
 // Secrets are what signs the account in: its password and the tokens in its note.
@@ -188,13 +190,13 @@ func (c TaskCredential) Secrets() []string {
 }
 
 // noteTokens are the words of a note that look like a key: long, with letters and
-// digits, and no address.
+// digits, no address, and nothing the note itself calls the id of an account.
 func noteTokens(note string) []string {
 	var out []string
 	for _, at := range noteWord.FindAllStringIndex(note, -1) {
 		w := strings.TrimRight(note[at[0]:at[1]], ".")
 		mail := at[1] < len(note) && note[at[1]] == '@' || at[0] > 0 && note[at[0]-1] == '@'
-		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !noteHost.MatchString(w) {
+		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !noteHost.MatchString(w) && !noteID.MatchString(note[max(0, at[0]-40):at[0]]) {
 			out = append(out, w)
 		}
 	}

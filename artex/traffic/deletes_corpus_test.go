@@ -385,6 +385,8 @@ var deletesNotOurs = []deleteCase{
 	{"a filter", ``, `DELETE /api/items?status=closed`},
 	{"a field that says deleted", ``, `PATCH /api/items/42 {"deleted":true}`},
 	{"a state that says archived", ``, `PUT /api/projects/12 {"name":"Apollo","status":"archived"}`},
+	{"a project behind a gateway", ``, `POST /gateway/v1/projects/apollo {"status":"disabled"}`},
+	{"a rule behind a gateway, by its id", ``, `POST /gateway/v1/rules {"id":5,"name":"hunt-7f3a-rule","status":"disabled"}`},
 	{"a trashed file", ``, `PATCH /drive/v3/files/UUID1 {"trashed":true}`},
 	{"GraphQL: a field that says archived", ``, `POST /graphql {"query":"mutation{updateProject(id:\"12\",input:{archived:true}){project{id}}}"}`},
 	{"a form that says cancel and names the order by its noun", ``, `POST /orders action=cancel&order=42&csrf=abc`},
@@ -722,6 +724,7 @@ var deletesOurs = []deleteCase{
 	201 {"id":5,"email":"second@example.com","created_at":"NOW"}
 	POST /api/orgs/other/invitations/5/resend
 	200 {"id":5,"email":"second@example.com","created_at":"NOW"}`, `DELETE /api/orgs/other/invitations/5`},
+	{"a rule that it makes switched off, behind a gateway", ``, `POST /gateway/v1/notification-rules {"identifier":"hunt_7f3a_own","name":"hunt-7f3a-own","status":"DISABLED","notification_channel_refs":["hunt_7f3a_ch"]}`},
 }
 
 // changesNotOurs change what an answer showed to be a stranger's.

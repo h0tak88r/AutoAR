@@ -25,24 +25,25 @@ import (
 
 // fakeEngine answers the engine's routes the bridge uses, with its body shapes.
 type fakeEngine struct {
-	mu       sync.Mutex
-	srv      *httptest.Server
-	nextID   int64
-	profiles []map[string]any
-	keys     map[int64]string
-	agents   []map[string]any
-	mcp      []map[string]any
-	mcpEnv   map[int64]map[string]string
-	visible  map[string]bool
-	settings map[string]any
-	tasks    []map[string]any
-	created  []map[string]any
-	posts    map[string][]map[string]any // "<task>/<what>"
-	findings []map[string]any
-	traffic  map[string]map[string]any
-	deleted  []string
-	pending  []map[string]any
-	rules    []map[string]any
+	constraints []map[string]any // of every hunt
+	mu          sync.Mutex
+	srv         *httptest.Server
+	nextID      int64
+	profiles    []map[string]any
+	keys        map[int64]string
+	agents      []map[string]any
+	mcp         []map[string]any
+	mcpEnv      map[int64]map[string]string
+	visible     map[string]bool
+	settings    map[string]any
+	tasks       []map[string]any
+	created     []map[string]any
+	posts       map[string][]map[string]any // "<task>/<what>"
+	findings    []map[string]any
+	traffic     map[string]map[string]any
+	deleted     []string
+	pending     []map[string]any
+	rules       []map[string]any
 
 	coverage, questions, secrets []map[string]any
 	coverageAfter                int64
@@ -236,6 +237,12 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.posts[k] = append(e.posts[k], body)
 		e.roles = append(e.roles, parts[3]+":"+r.Header.Get(huntengine.HeaderRole))
 		reply(200, map[string]any{"id": parts[2]})
+	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/tasks/") && strings.HasSuffix(r.URL.Path, "/constraints"):
+		reply(200, map[string]any{"constraints": e.constraints})
+	case r.Method == "PATCH" && strings.HasPrefix(r.URL.Path, "/api/tasks/") && len(parts) == 5:
+		k := strings.Join(parts[2:], "/")
+		e.posts[k] = append(e.posts[k], body)
+		reply(200, map[string]any{"ok": true})
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		e.deleted = append(e.deleted, parts[2])
 		reply(200, map[string]any{"ok": true})
@@ -1796,6 +1803,48 @@ func TestHuntFindingHidesTestAccounts(t *testing.T) {
 	}
 }
 
+// Nobody can repeat a report without the ids of the accounts. A finding that an older
+// release copied without them gets them back, once.
+func TestHuntFindingKeepsAccountIDs(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Program: "acme", Login: "beta", Secret: "pw-NEVER-SHOWN",
+		Note: "accountId aB3dE5gH7jK9mN1pQ3sT5v; user uuid 7Q-M_d4rV2wkB8NqxHtgYc; API token pat_4f1c9a77d0e24b6e"}); err != nil {
+		t.Fatal(err)
+	}
+	const text = "GET /v1/items?accountId=aB3dE5gH7jK9mN1pQ3sT5v&user=7Q-M_d4rV2wkB8NqxHtgYc with pat_4f1c9a77d0e24b6e"
+	e.findings = []map[string]any{huntTestFinding(1, "evidence", text)}
+	huntSync(t)
+	id := huntAllFindings(t)[0].ID
+	check := func() {
+		t.Helper()
+		f, err := db.GetFinding(id)
+		if err != nil || !strings.Contains(f.Evidence, "accountId=aB3dE5gH7jK9mN1pQ3sT5v&user=7Q-M_d4rV2wkB8NqxHtgYc") || strings.Contains(f.Evidence, "pat_4f1c") {
+			t.Fatalf("%v: %s", err, f.Evidence)
+		}
+	}
+	check()
+	links, err := db.HuntEngineFindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range links { // as v7.1.1 left it
+		old, _ := db.GetFinding(id)
+		rec := *old
+		rec.Evidence = "GET /v1/items?accountId=(hidden)"
+		if _, ok, err := db.UpdateHuntFinding(id, db.HuntFindingFields(old), &rec); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		old, _ = db.GetFinding(id)
+		m.State, m.Fields = "before", db.HuntFindingFields(old)
+		if err := db.SaveHuntEngineFinding(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	huntSync(t)
+	check()
+}
+
 func TestHuntFindingsLinkExisting(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -2021,6 +2070,19 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	if text, isErr := call(member, args); !isErr {
 		t.Errorf("a member used the admin's test accounts: %s", text)
 	}
+	// A client that still holds the tool's old schema sends lists, numbers and yes as text.
+	text, isErr = call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", "blind": "true", "timeout_minutes": "90",
+		"test_account_ids": fmt.Sprintf("[%v]", acc), "targets": `["app.acme.example"]`})
+	if sent := e.created[len(e.created)-1]; isErr || len(huntSent(sent, "credentials")) != 1 || fmt.Sprint(sent["timeout_seconds"]) != "5400" {
+		t.Errorf("create with arguments as text: %s, sent %v", text, sent)
+	}
+	for key, val := range map[string]any{"test_account_ids": "one and two", "timeout_minutes": "soon", "blind": "maybe"} {
+		n := len(e.created)
+		if text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", key: val}); !isErr || !strings.Contains(text, key) || len(e.created) != n {
+			t.Errorf("%s %v: %s", key, val, text)
+		}
+	}
+	e.tasks = e.tasks[:len(e.tasks)-1]
 	if _, out, _ := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil); len(out["hunts"].([]any)) != 3 ||
 		out["hunts"].([]any)[0].(map[string]any)["path"] != huntTaskPath(last) {
 		t.Errorf("hunts of the program: %v", out["hunts"])
@@ -2053,6 +2115,22 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 			t.Errorf("%s sent %v", c[0], p)
 		}
 	}
+	// Other instructions go in before the hunt goes on, in the place of the ones it has.
+	again := map[string]any{"action": "resume", "id": id, "instructions": "Leave the test objects."}
+	want := map[string]any{"kind": "allow", "text": "Instructions from the operator: Leave the test objects."}
+	if text, isErr := call(tok, again); isErr || fmt.Sprint(e.posts[id+"/constraints"]) != fmt.Sprint([]map[string]any{want}) {
+		t.Errorf("first instructions: %s, sent %v", text, e.posts[id+"/constraints"])
+	}
+	e.constraints = []map[string]any{{"id": "4", "kind": "deny", "text": "Load tests."}, {"id": "9", "kind": "allow", "text": "Instructions from the operator: Remove the test objects."}}
+	if text, isErr := call(tok, again); isErr || fmt.Sprint(e.posts[id+"/constraints/9"]) != fmt.Sprint([]map[string]any{want}) || len(e.posts[id+"/constraints"]) != 1 {
+		t.Errorf("other instructions: %s, sent %v", text, e.posts)
+	}
+	before := len(e.posts[id+"/control"])
+	e.fail["PATCH /api/tasks/"+id+"/constraints/9"] = 500
+	if text, isErr := call(tok, again); !isErr || len(e.posts[id+"/control"]) != before {
+		t.Errorf("resumed without its instructions: %s", text)
+	}
+	delete(e.fail, "PATCH /api/tasks/"+id+"/constraints/9")
 	if text, isErr := call(tok, map[string]any{"action": "list"}); isErr || !strings.Contains(text, "/hunts/function/tasks/detail/?id="+id) {
 		t.Errorf("list: %s", text)
 	}

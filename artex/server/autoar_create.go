@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -34,20 +33,14 @@ type taskScopeReq struct {
 	Reason string `json:"reason"`
 }
 
-// brainstorm switches the Dreamer on for a new task, however it was made. ARTEX leaves
-// that to the task's page. The engine bounds it: one short model call every 5 minutes
-// while there is new activity, at most 48 a day.
-func (s *Server) brainstorm(t *Task) {
-	if s.autoar == nil {
-		return
+// planQuietMode is ARTEX's switch for a planner that waits, up to 10 minutes, while one
+// step is still running. Free workers wait with it, so AutoAR's hunts have it off unless
+// the request asks for it: the planner follows up after every step.
+func (s *Server) planQuietMode(asked *bool) *bool {
+	if asked == nil && s.autoar != nil {
+		return new(bool)
 	}
-	id, err := parseTaskID(t.ID)
-	if err == nil {
-		err = s.m.PG().SetDreamerEnabled(context.Background(), id, true)
-	}
-	if err != nil {
-		log.Printf("[dreamer] task #%s runs without it: %v", t.ID, err)
-	}
+	return asked
 }
 
 // prepareTask stores in for t, which has not started yet. When an entry is refused

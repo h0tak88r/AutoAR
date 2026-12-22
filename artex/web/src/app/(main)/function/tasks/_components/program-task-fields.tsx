@@ -253,26 +253,31 @@ export function ProgramAccounts({ state, dispatch }: Props) {
     );
   }
   return (
-    <ul className="max-h-48 overflow-y-auto rounded-lg border py-1">
-      {accounts.map((account) => (
-        <li key={account.id}>
-          {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
-          <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-accent">
-            <Checkbox
-              checked={state.accountIDs.has(account.id)}
-              onCheckedChange={(checked) =>
-                dispatch({ type: "accountTicked", id: account.id, ticked: checked === true })
-              }
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate">{account.login}</span>
-              <span className="block truncate text-muted-foreground text-xs">
-                {[account.host, account.role, account.note].filter(Boolean).join(" · ")}
+    <div className="grid gap-2">
+      <ul className="max-h-48 overflow-y-auto rounded-lg border py-1">
+        {accounts.map((account) => (
+          <li key={account.id}>
+            {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
+            <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm hover:bg-accent">
+              <Checkbox
+                checked={state.accountIDs.has(account.id)}
+                onCheckedChange={(checked) =>
+                  dispatch({ type: "accountTicked", id: account.id, ticked: checked === true })
+                }
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{account.login}</span>
+                <span className="block truncate text-muted-foreground text-xs">
+                  {[account.host, account.role, account.note].filter(Boolean).join(" · ")}
+                </span>
               </span>
-            </span>
-          </label>
-        </li>
-      ))}
-    </ul>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted-foreground text-xs">
+        {t("The agents sign in with the accounts you tick, so their passwords are sent to the AI models.")}
+      </p>
+    </div>
   );
 }

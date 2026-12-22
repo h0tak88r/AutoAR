@@ -11,7 +11,8 @@ import test from "node:test";
 const { SearchParamsContext } = createRequire(import.meta.url)(
   "next/dist/shared/lib/hooks-client-context.shared-runtime",
 );
-const { nodeSummary } = await import("@/components/exploration-graph");
+const { FIT_VIEW, nodeSummary } = await import("@/components/exploration-graph");
+const { getViewportForBounds } = await import("@xyflow/react");
 const pages = {
   hunt: (await import("@/app/(main)/function/tasks/detail/page")).default,
   finding: (await import("@/app/(main)/function/findings/detail/page")).default,
@@ -44,4 +45,11 @@ test("a card of the graph shows words, not the JSON they are kept in", () => {
     "Look at the export first",
   );
   assert.equal(card("fact", "origin", { summary: "Task origin: a; Goal: b", description: "a", goal: "b" }), "b");
+});
+
+test("a graph opens with every card below the legend and inside its frame", () => {
+  const tall = { x: 0, y: 0, width: 2000, height: 1260 };
+  const { y, zoom } = getViewportForBounds(tall, 1152, 625, 0.1, FIT_VIEW.maxZoom, FIT_VIEW.padding);
+  assert.ok(y >= 100, `the first card starts at ${y}`);
+  assert.ok(y + tall.height * zoom < 625, "the last card is cut");
 });

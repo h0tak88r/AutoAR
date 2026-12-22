@@ -115,9 +115,13 @@ func (f huntFinding) closedReason() string {
 	return firstNonEmptyStr(strings.TrimSpace(f.VerifyNote), "The hunt found that it is not a bug.")
 }
 
+// huntCopyRules changes with what the sync hides or leaves out, so that the findings
+// copied before are copied again, once.
+const huntCopyRules = "7.1.2"
+
 // state is what the sync copies; a new value means there is something to update.
 func (f huntFinding) state() string {
-	return huntHash(strings.Join([]string{f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}, "\x00"))
+	return huntHash(strings.Join([]string{huntCopyRules, f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}, "\x00"))
 }
 
 // getHuntFinding reads what the engine has at path below its findings. It asks as a
@@ -676,17 +680,20 @@ func huntHeaderNames() string {
 var (
 	huntNoteWord = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_.~+/-]{15,}={0,2}`)
 	huntNoteHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(/|$)`)
+	// What stands in front of a word that is an id and no key: "accountId", "user uuid:".
+	huntNoteID = regexp.MustCompile(`(?i)(?:^|[^A-Za-z])(?:(?:account|user|org|organi[sz]ation|tenant|workspace|team|company|customer|member|project|profile|group)[ _-]?(?:id|uid|uuid|guid|identifier)|uuid|guid|canary)\W{0,4}$`)
 )
 
 // huntNoteTokens are the words of a note that look like a key: long, with letters
-// and digits, and no address. An account with a password and an API token keeps the
-// token there. The engine has the same rule (noteTokens in artex/db).
+// and digits, no address, and nothing the note itself calls the id of an account:
+// nobody can repeat a report without that. An account with a password and an API token
+// keeps the token there. The engine has the same rule (noteTokens in artex/db).
 func huntNoteTokens(note string) []string {
 	var out []string
 	for _, at := range huntNoteWord.FindAllStringIndex(note, -1) {
 		w := strings.TrimRight(note[at[0]:at[1]], ".")
 		mail := at[1] < len(note) && note[at[1]] == '@' || at[0] > 0 && note[at[0]-1] == '@'
-		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !huntNoteHost.MatchString(w) {
+		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !huntNoteHost.MatchString(w) && !huntNoteID.MatchString(note[max(0, at[0]-40):at[0]]) {
 			out = append(out, w)
 		}
 	}

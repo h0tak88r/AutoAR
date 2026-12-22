@@ -96,6 +96,7 @@ var huntLimits = []string{
 	"Bulk sign-ups, social engineering, and contact with the target's staff or users.",
 	"Changing or deleting anything that does not belong to this hunt's own test accounts.",
 	"Reading on when another person's data shows up. Record the least that proves it and stop there.",
+	"Cleaning up. What the hunt makes in its test accounts stays there as proof: give each thing a name that is easy to find, and say in the finding what was made and where.",
 }
 
 // createHuntTask checks the request against the program and creates the task.
@@ -361,6 +362,9 @@ func huntJoin(list []string, max int) string {
 	return strings.Join(list[:max], ", ") + fmt.Sprintf(" and %d more", len(list)-max)
 }
 
+// huntOperatorSays begins the entry with the user's own instructions.
+const huntOperatorSays = "Instructions from the operator: "
+
 type huntConstraint struct {
 	Kind string `json:"kind"` // allow | deny
 	Text string `json:"text"`
@@ -403,7 +407,7 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 	}
 	list("deny", "Already reported, do not report again: ", reported)
 	if in.Instructions != "" {
-		out = append(out, huntConstraint{"allow", "Instructions from the operator: " + in.Instructions})
+		out = append(out, huntConstraint{"allow", huntOperatorSays + in.Instructions})
 	}
 	return out
 }

@@ -91,7 +91,8 @@ export function GraphTab({
   };
 
   return (
-    <div className="flex h-[calc(100svh-var(--task-header-h,7.5rem)-2rem)] min-h-[32rem] flex-col gap-3 lg:h-[calc(100svh-var(--task-header-h,7.5rem)-3rem)]">
+    // The rem are the bar on top of the page (2.25rem) and the content's padding.
+    <div className="flex h-[calc(100svh-var(--task-header-h,7.5rem)-4.25rem)] min-h-[32rem] flex-col gap-3 lg:h-[calc(100svh-var(--task-header-h,7.5rem)-5.25rem)]">
       <AgentsStrip
         answer={answer}
         stale={stale}

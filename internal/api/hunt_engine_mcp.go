@@ -123,6 +123,11 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 	control, verb := "resume", "resumed"
 	if action == "stop" {
 		control, verb = "pause", "stopped (paused, resumable)"
+	} else if words := argStr(args, "instructions"); words != "" {
+		if err := huntInstruct(ctx, cl, actor, engineRole, path+"/constraints", words); err != nil {
+			return mcpErr(huntEngineFailure("The instructions of hunt "+id+" were not changed, so it was not resumed", err, true))
+		}
+		auditActor(actor, "hunt.engine.instruct", id, "")
 	}
 	if err := cl.JSONAs(ctx, actor, engineRole, http.MethodPost, path+"/control", map[string]string{"action": control}, nil); err != nil {
 		return mcpErr(huntEngineFailure("Hunt "+id+" was not changed", err, true))
@@ -130,6 +135,28 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 	auditActor(actor, "hunt.engine."+control, id, "")
 	huntStatusReset()
 	return mcpText(fmt.Sprintf("hunt %s %s", id, verb))
+}
+
+// huntInstruct replaces the operator's instructions of a hunt, or gives it the first ones.
+func huntInstruct(ctx context.Context, cl *huntengine.Client, user, role, path, words string) error {
+	var list struct {
+		Constraints []struct {
+			ID   json.Number `json:"id"`
+			Kind string      `json:"kind"`
+			Text string      `json:"text"`
+		} `json:"constraints"`
+	}
+	if err := cl.JSONAs(ctx, user, role, http.MethodGet, path, nil, &list); err != nil {
+		return err
+	}
+	method := http.MethodPost
+	for _, c := range list.Constraints {
+		if c.Kind == "allow" && strings.HasPrefix(c.Text, huntOperatorSays) {
+			method, path = http.MethodPatch, path+"/"+c.ID.String()
+			break
+		}
+	}
+	return cl.JSONAs(ctx, user, role, method, path, huntConstraint{"allow", huntOperatorSays + words}, nil)
 }
 
 func mcpHuntRow(t huntEngineTask) map[string]any {

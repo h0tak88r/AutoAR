@@ -205,7 +205,7 @@ func (d deletion) names() bool {
 		if looksLikeID(s) {
 			return true
 		}
-		if i == 0 || isSelf(s) || strings.EqualFold(s, "current") || scriptRe.MatchString(s) {
+		if i == 0 || isSelf(s) || strings.EqualFold(s, "current") || scriptRe.MatchString(s) || isVersion(d.path, i) { // the v1 of /gateway/v1
 			continue
 		}
 		prev := strings.ToLower(d.path[i-1])

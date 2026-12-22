@@ -344,22 +344,31 @@ func TestCreateTaskWorkers(t *testing.T) {
 	}
 }
 
-// The Dreamer is on for every hunt of AutoAR's engine. In ARTEX a person switches it on.
-func TestHuntsStartWithTheDreamer(t *testing.T) {
+// The planner of a hunt follows up after every step. In ARTEX it waits while one runs.
+func TestHuntsPlanAfterEveryStep(t *testing.T) {
 	g := newGateServer(t)
-	for _, on := range []bool{false, true} {
-		if on {
+	for _, c := range []struct {
+		autoar bool
+		field  string
+		quiet  bool
+	}{{false, "", true}, {true, "", false}, {true, `,"plan_quiet_mode":true`, true}} {
+		g.s.autoar = nil
+		if c.autoar {
 			g.s.autoar = testAutoARMode("")
 		}
-		task, err := g.m.CreateTaskWithOptions("dreamer", gateTestGoal, db.TaskCreateOptions{})
-		if err != nil {
-			t.Fatal(err)
+		req := httptest.NewRequest("POST", "/api/tasks", strings.NewReader(`{"description":"plan","goal":"`+gateTestGoal+`"`+c.field+`}`))
+		req.Header.Set("Authorization", "Bearer "+g.token)
+		rec, body := httptest.NewRecorder(), map[string]any{}
+		g.s.Handler().ServeHTTP(rec, signAs(req, "owner", "admin", time.Now()))
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		id, _ := body["id"].(string)
+		if rec.Code != 201 || id == "" {
+			t.Fatalf("%+v: %d %s", c, rec.Code, rec.Body)
 		}
-		g.cleanupTask(t, task.ID)
-		g.s.launchTask(task, gateTestGoal, false)
-		id, _ := strconv.ParseInt(task.ID, 10, 64)
-		if got, err := g.m.pg.DreamerSettings(context.Background(), id); err != nil || got.Enabled != on {
-			t.Errorf("AutoAR %v: the Dreamer is on = %v (%v)", on, got.Enabled, err)
+		g.cleanupTask(t, id)
+		n, _ := strconv.ParseInt(id, 10, 64)
+		if stored, err := g.m.pg.GetTask(n); err != nil || stored.PlanQuietMode != c.quiet {
+			t.Errorf("%+v: quiet mode %v (%v)", c, stored.PlanQuietMode, err)
 		}
 	}
 }

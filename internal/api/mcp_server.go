@@ -75,6 +75,54 @@ func boolProp(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
 
+// mcpFitArgs gives every argument the type its tool's schema names. Some clients send a
+// number, a yes or a list as text, for example while they still hold an older schema.
+// What cannot be read is refused: a hunt that ignores its test accounts is worse.
+func mcpFitArgs(name string, args map[string]any) error {
+	i := slices.IndexFunc(mcpTools, func(t mcpTool) bool { return t.Name == name })
+	if i < 0 {
+		return nil
+	}
+	props, _ := mcpTools[i].InputSchema["properties"].(map[string]any)
+	for key, v := range args {
+		prop, _ := props[key].(map[string]any)
+		want, _ := prop["type"].(string)
+		text, isText := v.(string)
+		if text = strings.TrimSpace(text); !isText || want == "" || want == "string" {
+			continue
+		}
+		if text == "" {
+			delete(args, key)
+			continue
+		}
+		raw := text
+		if want == "boolean" {
+			raw = strings.ToLower(text)
+		}
+		var got any
+		_ = json.Unmarshal([]byte(raw), &got)
+		fits := false
+		switch got.(type) {
+		case float64:
+			fits = want == "integer" || want == "number"
+		case bool:
+			fits = want == "boolean"
+		case []any:
+			fits = want == "array"
+		case map[string]any:
+			fits = want == "object"
+		}
+		if items, _ := prop["items"].(map[string]any); !fits && want == "array" && items["type"] == "string" {
+			got, fits = []any{text}, true // one entry without its list
+		}
+		if !fits {
+			return fmt.Errorf("%s: %s must be of type %s, not the text %q", name, key, want, clipStr(text, 80))
+		}
+		args[key] = got
+	}
+	return nil
+}
+
 // mcpEvidenceProp is the `evidence` argument of the finding tools. It is
 // declared a string because some model providers refuse a tool whose schema
 // has an untyped or multi-typed property; the handlers still accept an object
@@ -1721,6 +1769,10 @@ func mcpHandle(c *gin.Context) {
 		if !mcpToolAllowed(role, name) {
 			auditActor("mcp-member:"+mcpMemberLabel(memberID), "mcp.member.denied", name, "")
 			resp["result"] = mcpErr(fmt.Errorf("tool %q is not available to this MCP token (member access)", name))
+			break
+		}
+		if err := mcpFitArgs(name, args); err != nil {
+			resp["result"] = mcpErr(err)
 			break
 		}
 		if fn := mcpRoleTools[name]; fn != nil {
