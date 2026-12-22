@@ -53,13 +53,15 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { useRecordedModel } from "@/hooks/use-recorded-model";
+import { useAnsweredModel } from "@/hooks/use-answered-model";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
+import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
 import { configuredName, sessionLane } from "@/lib/session-model";
 import { isBtwCommand } from "@/lib/side-questions";
@@ -246,6 +248,28 @@ function keyForSession(s: Session): string {
   if (s.role === "planner") return "plan";
   if (s.role === "system") return "system";
   return `intent:${s.intent_id}`;
+}
+
+// sessionOfKey is the session a link names by its store key; undefined for any other text.
+function sessionOfKey(key: string, lastActivity: string): Session | undefined {
+  if (key === "plan") return { ...PLANNER_SESSION, live: false };
+  const [, kind, id] = /^(main|intent):(\w+)$/.exec(key) ?? [];
+  if (kind === "main" && /^\d+$/.test(id)) {
+    const seg = Number(id);
+    return { ...MAIN_SESSION, id: mainSessionId(seg), seg, title: mainSessionTitle(seg), live: false };
+  }
+  if (kind === "intent") {
+    return {
+      id,
+      role: "worker",
+      intent_id: id,
+      title: t("Worker #{id}", { id }),
+      status: "done",
+      live: false,
+      last_activity: lastActivity,
+    };
+  }
+  return undefined;
 }
 
 // Map an exploration intent (TaskNode) state → a session status the UI renders.
@@ -479,28 +503,16 @@ export function SessionsTab({
   const workerMessageSending = state.requests.workerSend.pending;
   const { controllingIntent, cancelIntent, cancelReason, deleteMode } = state.workerControl;
   const { sseLive, taskTokens, sessionTokens, llmResolutions } = state.taskStatus;
-  const focusSession = React.useMemo<Session | undefined>(() => {
-    const source = approvalFocus.state?.source;
-    if (!source) return undefined;
-    if (source.session.startsWith("main:")) {
-      const seg = Number(source.session.slice(5));
-      return { ...MAIN_SESSION, id: mainSessionId(seg), seg, title: mainSessionTitle(seg), live: false };
-    }
-    if (source.session === "plan") return { ...PLANNER_SESSION, live: false };
-    if (source.session.startsWith("intent:")) {
-      const id = source.session.slice(7);
-      return {
-        id,
-        role: "worker",
-        intent_id: id,
-        title: t("Worker #{id}", { id }),
-        status: "done",
-        live: false,
-        last_activity: source.items[0]?.ts ?? "",
-      };
-    }
-    return undefined;
-  }, [approvalFocus.state?.source]);
+  // ?session=<key> opens one session; picking another drops it from the address.
+  const [linkedKey] = useQueryState("session", "");
+  const approvalSource = approvalFocus.state?.source;
+  const focusSession = React.useMemo<Session | undefined>(
+    () =>
+      approvalSource
+        ? sessionOfKey(approvalSource.session, approvalSource.items[0]?.ts ?? "")
+        : sessionOfKey(linkedKey, ""),
+    [approvalSource, linkedKey],
+  );
   // Keep a located archived/older session selectable after leaving focus mode.
   React.useEffect(() => {
     if (focusSession) dispatch({ type: "navChanged", patch: { locatedSession: { taskId, session: focusSession } } });
@@ -531,6 +543,7 @@ export function SessionsTab({
     dispatch({ type: "request/started", key: "createMain" });
     try {
       const r = await api.newMainSession(taskId);
+      updateQuery({ session: null }, "replace");
       // Also seeds an empty, loaded state so the new (empty) session renders immediately.
       dispatch({
         type: "mainSessionCreated",
@@ -1133,7 +1146,7 @@ export function SessionsTab({
   };
 
   const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;
-  const recorded = useRecordedModel(sessionLane(active), active.source_task_id ?? taskId);
+  const answeredModel = useAnsweredModel(sessionLane(active), active.source_task_id ?? taskId);
   const side = useSideQuestions(
     active.role === "mainagent"
       ? `/api/tasks/${taskId}/chat`
@@ -1274,7 +1287,6 @@ export function SessionsTab({
   );
 
   const activeTokens = tokenForSession(activeKey);
-  const answeredModel = sessionTokens[activeKey]?.model || recorded;
   const tokenTotal = {
     i: activeTokens.input_tokens,
     o: activeTokens.output_tokens,
@@ -1558,6 +1570,7 @@ export function SessionsTab({
                           unread={store[keyForSession(s)]?.unread}
                           onClick={() => {
                             approvalFocus.close();
+                            updateQuery({ session: null }, "replace");
                             // On mobile this also collapses the list to give the height back to the transcript.
                             dispatch({ type: "sessionSelected", id: s.id });
                           }}
