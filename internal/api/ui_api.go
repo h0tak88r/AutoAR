@@ -327,6 +327,9 @@ type UpdateSettingsBody struct {
 	// Claude Code (admin-only): the `claude setup-token` token and model alias.
 	ClaudeCodeToken string  `json:"claude_code_token"`
 	ClaudeCodeModel *string `json:"claude_code_model,omitempty"`
+	// Anthropic API (admin-only): a Claude Console API key and the model.
+	AnthropicKey   string  `json:"anthropic_key"`
+	AnthropicModel *string `json:"anthropic_model,omitempty"`
 	// Models of the hunt engine's agents (internal/huntllm).
 	HuntPlannerModel    *string `json:"hunt_planner_model,omitempty"`
 	HuntBrainstormModel *string `json:"hunt_brainstorm_model,omitempty"`
@@ -578,6 +581,9 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	if body.ClaudeCodeToken != "" {
 		saveSingleCred(brain.ClaudeCodeTokenEnv, body.ClaudeCodeToken)
 	}
+	if body.AnthropicKey != "" {
+		saveSingleCred(brain.AnthropicKeyEnv, body.AnthropicKey)
+	}
 	if body.AIFallback != nil {
 		saveEnvSetting(brain.FallbackEnv, aiFallback)
 	}
@@ -719,6 +725,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel("OPENCODE_GO_MODEL", body.OpenCodeGoModel)
 	saveModel("COMMANDCODE_MODEL", body.CommandCodeModel)
 	saveModel(brain.ClaudeCodeModelEnv, body.ClaudeCodeModel)
+	saveModel(brain.AnthropicModelEnv, body.AnthropicModel)
 	saveModel(huntllm.PlannerModelEnv, body.HuntPlannerModel)
 	saveModel(huntllm.BrainstormModelEnv, body.HuntBrainstormModel)
 	saveModel(huntllm.WorkerModelEnv, body.HuntWorkerModel)

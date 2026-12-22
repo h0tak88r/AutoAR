@@ -38,6 +38,9 @@ var persistedEnvKeys = []string{
 	// Claude Code on the admin's own plan (token from `claude setup-token`):
 	// serves only AI calls an admin starts — see brain.WithAdmin.
 	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MODEL",
+	// Anthropic API on the admin's own Console key: serves only AI calls an
+	// admin sends from the dashboard — see brain.WithAdminRequest.
+	"ANTHROPIC_API_KEY", "ANTHROPIC_MODEL",
 	// Models the hunt engine's agents run on (internal/huntllm).
 	huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv,
 	"BB_HUNTER_ID",

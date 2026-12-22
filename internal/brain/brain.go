@@ -112,6 +112,7 @@ type Provider struct {
 	gemini    bool              // Gemini generateContent wire format instead of OpenAI chat
 	adminOnly bool              // serves only calls an admin started; never active or a fallback
 	cli       bool              // runs the local claude CLI instead of an HTTP API
+	anthropic bool              // Claude Messages API through the official SDK
 }
 
 // providers is the registry, in the order the Settings page lists them.
@@ -201,6 +202,19 @@ var providers = []Provider{
 		endpoint:     "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent",
 		gemini:       true,
 	},
+	{
+		ID:           AnthropicID,
+		Name:         "Anthropic API",
+		KeyEnv:       AnthropicKeyEnv,
+		ModelEnv:     AnthropicModelEnv,
+		DefaultModel: "claude-opus-5-5",
+		KeyURL:       "https://platform.claude.com/keys/api-keys",
+		endpoint:     "https://api.anthropic.com",
+		maxOutput:    64000,
+		tools:        true,
+		adminOnly:    true,
+		anthropic:    true,
+	},
 	claudeCodeProvider,
 }
 
@@ -220,8 +234,9 @@ func ProviderByID(id string) (Provider, bool) {
 	return Provider{}, false
 }
 
-// AdminOnly reports a provider that serves only calls an admin started
-// (Claude Code on the admin's own plan). It is never active or a fallback.
+// AdminOnly reports a provider that serves only calls an admin started (the
+// Anthropic API and Claude Code, which the admin pays for). It is never active
+// or a fallback.
 func (p Provider) AdminOnly() bool { return p.adminOnly }
 
 // Active returns the provider selected by AI_PROVIDER, or DeepSeek.
@@ -296,7 +311,7 @@ func (p Provider) Model() string {
 func (p Provider) Configured() bool { return p.Key() != "" }
 
 // SupportsModelList reports whether ListModels works for this provider.
-func (p Provider) SupportsModelList() bool { return p.modelsURL != "" }
+func (p Provider) SupportsModelList() bool { return p.modelsURL != "" || p.anthropic }
 
 // Available reports whether the active provider, or one of its fallbacks, is
 // ready to take requests.
@@ -337,12 +352,16 @@ func Chat(ctx context.Context, system string, messages []Message, opt Options) (
 
 // ChatReply is Chat with native tool calls (see Options.Tools). It tries the
 // active provider, then each configured fallback (AI_FALLBACK) in turn; the
-// returned error lists every provider's failure. A call an admin started
-// (WithAdmin) tries Claude Code first when its token is saved.
+// returned error lists every provider's failure. A call an admin started tries
+// the admin's own providers first, when their key is saved: the Anthropic API
+// (WithAdminRequest), then Claude Code (WithAdmin).
 func ChatReply(ctx context.Context, system string, messages []Message, opt Options) (Reply, error) {
 	chain := Chain()
 	if IsAdmin(ctx) && claudeCodeProvider.Configured() {
 		chain = append([]Provider{claudeCodeProvider}, chain...)
+	}
+	if p, ok := ProviderByID(AnthropicID); ok && IsAdminRequest(ctx) && p.Configured() {
+		chain = append([]Provider{p}, chain...)
 	}
 	var errs []error
 	for i, p := range chain {
@@ -411,6 +430,9 @@ func (p Provider) Chat(ctx context.Context, system string, messages []Message, o
 func (p Provider) ChatReply(ctx context.Context, system string, messages []Message, opt Options) (Reply, error) {
 	if p.cli {
 		return p.claudeCodeReply(ctx, system, messages, opt)
+	}
+	if p.anthropic {
+		return p.anthropicReply(ctx, system, messages, opt)
 	}
 	key := p.Key()
 	if key == "" {
@@ -721,6 +743,9 @@ func (p Provider) Test(ctx context.Context) (TestResult, error) {
 
 // ListModels returns the model IDs the provider offers (OpenAI-style /models).
 func (p Provider) ListModels(ctx context.Context) ([]string, error) {
+	if p.anthropic {
+		return p.anthropicModels(ctx)
+	}
 	if p.modelsURL == "" {
 		return nil, fmt.Errorf("%s does not expose a model list — type the model name instead", p.Name)
 	}

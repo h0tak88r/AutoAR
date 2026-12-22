@@ -1,5 +1,6 @@
-// Settings → AI Providers: Claude Code (the admin's own plan) gets a token row
-// but is never offered as the active provider or a fallback.
+// Settings → AI Providers: Claude Code (the admin's own plan) and the Anthropic
+// API (the admin's own key) get a row but are never offered as the active
+// provider or a fallback.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -23,6 +24,8 @@ const providers = {
   providers: [
     { id: 'deepseek', name: 'DeepSeek', key_set: true, model: 'deepseek-chat', default_model: 'deepseek-chat', active: true, default_choice: true },
     { id: 'openrouter', name: 'OpenRouter', key_set: true, model: 'm', default_model: 'm', fallback: true },
+    { id: 'anthropic', name: 'Anthropic API', key_set: true, model: 'claude-opus-5-6', default_model: 'claude-opus-5-5',
+      key_url: 'https://platform.claude.com/keys/api-keys', lists_models: true, admin_only: true },
     { id: 'claudecode', name: 'Claude Code (your plan, admin only)', key_set: false, model: 'opus', default_model: 'opus',
       key_url: 'https://code.claude.com/docs/en/authentication#generate-a-long-lived-token', admin_only: true },
   ],
@@ -49,15 +52,15 @@ async function renderPanel() {
   return host.innerHTML;
 }
 
-test('Claude Code is never offered as the active provider or a fallback', async () => {
+test('admin-only providers are never offered as the active provider or a fallback', async () => {
   const html = await renderPanel();
   const select = html.match(/<select id="ai-provider-select"[^>]*>([\s\S]*?)<\/select>/);
   assert.ok(select, 'active-provider select rendered');
   assert.match(select[1], /value="deepseek"/);
-  assert.doesNotMatch(select[1], /claudecode/);
+  assert.doesNotMatch(select[1], /claudecode|anthropic/);
   const ids = html.match(/IDs: ([\s\S]*?)<\/span>/);
   assert.ok(ids, 'fallback ID hint rendered');
-  assert.doesNotMatch(ids[1], /claudecode/);
+  assert.doesNotMatch(ids[1], /claudecode|anthropic/);
 });
 
 test('the Claude Code row takes a setup-token token and says it is admin only', async () => {
@@ -65,9 +68,26 @@ test('the Claude Code row takes a setup-token token and says it is admin only', 
   assert.match(html, /id="ai-key-claudecode"[^>]*placeholder="claude setup-token"/);
   assert.match(html, />admin only<\/span>/);
   assert.match(html, />get token<\/a>/);
-  assert.match(html, /Members, MCP and background jobs never use it/);
+  assert.match(html, /Members, MCP and background jobs never use them/);
   assert.match(source, /claudecode: 'claude_code_token'/);
   assert.match(source, /claudecode: 'claude_code_model'/);
+});
+
+test('the Anthropic API row takes a Console key and a model, and says how plan credits pay for it', async () => {
+  const html = await renderPanel();
+  const row = html.split('<div class="ai-prov-row">').find((r) => r.includes('ai-key-anthropic'));
+  assert.ok(row, 'Anthropic API row rendered');
+  assert.match(row, />admin only<\/span>/);
+  assert.match(row, /href="https:\/\/platform\.claude\.com\/keys\/api-keys"[^>]*>get key<\/a>/);
+  assert.match(row, /id="ai-key-anthropic" value="" [^>]*placeholder="•••• saved"/);
+  assert.match(row, /value="claude-opus-5-6" placeholder="claude-opus-5-5"/);
+  assert.match(row, /data-ai-load-models="anthropic"/);
+  assert.match(html, /credits of a Claude Max, Ultra or Team plan can pay for it/);
+  assert.match(html, /link the Console organization that issued this key/);
+  assert.match(html, /<em>Scope<\/em> to one workspace, not the whole organization/);
+  assert.match(source, /anthropic: 'anthropic_key'/);
+  assert.match(source, /anthropic: 'anthropic_model'/);
+  assert.match(source, /'ai-key-anthropic': 'ANTHROPIC_API_KEY'/);
 });
 
 test('the hunt models show the default as a placeholder and a changed one as text', async () => {
