@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -36,6 +37,37 @@ func (i *Interceptor) SetNetworkGuarded(f func() bool) {
 	i.mu.Lock()
 	i.networkGuarded = f
 	i.mu.Unlock()
+}
+
+// callbackRe is a callback address of AutoAR (server/autoar_callbacks.go).
+var callbackRe = regexp.MustCompile(`(?i)\bhttps?://([^/\s"'<>\\]+)/c/[a-z2-7]{24}\b`)
+
+// SetCallbackHost installs the function that names the host of the callback
+// addresses, "" while it is not known. Such an address is a value a call sends, for
+// example a script tag typed into a form, so CheckTargets does not take it for a
+// host the call talks to.
+func (i *Interceptor) SetCallbackHost(f func() string) {
+	i.mu.Lock()
+	i.callbackHost = f
+	i.mu.Unlock()
+}
+
+// withoutCallbacks is input without callback addresses. WebFetch names the host it
+// talks to and keeps them.
+func (i *Interceptor) withoutCallbacks(toolName string, input []byte) []byte {
+	i.mu.RLock()
+	f := i.callbackHost
+	i.mu.RUnlock()
+	if inner, _, _ := UnwrapExtraTool(toolName, input); f == nil || inner == "WebFetch" || !callbackRe.Match(input) {
+		return input
+	}
+	host := f()
+	return callbackRe.ReplaceAllFunc(input, func(m []byte) []byte {
+		if t, ok := NormalizeTarget(string(m)); !ok || host == "" || !strings.EqualFold(t.Host, host) {
+			return m
+		}
+		return []byte("callback")
+	})
 }
 
 // guardDecides reports whether the scope guard decides on the targets of a call.

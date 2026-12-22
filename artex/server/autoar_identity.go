@@ -102,6 +102,12 @@ func (a *autoarMode) start(s *Server) {
 	if host, ok, err := s.m.pg.GetSetting(callbackHostSetting); err == nil && ok {
 		a.callbackHost.Store(&host)
 	}
+	s.m.interceptor.SetCallbackHost(func() string {
+		if host := a.callbackHost.Load(); host != nil {
+			return *host
+		}
+		return ""
+	})
 }
 
 // autoarSignature is the hex HMAC-SHA256 AutoAR sends in X-Autoar-Signature.

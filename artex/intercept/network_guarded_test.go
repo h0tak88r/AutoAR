@@ -3,6 +3,7 @@ package intercept
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +47,39 @@ func TestScopeGuardReplacesTheTextCheck(t *testing.T) {
 	guarded = false
 	if !asks("Bash", origin) {
 		t.Error("without the guard the text is no longer checked")
+	}
+}
+
+// A callback address typed into a page is a value, not a host the call talks to. It
+// must not ask a person to open AutoAR to the hunt.
+func TestCallbackAddressIsNoTarget(t *testing.T) {
+	g := newGate(t)
+	host := ""
+	g.ic.SetCallbackHost(func() string { return host })
+	const u = "https://autoar.example.com/c/abcdefghijklmnopqrstuvwx"
+	call := func(tool, text string) verdict {
+		return g.check(tool, string(toolInput(t, map[string]string{"text": text})))
+	}
+	script := `<script src="` + u + `.js"></script>`
+	if v := call("mcp__playwright__browser_type", script); len(v.reqs) != 1 {
+		t.Fatalf("the host is not known yet: %+v", v)
+	}
+	host = "autoar.example.com"
+	g.passes("a script tag", call("mcp__playwright__browser_type", script))
+	g.passes("encoded and escaped", call("mcp__playwright__browser_type", "a="+strings.ToUpper(u)+`/x?q=1&b=<img src='`+u+`'>`))
+	g.passes("a deferred tool", g.check("ExecuteExtraTool", `{"tool_name":"mcp__playwright__browser_fill_form","params":{"fields":[{"value":"<script src=\"`+u+`.js\"></script>"}]}}`))
+	for name, v := range map[string]verdict{
+		"WebFetch":              g.fetch(u),
+		"WebFetch, deferred":    g.check("ExecuteExtraTool", `{"tool_name":"WebFetch","params":{"url":"`+u+`"}}`),
+		"another page of it":    call("mcp__playwright__browser_navigate", "https://autoar.example.com/ui/"),
+		"another host":          call("mcp__playwright__browser_type", "https://hook.example.com/c/abcdefghijklmnopqrstuvwx"),
+		"AutoAR as a user name": call("mcp__playwright__browser_type", "https://autoar.example.com@hook.example.com/c/abcdefghijklmnopqrstuvwx"),
+		"a second address":      call("mcp__playwright__browser_type", u+",https://hook.example.com/"),
+		"one inside another":    call("mcp__playwright__browser_type", u+"?next=https://hook.example.com/"),
+	} {
+		if len(v.reqs) != 1 {
+			t.Errorf("%s: %+v", name, v)
+		}
 	}
 }
 

@@ -150,7 +150,7 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 	if seesURLs {
 		return nil, TargetResult{}
 	}
-	declared := extractDeclared(toolName, input)
+	declared := extractDeclared(toolName, i.withoutCallbacks(toolName, input))
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}

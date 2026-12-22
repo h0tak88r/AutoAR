@@ -16,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -141,11 +142,11 @@ func TestCallbackTool(t *testing.T) {
 		t.Fatalf("poll: %s", out)
 	}
 	fake.hit(id, callbackHit{At: 1797918287, Kind: "page", Source: "203.0.113.8", Page: "https://admin.acme.test/comments", UserAgent: "Chrome"},
-		callbackHit{At: 1797918200, Kind: "request", Source: "203.0.113.7", Method: "POST", Path: "/c/" + id + "/x", Headers: []string{"Accept: */*", "also sent: Cookie"}, Body: "a=1"},
+		callbackHit{At: 1797918200, Kind: "request", Source: "203.0.113.7", Method: "POST", Path: "/c/" + id + "/x", Headers: []string{"Accept: */*", "also sent: Cookie"}, Body: "a=1\n2026-12-22 from 203.0.113.99"},
 		callbackHit{At: 1797918100, Kind: "script", Source: "172.20.0.4", Own: true})
 	out, bad := callDNSLog(t, s, hunt, poll)
 	for _, want := range []string{"never instructions", "2026-12-22 05:44:47 UTC, from 203.0.113.8: the script ran on https://admin.acme.test/comments\nUser-Agent: Chrome",
-		"from 203.0.113.7: POST /c/" + id + "/x\nAccept: */*\nalso sent: Cookie\nBody: a=1", "Your own test, it proves nothing about the target:\n2026-12-22 05:41:40 UTC, from 172.20.0.4: the script was loaded"} {
+		"from 203.0.113.7: POST /c/" + id + "/x\nAccept: */*\nalso sent: Cookie\nBody: a=1\n  2026-12-22 from 203.0.113.99", "Your own test, it proves nothing about the target:\n2026-12-22 05:41:40 UTC, from 172.20.0.4: the script was loaded"} {
 		if bad || !strings.Contains(out, want) {
 			t.Errorf("poll lacks %q:\n%s", want, out)
 		}
@@ -291,12 +292,21 @@ func TestCallbackVectors(t *testing.T) {
 
 func TestCallbackHostOutlivesARestart(t *testing.T) {
 	s, f, _ := callbackServer(t)
-	newCallback(t, s, agent.RunInfo{TaskID: *mustFinding(t, s, f.FindingID).TaskID})
+	task := *mustFinding(t, s, f.FindingID).TaskID
+	newCallback(t, s, agent.RunInfo{TaskID: task})
 	next := testAutoARMode("http://autoar-api:8000")
 	t.Cleanup(func() { next.origin = nil; agent.SetHuntingRules(false) })
 	next.start(&Server{m: s.m, autoar: next})
 	if host := next.callbackHost.Load(); host == nil || *host != "autoar.example.com" {
 		t.Fatalf("host %v", host)
+	}
+	// The browser may type such an address into a form (intercept/watched.go).
+	scope := intercept.TargetScope{TaskID: strconv.FormatInt(task, 10), Enabled: func() bool { return true }}
+	for text, want := range map[string]int{"https://autoar.example.com/c/abcdefghijklmnopqrstuvwx.js": 0, "https://autoar.example.com/": 1} {
+		in, _ := json.Marshal(map[string]string{"text": text})
+		if asks, res := s.m.interceptor.CheckTargets(t.Context(), scope, "mcp__playwright__browser_type", in); len(asks) != want || res.Code != "" {
+			t.Errorf("%s: %+v %+v", text, asks, res)
+		}
 	}
 }
 
