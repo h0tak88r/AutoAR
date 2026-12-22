@@ -336,7 +336,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 			}
 			meta = map[string]any{"captured_at": snap.CapturedAt, "model": snap.Model, "available": modelErr == nil, "reason": reason}
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "current": current, "next_cursor": next, "snapshot": meta})
+		s.writeMasked(w, r, strconv.FormatInt(p.TaskID, 10), map[string]any{"items": items, "current": current, "next_cursor": next, "snapshot": meta})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
@@ -580,6 +580,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		if e.Sequence > seq {
 			b, _ := json.Marshal(e)
+			b = s.secretMasker(r, "").json(b)
 			fmt.Fprintf(w, "id: %d\nevent: snapshot\ndata: %s\n\n", e.Sequence, b)
 			flusher.Flush()
 			seq = e.Sequence
