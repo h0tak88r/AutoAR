@@ -18,6 +18,11 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
 - **Restarts:** running tasks resume about 20 seconds after a start, one after the other. A task resumed 3 times within
   6 hours without progress is paused with a reason.
 - **Evidence:** workers can link captured traffic to a finding themselves, not only the report writer.
+- **Reports:** the report writer has its own prompt (`agent/bounty_reporter.go`) and first gives a verdict: submit, lead,
+  duplicate or reject. The server (`server/autoar_report.go`) refuses a report without the title form, the steps, a real
+  request and response, or with theoretical wording, more than 600 words or a never-submit bug; after 3 refusals it is
+  saved as a lead. It hides sessions and passwords, and computes the CVSS score and the severity from the vector. A
+  duplicate must name a finding that stays open. Findings without a current report get another run after 10 minutes.
 - **Models shown:** the ledger of model calls keeps the model each reply names and the session (migration `0038`).
   `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that answered a session last.
 - **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR

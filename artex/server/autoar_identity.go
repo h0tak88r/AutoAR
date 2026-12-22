@@ -48,7 +48,8 @@ type autoarMode struct {
 	origin *url.URL // nil when AUTOAR_URL is not set
 	userID int64    // users.id of the ARTEX row, which stands for every AutoAR user
 
-	planLimits sync.Map // task id -> the limit on planning calls its last note named
+	planLimits sync.Map    // task id -> the limit on planning calls its last note named
+	reports    reportTries // the report writer's refused and repeated runs (autoar_report.go)
 }
 
 // AutoARFromEnv reads AutoAR mode from the environment. The option does nothing

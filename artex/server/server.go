@@ -343,6 +343,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			if err := m.pg.EnsureDreamerAgent(); err != nil {
 				log.Printf("[dreamer] seed the agent row: %v", err)
 			}
+			s.useBountyReporter()
+			go s.retryReportsLoop()
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
