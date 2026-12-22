@@ -279,18 +279,25 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 # playwright-cli opens Google Chrome unless told otherwise, and the image has only
-# Chromium. A wrapper sets the default, for the reason given at nuclei; the check
-# opens a page with an environment as empty as an agent's.
+# Chromium. Agents reach the web through the recording proxy on loopback, whose CA
+# Chromium does not know, so every https page would fail: the browser accepts the
+# proxy's certificates while that proxy is set, and only then. A wrapper sets both,
+# for the reason given at nuclei; the check opens an untrusted https page on loopback
+# with an environment as empty as an agent's.
 RUN set -eux; \
     cli="$(readlink -f /usr/local/bin/playwright-cli)"; \
     rm /usr/local/bin/playwright-cli; \
     printf '%s\n' '#!/bin/sh' \
       'export PLAYWRIGHT_MCP_BROWSER="${PLAYWRIGHT_MCP_BROWSER:-chromium}"' \
+      'case "${HTTPS_PROXY:-}" in http://*127.0.0.1:*) export PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS=true ;; esac' \
       "exec node $cli \"\$@\"" > /usr/local/bin/playwright-cli; \
     chmod 0755 /usr/local/bin/playwright-cli; \
     cd /tmp; \
-    env -i PATH="$PATH" HOME=/tmp PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
-      sh -c 'playwright-cli open about:blank && playwright-cli close'; \
+    openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -keyout k.pem -out c.pem 2>/dev/null; \
+    openssl s_server -accept 8443 -key k.pem -cert c.pem -www >/dev/null 2>&1 & server=$!; \
+    env -i PATH="$PATH" HOME=/tmp PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" HTTPS_PROXY=http://127.0.0.1:9 \
+      sh -c 'playwright-cli open https://localhost:8443/ && playwright-cli close' > out; \
+    cat out; if grep -q '### Error' out; then exit 1; fi; kill $server; \
     find /tmp -mindepth 1 -delete
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
