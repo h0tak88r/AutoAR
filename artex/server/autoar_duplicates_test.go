@@ -103,3 +103,33 @@ func testDuplicateIsJudgedAgain(t *testing.T, verdict map[string]any) {
 		t.Fatal("still due with its report")
 	}
 }
+
+// A finding closed as the duplicate of a proven one speaks for it: the same report
+// a third time is not registered and judged once more.
+func TestClosedDuplicateStillCovers(t *testing.T) {
+	s, kept, _ := verificationFixture(t, "proof")
+	s.autoar = testAutoARMode("")
+	again := secondFinding(t, s, kept, "b")
+	call := newReportCaller(t, s)
+	const low = "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+	if _, err := s.m.pg.SetFindingSeverity(again.FindingID, "high"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.m.pg.GetFinding(kept.FindingID)
+	covers := s.m.ResolveTask(fmt.Sprint(*a.TaskID)).Store.CoversFinding
+	if out, bad := call(kept, submitArgs(low, 0)); bad {
+		t.Fatal(out)
+	}
+	if out, bad := call(again, duplicateArgs(kept.FindingID, "same", low)); bad {
+		t.Fatal(out)
+	}
+	if !covers(again.FindingID, "high") || covers(again.FindingID, "critical") {
+		t.Error("the closed duplicate does not stand for the proven finding")
+	}
+	if err := s.m.pg.SetFindingVerification(kept.FindingID, db.VerificationUnverified, 0, leadNotePrefix+"x"); err != nil {
+		t.Fatal(err)
+	}
+	if covers(again.FindingID, "low") {
+		t.Error("covered by a lead")
+	}
+}
