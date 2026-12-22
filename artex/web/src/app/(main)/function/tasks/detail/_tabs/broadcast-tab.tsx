@@ -706,7 +706,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
             dispatch({ type: "pagination/sizeChanged", size: Number(v) });
           }}
         >
-          <SelectTrigger size="sm" className="h-7 w-24">
+          <SelectTrigger size="sm" className="h-7 min-w-24">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

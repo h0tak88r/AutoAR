@@ -266,7 +266,7 @@ func newTextMasker(forms []string, typed *keyMask) *textMasker {
 	if len(forms) == 0 && typed == nil {
 		return nil
 	}
-	return &textMasker{replacer: hiding(forms), typed: typed}
+	return &textMasker{hides: forms, replacer: hiding(forms), typed: typed}
 }
 
 // secretForms returns password as it appears in commands, requests and records:
@@ -303,6 +303,7 @@ var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
 // textMasker replaces secrets in text. A nil one changes nothing; one without a
 // replacer hides every text, because the secrets are not known.
 type textMasker struct {
+	hides    []string // the forms replacer replaces
 	replacer *strings.Replacer
 	typed    *keyMask
 }
@@ -318,8 +319,8 @@ func (m *textMasker) Replace(text string) string {
 }
 
 // json masks the strings of a JSON document. Numbers and field names stay, so it
-// remains valid JSON.
-func (m *textMasker) json(raw []byte) json.RawMessage {
+// remains valid JSON. lists are those of it that stand in the order of a text.
+func (m *textMasker) json(raw []byte, lists ...string) json.RawMessage {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
@@ -327,7 +328,11 @@ func (m *textMasker) json(raw []byte) json.RawMessage {
 		b, _ := json.Marshal(m.Replace(string(raw)))
 		return b
 	}
-	b, _ := json.Marshal(m.value(v, ""))
+	v = m.value(v, "")
+	for _, list := range lists {
+		hiddenLast(v, list)
+	}
+	b, _ := json.Marshal(v)
 	return b
 }
 
@@ -408,11 +413,7 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 			h(w, r)
 			return
 		}
-		taskID := r.URL.Query().Get("task")
-		if strings.HasPrefix(r.URL.Path, "/api/tasks/") {
-			taskID = r.PathValue("id")
-		}
-		m := s.secretMasker(r, taskID)
+		m := s.secretMasker(r, maskedTask(r))
 		if m == nil {
 			h(w, r)
 			return
@@ -441,7 +442,7 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 		body, kind := held.body.Bytes(), w.Header().Get("Content-Type")
 		switch {
 		case strings.HasPrefix(kind, "application/json"):
-			body = m.json(body)
+			body = m.json(body, byText[r.Pattern]...)
 		case strings.HasPrefix(kind, "application/zip"):
 			if body, err = m.zip(body); err != nil {
 				refuse(500, err.Error())

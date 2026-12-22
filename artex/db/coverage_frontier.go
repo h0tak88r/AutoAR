@@ -1090,7 +1090,7 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	if err := s.db.QueryRow(`SELECT COALESCE((SELECT coverage_candidates_omitted FROM tasks WHERE id=$1), FALSE)`, taskID).Scan(&omitted); err != nil {
 		return nil, err
 	}
-	rep := BuildFrontierSummary(mode, profile, classes, cells, topN)
+	rep := BuildFrontierSummary(mode, profile, classes, s.db.shownCells(cells), topN)
 	rep.CandidatesOmitted = omitted
 	if omitted {
 		rep.Capped = true

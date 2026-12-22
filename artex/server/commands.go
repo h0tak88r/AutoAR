@@ -15,7 +15,7 @@ func (s *Server) pgListCommands(w http.ResponseWriter, r *http.Request) {
 	size := atoiDefault(q.Get("size"), 50)
 	keyword := q.Get("q")
 
-	records, total, err := s.m.PG().ListCommands(commandTaskFilter(q.Get("task")), keyword, page, size)
+	records, total, err := s.searchDB(r, s.secretMasker(r, "")).ListCommands(commandTaskFilter(q.Get("task")), keyword, page, size)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -28,7 +28,7 @@ func (s *Server) pgListCommands(w http.ResponseWriter, r *http.Request) {
 // filtered set, not the page on screen.
 func (s *Server) pgToolStats(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	pg := s.m.PG()
+	pg := s.searchDB(r, s.secretMasker(r, ""))
 	if pg == nil {
 		writeJSON(w, 200, map[string]any{"stats": []db.ToolStat{}})
 		return

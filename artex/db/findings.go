@@ -268,6 +268,8 @@ type FindingFilter struct {
 	companyID       int64   // > 0 once resolved to an existing company
 	companyAssetIDs []int64 // the assets that company owns
 	companyMiss     bool    // unknown or non-numeric company → result is always empty
+
+	shownIDs []int64 // unless nil, only these: see shownFindings
 }
 
 // FindingUnassignedTask is the task filter sentinel for findings whose task is
@@ -357,6 +359,10 @@ func (f FindingFilter) where() (string, []any) {
 			f.evidence ILIKE %s ESCAPE '\' OR
 			COALESCE(f.report, '') ILIKE %s ESCAPE '\'
 		)`, placeholder, placeholder, placeholder, placeholder, placeholder))
+	}
+	if f.shownIDs != nil {
+		args = append(args, f.shownIDs)
+		conds = append(conds, fmt.Sprintf("f.id = ANY($%d::bigint[])", len(args)))
 	}
 	if len(conds) == 0 {
 		return "", args

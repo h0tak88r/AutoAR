@@ -72,6 +72,8 @@ func spell(s string) string {
 	switch s {
 	case "invite":
 		return "invitation"
+	case "org", "organisation":
+		return "organization"
 	case "register", "registration", "signup", "account", "me", "people":
 		return "user"
 	}
@@ -186,6 +188,9 @@ func primaryID(m map[string]any, kind string) string {
 			return s
 		}
 	}
+	if s := scalarString(m["identifier"]); s != "" {
+		return s
+	}
 	for k, v := range m {
 		if own, ok := idKind(k); ok && own != "" && (own == kind || own == "user" && isMembership(kind)) && k != own {
 			if s := scalarString(v); s != "" {
@@ -200,7 +205,7 @@ func primaryID(m map[string]any, kind string) string {
 // name "42" of an object with the id 41.
 func idValues(m map[string]any, id string) []string {
 	out := []string{id}
-	for i, k := range []string{"id", "_id", "uuid", "guid", "slug", "key", "code", "token", "username", "name"} {
+	for i, k := range []string{"id", "_id", "uuid", "guid", "identifier", "slug", "key", "code", "token", "username", "name"} {
 		if s := scalarString(m[k]); s != "" && !slices.Contains(out, s) && (i < 4 || formOf(s) == "" || formOf(s) != formOf(id)) {
 			out = append(out, s)
 		}
@@ -218,8 +223,8 @@ type exchange struct {
 	last     string   // the last word of the path as it was sent
 	coll     string   // the collection it is about, and the path in front of that
 	rest     []string
-	odd      bool // the path can be read in more than one way
-	tenants  []string
+	odd      bool    // the path can be read in more than one way
+	tenants  []param // the workspaces the request says it works in
 	form     []param
 	doc      any
 	file     bool    // the body is neither JSON nor a form
@@ -244,13 +249,13 @@ func (x *exchange) read(header http.Header, body []byte, answer any, location st
 	if len(segs) > 0 {
 		x.last = segs[len(segs)-1]
 	}
-	x.tenants = tenantsOf(header)
 	x.graph = readGraph(x.doc, x.form, query)
 	if x.graph != nil {
 		for _, c := range x.graph.calls {
 			x.sent = append(x.sent, c.args...)
 		}
 	}
+	x.tenants = append(tenantsOf(header), placesOf(x.sent)...)
 	x.deletes = x.findDeletes(header, body)
 	x.coll, x.rest = x.collection()
 	if l, err := x.url.Parse(location); err == nil && location != "" && strings.EqualFold(l.Hostname(), x.url.Hostname()) {

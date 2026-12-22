@@ -89,6 +89,11 @@ func TestOwnRequestsKeepToTheRules(t *testing.T) {
 		Refused: func(context.Context, time.Time, string) string { return "" },
 	})
 	t.Cleanup(func() { agent.SetNetworkGuard(nil) })
+	for source, note := range map[string]string{"user": "account tenantA1b2c3d4e5f6", "agent": "account tenantC1b2c3d4e5f6"} {
+		if _, err := g.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "app.example", Username: source, Password: "x", Note: note, Source: source}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	g.s.watchDeletes()
 	t.Cleanup(func() { intercept.SetRequestCheck(nil) })
 
@@ -138,6 +143,8 @@ func TestOwnRequestsKeepToTheRules(t *testing.T) {
 		{"an HTTP tool led to an excluded address", tool, "GET", "/moved", []string{"GET /moved"}},
 		{"an HTTP tool that deletes", tool, "DELETE", "/api/items/9", nil},
 		{"an HTTP tool that deletes what the hunt made", tool, "DELETE", "/api/items/41", []string{"DELETE /api/items/41"}},
+		{"an HTTP tool that deletes it at a test account's workspace", tool, "DELETE", "/api/orgs/tenantA1b2c3d4e5f6/items/41", []string{"DELETE /api/orgs/tenantA1b2c3d4e5f6/items/41"}},
+		{"an HTTP tool that deletes it at a workspace only an agent named", tool, "DELETE", "/api/orgs/tenantC1b2c3d4e5f6/items/41", nil},
 		{"an HTTP tool with a GET that deletes", tool, "GET", "/admin/delete?username=victim", nil},
 		{"an HTTP tool led to an address that deletes", tool, "GET", "/trap", []string{"GET /trap"}},
 		{"WebFetch of an excluded address", fetch, "GET", "/legal/terms", nil},

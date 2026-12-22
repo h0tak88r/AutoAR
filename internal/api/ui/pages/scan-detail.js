@@ -1004,7 +1004,7 @@
 
  root.innerHTML = `
  <div style="border:1px solid var(--border);border-radius:10px;background:var(--bg-surface);overflow:hidden">
- <div style="display:grid;grid-template-columns:240px 1fr;min-height:720px">
+ <div class="recon-views">
  <aside style="border-right:1px solid var(--border);background:var(--bg-sunken);display:flex;flex-direction:column;min-width:0">
  <div style="padding:10px 12px;border-bottom:1px solid var(--border);font-size:11px;color:var(--text-muted);letter-spacing:.6px;text-transform:uppercase">Findings Views</div>
  <div style="padding:8px;border-bottom:1px solid var(--border)">

@@ -108,7 +108,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 		}
 	}
 
-	hard, soft := isDelete(method), false
+	hard, soft, state := isDelete(method), false, false
 	for _, h := range overrideHeaders {
 		hard = hard || slices.ContainsFunc(header.Values(h), isDelete)
 	}
@@ -127,7 +127,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 		case isPageKey(p.key):
 			hard = hard || deletePageRe.MatchString(p.value)
 		case saysGone(p):
-			soft = soft || !isRead(method)
+			state = !isRead(method)
 		case deleteKeyRe.MatchString(p.key) && (isOn(p.value) || p.value == "" && !isRead(method)): // POST /bucket?delete
 			hard = true
 			if looksLikeID(p.value) && p.value != "1" {
@@ -163,7 +163,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 				soft = soft || !isRead(method) && endNameRe.MatchString(s)
 			}
 		}
-		d := deletion{what: describe(method, u), path: withoutVerbs(segs), ids: append(idParams(params), marked...), bad: bad, soft: !hard, tenants: tenantsOf(header)}
+		d := deletion{what: describe(method, u), path: withoutVerbs(segs), ids: append(idParams(params), marked...), bad: bad, soft: !hard, tenants: x.tenants}
 		if n := len(d.path); n > 0 { // POST /orders action=cancel&order=42, but not a coupon of the own cart
 			noun := kindOf(fileNameRe.ReplaceAllString(d.path[n-1], ""))
 			place, _ := ownPlace(d.path)
@@ -176,7 +176,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 		if odd {
 			d.bad = "its path can be read in more than one way"
 		}
-		if hard || soft && d.names() {
+		if hard || (soft || state && !(method == http.MethodPost && d.adds(top))) && d.names() || state && d.namesByID() {
 			out = append(out, d)
 		}
 	}
@@ -185,17 +185,33 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 			ids := slices.DeleteFunc(scalars(v, "id", 0), func(p param) bool { return !looksLikeID(p.value) })
 			segs, _ := segments(u)
 			if ids = idParams(ids); len(ids) > 0 {
-				out = append(out, deletion{what: describe(method, u), path: withoutVerbs(segs), ids: ids, tenants: tenantsOf(header)})
+				out = append(out, deletion{what: describe(method, u), path: withoutVerbs(segs), ids: ids, tenants: x.tenants})
 			}
 		}
 	}
-	out = append(out, nested(doc, "", 0)...)
-	out = append(out, rpcDeletes(u, doc)...)
-	return append(out, graphDeletes(u, x.graph)...)
+	inside := append(nested(doc, "", 0), rpcDeletes(u, doc)...)
+	for _, d := range append(inside, graphDeletes(u, x.graph)...) {
+		d.tenants = append(d.tenants, x.tenants...)
+		out = append(out, d)
+	}
+	return out
 }
 
 func saysGone(p param) bool {
 	return goneRe.MatchString(p.key) && isOn(p.value) || stateRe.MatchString(p.key) && goneRe.MatchString(p.value)
+}
+
+// adds reports a POST with the name of a new thing to a collection, which may say
+// that the thing is switched off: POST /projects/7/rules {"name":"x","status":"disabled"}.
+func (d deletion) adds(top []param) bool {
+	n := len(d.path)
+	if n == 0 {
+		return false
+	}
+	last := d.path[n-1]
+	return isPlural(last) && !looksLikeID(last) && !settingRe.MatchString(last) && !viewRe.MatchString(last) &&
+		(n == 1 || looksLikeID(d.path[n-2]) || !isPlural(d.path[n-2])) &&
+		slices.ContainsFunc(top, func(p param) bool { return namingRe.MatchString(plainKey(p.key)) && p.value != "" })
 }
 
 // names reports whether the request says which thing it ends. "Cancel my
@@ -216,6 +232,10 @@ func (d deletion) names() bool {
 	if place, below := ownPlace(d.path); place == "me" && len(below) == 0 {
 		return true // the account itself
 	}
+	return d.namesByID()
+}
+
+func (d deletion) namesByID() bool {
 	return slices.ContainsFunc(d.ids, func(p param) bool {
 		k := strings.TrimSuffix(plainKey(p.key), "s")
 		return strings.HasSuffix(k, "id") && k != "clientid" || k == "guid"
@@ -401,7 +421,7 @@ func idKind(key string) (kind string, ok bool) {
 		key = key[:i] // ids[], ids[0]
 	}
 	switch strings.ToLower(key) {
-	case "", "id", "ids", "_id", "uuid", "uuids", "guid", "slug", "key", "keys", "name", "code":
+	case "", "id", "ids", "_id", "uuid", "uuids", "guid", "identifier", "slug", "key", "keys", "name", "code":
 		return "", true
 	case "user", "username", "login", "email", "account", "item", "items", "file", "filename", "path", "url":
 		return kindOf(key), true
@@ -433,14 +453,33 @@ func idParams(ps []param) []param {
 // tenantRe finds the headers that say in which workspace a request works.
 var tenantRe = regexp.MustCompile(`(?i)(?:^|-)(?:org|organi[sz]ation|tenant|workspace|team|company|shop|store|project|account)(?:-(?:id|slug|name|key))?$`)
 
-func tenantsOf(h http.Header) []string {
-	var out []string
+func tenantsOf(h http.Header) []param {
+	var out []param
 	for k, vs := range h {
 		if tenantRe.MatchString(k) {
-			out = append(out, vs...)
+			for _, v := range vs {
+				out = append(out, param{k, v})
+			}
 		}
 	}
 	return out
+}
+
+// placesOf returns the parameters such as accountIdentifier or projectIdentifier: they
+// say where the thing is that "identifier" names.
+func placesOf(ps []param) []param {
+	var out []param
+	for _, p := range ps {
+		if isPlaceKey(p.key) && p.value != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func isPlaceKey(k string) bool {
+	k = plainKey(k)
+	return strings.HasSuffix(k, "identifier") && k != "identifier"
 }
 
 // nested finds deletions inside a body: requests of a batch with the method
@@ -463,7 +502,8 @@ func nested(v any, key string, depth int) []deletion {
 					if err != nil {
 						return append(out, deletion{what: "DELETE in a batch", bad: "its path cannot be read"})
 					}
-					d := deletion{what: describe("DELETE", u) + " in a batch", ids: idParams(append(pairs(u.RawQuery), scalars(v["body"], "", 0)...))}
+					sent := append(pairs(u.RawQuery), scalars(v["body"], "", 0)...)
+					d := deletion{what: describe("DELETE", u) + " in a batch", ids: idParams(sent), tenants: placesOf(sent)}
 					segs, odd := segments(u)
 					if d.path = withoutVerbs(segs); odd {
 						d.bad = "its path can be read in more than one way"

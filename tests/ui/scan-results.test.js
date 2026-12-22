@@ -141,3 +141,11 @@ test('the results table still has its columns after app.js has run', () => {
   const { columns } = window.ModuleRegistry.get('nuclei');
   assert.ok(columns.length > 0);
 });
+
+test('on a phone the results stand below the list of views, not beside it', () => {
+  // Beside it 85 of 390 pixels were left for the table.
+  const read = (file) => fs.readFileSync(path.join(repoRoot, 'internal/api/ui', file), 'utf8');
+  assert.match(read('pages/scan-detail.js'), /<div class="recon-views">\s*<aside/);
+  const css = read('styles.css');
+  assert.match(css.slice(css.indexOf('.recon-views {')), /^[^}]*240px 1fr[^}]*\}\s*@media \(max-width: 700px\) \{\s*\.recon-views \{ grid-template-columns: minmax\(0, 1fr\);/);
+});

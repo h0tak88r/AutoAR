@@ -342,6 +342,60 @@ var deletesNotOurs = []deleteCase{
 	GET /api/notes
 	200 [{"id":5,"text":"Shopping list"}]`, `DELETE /api/notes/5`},
 
+	// Ids called "identifier", workspaces of the test accounts, and things made switched off.
+	{"a group with the identifier of one that was there", `
+	GET /ng/api/user-groups
+	200 {"data":{"content":[{"identifier":"ops","name":"Operations"}]}}
+	POST /ng/api/user-groups {"identifier":"ops","name":"Operations"}
+	200 {"data":{"identifier":"ops","name":"Operations"}}`, `DELETE /ng/api/user-groups/ops`},
+	{"a group that a POST may have found, as its identifier is a plain word", `
+	POST /ng/api/user-groups {"identifier":"ops","name":"Operations"}
+	200 {"data":{"identifier":"ops","name":"Operations"}}`, `DELETE /ng/api/user-groups/ops`},
+	{"a stranger's group with the identifier of the own one", `
+	POST /ng/api/user-groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"accountIdentifier":"tenantB1b2c3d4e5f6","identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`DELETE /ng/api/user-groups/hunt_7f3a?accountIdentifier=tenantC1b2c3d4e5f6`},
+	{"a stranger's item with the number of the own one", `
+	POST /api/items?accountIdentifier=tenantB1b2c3d4e5f6 {"title":"x"}
+	201 {"id":41}`, `DELETE /api/items/41?accountIdentifier=tenantC1b2c3d4e5f6`},
+	{"a stranger's group with the long identifier of the own one", `
+	POST /ng/api/user-groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"hunt_group_7f3a_2026","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_group_7f3a_2026","name":"hunt 7f3a","createdAt":"NOW"}}`,
+		`DELETE /ng/api/user-groups/hunt_group_7f3a_2026?accountIdentifier=tenantC1b2c3d4e5f6`},
+	{"a stranger's group, named in the body beside the own account in the query", `
+	POST /ng/api/user-groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`DELETE /ng/api/user-groups/hunt_7f3a?accountIdentifier=tenantA1b2c3d4e5f6 {"accountIdentifier":"tenantC1b2c3d4e5f6"}`},
+	{"a stranger's group, named in the query behind the own account in the path", `
+	POST /accounts/tenantB1b2c3d4e5f6/groups {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`DELETE /accounts/tenantB1b2c3d4e5f6/groups/hunt_7f3a?accountIdentifier=tenantC1b2c3d4e5f6`},
+	{"a stranger's group in a batch", `
+	POST /ng/api/user-groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`POST /batch {"requests":[{"method":"DELETE","url":"/ng/api/user-groups/hunt_7f3a?accountIdentifier=tenantC1b2c3d4e5f6"}]}`},
+	{"a role with the identifier of an own group", `
+	POST /ng/api/user-groups {"identifier":"hunt_group_7f3a_2026","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_group_7f3a_2026","name":"hunt 7f3a"}}`, `DELETE /ng/api/roles/hunt_group_7f3a_2026`},
+	{"the own schedule's number in a stranger's workspace", `
+	POST /lw/api/accounts/tenantB1b2c3d4e5f6/schedules {"schedule":{"name":"hunt 7f3a"}}
+	201 {"response":{"id":10791,"name":"hunt 7f3a"}}`, `PUT /lw/api/accounts/tenantC1b2c3d4e5f6/schedules/10791 {"disabled":true}`},
+	{"the own schedule with a stranger's workspace in the query", `
+	POST /lw/api/accounts/tenantB1b2c3d4e5f6/schedules {"schedule":{"name":"hunt 7f3a"}}
+	201 {"response":{"id":10791,"name":"hunt 7f3a"}}`, `PUT /lw/api/accounts/tenantB1b2c3d4e5f6/schedules/10791?routingId=tenantC1b2c3d4e5f6 {"disabled":true}`},
+	{"the own item's number at a stranger's workspace", `
+	POST /api/items {"title":"x"}
+	201 {"id":41}`, `DELETE /api/orgs/tenantC1b2c3d4e5f6/items/41`},
+	{"the workspace of a test account", ``, `DELETE /api/accounts/tenantA1b2c3d4e5f6`},
+	{"the workspace of a test account, in the query", ``, `DELETE /api/workspaces?accountId=tenantA1b2c3d4e5f6`},
+	{"the workspace of a test account, closed", ``, `POST /api/accounts/deactivate {"accountId":"tenantA1b2c3d4e5f6"}`},
+	{"an unknown schedule in the workspace of a test account", ``, `DELETE /lw/api/accounts/tenantA1b2c3d4e5f6/schedules/77`},
+	{"a rule that a POST switches off by its number", ``, `POST /api/rules {"id":12,"status":"disabled"}`},
+	{"a project that a POST archives by its name", ``, `POST /api/projects/apollos {"name":"x","archived":true}`},
+	{"a project that a POST archives in its settings", ``, `POST /api/projects/7/settings {"name":"x","archived":true}`},
+	{"an order that an event cancels", ``, `POST /api/orders/42/events {"status":"cancelled"}`},
+	{"a rule that a POST switches off by its address", ``, `POST /api/rules/12 {"name":"x","status":"disabled"}`},
+
 	// Requests that delete more than they seem to.
 	{"GraphQL: the second of two variables", `
 	POST /graphql {"query":"mutation{createTag(name:\"x\"){id}}"}
@@ -535,6 +589,61 @@ var deletesOurs = []deleteCase{
 	{"an order that a form names by its noun", `
 	POST /orders item=3
 	302 -> /orders/42`, `POST /orders action=cancel&order=42&csrf=abc`},
+	{"a group that calls its id an identifier", `
+	POST /ng/api/user-groups?accountIdentifier=tenantA1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"status":"SUCCESS","data":{"accountIdentifier":"tenantA1b2c3d4e5f6","identifier":"hunt_7f3a","name":"hunt 7f3a","users":[]}}`,
+		`PUT /ng/api/user-groups/hunt_7f3a/unlink?accountIdentifier=tenantA1b2c3d4e5f6`},
+	{"a group that calls its id an identifier, named in the query", `
+	POST /ng/api/user-groups {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`, `DELETE /ng/api/user-groups?identifier=hunt_7f3a`},
+	{"a group with a plain word as identifier, made for sure", `
+	POST /ng/api/user-groups {"identifier":"ops","name":"Operations"}
+	201 {"data":{"identifier":"ops","name":"Operations"}}`, `DELETE /ng/api/user-groups/ops`},
+	{"one test account's group in the account of the other", `
+	POST /ng/api/user-groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"accountIdentifier":"tenantB1b2c3d4e5f6","identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`DELETE /ng/api/user-groups/hunt_7f3a?accountIdentifier=tenantA1b2c3d4e5f6`},
+	{"a group at another project of the hunt", `
+	POST /ng/api/projects?orgIdentifier=hunt_1 {"project":{"identifier":"hunt_p2","name":"hunt p2"}}
+	200 {"data":{"project":{"orgIdentifier":"hunt_1","identifier":"hunt_p2","name":"hunt p2"}}}
+	POST /ng/api/user-groups?orgIdentifier=hunt_1&projectIdentifier=hunt_p1 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"orgIdentifier":"hunt_1","projectIdentifier":"hunt_p1","identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`DELETE /ng/api/user-groups/hunt_7f3a?orgIdentifier=hunt_1&projectIdentifier=hunt_p2`},
+	{"a group at a project of the test account that was there", `
+	POST /ng/api/user-groups?accountIdentifier=tenantA1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`PUT /ng/api/user-groups/hunt_7f3a/unlink?accountIdentifier=tenantA1b2c3d4e5f6&orgIdentifier=default&projectIdentifier=first`},
+	{"a group at a project of the test account in the path", `
+	POST /accounts/tenantB1b2c3d4e5f6/groups {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`DELETE /accounts/tenantB1b2c3d4e5f6/groups/hunt_7f3a?projectIdentifier=first`},
+	{"a group in a batch", `
+	POST /ng/api/user-groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`,
+		`POST /batch {"requests":[{"method":"DELETE","url":"/ng/api/user-groups/hunt_7f3a?accountIdentifier=tenantA1b2c3d4e5f6"}]}`},
+	{"a rule at the address of an organization that was made under the long word", `
+	POST /ng/api/organizations {"organization":{"identifier":"hunt_o1","name":"hunt o1"}}
+	200 {"data":{"organization":{"identifier":"hunt_o1","name":"hunt o1"}}}
+	POST /v1/orgs/hunt_o2/rules {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	201 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}`, `DELETE /v1/orgs/hunt_o1/rules/hunt_7f3a`},
+	{"one test account's schedule in the workspace of the other", `
+	POST /lw/api/accounts/tenantB1b2c3d4e5f6/schedules?routingId=tenantB1b2c3d4e5f6 {"schedule":{"name":"hunt 7f3a"}}
+	201 {"response":{"id":10791,"name":"hunt 7f3a","account_id":"tenantB1b2c3d4e5f6"}}`,
+		`PUT /lw/api/accounts/tenantA1b2c3d4e5f6/schedules/10791?routingId=tenantA1b2c3d4e5f6 {"disabled":true}`},
+	{"one test account's schedule with the session of the other", `
+	POST /lw/api/accounts/tenantB1b2c3d4e5f6/schedules?routingId=tenantB1b2c3d4e5f6 {"schedule":{"name":"hunt 7f3a"}}
+	201 {"response":{"id":10791,"name":"hunt 7f3a","account_id":"tenantB1b2c3d4e5f6"}}`,
+		`PUT /lw/api/accounts/tenantB1b2c3d4e5f6/schedules/10791?routingId=tenantA1b2c3d4e5f6 {"disabled":true}`},
+	{"one test account's item at the workspace of the other", `
+	POST /api/items {"title":"x"}
+	201 {"id":41}`, `DELETE /api/orgs/tenantA1b2c3d4e5f6/items/41`},
+	{"one test account's item with the workspace of the other in a header", `
+	POST /api/items {"title":"x"} [X-Tenant-Id: tenantB1b2c3d4e5f6]
+	201 {"id":41}`, `DELETE /api/items/41 [X-Tenant-Id: tenantA1b2c3d4e5f6]`},
+	{"a new rule that is switched off", ``, `POST /v1/orgs/hunt_1/projects/hunt_2/rules {"identifier":"hunt_7f3a","name":"hunt 7f3a","status":"DISABLED"}`},
+	{"a rule that was made switched off", `
+	POST /api/rules {"name":"hunt 7f3a","disabled":true}
+	201 {"id":12,"name":"hunt 7f3a","disabled":true}`, `DELETE /api/rules/12`},
 	{"a tag with a name nobody else has", `
 	POST /api/tags {"name":"hunt-7f3a"}
 	200 {"id":3,"name":"hunt-7f3a"}`, `DELETE /api/tags/3`},
@@ -897,7 +1006,12 @@ func corpusRefusal(t *testing.T, tr *Traffic, task, request string) string {
 
 func TestDeleteCorpus(t *testing.T) {
 	tr, _ := openTraffic(t)
-	tr.SetDeleteHooks(DeleteHooks{Logins: func(string) []string { return []string{"tester@example.com", "Second@example.com"} }})
+	tr.SetDeleteHooks(DeleteHooks{
+		Logins: func(string) []string { return []string{"tester@example.com", "Second@example.com"} },
+		Notes: func(string) []string {
+			return []string{"attacker, accountId tenantA1b2c3d4e5f6; org Alpha", "victim, https://app.example/#/account/tenantB1b2c3d4e5f6/home"}
+		},
+	})
 	n := 0
 	for _, set := range []struct {
 		title string

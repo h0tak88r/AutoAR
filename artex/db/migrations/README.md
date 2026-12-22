@@ -13,7 +13,7 @@ AutoAR has migrations of its own, so ARTEX's later files have other numbers here
 | 0044 to 0049 | ARTEX's 0037 to 0042 |
 | 0050 | AutoAR |
 | 0051 to 0057 | ARTEX's 0043 to 0049 |
-| 0058 to 0060 | AutoAR |
+| 0058 to 0061 | AutoAR |
 
 To bring in a newer ARTEX (`scripts/merge-artex.sh` of AutoAR merges the rest):
 

@@ -2147,7 +2147,7 @@
 
  const problemList = problems.length
  ? `<ul style="margin:6px 0 0 16px;padding:0;font-size:12px;">` +
- problems.map((r) => `<li><strong>${r.source}</strong> — ${r.detail}</li>`).join('') +
+ problems.map((r) => `<li><strong>${escValue(r.source)}</strong> — ${escValue(r.detail)}</li>`).join('') +
  `</ul>`
  : `<div style="font-size:12px;color:var(--text-muted);margin-top:6px;">No configured provider is failing.</div>`;
 

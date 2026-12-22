@@ -260,6 +260,8 @@ type Traffic struct {
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
 	fts bool
+	// hiddenRows is for the searches of members (autoar_search.go).
+	hiddenRows hiddenRows
 	// ftsq writes the full-text index off the request path (fts_queue.go). Nil
 	// when fts is off, and on a zero value, where recording indexes inline.
 	ftsq *ftsQueue
@@ -1862,6 +1864,8 @@ type PageQuery struct {
 	Until     *int64   // inclusive maximum ts (Unix seconds), nil when unset
 	Sort      string   // ts | status | resp_len (default ts)
 	Order     string   // asc | desc (default desc)
+
+	Hidden *db.Hidden // what a member is not shown; see shownWhere
 }
 
 // rewriteFilterSQL turns a rewritten filter token into a SQL condition over
@@ -1996,7 +2000,10 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if page < 0 {
 		page = 0
 	}
-	where, args := t.pageWhere(f)
+	where, args, err := t.shownWhere(f)
+	if err != nil {
+		return nil, 0, err
+	}
 	if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}

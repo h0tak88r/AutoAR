@@ -54,6 +54,17 @@ test('hidden labels stay inside their table', () => {
   }
 });
 
+test('an empty date of the Traffic filter does not look like a set one', () => {
+  // Safari writes the time of day into an empty date field, in a darker colour than a set value has.
+  const page = fs.readFileSync(path.resolve(__dirname, '../../artex/web/src/app/(main)/function/traffic/page.tsx'), 'utf8');
+  const fields = page.split('<Input').map((p) => p.slice(0, p.indexOf('/>'))).filter((p) => p.includes('type="datetime-local"'));
+  assert.equal(fields.length, 2);
+  for (const field of fields) {
+    const value = field.match(/value=\{([\w.]+)\}/)[1];
+    assert.ok(field.includes(`${value} ? "text-foreground" : "text-muted-foreground/70"`), `${value} is pale while it is empty`);
+  }
+});
+
 test('Copy all on Subdomains hands the list to the clipboard before it has loaded', async () => {
   // Safari refuses what a page writes long after the click: 41,000 names load for a minute.
   const events = [], toasts = [];

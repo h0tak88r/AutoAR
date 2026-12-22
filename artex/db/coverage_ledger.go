@@ -245,8 +245,8 @@ func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
 	}
 	for _, entry := range entries {
 		args := []any{taskID, entry.Surface, entry.RiskArea, entry.Actor, entry.Vector, entry.Outcome, entry.Evidence, entry.Reason, entry.Worker, nullID(entry.IntentID)}
-		if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, args...); err != nil {
+		if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id, proven)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, append(args, entry.Proven)...); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)

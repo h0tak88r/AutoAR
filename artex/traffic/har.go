@@ -710,7 +710,10 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 		creatorVer = "dev"
 	}
 
-	where, args := t.pageWhere(f)
+	where, args, err := t.shownWhere(f)
+	if err != nil {
+		return HAR{}, HARExportMeta{}, err
+	}
 	var totalMatched int
 	if err := t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&totalMatched); err != nil {
 		return HAR{}, HARExportMeta{}, err

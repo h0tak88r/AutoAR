@@ -258,7 +258,8 @@ On a program they then keep the target gate on and Turbo off.
 **Deleting.** Each request that deletes, cancels, revokes or archives something passes only when the recorded answers of
 that host show that the hunt made the object itself, or that a declared test account owns it. A change (another owner, role,
 password) is refused when the last answer names a stranger as the owner. In doubt it refuses, the target sees nothing, and
-the agent is told why. This needs traffic capture, so without it (**System Settings ▸ Traffic capture**) no hunt runs. It
+the agent is told why. Write the workspace or account id of a test account into its note: then a hunt may also try the
+objects of one test account under the id of the other, and the guard knows both ids as yours. This needs traffic capture, so without it (**System Settings ▸ Traffic capture**) no hunt runs. It
 cannot see a deletion that looks like an ordinary change, a WebSocket message, or a body above 5 MB. Of plain HTTP that is
 not valid it reads the first line only.
 

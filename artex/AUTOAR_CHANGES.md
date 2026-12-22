@@ -26,6 +26,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   AutoAR's own menu; what is left at the top of a page is the company, the search and the language.
 - **Typed keys** (`server/typedkey`, `server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a
   prompt is shown to members as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
+- **Members' searches** (`autoar_search.go` in `server`, `db` and `traffic`): what a member finds, how much it is and its order go by
+  the texts as they are shown, never by what is hidden in them. Of the traffic with something hidden in it, they search the newest 64 MB.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
   agent, the summaries and the approvals use the default one, or what an admin chose for that task or chat. The Dreamer
@@ -106,7 +108,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   `server/run_browser_view.go`), so no port is open. One person holds a browser at a time. Meanwhile Playwright hears which pages
   open, not what they send or write on the console: it would keep that for the agent.
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
-  made itself or a declared test account owns. The engine's own requests, such as an HTTP tool's or the probe of a new asset, do not come
+  made itself or a declared test account owns; long ids in the operator's note on an account count as its workspace. The engine's own requests, such as an HTTP tool's or the probe of a new asset, do not come
   through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in deny rules have other patterns, and two are new
   (`db/autoar_rules.go`). A built-in rule that asks waits 5 minutes for the answer, not 30, as the approval of a host does.
 - **Identity** (`server/request_identity.go`, `intercept/identity.go`, `egress/window.go`): the header, User-Agent and rate a program demands,
@@ -124,5 +126,5 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 
 ## Database
 
-Our migrations are 0037 to 0043, 0050, 0058 and 0059; those of the original from 0037 on follow as 0044 to 0049 and 0051 to 0057
-(`db/migrations/README.md`).
+Our migrations are 0037 to 0043, 0050, and 0058 to 0061; those of the original from 0037 on follow as 0044 to 0049 and 0051 to 0057
+(`db/migrations/README.md`). The history of the coverage results keeps whether each was proven (`db/coverage_ledger.go`), for AutoAR.

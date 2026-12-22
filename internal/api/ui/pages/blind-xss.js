@@ -228,16 +228,16 @@
     <label style="font-size:12px"><input type="checkbox" id="bxss-f-storage" ${p?.collect_storage !== false ? 'checked' : ''} /> Storage</label>
    </div>
    <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Allow origins (one per line, empty = all)</label>
-   <textarea class="search-input" id="bxss-f-allow" rows="2" style="width:100%;margin-bottom:10px;font-size:12px">${(p?.allow_origins || []).join('\n')}</textarea>
+   <textarea class="search-input" id="bxss-f-allow" rows="2" style="width:100%;margin-bottom:10px;font-size:12px">${esc((p?.allow_origins || []).join('\n'))}</textarea>
    <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Deny origins (one per line)</label>
-   <textarea class="search-input" id="bxss-f-deny" rows="2" style="width:100%;margin-bottom:10px;font-size:12px">${(p?.deny_origins || []).join('\n')}</textarea>
+   <textarea class="search-input" id="bxss-f-deny" rows="2" style="width:100%;margin-bottom:10px;font-size:12px">${esc((p?.deny_origins || []).join('\n'))}</textarea>
    <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Dedup on (comma-separated: uri, ip, cookies, referer, user_agent, origin)</label>
-   <input class="search-input" id="bxss-f-dedup" value="${(p?.dedup_on || ['uri']).join(', ')}" style="width:100%;margin-bottom:10px" />
+   <input class="search-input" id="bxss-f-dedup" value="${esc((p?.dedup_on || ['uri']).join(', '))}" style="width:100%;margin-bottom:10px" />
    <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Custom JS (runs in victim context)</label>
    <textarea class="search-input" id="bxss-f-customjs" rows="3" style="width:100%;margin-bottom:12px;font-family:var(--font-mono);font-size:11px">${esc(p?.custom_js || '')}</textarea>
    <div style="display:flex;gap:8px;justify-content:flex-end">
     <button class="btn btn-ghost btn-sm" id="bxss-modal-cancel">Cancel</button>
-    <button class="btn btn-primary btn-sm" id="bxss-modal-save" data-id="${p?.id || ''}">${isEdit ? 'Save' : 'Create'}</button>
+    <button class="btn btn-primary btn-sm" id="bxss-modal-save" data-id="${esc(p?.id || '')}">${isEdit ? 'Save' : 'Create'}</button>
    </div>`;
  }
 

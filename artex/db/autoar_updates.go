@@ -24,7 +24,7 @@ type CoverageUpdate struct {
 	Reason   string    `json:"reason"`
 	Hosts    []string  `json:"hosts"` // hosts of the assets the intent was about
 	At       time.Time `json:"at"`
-	// In coverage mode: the result closed no cell, as nothing recorded shows it.
+	// In coverage mode: nothing the hunt recorded shows the result.
 	Unproven bool `json:"unproven,omitempty"`
 }
 
@@ -41,12 +41,16 @@ func (d *DB) CoverageUpdates(ctx context.Context, after int64, limit int) ([]Cov
 	}
 	// The last seconds are left for the next call: ids are given out before the
 	// rows are visible, so a newer one can be there before an older one.
+	// A result is shown by its own proof, or by that of the one that closed its cell. A
+	// waived cell was closed without any. Rows from before 0061 do not say, and are read
+	// by their cell alone.
 	rows, err := d.QueryContext(ctx, `
 SELECT h.id, h.task_id, h.surface, h.risk_area, COALESCE(h.actor,''), h.outcome, h.evidence, h.reason, h.recorded_at,
   COALESCE((SELECT string_agg(DISTINCT COALESCE(NULLIF(a.domain,''), a.ip), ' ') FROM exploration_anchors x JOIN assets a ON a.id=x.asset_id
         WHERE x.node_id=h.intent_id), ''),
-  t.task_mode='coverage' AND h.outcome NOT IN ('','needs_follow_up') AND NOT EXISTS (SELECT 1 FROM coverage_frontier f WHERE f.task_id=h.task_id
-        AND f.surface=h.surface AND f.risk_area=h.risk_area AND f.vector=h.vector AND f.actor IN ('',COALESCE(h.actor,'')) AND f.state NOT IN ('untested','running'))
+  t.task_mode='coverage' AND h.outcome NOT IN ('','needs_follow_up') AND h.proven IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM coverage_frontier f WHERE f.task_id=h.task_id
+        AND f.surface=h.surface AND f.risk_area=h.risk_area AND f.vector=h.vector AND f.actor IN ('',COALESCE(h.actor,'')) AND f.state NOT IN ('untested','running')
+        AND (f.state<>'waived' OR h.proven IS NULL))
 FROM coverage_ledger_history h JOIN tasks t ON t.id=h.task_id
 WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT $2`, after, limit)
 	if err != nil {

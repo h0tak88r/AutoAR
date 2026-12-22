@@ -1651,6 +1651,12 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   gap: 8px;
 }
 
+/* A scan's results: the list of views beside the table, on a phone above it. */
+.recon-views { display: grid; grid-template-columns: 240px 1fr; min-height: 720px; }
+@media (max-width: 700px) {
+  .recon-views { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .recon-views #recon-left-rail { max-height: 180px !important; }
+}
 .result-table-wrap {
   overflow-x: auto;
   overflow-y: auto;

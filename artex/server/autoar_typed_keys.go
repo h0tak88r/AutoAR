@@ -219,6 +219,7 @@ func searchable(file []byte) bool {
 // keyMask hides typed keys.
 type keyMask struct {
 	own   typedkey.Own
+	hides []string          // the keys in every form
 	lines *strings.Replacer // the lines keys were typed in
 	weak  *strings.Replacer // the keys of those lines, for the text behind nearKey
 	words map[string]bool   // the words among them
@@ -242,12 +243,14 @@ func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
 	if len(keys) == 0 {
 		return nil
 	}
-	var strong, weak []string
+	var strong, weak, all []string
 	shown := map[string]string{} // what a line up to and with a key becomes
 	keys = slices.Clone(keys)
 	slices.SortStableFunc(keys, func(a, b typedkey.Key) int { return cmp.Compare(len(a.Line), len(b.Line)) })
 	for _, k := range keys {
-		if forms := secretForms("", k.Value); k.Line == "" || len(k.Value) > maxWeak {
+		forms := secretForms("", k.Value)
+		all = append(all, forms...)
+		if k.Line == "" || len(k.Value) > maxWeak {
 			strong = append(strong, forms...)
 		} else if !own.Ordinary(k.Value) { // texts about keys are full of ARTEX's words
 			weak = append(weak, forms...)
@@ -276,7 +279,7 @@ func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
 		words[k] = aWord.FindString(k) == k
 		return words[k]
 	})
-	return &keyMask{own: own, lines: longestFirst(lines), weak: hiding(weak), words: words, signs: hiding(signs), keys: hiding(strong)}
+	return &keyMask{own: own, hides: all, lines: longestFirst(lines), weak: hiding(weak), words: words, signs: hiding(signs), keys: hiding(strong)}
 }
 
 // hiding returns what replaces secrets with secretMask.

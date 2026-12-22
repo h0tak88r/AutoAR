@@ -225,11 +225,16 @@ func (d *DB) ListTaskArchives(search, state string, page, size int) (TaskArchive
 AND ($2='' OR state=$2)`
 	var out TaskArchivePage
 	out.Page, out.Size = page, size
-	if err := d.QueryRow(`SELECT count(*) FROM task_archives `+where, search, state).Scan(&out.Total); err != nil {
+	where, args, err := d.onlyShown(where, []any{search, state}, "id", `SELECT id,task_id::text,task_name,task_description FROM task_archives`, nil,
+		each(search, "task_id", "task_name", "task_description")...)
+	if err != nil {
+		return out, err
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM task_archives `+where, args...).Scan(&out.Total); err != nil {
 		return out, err
 	}
 	rows, err := d.Query(`SELECT `+taskArchiveCols+` FROM task_archives `+where+`
-ORDER BY COALESCE(archived_at, requested_at) DESC, id DESC LIMIT $3 OFFSET $4`, search, state, size, (page-1)*size)
+ORDER BY COALESCE(archived_at, requested_at) DESC, id DESC LIMIT $`+fmt.Sprint(len(args)+1)+` OFFSET $`+fmt.Sprint(len(args)+2), append(args, size, (page-1)*size)...)
 	if err != nil {
 		return out, err
 	}

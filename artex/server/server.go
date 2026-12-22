@@ -2894,7 +2894,7 @@ func (s *Server) taskCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	if t.TaskMode == db.TaskModeCoverage {
 		_, _, _ = as.RefreshFrontierFromTaskAssets(taskID)
-		if frontier, ferr := as.CoverageFrontierSummary(taskID, 50); ferr == nil {
+		if frontier, ferr := s.searchDB(r).Assets().CoverageFrontierSummary(taskID, 50); ferr == nil {
 			cov.Frontier = frontier
 		}
 	}
@@ -3189,7 +3189,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		// same compat policy as the intents endpoint). Filtering/sorting is pushed down to SQL uniformly, and the bare
 		// array honours the filters too: the dashboard narrows by the active company through asset_scope.
 		if q.Get("page") == "" && q.Get("limit") == "" {
-			fs, _ := s.m.pg.ListFindingsFiltered(findingFilterFromQuery(q), 500)
+			fs, _ := s.searchDB(r).ListFindingsFiltered(findingFilterFromQuery(q), 500)
 			assets := s.resolveFindingAssets(fs)
 			out := make([]FindingDTO, 0, len(fs))
 			for _, f := range fs {
@@ -3200,7 +3200,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		}
 		page := findingPaginationParam(q.Get("page"), 1, 0)
 		limit := findingPaginationParam(q.Get("limit"), 20, 200)
-		fs, total, err := s.m.pg.ListFindingsPage(findingFilterFromQuery(q), page, limit)
+		fs, total, err := s.searchDB(r).ListFindingsPage(findingFilterFromQuery(q), page, limit)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -3403,7 +3403,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fs, err := s.m.pg.ListFindingsForExport(filter, ids)
+	fs, err := s.searchDB(r).ListFindingsForExport(filter, ids)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -3917,7 +3917,7 @@ func (s *Server) explorationNodes(w http.ResponseWriter, r *http.Request) {
 		Query:  q.Get("q"),
 		Asc:    q.Get("order") == "asc",
 	}
-	nodes, total, err := t.Store.NodesPage(filter, page, size)
+	nodes, total, err := s.searchDB(r).Exploration(t.Store.ID()).NodesPage(filter, page, size)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -4544,6 +4544,7 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	pq.Hosts = hosts
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0 // a company owning no host matches nothing
+	pq.Hidden = hiddenBy(s.secretMasker(r, ""), s.secretMasker(r, maskedTask(r)))
 	ex, matched, _ := tr.Page(pq, page, size)
 	count, _ := tr.Count() // global total, for the stat card
 	enabled := s.m.TrafficEnabled()
@@ -4598,7 +4599,7 @@ func (s *Server) deleteTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "missing host")
 		return
 	}
-	n, err := tr.DeleteHost(host)
+	n, err := tr.DeleteShownHost(host, hiddenBy(s.secretMasker(r, ""), s.secretMasker(r, maskedTask(r))))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

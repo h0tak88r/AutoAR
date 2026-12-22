@@ -58,7 +58,7 @@ func (s *Server) taskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	rep, err := as.CoverageFrontierSummary(taskID, limit)
+	rep, err := s.searchDB(r).Assets().CoverageFrontierSummary(taskID, limit)
 	if err != nil {
 		log.Printf("[coverage] frontier query failed for task %d: %v", taskID, err)
 		writeErr(w, 500, "coverage frontier query failed")
@@ -102,7 +102,7 @@ func (s *Server) waiveTaskCoverageFrontier(w http.ResponseWriter, r *http.Reques
 		writeErr(w, 500, "coverage frontier waiver failed")
 		return
 	}
-	rep, err := as.CoverageFrontierSummary(taskID, 50)
+	rep, err := s.searchDB(r).Assets().CoverageFrontierSummary(taskID, 50)
 	if err != nil {
 		log.Printf("[coverage] frontier summary failed after waiver for task %d: %v", taskID, err)
 		writeErr(w, 500, "coverage frontier query failed")
