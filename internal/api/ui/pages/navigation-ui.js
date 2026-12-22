@@ -17,6 +17,7 @@
  ipaauditor: ' IPA Auditor',
  adbauditor: ' ADB Auditor',
  securitylab: ' Security Lab',
+ 'hunt-engine': 'Hunt',
  }[v] || v;
  }
 

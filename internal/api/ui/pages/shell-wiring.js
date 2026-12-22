@@ -173,7 +173,8 @@
    const close = () => sidebar.classList.remove('mobile-open');
    menuBtn.addEventListener('click', toggle);
    if (scrim) scrim.addEventListener('click', close);
-   sidebar.querySelectorAll('.nav-item').forEach((el) => el.addEventListener('click', close));
+   // A group head only opens its submenu, so the menu stays; its sub-items navigate.
+   sidebar.querySelectorAll('.nav-item:not(.nav-group-head), .nav-subitem').forEach((el) => el.addEventListener('click', close));
  }
  }
 

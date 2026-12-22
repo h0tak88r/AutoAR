@@ -37,6 +37,7 @@
  <button type="submit" class="btn btn-primary auth-submit" id="auth-submit">Sign in</button>
  </form>
  <p id="auth-config-hint" class="auth-hint" style="display:none"></p>
+ <a class="source-link" href="https://github.com/h0tak88r/AutoAR" target="_blank" rel="noopener noreferrer">Source code (AGPL-3.0)</a>
  </div>
 </div>
 
@@ -84,6 +85,30 @@
  <div class="nav-item" id="nav-huntruns-ext" data-label="Hunt Runs" data-href="/ui/hunt/">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span>
  <span>Hunt Runs</span>
+ </div>
+
+ <!-- The hunt engine (pages/hunt-engine.js): shown instead of Hunt Runs while an engine is set up. -->
+ <div class="nav-group" id="nav-hunt-section" style="display:none">
+ <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
+ <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span>
+ <span>Hunt</span>
+ <span class="nav-badge" id="hunt-head-badge" hidden></span>
+ <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+ </div>
+ <div class="nav-subitems" id="hunt-subnav" role="menu">
+ <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="Hunts" role="menuitem">Hunts</div>
+ <div class="nav-subitem" data-hunt-path="/function/findings/" data-label="Hunt findings" role="menuitem">Hunt findings</div>
+ <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Traffic" role="menuitem">Traffic</div>
+ <div class="nav-subitem" data-hunt-path="/function/assets/" data-label="Assets" role="menuitem">Assets</div>
+ <div class="nav-subitem" data-hunt-path="/chat/" data-label="Chat" role="menuitem">Chat</div>
+ <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approvals" role="menuitem">Approvals<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
+ <div class="nav-subitem" data-hunt-path="/system/llm/" data-hunt-admin data-label="Models" role="menuitem">Models</div>
+ <div class="nav-subitem" data-hunt-path="/system/mcp/" data-hunt-admin data-label="Tools (MCP)" role="menuitem">Tools (MCP)</div>
+ <div class="nav-subitem" data-hunt-path="/system/skills/" data-hunt-admin data-label="Skills" role="menuitem">Skills</div>
+ <div class="nav-subitem" data-hunt-path="/system/agents/" data-hunt-admin data-label="Agents" role="menuitem">Agents</div>
+ <div class="nav-subitem" data-hunt-path="/system/settings/" data-hunt-admin data-label="Engine settings" role="menuitem">Engine settings</div>
+ <div class="nav-subitem nav-subitem-quiet" id="nav-hunt-old" data-label="Old hunt runs" role="menuitem" style="display:none">Old hunt runs</div>
+ </div>
  </div>
 
  <div class="nav-item" id="nav-monitor" data-label="Monitor">
@@ -201,6 +226,7 @@
  <div class="status-text" id="status-text">Connecting…</div>
  <button type="button" class="btn btn-ghost sign-out-btn" id="sign-out-btn" style="display:none;width:100%;margin-top:10px;font-size:12px">Sign out</button>
  </div>
+ <a class="source-link" href="https://github.com/h0tak88r/AutoAR" target="_blank" rel="noopener noreferrer" title="Source code (AGPL-3.0)"><span class="source-link-long"><span id="source-version"></span>Source code (AGPL-3.0)</span><span class="source-link-short">AGPL</span></a>
  </aside>
 
  <!-- ─── Main area ─────────────────────────────────────────────────────────── -->
@@ -1237,6 +1263,11 @@
  ></iframe>
  </div><!-- /view-securitylab -->
 
+ <!-- VIEW: Hunt engine pages. The frame is made on first use (pages/hunt-engine.js). -->
+ <div class="view" id="view-hunt-engine">
+ <div class="hunt-state" id="hunt-state" role="status" aria-live="polite" hidden></div>
+ </div>
+
 
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -1515,6 +1546,7 @@
 <script defer src="/ui/pages/app-core-actions.js"></script>
 <script defer src="/ui/pages/notifications.js"></script>
 <script defer src="/ui/pages/sidebar-customize.js"></script>
+<script defer src="/ui/pages/hunt-engine.js"></script>
 <script defer src="/ui/pages/global-search.js"></script>
 
 <!-- Local auth: no external SDK needed -->

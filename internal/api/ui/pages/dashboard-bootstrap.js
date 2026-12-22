@@ -71,6 +71,7 @@ function applyRoleNav(me) {
  if (window.ProgramAssetsPage && typeof window.ProgramAssetsPage.clearSessionState === 'function') {
  window.ProgramAssetsPage.clearSessionState();
  }
+ if (window.HuntEnginePage) window.HuntEnginePage.clearSessionState();
  // Keep only the public config; the full payload is re-fetched after sign-in.
  if (state.config) {
  state.config = { version: state.config.version, auth_enabled: state.config.auth_enabled, auth_provider: state.config.auth_provider, public: true };
@@ -134,6 +135,8 @@ function applyRoleNav(me) {
  const versionEl = document.getElementById('logo-version');
  if (versionEl && state.config?.version) {
  versionEl.textContent = `v${state.config.version}`;
+ const sourceVersion = document.getElementById('source-version');
+ if (sourceVersion) sourceVersion.textContent = `v${state.config.version} · `;
  }
  const collapseBtn = document.getElementById('sidebar-collapse-btn');
  const sidebarEl = document.getElementById('app-sidebar');
@@ -170,6 +173,7 @@ function applyRoleNav(me) {
  const me = await meReady;
  window.state._me = me || { username: '', role: 'member', is_admin: false, auth_enforced: true };
  applyRoleNav(window.state._me);
+ if (window.HuntEnginePage) window.HuntEnginePage.init();
  // The sidebar system metrics are shown to every signed-in user.
  window.startMetricsPolling();
  // Offer to continue from a backup when this instance is empty and one exists.

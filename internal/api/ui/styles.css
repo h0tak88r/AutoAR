@@ -413,6 +413,20 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   50% { opacity: 0.5; }
 }
 
+/* The Hunt group has more entries than the others, and its head repeats the
+   approvals count while the submenu is closed or hidden. */
+.nav-group-head.expanded + #hunt-subnav { max-height: 460px; }
+.nav-subitem-quiet { color: var(--text-muted); }
+.nav-badge:not([hidden]) + .nav-caret { margin-left: 0; }
+.nav-group-head.expanded .nav-badge { display: none; }
+.nav-group-head.expanded .nav-badge + .nav-caret { margin-left: auto; }
+.sidebar.collapsed .nav-group-head .nav-badge:not([hidden]) {
+  display: block;
+  position: absolute;
+  top: 3px;
+  right: 8px;
+}
+
 /* ── Pinned items section ─────────────────────────────────────────────────── */
 .nav-pinned { display: none; }
 .nav-pinned.has-pins {
@@ -460,6 +474,21 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   align-items: center;
   gap: 10px;
 }
+
+/* The AGPL source offer: under the footer, and on the sign-in card. */
+.source-link {
+  display: block;
+  padding: 0 16px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.source-link:hover, .source-link:focus-visible { color: var(--text-primary); text-decoration: underline; }
+.source-link-short { display: none; }
+.sidebar.collapsed .source-link { padding: 0 0 10px; text-align: center; font-size: 10px; }
+.sidebar.collapsed .source-link-long { display: none; }
+.sidebar.collapsed .source-link-short { display: inline; }
+.auth-card .source-link { padding: 14px 0 0; text-align: center; }
 
 .status-dot {
   width: 8px;
@@ -597,6 +626,28 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 .view { display: none; animation: fadeIn 300ms ease; }
 .view.active { display: block; }
+
+/* Hunt engine pages: the frame fills everything below the top bar. */
+.content:has(> #view-hunt-engine.active) { padding: 0; overflow: hidden; }
+#view-hunt-engine { position: relative; height: 100%; }
+#view-hunt-engine iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg-base); }
+.hunt-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg-base);
+  color: var(--text-secondary);
+}
+.hunt-state[hidden] { display: none; }
+.hunt-state-title { font-size: 16px; font-weight: 600; color: var(--text-primary); }
+.hunt-state-text { max-width: 480px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.hunt-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(8px); }
