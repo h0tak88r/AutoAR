@@ -677,7 +677,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// Tee rather than read: a 200 is an SSE stream that must keep streaming. The
 	// 429 branch below reads through this wrapper, so its body lands in the
 	// capture before being replaced.
-	resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
+	resp.Body = llmrec.NoteModel(req.Context(), resp.StatusCode, capt.TeeResponse(resp.StatusCode, resp.Body))
 
 	if resp.StatusCode != http.StatusTooManyRequests {
 		return resp, nil

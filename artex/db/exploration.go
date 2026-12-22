@@ -908,6 +908,39 @@ WHERE exploration_id=$1 AND kind=$2 ORDER BY id DESC LIMIT $3`, s.expID, kind, l
 	return scanNodes(rows)
 }
 
+// NodesInState lists this exploration's nodes of a kind in one state, oldest first.
+func (s *ExplorationStore) NodesInState(kind, state string, limit int) ([]*Node, error) {
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind=$2 AND state=$3 ORDER BY id LIMIT $4`, s.expID, kind, state, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
+// LastStep returns the latest visible step of an intent's worker, or with a nil
+// nodeID of the named agent. It returns nil when there is none.
+func (s *ExplorationStore) LastStep(nodeID *int64, worker string) (*Activity, error) {
+	where, arg := "node_id=$2", any(worker)
+	if nodeID != nil {
+		arg = *nodeID
+	} else {
+		where = "worker=$2"
+	}
+	var a Activity
+	err := s.db.QueryRow(`SELECT id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(summary,''), created_at FROM activity
+WHERE exploration_id=$1 AND `+where+` AND kind IN ('tool_use','tool_result','text','thinking','result') ORDER BY id DESC LIMIT 1`, s.expID, arg).
+		Scan(&a.ID, &a.Kind, &a.Tool, &a.IsError, &a.Summary, &a.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 // ListByKindPage returns one newest-first page of nodes of a kind for reverse
 // pagination: up to `limit` nodes with id < `before` (before<=0 = the newest page).
 // hasMore reports whether still-older nodes exist, so a client (e.g. the worker

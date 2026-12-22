@@ -135,6 +135,8 @@ services:
             - AUTOAR_HUNT_URL=${AUTOAR_HUNT_URL:-}
             - AUTOAR_HUNT_SECRET=${AUTOAR_HUNT_SECRET:-}
             - AUTOAR_HUNT_CALLBACK_URL=http://autoar-api:8000
+            # So AutoAR's daily database backup includes the engine's database.
+            - AUTOAR_HUNT_PG_DSN=${AUTOAR_HUNT_DATABASE_URL:-}
 
         ports:
             - "8000:8000" # Container listens on API_PORT (default 8000); change host side if needed: "9000:8000"

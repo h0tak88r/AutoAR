@@ -4,6 +4,7 @@
 package llmrec
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,8 +189,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		reqBody = r.serializeRequest(req)
 		ctx, capt = NewCapture(ctx)
 	}
+	ctx, answer := withAnswered(ctx)
 
 	return func(yield func(llm.StreamEvent, error) bool) {
+		endCall := beginCall(session, taskID, worker, r.model)
 		var (
 			textBuf     strings.Builder
 			thinkingBuf strings.Builder
@@ -205,19 +208,20 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				return
 			}
 			finished = true
+			endCall(answer.get())
 			status := "ok"
 			if err != nil {
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			r.recordUsage(ctx, taskID, expID, worker, session, answer.get(), usage, int(time.Since(start).Milliseconds()), status)
 			// Context size telemetry (on by default) — independent of recordBodies.
 			if collectContext {
 				r.recordContext(taskID, worker, ctxMetrics, usage, status)
 			}
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
-				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
+				r.record(req, session, taskID, worker, answer.get(), reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
 			}
 		}
 		defer func() { finish(ctx.Err()) }()
@@ -307,19 +311,23 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 		ctx, capt = NewCapture(ctx)
 	}
 
+	ctx, answer := withAnswered(ctx)
+	endCall := beginCall(session, taskID, worker, r.model)
+	defer endCall("") // also when the provider panics
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
+	endCall(answer.get())
 	status := "ok"
 	if err != nil {
 		status = "error"
 	} else {
 		reportStop(ctx, stopReason)
 	}
-	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	r.recordUsage(ctx, taskID, expID, worker, session, answer.get(), usage, int(time.Since(start).Milliseconds()), status)
 	if collectContext {
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}
 	if recordBodies {
-		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
+		r.record(req, session, taskID, worker, answer.get(), reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
 	return msg, stopReason, usage, err
 }
@@ -338,7 +346,7 @@ func thinkingText(msg llm.Message) string {
 // zero-token calls with no model, which carry nothing worth metering. The ctx
 // usage sink (if any) sees these calls even when no PostgreSQL recorder is set
 // (r.pg == nil), so a budget also counts calls that are not persisted.
-func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker, session, answered string, usage llm.Usage, latencyMs int, status string) {
 	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
 		return
@@ -353,7 +361,8 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		TaskID:        taskID,
 		ExplorationID: expID,
 		Worker:        worker,
-		Model:         r.model,
+		SessionID:     session,
+		Model:         cmp.Or(answered, r.model),
 		ProfileName:   r.prof,
 		LatencyMs:     latencyMs,
 		InputTokens:   usage.InputTokens,
@@ -370,7 +379,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 // record persists one LLM call to PostgreSQL before the provider stream returns.
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
-func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
+func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, answered, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
 	latency := int(time.Since(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
@@ -395,11 +404,8 @@ func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, re
 	}
 	respBody, _ := json.Marshal(resp)
 
-	model := ""
-	if len(req.System) > 0 {
-		// model is not in CompletionRequest; use the configured model name
-	}
-	model = r.model
+	// model is not in CompletionRequest: the reply names it, else the configured one
+	model := cmp.Or(answered, r.model)
 
 	rec := &db.LLMRecord{
 		SessionID:    session,

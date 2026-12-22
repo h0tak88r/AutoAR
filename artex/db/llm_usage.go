@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"sort"
 	"strconv"
 	"time"
@@ -17,7 +18,8 @@ type LLMUsage struct {
 	TaskID        string `json:"task_id"`        // task registry id (matches llm_records.task_id)
 	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
 	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
-	Model         string `json:"model"`
+	SessionID     string `json:"session_id"`     // transcript session, e.g. exp1-worker-i3
+	Model         string `json:"model"`          // the model that answered, else the configured one
 	ProfileName   string `json:"profile_name"`
 	LatencyMs     int    `json:"latency_ms"`
 	InputTokens   int    `json:"input_tokens"`
@@ -60,11 +62,43 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		expID = u.ExplorationID
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, session_id)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,NULLIF($12,''))`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.SessionID)
 	return err
+}
+
+// LastModels returns the model that gave the last answer in each session of an
+// exploration, by session id. Answers from before sessions were stored are missing.
+func (d *DB) LastModels(expID int64) (map[string]string, error) {
+	rows, err := d.Query(`SELECT DISTINCT ON (session_id) session_id, model FROM llm_usage
+WHERE exploration_id=$1 AND session_id IS NOT NULL AND status='ok' AND model IS NOT NULL
+ORDER BY session_id, id DESC`, expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var session, model string
+		if err := rows.Scan(&session, &model); err != nil {
+			return nil, err
+		}
+		out[session] = model
+	}
+	return out, rows.Err()
+}
+
+// LastModel returns the model that gave the last answer in one session, or "".
+func (d *DB) LastModel(session string) (string, error) {
+	var model string
+	err := d.QueryRow(`SELECT model FROM llm_usage
+WHERE session_id=$1 AND status='ok' AND model IS NOT NULL ORDER BY id DESC LIMIT 1`, session).Scan(&model)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return model, err
 }
 
 // TokenByModel aggregates a task's LLM token usage grouped by model, most-used

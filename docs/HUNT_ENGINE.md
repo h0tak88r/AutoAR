@@ -79,17 +79,25 @@ AutoAR.
 
 ## Backups
 
-AutoAR's own backup does not include the engine. Back up its database, and the two volumes when you want the captured
-traffic and transcripts too:
+AutoAR's daily database backup includes the engine's database, as a file of its own. To restore one, stop the engine
+first:
 
 ```bash
-docker compose exec -T postgres pg_dump -U autoar -Fc artex > artex.dump
+docker compose stop hunt
+docker compose exec autoar-api autoar db backups
+docker compose exec autoar-api autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force
+docker compose --profile hunt up -d hunt
+```
+
+The engine's files are not in it. Copy the keys once, and the data too when you want to keep captured traffic and
+transcripts:
+
+```bash
 docker compose cp hunt:/app/keys ./hunt-keys
 docker compose cp hunt:/app/data ./hunt-data
 ```
 
-Keep `hunt-keys` with the dump and as private as a password: without `secret.key` the secrets stored in the database
-cannot be read.
+Keep `hunt-keys` as private as a password: without `secret.key` the secrets stored in the database cannot be read.
 
 ## Updates
 
