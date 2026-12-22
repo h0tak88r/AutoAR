@@ -1761,7 +1761,7 @@ func mcpHandle(c *gin.Context) {
 	// last-used is informational: one DB write per minute, not per request.
 	if role == mcpRoleMember {
 		touchMCPMember(memberID)
-	} else if now := time.Now().UTC().Unix(); now-mcpLastUsedWritten.Load() >= 60 {
+	} else if now := time.Now().UTC().Unix(); role == mcpRoleAdmin && now-mcpLastUsedWritten.Load() >= 60 {
 		mcpLastUsedWritten.Store(now)
 		_ = db.SetSetting(mcpLastUsedKey, fmt.Sprintf("%d", now))
 	}
@@ -1792,6 +1792,17 @@ func mcpHandle(c *gin.Context) {
 		// Checked on the exact name sent, before dispatch: internal action
 		// names (reveal_setting, money_overview, ...) are not on the member
 		// allowlist, so they are refused as well.
+		if role == mcpRoleHunt {
+			err := mcpHuntActionRefusal(name, args)
+			if !mcpToolAllowed(role, name) {
+				err = fmt.Errorf("tool %q is not available in a hunt", name)
+			}
+			if err != nil {
+				auditActor("autoar-hunt", "mcp.hunt.denied", clipRunes(name, 80), "")
+				resp["result"] = mcpErr(err)
+				break
+			}
+		}
 		if !mcpToolAllowed(role, name) {
 			auditActor("mcp-member:"+mcpMemberLabel(memberID), "mcp.member.denied", name, "")
 			resp["result"] = mcpErr(fmt.Errorf("tool %q is not available to this MCP token (member access)", name))
@@ -1802,6 +1813,8 @@ func mcpHandle(c *gin.Context) {
 			actor := "mcp-admin"
 			if role == mcpRoleMember {
 				actor = "mcp-member:" + mcpMemberLabel(memberID)
+			} else if role == mcpRoleHunt {
+				actor = "autoar-hunt"
 			}
 			resp["result"] = fn(role, actor, mcpBaseURL(c), args)
 			break

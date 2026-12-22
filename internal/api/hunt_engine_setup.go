@@ -1,0 +1,695 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
+)
+
+// Keeping the engine configured. AutoAR remembers every value it set
+// (huntSetupKey) and changes one again only while it still is what AutoAR left
+// there, so a change an admin makes on the engine's pages stays.
+
+// huntModelSet names the models the engine's agents run on.
+type huntModelSet struct {
+	Planner    string
+	Brainstorm string
+	Worker     string
+}
+
+// huntModels returns the models to use.
+// LEAD: point this at huntllm.Models() once the gateway part is merged.
+var huntModels = func() huntModelSet {
+	get := func(key, def string) string {
+		v, _ := db.GetSetting(key)
+		return firstNonEmptyStr(strings.TrimSpace(v), def)
+	}
+	return huntModelSet{
+		Planner:    get("HUNT_PLANNER_MODEL", "claude-opus-5-6"),
+		Brainstorm: get("HUNT_BRAINSTORM_MODEL", "claude-mythos-5-2"),
+		Worker:     get("HUNT_WORKER_MODEL", "deepseek-v4.1-flash"),
+	}
+}
+
+const (
+	huntSetupKey      = "hunt_engine_setup"
+	huntMCPName       = "autoar"
+	huntConnMCPPrefix = "hunt-"
+	huntWorkersWanted = 3
+)
+
+// The three model profiles AutoAR keeps in the engine.
+const (
+	huntProfilePlanner    = "planner"
+	huntProfileBrainstorm = "brainstorm"
+	huntProfileWorker     = "worker"
+)
+
+// huntProfileFor is the profile an engine agent runs on. The approval judge,
+// summaries and side questions have no agent of their own: the judge uses the
+// default profile (the worker's), the other two the agent they belong to.
+func huntProfileFor(agentKey string) string {
+	switch agentKey {
+	case "goals", "planner", "mainagent":
+		return huntProfilePlanner
+	case "dreamer", "hypothesis":
+		return huntProfileBrainstorm
+	}
+	return huntProfileWorker
+}
+
+func huntContextK(model string) int {
+	if strings.HasPrefix(model, "claude-") {
+		return 200
+	}
+	return 128
+}
+
+// huntSetupState is what AutoAR last set in the engine. It holds hashes of
+// tokens, never a token.
+type huntSetupState struct {
+	Profiles map[string]huntSetProfile `json:"profiles,omitempty"`
+	Default  int64                     `json:"default,omitempty"`
+	Agents   map[string]int64          `json:"agents,omitempty"`
+	MCP      map[string]huntSetMCP     `json:"mcp,omitempty"`
+	// Visible holds "<agent key>/<mcp id>" for every tool server already shown
+	// to an agent, so one an admin hides stays hidden.
+	Visible  map[string]bool `json:"visible,omitempty"`
+	Settings map[string]any  `json:"settings,omitempty"`
+}
+
+type huntSetProfile struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Format   string `json:"format"`
+	BaseURL  string `json:"base_url"`
+	Model    string `json:"model"`
+	ContextK int    `json:"context_k"`
+	KeyHash  string `json:"key_hash"`
+	KeyHint  string `json:"key_hint"`
+}
+
+type huntSetMCP struct {
+	ID        int64  `json:"id"`
+	Transport string `json:"transport"`
+	URL       string `json:"url,omitempty"`
+	Command   string `json:"command,omitempty"`
+	Args      string `json:"args,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	KeyHash   string `json:"key_hash,omitempty"`
+}
+
+var huntSetupMu sync.Mutex
+
+func loadHuntSetup() huntSetupState {
+	var st huntSetupState
+	raw, _ := db.GetSetting(huntSetupKey)
+	_ = json.Unmarshal([]byte(raw), &st)
+	st.fill()
+	return st
+}
+
+func (st *huntSetupState) fill() {
+	if st.Profiles == nil {
+		st.Profiles = map[string]huntSetProfile{}
+	}
+	if st.Agents == nil {
+		st.Agents = map[string]int64{}
+	}
+	if st.MCP == nil {
+		st.MCP = map[string]huntSetMCP{}
+	}
+	if st.Visible == nil {
+		st.Visible = map[string]bool{}
+	}
+	if st.Settings == nil {
+		st.Settings = map[string]any{}
+	}
+}
+
+func (st huntSetupState) save() error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return db.SetSetting(huntSetupKey, string(b))
+}
+
+func huntHash(s string) string {
+	if s == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// huntBrainstormPin is the profile new tasks carry. The engine has no agent for
+// brainstorming: it uses the task's own profile, which every other agent
+// overrides with the one it is bound to. 0 once the engine has such an agent.
+func huntBrainstormPin() int64 {
+	st := loadHuntSetup()
+	for _, k := range []string{"dreamer", "hypothesis"} {
+		if _, ok := st.Agents[k]; ok {
+			return 0
+		}
+	}
+	return st.Profiles[huntProfileBrainstorm].ID
+}
+
+type huntEngineAgent struct {
+	ID        string `json:"id"`
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	ProfileID *int64 `json:"llm_profile_id"`
+}
+
+type huntEngineMCP struct {
+	ID        int64           `json:"id"`
+	Name      string          `json:"name"`
+	Transport string          `json:"transport"`
+	Command   string          `json:"command"`
+	Args      json.RawMessage `json:"args"`
+	URL       string          `json:"url"`
+	Enabled   bool            `json:"enabled"`
+	Tools     []string        `json:"tools"`
+}
+
+// provisionHuntEngine brings the engine's configuration up to date. Each part is
+// saved as soon as it is done, so a failure later does not lose what was set.
+func provisionHuntEngine(ctx context.Context, cl *huntengine.Client) error {
+	huntSetupMu.Lock()
+	defer huntSetupMu.Unlock()
+	st := loadHuntSetup()
+	var profiles struct {
+		Profiles []map[string]any `json:"profiles"`
+	}
+	if err := cl.JSON(ctx, http.MethodGet, "/api/llm/profiles", nil, &profiles); err != nil {
+		return err
+	}
+	var servers struct {
+		Servers []huntEngineMCP `json:"servers"`
+	}
+	if err := cl.JSON(ctx, http.MethodGet, "/api/mcp", nil, &servers); err != nil {
+		return err
+	}
+	if st.fromAnotherEngine(profiles.Profiles, servers.Servers) {
+		log.Printf("[hunt-engine] the engine's database is new, setting it up again")
+		st = huntSetupState{}
+		st.fill()
+	}
+	var firstErr error
+	step := func(what string, err error) {
+		if serr := st.save(); err == nil {
+			err = serr
+		}
+		if err != nil {
+			err = fmt.Errorf("%s: %w", what, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	step("models", huntSetProfiles(ctx, cl, &st, profiles.Profiles))
+	step("agents", huntBindAgents(ctx, cl, &st))
+	step("settings", huntSetSettings(ctx, cl, &st))
+	step("tools", huntSetMCPServers(ctx, cl, &st, servers.Servers))
+	return firstErr
+}
+
+// fromAnotherEngine reports whether nothing AutoAR remembers setting exists any
+// more, which means the engine's database was replaced.
+func (st huntSetupState) fromAnotherEngine(profiles []map[string]any, servers []huntEngineMCP) bool {
+	if len(st.Profiles) == 0 && len(st.MCP) == 0 {
+		return false
+	}
+	for _, want := range st.Profiles {
+		for _, p := range profiles {
+			if huntJSONInt(p["id"]) == want.ID && p["base_url"] == want.BaseURL {
+				return false
+			}
+		}
+	}
+	for name, want := range st.MCP {
+		for _, s := range servers {
+			if s.ID == want.ID && s.Name == name {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func huntJSONInt(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case string:
+		i, _ := strconv.ParseInt(n, 10, 64)
+		return i
+	}
+	return 0
+}
+
+func huntJSONStr(v any) string { s, _ := v.(string); return s }
+
+func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupState, have []map[string]any) error {
+	cfg := cl.Config()
+	token := cfg.EngineToken()
+	models := huntModels()
+	want := []struct{ role, name, model string }{
+		// The worker first: the engine makes its first profile the default.
+		{huntProfileWorker, "AutoAR worker", models.Worker},
+		{huntProfilePlanner, "AutoAR planner", models.Planner},
+		{huntProfileBrainstorm, "AutoAR brainstorm", models.Brainstorm},
+	}
+	var defaultID int64
+	byID := map[int64]map[string]any{}
+	for _, p := range have {
+		byID[huntJSONInt(p["id"])] = p
+		if d, _ := p["is_default"].(bool); d {
+			defaultID = huntJSONInt(p["id"])
+		}
+	}
+	changed := false
+	for _, w := range want {
+		set := huntSetProfile{Name: w.name, Format: "openai", BaseURL: cfg.Callback + huntengine.GatewayPath,
+			Model: w.model, ContextK: huntContextK(w.model), KeyHash: huntHash(token)}
+		last, known := st.Profiles[w.role]
+		body := map[string]any{"name": set.Name, "format": set.Format, "base_url": set.BaseURL, "model": set.Model,
+			"context_window_k": set.ContextK, "streaming": true, "api_key": token}
+		if known {
+			cur := byID[last.ID]
+			if cur == nil {
+				continue // deleted by an admin
+			}
+			// Keep every field as it is and change only the ones that still
+			// hold AutoAR's last value.
+			next := map[string]any{}
+			for k, v := range cur {
+				next[k] = v
+			}
+			dirty := false
+			swap := func(field string, old, new any) {
+				if fmt.Sprint(cur[field]) == fmt.Sprint(old) && fmt.Sprint(old) != fmt.Sprint(new) {
+					next[field], dirty = new, true
+				}
+			}
+			swap("base_url", last.BaseURL, set.BaseURL)
+			swap("model", last.Model, set.Model)
+			swap("context_window_k", last.ContextK, set.ContextK)
+			// The token may only go to AutoAR's own address, and only replace
+			// AutoAR's own token.
+			oursKey := huntJSONStr(cur["api_key_hint"]) == last.KeyHint
+			if oursKey && huntJSONStr(next["base_url"]) == set.BaseURL && (dirty || last.KeyHash != set.KeyHash) {
+				next["api_key"], dirty = token, true
+			}
+			set.ID, set.KeyHint, set.Name, set.Format = last.ID, last.KeyHint, last.Name, last.Format
+			if !dirty {
+				// Remember the wanted values only where they are really set.
+				continue
+			}
+			body = next
+		}
+		var saved struct {
+			ID int64 `json:"id"`
+		}
+		if err := cl.JSON(ctx, http.MethodPost, "/api/llm/profiles", body, &saved); err != nil {
+			return fmt.Errorf("%s: %w", w.name, err)
+		}
+		if saved.ID > 0 {
+			set.ID = saved.ID
+		}
+		if known {
+			// What an admin changed stays recorded at AutoAR's last value, so
+			// it keeps differing and is never touched again.
+			cur := byID[last.ID]
+			if fmt.Sprint(cur["base_url"]) != last.BaseURL {
+				set.BaseURL = last.BaseURL
+			}
+			if fmt.Sprint(cur["model"]) != last.Model {
+				set.Model = last.Model
+			}
+			if fmt.Sprint(cur["context_window_k"]) != fmt.Sprint(last.ContextK) {
+				set.ContextK = last.ContextK
+			}
+			if _, sent := body["api_key"]; !sent {
+				set.KeyHash = last.KeyHash
+			}
+		}
+		st.Profiles[w.role] = set
+		changed = true
+	}
+	if changed {
+		// Read back the key hints, and which profile became the default.
+		var after struct {
+			Profiles []map[string]any `json:"profiles"`
+		}
+		if err := cl.JSON(ctx, http.MethodGet, "/api/llm/profiles", nil, &after); err != nil {
+			return err
+		}
+		for _, p := range after.Profiles {
+			id := huntJSONInt(p["id"])
+			if d, _ := p["is_default"].(bool); d {
+				defaultID = id
+			}
+			for role, s := range st.Profiles {
+				if s.ID == id && s.KeyHash == huntHash(token) {
+					s.KeyHint = huntJSONStr(p["api_key_hint"])
+					st.Profiles[role] = s
+				}
+			}
+		}
+	}
+	worker := st.Profiles[huntProfileWorker].ID
+	if worker == 0 || worker == defaultID {
+		if worker != 0 {
+			st.Default = worker
+		}
+		return nil
+	}
+	ours := defaultID == 0 || defaultID == st.Default
+	for _, s := range st.Profiles {
+		ours = ours || (st.Default == 0 && s.ID == defaultID)
+	}
+	if !ours {
+		return nil // an admin chose another default
+	}
+	if err := cl.JSON(ctx, http.MethodPost, "/api/llm/profiles/active", map[string]int64{"id": worker}, nil); err != nil {
+		return fmt.Errorf("default model: %w", err)
+	}
+	st.Default = worker
+	return nil
+}
+
+func huntAgents(ctx context.Context, cl *huntengine.Client) ([]huntEngineAgent, error) {
+	var out struct {
+		Agents []huntEngineAgent `json:"agents"`
+	}
+	err := cl.JSON(ctx, http.MethodGet, "/api/agents", nil, &out)
+	return out.Agents, err
+}
+
+func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
+	agents, err := huntAgents(ctx, cl)
+	if err != nil {
+		return err
+	}
+	for _, a := range agents {
+		want := st.Profiles[huntProfileFor(a.Key)].ID
+		if want == 0 {
+			continue
+		}
+		cur := int64(0)
+		if a.ProfileID != nil {
+			cur = *a.ProfileID
+		}
+		last, known := st.Agents[a.Key]
+		switch {
+		case cur == want:
+		case known && cur != last, !known && cur != 0:
+			continue // an admin's choice
+		default:
+			if err := cl.JSON(ctx, http.MethodPut, "/api/agents/"+url.PathEscape(a.Key)+"/config",
+				map[string]any{"llm_profile_id": want}, nil); err != nil {
+				return fmt.Errorf("%s: %w", a.Key, err)
+			}
+		}
+		st.Agents[a.Key] = want
+	}
+	return nil
+}
+
+func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
+	want := map[string]any{"traffic_capture": true, "agent_traffic_binding": true, "workers": huntWorkersWanted}
+	var cur map[string]any
+	if err := cl.JSON(ctx, http.MethodGet, "/api/settings", nil, &cur); err != nil {
+		return err
+	}
+	patch := map[string]any{}
+	for k, w := range want {
+		last, known := st.Settings[k]
+		switch {
+		case known && fmt.Sprint(cur[k]) != fmt.Sprint(last): // an admin's choice
+		case fmt.Sprint(cur[k]) != fmt.Sprint(w):
+			patch[k] = w
+		default:
+			st.Settings[k] = w
+		}
+	}
+	if len(patch) == 0 {
+		return nil
+	}
+	if err := cl.JSON(ctx, http.MethodPut, "/api/settings", patch, nil); err != nil {
+		return err
+	}
+	for k, v := range patch {
+		st.Settings[k] = v
+	}
+	return nil
+}
+
+// huntWantedMCP is one tool server the engine should have.
+type huntWantedMCP struct {
+	name      string
+	transport string
+	url       string
+	command   string
+	args      []string
+	token     string
+	extra     map[string]string // more headers, or the environment of a local command
+	enabled   bool
+}
+
+// env is what the engine stores as the server's environment: the HTTP headers,
+// or the variables of a local command.
+func (w huntWantedMCP) env() map[string]string {
+	env := map[string]string{}
+	for k, v := range w.extra {
+		if k = strings.TrimSpace(k); k != "" {
+			env[k] = v
+		}
+	}
+	if w.token != "" {
+		if w.transport == "stdio" {
+			env["AUTH_TOKEN"] = w.token
+		} else {
+			env["Authorization"] = "Bearer " + w.token
+		}
+	}
+	return env
+}
+
+// secretHash changes when anything in env changes.
+func (w huntWantedMCP) secretHash() string {
+	b, _ := json.Marshal(w.env()) // map keys are sorted
+	return huntHash(string(b))
+}
+
+func (w huntWantedMCP) argsJSON() string {
+	if len(w.args) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(w.args)
+	return string(b)
+}
+
+// huntWantedServers is AutoAR's own MCP server and the ones the admin saved
+// under the hunt connectors.
+func huntWantedServers(cfg huntengine.Config) ([]huntWantedMCP, error) {
+	out := []huntWantedMCP{{name: huntMCPName, transport: "http", url: cfg.Callback + "/mcp", token: cfg.EngineToken(), enabled: true}}
+	conns, err := huntConnectors()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range conns {
+		if w, ok := huntConnectorMCP(c); ok {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+func huntConnectors() ([]ConnectorConfig, error) {
+	all, err := db.GetAllSettings()
+	if err != nil {
+		return nil, err
+	}
+	var out []ConnectorConfig
+	for k, v := range all {
+		var c ConnectorConfig
+		if strings.HasPrefix(k, connectorSettingPrefix) && v != "" && json.Unmarshal([]byte(v), &c) == nil && c.Kind == "mcp_server" {
+			c.ID = strings.TrimPrefix(k, connectorSettingPrefix)
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func huntConnectorMCP(c ConnectorConfig) (huntWantedMCP, bool) {
+	w := huntWantedMCP{name: huntConnMCPPrefix + db.NormalizeCoverageClass(c.ID), token: strings.TrimSpace(c.AuthToken), extra: c.Extra, enabled: c.Enabled}
+	ep := strings.TrimSpace(c.Endpoint)
+	if w.name == huntConnMCPPrefix || ep == "" {
+		return w, false
+	}
+	if cmd, ok := strings.CutPrefix(ep, "stdio:"); ok {
+		f := strings.Fields(cmd)
+		if len(f) == 0 {
+			return w, false
+		}
+		w.transport, w.command, w.args = "stdio", f[0], f[1:]
+		return w, true
+	}
+	u, err := url.Parse(ep)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return w, false
+	}
+	w.transport, w.url = "http", ep
+	if strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/sse") {
+		w.transport = "sse"
+	}
+	return w, true
+}
+
+func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetupState, have []huntEngineMCP) error {
+	want, err := huntWantedServers(cl.Config())
+	if err != nil {
+		return err
+	}
+	byName := map[string]huntEngineMCP{}
+	for _, s := range have {
+		byName[s.Name] = s
+	}
+	var firstErr error
+	fail := func(name string, err error) {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	wanted := map[string]bool{}
+	for _, w := range want {
+		wanted[w.name] = true
+		cur, exists := byName[w.name]
+		last, known := st.MCP[w.name]
+		if known && !exists {
+			continue // removed by an admin
+		}
+		if exists && !known {
+			if cur.URL != w.url || cur.Command != w.command {
+				continue // somebody else's server with this name
+			}
+			last = huntSetMCP{ID: cur.ID, Transport: cur.Transport, URL: cur.URL, Command: cur.Command, Args: string(cur.Args), Enabled: cur.Enabled}
+		}
+		set := huntSetMCP{ID: cur.ID, Transport: w.transport, URL: w.url, Command: w.command, Args: w.argsJSON(),
+			Enabled: w.enabled, KeyHash: w.secretHash()}
+		if exists {
+			// The address and its token belong together: once an admin changed
+			// the address, neither is touched.
+			if cur.URL != last.URL || cur.Transport != last.Transport || cur.Command != last.Command || huntCompactJSON(cur.Args) != huntCompactJSON([]byte(last.Args)) {
+				huntShowMCP(ctx, cl, st, cur.ID, fail)
+				continue
+			}
+			if cur.Enabled != last.Enabled {
+				set.Enabled = cur.Enabled // switched by an admin
+			}
+			same := set.Transport == cur.Transport && set.URL == cur.URL && set.Command == cur.Command &&
+				huntCompactJSON([]byte(set.Args)) == huntCompactJSON(cur.Args) && set.Enabled == cur.Enabled && set.KeyHash == last.KeyHash
+			if same {
+				if cur.Enabled && len(cur.Tools) == 0 {
+					// AutoAR was not up yet when the engine first asked.
+					_ = cl.JSON(ctx, http.MethodPost, "/api/mcp/"+strconv.FormatInt(cur.ID, 10)+"/refresh", nil, nil)
+				}
+				huntShowMCP(ctx, cl, st, cur.ID, fail)
+				continue
+			}
+		}
+		var saved struct {
+			ID int64 `json:"id"`
+		}
+		if err := cl.JSON(ctx, http.MethodPost, "/api/mcp", map[string]any{"id": cur.ID, "name": w.name, "transport": w.transport,
+			"url": w.url, "command": w.command, "args": json.RawMessage(w.argsJSON()), "env": w.env(), "enabled": set.Enabled,
+			"timeout_seconds": 120}, &saved); err != nil {
+			fail(w.name, err)
+			continue
+		}
+		if saved.ID > 0 {
+			set.ID = saved.ID
+		}
+		if exists && cur.Enabled != last.Enabled {
+			set.Enabled = last.Enabled // keeps differing, see above
+		}
+		st.MCP[w.name] = set
+		huntShowMCP(ctx, cl, st, set.ID, fail)
+	}
+	// A connector removed in AutoAR is removed here too, unless it was changed.
+	for name, last := range st.MCP {
+		if wanted[name] || name == huntMCPName {
+			continue
+		}
+		if cur, ok := byName[name]; ok && cur.ID == last.ID && cur.URL == last.URL && cur.Command == last.Command {
+			if err := cl.JSON(ctx, http.MethodDelete, "/api/mcp/"+strconv.FormatInt(cur.ID, 10), nil, nil); err != nil {
+				fail(name, err)
+				continue
+			}
+		}
+		delete(st.MCP, name)
+	}
+	return firstErr
+}
+
+func huntCompactJSON(raw []byte) string {
+	var v []string
+	if json.Unmarshal(raw, &v) != nil || len(v) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// huntShowMCP makes a tool server visible to every agent, once per agent. The
+// engine shows a new one to nobody, and never to "auto", which only delegates.
+func huntShowMCP(ctx context.Context, cl *huntengine.Client, st *huntSetupState, id int64, fail func(string, error)) {
+	if id == 0 {
+		return
+	}
+	agents, err := huntAgents(ctx, cl)
+	if err != nil {
+		fail("agents", err)
+		return
+	}
+	for _, a := range agents {
+		k := a.Key + "/" + strconv.FormatInt(id, 10)
+		if a.Key == "auto" || st.Visible[k] {
+			continue
+		}
+		if err := cl.JSON(ctx, http.MethodPost, "/api/visibility/toggle",
+			map[string]any{"agent_id": a.ID, "kind": "mcp", "resource_id": id, "visible": true}, nil); err != nil {
+			fail(a.Key, err)
+			return
+		}
+		st.Visible[k] = true
+	}
+}
+
+// huntSetupFingerprint changes when a setting the engine depends on changes.
+func huntSetupFingerprint(cfg huntengine.Config) string {
+	m := huntModels()
+	servers, _ := huntWantedServers(cfg)
+	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback}
+	for _, s := range servers {
+		parts = append(parts, s.name, s.transport, s.url, s.command, s.argsJSON(), s.secretHash(), strconv.FormatBool(s.enabled))
+	}
+	return huntHash(strings.Join(parts, "\x00"))
+}

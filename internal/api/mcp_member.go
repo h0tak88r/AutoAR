@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,7 +42,71 @@ const (
 
 	mcpRoleAdmin  = "admin"
 	mcpRoleMember = "member"
+	// mcpRoleHunt is the embedded hunt engine, signed in with its own token.
+	mcpRoleHunt = "hunt"
 )
+
+// mcpHuntTools: the only tools, and per tool the only actions, the hunt
+// engine's agents can use (nil = the tool has no actions, or all are allowed).
+// Their input includes text from targets, so they get what a hunt reads (scope,
+// recon, reference) and the coverage record, and nothing that changes, reveals or
+// sends anything else. Findings reach AutoAR through the sync, not from here.
+var mcpHuntTools = map[string][]string{
+	"scope_check":        nil,
+	"programs":           {"info", "decisions", "intel"},
+	"corpus":             {"assets", "ports", "filter", "domains", "subdomains"},
+	"graph":              {"list_assets", "asset_graph", "neighbors", "stats"},
+	"list_scans":         nil,
+	"scan_detail":        nil,
+	"scan_results":       nil,
+	"clientside_results": nil,
+	"coverage":           {"record", "list", "summary", "gaps", "todo", "map"},
+	"cves":               {"lookup", "list", "actionable"},
+	"security_lab":       nil,
+	"knowledge_pack":     nil,
+}
+
+// mcpHuntRefused documents the deliberate exclusions; the test requires every
+// tool a member has to be in exactly one of the two. Admin-only tools are never
+// available to the engine.
+var mcpHuntRefused = map[string]string{
+	"list_findings":           "findings hold evidence from other programs; the sync links duplicates itself",
+	"get_finding":             "see list_findings",
+	"create_finding":          "findings reach AutoAR through the sync; a second way in would add them twice",
+	"bulk_add_findings":       "see create_finding",
+	"import_scan_findings":    "see create_finding",
+	"update_finding":          "changes the team's findings",
+	"delete_findings":         "deletes",
+	"set_finding_label":       "changes the team's findings",
+	"set_finding_reminder":    "changes the team's findings",
+	"review_findings":         "changes the team's findings and syncs platform reports",
+	"retest_finding":          "sends traffic outside the engine's own scope check",
+	"write_finding_report":    "reports are written by the team",
+	"send_finding_to_discord": "sends messages",
+	"notifications":           "creates notifications",
+	"tasks":                   "the team's own task board",
+	"run_scan":                "scan control",
+	"bulk_scan":               "scan control",
+	"scan_control":            "scan control",
+	"pocday_run":              "scan control",
+	"pocday_status":           "state of AutoAR's own pipelines",
+	"scope_autopilot_status":  "state of AutoAR's own pipelines",
+	"rescan_digest_status":    "state of AutoAR's own pipelines",
+	"monitor_targets":         "changes what AutoAR monitors",
+	"identity_diff":           "takes sessions of test accounts",
+	"apk_recon":               "starts work on AutoAR's own server",
+	"binary_recon":            "reads files on AutoAR's own server",
+	"captured_traffic":        "holds other hunts' traffic and can replay it",
+	"hunt_runs":               "a hunt must not start or stop hunts",
+	"raw_http":                "sends traffic from AutoAR, past the engine's own scope check and capture",
+	"race_http":               "see raw_http",
+	"waf_bypass":              "see raw_http",
+	"captcha_bypass_test":     "see raw_http",
+	"stealth_profile":         "changes how AutoAR's own requests look",
+	"blind_xss":               "holds callbacks of every program",
+	"poc_blocklist":           "changes AutoAR's own pipelines",
+	"program_import":          "changes the program list the scope check reads",
+}
 
 // mcpMemberTools: the only tools a member token can list or call. Hunting work
 // (findings, scans, programs, recon corpus, CVEs, coverage, reference
@@ -140,6 +205,9 @@ func mcpAuthenticate(tok string) (role, memberID string, ok bool) {
 	if tok == "" {
 		return "", "", false
 	}
+	if huntengine.IsEngineToken(tok) {
+		return mcpRoleHunt, "", true
+	}
 	if want, _ := db.GetSetting(mcpTokenKey); want != "" &&
 		subtle.ConstantTimeCompare([]byte(tok), []byte(want)) == 1 {
 		return mcpRoleAdmin, "", true
@@ -161,10 +229,33 @@ func mcpAuthenticate(tok string) (role, memberID string, ok bool) {
 
 // mcpToolAllowed reports whether role may call the tool name exactly as sent.
 func mcpToolAllowed(role, name string) bool {
-	if role == mcpRoleAdmin {
+	switch role {
+	case mcpRoleAdmin:
 		return true
+	case mcpRoleMember:
+		return mcpMemberTools[name]
+	case mcpRoleHunt:
+		_, ok := mcpHuntTools[name]
+		return ok
 	}
-	return role == mcpRoleMember && mcpMemberTools[name]
+	return false
+}
+
+// mcpHuntActionRefusal checks the action of a tool the hunt engine may call; nil
+// means it may go ahead.
+func mcpHuntActionRefusal(name string, args map[string]any) error {
+	allowed := mcpHuntTools[name]
+	if allowed == nil {
+		return nil
+	}
+	act, _ := args["action"].(string)
+	act = strings.ToLower(strings.TrimSpace(act))
+	for _, a := range allowed {
+		if a == act {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: a hunt can only use action %s", name, strings.Join(allowed, " | "))
 }
 
 // mcpToolsFor is the tools/list a role sees.
@@ -174,9 +265,13 @@ func mcpToolsFor(role string) []mcpTool {
 	}
 	out := make([]mcpTool, 0, len(mcpMemberTools))
 	for _, t := range mcpTools {
-		if mcpToolAllowed(role, t.Name) {
-			out = append(out, t)
+		if !mcpToolAllowed(role, t.Name) {
+			continue
 		}
+		if acts := mcpHuntTools[t.Name]; role == mcpRoleHunt && acts != nil {
+			t.Description = "Available in a hunt: action=" + strings.Join(acts, " | ") + " only. " + t.Description
+		}
+		out = append(out, t)
 	}
 	return out
 }
