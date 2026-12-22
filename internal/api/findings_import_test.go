@@ -104,13 +104,28 @@ func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
 		t.Fatalf("got %q\nwant %q", posts, want)
 	}
 
+	// One that ran out of time, was resumed and finishes again has a message with the rest.
+	sqli, panel := hit("SQL injection", "critical", "db.acme.com"), hit("Open panel", "medium", "admin.acme.com")
+	scan("scan-msg-4", sqli)
+	for _, run := range []struct{ results, status string }{{sqli, "timed_out"}, {sqli + panel, "timed_out"}, {sqli + panel, "completed"}} {
+		writeScanFile(t, "scan-msg-4", "nuclei-results.jsonl", run.results)
+		if err := db.UpdateScanStatus("scan-msg-4", run.status); err != nil {
+			t.Fatal(err)
+		}
+		runScanImport(scanImport{ScanID: "scan-msg-4", Finished: true})
+	}
+	if len(posts) != 3 || !strings.HasPrefix(posts[1], "**1 new finding,") || !strings.Contains(posts[1], "SQL injection") ||
+		!strings.HasPrefix(posts[2], "**1 new finding,") || !strings.Contains(posts[2], "Open panel") {
+		t.Fatalf("a resumed scan: %q", posts[1:])
+	}
+
 	scan("scan-msg-2", redirect+banner+env)
 	runScanImport(scanImport{ScanID: "scan-msg-2", Finished: true})
 	t.Setenv("WEBHOOK_FINDINGS", "")
 	scan("scan-msg-3", hit("SQL injection", "critical", "shop.acme.com"))
 	runScanImport(scanImport{ScanID: "scan-msg-3", Finished: true})
-	if len(posts) != 1 {
-		t.Fatalf("nothing new, or no webhook: %q", posts[1:])
+	if len(posts) != 3 {
+		t.Fatalf("nothing new, or no webhook: %q", posts[3:])
 	}
 }
 

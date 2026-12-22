@@ -69,18 +69,19 @@ func RecordScanFinding(f *Finding) (created bool, err error) {
 }
 
 // NewScanFindings returns the findings a scan was the first to see, of medium
-// severity and up: the worst first, at most limit of them, and how many there
-// are. One that was labelled "Not reportable" before and is back is left out.
-func NewScanFindings(scanID string, limit int) (worst []*Finding, total int, err error) {
+// severity and up: the worst first, at most limit of them, how many there are
+// and the highest id. Left out are those up to id after, and one that was
+// labelled "Not reportable" before and is back.
+func NewScanFindings(scanID string, after int64, limit int) (worst []*Finding, total int, last int64, err error) {
 	c, _, err := findingDB()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	// source names the scan that created the finding; scan_id is the latest one.
-	from := findingFrom + `WHERE f.source = ? AND LOWER(f.severity) IN ('critical', 'high', 'medium')
+	from := findingFrom + `WHERE f.source = ? AND f.id > ? AND LOWER(f.severity) IN ('critical', 'high', 'medium')
 		AND (` + findingStageExpr() + `) <> 'not_reportable'`
-	if err := c.query(`SELECT COUNT(*)`+from, func(r rowScanner) error { return r.Scan(&total) }, "scan:"+scanID); err != nil {
-		return nil, 0, err
+	if err := c.query(`SELECT COUNT(*), COALESCE(MAX(f.id), 0)`+from, func(r rowScanner) error { return r.Scan(&total, &last) }, "scan:"+scanID, after); err != nil {
+		return nil, 0, 0, err
 	}
 	err = c.query(`SELECT `+findingCols+`, `+findingAICols+from+`
 		ORDER BY CASE LOWER(f.severity) WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END, f.id LIMIT ?`,
@@ -90,8 +91,8 @@ func NewScanFindings(scanID string, limit int) (worst []*Finding, total int, err
 				worst = append(worst, f)
 			}
 			return err
-		}, "scan:"+scanID, limit)
-	return worst, total, err
+		}, "scan:"+scanID, after, limit)
+	return worst, total, last, err
 }
 
 // ValidReportRef accepts a platform report id ("H1#2401337") or an http(s)

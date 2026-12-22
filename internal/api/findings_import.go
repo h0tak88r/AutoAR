@@ -85,16 +85,21 @@ func runScanImport(j scanImport) {
 }
 
 // sendNewFindings posts one message to the findings channel with what a finished
-// scan was the first to find.
+// scan was the first to find. A scan that ran out of time can be resumed and then
+// finishes again: that message has only what came after the first one.
 func sendNewFindings(scanID string) {
 	if utils.PurposeWebhookURL("findings") == "" {
 		return
 	}
-	worst, total, err := db.NewScanFindings(scanID, 25)
+	toldKey := "findings_told_" + scanID
+	worst, total, last, err := db.NewScanFindings(scanID, int64(db.GetSettingInt(toldKey, 0)), 25)
 	if err == nil && total > 0 {
 		var scan *db.ScanRecord
 		if scan, err = db.GetScan(scanID); err == nil {
 			err = utils.SendPurposeWebhookErr("findings", triage.ScanMessage(scan, total, worst, publicOrigin()))
+		}
+		if err == nil && scan.Status != "completed" {
+			err = db.SetSetting(toldKey, strconv.FormatInt(last, 10))
 		}
 	}
 	if err != nil {

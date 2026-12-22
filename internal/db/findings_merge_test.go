@@ -704,11 +704,14 @@ func newScanFindingsContract(t *testing.T) {
 	record("ns-high", "s2", "high")
 	record("ns-medium", "s3", "medium") // a later scan sees it too
 
-	worst, total, err := NewScanFindings("s2", 2)
-	if err != nil || total != 3 || len(worst) != 2 || worst[0].Title != "ns-critical" || worst[1].Title != "ns-high" {
-		t.Fatalf("total=%d worst=%+v err=%v", total, worst, err)
+	worst, total, last, err := NewScanFindings("s2", 0, 2)
+	if err != nil || total != 3 || len(worst) != 2 || worst[0].Title != "ns-critical" || worst[1].Title != "ns-high" || last != worst[1].ID {
+		t.Fatalf("total=%d worst=%+v last=%d err=%v", total, worst, last, err)
 	}
-	if worst, total, err := NewScanFindings("s3", 10); err != nil || total != 0 || len(worst) != 0 {
-		t.Fatalf("nothing is new in s3: total=%d worst=%+v err=%v", total, worst, err)
+	if worst, total, _, err := NewScanFindings("s2", worst[0].ID, 10); err != nil || total != 1 || len(worst) != 1 || worst[0].Title != "ns-high" {
+		t.Fatalf("after the critical one: total=%d worst=%+v err=%v", total, worst, err)
+	}
+	if worst, total, last, err := NewScanFindings("s3", 0, 10); err != nil || total != 0 || len(worst) != 0 || last != 0 {
+		t.Fatalf("nothing is new in s3: total=%d worst=%+v last=%d err=%v", total, worst, last, err)
 	}
 }
