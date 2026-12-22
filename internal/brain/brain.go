@@ -818,11 +818,12 @@ func statusError(status int, raw []byte) error {
 	hint := ""
 	billing := status == http.StatusPaymentRequired || isBillingRefusal(detail)
 	switch {
+	case billing:
+		// Some providers answer an unpaid call with 429 (Z.ai: code 1113) or 401
+		// (OpenCode Zen: CreditsError).
+		hint = "insufficient balance — no credit on the account, or this key's plan doesn't cover the call"
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		hint = "API key rejected — check it in Settings ▸ AI Providers"
-	case billing:
-		// Some providers (Z.ai: code 1113) answer an unpaid call with 429.
-		hint = "insufficient balance — no credit on the account, or this key's plan doesn't cover the call"
 	case status == http.StatusTooManyRequests:
 		hint = "rate limited by the provider"
 	case status == http.StatusNotFound:
@@ -854,7 +855,7 @@ func (e notBilledError) Is(target error) bool { return target == errNotBilled }
 // billingRefusalRE recognises "no credit / not in your plan" replies, whatever
 // status code carries them (Z.ai's 1113 comes as HTTP 429). Plain "quota" is
 // left out on purpose: per-minute rate quotas use it too.
-var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|no credits?|billing|payment required`)
+var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|no credits?|billing|payment (?:required|method)|spending limit`)
 
 func isBillingRefusal(detail string) bool { return billingRefusalRE.MatchString(detail) }
 

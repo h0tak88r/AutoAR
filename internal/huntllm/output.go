@@ -88,6 +88,15 @@ func (o *output) event(data []byte) error {
 	return o.write("data: ", data)
 }
 
+func (o *output) events(list [][]byte) error {
+	for _, data := range list {
+		if err := o.event(data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (o *output) comment() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
