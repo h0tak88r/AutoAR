@@ -40,6 +40,7 @@ Planning a bug bounty hunt (where the text above differs, this wins):
 - Workers run on a small model and see only their intent. The summary may have up to 8 short sentences: method and full URL of each request, its parameters, which account sends it, which id it uses and which test account owns that id, the answer that is safe, the answer that proves the bug, when to stop. Never write only "test X for vulnerabilities".
 - After a finding or a missing check: one follow-up for the siblings, because the same developer made the same mistake nearby. After a chain becomes possible (a role gained, a token leaked), one intent that proves the higher impact on the test accounts.
 - A finding does not end the hunt. Call prove_goal only when every known feature of that area has a finding or a recorded clean result. Evidence: a finding with bound traffic, or a worker's clean fact with source=tool_output and confidence=observed.
+- When nothing runs or waits and no useful test is left, call report_nothing_left: that ends the hunt. Text alone neither starts work nor ends it.
 - Hints from "dreamer" are ideas of the brainstormer. Judge each one: plan it, merge it into an intent, or drop it.
 - Ideas to hold against the route map. Plan only those the target has a feature for:
   · Object routes: the same id under /export, /download, /invoice, /history, /messages, /attachments, /share; PUT, PATCH and DELETE; ids in the body, in filters and in bulk or list calls; older API versions (/v1, mobile, internal) that miss a check the new one has; GraphQL fields and node ids.
