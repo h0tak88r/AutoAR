@@ -14,7 +14,7 @@
  subdomains: '/subdomains', targets: '/targets', programs: '/programs',
  'cve-radar': '/cve-radar', 'findings': '/findings', 'ports': '/ports', keyhacks: '/keyhacks', r2: '/r2',
  settings: '/settings', 'report-templates': '/report-templates', money: '/money', tasks: '/tasks', coverage: '/coverage', 'blind-xss': '/blind-xss',
- announcements: '/announcements',
+ announcements: '/announcements', 'leaked-keys': '/leaked-keys',
  };
  // The hunt engine's pages are /hunts + the engine's own path (pages/hunt-engine.js).
  function pathForView(view) {
@@ -47,6 +47,7 @@
  state.scanDetailId = scanId;
  state.view = 'scan-detail';
  if (window.HuntEnginePage) window.HuntEnginePage.leave();
+ if (window.LeakedKeysPage) window.LeakedKeysPage.leave();
  (window.VIEWS || []).forEach((v) => {
  document.getElementById(`view-${v}`)?.classList.remove('active');
  document.getElementById(`nav-${v}`)?.classList.remove('active');

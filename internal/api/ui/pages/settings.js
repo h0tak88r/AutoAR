@@ -2754,6 +2754,7 @@
  'monitor.clear_changes': 'cleared monitor changes',
  'triage.config': 'updated AI triage settings', 'triage.scan': 'queued AI triage', 'triage.notify': 'sent finding to Discord',
  'triage.verdict': 'overrode AI verdict',
+ 'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 
  async function loadAuditLog() {

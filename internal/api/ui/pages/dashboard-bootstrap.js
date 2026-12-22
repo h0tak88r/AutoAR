@@ -4,14 +4,15 @@
  // full nav back. An unknown identity is treated as a viewer (UX only — the
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
- // Member-restricted views: Settings and Money Management. Members see every
+ // Member-restricted views: Settings, Money Management and the keys that targets
+// leaked, which are stored secrets like the platform logins. Members see every
 // other page and use every feature on it — scans (they stop, edit and delete
 // any), Findings, triage, Programs, Platforms, assets, CVE Radar, Monitor, R2,
 // Report Templates, Tasks, Coverage, Blind XSS (captured cookies and storage
 // masked) and the AI agent. An admin's private scans, and everything that
 // came from them, never reach a member. Settings is hidden from members
 // entirely; stored keys and platform logins stay the admin's.
-const MEMBER_HIDDEN_VIEWS = ['money', 'settings'];
+const MEMBER_HIDDEN_VIEWS = ['money', 'settings', 'leaked-keys'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not
@@ -31,16 +32,18 @@ window.canControlScan = (s) => !!s;
 function applyRoleNav(me) {
  const isAdmin = !!(me && me.role === 'admin');
  const show = (el, on) => { if (el) el.style.display = on ? '' : 'none'; };
- // Every page but Settings and Money Management is open to members. Reset
+ // Every page but MEMBER_HIDDEN_VIEWS is open to members. Reset
  // every role-controlled item on each login, so a member signing in after an
  // admin (or the other way round) gets the right nav in place. Settings is
  // admin-only (hidden from members via MEMBER_HIDDEN_VIEWS below).
  ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics',
  'nav-group-system', 'nav-section-workspace', 'nav-programs', 'discovered-assets-panel'].forEach((id) => show(document.getElementById(id), true));
  // Re-show the views an earlier build hid from members, then hide the
- // member-hidden ones (Money) for a non-admin.
+ // member-hidden ones for a non-admin.
  ['targets', 'cve-radar', 'ports', 'triage', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
+ // Pinned entries are copies, drawn before the role was known.
+ if (window.SidebarCustomize) window.SidebarCustomize.renderPinned();
 
  // Static controls that an earlier build hid from members: every one of
  // them is the team's now.
@@ -73,6 +76,7 @@ function applyRoleNav(me) {
  }
  if (window.HuntEnginePage) window.HuntEnginePage.clearSessionState();
  if (window.AnnouncementsPage) window.AnnouncementsPage.clearSessionState();
+ if (window.LeakedKeysPage) window.LeakedKeysPage.clearSessionState();
  // Keep only the public config; the full payload is re-fetched after sign-in.
  if (state.config) {
  state.config = { version: state.config.version, auth_enabled: state.config.auth_enabled, auth_provider: state.config.auth_provider, public: true };
