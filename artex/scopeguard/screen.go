@@ -27,6 +27,7 @@ type screen struct {
 	lines int
 	asked int  // HTTP requests so far
 	fold  bool // a Host header without a value: the next line may continue it
+	stomp bool // a queue protocol whose "host" is no name of a server
 }
 
 const maxLine = 4 << 10
@@ -136,7 +137,10 @@ func (sc *screen) check(line []byte) (string, error) {
 			return sc.host(string(l))
 		}
 	}
-	if len(l) > 4 && bytes.EqualFold(l[:4], []byte("host")) {
+	if sc.lines == 0 && (string(line) == "CONNECT" || string(line) == "STOMP") {
+		sc.stomp = true
+	}
+	if !sc.stomp && len(l) > 4 && bytes.EqualFold(l[:4], []byte("host")) {
 		if v, ok := bytes.CutPrefix(bytes.TrimLeft(l[4:], " \t"), []byte(":")); ok {
 			if v = bytes.TrimSpace(v); len(v) == 0 {
 				sc.fold = true
@@ -151,6 +155,7 @@ func (sc *screen) check(line []byte) (string, error) {
 		return "", nil
 	}
 	if request {
+		sc.stomp = false
 		if string(f[0]) == "PRI" {
 			return "", errors.New("HTTP/2 without TLS cannot be checked; use HTTP/1.1")
 		}
@@ -161,7 +166,7 @@ func (sc *screen) check(line []byte) (string, error) {
 		}
 	}
 	to := string(f[1])
-	if strings.EqualFold(string(f[0]), http.MethodConnect) {
+	if strings.EqualFold(string(f[0]), http.MethodConnect) && (request || to[0] != '{') { // NATS sends JSON
 		return sc.host(to)
 	}
 	if _, rest, ok := strings.Cut(to, "://"); ok && !strings.ContainsAny(to[:len(to)-len(rest)-3], "/?#") {

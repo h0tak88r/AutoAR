@@ -125,7 +125,7 @@ type browserProc struct {
 
 // newRunBrowser prepares the browser of the run in ctx without starting it.
 func newRunBrowser(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) *runBrowser {
-	b := &runBrowser{m: m, owner: guardOwner(agent.RunInfoFrom(ctx)), told: map[string]bool{}}
+	b := &runBrowser{m: m, owner: guardOwner(agent.RunInfoFrom(ctx)), noted: time.Now(), told: map[string]bool{}}
 	b.owner.Browser = true
 	b.priv = priv.forOwner(b.owner)
 	b.ctx, b.cancel = context.WithCancel(ctx)
@@ -307,7 +307,7 @@ func browserRefusals(rs []scopeguard.Refusal, told map[string]bool) string {
 		}
 	}
 	for _, r := range rs {
-		if r.Background && !browserOwnHosts[r.Host] && !told[r.Host] && len(told) < 200 {
+		if r.Background && !r.Unchecked && !browserOwnHosts[r.Host] && !told[r.Host] && len(told) < 200 {
 			told[r.Host] = true
 			asked = append(asked, r.Host)
 		}

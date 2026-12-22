@@ -389,6 +389,10 @@ func TestDNS(t *testing.T) {
 		}
 	}()
 	s.g.cfg.Resolver = up.LocalAddr().String()
+	// A slot of its own: the first one may read the setting already.
+	if s, err = s.g.listen(Owner{TaskID: 8}, int(netip.MustParseAddrPort(freePort(t)).Port())); err != nil {
+		t.Fatal(err)
+	}
 	ask := func(name string) dnsmessage.RCode {
 		m := dnsmessage.Message{Header: dnsmessage.Header{ID: 9, RecursionDesired: true},
 			Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}

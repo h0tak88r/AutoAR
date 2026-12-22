@@ -67,6 +67,9 @@ type Refusal struct {
 	Reason string
 	// Background is a request a page made by itself, not one the agent opened.
 	Background bool
+	// Unchecked says that the hunt is paused or over, or that its scope could not be
+	// read: the host may well be in scope.
+	Unchecked bool
 }
 
 // Hooks connect the guard to the engine. All are set before the first slot.
@@ -82,7 +85,7 @@ type Hooks struct {
 	// AuditPath is the owner's audit log file, "" for none.
 	AuditPath func(Owner) string
 	// Refused is called once per owner and host, and once more when a host refused
-	// in the background only is then opened.
+	// in the background only is then opened. Not called for one that is Unchecked.
 	Refused func(Owner, Refusal)
 }
 

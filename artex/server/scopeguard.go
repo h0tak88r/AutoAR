@@ -420,23 +420,30 @@ func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
 
 // refusalNote is what the agent reads below the output of its command.
 func refusalNote(rs []scopeguard.Refusal) string {
-	if len(rs) == 0 {
-		return ""
-	}
 	seen := map[string]bool{}
-	var b strings.Builder
-	b.WriteString("\n[Scope guard] Refused while this ran, nothing was sent:\n")
+	var final, other strings.Builder
 	for _, r := range rs {
 		if seen[r.Host] {
 			continue
 		}
 		if len(seen) == 20 {
-			b.WriteString("- and more\n")
+			final.WriteString("- and more\n")
 			break
 		}
 		seen[r.Host] = true
-		fmt.Fprintf(&b, "- %s is out of scope: %s\n", r.Host, r.Reason)
+		if r.Unchecked {
+			fmt.Fprintf(&other, "- %s: %s\n", r.Host, r.Reason)
+		} else {
+			fmt.Fprintf(&final, "- %s is out of scope: %s\n", r.Host, r.Reason)
+		}
 	}
-	b.WriteString("This is final. Do not try these hosts again, by any program or address. Go on with what is in scope.")
-	return b.String()
+	note := ""
+	if final.Len() > 0 {
+		note = "\n[Scope guard] Refused while this ran, nothing was sent:\n" + final.String() +
+			"This is final. Do not try these hosts again, by any program or address. Go on with what is in scope."
+	}
+	if other.Len() > 0 {
+		note += "\n[Scope guard] Not sent, for a reason that says nothing about the host; try again later:\n" + strings.TrimSuffix(other.String(), "\n")
+	}
+	return note
 }

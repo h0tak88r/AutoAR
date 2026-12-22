@@ -134,6 +134,19 @@ func TestRefusalNote(t *testing.T) {
 	}
 }
 
+// A hunt that was paused, or a database that did not answer, says nothing about the
+// host. An agent told that it is out of scope for good would give up a target.
+func TestRefusalNoteOfAnUncheckedHost(t *testing.T) {
+	n := refusalNote([]scopeguard.Refusal{{Host: "shop.test", Reason: "this hunt is paused", Unchecked: true}})
+	if !strings.Contains(n, "shop.test: this hunt is paused") || strings.Contains(n, "out of scope") || strings.Contains(n, "final") {
+		t.Errorf("got %q", n)
+	}
+	n = refusalNote([]scopeguard.Refusal{{Host: "shop.test", Reason: "p", Unchecked: true}, {Host: "outside.test", Reason: "r"}})
+	if !strings.Contains(n, "outside.test is out of scope: r") || strings.Contains(n, "shop.test is out") {
+		t.Errorf("got %q", n)
+	}
+}
+
 // A chat agent has the same tools as a hunt's: without the guard it must not run either.
 func TestNoChatWithoutScopeGuard(t *testing.T) {
 	g := newGateServer(t)
