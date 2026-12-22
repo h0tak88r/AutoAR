@@ -28,7 +28,9 @@ import (
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/internal/vedascatalog"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/server"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // configSnapshot is the single startup log line describing the effective
@@ -92,6 +94,7 @@ func main() {
 	// Started as the Bash shim or as an MCP drop command: drop the identity and exec
 	// the real program. It returns only for an ordinary start.
 	server.RunExecShimIfRequested(os.Args)
+	scopeguard.RunProbeIfRequested(os.Args)
 	// Before any listener or child exists: keep the secrets out of /proc/<pid>/environ.
 	server.SealProcessEnv()
 	os.Exit(run())
@@ -334,7 +337,8 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, autoar, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	guard, guardProblem := server.StartScopeGuard(sandboxCfg.Mode, priv, *proxy, *addr, os.Getenv(traffic.TransparentTCPAddrEnv))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, autoar, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithScopeGuard(guard, guardProblem))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

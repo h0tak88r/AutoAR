@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -67,10 +68,12 @@ type Server struct {
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
-	execPriv      ExecPrivilege // identity agent processes run under; zero keeps the server's own
-	isolation     IsolationStatus
-	sandboxMode   string
-	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
+	scopeGuard        *scopeguard.Guard // keeps agent processes in scope; nil when it is off or not up
+	scopeGuardProblem string            // why no hunt may start: the guard is on and not up
+	execPriv          ExecPrivilege     // identity agent processes run under; zero keeps the server's own
+	isolation         IsolationStatus
+	sandboxMode       string
+	sandboxClient     SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
@@ -240,6 +243,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	s.startScopeGuard()
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -343,6 +347,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			if err := m.pg.EnsureDreamerAgent(); err != nil {
 				log.Printf("[dreamer] seed the agent row: %v", err)
 			}
+			s.useBountyReporter()
+			go s.retryReportsLoop()
 			s.autoar.trimTools(s)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
@@ -442,6 +448,9 @@ func (s *Server) restoreTaskRuntimes() {
 		if s.autoar != nil && !lifecycle.Paused {
 			later = append(later, t)
 			continue
+		}
+		if lifecycle.Paused && s.resumeAdmissionMode(t) == "bootstrap" {
+			continue // its loops would take the missing goals for met ones; the resume starts it
 		}
 		s.engine.Run(s.ctx, t)
 	}
@@ -931,10 +940,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/task-templates/{id}", perm.Authenticated, s.pgUpdateTaskTemplate)
 	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
-	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
+	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.masked(s.taskOutcome))
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
-	s.handle(mux, "GET /api/tasks/{id}/dreamer/candidates", perm.Authenticated, s.taskDreamerCandidates)
+	s.handle(mux, "GET /api/tasks/{id}/dreamer/candidates", perm.Authenticated, s.masked(s.taskDreamerCandidates))
 	s.handle(mux, "GET /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "PUT /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
@@ -980,11 +989,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
-	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
+	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.masked(s.listGoals))             // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
 	s.handle(mux, "PATCH /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.editGoal)                // goal management: edit a goal (revives the task)
 	s.handle(mux, "DELETE /api/tasks/{id}/goals/{gid}", perm.Authenticated, s.deleteGoal)             // goal management: hard-delete a goal (no revival)
-	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.listConstraints)           // constraint management: list this task's operation constraints
+	s.handle(mux, "GET /api/tasks/{id}/constraints", perm.Authenticated, s.masked(s.listConstraints)) // constraint management: list this task's operation constraints
 	s.handle(mux, "POST /api/tasks/{id}/constraints", perm.Authenticated, s.addConstraint)            // constraint management: add a constraint (planner not notified)
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
 	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
@@ -1018,15 +1027,15 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/companies/{id}/scope", perm.Authenticated, s.addCompanyScope)
 	s.handle(mux, "POST /api/companies/reattribute", perm.Authenticated, s.reattribute)
 
-	s.handle(mux, "GET /api/exploration/frontier", perm.Authenticated, s.frontier)
-	s.handle(mux, "GET /api/exploration/findings", perm.Authenticated, s.findings)
-	s.handle(mux, "GET /api/exploration/findings/groups", perm.Authenticated, s.findingGroups)
-	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.findingAssetTree)
+	s.handle(mux, "GET /api/exploration/frontier", perm.Authenticated, s.masked(s.frontier))
+	s.handle(mux, "GET /api/exploration/findings", perm.Authenticated, s.masked(s.findings))
+	s.handle(mux, "GET /api/exploration/findings/groups", perm.Authenticated, s.masked(s.findingGroups))
+	s.handle(mux, "GET /api/exploration/findings/asset-tree", perm.Authenticated, s.masked(s.findingAssetTree))
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
-	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
+	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.masked(s.findingsExport))
 	s.registerFindingTraffic(mux)
-	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
-	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
+	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.masked(s.getFinding))
+	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.masked(s.findingLineage))
 	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/retests", perm.Authenticated, s.listFindingRetests)
 	s.handle(mux, "GET /api/exploration/findings/retests/active", perm.Authenticated, s.listActiveFindingRetests)
@@ -1035,9 +1044,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/exploration/findings/bulk-status", perm.Authenticated, s.bulkPatchFindingStatus)
 	s.handle(mux, "POST /api/exploration/findings/bulk-report-state", perm.Authenticated, s.bulkPatchFindingReportState)
 	s.handle(mux, "DELETE /api/exploration/findings/{id}", perm.Authenticated, s.deleteFinding)
-	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.intents)
-	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.explorationGraph)
-	s.handle(mux, "GET /api/exploration/nodes", perm.Authenticated, s.explorationNodes)
+	s.handle(mux, "GET /api/exploration/intents", perm.Authenticated, s.masked(s.intents))
+	s.handle(mux, "GET /api/exploration/graph", perm.Authenticated, s.masked(s.explorationGraph))
+	s.handle(mux, "GET /api/exploration/nodes", perm.Authenticated, s.masked(s.explorationNodes))
 	s.handle(mux, "GET /api/exploration/activity", perm.Authenticated, s.activity)
 	s.handle(mux, "GET /api/exploration/activity/history", perm.Authenticated, s.activityHistory)
 	s.handle(mux, "GET /api/exploration/main-sessions", perm.Authenticated, s.mainSessions)
@@ -1047,6 +1056,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/tokens", perm.Authenticated, s.tokenStats)
 	s.handle(mux, "GET /api/exploration/agents", perm.Authenticated, s.workingAgents)
 	s.handle(mux, "GET /api/llm/answered", perm.Authenticated, s.answeredModel)
+	s.handle(mux, "GET /api/autoar/updates", perm.Admin, s.autoarUpdates)
 	s.handle(mux, "GET /api/tokens/daily", perm.Authenticated, s.tokenDailyStats)
 	s.handle(mux, "GET /api/tokens/conversations", perm.Authenticated, s.conversationTokens)
 	s.handle(mux, "GET /api/tokens/usage", perm.Authenticated, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
@@ -1098,8 +1108,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Admin, s.chatBridgeTest)
 	s.handle(mux, "POST /api/settings/web-search/test", perm.Admin, s.testWebSearch)
 	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Admin, s.testGlobalProxy)
-	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
-	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
+	s.handle(mux, "GET /api/report", perm.Authenticated, s.masked(s.getReport))
+	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.masked(s.searchChatMentions))
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
@@ -1487,9 +1497,9 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
-	// A task waiting for its start after a restart keeps waiting for it.
+	// A task waiting for its start after a restart, or for its goals, keeps waiting for it.
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		if _, pending := s.pendingResume.Load(t.ID); !pending {
+		if _, pending := s.pendingResume.Load(t.ID); !pending && s.resumeAdmissionMode(t) != "bootstrap" {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -2048,14 +2058,17 @@ type createTaskReq struct {
 	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-	// Credentials: test accounts declared at creation (#3). An empty password means
-	// "agent generates": the agent registers that account and records it back.
-	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	taskStartReq
 	// StartedBy and StartedByRole name the AutoAR user the task runs for. Read
 	// only from AutoAR itself (role service); for others it is the signed-in user.
 	StartedBy     string `json:"started_by,omitempty"`
 	StartedByRole string `json:"started_by_role,omitempty"`
+	// Workers is how many workers the task may have at once; 0 = the global setting.
+	Workers int `json:"workers,omitempty"`
 }
+
+// maxTaskWorkers bounds createTaskReq.Workers.
+const maxTaskWorkers = 20
 
 type taskCredentialReq struct {
 	Domain   string `json:"domain"`
@@ -2068,6 +2081,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	if req.Workers < 0 || req.Workers > maxTaskWorkers {
+		writeErr(w, 400, fmt.Sprintf("workers must be between 0 and %d", maxTaskWorkers))
 		return
 	}
 	by, err := starterFor(r, req.StartedBy, req.StartedByRole)
@@ -2139,7 +2156,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-		StartedBy: by.User, StartedByRole: by.Role,
+		StartedBy: by.User, StartedByRole: by.Role, Workers: req.Workers,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2158,19 +2175,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
-	// Task credentials (#3): rows land after the task row commits; a bad entry
-	// fails the whole request so the UI never shows a half-configured task.
-	if len(req.Credentials) > 0 {
-		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
-		for _, c := range req.Credentials {
-			if _, err := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
-				Domain: c.Domain, Username: c.Username, Password: c.Password,
-				Source: "user", Note: c.Note,
-			}); err != nil {
-				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
-				return
-			}
-		}
+	if err := s.prepareTask(t, req.taskStartReq); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.

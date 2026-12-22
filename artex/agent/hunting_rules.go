@@ -101,3 +101,20 @@ func huntRulesFor(role string) string {
 	}
 	return huntingRules
 }
+
+// workerRecordRules tell a worker what AutoAR copies out of a hunt besides the
+// findings. Without them the workers write facts only, and what was tested and
+// came back clean is lost to the next hunt.
+const workerRecordRules = `
+
+---
+Record for AutoAR (its Coverage and Found Secrets are filled from this):
+- Before you finish, call record_coverage once for every endpoint and bug class you really tested, also when nothing was wrong. surface = the full URL without query and with {id} for ids, e.g. https://app.example.com/api/orders/{id}. risk_area = one short class name: idor, bac, sqli, xss, ssrf, csrf, auth-bypass, business-logic, ... outcome = reported when you reported a finding there, no_issue_found when you tested it and it held (name the fact or traffic id in evidence), needs_follow_up when you could not finish. Never record what you did not test.
+- When the target leaks a key, token or password that is not one of the task's test accounts, store it with record_leaked_secret. Do not try it on any other host, and do not repeat its value in facts, findings or messages: name its location.`
+
+func workerRecordBlock() string {
+	if !huntingRulesOn.Load() {
+		return ""
+	}
+	return workerRecordRules
+}

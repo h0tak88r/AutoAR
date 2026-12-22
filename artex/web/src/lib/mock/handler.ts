@@ -1518,7 +1518,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "PUT") {
       if (typeof b.enabled !== "boolean" || typeof b.revision !== "string") throw new ApiError("Invalid settings", 400);
       if (current.enabled !== b.enabled) {
-        if (current.revision !== b.revision) throw new ApiError("Dreamer settings changed", 409);
+        if (current.revision !== b.revision) throw new ApiError("Brainstormer settings changed", 409);
         current = { enabled: b.enabled, revision: String(Number(current.revision) + 1) };
         mockDreamerSettings.set(seg[1], current);
       }

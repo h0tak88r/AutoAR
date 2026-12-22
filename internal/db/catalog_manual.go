@@ -56,6 +56,7 @@ type CatalogProgramRow struct {
 	Company string `json:"company"`
 	URL     string `json:"url"`
 	Domains int    `json:"domains"`
+	InScope int    `json:"-"` // how many of Domains are in scope; only the lists fill it in
 }
 
 // CatalogProgramsNamed returns every catalog program whose handle is handle
@@ -111,16 +112,17 @@ func catalogProgramsWhere(cond string, args ...any) ([]CatalogProgramRow, error)
 	}
 	var out []CatalogProgramRow
 	err = c.query(`SELECT p.id, p.source, p.handle, p.company, p.url,
-			(SELECT COUNT(*) FROM bbp_catalog_domains d WHERE d.program_id = p.id)
+			(SELECT COUNT(*) FROM bbp_catalog_domains d WHERE d.program_id = p.id),
+			(SELECT COUNT(*) FROM bbp_catalog_domains d WHERE d.program_id = p.id AND d.in_scope)
 		FROM bbp_catalog_programs p
 		WHERE `+cond+`
 		ORDER BY lower(p.company), lower(p.handle)`, func(r rowScanner) error {
 		var row CatalogProgramRow
-		var n int64
-		if err := r.Scan(&row.ID, &row.Source, &row.Handle, &row.Company, &row.URL, &n); err != nil {
+		var n, in int64
+		if err := r.Scan(&row.ID, &row.Source, &row.Handle, &row.Company, &row.URL, &n, &in); err != nil {
 			return err
 		}
-		row.Domains = int(n)
+		row.Domains, row.InScope = int(n), int(in)
 		out = append(out, row)
 		return nil
 	}, args...)

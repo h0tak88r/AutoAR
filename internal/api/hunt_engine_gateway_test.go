@@ -110,7 +110,7 @@ func TestHuntModelNotificationOncePerHour(t *testing.T) {
 func TestHuntModelSettings(t *testing.T) {
 	setupUsersTestDB(t)
 	t.Chdir(t.TempDir())
-	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv}
+	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv}
 	for _, k := range keys {
 		t.Setenv(k, "")
 		if !persistedEnvSet[k] || revealableEnvKey(k) {
@@ -138,6 +138,16 @@ func TestHuntModelSettings(t *testing.T) {
 	}
 	if p, b, _ := huntllm.Models(); p != "claude-sonnet-5" || b != huntllm.DefaultBrainstormModel {
 		t.Fatalf("models = %s %s", p, b)
+	}
+	for _, bad := range []string{"-1", "many", "1.5"} {
+		if code := post(`{"hunt_planner_max_calls":"` + bad + `"}`); code != http.StatusBadRequest {
+			t.Errorf("limit %q = %d, want 400", bad, code)
+		}
+	}
+	for v, want := range map[string]int{"0": 0, "30": 30, "": huntllm.DefaultPlanMaxCalls} {
+		if code := post(`{"hunt_planner_max_calls":"` + v + `"}`); code != http.StatusOK || huntllm.PlanMaxCalls() != want {
+			t.Errorf("limit %q = %d, %d", v, code, huntllm.PlanMaxCalls())
+		}
 	}
 	post(`{"hunt_planner_model":"default"}`)
 	if p, _, _ := huntllm.Models(); p != huntllm.DefaultPlannerModel {

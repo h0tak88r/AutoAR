@@ -640,7 +640,7 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
-		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
+		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv.forRun(ctx))
 	}
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -743,7 +743,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// there is no direct fallback.
 	var sbPolicy *sandbox.EgressPolicy
 	var policyFn func(context.Context) *sandbox.EgressPolicy
-	if agent.SandboxRequired() {
+	if agent.EgressEnforced() {
 		policyFn = func(callCtx context.Context) *sandbox.EgressPolicy {
 			if _, ok := agent.SandboxRunInfoFromContext(callCtx); ok {
 				return agent.SandboxEgressPolicy(callCtx)
@@ -1069,7 +1069,7 @@ func sandboxHTTPTransportVia(tr *http.Transport, policy func(context.Context) *s
 // chooseHTTPToolProxy, the one runHTTPTool checked.
 func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpToolProxy) (*http.Transport, bool) {
 	if tr, recorder := s.httpProxyTransport(proxy); tr != nil {
-		if intercept.GateOn(ctx) && !agent.SandboxRequired() && proxy.own != "" {
+		if intercept.GateOn(ctx) && !agent.EgressEnforced() && proxy.own != "" {
 			// The proxy hop is direct: the dial resolves and pins its addresses,
 			// so a proxy name that later answers another address is refused.
 			tr.DialContext = intercept.PinnedDialerDirect(key)

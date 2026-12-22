@@ -533,6 +533,11 @@ func apiListAnnouncements(c *gin.Context) {
 	}
 	f.Offset, _ = strconv.Atoi(c.Query("offset"))
 	f.Offset = max(f.Offset, 0)
+	newest, err := db.NewestAnnouncement() // before the list: "mark all read" must not cover what it does not show
+	if err != nil {
+		announcementsFail(c, err)
+		return
+	}
 	items, total, err := db.ListAnnouncements(f)
 	if err != nil {
 		announcementsFail(c, err)
@@ -554,14 +559,16 @@ func apiListAnnouncements(c *gin.Context) {
 	if programs == nil {
 		programs = []db.AnnouncementProgram{}
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "total": total, "unread": unread, "limit": f.Limit, "offset": f.Offset, "programs": programs})
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": total, "unread": unread, "limit": f.Limit, "offset": f.Offset, "programs": programs, "newest": newest})
 }
 
-// POST /api/announcements/read {"ids": [1, 2]} | {"all": true}
+// POST /api/announcements/read {"ids": [1, 2]} | {"all": true, "up_to": 7}
+// up_to is the list's "newest"; without it all means every one.
 func apiReadAnnouncements(c *gin.Context) {
 	var b struct {
-		IDs []int64 `json:"ids"`
-		All bool    `json:"all"`
+		IDs  []int64 `json:"ids"`
+		All  bool    `json:"all"`
+		UpTo int64   `json:"up_to"`
 	}
 	if err := c.ShouldBindJSON(&b); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
@@ -572,7 +579,7 @@ func apiReadAnnouncements(c *gin.Context) {
 		return
 	}
 	user := strings.TrimSpace(c.GetString("auth_sub"))
-	if err := db.MarkAnnouncementsRead(user, b.IDs, b.All); err != nil {
+	if err := db.MarkAnnouncementsRead(user, b.IDs, b.All, b.UpTo); err != nil {
 		announcementsFail(c, err)
 		return
 	}

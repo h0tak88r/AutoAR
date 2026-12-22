@@ -45,11 +45,13 @@ import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { isAdmin } from "@/lib/roles";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
 import type { TrafficExchange } from "@/lib/types";
@@ -98,6 +100,7 @@ const SORT_STORAGE_KEY = "traffic-sort";
 const STATUS_BUCKETS = ["2xx", "3xx", "4xx", "5xx"];
 
 export default function TrafficPage() {
+  const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(trafficPageReducer, undefined, createTrafficPageState);
   const { viewTab, filters, pagination, list, hostPicker, inspector, linking, deleteMode, harSummary, requests } =
     state;
@@ -648,17 +651,19 @@ export default function TrafficPage() {
             </Button>
             {/* Outline rather than a second destructive button: this one ignores every
             filter, so it must not look one mis-click away from "Delete this target". */}
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-              disabled={!traffic?.count || deleting}
-              title={traffic?.count ? t("Delete all traffic and compact storage") : t("No traffic records yet")}
-              onClick={() => dispatch({ type: "deleteRequested", mode: "all" })}
-            >
-              <EraserIcon className="size-3.5" />
-              {t("Purge all")}
-            </Button>
+            {admin && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={!traffic?.count || deleting}
+                title={traffic?.count ? t("Delete all traffic and compact storage") : t("No traffic records yet")}
+                onClick={() => dispatch({ type: "deleteRequested", mode: "all" })}
+              >
+                <EraserIcon className="size-3.5" />
+                {t("Purge all")}
+              </Button>
+            )}
             <div className="relative max-w-sm flex-1">
               <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input

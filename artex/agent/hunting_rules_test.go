@@ -31,6 +31,11 @@ func TestHuntingRulesInEveryHuntPrompt(t *testing.T) {
 			t.Errorf("%s does not hold the hunting rules exactly once", name)
 		}
 	}
+	for name, text := range prompts() {
+		if got := strings.Contains(text, workerRecordRules); got != (name == "worker") {
+			t.Errorf("%s: asked to record coverage = %v", name, got)
+		}
+	}
 	for name, own := range map[string]string{"goals": goalsHuntRules, "planner": plannerHuntRules, "worker": workerHuntRules} {
 		for prompt, text := range prompts() {
 			want := 0

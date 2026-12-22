@@ -460,7 +460,7 @@ func cachePrefixEnabled() bool {
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
 // segment (workerArtifactSpec(runDir)) without reordering any text:
-//   - staticPart  = body + huntRulesFor + untrustedContentTail + workerTrafficBlock
+//   - staticPart  = body + huntRulesFor + workerRecordBlock + untrustedContentTail + workerTrafficBlock
 //   - dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock
 //
 // Custom DB prompts that reference {{.Now}} remain volatile inside staticPart.
@@ -469,7 +469,7 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, d
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + huntRulesFor("worker") + untrustedContentTail(body) + workerTrafficBlock(caCert != "")
+	staticPart = body + huntRulesFor("worker") + workerRecordBlock() + untrustedContentTail(body) + workerTrafficBlock(caCert != "")
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
 	return staticPart, dynamicHead
 }
@@ -798,7 +798,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
+		BashEnv:    append(append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)), networkEnv(ctx)...),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;

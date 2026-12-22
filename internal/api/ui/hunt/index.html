@@ -466,9 +466,14 @@
   // (facts), Checks (the real coverage cells for its scope) and Findings (the
   // real findings linked to it by id). Findings and coverage are fetched from
   // their own stores — never copied into the graph.
-  let activeRun = null, autoTimer = null, boardTab = 'plan', checksView = 'run';
+  let activeRun = null, autoTimer = null, boardTab = 'plan', checksView = 'run', refreshing = 0;
   async function openRun(id) {
     activeRun = id; boardTab = 'plan';
+    // Nothing of the run before may stay: the buttons already act on this one.
+    $('#run-title').textContent = '—';
+    ['#run-meta', '#col-goal', '#col-intent', '#col-fact', '#graph-canvas', '#checks-table tbody', '#findings-table tbody'].forEach((s) => { $(s).innerHTML = ''; });
+    $('#btn-start').disabled = $('#btn-stop').disabled = true;
+    ['#btn-resume', '#op-banner'].forEach((s) => $(s).classList.add('hide'));
     setChecksView('run');
     $('#tab-run').classList.remove('hide');
     showBoard('plan');
@@ -502,8 +507,10 @@
     clearErr();
     const run = activeRun, view = checksView;
     const id = encodeURIComponent(run);
+    refreshing++;
     try {
       const d = await api('/runs/' + id);
+      if (run !== activeRun) return; // another run was opened meanwhile
       const r = d.run;
       const status = d.live ? 'running' : (r.status || 'pending');
       $('#run-title').textContent = r.target;
@@ -528,15 +535,17 @@
         api('/runs/' + id + '/coverage?view=' + view),
         api('/runs/' + id + '/findings'),
       ]);
-      if (run !== activeRun) return; // another run was opened meanwhile
+      if (run !== activeRun) return;
       renderOperatorBanner(operatorNeeded, g.nodes || []);
       renderPlan(g.nodes || []);
       renderGraph(g.nodes || [], g.edges || []);
       renderObservations(g.nodes || []);
       if (view === checksView) renderChecks(cov.coverage || []);
       renderFindings(fnd.findings || [], fnd.candidates || []);
-    } catch (e) { showErr(e.message); }
+    } catch (e) { if (run === activeRun) showErr(e.message); } finally { refreshing--; }
   }
+  // On a slow connection the next round waits for the one before.
+  function autoRefresh() { if (!refreshing) refreshRun(); }
 
   // ── shared model helpers ──
   const ROLE_ICONS = { goal: '\u{1F3AF}', intent: '\u{1F9E0}', fact: '\u26A1', finding: '\u{1F41B}', summary: '\u{1F4CB}', hint: '\u{1F4A1}' };
@@ -719,12 +728,14 @@
   $('#btn-resume').addEventListener('click', async () => { try { await api('/runs/' + encodeURIComponent(activeRun) + '/resume', { method: 'POST' }); refreshRun(); } catch (e) { showErr(e.message); } });
   function stopAuto() { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } $('#auto').checked = false; }
   $('#auto').addEventListener('change', (e) => {
-    if (e.target.checked) autoTimer = setInterval(refreshRun, 4000);
+    if (e.target.checked) autoTimer = setInterval(autoRefresh, 4000);
     else stopAuto();
   });
 
   // boot
-  show('runs');
+  // A notification links to one run: /ui/hunt?run=<id>.
+  const linkedRun = new URLSearchParams(location.search).get('run');
+  if (linkedRun) openRun(linkedRun); else show('runs');
 })();
 </script>
 </body>

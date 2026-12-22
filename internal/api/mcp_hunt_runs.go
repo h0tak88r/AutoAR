@@ -33,14 +33,16 @@ var mcpHuntRunsTool = mcpTool{
 		"goal":              strProp("what to achieve (action=create, AutoAR Hunt only; default: bugs with demonstrated impact)"),
 		"target":            strProp("target host or URL (action=create; required, but with AutoAR Hunt optional: empty = everything in scope)"),
 		"targets":           strArrProp("several targets (action=create, AutoAR Hunt only)"),
+		"test_account_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts the agents sign in with, ids from test_accounts action=list (action=create, AutoAR Hunt and the admin's token only; their passwords go to the AI models)"},
+		"blind":             boolProp("do not tell the agents what AutoAR already found or tested on the program (action=create, AutoAR Hunt only; default false)"),
 		"timeout_minutes":   intProp("time limit, 0=none (action=create, AutoAR Hunt only)"),
 		"program":           strProp("program handle (action=create; required with AutoAR Hunt)"),
 		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create; required with AutoAR Hunt)"),
 		"instructions":      strProp("hunt instructions for the planner (action=create)"),
 		"scope":             strProp("scope description or in-scope list (action=create)"),
-		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500)"),
+		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500; no effect with AutoAR Hunt, use timeout_minutes)"),
 		"goals":             strProp("JSON array of goal titles, e.g. [\"IDOR on /api/*\",\"auth bypass\"] (action=create)"),
-		"start":             boolProp("launch immediately after creation (action=create; default false)"),
+		"start":             boolProp("launch immediately after creation (action=create; default false; with AutoAR Hunt every hunt starts at once and false is refused)"),
 	}, "action"),
 }
 

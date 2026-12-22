@@ -73,7 +73,7 @@ const TABS = [
   { value: "overview", label: t("Overview") },
   { value: "graph", label: t("Exploration graph") },
   { value: "broadcast", label: t("Broadcast") },
-  { value: "dreamer", label: "Dreamer" },
+  { value: "dreamer", label: "Brainstormer" },
   { value: "findings", label: t("Findings") },
   { value: "retests", label: t("Retests") },
   { value: "assets", label: t("Test assets") },
@@ -619,11 +619,17 @@ function publishHeaderHeight(header: HTMLElement | null) {
   };
 }
 
+// Another hunt starts a new page: nothing of the one before may stay above buttons
+// that already act on the id in the address.
+function TaskDetail() {
+  return <TaskDetailInner key={useSearchParams().get("id") ?? ""} />;
+}
+
 // useSearchParams must sit under a Suspense boundary for static export.
 export default function TaskDetailPage() {
   return (
     <React.Suspense fallback={null}>
-      <TaskDetailInner />
+      <TaskDetail />
     </React.Suspense>
   );
 }

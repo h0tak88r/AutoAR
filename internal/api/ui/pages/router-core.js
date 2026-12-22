@@ -22,7 +22,8 @@
  return VIEW_PATHS[view] || '/ui';
  }
  function viewForPath(pathname) {
- const p = (String(pathname || '/').replace(/\/+$/, '')) || '/';
+ // Notifications, search and MCP answers link to /ui/<view>; it is the same page as /<view>.
+ const p = String(pathname || '/').replace(/\/+$/, '').replace(/^\/ui(?=\/)/, '') || '/';
  if (p === '/' || p === '/ui') return 'overview';
  if (p === '/hunts' || p.startsWith('/hunts/')) return 'hunt-engine';
  if (p === '/triage') return 'findings'; // AI Triage merged into Findings

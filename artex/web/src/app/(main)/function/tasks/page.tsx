@@ -961,7 +961,8 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead>{t("Name")}</TableHead>
-                    <TableHead>{t("Description")}</TableHead>
+                    {/* Left out on narrower screens, where it pushed the status out of view. */}
+                    <TableHead className="hidden 2xl:table-cell">{t("Description")}</TableHead>
                     <TableHead>{t("Goal")}</TableHead>
                     <SortableTaskHead
                       field="status"
@@ -992,7 +993,7 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead className="text-right">{t("Token")}</TableHead>
-                    <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+                    <TableHead className="right-0 z-10 bg-card sm:sticky text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
                       {t("Actions")}
                     </TableHead>
                   </TableRow>
@@ -1232,7 +1233,7 @@ const TaskRow = React.memo(function TaskRow({
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
       </TableCell>
-      <TableCell className="max-w-40 text-muted-foreground">
+      <TableCell className="hidden max-w-40 text-muted-foreground 2xl:table-cell">
         <Link
           href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
           className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1318,7 +1319,7 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      <TableCell className="right-0 z-10 bg-card sm:sticky text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
         <div className="flex items-center justify-end gap-0.5">
           <Button
             size="icon"
@@ -3225,6 +3226,33 @@ function CreateTaskSheet({
   const [programTask, dispatchProgram] = React.useReducer(programTaskReducer, initialProgramTaskState);
   const { role } = useCurrentUser();
   const router = useRouter();
+
+  // AutoAR's Programs page opens this page with a program: start the form with it.
+  React.useEffect(() => {
+    const url = new URL(window.location.href);
+    const platform = url.searchParams.get("platform");
+    const handle = url.searchParams.get("handle");
+    if (!platform || !handle) return;
+    url.searchParams.delete("platform");
+    url.searchParams.delete("handle");
+    window.history.replaceState(window.history.state, "", url);
+    api
+      .huntProgram(platform, handle)
+      .then((detail) => {
+        dispatchProgram({
+          type: "programChosen",
+          program: {
+            platform: detail.platform,
+            handle: detail.handle,
+            name: detail.name,
+            in_scope: detail.in_scope.length,
+            paused: false,
+          },
+        });
+        dispatch({ type: "openChanged", open: true });
+      })
+      .catch((e) => toast.error(t("Could not load the scope: {error}", { error: (e as Error).message })));
+  }, []);
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {

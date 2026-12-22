@@ -99,6 +99,7 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 type Engine struct {
 	statefulGuardOnce sync.Once
 	statefulGuard     *intercept.StatefulTargetGuard
+	scopeGuardProblem string // see Server.scopeGuardProblem
 	sandboxClient     SandboxClient
 	sandboxMode       string
 	sandboxDataDir    string
@@ -952,6 +953,14 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if e.scopeGuardProblem != "" {
+		log.Printf("[scope] refusing to start task %s: %s", t.ID, e.scopeGuardProblem)
+		e.paused.Store(t.ID, true)
+		if t.Store != nil {
+			_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: "Not started: " + e.scopeGuardProblem})
+		}
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
@@ -979,7 +988,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
 		})
 	}
-	workers := e.m.Workers()
+	workers := e.m.taskWorkers(t)
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -1089,6 +1098,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	// holds a tick that fires while a round runs; delivered when the round
 	// ends, it would start a second round at once (staleHeartbeat).
 	var lastRoundEnd time.Time
+	edgeSkipped := false // quiet mode dropped an edge since the last real round
 	recovery := time.NewTimer(time.Hour)
 	recovery.Stop()
 	defer recovery.Stop()
@@ -1204,7 +1214,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// workers are idle, plans for real.
 		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) {
 			t.drainTriggers()
+			edgeSkipped = true
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
+			return
+		}
+		if src == "heartbeat" && t.PlanQuietMode && idleHeartbeat(edgeSkipped, lastRoundEnd, interval, time.Now()) && e.quietSkipEdge(t) {
+			log.Printf("[planner] task %s quiet: nothing finished since the last round, heartbeat round skipped", t.ID)
 			return
 		}
 		if !e.beginTaskOperation(t.ID) {
@@ -1237,7 +1252,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
-		lastRoundEnd = time.Now()
+		lastRoundEnd, edgeSkipped = time.Now(), false
 		// A Resume during this round cleared the recovery state, and the
 		// round's failure may have written it back afterwards. The operator's
 		// reset wins: clear it again and plan once more.
@@ -1303,6 +1318,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 // planner) do not move lastRoundEnd, so they never swallow a heartbeat.
 func staleHeartbeat(tick, lastRoundEnd time.Time) bool {
 	return !lastRoundEnd.IsZero() && tick.Before(lastRoundEnd)
+}
+
+// idleHeartbeat reports whether a heartbeat comes too soon to be worth a round:
+// no worker has reported anything since the last round, which ended less than one
+// interval ago. The ticker does not follow the rounds, so without this a heartbeat
+// can repeat a round that has just ended. The next heartbeat always plans.
+func idleHeartbeat(edgeSkipped bool, lastRoundEnd time.Time, interval time.Duration, now time.Time) bool {
+	return !edgeSkipped && !lastRoundEnd.IsZero() && now.Sub(lastRoundEnd) < interval
 }
 
 // claimSweepLoop periodically returns this task's expired intent claims (no
@@ -1952,7 +1975,7 @@ func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {
 
 func (e *Engine) emitPollLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
 	q := "Repeated identical read-only polls detected (target state appears unchanged or waiting for an external reset). Please reset/restart the instance and reply with the new base URL or instructions to continue."
-	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID
 	act.Worker = workerName
@@ -1980,7 +2003,7 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 		subject = fmt.Sprintf("the %q tool call", ferr.Tool)
 	}
 	q := "Repeated identical failure detected: " + subject + " kept returning the same error for the same input, so retrying it again cannot change the outcome. Please reply with guidance to continue (skip that call, change approach, or confirm the intent is complete)."
-	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID
 	act.Worker = workerName
@@ -1998,7 +2021,7 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 
 func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
 	q := "Value sweep loop detected: repeated probes returned identical HTTP responses across different inputs and a gate_constant fact was recorded. Please verify target state or supply new credentials/instructions, or let the planner switch hypothesis class."
-	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID
 	act.Worker = workerName

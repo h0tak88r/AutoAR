@@ -5,7 +5,8 @@ import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { getToken, goToLogin } from "@/lib/auth";
+import { mayEnter } from "@/lib/api";
+import { goToLogin } from "@/lib/auth";
 import { isFramed } from "@/lib/autoar";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
@@ -30,12 +31,11 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  // Without a token, go to AutoAR's login. Nothing renders until this is settled,
+  // A signed-out visitor goes to AutoAR's login. Nothing renders until this is settled,
   // so no page (or its API calls) flashes for a signed-out visitor.
   const [authed, setAuthed] = React.useState(false);
   React.useEffect(() => {
-    if (getToken()) setAuthed(true);
-    else goToLogin();
+    void mayEnter().then((ok) => (ok ? setAuthed(true) : goToLogin()));
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";

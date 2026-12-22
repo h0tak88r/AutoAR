@@ -92,6 +92,7 @@ type mutationLease struct {
 	intentID   int64
 	acquiredAt time.Time
 	lastBeat   time.Time
+	lastChange time.Time // last changing call; see hunt_leases.go
 }
 
 // StatefulTargetGuard enforces two per-(task, host) safety invariants on
@@ -268,12 +269,12 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 
 	if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 		if entry.intentID == intentID {
-			entry.lastBeat = now
+			entry.lastBeat, entry.lastChange = now, now
 			g.leases[key] = entry
 			return true, buildLeaseStatus(chost, entry, now, ttl)
 		}
 		beatAge := nonNegDuration(now.Sub(entry.lastBeat))
-		if beatAge < ttl {
+		if entry.blocks(now, ttl) {
 			return false, buildLeaseStatus(chost, entry, now, ttl)
 		}
 		heldAge := nonNegDuration(now.Sub(entry.acquiredAt))
@@ -292,6 +293,7 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 		intentID:   intentID,
 		acquiredAt: now,
 		lastBeat:   now,
+		lastChange: now,
 	}
 	g.leases[key] = entry
 	return true, buildLeaseStatus(chost, entry, now, ttl)
@@ -331,8 +333,7 @@ func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts [
 		if !ok || entry.intentID == 0 || entry.intentID == intentID {
 			continue
 		}
-		beatAge := nonNegDuration(now.Sub(entry.lastBeat))
-		if beatAge < ttl {
+		if entry.blocks(now, ttl) {
 			return false, chost, buildLeaseStatus(chost, entry, now, ttl)
 		}
 	}
@@ -342,7 +343,7 @@ func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts [
 		key := taskID + "\x00" + chost
 		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 			if entry.intentID == intentID {
-				entry.lastBeat = now
+				entry.lastBeat, entry.lastChange = now, now
 				g.leases[key] = entry
 				last = buildLeaseStatus(chost, entry, now, ttl)
 				continue
@@ -363,6 +364,7 @@ func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts [
 			intentID:   intentID,
 			acquiredAt: now,
 			lastBeat:   now,
+			lastChange: now,
 		}
 		g.leases[key] = entry
 		last = buildLeaseStatus(chost, entry, now, ttl)
@@ -550,7 +552,11 @@ func (g *StatefulTargetGuard) LeaseStatuses(taskID, hostFilter string) []LeaseSt
 		if filter != "" && host != filter {
 			continue
 		}
-		out = append(out, buildLeaseStatus(host, entry, now, ttl))
+		st := buildLeaseStatus(host, entry, now, ttl)
+		if !st.Stale && !entry.blocks(now, ttl) {
+			continue // its holder is at work but changes nothing any more
+		}
+		out = append(out, st)
 	}
 	g.mu.Unlock()
 	slices.SortFunc(out, func(a, b LeaseStatus) int {
@@ -641,8 +647,8 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 	}
 
 	if explicitMethod != "" {
-		mutating = isMutatingHTTPMethod(explicitMethod)
-		return hosts, mutating
+		asks := huntLeases.Load() && strings.EqualFold(explicitMethod, "POST") && askingPathRe.MatchString(renderedText)
+		return hosts, isMutatingHTTPMethod(explicitMethod) && !asks
 	}
 
 	switch toolName {
@@ -657,10 +663,7 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		if text == "" && len(input) > 0 {
 			text = string(input)
 		}
-		mutating = mutatingMethodFlagRe.MatchString(text) ||
-			mutatingBodyFlagRe.MatchString(text) ||
-			curlAttachedBodyRe.MatchString(text) ||
-			mutatingScriptCallRe.MatchString(text)
+		mutating = changesSomething(text) && !(huntLeases.Load() && onlyAsks(text))
 	}
 	return hosts, mutating
 }
@@ -686,7 +689,11 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, hosts, actor.IntentID); !acquired {
+	acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, hosts, actor.IntentID)
+	if !acquired && huntLeases.Load() {
+		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts)
+	}
+	if !acquired {
 		return fmt.Errorf(
 			"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
 				"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
@@ -709,6 +716,9 @@ func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.Raw
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
+	if mutating {
+		g.changed(actor.TaskID, hosts, actor.IntentID) // the change ended now
+	}
 	if mutating || len(hosts) == 0 {
 		return
 	}

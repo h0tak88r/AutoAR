@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -105,9 +108,11 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	intent := insertNode(t, m, runningID, "intent", "running", "")
+	timedOut, timedOutID := resumeTestTask(t, m)
+	timedOutIntent := insertNode(t, m, timedOutID, "intent", "running", "")
 
 	// Claimed a moment before the crash: the claim itself has not expired.
-	if _, err := m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now(), unclaim_token='dead' WHERE id=$1`, intent); err != nil {
+	if _, err := m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now(), unclaim_token='dead' WHERE id IN ($1,$2)`, intent, timedOutIntent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,6 +125,8 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 	if _, err := s.applyTaskControl(task, "pause"); err != nil {
 		t.Fatal(err)
 	}
+	ended, _ := m.Task(timedOut.ID) // its deadline passed while the server was down
+	ended.updateLifecycle(func(state *taskLifecycleState) { state.Status = "timeout" })
 	if !waitStarted(s, running.ID, 5*time.Second) {
 		t.Fatal("the running task did not resume")
 	}
@@ -128,6 +135,9 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 		t.Fatalf("intent of the dead process is %q (%v), want open", state, err)
 	}
 	s.resumeWG.Wait()
+	if err := m.pg.QueryRow(`SELECT state FROM exploration_nodes WHERE id=$1`, timedOutIntent).Scan(&state); err != nil || state != "open" || s.engine.Started(timedOut.ID) {
+		t.Fatalf("finished task: intent is %q (%v), started %v; want open and not started", state, err, s.engine.Started(timedOut.ID))
+	}
 	for name, id := range map[string]string{"paused before the restart": paused.ID, "paused while it waited": pausedInWait.ID} {
 		got, _ := m.Task(id)
 		if state := got.lifecycleSnapshot(); !state.Paused || state.PauseReason != "" || !s.engine.IsPaused(id) {
@@ -306,5 +316,92 @@ func TestDreamerUsesItsAgentsProfile(t *testing.T) {
 	}
 	if got := profile(); got != bound {
 		t.Fatalf("bound: profile %d, want %d", got, bound)
+	}
+}
+
+// A task paused while its goals were worked out has none after a restart, which
+// must not read as "all goals met" once a person resumes it.
+func TestResumeAfterARestartWaitsForTheGoals(t *testing.T) {
+	m, boot := autoarResumeServer(t)
+	asked, release := make(chan struct{}, 16), make(chan struct{})
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		asked <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer model.Close()
+	defer close(release)
+	var profile int64
+	if err := m.pg.QueryRow(`INSERT INTO llm_profiles(name,format,model,base_url,api_key) VALUES ('goals-test','openai','m',$1,'k') RETURNING id`, model.URL).Scan(&profile); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, profile) })
+	task, err := m.CreateTaskWithOptions("paused before its goals", "goal", db.TaskCreateOptions{LLMProfileIDs: []int64{profile}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
+	if err := m.ApplyTaskPause(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	s, stop := boot()
+	defer stop()
+	s.autoar = testAutoARMode(model.URL)
+	s.taskAgents, s.provByProfile = map[string]*taskAgentBundle{}, map[int64]*provEntry{}
+	planner, worker := new(agent.Planner), new(agent.Worker)
+	s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) { return planner, worker })
+
+	got, _ := m.Task(task.ID)
+	if _, err := s.applyTaskControl(got, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the goals were not asked for")
+	}
+	time.Sleep(s.engine.debounce + time.Second)
+	if status := m.TaskStatus(task.ID); status != "running" {
+		t.Fatalf("status %q while the goals are worked out, want running", status)
+	}
+}
+
+// A task the queue starts is running like one that never waited: the
+// brainstormer works on running tasks only.
+func TestQueuedTaskStartsAsRunning(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	t.Cleanup(restoreConcurrencySetting(t, m))
+	if err := m.SetConcurrency(true, 1); err != nil {
+		t.Fatal(err)
+	}
+	s := newAdmissionTestServer(m, nil)
+	var tasks []*Task
+	for range 2 {
+		task, err := m.CreateTask("queue", "goal", nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := strconv.ParseInt(task.ID, 10, 64)
+		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
+		tasks = append(tasks, task)
+	}
+	if queued, err := s.admitTask(tasks[1], "resume"); err != nil || !queued {
+		t.Fatalf("queued %v (%v), want it to wait", queued, err)
+	}
+	if err := m.SetTaskStatus(tasks[0].ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	s.reconcileConcurrency()
+	if state := tasks[1].lifecycleSnapshot(); state.Queued || state.Status != "running" {
+		t.Fatalf("after the queue started it: queued %v, status %q", state.Queued, state.Status)
 	}
 }

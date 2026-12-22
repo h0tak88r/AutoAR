@@ -209,7 +209,7 @@ export function FindingsTable({
 
   return (
     /* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only. */
-    <Table className="min-w-[68rem] table-fixed">
+    <Table className="min-w-[80rem] table-fixed">
       <TableHeader>
         <TableRow>
           <TableHead className="w-8">
@@ -359,7 +359,7 @@ export function FindingsTable({
                       className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
                       title={f.task_description}
                     >
-                      <span className="truncate">{f.task_description}</span>
+                      <span className="truncate">{f.task_name || f.task_description || `#${f.task_id}`}</span>
                       <ArrowUpRightIcon className="size-3 shrink-0" />
                     </Link>
                   ) : (

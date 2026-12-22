@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
@@ -235,7 +236,9 @@ type sandboxBashTool struct {
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
-		return t.CoreTool.Call(ctx, input, tc)
+		start := time.Now()
+		res, err := t.CoreTool.Call(ctx, input, tc)
+		return noteRefusals(ctx, start, res), err
 	}
 	var in struct {
 		Command   string `json:"command"`
@@ -302,8 +305,11 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
 // WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
 // of the run, or, when they do not parse or the run carries none, a policy that
-// allows nothing.
+// allows nothing. With the scope guard on it is the guard's policy.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
+	if g := networkGuard.Load(); g != nil {
+		return g.Policy(ctx)
+	}
 	info, _ := SandboxRunInfoFromContext(ctx)
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
@@ -543,7 +549,7 @@ type sandboxScopeWebFetchTool struct {
 }
 
 func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	if SandboxRequired() {
+	if EgressEnforced() {
 		var in struct {
 			URL string `json:"url"`
 		}

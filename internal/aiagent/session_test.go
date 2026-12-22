@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,4 +165,19 @@ func TestPlatformWatchSeesFullOutput(t *testing.T) {
 		t.Fatalf("tool log changed shape: %+v", log)
 	}
 	Cleanup("watch-test")
+}
+
+// A command that prints without end (yes, cat /dev/zero) runs until its time
+// limit; only what the model gets to read is kept.
+func TestBashOutputIsBounded(t *testing.T) {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	out := runBash(context.Background(), t.TempDir(), "echo first; yes | head -c 50000000; echo end >&2")
+	runtime.ReadMemStats(&after)
+	if !strings.HasPrefix(out, "first\ny\ny") || len(out) > outputCap+100 || !strings.Contains(out, "truncated") {
+		t.Errorf("%d bytes: %.40q", len(out), out)
+	}
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 10 {
+		t.Errorf("50 MB of output took %d MB of memory", mb)
+	}
 }

@@ -34,7 +34,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	disableDirect := gated
 	checkRedirect := intercept.RedirectCheck("WebFetch")
 	var policyFn func(context.Context) *sandbox.EgressPolicy
-	if SandboxRequired() {
+	if EgressEnforced() {
 		policyFn = func(callCtx context.Context) *sandbox.EgressPolicy {
 			if _, ok := SandboxRunInfoFromContext(callCtx); ok {
 				return SandboxEgressPolicy(callCtx)
@@ -48,7 +48,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect})
 	var wrapped actool.CoreTool = governedFetch{webFetch}
-	if SandboxRequired() {
+	if EgressEnforced() {
 		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policyFn: policyFn}
 	}
 	return append(tools[:len(tools):len(tools)], wrapped)

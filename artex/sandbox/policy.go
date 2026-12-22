@@ -159,6 +159,106 @@ type EgressPolicy struct {
 	denyDomains []DenyRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
+
+	// Set by the scope guard (package scopeguard), nil elsewhere.
+	//
+	// ExactDomains are names allowed without their sub-domains, unlike Domains.
+	ExactDomains map[string]bool
+	// Approved are single hosts an operator let through for this run. They open
+	// neither a blocked host nor a private address.
+	Approved []HostPort
+	// BlockedHost reports a block rule that is not a DenyRule kind (a URL rule).
+	BlockedHost func(host string, port int) (reason string, blocked bool)
+	// BlockedURL reports a block rule for one full address.
+	BlockedURL func(rawURL string) (reason string, blocked bool)
+}
+
+// HostPort is a host an operator approved; port 0 covers every port.
+type HostPort struct {
+	Host string
+	Port int
+}
+
+// AnyPort asks about a host without naming a port, as a DNS lookup does.
+const AnyPort = -1
+
+func (p *EgressPolicy) approved(host string, port int) bool {
+	h := toLowerFast(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	for _, a := range p.Approved {
+		if a.Host == h && (a.Port == 0 || port == AnyPort || a.Port == port) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *EgressPolicy) blockedHost(host string, port int) error {
+	if p.BlockedHost == nil {
+		return nil
+	}
+	if reason, hit := p.BlockedHost(host, port); hit {
+		return fmt.Errorf("egress denied: %q is %s", host, reason)
+	}
+	return nil
+}
+
+// CheckName decides on host:port without resolving a name. Port is AnyPort when
+// it is not known.
+func (p *EgressPolicy) CheckName(ctx context.Context, host string, port int) error {
+	cur, err := p.current(ctx)
+	if err != nil {
+		return err
+	}
+	h := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(host), "]"), "[")
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return cur.checkLiteral(addr.Unmap(), port)
+	}
+	return cur.checkDomain(h, port)
+}
+
+// AddrAllowed reports whether an allowed name may be reached at addr: a public
+// address, or one a scope CIDR names, that no block rule covers.
+func (p *EgressPolicy) AddrAllowed(raw netip.Addr) bool {
+	addr := raw.Unmap()
+	if managementnet.Contains(addr) || p.inNever(addr) {
+		return false
+	}
+	if _, hit := p.deniedAddr(addr); hit {
+		return false
+	}
+	return (raw.Zone() == "" && p.ipInScopeCIDR(addr)) || !isDefaultDeniedAddr(raw)
+}
+
+// checkLiteral allows a literal address only when a scope CIDR names it or an
+// operator approved it.
+func (p *EgressPolicy) checkLiteral(addr netip.Addr, port int) error {
+	if managementnet.Contains(addr) {
+		return errManagementNetwork
+	}
+	if r, hit := p.deniedAddr(addr); hit {
+		return fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+	}
+	if err := p.blockedHost(addr.String(), port); err != nil {
+		return err
+	}
+	if p.ipInScopeCIDR(addr) || (p.approved(addr.String(), port) && !isDefaultDeniedAddr(addr) && !p.inNever(addr)) {
+		return nil
+	}
+	return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+}
+
+// checkDomain checks a name: a block rule wins over any allowlist entry.
+func (p *EgressPolicy) checkDomain(h string, port int) error {
+	if r, hit := p.deniedDomain(h); hit {
+		return fmt.Errorf("egress denied: domain %q is %s", h, denyReason(r))
+	}
+	if err := p.blockedHost(h, port); err != nil {
+		return err
+	}
+	if !p.domainAllowed(h) && !p.approved(h, port) {
+		return fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
+	}
+	return nil
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -180,15 +280,9 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if _, hit := p.deniedAddr(addr); hit {
-			return false
-		}
-		return p.ipInScopeCIDR(addr)
+		return p.checkLiteral(addr.Unmap(), AnyPort) == nil
 	}
-	if _, hit := p.deniedDomain(host); hit {
-		return false
-	}
-	return p.domainAllowed(host)
+	return p.checkDomain(host, AnyPort) == nil
 }
 
 // DenyRule is one block rule carried into the sandbox egress policy. Kinds are
@@ -470,6 +564,9 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	if p.ExactDomains[h] {
+		return true
+	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
 		for rem := h; ; {
 			if _, ok := p.domainSet[rem]; ok {
@@ -500,10 +597,7 @@ func (p *EgressPolicy) AllowsDomain(host string) bool {
 	if err != nil {
 		return false
 	}
-	if _, hit := current.deniedDomain(host); hit {
-		return false
-	}
-	return current.domainAllowed(host)
+	return current.checkDomain(host, AnyPort) == nil
 }
 
 // Refresh only scope; preserve caller-owned transport and hard-deny constraints.
@@ -662,12 +756,26 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 // rules, and returns the pinned IP address to dial directly (zero rebinding window).
 // On dual-stack hosts it prefers an allowed IPv4 address over IPv6.
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
+	return p.resolveAndCheck(ctx, host, AnyPort)
+}
+
+// ResolveAndCheckPort is ResolveAndCheck for a connection to host:port.
+func (p *EgressPolicy) ResolveAndCheckPort(ctx context.Context, host string, port int) (netip.Addr, error) {
+	return p.resolveAndCheck(ctx, host, port)
+}
+
+// Lookup resolves host the way ResolveAndCheck does, without checking it.
+func (p *EgressPolicy) Lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	return p.resolve(ctx, host)
+}
+
+func (p *EgressPolicy) resolveAndCheck(ctx context.Context, host string, port int) (netip.Addr, error) {
 	if p.Reload != nil {
 		current, err := p.current(ctx)
 		if err != nil {
 			return netip.Addr{}, err
 		}
-		return current.ResolveAndCheck(ctx, host)
+		return current.resolveAndCheck(ctx, host, port)
 	}
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
@@ -679,24 +787,11 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	// explicitly in ARTEX_SCOPE_CIDRS.
 	if addr, err := netip.ParseAddr(h); err == nil {
 		addr = addr.Unmap()
-		if managementnet.Contains(addr) {
-			return addr, errManagementNetwork
-		}
-		if r, hit := p.deniedAddr(addr); hit {
-			return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
-		}
-		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
-		}
-		return addr, nil
+		return addr, p.checkLiteral(addr, port)
 	}
 
-	// Domain target: a block rule wins over any allowlist entry.
-	if r, hit := p.deniedDomain(h); hit {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is %s", h, denyReason(r))
-	}
-	if !p.domainAllowed(h) {
-		return netip.Addr{}, fmt.Errorf("egress denied: domain %q is not in task scope%s", h, egressScopeHint)
+	if err := p.checkDomain(h, port); err != nil {
+		return netip.Addr{}, err
 	}
 
 	addrs, err := p.resolve(ctx, h)
@@ -751,7 +846,7 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		p.logDecision(host, port, "", protocol, "deny", 0)
 		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
 	}
-	addr, err := p.ResolveAndCheck(ctx, host)
+	addr, err := p.resolveAndCheck(ctx, host, port)
 	if err != nil {
 		ipStr := ""
 		if addr.IsValid() {
@@ -838,23 +933,10 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	// Literal IP target: blocked by a deny rule, otherwise allowed ONLY if
 	// explicitly in ScopeCIDRs.
 	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		if managementnet.Contains(addr) {
-			return errManagementNetwork
-		}
-		if r, hit := p.deniedAddr(addr); hit {
-			return fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
-		}
-		if !p.ipInScopeCIDR(addr) {
-			return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
-		}
-		return nil
+		return p.checkLiteral(addr.Unmap(), urlPort(u))
 	}
-	if r, hit := p.deniedDomain(host); hit {
-		return fmt.Errorf("egress denied: domain %q is %s", host, denyReason(r))
-	}
-	if !p.domainAllowed(host) {
-		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)
+	if err := p.checkDomain(host, urlPort(u)); err != nil {
+		return err
 	}
 	addrs, err := p.resolve(ctx, host)
 	if err != nil {
@@ -877,4 +959,16 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 		}
 	}
 	return nil
+}
+
+// urlPort is the port a request for u goes to.
+func urlPort(u *url.URL) int {
+	if n, err := strconv.Atoi(u.Port()); err == nil {
+		return n
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return 443
+	}
+	return 80
 }

@@ -70,8 +70,10 @@ type Task struct {
 	// before the task is published, never changed.
 	StartedBy     string `json:"started_by,omitempty"`
 	StartedByRole string `json:"started_by_role,omitempty"`
-	PauseReason   string `json:"pause_reason,omitempty"` // why the engine paused the task itself; "" when a person did
-	Status        string `json:"status"`                 // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
+	// WorkerCount is how many workers it may have at once; 0 = the global setting.
+	WorkerCount int    `json:"workers,omitempty"`
+	PauseReason string `json:"pause_reason,omitempty"` // why the engine paused the task itself; "" when a person did
+	Status      string `json:"status"`                 // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
@@ -448,6 +450,14 @@ func (m *Manager) Workers() int {
 	return n
 }
 
+// taskWorkers is how many workers t may have at once: its own number, else the setting.
+func (m *Manager) taskWorkers(t *Task) int {
+	if t.WorkerCount > 0 {
+		return t.WorkerCount
+	}
+	return m.Workers()
+}
+
 // SetWorkers persists the concurrent work-agent count. Values <=0 are rejected.
 func (m *Manager) SetWorkers(n int) error {
 	if n <= 0 {
@@ -648,7 +658,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
 	// HTTP tools do, instead of the recording proxy that has no destination check.
 	m.enrich.SetSandboxPolicy(func(ctx context.Context) *sandbox.EgressPolicy {
-		if !agent.SandboxRequired() {
+		if !agent.EgressEnforced() {
 			return nil
 		}
 		return agent.SandboxEgressPolicy(ctx)
@@ -1238,6 +1248,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
 		StartedBy:           pt.StartedBy,
 		StartedByRole:       pt.StartedByRole,
+		WorkerCount:         pt.Workers,
 		PauseReason:         pt.PauseReason,
 		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),

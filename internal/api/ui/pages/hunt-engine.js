@@ -289,7 +289,7 @@
     const s = fresh ? status : await loadStatus();
     if (mine !== opening || !active()) return;
     if (!s) fail('The hunt engine could not be checked', 'AutoAR did not answer. Check your connection and try again.');
-    else if (!s.enabled) fail('The hunt engine is not set up', 'No hunt engine is configured on this server.');
+    else if (!s.enabled) fail('The hunt engine is not set up', s.error || 'No hunt engine is configured on this server.');
     else if (!s.reachable) fail('The hunt engine is not running', s.error || 'It did not answer.');
     else load(pathFromURL());
   }

@@ -1,11 +1,13 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -30,6 +32,9 @@ type modelCaller struct {
 	Task  string // task id, "" outside a task
 	Agent string // agent key
 	Role  string // role of the person who started the work
+	// PlanCalls is how many calls of this task's planning Claude has answered, -1
+	// when the call is not part of it. AutoAR limits them for each task.
+	PlanCalls int
 }
 
 type (
@@ -72,7 +77,41 @@ func (s *Server) taskModelCaller(ctx context.Context, taskID, agentKey string) c
 	if st, ok := starterFromContext(ctx); ok && st.Role != "" {
 		role = st.Role
 	}
-	return withModelCaller(ctx, modelCaller{Task: taskID, Agent: agentKey, Role: role})
+	return withModelCaller(ctx, modelCaller{Task: taskID, Agent: agentKey, Role: role, PlanCalls: s.planCalls(ctx, taskID, agentKey, role)})
+}
+
+// planCalls is modelCaller.PlanCalls for a call of agentKey. Only an admin's
+// tasks plan on the Claude plan.
+func (s *Server) planCalls(ctx context.Context, taskID, agentKey, role string) int {
+	if role != roleAdmin || !slices.Contains([]string{"goals", "planner", "dreamer"}, agentKey) || s.m == nil || s.m.PG() == nil {
+		return -1
+	}
+	n, err := s.m.PG().PlanCalls(ctx, taskID)
+	if err != nil {
+		log.Printf("[autoar] task %s: its planning calls could not be counted: %v", taskID, err)
+		return -1
+	}
+	return n
+}
+
+// notePlanLimit writes into the task that AutoAR's limit on planning calls was
+// reached, once for each limit.
+func (s *Server) notePlanLimit(req *http.Request, res *http.Response) {
+	if s.autoar == nil || res == nil || s.engine == nil || s.m == nil || !s.autoar.trusts(req.URL) {
+		return
+	}
+	limit, err := strconv.Atoi(res.Header.Get("X-Autoar-Plan-Limit"))
+	c, _ := req.Context().Value(modelCallerKey{}).(modelCaller)
+	if err != nil || c.Task == "" {
+		return
+	}
+	if old, noted := s.autoar.planLimits.Swap(c.Task, limit); noted && old == limit {
+		return
+	}
+	if t, ok := s.m.Task(c.Task); ok && t.Store != nil {
+		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: fmt.Sprintf(
+			"This hunt has used its %d planning calls on the Claude plan. The worker model plans from here on. An admin can change the limit in Settings, under AI Providers.", limit)})
+	}
 }
 
 // chatModelCaller names the model calls of a chat turn outside a task.
@@ -81,7 +120,7 @@ func (s *Server) chatModelCaller(ctx context.Context, agentKey string) context.C
 		return ctx
 	}
 	st, _ := starterFromContext(ctx)
-	return withModelCaller(ctx, modelCaller{Agent: agentKey, Role: st.Role})
+	return withModelCaller(ctx, modelCaller{Agent: agentKey, Role: st.Role, PlanCalls: -1})
 }
 
 // toolModelCaller names a model call made while a tool call is checked: it
@@ -142,6 +181,9 @@ func (a *autoarMode) modelRequest(req *http.Request) *http.Request {
 	req.Header.Set("X-Autoar-Task", c.Task)
 	req.Header.Set("X-Autoar-Agent", c.Agent)
 	req.Header.Set("X-Autoar-Started-By-Role", role)
+	if c.PlanCalls >= 0 {
+		req.Header.Set("X-Autoar-Plan-Calls", strconv.Itoa(c.PlanCalls))
+	}
 	return req
 }
 
@@ -327,6 +369,86 @@ func (s *Server) writeMasked(w http.ResponseWriter, r *http.Request, taskID stri
 		return
 	}
 	writeJSON(w, 200, m.json(raw))
+}
+
+// masked hides the passwords of test accounts from members in everything h
+// answers: agents quote their requests in findings, facts and reports. Not for
+// streams, because it holds the answer back until h is done.
+func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		taskID := r.URL.Query().Get("task")
+		if strings.HasPrefix(r.URL.Path, "/api/tasks/") {
+			taskID = r.PathValue("id")
+		}
+		m := s.secretMasker(r, taskID)
+		if m == nil {
+			h(w, r)
+			return
+		}
+		r.Header.Del("Range") // the parts of a masked answer are elsewhere
+		held := &heldResponse{ResponseWriter: w, code: http.StatusOK}
+		h(held, r)
+		body, kind := held.body.Bytes(), w.Header().Get("Content-Type")
+		switch {
+		case strings.HasPrefix(kind, "application/json"):
+			body = m.json(body)
+		case strings.HasPrefix(kind, "application/zip"):
+			var err error
+			if body, err = m.zip(body); err != nil {
+				w.Header().Del("Content-Disposition")
+				w.Header().Del("Content-Length")
+				writeErr(w, 500, err.Error())
+				return
+			}
+		default:
+			body = []byte(m.Replace(string(body)))
+		}
+		w.Header().Del("Content-Length")
+		w.WriteHeader(held.code)
+		_, _ = w.Write(body)
+	}
+}
+
+// heldResponse keeps the answer of a handler instead of sending it.
+type heldResponse struct {
+	http.ResponseWriter
+	code int
+	body bytes.Buffer
+}
+
+func (h *heldResponse) WriteHeader(code int)        { h.code = code }
+func (h *heldResponse) Write(p []byte) (int, error) { return h.body.Write(p) }
+
+// zip returns the archive raw with the secrets in its files masked.
+func (m *textMasker) zip(raw []byte) ([]byte, error) {
+	in, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	out := zip.NewWriter(&buf)
+	for _, f := range in.File {
+		r, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		text, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			return nil, err
+		}
+		w, err := out.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Deflate, Modified: f.Modified})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := io.WriteString(w, m.Replace(string(text))); err != nil {
+			return nil, err
+		}
+	}
+	if err := out.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 const secretMask = "[hidden]"

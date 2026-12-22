@@ -936,7 +936,11 @@ export const api = {
       .catch(() => [] as ConvTokenSummary[]),
   // The agents that work on a task right now, and the task's status.
   workingAgents: (task: string) =>
-    get<WorkingAgents>(`/exploration/agents${tq(task)}`).then((r) => ({ ...r, agents: arr(r.agents) })),
+    // The page asks every few seconds and waits for each answer, so a dead connection must end by itself.
+    http<WorkingAgents>(`/exploration/agents${tq(task)}`, { signal: AbortSignal.timeout(15_000) }).then((r) => ({
+      ...r,
+      agents: arr(r.agents),
+    })),
   explorationGraph: (task?: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`),
   // Broadcast board: exploration nodes paginated by creation order on the server (newest first by default).
   explorationNodes: (task: string, query: ExplorationNodeQuery = {}) => {
@@ -1727,3 +1731,15 @@ export const api = {
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
 };
+
+// mayEnter tells whether the pages may open: with a token, or without one when
+// AutoAR runs without a login. The server checks every request itself.
+export async function mayEnter(): Promise<boolean> {
+  if (getToken()) return true;
+  try {
+    await api.me();
+    return true;
+  } catch {
+    return false;
+  }
+}
