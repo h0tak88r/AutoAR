@@ -3226,6 +3226,33 @@ function CreateTaskSheet({
   const { role } = useCurrentUser();
   const router = useRouter();
 
+  // AutoAR's Programs page opens this page with a program: start the form with it.
+  React.useEffect(() => {
+    const url = new URL(window.location.href);
+    const platform = url.searchParams.get("platform");
+    const handle = url.searchParams.get("handle");
+    if (!platform || !handle) return;
+    url.searchParams.delete("platform");
+    url.searchParams.delete("handle");
+    window.history.replaceState(window.history.state, "", url);
+    api
+      .huntProgram(platform, handle)
+      .then((detail) => {
+        dispatchProgram({
+          type: "programChosen",
+          program: {
+            platform: detail.platform,
+            handle: detail.handle,
+            name: detail.name,
+            in_scope: detail.in_scope.length,
+            paused: false,
+          },
+        });
+        dispatch({ type: "openChanged", open: true });
+      })
+      .catch((e) => toast.error(t("Could not load the scope: {error}", { error: (e as Error).message })));
+  }, []);
+
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
     api

@@ -43,7 +43,37 @@ func apiHuntEngineProgram(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"platform": p.id.Platform, "handle": p.id.Handle, "name": p.Name, "url": p.URL,
-		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "policy_notes": p.Notes})
+		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "policy_notes": p.Notes,
+		"hunts": p.hunts(c.Request.Context())})
+}
+
+// hunts lists the engine's tasks for the program, as far as they still exist.
+func (p *huntProgram) hunts(ctx context.Context) []gin.H {
+	out := []gin.H{}
+	mine, err := db.HuntEngineTasksOf(p.id.Platform, p.id.Handle)
+	if err != nil || len(mine) == 0 {
+		return out
+	}
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, huntStatusTimeout)
+	defer cancel()
+	var list struct {
+		Tasks []huntEngineTask `json:"tasks"`
+	}
+	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks", nil, &list); err != nil {
+		return out
+	}
+	for _, m := range mine {
+		for _, t := range list.Tasks {
+			if t.ID == strconv.FormatInt(m.TaskID, 10) {
+				out = append(out, gin.H{"id": t.ID, "name": t.Name, "status": t.state(), "path": huntTaskPath(t.ID)})
+			}
+		}
+	}
+	return out
 }
 
 // apiHuntEngineTestAccounts lists the saved test accounts of a program, never a

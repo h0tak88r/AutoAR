@@ -1238,6 +1238,25 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	if isErr || len(e.created) != 1 || e.created[0]["_role"] != "admin" || !strings.Contains(e.created[0]["goal"].(string), "IDOR") {
 		t.Fatalf("create: %s", text)
 	}
+	acc := huntTestAccount(t, "app.acme.example", "acme")
+	args := map[string]any{"action": "create", "program": "acme", "platform": "h1"}
+	if text, isErr := call(tok, args); isErr || !strings.Contains(text, "1 test account(s) are saved") {
+		t.Errorf("create without accounts: %s", text)
+	}
+	args["test_account_ids"] = []any{acc}
+	text, isErr = call(tok, args)
+	last := e.tasks[len(e.tasks)-1]["id"].(string)
+	if creds := e.posts[last+"/credentials"]; isErr || strings.Contains(text, "are saved") || len(creds) != 1 || creds[0]["username"] != "tester1" {
+		t.Errorf("create with accounts: %s, sent %v", text, creds)
+	}
+	if text, isErr := call(member, args); !isErr {
+		t.Errorf("a member used the admin's test accounts: %s", text)
+	}
+	if _, out, _ := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil); len(out["hunts"].([]any)) != 3 ||
+		out["hunts"].([]any)[0].(map[string]any)["path"] != huntTaskPath(last) {
+		t.Errorf("hunts of the program: %v", out["hunts"])
+	}
+	made := len(e.created)
 	id := e.tasks[0]["id"].(string)
 	for _, c := range [][2]string{{"stop", "pause"}, {"resume", "resume"}, {"start", "resume"}} {
 		if text, isErr := call(tok, map[string]any{"action": c[0], "id": id}); isErr {
@@ -1252,7 +1271,7 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 		t.Errorf("list: %s", text)
 	}
 	// A member's token works as a member.
-	if text, isErr := call(member, map[string]any{"action": "create", "program": "acme", "platform": "h1"}); isErr || e.created[1]["_role"] != "member" {
+	if text, isErr := call(member, map[string]any{"action": "create", "program": "acme", "platform": "h1"}); isErr || e.created[made]["_role"] != "member" {
 		t.Errorf("member create: %s", text)
 	}
 }

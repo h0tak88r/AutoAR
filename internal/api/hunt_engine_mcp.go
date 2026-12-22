@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
@@ -34,7 +35,8 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 	switch action {
 	case "create":
 		in := huntTaskInput{Name: argStr(args, "name"), Goal: mcpHuntGoal(args), Platform: argStr(args, "platform"), Handle: argStr(args, "program"),
-			Targets: mcpStrings(args["targets"]), Instructions: argStr(args, "instructions"), TimeoutMinutes: argInt(args, "timeout_minutes", 0)}
+			Targets: mcpStrings(args["targets"]), Instructions: argStr(args, "instructions"), TimeoutMinutes: argInt(args, "timeout_minutes", 0),
+			TestAccountIDs: mcpAccountIDs(args["test_account_ids"])}
 		if t := strings.TrimSpace(argStr(args, "target")); t != "" {
 			in.Targets = append([]string{t}, in.Targets...)
 		}
@@ -49,7 +51,13 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		if herr != nil {
 			return mcpErr(herr)
 		}
-		return mcpText(fmt.Sprintf("hunt %s created and started: %s%s", tid, huntPagePrefix, huntTaskPath(tid)))
+		text := fmt.Sprintf("hunt %s created and started: %s%s", tid, huntPagePrefix, huntTaskPath(tid))
+		if role == mcpRoleAdmin && len(in.TestAccountIDs) == 0 {
+			if _, n, err := db.ListTargetTestAccounts(db.TestAccountFilter{Program: in.Handle, Limit: 1}); err == nil && n > 0 {
+				text += fmt.Sprintf("\n%d test account(s) are saved for this program and none was given to the hunt. To use them, create it with test_account_ids (ids from test_accounts action=list).", n)
+			}
+		}
+		return mcpText(text)
 
 	case "list", "status", "start", "resume", "stop":
 	default:
@@ -130,6 +138,15 @@ func mcpHuntGoal(args map[string]any) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+func mcpAccountIDs(v any) []int64 {
+	raw, _ := v.([]any)
+	var out []int64
+	for _, x := range raw {
+		out = append(out, huntJSONInt(x))
+	}
+	return out
 }
 
 func mcpStrings(v any) []string {
