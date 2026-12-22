@@ -154,6 +154,63 @@ func TestHuntLeakedSecretSurvivesADatabaseError(t *testing.T) {
 	}
 }
 
+// Postgres takes no text with a NUL byte. Such a value is left out, and what
+// comes after it still arrives.
+func TestHuntLeakedSecretWithNULIsLeftOut(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	e.secrets = []map[string]any{huntKey(1, "abc\x00defghi", "not_tried"), huntKey(2, "leaked-value-1234", "not_tried")}
+	huntUpdates(t)
+	list, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 10})
+	if err != nil || len(list) != 1 || list[0].Secret != "leaked-value-1234" {
+		t.Fatalf("%d rows, %v", len(list), err)
+	}
+	if v, _ := db.GetSetting(huntSecretsCursorKey); v != "2" {
+		t.Errorf("cursor %q", v)
+	}
+}
+
+// A key or a test that cannot be stored must not keep a waiting hunt quiet.
+func TestHuntWaitingIsAnnouncedWhenARowFails(t *testing.T) {
+	for table, fill := range map[string]func(*fakeEngine){
+		"found_secrets": func(e *fakeEngine) { e.secrets = []map[string]any{huntKey(1, "leaked-value-1234", "not_tried")} },
+		"hunt_coverage": func(e *fakeEngine) {
+			e.coverage = []map[string]any{{"id": 1, "task_id": 7, "surface": "https://shop.example/a", "risk_area": "xss", "outcome": "no_issue_found", "evidence": "fact 1"}}
+		},
+	} {
+		t.Run(table, func(t *testing.T) {
+			huntTestDB(t)
+			e := newFakeEngine(t)
+			e.pending = nil
+			fill(e)
+			e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "intent_id": 9, "question": "Enter the SMS code"}}
+			huntCells(t) // creates the tables
+			if _, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 1}); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := sql.Open("sqlite", os.Getenv("DB_HOST"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			if _, err := raw.Exec(`ALTER TABLE ` + table + ` RENAME TO away`); err != nil {
+				t.Fatal(err)
+			}
+			cl, err := huntengine.NewClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := syncHuntUpdates(context.Background(), cl); err == nil {
+				t.Error("the failure is not reported")
+			}
+			if list, _, err := db.ListNotifications(10); err != nil || len(list) != 1 || !strings.Contains(list[0].Body, "Enter the SMS code") {
+				t.Errorf("notices: %+v %v", list, err)
+			}
+		})
+	}
+}
+
 func TestHuntFindingFillsCoverage(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)

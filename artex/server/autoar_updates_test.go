@@ -195,6 +195,16 @@ func TestRecordLeakedSecretOnce(t *testing.T) {
 	}
 }
 
+// AutoAR's database takes no text with a NUL byte, so the worker hears it at once.
+func TestLeakedSecretWithNULIsRefused(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	ctx := findingTaskContext(t, s, f.NodeID)
+	res, err := s.toolRecordLeakedSecret().Call(ctx, json.RawMessage(`{"kind":"other","name":"key in backup.bin","location":"https://shop.example.test/backup.bin","secret":"abc\u0000defghi","reach":"not_tried"}`), nil)
+	if err != nil || !strings.Contains(res.Flatten(), "base64") {
+		t.Errorf("%s %v", res.Flatten(), err)
+	}
+}
+
 // The value is stored encrypted, so the words beside it must not hold it: they are
 // kept in clear, in the engine and in AutoAR.
 func TestLeakedSecretIsOnlyInItsColumn(t *testing.T) {
