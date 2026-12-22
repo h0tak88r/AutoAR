@@ -353,6 +353,14 @@ func TestAllProvidersFail(t *testing.T) {
 	}
 }
 
+// The engine gives up after a dozen quick tries, so a rate limit of a minute has
+// to be waited for here.
+func TestRateLimitOfAMinuteIsWaitedOut(t *testing.T) {
+	if g := New(); g.waitOut < time.Minute || g.waitOut >= pauseRefused {
+		t.Fatalf("waitOut = %s", g.waitOut)
+	}
+}
+
 func TestShortCooldownIsWaitedOut(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply), "opencode": status(200, okReply)})
 	r.waitOut = time.Second
