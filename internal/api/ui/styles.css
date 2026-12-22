@@ -109,8 +109,9 @@ input, select, textarea { font-family: inherit; }
 select {
   appearance: none;
   -webkit-appearance: none;
+  --menu-arrow: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23a3a3a3' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
   background-color: var(--bg-input);
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23a3a3a3' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: var(--menu-arrow);
   background-repeat: no-repeat;
   background-position: right 10px center;
   padding: 7px 30px 7px 12px;
@@ -4869,7 +4870,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .fx-pg[aria-current="page"] { opacity: 1; color: var(--text-primary); border-color: var(--accent-cyan); background: color-mix(in srgb, var(--accent-cyan) 12%, transparent); }
 .fx-pg-gap { padding: 0 4px; color: var(--text-muted); }
 .fx-pagesize { display: inline-flex; align-items: center; gap: 6px; }
-.fx-pagesize select { padding: 3px 6px; font-size: 12px; }
+.fx-pagesize select { padding: 3px 26px 3px 8px; font-size: 12px; }
 @media (max-width: 640px) { .fx-pagecount { width: 100%; } .fx-pager { justify-content: flex-start; } }
 .fx-muted { color: var(--text-muted); }
 
@@ -5997,6 +5998,8 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 .fx-n { font-size: 12px; font-weight: 500; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 #fx-scope { cursor: pointer; font-family: inherit; }
 #fx-program { max-width: 220px; }
+/* The shared toolbar takes away the arrow that menus have. */
+#view-findings .eg-toolbar select { background: var(--bg-input) var(--menu-arrow) no-repeat right 10px center; padding-right: 28px; }
 #fx-picked { font-size: 13px; }
 .fx-busy { opacity: .55; transition: opacity .15s .2s; }
 #view-findings summary { list-style: none; cursor: pointer; }
@@ -6103,8 +6106,6 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 .sb-psync.ok { color: var(--text-primary); }
 .sb-psync.bad { background: var(--accent-red-dim); color: var(--text-primary); border-color: transparent; }
 .sb-psync.off { opacity: .75; }
-.sb-toolbar .sb-search { flex: 1 1 260px; max-width: 360px; }
-.sb-toolbar select { width: auto; }
 .sb-muted { color: var(--text-muted); }
 .sb-open { text-decoration: none; }
 .sb-open:hover .eg-title { text-decoration: underline; text-underline-offset: 2px; }
