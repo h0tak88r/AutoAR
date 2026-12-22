@@ -167,6 +167,10 @@ jobs:
           go-version-file: artex/go.mod
           cache-dependency-path: artex/go.sum
 
+      # The agents' file search runs rg; the image has it too.
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
       - name: Gofmt
         run: |
           unformatted=$(gofmt -l .)
