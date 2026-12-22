@@ -1776,6 +1776,7 @@
  hunt_planner_model: ['Planner', 'Sets the goals, plans each step and answers in chat.'],
  hunt_brainstorm_model: ['Brainstormer', 'Comes up with new ideas to test.'],
  hunt_worker_model: ['Workers', 'Every other agent: testing, checking and writing up.'],
+ hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit; your chat does not count.'],
  };
  function renderHuntModels(host, models) {
  const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);
@@ -1789,7 +1790,7 @@
  <div class="settings-item">
  <div class="settings-label"><div class="settings-title">${HUNT_MODELS[m.field][0]}</div><div class="settings-hint">${HUNT_MODELS[m.field][1]}</div></div>
  <div class="settings-control ai-prov-field">
- <input type="text" id="ai-${m.field}" aria-label="${HUNT_MODELS[m.field][0]} model" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input ai-prov-input">
+ <input type="text" id="ai-${m.field}" aria-label="${HUNT_MODELS[m.field][0]}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input ai-prov-input">
  <button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>
  </div>
  </div>`).join('')}`;
@@ -1803,7 +1804,7 @@
  const model = input.value.trim();
  try {
  await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }));
- window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default model'}. New hunts use it within a minute.`);
+ window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default'}. New hunts use it within a minute.`);
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }

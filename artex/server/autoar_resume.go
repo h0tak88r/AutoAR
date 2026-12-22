@@ -58,17 +58,20 @@ func (s *Server) autoResume(t *Task, boot time.Time) {
 		return
 	}
 	current, ok := s.m.Task(t.ID)
-	lifecycle := t.lifecycleSnapshot()
-	if !ok || current != t || s.engine.IsDeleting(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
+	if !ok || current != t || s.engine.IsDeleting(t.ID) {
 		return
 	}
 	// A live worker beats every IntentClaimHeartbeatInterval, less than the delay.
 	// A claim silent since the start belongs to the stopped server, so its
-	// intent need not wait for the claim to expire.
+	// intent need not wait for the claim to expire. A task that was paused or reached
+	// its deadline meanwhile does not start, but nobody works on it either.
 	if n, err := t.Store.ResetSilentIntents(time.Since(boot)); err != nil {
 		log.Printf("[autoar] task %s: reopen the intents of the stopped server: %v", t.ID, err)
 	} else if n > 0 {
 		log.Printf("[autoar] task %s: %d intent(s) of the stopped server are open again", t.ID, n)
+	}
+	if lifecycle := t.lifecycleSnapshot(); lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
+		return
 	}
 	// Without a model the task cannot make progress, so this start does not count.
 	if s.engine.ReadyFor(t) {
@@ -114,4 +117,24 @@ func hasWork(t *Task) bool {
 		}
 	}
 	return false
+}
+
+// stopFinishedTaskProcesses stops what the agents of a finished task left
+// running: a background scan would go on against the target, and nothing else
+// ends it while the container runs. Pausing and deleting a task already do this.
+func (s *Server) stopFinishedTaskProcesses(ctx context.Context, taskID string) {
+	waitCtx, cancel := context.WithTimeout(ctx, finishedSandboxQuietWait)
+	defer cancel()
+	if err := s.waitTaskQuiescent(waitCtx, taskID); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[autoar] task %s stayed busy for %v after finishing; its processes keep running", taskID, finishedSandboxQuietWait)
+		}
+		return
+	}
+	// Like a pause: nobody can start the task again until its processes are gone.
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	if s.canReapTaskSandbox(taskID) {
+		_ = s.engine.killLocalTask(taskID) // logs its error
+	}
 }

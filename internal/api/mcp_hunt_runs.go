@@ -39,9 +39,9 @@ var mcpHuntRunsTool = mcpTool{
 		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create; required with AutoAR Hunt)"),
 		"instructions":      strProp("hunt instructions for the planner (action=create)"),
 		"scope":             strProp("scope description or in-scope list (action=create)"),
-		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500)"),
+		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500; no effect with AutoAR Hunt, use timeout_minutes)"),
 		"goals":             strProp("JSON array of goal titles, e.g. [\"IDOR on /api/*\",\"auth bypass\"] (action=create)"),
-		"start":             boolProp("launch immediately after creation (action=create; default false)"),
+		"start":             boolProp("launch immediately after creation (action=create; default false; with AutoAR Hunt every hunt starts at once and false is refused)"),
 	}, "action"),
 }
 

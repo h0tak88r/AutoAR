@@ -17,6 +17,7 @@ const providers = {
   hunt_models: [
     { field: 'hunt_planner_model', model: 'claude-opus-5-6', default_model: 'claude-opus-5-6' },
     { field: 'hunt_worker_model', model: 'my"model', default_model: 'deepseek-v4.1-flash' },
+    { field: 'hunt_planner_max_calls', model: '50', default_model: '200' },
     { field: 'made_up', model: 'x', default_model: 'x' },
   ],
   providers: [
@@ -73,6 +74,7 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   const html = await renderPanel();
   assert.match(html, /id="ai-hunt_planner_model"[^>]*value="" placeholder="claude-opus-5-6"/);
   assert.match(html, /id="ai-hunt_worker_model"[^>]*value="my&quot;model" placeholder="deepseek-v4.1-flash"/);
+  assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="50" placeholder="200"/);
   assert.doesNotMatch(html, /made_up/);
-  assert.equal((html.match(/data-hunt-model=/g) || []).length, 2);
+  assert.equal((html.match(/data-hunt-model=/g) || []).length, 3);
 });

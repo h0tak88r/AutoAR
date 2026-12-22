@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -254,6 +255,14 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		from, to := min((page-1)*limit, len(e.findings)), min(page*limit, len(e.findings))
 		reply(200, map[string]any{"items": e.findings[from:to], "total": len(e.findings), "page": page, "page_size": limit})
+	case r.Method == "GET" && len(parts) == 4 && parts[2] == "findings":
+		for _, f := range e.findings {
+			if f["finding_id"] == parts[3] {
+				reply(200, f)
+				return
+			}
+		}
+		reply(404, map[string]string{"error": "finding not found"})
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/traffic"):
 		reply(200, e.traffic[parts[3]])
 	case r.Method == "GET" && len(parts) == 6 && parts[4] == "traffic":
@@ -384,13 +393,16 @@ func TestHuntEnginePrograms(t *testing.T) {
 	}
 	// A program added by hand is offered too, once, under its own platform.
 	if _, _, err := db.AddManualCatalogProgram("bc", db.CatalogProgram{Handle: "handmade", Company: "Handmade", OffersBounty: true},
-		[]db.CatalogDomain{{Domain: "handmade.example", InScope: true}}); err != nil {
+		[]db.CatalogDomain{{Domain: "handmade.example", InScope: true}, {Domain: "blog.handmade.example"}}); err != nil {
 		t.Fatal(err)
 	}
 	for q, want := range map[string]string{"handmade": "bc", "acme": "manual"} {
 		_, out, raw := huntReq(t, "member", "GET", "/api/hunt/engine/programs?q="+q, nil)
 		if list, _ := out["programs"].([]any); len(list) != 1 || list[0].(map[string]any)["platform"] != want {
 			t.Errorf("search for %s = %s", q, raw)
+		}
+		if q == "handmade" && out["programs"].([]any)[0].(map[string]any)["in_scope"] != 1.0 {
+			t.Errorf("the out-of-scope asset counts as in scope: %s", raw)
 		}
 	}
 	// An import without a known platform is one program, and keeps its exclusions
@@ -772,7 +784,7 @@ func TestHuntEngineSetup(t *testing.T) {
 	for _, p := range e.profiles {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
 	}
-	st := loadHuntSetup()
+	st, _ := loadHuntSetup()
 	if st.Default == e.profileID("AutoAR brainstorm") {
 		t.Fatal("wrong remembered default")
 	}
@@ -928,13 +940,55 @@ func TestHuntEngineSetupAfterForgetting(t *testing.T) {
 	}
 	t.Setenv("HUNT_WORKER_MODEL", "newer")
 	huntProvision(t)
-	if len(e.profiles) != 3 || len(e.mcp) != 1 || e.profile("AutoAR worker")["model"] != "newer" || len(loadHuntSetup().Agents) != len(e.agents) {
+	if len(e.profiles) != 3 || len(e.mcp) != 1 || e.profile("AutoAR worker")["model"] != "newer" {
 		t.Fatalf("profiles %v, servers %v", e.profiles, e.mcp)
+	}
+	if st, err := loadHuntSetup(); err != nil || len(st.Agents) != len(e.agents) {
+		t.Fatalf("remembered %v, %v", st.Agents, err)
 	}
 	writes := e.writes
 	huntProvision(t)
 	if e.writes != writes {
 		t.Fatal("the setup does not settle")
+	}
+}
+
+// settingsDown is a database whose settings cannot be read for a moment.
+type settingsDown struct {
+	db.DB
+	key string
+}
+
+func (d settingsDown) GetSetting(key string) (string, error) {
+	if key == d.key {
+		return "", errors.New("connection reset")
+	}
+	return d.DB.GetSetting(key)
+}
+
+// Not being able to read what AutoAR remembers is not the same as remembering
+// nothing: an admin's change must survive it.
+func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntProvision(t)
+	e.profile("AutoAR planner")["model"] = "admin-model"
+	e.server("autoar")["enabled"] = false
+	saved, _ := db.GetSetting(huntSetupKey)
+	writes := e.writes
+
+	up := &db.SQLiteDB{}
+	if err := up.Init(); err != nil {
+		t.Fatal(err)
+	}
+	db.SetDB(settingsDown{up, huntSetupKey})
+	cl, _ := huntengine.NewClient()
+	if err := provisionHuntEngine(context.Background(), cl); err == nil {
+		t.Error("an unreadable setup must be an error")
+	}
+	db.SetDB(up)
+	if now, _ := db.GetSetting(huntSetupKey); e.writes != writes || now != saved || e.profile("AutoAR planner")["model"] != "admin-model" {
+		t.Errorf("%d writes to the engine, planner %v, remembered setup changed: %v", e.writes-writes, e.profile("AutoAR planner")["model"], now != saved)
 	}
 }
 
@@ -951,7 +1005,7 @@ func TestHuntEngineSetupLeavesForeignServer(t *testing.T) {
 func huntTestFinding(id int, kv ...any) map[string]any {
 	f := map[string]any{"finding_id": strconv.Itoa(id), "id": strconv.Itoa(id + 1000), "vulnclass": "IDOR", "name": "Invoices of others",
 		"severity": "medium", "status": "pending", "summary": "Reads any invoice", "evidence": "GET https://app.acme.example/v1/invoices/2 returned another user's data",
-		"verification_status": "unverified", "traffic_count": 0, "task_id": "", "ts": "2026-12-22T10:00:0" + strconv.Itoa(id%10) + "Z",
+		"verification_status": "unverified", "traffic_count": 0, "task_id": "", "ts": "2026-12-01T10:00:0" + strconv.Itoa(id%10) + "Z",
 		"assets": []any{map[string]any{"id": "1", "type": "endpoint", "label": "GET https://app.acme.example/v1/invoices/2"}}}
 	for i := 0; i < len(kv); i += 2 {
 		f[kv[i].(string)] = kv[i+1]
@@ -1021,8 +1075,16 @@ func TestHuntFindingsSync(t *testing.T) {
 		t.Fatalf("finding = %+v", f)
 	}
 	if !strings.HasPrefix(f.Notes, "Found by AutoAR Hunt") || !strings.Contains(f.Notes, "/hunts/function/findings/detail/?id=1") ||
-		!strings.Contains(f.Notes, "POST /v1/invoices/2") || !strings.Contains(f.Notes, `"owner":"b"`) {
+		!strings.Contains(f.Notes, "\nMethod: POST\n") {
 		t.Fatalf("notes = %s", f.Notes)
+	}
+	var shown struct{ Request, Response, Curl string }
+	if err := json.Unmarshal([]byte(f.Evidence), &shown); err != nil || !strings.HasPrefix(shown.Request, "POST /v1/invoices/2") || !strings.Contains(shown.Response, `"owner":"b"`) {
+		t.Fatalf("evidence = %s %v", f.Evidence, err)
+	}
+	if want := "curl -i -X POST 'https://app.acme.example/v1/invoices/2?x=1&access_token=(hidden)' \\\n  -H \"Cookie: sid=$ATTACKER_SID\" \\\n" +
+		"  -H \"Authorization: Bearer $ATTACKER_TOKEN\" \\\n  --data-raw '{\"password\":(hidden),\"n\":1}'"; shown.Curl != want {
+		t.Fatalf("curl = %s\nwant   %s", shown.Curl, want)
 	}
 	for _, secret := range []string{"COOKIEVALUE", "JWTVALUE", "PWVALUE", "URLVALUE"} {
 		if strings.Contains(f.Notes+f.Evidence, secret) {
@@ -1081,7 +1143,8 @@ func TestHuntFindingsSyncSurvivesTimeZone(t *testing.T) {
 	old := huntNotifyChannel
 	huntNotifyChannel = func(string) {}
 	t.Cleanup(func() { huntNotifyChannel = old })
-	f := huntTestFinding(1, "ts", "2026-12-22T03:30:35+02:00", "verification_status", "verified", "evidence", "seen")
+	f := huntTestFinding(1, "ts", "2026-12-22T03:30:35+02:00", "verification_status", "verified", "evidence", "seen",
+		"assets", []any{}) // without an address nothing else would recognise it
 	e.findings = []map[string]any{f}
 	huntSync(t)
 	f["ts"] = "2026-12-22T01:30:35Z"
@@ -1127,21 +1190,25 @@ func TestHuntFindingsLinkExisting(t *testing.T) {
 	e.findings = []map[string]any{
 		huntTestFinding(1, "verification_status", "verified"),
 		huntTestFinding(2, "vulnclass", "xss"),
-		huntTestFinding(3, "assets", []any{map[string]any{"label": "https://app.acme.example/v1/invoices/3"}}),
-		huntTestFinding(4, "vulnclass", "xss", "name", "Same again"), // the engine's own repeat of 2
+		huntTestFinding(3, "assets", []any{map[string]any{"label": "https://app.acme.example/v1/invoices/3"}}), // another id, the same bug
+		huntTestFinding(4, "vulnclass", "xss", "name", "Same again"),                                           // the engine's own repeat of 2
 		huntTestFinding(5, "evidence", "seen", "assets", []any{map[string]any{"label": "app.acme.example"}}),
 		huntTestFinding(6, "evidence", "seen too", "assets", []any{map[string]any{"label": "app.acme.example"}}),
 	}
 	for range 2 {
 		huntSync(t)
-		if n := len(huntAllFindings(t)); n != 5 {
-			t.Fatalf("%d findings, want mine + 2 + 3 + 5 + 6", n)
+		if n := len(huntAllFindings(t)); n != 4 {
+			t.Fatalf("%d findings, want mine + 2 + 5 + 6", n)
 		}
 	}
 	e.findings[0]["severity"] = "critical"
 	huntSync(t)
 	if f, _ := db.GetFinding(mine.ID); f.Severity != "low" || f.Notes != "mine" {
 		t.Fatalf("the user's own finding was changed: %+v", f)
+	}
+	list, err := db.ListFindingComments(mine.ID)
+	if err != nil || len(list) != 2 || !strings.Contains(list[0].Body, "/hunts/function/findings/detail/?id=1") {
+		t.Fatalf("the repeats are not named on the finding: %+v %v", list, err)
 	}
 }
 
@@ -1150,7 +1217,7 @@ func TestHuntFindingsSyncPagesAndRecovers(t *testing.T) {
 	e := newFakeEngine(t)
 	for i := 1; i <= huntFindingPage+5; i++ {
 		e.findings = append(e.findings, huntTestFinding(i, "ts", "t"+strconv.Itoa(i),
-			"assets", []any{map[string]any{"label": fmt.Sprintf("https://app.acme.example/%d", i)}}))
+			"assets", []any{map[string]any{"label": fmt.Sprintf("https://app.acme.example/p%d", i)}}))
 	}
 	// One was written before AutoAR stopped, without its link.
 	if err := db.CreateFinding(&db.Finding{Title: "x", FKey: db.HuntEngineFindingKey(1, "t1")}); err != nil {
@@ -1198,6 +1265,15 @@ func TestHuntBridgeRound(t *testing.T) {
 	b.round(now.Add(huntSetupEvery + 3*huntTick))
 	if e.hits["GET /api/llm/profiles"] == hits {
 		t.Fatal("the setup must be checked every ten minutes")
+	}
+	// An engine that was away can come back with an empty database.
+	e.fail["GET /api/health"] = 503
+	b.round(now.Add(huntSetupEvery + 4*huntTick))
+	delete(e.fail, "GET /api/health")
+	e.profiles, e.mcp = nil, nil
+	b.round(now.Add(huntSetupEvery + 5*huntTick))
+	if len(e.profiles) != 3 || len(e.mcp) != 1 {
+		t.Fatalf("a replaced engine is not set up: %d profiles, %d tool servers", len(e.profiles), len(e.mcp))
 	}
 }
 
@@ -1327,5 +1403,104 @@ func TestMCPHuntRole(t *testing.T) {
 	}
 	if code, _ := mcpCall(t, r, admin, "ping", nil, 1); code != 200 {
 		t.Errorf("admin = %d", code)
+	}
+}
+
+// A finding arrives with its report, title, score and label, and only when the
+// report writer has decided on it.
+func TestHuntFindingReport(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	var sent []string
+	old := huntNotifyChannel
+	huntNotifyChannel = func(m string) { sent = append(sent, m) }
+	t.Cleanup(func() { huntNotifyChannel = old })
+	now := time.Now().UTC().Format(time.RFC3339)
+	report := "## Summary\nAny logged-in user reads invoices of others.\n\n**CVSS 3.1:** 6.5 (Medium), `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N`\n\n## Steps to Reproduce\nAuthorization: Bearer LEAKEDTOKEN123456\n"
+	at := func(p string) []any { return []any{map[string]any{"label": "https://app.acme.example/" + p}} }
+	e.findings = []map[string]any{
+		huntTestFinding(1, "ts", now, "severity", "high", "assets", at("a")),
+		huntTestFinding(2, "ts", now, "assets", at("b"), "report_hash", "h", "report", "## Summary\nSeen once.", "verification_note", "Lead: only one account was used"),
+		huntTestFinding(3, "ts", now, "assets", at("c"), "report_hash", "h", "report", "Not reported: x", "verification_status", "false_positive", "verification_note", "Not reported: a missing header"),
+	}
+	stage := func(name string) []*db.Finding {
+		t.Helper()
+		list, _, err := db.ListFindings(db.FindingFilter{Stage: name, Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	huntSync(t)
+	if list := stage("not_reportable"); huntFindingCount(t) != 1 || len(list) != 1 || !strings.Contains(list[0].AI.Reason, "only one account was used") {
+		t.Fatalf("want only the lead, as not reportable: %+v", list)
+	}
+	f := e.findings[0]
+	f["report_hash"], f["report"], f["name"], f["severity"], f["verification_status"] = "h1", report, "IDOR in GET /a allows any logged-in user to read other customers' invoices", "medium", "verified"
+	huntSync(t)
+	var got *db.Finding
+	for _, x := range stage("reportable") {
+		got, _ = db.GetFinding(x.ID)
+	}
+	if got == nil || got.Title != f["name"] || got.CVSS != 6.5 || got.Severity != "medium" || !strings.Contains(got.ReportMD, "## Steps to Reproduce") || strings.Contains(got.ReportMD, "LEAKED") {
+		t.Fatalf("finding = %+v", got)
+	}
+	if len(sent) != 1 || !strings.Contains(sent[0], "IDOR in GET /a") {
+		t.Fatalf("sent = %v", sent)
+	}
+	// A rewritten report replaces the old one; a person's edit does not.
+	f["report_hash"], f["report"] = "h2", strings.Replace(report, "6.5", "5.4", 1)
+	huntSync(t)
+	if got, _ = db.GetFinding(got.ID); got.CVSS != 5.4 {
+		t.Fatalf("the new report did not arrive: %+v", got)
+	}
+	// The lead is proven later: it becomes reportable. The other one was fixed.
+	l := e.findings[1]
+	l["verification_status"], l["verification_note"], f["status"] = "verified", "", "fixed"
+	huntSync(t)
+	if open, closed := stage("reportable"), stage("not_reportable"); len(open) != 1 || len(closed) != 1 || len(sent) != 2 {
+		t.Fatalf("%d reportable, %d not, sent = %d", len(open), len(closed), len(sent))
+	}
+	mine := "my report"
+	if err := db.UpdateFindingFields(got.ID, db.FindingEdit{ReportMD: &mine}); err != nil {
+		t.Fatal(err)
+	}
+	f["report_hash"] = "h3"
+	huntSync(t)
+	if got, _ = db.GetFinding(got.ID); got.ReportMD != mine {
+		t.Fatal("an edited report was overwritten")
+	}
+}
+
+func TestHuntSameBug(t *testing.T) {
+	for in, want := range map[string]string{"idor (BOLA) - broken object-level authorization on profile read": "idor", "Stored XSS that allows account takeover": "xss",
+		"Broken Object Level Authorization": "idor", "SQL Injection": "sqli", "weird new thing": "weird-new-thing"} {
+		if got := huntClass(in); got != want {
+			t.Errorf("huntClass(%q) = %q, want %q", in, got, want)
+		}
+	}
+	same := [][2]string{{"http://a.example/api/users/102", "https://a.example/api/users/%7Bid%7D/"}, {"https://a.example/s?q=<script>", "https://a.example/s?q=%22onx=("},
+		{"https://a.example/o?id=7&x=a", "https://a.example/o?x=a&id=9"}, {"https://a.example/f/0b6e2c1e-1111-4222-8333-444455556666", "https://a.example/f/77"}}
+	for _, p := range same {
+		if huntURLKey(p[0]) != huntURLKey(p[1]) {
+			t.Errorf("%s and %s are one place: %s, %s", p[0], p[1], huntURLKey(p[0]), huntURLKey(p[1]))
+		}
+	}
+	other := [][2]string{{"https://a.example/api/users/1", "https://a.example/api/orders/1"}, {"https://a.example/i?page=news", "https://a.example/i?page=shop"},
+		{"https://a.example/s?q=1", "https://a.example/s?r=1"}, {"https://a.example/x", "https://b.example/x"}}
+	for _, p := range other {
+		if huntURLKey(p[0]) == huntURLKey(p[1]) {
+			t.Errorf("%s and %s are two places", p[0], p[1])
+		}
+	}
+	huntTestDB(t)
+	read := &db.Finding{Title: "IDOR in GET /api/users/{id} allows any user to read profiles", Host: "a.example", MatchedAt: "https://a.example/api/users/1", Severity: "low"}
+	if err := db.CreateFinding(read); err != nil {
+		t.Fatal(err)
+	}
+	for title, want := range map[string]int64{"IDOR in GET /api/users/{id} allows x": read.ID, "IDOR in DELETE /api/users/{id} allows x": 0} {
+		if id, err := existingHuntFinding(&db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}); err != nil || id != want {
+			t.Errorf("%s: %d %v, want %d", title, id, err, want)
+		}
 	}
 }

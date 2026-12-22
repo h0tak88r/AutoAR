@@ -97,4 +97,22 @@ else
   fi
 fi
 
+# 3. In AutoAR's image a crash stops the agent commands (uid 10001) that artex left
+#    behind. Needs root on Linux: run it in the image, or it is skipped.
+if [ "$(id -u)" -eq 0 ] && [ -d /proc/self ] && command -v python3 >/dev/null; then
+  python3 -c 'import os; os.setgid(10001); os.setuid(10001); os.execvp("sleep", ["sleep", "300"])' &
+  agent=$!
+  sleep 1
+  export AUTOAR_URL=http://autoar:8000 AUTOAR_HUNT_SECRET=0123456789abcdef0123456789abcdef
+  launch 1
+  if wait_for 5 second_run_up && ! grep -qs '^State:[[:space:]]*S' "/proc/$agent/status"; then
+    echo "PASS: a crash stops the agent commands that were running"
+  else
+    report "agent command after a crash"
+    kill "$agent" 2>/dev/null
+  fi
+else
+  echo "SKIP: agent commands after a crash (needs root on Linux)"
+fi
+
 exit "$fail"

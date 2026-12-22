@@ -1,6 +1,9 @@
 package db
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestHuntRecoverSQLite(t *testing.T) {
 	huntStoreSQLite(t)
@@ -97,6 +100,30 @@ func huntRecoverContract(t *testing.T) {
 		t.Fatal("resumed a fourth time without progress")
 	}
 	want(dead.ID, RunPaused, RunReasonRestartGivenUp)
+
+	// A run that did nothing for a long time is paused, not started again.
+	old, stale := mk(RunRunning)
+	c, err := huntRunsDB()
+	ck(err)
+	weekAgo := time.Now().Add(-7 * 24 * time.Hour).Unix()
+	ck(c.exec(`UPDATE hunt_runs SET updated_at = ? WHERE id = ?`, weekAgo, old.ID))
+	ck(c.exec(`UPDATE hunt_nodes SET updated_at = ? WHERE run_id = ?`, weekAgo, old.ID))
+	n, wait, err = RecoverInterruptedRuns(true)
+	ck(err)
+	if n != 1 || len(wait) != 0 {
+		t.Fatalf("recovered %d, waiting %+v, want only the week-old run and none", n, wait)
+	}
+	want(old.ID, RunPaused, RunReasonRestart)
+	if h, _ := GetNode(stale.ID); h.Status != NodeQueued {
+		t.Errorf("intent of the old run not back in the queue: %+v", h)
+	}
+	// A long check counts as work, though the run itself was not touched since.
+	busy, _ := mk(RunRunning)
+	ck(c.exec(`UPDATE hunt_runs SET updated_at = ? WHERE id = ?`, weekAgo, busy.ID))
+	if _, wait, _ = RecoverInterruptedRuns(true); len(wait) != 1 || wait[0].ID != busy.ID {
+		t.Fatalf("a run with a check in progress does not continue: %+v", wait)
+	}
+	ck(SetRunStatus(busy.ID, RunPaused))
 
 	// A finished check is progress and starts the count again; so does a person.
 	ck(UpdateNode(intent.ID, HuntNodeEdit{Status: st(NodeDone)}))

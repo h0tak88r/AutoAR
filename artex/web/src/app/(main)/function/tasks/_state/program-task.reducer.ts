@@ -6,7 +6,8 @@ export type ProgramTaskState = {
   program: HuntProgram | null;
   detail: HuntProgramDetail | null;
   detailError: string;
-  accounts: HuntTestAccount[];
+  /** null until they are loaded. */
+  accounts: HuntTestAccount[] | null;
   accountsError: string;
   /** Ticked in-scope assets; all of them at first. */
   targets: ReadonlySet<string>;
@@ -35,7 +36,7 @@ export const initialProgramTaskState: ProgramTaskState = {
   program: null,
   detail: null,
   detailError: "",
-  accounts: [],
+  accounts: null,
   accountsError: "",
   targets: new Set(),
   accountIDs: new Set(),

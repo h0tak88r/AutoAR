@@ -6,6 +6,11 @@ real tools, and every finding keeps the request and response that prove it. It i
 in its own container. You use it from AutoAR: same address, same login, same menu. Its findings are copied into
 AutoAR's Findings.
 
+What arrives in Findings: a proven finding with its report, title, CVSS score, request, response and a curl command,
+labelled reportable, and one notification. A finding whose proof is not complete arrives as a lead under
+"not reportable", with what is missing. Rejected findings and duplicates stay in the hunt, with the reason. A bug
+AutoAR already has gets a comment instead of a second entry. A finding waits up to 30 minutes for its report.
+
 While it is off, the menu keeps the older built-in Hunt Runs page.
 
 ## Turn it on (Docker Compose)
@@ -61,6 +66,9 @@ hunts stay in the `artex` database.
 | Goals, planner, chat | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
 | Brainstorming | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
 | Workers and everything else | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
+
+One hunt may ask Claude for 500 planning calls (`HUNT_PLANNER_MAX_CALLS`, also in Settings; `0` is no limit). After that the
+worker model plans and the hunt says so. Questions you ask in the chat do not count.
 
 All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan (the
 token from `claude setup-token`, saved under **Claude Code** in **Settings ▸ AI Providers**), so only in hunts an admin

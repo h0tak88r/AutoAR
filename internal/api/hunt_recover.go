@@ -2,11 +2,12 @@ package api
 
 // Built-in Hunt Runs after a restart: a run lives in this process, so when the
 // process ends every run marked running is interrupted. It is paused with its
-// checks back in the queue. While no separate hunt engine is configured, those
-// runs also continue by themselves, one after the other (compare
-// scan_resume.go).
+// checks back in the queue. While no separate hunt engine is configured, the
+// runs that worked within the last hours also continue by themselves, one after
+// the other (compare scan_resume.go).
 
 import (
+	"sync"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -19,6 +20,7 @@ import (
 var (
 	huntResumeDelay = 30 * time.Second // lets the server finish starting
 	huntResumePoll  = 2 * time.Second
+	huntResumes     sync.WaitGroup // done when the resumed runs have ended
 )
 
 // RecoverInterruptedHuntRuns gives the built-in engine's runs a truthful status
@@ -35,7 +37,9 @@ func RecoverInterruptedHuntRuns() {
 	if len(waiting) == 0 {
 		return
 	}
+	huntResumes.Add(1)
 	utils.SafeGo("hunt:resume-after-restart", func() {
+		defer huntResumes.Done()
 		time.Sleep(huntResumeDelay)
 		resumeHuntRuns(waiting)
 	})

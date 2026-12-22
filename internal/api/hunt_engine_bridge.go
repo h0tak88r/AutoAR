@@ -338,6 +338,7 @@ func (b *huntBridge) round(now time.Time) {
 	cancel()
 	if err != nil {
 		b.report("not reachable", err)
+		b.setupAt = time.Time{} // it can come back with an empty database
 		return
 	}
 	print := huntSetupFingerprint(cl.Config())
@@ -360,6 +361,9 @@ func (b *huntBridge) round(now time.Time) {
 		err := syncHuntFindings(ctx, cl)
 		if err != nil {
 			b.report("findings", err)
+			if ae := (*huntengine.APIError)(nil); !errors.As(err, &ae) {
+				b.setupAt = time.Time{} // see above, it may have restarted meanwhile
+			}
 		}
 		if err := syncHuntUpdates(ctx, cl); err != nil {
 			b.report("coverage", err)

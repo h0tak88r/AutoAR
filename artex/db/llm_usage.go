@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"sort"
@@ -101,6 +102,15 @@ WHERE session_id=$1 AND status='ok' AND model IS NOT NULL AND worker IS DISTINCT
 		return "", nil
 	}
 	return model, err
+}
+
+// PlanCalls counts the answers Claude models gave the agents that plan a task on
+// their own. A person's chat with the task does not count.
+func (d *DB) PlanCalls(ctx context.Context, taskID string) (int, error) {
+	var n int
+	err := d.QueryRowContext(ctx, `SELECT count(*) FROM llm_usage
+WHERE task_id=$1 AND model LIKE 'claude-%' AND worker IN ('goals','planner','dreamer') AND status='ok'`, taskID).Scan(&n)
+	return n, err
 }
 
 // TokenByModel aggregates a task's LLM token usage grouped by model, most-used

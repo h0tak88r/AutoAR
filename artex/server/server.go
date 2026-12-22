@@ -343,6 +343,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			if err := m.pg.EnsureDreamerAgent(); err != nil {
 				log.Printf("[dreamer] seed the agent row: %v", err)
 			}
+			s.useBountyReporter()
+			go s.retryReportsLoop()
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
@@ -2055,7 +2057,12 @@ type createTaskReq struct {
 	// only from AutoAR itself (role service); for others it is the signed-in user.
 	StartedBy     string `json:"started_by,omitempty"`
 	StartedByRole string `json:"started_by_role,omitempty"`
+	// Workers is how many workers the task may have at once; 0 = the global setting.
+	Workers int `json:"workers,omitempty"`
 }
+
+// maxTaskWorkers bounds createTaskReq.Workers.
+const maxTaskWorkers = 20
 
 type taskCredentialReq struct {
 	Domain   string `json:"domain"`
@@ -2068,6 +2075,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	if req.Workers < 0 || req.Workers > maxTaskWorkers {
+		writeErr(w, 400, fmt.Sprintf("workers must be between 0 and %d", maxTaskWorkers))
 		return
 	}
 	by, err := starterFor(r, req.StartedBy, req.StartedByRole)
@@ -2139,7 +2150,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-		StartedBy: by.User, StartedByRole: by.Role,
+		StartedBy: by.User, StartedByRole: by.Role, Workers: req.Workers,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

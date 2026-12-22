@@ -155,7 +155,7 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		}
 	}
 	for _, plat := range id.platforms {
-		in, err := db.ListProgramInScopeAssets(plat, id.Handle)
+		in, err := db.AllProgramInScopeAssets(plat, id.Handle)
 		if err != nil {
 			return nil, err
 		}
@@ -205,7 +205,7 @@ func huntProgramList() []ProgramSummary {
 		if slices.ContainsFunc(list, func(p ProgramSummary) bool { return id.is(p.Platform, p.Handle) }) {
 			continue
 		}
-		list = append(list, ProgramSummary{Platform: platform, Handle: m.Handle, Name: m.Company, URL: m.URL, ScopeTargets: m.Domains})
+		list = append(list, ProgramSummary{Platform: platform, Handle: m.Handle, Name: m.Company, URL: m.URL, ScopeTargets: m.InScope})
 	}
 	return list
 }

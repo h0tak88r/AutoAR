@@ -33,10 +33,12 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
+import { isAdmin } from "@/lib/roles";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
 
@@ -100,6 +102,8 @@ function CopyButton({ text }: { text: string }) {
 const PAGE_SIZES = [25, 50, 100];
 
 export default function LLMRecordsPage() {
+  // Deleting records and the recording switch are admin-only.
+  const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(llmRecordsPageReducer, initialLLMRecordsPageState);
   const { filters, tasks } = state;
   const { session, model, task: pickedTask } = filters;
@@ -146,8 +150,9 @@ export default function LLMRecordsPage() {
   const deleting = state.requests.deleteTask.pending;
   const canDelete = canDeleteTaskRecords(state);
 
-  // Load recording toggle state on mount.
+  // Load the recording toggle state.
   React.useEffect(() => {
+    if (!admin) return;
     let alive = true;
     api
       .settings()
@@ -166,7 +171,7 @@ export default function LLMRecordsPage() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [admin]);
 
   const toggleRecording = async (on: boolean) => {
     dispatch({ type: "recordingToggleStarted", on }); // optimistic
@@ -372,17 +377,19 @@ export default function LLMRecordsPage() {
             )}
           </SelectContent>
         </Select>
-        <Button
-          variant="destructive"
-          size="sm"
-          className="h-8"
-          disabled={!canDelete}
-          title={pickedTask ? undefined : t("Select a task above first")}
-          onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
-        >
-          <Trash2Icon className="size-3.5" />
-          {t("Delete task conversations")}
-        </Button>
+        {admin && (
+          <Button
+            variant="destructive"
+            size="sm"
+            className="h-8"
+            disabled={!canDelete}
+            title={pickedTask ? undefined : t("Select a task above first")}
+            onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
+          >
+            <Trash2Icon className="size-3.5" />
+            {t("Delete task conversations")}
+          </Button>
+        )}
         <Select
           value={String(size)}
           onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
@@ -400,24 +407,26 @@ export default function LLMRecordsPage() {
         </Select>
 
         {/* Recording on/off — off means no LLM calls are recorded */}
-        <div className="flex items-center gap-2 rounded-md border px-2.5 py-1">
-          <Switch
-            id="llm-rec-toggle"
-            size="sm"
-            checked={recEnabled}
-            onCheckedChange={toggleRecording}
-            disabled={recBusy || settingsLoading}
-          />
-          <label
-            htmlFor="llm-rec-toggle"
-            className={cn(
-              "cursor-pointer text-xs font-medium select-none",
-              recEnabled ? "text-foreground" : "text-muted-foreground",
-            )}
-          >
-            {recEnabled ? t("Recording") : t("Off")}
-          </label>
-        </div>
+        {admin && (
+          <div className="flex items-center gap-2 rounded-md border px-2.5 py-1">
+            <Switch
+              id="llm-rec-toggle"
+              size="sm"
+              checked={recEnabled}
+              onCheckedChange={toggleRecording}
+              disabled={recBusy || settingsLoading}
+            />
+            <label
+              htmlFor="llm-rec-toggle"
+              className={cn(
+                "cursor-pointer text-xs font-medium select-none",
+                recEnabled ? "text-foreground" : "text-muted-foreground",
+              )}
+            >
+              {recEnabled ? t("Recording") : t("Off")}
+            </label>
+          </div>
+        )}
 
         <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
           <span className="tabular-nums">

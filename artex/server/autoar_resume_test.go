@@ -105,9 +105,11 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	intent := insertNode(t, m, runningID, "intent", "running", "")
+	timedOut, timedOutID := resumeTestTask(t, m)
+	timedOutIntent := insertNode(t, m, timedOutID, "intent", "running", "")
 
 	// Claimed a moment before the crash: the claim itself has not expired.
-	if _, err := m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now(), unclaim_token='dead' WHERE id=$1`, intent); err != nil {
+	if _, err := m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now(), unclaim_token='dead' WHERE id IN ($1,$2)`, intent, timedOutIntent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,6 +122,8 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 	if _, err := s.applyTaskControl(task, "pause"); err != nil {
 		t.Fatal(err)
 	}
+	ended, _ := m.Task(timedOut.ID) // its deadline passed while the server was down
+	ended.updateLifecycle(func(state *taskLifecycleState) { state.Status = "timeout" })
 	if !waitStarted(s, running.ID, 5*time.Second) {
 		t.Fatal("the running task did not resume")
 	}
@@ -128,6 +132,9 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 		t.Fatalf("intent of the dead process is %q (%v), want open", state, err)
 	}
 	s.resumeWG.Wait()
+	if err := m.pg.QueryRow(`SELECT state FROM exploration_nodes WHERE id=$1`, timedOutIntent).Scan(&state); err != nil || state != "open" || s.engine.Started(timedOut.ID) {
+		t.Fatalf("finished task: intent is %q (%v), started %v; want open and not started", state, err, s.engine.Started(timedOut.ID))
+	}
 	for name, id := range map[string]string{"paused before the restart": paused.ID, "paused while it waited": pausedInWait.ID} {
 		got, _ := m.Task(id)
 		if state := got.lifecycleSnapshot(); !state.Paused || state.PauseReason != "" || !s.engine.IsPaused(id) {

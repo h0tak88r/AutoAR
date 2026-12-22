@@ -6,10 +6,12 @@ import {
   ArrowUpRightIcon,
   BotIcon,
   BrainIcon,
+  FileTextIcon,
   LightbulbIcon,
   type LucideIcon,
   MessageCircleQuestionIcon,
   RadioIcon,
+  RotateCcwIcon,
   ShieldCheckIcon,
   TargetIcon,
   UserIcon,
@@ -31,6 +33,8 @@ const roleLooks: Record<string, { icon: LucideIcon; tone: Tone }> = {
   dreamer: { icon: LightbulbIcon, tone: "amber" },
   worker: { icon: RadioIcon, tone: "blue" },
   judge: { icon: ShieldCheckIcon, tone: "red" },
+  reporter: { icon: FileTextIcon, tone: "green" },
+  retester: { icon: RotateCcwIcon, tone: "blue" },
   btw: { icon: MessageCircleQuestionIcon, tone: "slate" },
 };
 
@@ -56,17 +60,23 @@ export function AgentsStrip({
 }) {
   const agents = answer?.agents ?? [];
   const status = answer?.status ?? taskStatus;
+  const noConnection = stale && (
+    <span role="status" className="truncate text-amber-600 dark:text-amber-400">
+      {t("No connection. This is the last known state.")}
+    </span>
+  );
   if (agents.length === 0) {
     const running = status === "running";
     return (
       <div
         role="status"
         className={cn(
-          "flex shrink-0 items-center justify-center rounded-xl border border-dashed px-4 text-center text-muted-foreground text-sm",
+          "flex shrink-0 flex-col items-center justify-center rounded-xl border border-dashed px-4 text-center text-muted-foreground text-sm",
           running ? cn(ROW, "mt-6") : "py-2.5",
         )}
       >
-        {answer ? idleReason(status, stuck) : t("Loading…")}
+        {answer ? idleReason(status, stuck) : stale ? t("Failed to load") : t("Loading…")}
+        {answer && noConnection}
       </div>
     );
   }
@@ -76,11 +86,7 @@ export function AgentsStrip({
         <span className="truncate">
           {agents.length === 1 ? t("1 agent at work") : t("{count} agents at work", { count: agents.length })}
         </span>
-        {stale && (
-          <span role="status" className="truncate text-amber-600 dark:text-amber-400">
-            {t("No connection. This is the last known state.")}
-          </span>
-        )}
+        {noConnection}
       </div>
       <ul className="-mx-1 flex gap-3 overflow-x-auto px-1 [scrollbar-width:thin]">
         {agents.map((agent) => (
@@ -132,6 +138,7 @@ function AgentCard({
         className={cn(
           "fade-in-0 mt-1 line-clamp-2 animate-in text-muted-foreground text-xs leading-4 duration-300 motion-reduce:animate-none",
           step.tool ? "break-all" : "break-words",
+          step.kind === "approval" && "font-medium text-amber-600 dark:text-amber-400",
         )}
         title={[step.tool, step.text].filter(Boolean).join(" ")}
       >
@@ -145,7 +152,7 @@ function AgentCard({
   return (
     <li
       className={cn(
-        "fade-in-0 relative max-w-80 min-w-60 flex-1 animate-in overflow-hidden rounded-xl border bg-card duration-300 motion-reduce:animate-none",
+        "fade-in-0 relative min-w-66 max-w-80 flex-1 animate-in overflow-hidden rounded-xl border bg-card duration-300 motion-reduce:animate-none",
         ROW,
       )}
     >

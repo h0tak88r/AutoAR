@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { useCompanyStore } from "@/stores/company/company-store";
 
 import { AdminGate } from "./admin-gate";
+import { MoreMenu } from "./more-menu";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
@@ -82,14 +83,20 @@ export function MainContent({ children, framed }: { children: ReactNode; framed:
       {framed && <CompanyFilterNotice />}
     </>
   );
-  // Inside AutoAR the top bar is gone; the page search still opens with ⌘J / Ctrl+J.
-  const framedSearch = framed && <SearchDialog trigger={false} />;
+  // Inside AutoAR its menu and top bar are on screen, so ours is one thin row with
+  // the pages its menu leaves out. The page search still opens with ⌘J / Ctrl+J.
+  const framedBar = framed && (
+    <header className="flex h-9 shrink-0 items-center justify-end border-b px-4 lg:px-6">
+      <MoreMenu />
+      <SearchDialog trigger={false} />
+    </header>
+  );
 
   if (isFullBleed(pathname)) {
     return (
       <>
+        {framedBar}
         {notices}
-        {framedSearch}
         {children}
       </>
     );
@@ -97,10 +104,9 @@ export function MainContent({ children, framed }: { children: ReactNode; framed:
 
   return (
     <>
+      {framedBar}
       {notices}
-      {framed ? (
-        framedSearch
-      ) : (
+      {!framed && (
         <header
           className={cn(
             "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",

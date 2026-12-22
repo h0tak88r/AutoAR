@@ -852,9 +852,9 @@ export default function SkillsPage() {
           </Popover>
         )}
       </div>
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
         {/* ── left file tree ── */}
-        <div className="flex w-64 shrink-0 flex-col border-r">
+        <div className="flex max-h-72 w-full shrink-0 flex-col border-b md:max-h-none md:w-64 md:border-r md:border-b-0">
           <div className="flex flex-col gap-2 border-b p-2">
             <Button
               size="sm"

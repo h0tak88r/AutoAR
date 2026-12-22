@@ -590,6 +590,7 @@ export interface Finding {
   intent_id?: string;
   param_id?: string;
   task_id?: string;
+  task_name?: string; // optional task name; empty/absent = untitled
   task_description?: string;
   source_task_id?: string;
   inherited?: boolean;
@@ -881,6 +882,7 @@ export interface WorkingAgent {
   thinking: boolean; // waits for its model
   tool?: string; // tool of the latest step
   doing?: string; // the latest step
+  approval?: boolean; // a call of it waits for a person's approval
   since: string;
 }
 

@@ -25,6 +25,7 @@ type workingAgent struct {
 	Thinking bool      `json:"thinking"`          // waiting for the model
 	Tool     string    `json:"tool,omitempty"`    // the tool of the latest step
 	Doing    string    `json:"doing,omitempty"`   // the latest step
+	Approval bool      `json:"approval"`          // a call of it waits for a person's approval
 	Since    time.Time `json:"since"`             // when that began
 }
 
@@ -50,6 +51,19 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	pending, err := s.m.PG().TaskInterceptPendingSummary(r.Context(), t.ID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	approval := map[string]bool{} // by role, a worker by "#<intent>"
+	for _, p := range pending.Agents {
+		name := p.AgentName
+		if _, intent, ok := strings.Cut(name, " · #"); ok {
+			name = "#" + intent
+		}
+		approval[name] = true
 	}
 	mask := s.secretMasker(r, t.ID)
 	hide := func(text string) string {
@@ -94,6 +108,9 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	status := s.resolvedTaskStatus(t)
+	halted := status == "paused" || isTerminalStatus(status)
+
 	out := []workingAgent{}
 	for _, n := range running {
 		if n.Inherited {
@@ -101,7 +118,7 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strconv.FormatInt(n.ID, 10)
 		lane := "worker-i" + id
-		a := workingAgent{Key: "intent:" + id, Role: "worker", NodeID: id, Title: hide(payloadText(n.Payload)), Since: n.CreatedAt}
+		a := workingAgent{Key: "intent:" + id, Role: "worker", NodeID: id, Title: hide(payloadText(n.Payload)), Since: n.CreatedAt, Approval: approval["#"+id]}
 		model(&a, lane, calls[lane])
 		delete(calls, lane)
 		last, err := t.Store.LastStep(&n.ID, "")
@@ -120,7 +137,7 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		if role == "worker" || role == "" {
 			continue // its intent is finished
 		}
-		a := workingAgent{Key: lane, Role: role, Since: c.Changed}
+		a := workingAgent{Key: lane, Role: role, Since: c.Changed, Approval: approval[role]}
 		switch {
 		case role == "planner":
 			a.Key = "plan"
@@ -144,6 +161,9 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		if last != nil && last.Kind == "result" && !a.Thinking {
 			busy = false // it said it is done
 		}
+		if halted && role != "mainagent" && !a.Thinking {
+			busy = false // its round was cut off; only the main agent still answers
+		}
 		if !busy {
 			continue
 		}
@@ -151,7 +171,7 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		out = append(out, a)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return agentBefore(out[i], out[j]) })
-	writeJSON(w, 200, map[string]any{"agents": out, "status": s.resolvedTaskStatus(t)})
+	writeJSON(w, 200, map[string]any{"agents": out, "status": status})
 }
 
 // agentBefore orders the agents by role, and those of one role by the number in their key.
