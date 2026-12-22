@@ -84,6 +84,9 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	secretsAfter, _ := strconv.ParseInt(saved, 10, 64)
 	programs := map[int64]*huntProgram{}
 	var questions []huntQuestion
+	var opened []*db.FoundSecret
+	// Also when the round fails later on: the next one finds these keys known.
+	defer func() { notifyHuntKeys(opened, hide) }()
 	for range huntUpdatePagesMax {
 		var out struct {
 			Coverage  []huntCoverageUpdate `json:"coverage"`
@@ -114,7 +117,11 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 			}
 		}
 		for _, l := range out.Secrets {
-			if err := storeHuntSecret(l, huntTaskProgram(programs, l.TaskID)); err != nil {
+			key, err := storeHuntSecret(l, huntTaskProgram(programs, l.TaskID))
+			if key != nil {
+				opened = append(opened, key)
+			}
+			if err != nil {
 				return fmt.Errorf("leaked secret %d: %w", l.ID, err)
 			}
 		}
@@ -138,13 +145,19 @@ const (
 	huntReachPublic  = "A public client key: it opens only what the page itself shows."
 )
 
+// huntReachOwn reports whether nobody but the sync said what a key opens.
+func huntReachOwn(access string) bool {
+	return access == "" || access == huntReachUnknown || access == huntReachRefused || access == huntReachPublic
+}
+
 // storeHuntSecret puts a leaked value into Found Secrets, which only the admin
 // reads. One that Found Secrets never takes is left out; any other failure is
 // returned, so that the next round brings it again. The log never holds the value.
-func storeHuntSecret(l huntLeakedSecret, p *huntProgram) error {
+// opens is the key when this was the first to show that it opens something.
+func storeHuntSecret(l huntLeakedSecret, p *huntProgram) (opens *db.FoundSecret, err error) {
 	if strings.TrimSpace(l.Secret) == "" || strings.TrimSpace(l.Name) == "" || len(strings.TrimSpace(l.Secret)) > 16000 {
 		log.Printf("[hunt-engine] leaked secret %d of task %d has no name or no usable value, left out", l.ID, l.TaskID)
-		return nil
+		return nil, nil
 	}
 	host, _ := huntSurface(l.Location, nil, p)
 	in := db.FoundSecret{Kind: l.Kind, Name: l.Name, Host: host, Location: l.Location, Login: l.Login, Secret: l.Secret, Note: l.Note,
@@ -167,36 +180,82 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) error {
 	// Workers name the same value differently. One row per value and host.
 	same, err := db.FoundSecretOnHost(in.Host, in.Secret)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	known, err := db.FoundSecretOpens(in.Secret)
+	if err != nil {
+		return nil, err
+	}
+	var edit db.FoundSecretEdit
 	if same != nil {
-		in.Kind, in.Login = same.Kind, same.Login
+		in.Kind, in.Login, in.Name = same.Kind, same.Login, same.Name
+		// What was shown, or a person's words, stay.
+		if in.Access != huntReachUnknown && same.Access == huntReachUnknown || l.Reach == "opens" && huntReachOwn(same.Access) {
+			edit.Access = &in.Access
+			if l.Reach == "opens" && (same.Status == db.SecretInvalid || same.Status == db.SecretRevoked) {
+				edit.Status = &in.Status // it opens something after all
+			}
+		}
 	}
 	id, created, err := db.AddFoundSecret(in)
 	if err != nil {
-		return err
-	}
-	if same != nil {
-		edit := db.FoundSecretEdit{Access: &in.Access}
-		switch {
-		case in.Access == huntReachUnknown:
-			edit.Access = nil
-		case same.Access == huntReachUnknown:
-		case l.Reach == "opens" && same.Status == db.SecretInvalid && (same.Access == huntReachRefused || same.Access == huntReachPublic):
-			edit.Status = &in.Status // it opens something after all
-		default:
-			edit.Access = nil // what was shown, or a person's words
-		}
-		if edit.Access != nil {
-			if err := db.UpdateFoundSecret(id, edit); err != nil {
-				return err
-			}
-		}
+		return nil, err
 	}
 	if created {
 		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt "+strconv.FormatInt(l.TaskID, 10))
 	}
-	return nil
+	now := same == nil || same.Status == db.SecretUnverified
+	if edit.Access != nil {
+		if err = db.UpdateFoundSecret(id, edit); err == nil && edit.Status != nil {
+			now = true
+		}
+	}
+	if now && !known && in.Status == db.SecretValid {
+		in.ID, opens = id, &in
+	}
+	return opens, err
+}
+
+const leakedKeyNotifKind = "leaked_key"
+
+// notifyHuntKeys tells once, in one message, about the keys that turned out to
+// open something. Their values stay in AutoAR.
+func notifyHuntKeys(keys []*db.FoundSecret, hide *strings.Replacer) {
+	if len(keys) == 0 {
+		return
+	}
+	n := db.Notification{Kind: leakedKeyNotifKind, Title: "AutoAR Hunt found a key that opens something",
+		Link: "/leaked-keys?id=" + strconv.FormatInt(keys[0].ID, 10)}
+	if len(keys) > 1 {
+		n.Title, n.Link = fmt.Sprintf("AutoAR Hunt found %d keys that open something", len(keys)), "/leaked-keys"
+	}
+	var lines []string
+	for i, k := range keys {
+		if i == 5 {
+			lines = append(lines, fmt.Sprintf("and %d more", len(keys)-i))
+			break
+		}
+		row := redactFoundSecret(k)
+		line := clipRunes(row.Name, 100) + " on " + firstNonEmptyStr(row.Host, "an unknown host")
+		if row.Access != "" {
+			line += ": " + clipRunes(row.Access, 200)
+		}
+		lines = append(lines, redactHuntText(hide.Replace(line)))
+	}
+	n.Body = strings.Join(lines, "\n")
+	huntTell(n)
+}
+
+// huntTell puts a notice into the app and onto the monitoring channel.
+func huntTell(n db.Notification) {
+	if err := db.CreateNotification(n); err != nil {
+		log.Printf("[hunt-engine] notification failed: %v", err)
+	}
+	msg := "**" + n.Title + "**\n" + n.Body
+	if base := strings.TrimRight(os.Getenv("AUTOAR_PUBLIC_URL"), "/"); base != "" {
+		msg += "\n" + base + n.Link
+	}
+	huntNotifyChannel(msg)
 }
 
 // huntTaskProgram is the program a task was started for, or nil.
@@ -500,16 +559,8 @@ func notifyHuntWaiting(ctx context.Context, cl *huntengine.Client, questions []h
 	if err := db.SetSetting(huntWaitingKey, string(raw)); err != nil {
 		return err
 	}
-	base := strings.TrimRight(os.Getenv("AUTOAR_PUBLIC_URL"), "/")
 	for _, n := range send {
-		if err := db.CreateNotification(n); err != nil {
-			log.Printf("[hunt-engine] notification failed: %v", err)
-		}
-		msg := "**" + n.Title + "**\n" + n.Body
-		if base != "" {
-			msg += "\n" + base + n.Link
-		}
-		huntNotifyChannel(msg)
+		huntTell(n)
 	}
 	return nil
 }

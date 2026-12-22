@@ -999,7 +999,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 
 	case "mark_notification_read":
 		if all, _ := args["all"].(bool); all {
-			if err := db.MarkAllNotificationsRead(); err != nil {
+			mark := db.MarkAllNotificationsRead
+			if role != mcpRoleAdmin {
+				mark = markMemberNotificationsRead
+			}
+			if err := mark(); err != nil {
 				return mcpErr(err)
 			}
 			return mcpText("all notifications marked read")

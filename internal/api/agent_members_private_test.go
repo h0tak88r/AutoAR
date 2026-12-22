@@ -309,6 +309,52 @@ func TestMemberNotificationsFiltered(t *testing.T) {
 	}
 }
 
+// The dashboard's bell follows the same rule. "Mark all read" by a member leaves
+// what only the admin sees unread.
+func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	r := gin.New()
+	g := r.Group("/api", supabaseJWTAuth())
+	g.GET("/notifications", apiListNotifications)
+	g.POST("/notifications/read", apiReadNotifications)
+	for _, n := range []db.Notification{
+		{Kind: "money_statement", Title: "QNB statement due"}, {Kind: "money_budget", Title: "Monthly budget exceeded"},
+		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/leaked-keys?id=1"},
+		{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"},
+	} {
+		if err := db.CreateNotification(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	feed := func(token string) (titles []string, unread int) {
+		t.Helper()
+		var out struct {
+			List   []db.Notification `json:"notifications"`
+			Unread int               `json:"unread"`
+		}
+		decodeJSON(t, req(t, r, http.MethodGet, "/api/notifications", token, nil).Body.Bytes(), &out)
+		for _, n := range out.List {
+			titles = append(titles, n.Title)
+		}
+		return titles, out.Unread
+	}
+	if titles, unread := feed(env.member); len(titles) != 1 || titles[0] != "AutoAR Hunt needs you" || unread != 1 {
+		t.Errorf("a member sees %q, %d unread", titles, unread)
+	}
+	req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]bool{"all": true})
+	mcpCallToolRole(mcpRoleMember, "mark_notification_read", map[string]any{"all": true})
+	if _, unread := feed(env.member); unread != 0 {
+		t.Errorf("%d unread for the member after reading all", unread)
+	}
+	if titles, unread := feed(env.admin); len(titles) != 5 || unread != 4 {
+		t.Errorf("the admin sees %q, %d unread, want 5 and 4", titles, unread)
+	}
+	req(t, r, http.MethodPost, "/api/notifications/read", env.admin, map[string]bool{"all": true})
+	if _, unread := feed(env.admin); unread != 0 {
+		t.Errorf("%d unread for the admin after reading all", unread)
+	}
+}
+
 func TestMemberAutopilotRunsHidePrivate(t *testing.T) {
 	runs := []*db.AutopilotRun{{ScanID: "scan-open"}, {ScanID: "scan-priv", Insight: "secret read"}, {ScanID: ""}, nil}
 	setupUsersTestDB(t)

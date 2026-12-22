@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -382,5 +383,157 @@ func TestHuntRejectedFindingLeavesTheOtherOnesCoverage(t *testing.T) {
 		if c.Result != db.CoverageClean {
 			t.Errorf("%s %s is %s: %s", c.Area, c.Class, c.Result, c.Detail)
 		}
+	}
+}
+
+// huntKeyRound runs one round in which the engine sends these leaked values, and
+// returns what the owner was told: the app's notices and the channel's messages.
+func huntKeyRound(t *testing.T, e *fakeEngine, sent *[]string, secrets ...map[string]any) (app []db.Notification, channel []string) {
+	t.Helper()
+	before, _, err := db.ListNotifications(200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*sent = nil
+	e.mu.Lock()
+	e.secrets = secrets
+	e.mu.Unlock()
+	huntUpdates(t)
+	after, _, err := db.ListNotifications(200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return after[:len(after)-len(before)], *sent
+}
+
+func huntKey(id int, secret, reach string) map[string]any {
+	k := map[string]any{"id": id, "task_id": 7, "kind": "api_key", "name": "Key in main.js", "location": "https://shop.example/main.js",
+		"secret": secret, "reach": reach}
+	if reach == "opens" {
+		k["opened"] = "Reads the orders of the shop"
+	}
+	return k
+}
+
+// A key that opens something is told once, in the app and on the channel, without
+// its value: when it is found, or when a later hunt gets in with it.
+func TestHuntKeyThatOpensSomethingIsToldOnce(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	sent := huntCatchNotifications(t)
+	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example")
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	const key = "leaked-value-1234"
+
+	if app, ch := huntKeyRound(t, e, sent, huntKey(1, key, ""), huntKey(2, "leaked-value-5678", "refused")); len(app)+len(ch) != 0 {
+		t.Fatalf("told about keys that open nothing: %+v %q", app, ch)
+	}
+	app, ch := huntKeyRound(t, e, sent, huntKey(3, key, "opens"))
+	if len(app) != 1 || len(ch) != 1 {
+		t.Fatalf("a key opens something: %d notices, %d messages, want 1 and 1", len(app), len(ch))
+	}
+	row, err := db.FoundSecretOnHost("shop.example", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := "/leaked-keys?id=" + strconv.FormatInt(row.ID, 10)
+	if n := app[0]; n.Kind != "leaked_key" || n.Link != link || !strings.Contains(n.Body, "shop.example") || !strings.Contains(n.Body, "Reads the orders of the shop") {
+		t.Errorf("notice = %+v", n)
+	}
+	if !strings.Contains(ch[0], "https://autoar.example"+link) {
+		t.Errorf("message = %q", ch[0])
+	}
+	if strings.Contains(app[0].Title+app[0].Body+ch[0], key) {
+		t.Errorf("the message holds the value: %+v %q", app[0], ch[0])
+	}
+
+	// The same rows again, as after a new engine database, and the key on another host.
+	again := huntKey(5, key, "opens")
+	again["location"] = "https://www.acme.example/main.js"
+	if app, ch := huntKeyRound(t, e, sent, huntKey(3, key, "opens"), huntKey(4, key, "opens"), again); len(app)+len(ch) != 0 {
+		t.Errorf("told again: %+v %q", app, ch)
+	}
+
+	// Several at once are one message.
+	many := make([]map[string]any, 0, 8)
+	for i := range 8 {
+		k := huntKey(10+i, "another-value-"+strconv.Itoa(i), "opens")
+		k["name"] = "Key " + strconv.Itoa(i)
+		many = append(many, k)
+	}
+	app, ch = huntKeyRound(t, e, sent, many...)
+	if len(app) != 1 || len(ch) != 1 || !strings.Contains(app[0].Title, "8 keys") || app[0].Link != "/leaked-keys" || !strings.Contains(app[0].Body, "3 more") {
+		t.Errorf("8 keys at once: %+v %q", app, ch)
+	}
+}
+
+// Rows from before this version are never announced, whatever the engine sends.
+func TestHuntKeysFromBeforeAreNotTold(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	sent := huntCatchNotifications(t)
+	var rows []map[string]any
+	for i, st := range []string{db.SecretValid, db.SecretValid, db.SecretReported, db.SecretRevoked} {
+		value := "leaked-value-000" + strconv.Itoa(i)
+		if _, _, err := db.AddFoundSecret(db.FoundSecret{Kind: "api_key", Name: "Old key", Host: "shop.example", Secret: value, Status: st,
+			Access: "Reads the orders", Source: huntCoverageSource, Session: "hunt 7"}); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, huntKey(i+1, value, "opens"))
+	}
+	if app, ch := huntKeyRound(t, e, sent, rows...); len(app)+len(ch) != 0 {
+		t.Errorf("told about old rows: %+v %q", app, ch)
+	}
+}
+
+// Somebody marked a key as refused that the hunt had not tried. A later hunt gets
+// in with it: the row says so. A person's own words about it stay.
+func TestHuntKeyMarkedRefusedOpensLater(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	sent := huntCatchNotifications(t)
+	huntKeyRound(t, e, sent, huntKey(1, "leaked-value-1234", ""))
+	row, err := db.FoundSecretOnHost("shop.example", "leaked-value-1234")
+	if err != nil || row == nil {
+		t.Fatal(row, err)
+	}
+	refused := db.SecretInvalid
+	if err := db.UpdateFoundSecret(row.ID, db.FoundSecretEdit{Status: &refused}); err != nil {
+		t.Fatal(err)
+	}
+	app, ch := huntKeyRound(t, e, sent, huntKey(2, "leaked-value-1234", "opens"))
+	if row, _ = db.GetFoundSecret(row.ID); row.Status != db.SecretValid || row.Access != "Reads the orders of the shop" {
+		t.Errorf("status %q, access %q", row.Status, row.Access)
+	}
+	if len(app) != 1 || len(ch) != 1 {
+		t.Errorf("%d notices, %d messages, want 1 and 1", len(app), len(ch))
+	}
+}
+
+// What was stored before the database failed is told all the same: the next round
+// finds the key as known.
+func TestHuntKeyIsToldWhenTheRoundFails(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	sent := huntCatchNotifications(t)
+	e.mu.Lock()
+	e.secrets = []map[string]any{huntKey(1, "leaked-value-1234", "opens")}
+	e.fail["/api/intercept/pending"] = 500
+	e.mu.Unlock()
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syncHuntUpdates(context.Background(), cl); err == nil {
+		t.Fatal("the round was meant to fail")
+	}
+	if len(*sent) != 1 {
+		t.Errorf("messages = %q, want one", *sent)
 	}
 }
