@@ -524,6 +524,8 @@ func SetupAPI() *gin.Engine {
 	r.GET("/api/", rootHandler)
 	r.GET("/health", healthHandler)
 
+	registerHuntEngineRoutes(r, auth)
+
 	// Rate limiter for /api/* routes (skips localhost).
 	r.Use(RateLimitMiddleware())
 
@@ -663,6 +665,8 @@ func SetupAPI() *gin.Engine {
 		// — so the connectors that touch money or need secret keys (temp-number
 		// purchase, the Gmail/account credentials) are gated OFF by default and
 		// their secrets are configured under Settings, not here.
+		registerAnnouncementRoutes(apiGroup)
+
 		hunts := apiGroup.Group("/hunt")
 		{
 			hunts.GET("/capabilities", apiHuntCapabilities)
