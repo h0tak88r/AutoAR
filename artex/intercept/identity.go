@@ -78,6 +78,19 @@ func SetIdentify(f func(ctx context.Context, taskID string, conversationID int64
 	identify.Store(&f)
 }
 
+// requestCheck is the hook that knows what a hunt may not send, see SetRequestCheck.
+var requestCheck atomic.Pointer[func(taskID string, conversationID int64, r *http.Request) error]
+
+// SetRequestCheck installs the function that holds the engine's own requests to what the
+// scope guard asks of a command's. nil removes it.
+func SetRequestCheck(f func(taskID string, conversationID int64, r *http.Request) error) {
+	if f == nil {
+		requestCheck.Store(nil)
+		return
+	}
+	requestCheck.Store(&f)
+}
+
 // Identify is called once for every request that is sent to a target for a hunt or
 // chat, before it goes out. An error means: do not send it.
 func Identify(ctx context.Context, taskID string, conversationID int64, h http.Header) error {
@@ -88,9 +101,14 @@ func Identify(ctx context.Context, taskID string, conversationID int64, h http.H
 	return (*f)(ctx, taskID, conversationID, h)
 }
 
-// IdentifyRequest is Identify for a request the engine itself sends to a target. Its
-// context names the hunt or chat.
+// IdentifyRequest is Identify for a request the engine itself sends to a target, after
+// the check of SetRequestCheck. Its context names the hunt or chat.
 func IdentifyRequest(req *http.Request) error {
 	scope, _ := TargetScopeFromContext(req.Context())
+	if f := requestCheck.Load(); f != nil && (scope.TaskID != "" || scope.ConversationID > 0) {
+		if err := (*f)(scope.TaskID, scope.ConversationID, req); err != nil {
+			return err
+		}
+	}
 	return Identify(req.Context(), scope.TaskID, scope.ConversationID, req.Header)
 }

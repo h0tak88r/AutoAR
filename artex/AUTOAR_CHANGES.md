@@ -34,6 +34,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Copying to AutoAR** (`server/autoar_updates.go`, `db/autoar_updates.go`): `GET /api/autoar/updates` gives the coverage, the credentials agents
   wrote on assets, and the open questions. `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that
   answered a session last.
+- **Errors of an MCP server** (`mcphttp/client.go`) name its host, not its whole address: that can hold a key.
 - **Callbacks** (`server/autoar_callbacks.go`): without a DNSLog server of its own, the tool `dnslog` uses addresses of AutoAR.
 - **Connectors** (`server/autoar_connector.go`, `intercept/autoar_connector.go`): `POST /api/mcp/test` tries an MCP server and never repeats
   its token. A call to one AutoAR marks sensitive needs an admin's approval, whichever agent makes it and also in Turbo mode. The
@@ -64,7 +65,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   The engine relays the pipe between Playwright and Chromium and adds the live view to it (`server/run_browser_tap_unix.go`,
   `server/run_browser_view.go`), so no port is open. One person holds a browser at a time.
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
-  made itself or a declared test account owns. Eleven built-in deny rules have other patterns, and two are new
+  made itself or a declared test account owns. The engine's own requests, such as an HTTP tool's or the probe of a new asset, do not come
+  through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in deny rules have other patterns, and two are new
   (`db/autoar_rules.go`).
 - **Identity** (`server/request_identity.go`, `intercept/identity.go`, `egress/window.go`): the header, User-Agent and rate a program demands,
   on every request of a task.

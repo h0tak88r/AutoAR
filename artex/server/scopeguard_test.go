@@ -86,6 +86,9 @@ func TestBuildScopePolicy(t *testing.T) {
 	if _, hit := p.BlockedURL("https://shop.example.com/legal/a"); !hit {
 		t.Error("an excluded address was let through")
 	}
+	if err := p.CheckURL(t.Context(), "https://shop.example.com/legal/a"); err == nil || !strings.Contains(err.Error(), "/legal/a is out of scope") {
+		t.Errorf("CheckURL of an excluded address: %v", err)
+	}
 	// The payload of an open-redirect test names an excluded host; the request does not go there.
 	if _, hit := p.BlockedURL("https://shop.example.com/go?u=https://www.example.net/"); hit {
 		t.Error("an excluded host in a query string blocked the request")
