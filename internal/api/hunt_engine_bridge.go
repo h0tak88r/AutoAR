@@ -132,7 +132,6 @@ type huntStatus struct {
 	Paused           int               `json:"paused"`
 	PendingApprovals int               `json:"pending_approvals"`
 	Agents           []huntStatusAgent `json:"agents"`
-	OldRuns          int               `json:"old_runs"`
 	Models           string            `json:"models"` // what the hunts do without, in the words for the caller's role
 }
 
@@ -177,9 +176,6 @@ func huntEngineStatus() huntStatus {
 		return huntStatusVal
 	}
 	st := huntStatus{Agents: []huntStatusAgent{}}
-	if runs, rerr := db.ListRuns(1000); rerr == nil {
-		st.OldRuns = len(runs)
-	}
 	switch {
 	case errors.Is(err, huntengine.ErrOff):
 	case err != nil:

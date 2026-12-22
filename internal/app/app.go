@@ -117,7 +117,6 @@ func StartAPI() error {
 	// then continue the ones that can pick up where they stopped (phase- and
 	// batch-checkpointed scans; see api.ResumeInterruptedScans).
 	api.ResumeInterruptedScans(reconcileStaleScansOnStartup())
-	api.RecoverInterruptedHuntRuns()
 
 	// Startup reconcile only catches rows orphaned by a restart. This closes rows
 	// that lose their worker while the process keeps running — otherwise they stay

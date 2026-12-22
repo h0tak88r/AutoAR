@@ -1,4 +1,4 @@
-// The hunt engine inside the dashboard: which menu shows, how the frame and the
+// Hunt inside the dashboard: what the menu shows, how the frame and the
 // address bar stay in step, and what the page refuses from the frame.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -40,10 +40,10 @@ function menuItems() {
   });
 }
 
-function harness({ url = '/ui', role = 'admin', status = { enabled: true, reachable: true, pending_approvals: 0, old_runs: 0 } } = {}) {
+function harness({ url = '/ui', role = 'admin', status = { enabled: true, reachable: true, pending_approvals: 0 } } = {}) {
   const els = {};
-  for (const id of ['nav-hunt-section', 'nav-huntruns-ext', 'nav-hunt-old', 'nav-group-hunt', 'hunt-approvals-badge',
-    'hunt-head-badge', 'hunt-state', 'hunt-models', 'view-hunt-engine', 'topbar-title']) els[id] = element();
+  for (const id of ['nav-group-hunt', 'hunt-approvals-badge', 'hunt-head-badge',
+    'hunt-state', 'hunt-models', 'view-hunt-engine', 'topbar-title']) els[id] = element();
   const menu = menuItems();
   const timers = new Map();
   let timerId = 0;
@@ -67,7 +67,6 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     return f;
   };
   els['view-hunt-engine'].appendChild = () => {};
-  const store = {};
   const document = {
     title: 'AutoAR Dashboard', hidden: false, documentElement: element(),
     getElementById: (id) => els[id] || null,
@@ -84,7 +83,6 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
   };
   const ctx = {
     window, document, location: loc, history, URL, console,
-    localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } },
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimeout: (id) => timers.delete(id),
     setInterval: () => 1, clearInterval: () => {},
@@ -92,7 +90,7 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
   vm.runInNewContext(src, ctx);
   vm.runInNewContext(routerCore, ctx);
   Object.assign(h, {
-    window, document, loc, store, setURL, page: window.HuntEnginePage,
+    window, document, loc, setURL, page: window.HuntEnginePage,
     fire: (ms) => { for (const [id, t] of timers) if (t.ms === ms) { timers.delete(id); t.fn(); } },
     loaded: () => h.frame.listeners.load.forEach((fn) => fn()),
     message: (data, over = {}) => h.onmessage({ origin: ORIGIN, source: h.frame && h.frame.contentWindow, data, ...over }),
@@ -112,25 +110,35 @@ async function opened(opts = {}) {
   return h;
 }
 
-test('the Hunt group replaces Hunt Runs only while an engine is set up', async () => {
-  const on = harness({ status: { enabled: true, reachable: false, pending_approvals: 3, old_runs: 2 } });
-  on.page.init();
+test('Hunt is always in the menu, with what waits for approval', async () => {
+  assert.match(html, /<div class="nav-group" id="nav-hunt-section">/);
+  const h = harness({ status: { enabled: true, reachable: false, pending_approvals: 3 } });
+  h.page.init();
   await flush();
-  assert.equal(on.els['nav-hunt-section'].style.display, '');
-  assert.equal(on.els['nav-huntruns-ext'].style.display, 'none');
-  assert.equal(on.els['nav-hunt-old'].style.display, '');
-  assert.equal(on.els['hunt-approvals-badge'].textContent, '3');
-  assert.equal(on.els['hunt-head-badge'].hidden, false);
+  assert.equal(h.els['hunt-approvals-badge'].textContent, '3');
+  assert.equal(h.els['hunt-head-badge'].hidden, false);
+  h.status = new Error('offline');
+  assert.equal(await h.page.loadStatus(), null);
+  assert.equal(h.els['hunt-head-badge'].hidden, false, 'a failed status check changes nothing');
+});
 
-  const missing = Object.assign(new Error('not found'), { status: 404 });
-  for (const status of [{ enabled: false, old_runs: 5 }, missing]) {
-    const off = harness({ status });
-    off.page.init();
+test('without an engine the page says how to set Hunt up, and opens once it is', async () => {
+  const guide = fs.readFileSync(path.join(root, 'docs/HUNT_ENGINE.md'), 'utf8');
+  for (const role of ['admin', 'member']) {
+    const h = harness({ url: '/ui/hunt/?run=run_1', role, status: { enabled: false } });
+    h.page.init();
+    h.window.navigateTo('hunt-engine');
     await flush();
-    assert.equal(off.els['nav-hunt-section'].style.display, 'none');
-    assert.equal(off.els['nav-huntruns-ext'].style.display, '');
-    assert.equal(off.els['nav-hunt-old'].style.display, 'none');
-    assert.equal(off.els['hunt-approvals-badge'].hidden, true);
+    const text = h.els['hunt-state'].innerHTML;
+    assert.match(text, /Hunt is not set up/);
+    const names = Array.from(text.matchAll(/<code>([^<]+)<\/code>/g), (m) => m[1]);
+    assert.equal(names.length, 5);
+    names.forEach((n) => assert.ok(guide.includes(n), `the guide does not know ${n}`));
+    assert.equal(h.address(), '/hunts/function/tasks/');
+    assert.equal(h.loads.length, 0);
+    h.status = { enabled: true, reachable: true };
+    await h.page.loadStatus();
+    assert.deepEqual(h.loads, ['/hunt/function/tasks/']);
   }
 });
 
@@ -146,16 +154,7 @@ test('the page says when no AI model answers, until one does', async () => {
   assert.match(html, /<div class="hunt-models" id="hunt-models" role="status" hidden><\/div>/);
 });
 
-test('a failed status check keeps the menu as it was', async () => {
-  const h = harness();
-  h.page.init();
-  await flush();
-  h.status = new Error('offline');
-  assert.equal(await h.page.loadStatus(), null);
-  assert.equal(h.els['nav-hunt-section'].style.display, '');
-});
-
-test('members get every entry but the engine settings', async () => {
+test('members get every entry but the settings of Hunt', async () => {
   const shown = async (role) => {
     const h = harness({ role });
     h.page.init();
@@ -164,18 +163,7 @@ test('members get every entry but the engine settings', async () => {
   };
   const everyone = ['Hunts', 'Hunt findings', 'Traffic', 'Assets', 'Chat', 'Approvals'];
   assert.deepEqual(await shown('member'), everyone);
-  assert.deepEqual(await shown('admin'), [...everyone, 'Models', 'Tools (MCP)', 'Skills', 'Agents', 'Engine settings']);
-});
-
-test('a pinned Hunt Runs entry leaves with the original, for members too', async () => {
-  for (const role of ['admin', 'member']) {
-    const h = harness({ role });
-    const seen = [];
-    h.window.SidebarCustomize = { renderPinned: () => seen.push(h.els['nav-huntruns-ext'].style.display) };
-    h.page.init();
-    await flush();
-    assert.equal(seen.at(-1), 'none', role);
-  }
+  assert.deepEqual(await shown('admin'), [...everyone, 'Models', 'Tools (MCP)', 'Skills', 'Agents', 'Hunt settings']);
 });
 
 test('a shared link opens that engine page', async () => {
@@ -189,9 +177,12 @@ test('a shared link opens that engine page', async () => {
   assert.equal('sandbox' in h.frame.attrs, false, 'a sandbox would block the shared login and downloads');
 });
 
-test('/hunts alone opens the hunts list', async () => {
-  const h = await opened({ url: '/hunts' });
-  assert.equal(h.address(), '/hunts/function/tasks/');
+test('/hunts alone and old links open the hunts list', async () => {
+  for (const url of ['/hunts', '/hunts/', '/hunt-runs', '/ui/hunt/?run=run_1', '/leaked-keys?id=2']) {
+    const h = await opened({ url });
+    assert.equal(h.address(), '/hunts/function/tasks/', url);
+    assert.equal(h.pushes.length, 0, 'the old address does not stay in the history');
+  }
 });
 
 test('the address, title and menu follow the frame without new history entries', async () => {
@@ -282,7 +273,7 @@ test('an engine that is set up wrongly is not called missing', async () => {
   h.window.navigateTo('hunt-engine');
   await flush();
   assert.match(h.els['hunt-state'].innerHTML, /Check its URL and secret/);
-  assert.doesNotMatch(h.els['hunt-state'].innerHTML, /No hunt engine is configured/);
+  assert.doesNotMatch(h.els['hunt-state'].innerHTML, /<code>/, 'the steps are for a server without one');
 });
 
 test('a page that does not open is not titled after the one before it', async () => {
@@ -314,7 +305,6 @@ test('signing out drops the frame, the badge and late answers', async () => {
   assert.equal(await late, null);
   assert.equal(h.frame, null);
   assert.equal(h.els['hunt-approvals-badge'].hidden, true);
-  assert.equal(h.els['nav-hunt-section'].style.display, 'none');
 });
 
 test('the router knows /hunts and everything below it', () => {
@@ -322,6 +312,7 @@ test('the router knows /hunts and everything below it', () => {
   assert.equal(h.window.viewForPath('/hunts'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/hunts/function/tasks/detail/'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/huntsman'), null);
+  for (const old of ['/hunt-runs', '/ui/hunt', '/ui/hunt/', '/ui/graph/', '/leaked-keys']) assert.equal(h.window.viewForPath(old), 'hunt-engine', old);
   // Links in search results and notifications start with /ui.
   assert.equal(h.window.viewForPath('/ui/findings'), 'findings');
   assert.equal(h.window.viewForPath('/ui/cve-radar/'), 'cve-radar');

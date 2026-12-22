@@ -77,23 +77,13 @@
  <span>Findings</span>
  </div>
 
- <div class="nav-item" id="nav-leaked-keys" data-label="Leaked keys">
- <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M16 7l3 3"/></svg></span>
- <span>Leaked keys</span>
- </div>
-
  <div class="nav-item" id="nav-ai-agent" data-label="AI Agent">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
  <span>AI Agent</span>
  </div>
 
- <div class="nav-item" id="nav-huntruns-ext" data-label="Hunt Runs" data-href="/ui/hunt/">
- <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span>
- <span>Hunt Runs</span>
- </div>
-
- <!-- The hunt engine (pages/hunt-engine.js): shown instead of Hunt Runs while an engine is set up. -->
- <div class="nav-group" id="nav-hunt-section" style="display:none">
+ <!-- Hunt: the pages of the hunt engine (pages/hunt-engine.js). -->
+ <div class="nav-group" id="nav-hunt-section">
  <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span>
  <span>Hunt</span>
@@ -111,8 +101,7 @@
  <div class="nav-subitem" data-hunt-path="/system/mcp/" data-hunt-admin data-label="Tools (MCP)" role="menuitem">Tools (MCP)</div>
  <div class="nav-subitem" data-hunt-path="/system/skills/" data-hunt-admin data-label="Skills" role="menuitem">Skills</div>
  <div class="nav-subitem" data-hunt-path="/system/agents/" data-hunt-admin data-label="Agents" role="menuitem">Agents</div>
- <div class="nav-subitem" data-hunt-path="/system/settings/" data-hunt-admin data-label="Engine settings" role="menuitem">Engine settings</div>
- <div class="nav-subitem nav-subitem-quiet" id="nav-hunt-old" data-label="Old hunt runs" role="menuitem" style="display:none">Old hunt runs</div>
+ <div class="nav-subitem" data-hunt-path="/system/settings/" data-hunt-admin data-label="Hunt settings" role="menuitem">Hunt settings</div>
  </div>
  </div>
 
@@ -1330,9 +1319,6 @@
  <div class="view" id="view-announcements">
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
  </div><!-- /view-announcements -->
- <div class="view" id="view-leaked-keys">
- <div class="empty-state"><div class="empty-title">Loading…</div></div>
- </div><!-- /view-leaked-keys -->
 
  </div><!-- /content -->
  </div><!-- /main -->
@@ -1523,7 +1509,6 @@
 <script defer src="/ui/pages/coverage.js"></script>
 <script defer src="/ui/pages/blind-xss.js"></script>
 <script defer src="/ui/pages/announcements.js"></script>
-<script defer src="/ui/pages/leaked-keys.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>
 <script defer src="/ui/pages/scan-detail-manifest.js"></script>
 <script defer src="/ui/pages/scan-detail-assets.js"></script>

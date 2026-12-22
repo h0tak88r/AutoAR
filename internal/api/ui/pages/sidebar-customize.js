@@ -64,8 +64,7 @@
   // Remove old cloned pin items (keep the label).
   container.querySelectorAll('.nav-item').forEach((el) => el.remove());
 
-  // An item the menu hides (Hunt Runs while the hunt engine is on) keeps its pin
-  // but is not shown.
+  // An item the menu hides (Money for a member) keeps its pin but is not shown.
   const shown = pins.map((id) => document.getElementById(id)).filter((el) => el && el.style.display !== 'none');
   if (!shown.length) {
    container.classList.remove('has-pins');
@@ -94,15 +93,10 @@
    });
    clone.appendChild(unpinBtn);
    // Wire click to navigate.
-   const href = original.dataset.href;
-   if (href) {
-    clone.addEventListener('click', () => { window.location.href = href; });
-   } else {
-    clone.addEventListener('click', () => {
-     const viewName = id.replace(/^nav-/, '');
-     if (typeof window.navigateTo === 'function') window.navigateTo(viewName);
-    });
-   }
+   clone.addEventListener('click', () => {
+    const viewName = id.replace(/^nav-/, '');
+    if (typeof window.navigateTo === 'function') window.navigateTo(viewName);
+   });
    clone.setAttribute('tabindex', '0');
    clone.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clone.click(); }
@@ -184,25 +178,8 @@
   });
  }
 
- // Wire the Hunt Runs external link (data-href items).
- function wireExternalLinks() {
-  document.querySelectorAll('.nav-item[data-href]').forEach((el) => {
-   if (el.dataset.wiredHref) return;
-   el.dataset.wiredHref = '1';
-   el.setAttribute('tabindex', '0');
-   el.setAttribute('role', 'link');
-   const go = () => { window.location.href = el.dataset.href; };
-   el.addEventListener('click', go);
-   el.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
-   });
-  });
- }
-
  function init() {
   const isAdmin = typeof window.isAdminUser === 'function' ? window.isAdminUser() : true;
-
-  wireExternalLinks();
 
   if (isAdmin) {
    // Add pin buttons to all nav items.

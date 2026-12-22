@@ -265,7 +265,17 @@ func foundSecretsContract(t *testing.T) {
 		t.Error("unknown status filter accepted")
 	}
 
-	foundSecretsPageContract(t, id, key)
+	// A value that opens something is known on whatever host it was found.
+	for _, st := range []string{SecretInvalid, SecretReported, SecretRevoked, SecretUnverified} {
+		if _, _, err := AddFoundSecret(FoundSecret{Kind: "token", Name: "The " + st + " one", Host: st + ".test", Secret: "value-" + st, Status: st}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for value, want := range map[string]bool{key: true, "value-reported": true, "value-revoked": false, "value-invalid": false, "value-unverified": false, "new": false} {
+		if got, err := FoundSecretOpens(value); err != nil || got != want {
+			t.Errorf("FoundSecretOpens(%s) = %v %v", value, got, err)
+		}
+	}
 
 	// Edits: nothing to change, bad status, unknown id.
 	if err := UpdateFoundSecret(id, FoundSecretEdit{}); err == nil {
@@ -287,66 +297,5 @@ func foundSecretsContract(t *testing.T) {
 	}
 	if err := DeleteFoundSecret(idOther); err != ErrFoundSecretNotFound {
 		t.Errorf("deleting twice err = %v", err)
-	}
-}
-
-// foundSecretsPageContract is what the page of leaked keys asks for: one row by
-// its id, a search that never reads the values, the useful ones first, counts.
-func foundSecretsPageContract(t *testing.T, valid int64, key string) {
-	t.Helper()
-	ids := map[string]int64{"valid": valid}
-	for _, st := range []string{SecretInvalid, SecretReported, SecretRevoked, SecretUnverified} {
-		id, _, err := AddFoundSecret(FoundSecret{Kind: "token", Name: "The " + st + " one", Host: st + ".test", Program: "Acme", Secret: "value-" + st, Status: st,
-			Location: "https://" + st + ".test/a_b.js", Session: "hunt 7"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids[st] = id
-		defer func() { _ = DeleteFoundSecret(id) }()
-	}
-	names := func(f FoundSecretFilter) string {
-		t.Helper()
-		rows, total, err := ListFoundSecrets(f)
-		if err != nil {
-			t.Fatalf("%+v: %v", f, err)
-		}
-		var out []string
-		for _, r := range rows {
-			out = append(out, r.Status)
-		}
-		if f.Limit == 0 && total != len(rows) {
-			t.Errorf("%+v: total %d, %d rows", f, total, len(rows))
-		}
-		return strings.Join(out, " ")
-	}
-	if got := names(FoundSecretFilter{Useful: true}); got != "valid unverified unverified unverified reported revoked invalid" {
-		t.Errorf("useful first = %s", got)
-	}
-	if got := names(FoundSecretFilter{Useful: true, Limit: 2, Offset: 4}); got != "reported revoked" {
-		t.Errorf("third page of two = %s", got)
-	}
-	if got := names(FoundSecretFilter{ID: ids[SecretRevoked]}); got != "revoked" {
-		t.Errorf("by id = %s", got)
-	}
-	for q, want := range map[string]string{
-		"ONE revoked": "revoked", "a_b.js hunt invalid": "invalid", "charges": "valid", "aXb.js": "", "a%b": "",
-		key: "", "value-revoked": "", "hunter2": "", "  ": "valid unverified unverified unverified reported revoked invalid",
-	} {
-		if got := names(FoundSecretFilter{Search: q, Useful: true}); got != want {
-			t.Errorf("search %q = %q, want %q", q, got, want)
-		}
-	}
-	// The counts keep the other filters and leave out the status.
-	n, err := CountFoundSecrets(FoundSecretFilter{Program: "ACME", Status: SecretRevoked})
-	if err != nil || len(n) != 4 || n[SecretRevoked] != 1 || n[SecretUnverified] != 1 {
-		t.Errorf("counts = %v %v", n, err)
-	}
-	if p, err := FoundSecretPrograms(); err != nil || strings.Join(p, " ") != "Acme" {
-		t.Errorf("programs = %q %v", p, err)
-	}
-	for value, want := range map[string]bool{key: true, "value-reported": true, "value-revoked": false, "value-invalid": false, "value-unverified": false, "new": false} {
-		if got, err := FoundSecretOpens(value); err != nil || got != want {
-			t.Errorf("FoundSecretOpens(%s) = %v %v", value, got, err)
-		}
 	}
 }

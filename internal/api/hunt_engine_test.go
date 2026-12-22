@@ -1596,17 +1596,19 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args}, 1)
 		return mcpRPCText(t, out)
 	}
-	// Off: the built-in runs, as before.
 	t.Setenv(huntengine.URLEnv, "")
-	if text, isErr := call(tok, map[string]any{"action": "create", "target": "app.acme.example"}); isErr || !strings.Contains(text, "pending") {
-		t.Fatalf("off: %s", text)
+	for _, action := range []string{"create", "list", "status"} {
+		if text, isErr := call(tok, map[string]any{"action": action, "program": "acme", "platform": "h1"}); !isErr || !strings.Contains(text, "not set up") {
+			t.Fatalf("off, %s: %s", action, text)
+		}
 	}
-	runs, _ := db.ListRuns(5)
 	e := newFakeEngine(t)
+	const oldRun = "run_187d1f0c2a5b3c001" // the id of a run from before this engine
 	for _, args := range []map[string]any{
 		{"action": "create", "target": "app.acme.example"},
 		{"action": "create", "program": "h1 acme", "target": "careers.acme.example"},
-		{"action": "status"}, {"action": "status", "id": "77"}, {"action": "start", "id": runs[0].ID}, {"action": "nope"},
+		{"action": "status"}, {"action": "status", "id": "77"}, {"action": "nope"},
+		{"action": "status", "id": oldRun}, {"action": "start", "id": oldRun}, {"action": "stop", "id": oldRun}, {"action": "resume", "id": oldRun},
 	} {
 		if text, isErr := call(tok, args); !isErr {
 			t.Errorf("%v accepted: %s", args, text)
@@ -1614,9 +1616,6 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	}
 	if len(e.created) != 0 {
 		t.Fatal("a refused hunt reached the engine")
-	}
-	if text, isErr := call(tok, map[string]any{"action": "status", "id": runs[0].ID}); isErr || !strings.Contains(text, "app.acme.example") {
-		t.Errorf("old run: %s", text)
 	}
 	text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", "target": "app.acme.example", "goals": `["IDOR"]`})
 	if isErr || len(e.created) != 1 || e.created[0]["_role"] != "admin" || !strings.Contains(e.created[0]["goal"].(string), "IDOR") {
@@ -1682,7 +1681,7 @@ func TestMCPHuntRole(t *testing.T) {
 		}
 	}
 	for name, acts := range map[string][]string{"programs": {"add", "accounts", "set_intel", "add_decision", "refresh_sa", ""}, "coverage": {"skip", "resolve", " SKIP "},
-		"graph": {"add_asset", "add_node", "run_graph"}, "cves": {"mark"}} {
+		"graph": {"add_asset", "add_asset_edge"}, "cves": {"mark"}} {
 		for _, a := range acts {
 			if text, isErr := call(name, map[string]any{"action": a}); !isErr || !strings.Contains(text, "a hunt can only use") {
 				t.Errorf("%s %q: %s", name, a, text)

@@ -78,8 +78,8 @@ func (c Caller) IsAdmin() bool { return c.Role == "admin" }
 // memberBlockedTools are agent tools a member's turn may not use. MCP passthrough
 // (mcp_list / mcp_call) sits in the same trust tier as the shell: an admin can
 // enable a server that exposes money / credentials / submit tools, so a plain
-// member chat must not reach it. Shell-capable callers (admin, and the hunt
-// worker which runs with Shell) bypass this set via hasShell(), so they keep MCP.
+// member chat must not reach it. Shell-capable callers (admin, and the validator
+// which runs with Shell) bypass this set via hasShell(), so they keep MCP.
 var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true, "mcp_list": true, "mcp_call": true}
 
 // Session is one agent conversation with its scratch workspace. Its fields
@@ -121,7 +121,7 @@ type LogEntry struct {
 }
 
 var (
-	sessionsMu sync.Mutex // guards sessions: chats, validations and hunt workers share it
+	sessionsMu sync.Mutex // guards sessions: chats, validations and RunTask share it
 	sessions   = map[string]*Session{}
 	toolFn     ToolFunc
 )
@@ -569,7 +569,6 @@ func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool st
 		name := str("tool")
 		pargs, _ := args["args"].(map[string]any)
 		out := toolFn(caller, name, pargs)
-		NotePlatformCall(ctx, name, pargs, out)
 		return out
 	case "discord":
 		msg := str("message")

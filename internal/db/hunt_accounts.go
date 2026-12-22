@@ -335,11 +335,11 @@ func ListTargetTestAccounts(f TestAccountFilter) ([]*TargetTestAccount, int, err
 	return out, total, nil
 }
 
-// CountProvisionedTestAccounts counts the accounts a Hunt Run's provisioning
-// adapter created for one host — the rows it stamped with the given source
-// (e.g. "hunt-provision") and session (the run id). The hard cap that keeps
+// CountProvisionedTestAccounts counts the accounts the provisioning adapter
+// created for one host during a hunt — the rows it stamped with the given source
+// (e.g. "hunt-provision") and session ("hunt 7"). The hard cap that keeps
 // provisioning "a handful, not mass creation" is enforced against this count,
-// so it is deliberately scoped to the (host, run) pair: a different run, or a
+// so it is deliberately scoped to the (host, hunt) pair: a different hunt, or a
 // row added by hand, does not consume the budget. Host is normalized the same
 // way SaveTargetTestAccount stores it.
 func CountProvisionedTestAccounts(host, session, source string) (int, error) {

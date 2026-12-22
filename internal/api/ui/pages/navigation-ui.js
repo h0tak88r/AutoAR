@@ -8,7 +8,7 @@
  'findings': 'Findings', 'ports': 'Port Surface',
  keyhacks: 'Keyhacks',
  'blind-xss': 'Blind XSS',
- announcements: 'Announcements', 'leaked-keys': 'Leaked keys',
+ announcements: 'Announcements',
  monitor: 'Monitor',    r2: 'R2 Storage', settings: 'Settings',
     'report-templates': 'Report Templates',
     money: 'Money Management',

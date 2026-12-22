@@ -1,24 +1,20 @@
 package db
 
-// Asset graph: the "what exists" half of the dual-graph. The exploration graph
-// (hunt_nodes/edges) records what the agents DID; this layer records what they
-// FOUND exists — domains, subdomains, IPs, endpoints, services, technologies —
-// and how those assets relate to each other. Together the two layers give a
-// planner a complete picture: "here is the target's surface, and here is what
-// we have already tested on it."
-//
-// Asset nodes are global (not per-run): once an asset is discovered it stays
-// in the graph across runs. Edges between assets are typed relationships
-// (resolves_to, hosts, serves, runs, exposes). Exploration nodes link to asset
-// nodes through the existing host/class fields + a new asset_id on hunt_nodes.
-//
-// The schema lives alongside hunt_runs (same lazy-init pattern, same DB).
+// Asset graph: what agents found exists (domains, subdomains, IPs, endpoints,
+// services, technologies) and how those assets relate to each other. Edges are
+// typed relationships (resolves_to, hosts, serves, runs, exposes). Nodes belong
+// to a program, not to one hunt.
 
 import (
+	crand "crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -166,6 +162,21 @@ func assetGraphDB() (triageConn, error) {
 	return c, nil
 }
 
+// idSeq orders ids made within the same nanosecond.
+var idSeq uint64
+
+// randID returns a unique id that sorts by creation time: the prefix, the time
+// in nanoseconds, a sequence number and random bytes. It is made here because
+// the two backends return a new row's id in different ways.
+func randID(prefix string) string {
+	var ns, seq [8]byte
+	binary.BigEndian.PutUint64(ns[:], uint64(time.Now().UnixNano()))
+	binary.BigEndian.PutUint64(seq[:], atomic.AddUint64(&idSeq, 1))
+	var r [3]byte
+	_, _ = crand.Read(r[:]) // best-effort entropy; time and sequence already make it unique
+	return prefix + hex.EncodeToString(ns[:]) + hex.EncodeToString(seq[:]) + hex.EncodeToString(r[:])
+}
+
 const assetNodeCols = `id, type, value, label, program, meta, source, created_at, updated_at`
 
 func scanAssetNode(r rowScanner, a *AssetNode) error {
@@ -183,7 +194,7 @@ func scanAssetEdge(r rowScanner, a *AssetEdge) error {
 func UpsertAssetNode(in AssetNode) (*AssetNode, error) {
 	in.Type = strings.ToLower(strings.TrimSpace(in.Type))
 	in.Value = strings.TrimSpace(in.Value)
-	if !inSet(assetNodeTypes, in.Type) {
+	if !slices.Contains(assetNodeTypes, in.Type) {
 		return nil, fmt.Errorf("asset node: type %q is not one of %s", in.Type, strings.Join(assetNodeTypes, "/"))
 	}
 	if in.Value == "" {
@@ -320,7 +331,7 @@ func UpsertAssetEdge(in AssetEdge) (*AssetEdge, error) {
 	if in.FromID == in.ToID {
 		return nil, errors.New("asset edge: a node cannot link to itself")
 	}
-	if !inSet(assetEdgeTypes, in.Type) {
+	if !slices.Contains(assetEdgeTypes, in.Type) {
 		return nil, fmt.Errorf("asset edge: type %q is not one of %s", in.Type, strings.Join(assetEdgeTypes, "/"))
 	}
 	in.Label = truncateRunes(strings.TrimSpace(in.Label), 500)
@@ -392,18 +403,6 @@ func ProgramAssetGraph(program string, limit int) ([]*AssetNode, []*AssetEdge, e
 			return nil
 		})
 	return nodes, edges, err
-}
-
-// DeleteAssetNode removes a node and all its edges.
-func DeleteAssetNode(id string) error {
-	c, err := assetGraphDB()
-	if err != nil {
-		return err
-	}
-	if err := c.exec(`DELETE FROM asset_edges WHERE from_id = ? OR to_id = ?`, id, id); err != nil {
-		return err
-	}
-	return c.exec(`DELETE FROM asset_nodes WHERE id = ?`, id)
 }
 
 // AssetGraphStats returns counts by type for a program.

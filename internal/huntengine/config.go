@@ -21,7 +21,7 @@ import (
 
 const (
 	// URLEnv is the engine's base URL as AutoAR reaches it, e.g. http://hunt:8787.
-	// Empty turns the engine off; the built-in Hunt Runs page is used instead.
+	// Empty = there is no engine; the Hunt page then says how to set one up.
 	URLEnv = "AUTOAR_HUNT_URL"
 	// SecretEnv is the secret AutoAR and the engine share.
 	SecretEnv = "AUTOAR_HUNT_SECRET"
@@ -75,12 +75,6 @@ func Load() (Config, error) {
 		cb = defaultCallback
 	}
 	return Config{BaseURL: u, Callback: cb, secret: []byte(secret)}, nil
-}
-
-// Enabled reports whether an engine is configured correctly.
-func Enabled() bool {
-	_, err := Load()
-	return err == nil
 }
 
 // EngineToken is the bearer token the engine presents to AutoAR. It is derived

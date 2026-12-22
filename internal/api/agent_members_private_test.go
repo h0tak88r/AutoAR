@@ -320,7 +320,7 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	g.POST("/notifications/read", apiReadNotifications)
 	for _, n := range []db.Notification{
 		{Kind: "money_statement", Title: "QNB statement due"}, {Kind: "money_budget", Title: "Monthly budget exceeded"},
-		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/leaked-keys?id=1"},
+		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/hunts/function/tasks/detail/?id=1"},
 		{Kind: "hunt_model", Title: "An AI provider stopped working for the hunts"},
 		{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"},
 	} {
@@ -357,7 +357,7 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	}
 }
 
-// Only a link to a finding is about a finding: hunts and keys have numbers too.
+// Only a link to a finding is about a finding: hunts have numbers too.
 func TestMemberNotificationLinkToAFinding(t *testing.T) {
 	setupUsersTestDB(t)
 	priv := &db.Finding{Title: "p", Host: "p.example.com", ScanID: "scan-p"}

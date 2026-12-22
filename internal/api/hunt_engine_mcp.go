@@ -13,9 +13,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// mcpHuntEngineRuns is hunt_runs on the embedded engine's tasks. It returns nil
-// for a built-in run (their ids are not numbers) that can still be read or
-// stopped the old way.
+// mcpHuntEngineRuns is hunt_runs on the embedded engine's tasks.
 func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[string]any {
 	wait := 20 * time.Second
 	if action == "create" {
@@ -26,14 +24,6 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 	engineRole := huntengine.RoleMember
 	if role == mcpRoleAdmin {
 		engineRole = huntengine.RoleAdmin
-	}
-	if n, err := strconv.ParseInt(id, 10, 64); id != "" && (err != nil || n <= 0) {
-		switch action {
-		case "status", "stop":
-			return nil
-		case "start", "resume":
-			return mcpErr(fmt.Errorf("run %s is from the old Hunt Runs and cannot be started any more; create a new hunt", id))
-		}
 	}
 
 	switch action {
@@ -96,14 +86,13 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		for _, t := range out.Tasks {
 			rows = append(rows, mcpHuntRow(t))
 		}
-		old := ""
-		if runs, err := db.ListRuns(1000); err == nil && len(runs) > 0 {
-			old = fmt.Sprintf(" (and %d old run(s) from before AutoAR Hunt; status still takes their id)", len(runs))
-		}
-		return mcpText(fmt.Sprintf("%d hunt(s)%s:\n%s", len(rows), old, mcpJSON(rows)))
+		return mcpText(fmt.Sprintf("%d hunt(s):\n%s", len(rows), mcpJSON(rows)))
 	}
 	if id == "" {
 		return mcpErr(fmt.Errorf("id is required (action=%s)", action))
+	}
+	if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 {
+		return mcpErr(fmt.Errorf("there is no hunt %q; action=list shows the number of each hunt", id))
 	}
 	path := "/api/tasks/" + id
 	if action == "status" {

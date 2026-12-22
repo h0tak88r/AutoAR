@@ -231,10 +231,13 @@ func notifyHuntKeys(keys []*db.FoundSecret, hide *strings.Replacer) {
 	if len(keys) == 0 {
 		return
 	}
-	n := db.Notification{Kind: leakedKeyNotifKind, Title: "AutoAR Hunt found a key that opens something",
-		Link: "/leaked-keys?id=" + strconv.FormatInt(keys[0].ID, 10)}
+	n := db.Notification{Kind: leakedKeyNotifKind, Title: "AutoAR Hunt found a key that opens something", Link: huntPagePrefix}
 	if len(keys) > 1 {
-		n.Title, n.Link = fmt.Sprintf("AutoAR Hunt found %d keys that open something", len(keys)), "/leaked-keys"
+		n.Title = fmt.Sprintf("AutoAR Hunt found %d keys that open something", len(keys))
+	}
+	// The hunt that found them. Keys of several hunts lead to the list of hunts.
+	if !slices.ContainsFunc(keys, func(k *db.FoundSecret) bool { return k.Session != keys[0].Session }) {
+		n.Link += huntTaskPath(strings.TrimPrefix(keys[0].Session, "hunt "))
 	}
 	var lines []string
 	for i, k := range keys {

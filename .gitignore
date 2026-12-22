@@ -88,10 +88,6 @@ tmp_*
 !internal/api/keyhack_templates.json
 !internal/bot/commands_keyhack_monitor_status.go
 !internal/api/ui/pages/keyhacks.js
-!internal/api/found_secrets_api.go
-!internal/api/found_secrets_api_test.go
-!internal/api/ui/pages/leaked-keys.js
-!tests/ui/leaked-keys.test.js
 !internal/apikeys/
 !internal/apikeys/*.go
 !modules/keyhack.sh

@@ -2,6 +2,7 @@ package brain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -207,5 +208,21 @@ func TestParseClaudeCodeResultSkipsNoise(t *testing.T) {
 	}
 	if _, err := parseClaudeCodeResult([]byte("not json")); err == nil {
 		t.Fatal("garbage parsed")
+	}
+}
+
+func TestClaudeCodeAnsweredModel(t *testing.T) {
+	for usage, want := range map[string]string{
+		`{"claude-real-9":{}}`:             "claude-real-9",
+		`{"claude-real-9":{},"helper":{}}`: "opus", // several: the one asked for
+		`{}`:                               "opus",
+	} {
+		var r claudeCodeResult
+		if err := json.Unmarshal([]byte(`{"type":"result","modelUsage":`+usage+`}`), &r); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.answeredModel("opus"); got != want {
+			t.Errorf("%s: %q, want %q", usage, got, want)
+		}
 	}
 }

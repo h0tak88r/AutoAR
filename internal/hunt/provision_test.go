@@ -4,10 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"testing"
 
+	"github.com/h0tak88r/AutoAR/internal/aiagent"
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
+
+func newTestDB(t *testing.T) {
+	t.Helper()
+	t.Setenv("DB_TYPE", "sqlite")
+	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "hunt.db"))
+	t.Setenv("AUTOAR_SILENT", "true")
+	db.SetDB(nil)
+	if err := db.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InitSchema(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Close()
+		db.SetDB(nil)
+	})
+}
 
 // fakeDriver is an injectable SignupDriver: it never touches a browser. It
 // returns a configured outcome and counts how many times it was called, so a
@@ -55,19 +75,24 @@ func allowSensitive(t *testing.T, on bool) {
 	t.Cleanup(func() { envLookup = prev })
 }
 
-// provReadyRun builds a run with the gmail_create_account connector enabled and
-// per-run operator approval granted — every gate except the one under test.
-func provReadyRun(t *testing.T) string {
+// newHunt records hunt 7, as AutoAR does when it starts one.
+func newHunt(t *testing.T) string {
 	t.Helper()
-	run, err := db.CreateRun(db.HuntRun{Target: "app.example.com"})
-	if err != nil {
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme"}); err != nil {
 		t.Fatal(err)
 	}
-	enableConnector(t, run.ID, CapGmailCreateAcct)
-	if err := ApproveProvisioning(run.ID, "tester", "unit test"); err != nil {
+	return "7"
+}
+
+// approvedHunt is a hunt with operator approval granted — every gate except the
+// one under test.
+func approvedHunt(t *testing.T) string {
+	t.Helper()
+	id := newHunt(t)
+	if err := ApproveProvisioning(id, "tester", "unit test"); err != nil {
 		t.Fatal(err)
 	}
-	return run.ID
+	return id
 }
 
 // inScopeAlways / inScopeNever are scope seams for tests.
@@ -88,11 +113,11 @@ func gateOf(t *testing.T, err error) string {
 func TestProvisionDisabledByDefault(t *testing.T) {
 	newTestDB(t)
 	allowSensitive(t, false)
-	runID := provReadyRun(t)
+	id := approvedHunt(t)
 	drv := &fakeDriver{status: ProvisionCreated}
 	p := &Provisioner{Driver: drv, InScope: inScopeAlways}
 
-	_, err := p.Provision(context.Background(), ProvisionRequest{RunID: runID, Host: "app.example.com", Role: "attacker"})
+	_, err := p.Provision(context.Background(), ProvisionRequest{HuntID: id, Host: "app.example.com", Role: "attacker"})
 	if g := gateOf(t, err); g != "disabled" {
 		t.Fatalf("want gate=disabled, got %q (err=%v)", g, err)
 	}
@@ -101,20 +126,15 @@ func TestProvisionDisabledByDefault(t *testing.T) {
 	}
 }
 
-// Gate 3: explicit per-run operator approval is required.
+// Gate 2: explicit per-hunt operator approval is required.
 func TestProvisionRequiresApproval(t *testing.T) {
 	newTestDB(t)
 	allowSensitive(t, true)
-	run, err := db.CreateRun(db.HuntRun{Target: "app.example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	enableConnector(t, run.ID, CapGmailCreateAcct)
-	// deliberately NOT approved
+	id := newHunt(t) // deliberately NOT approved
 	drv := &fakeDriver{status: ProvisionCreated}
 	p := &Provisioner{Driver: drv, InScope: inScopeAlways}
 
-	_, err = p.Provision(context.Background(), ProvisionRequest{RunID: run.ID, Host: "app.example.com", Role: "attacker"})
+	_, err := p.Provision(context.Background(), ProvisionRequest{HuntID: id, Host: "app.example.com", Role: "attacker"})
 	if g := gateOf(t, err); g != "approval" {
 		t.Fatalf("want gate=approval, got %q (err=%v)", g, err)
 	}
@@ -123,15 +143,15 @@ func TestProvisionRequiresApproval(t *testing.T) {
 	}
 }
 
-// Gate 4: the target must be in scope.
+// Gate 3: the target must be in scope.
 func TestProvisionRequiresInScope(t *testing.T) {
 	newTestDB(t)
 	allowSensitive(t, true)
-	runID := provReadyRun(t)
+	id := approvedHunt(t)
 	drv := &fakeDriver{status: ProvisionCreated}
 	p := &Provisioner{Driver: drv, InScope: inScopeNever}
 
-	_, err := p.Provision(context.Background(), ProvisionRequest{RunID: runID, Host: "app.example.com", Role: "attacker"})
+	_, err := p.Provision(context.Background(), ProvisionRequest{HuntID: id, Host: "app.example.com", Role: "attacker"})
 	if g := gateOf(t, err); g != "scope" {
 		t.Fatalf("want gate=scope, got %q (err=%v)", g, err)
 	}
@@ -140,17 +160,17 @@ func TestProvisionRequiresInScope(t *testing.T) {
 	}
 }
 
-// Gate 5: the hard cap — the 6th request for a target/run is rejected, before a
+// Gate 4: the hard cap — the 6th request for a target/hunt is rejected, before a
 // signup is attempted. This is what keeps it "a handful, not mass creation."
 func TestProvisionCapEnforced(t *testing.T) {
 	newTestDB(t)
 	allowSensitive(t, true)
-	runID := provReadyRun(t)
+	id := approvedHunt(t)
 	drv := &fakeDriver{status: ProvisionCreated}
 	p := &Provisioner{Driver: drv, InScope: inScopeAlways}
 
-	for i := 0; i < MaxTestAccountsPerRun; i++ {
-		res, err := p.Provision(context.Background(), ProvisionRequest{RunID: runID, Host: "app.example.com", Role: "attacker"})
+	for i := 0; i < MaxTestAccountsPerHunt; i++ {
+		res, err := p.Provision(context.Background(), ProvisionRequest{HuntID: id, Host: "app.example.com", Role: "attacker"})
 		if err != nil {
 			t.Fatalf("provision %d should succeed: %v", i+1, err)
 		}
@@ -159,19 +179,19 @@ func TestProvisionCapEnforced(t *testing.T) {
 		}
 	}
 	// 6th request → rejected by the cap.
-	_, err := p.Provision(context.Background(), ProvisionRequest{RunID: runID, Host: "app.example.com", Role: "attacker"})
+	_, err := p.Provision(context.Background(), ProvisionRequest{HuntID: id, Host: "app.example.com", Role: "attacker"})
 	if g := gateOf(t, err); g != "cap" {
 		t.Fatalf("want gate=cap on the 6th, got %q (err=%v)", g, err)
 	}
-	if drv.calls != MaxTestAccountsPerRun {
-		t.Fatalf("driver must run exactly %d times (6th rejected before signup); calls=%d", MaxTestAccountsPerRun, drv.calls)
+	if drv.calls != MaxTestAccountsPerHunt {
+		t.Fatalf("driver must run exactly %d times (6th rejected before signup); calls=%d", MaxTestAccountsPerHunt, drv.calls)
 	}
-	n, err := db.CountProvisionedTestAccounts("app.example.com", runID, ProvisionSource)
+	n, err := db.CountProvisionedTestAccounts("app.example.com", "hunt "+id, ProvisionSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != MaxTestAccountsPerRun {
-		t.Fatalf("want %d provisioned accounts stored, got %d", MaxTestAccountsPerRun, n)
+	if n != MaxTestAccountsPerHunt {
+		t.Fatalf("want %d provisioned accounts stored, got %d", MaxTestAccountsPerHunt, n)
 	}
 }
 
@@ -180,11 +200,11 @@ func TestProvisionCapEnforced(t *testing.T) {
 func TestProvisionCaptchaPauses(t *testing.T) {
 	newTestDB(t)
 	allowSensitive(t, true)
-	runID := provReadyRun(t)
+	id := approvedHunt(t)
 	drv := &fakeDriver{status: ProvisionNeedsOperator}
 	p := &Provisioner{Driver: drv, InScope: inScopeAlways}
 
-	res, err := p.Provision(context.Background(), ProvisionRequest{RunID: runID, Host: "app.example.com", Role: "attacker"})
+	res, err := p.Provision(context.Background(), ProvisionRequest{HuntID: id, Host: "app.example.com", Role: "attacker"})
 	if err != nil {
 		t.Fatalf("a CAPTCHA pause is not an error: %v", err)
 	}
@@ -198,7 +218,7 @@ func TestProvisionCaptchaPauses(t *testing.T) {
 		t.Error("a paused signup must not store an account")
 	}
 	// Nothing stored, cap not consumed.
-	n, err := db.CountProvisionedTestAccounts("app.example.com", runID, ProvisionSource)
+	n, err := db.CountProvisionedTestAccounts("app.example.com", "hunt "+id, ProvisionSource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,12 +239,12 @@ func TestProvisionCaptchaPauses(t *testing.T) {
 func TestProvisionStoresLoginInTestAccounts(t *testing.T) {
 	newTestDB(t)
 	allowSensitive(t, true)
-	runID := provReadyRun(t)
+	id := approvedHunt(t)
 	drv := &fakeDriver{status: ProvisionCreated}
 	p := &Provisioner{Driver: drv, InScope: inScopeAlways}
 
 	res, err := p.Provision(context.Background(), ProvisionRequest{
-		RunID: runID, Host: "app.example.com", Role: "victim", Note: "org owner",
+		HuntID: id, Host: "app.example.com", Role: "victim", Note: "org owner",
 	})
 	if err != nil {
 		t.Fatalf("provision: %v", err)
@@ -249,8 +269,8 @@ func TestProvisionStoresLoginInTestAccounts(t *testing.T) {
 	if a.Host != "app.example.com" {
 		t.Errorf("host not stored: %q", a.Host)
 	}
-	if a.Source != ProvisionSource || a.Session != runID {
-		t.Errorf("row must be stamped source=%q session=%q, got source=%q session=%q", ProvisionSource, runID, a.Source, a.Session)
+	if a.Source != ProvisionSource || a.Session != "hunt "+id {
+		t.Errorf("row must be stamped source=%q session=%q, got source=%q session=%q", ProvisionSource, "hunt "+id, a.Source, a.Session)
 	}
 	if a.LoginURL == "" {
 		t.Error("login_url should be stored")
@@ -263,79 +283,80 @@ func TestProvisionStoresLoginInTestAccounts(t *testing.T) {
 	}
 }
 
-// The approval helpers grant, report and withdraw per-run approval.
-func TestProvisioningApprovalHelpers(t *testing.T) {
+// Approval is granted, replaced and withdrawn per hunt.
+func TestProvisioningApproval(t *testing.T) {
 	newTestDB(t)
-	run, err := db.CreateRun(db.HuntRun{Target: "app.example.com"})
-	if err != nil {
-		t.Fatal(err)
+	id := newHunt(t)
+	by := func() string {
+		t.Helper()
+		st, err := (&Provisioner{InScope: inScopeAlways}).Status(id, "app.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Approved != (st.ApprovedBy != "") {
+			t.Fatalf("approved and approved_by disagree: %+v", st)
+		}
+		return st.ApprovedBy
 	}
-	if ok, _, _ := ProvisioningApproval(run.ID); ok {
-		t.Fatal("a fresh run must not be approved")
+	if got := by(); got != "" {
+		t.Fatalf("a new hunt must not be approved, is by %q", got)
 	}
-	if err := ApproveProvisioning(run.ID, "alice", "idor test"); err != nil {
-		t.Fatal(err)
-	}
-	ok, by, err := ProvisioningApproval(run.ID)
-	if err != nil || !ok {
-		t.Fatalf("run should be approved, got ok=%v err=%v", ok, err)
-	}
-	if by == "" {
-		t.Error("approval should record who approved")
-	}
-	// Re-approving replaces, not duplicates.
-	if err := ApproveProvisioning(run.ID, "bob", ""); err != nil {
-		t.Fatal(err)
-	}
-	ins, _ := db.ListRunInputs(run.ID, db.InputNote)
-	n := 0
-	for _, in := range ins {
-		if in.Name == provisionApprovalInput {
-			n++
+	for _, step := range []struct{ who, note, want string }{{"alice", "idor test", "alice — idor test"}, {"bob", "", "bob"}, {"", "", "operator"}} {
+		if err := ApproveProvisioning(id, step.who, step.note); err != nil {
+			t.Fatal(err)
+		}
+		if got := by(); got != step.want {
+			t.Fatalf("approved by %q, want %q", got, step.want)
 		}
 	}
-	if n != 1 {
-		t.Fatalf("approval should be a single record, found %d", n)
-	}
-	if err := RevokeProvisioning(run.ID); err != nil {
+	if err := RevokeProvisioning(id); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _, _ := ProvisioningApproval(run.ID); ok {
-		t.Fatal("approval should be withdrawn after revoke")
+	if got := by(); got != "" {
+		t.Fatalf("approval should be withdrawn after revoke, is by %q", got)
 	}
 
-	// Approving an unknown run is refused.
-	if err := ApproveProvisioning("run_does_not_exist", "x", ""); err == nil {
-		t.Error("approving an unknown run should fail")
+	// Only a hunt AutoAR started can be approved, and a number the engine uses
+	// again does not bring its approval along.
+	for _, unknown := range []string{"8", "run_18f2", ""} {
+		if err := ApproveProvisioning(unknown, "x", ""); err == nil {
+			t.Errorf("approving hunt %q should fail", unknown)
+		}
+	}
+	if approvalKey(db.HuntEngineTask{TaskID: 7, CreatedAt: 1}) == approvalKey(db.HuntEngineTask{TaskID: 7, CreatedAt: 2}) {
+		t.Error("a later hunt with the same number shares the approval")
 	}
 }
 
-// Status reports the gate ladder for a run without provisioning anything.
+// Status reports the gate ladder for a hunt without provisioning anything.
 func TestProvisionerStatus(t *testing.T) {
 	newTestDB(t)
 	allowSensitive(t, true)
-	runID := provReadyRun(t)
+	id := approvedHunt(t)
 	p := &Provisioner{Driver: &fakeDriver{status: ProvisionCreated}, InScope: inScopeAlways}
 
-	st, err := p.Status(runID, "")
+	st, err := p.Status(id, "app.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.EnvUnlocked || !st.Connector || !st.Approved || !st.InScope {
+	if !st.EnvUnlocked || !st.Approved || !st.InScope {
 		t.Fatalf("all gates should be satisfied: %+v", st)
 	}
-	if st.Cap != MaxTestAccountsPerRun || st.Remaining != MaxTestAccountsPerRun || st.Provisioned != 0 {
+	if st.Cap != MaxTestAccountsPerHunt || st.Remaining != MaxTestAccountsPerHunt || st.Provisioned != 0 {
 		t.Fatalf("cap budget wrong: %+v", st)
 	}
 	if !st.Ready || st.Blocked != "" {
 		t.Fatalf("status should be ready: %+v", st)
 	}
+	if _, err := p.Status(id, ""); err == nil {
+		t.Error("status needs a host")
+	}
 
 	// Revoke approval → not ready, blocked on approval.
-	if err := RevokeProvisioning(runID); err != nil {
+	if err := RevokeProvisioning(id); err != nil {
 		t.Fatal(err)
 	}
-	st, err = p.Status(runID, "")
+	st, err = p.Status(id, "app.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,5 +365,21 @@ func TestProvisionerStatus(t *testing.T) {
 	}
 	if st.Blocked == "" {
 		t.Error("status should name the blocking gate")
+	}
+}
+
+// The agent's last answer comes back bare, fenced, or wrapped once or twice.
+func TestSignupReplyIsRead(t *testing.T) {
+	prev := signupDriverRun
+	t.Cleanup(func() { signupDriverRun = prev })
+	const obj = `{"status":"created","login":"a@t.example","secret":"s"}`
+	for _, raw := range []string{obj, "```json\n" + obj + "\n```", `{"final":` + fmt.Sprintf("%q", obj) + `}`, fmt.Sprintf("%q", `{"final":`+fmt.Sprintf("%q", obj)+`}`)} {
+		signupDriverRun = func(context.Context, string, string, string, int, string, aiagent.Caller) (string, []aiagent.LogEntry, error) {
+			return raw, nil, nil
+		}
+		res, err := defaultSignupDriver{}.Signup(context.Background(), SignupRequest{Host: "app.example.com", Role: "attacker"})
+		if err != nil || res.Status != ProvisionCreated || res.Login != "a@t.example" || res.Secret != "s" {
+			t.Errorf("%s: %+v, %v", raw, res, err)
+		}
 	}
 }
