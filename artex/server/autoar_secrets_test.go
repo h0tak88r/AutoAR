@@ -233,6 +233,21 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 	}
 	check("replaced")
 
+	// A change that is allowed does not show it either, and none writes the mask back.
+	change := func(path, body string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, signAs(httptest.NewRequest("PATCH", path, strings.NewReader(body)), "alice", "member", time.Now()))
+		return w.Code, w.Body.String()
+	}
+	for path, body := range map[string]string{fmt.Sprintf("/api/exploration/findings/%d", finding): `{"severity":"high"}`, "/api/tasks/" + task.ID: `{"pinned":true}`} {
+		if code, answer := change(path, body); code != http.StatusOK || shows(answer) || !strings.Contains(answer, secretMask) {
+			t.Errorf("member PATCH %s: %d %.300s", path, code, answer)
+		}
+	}
+	if code, answer := change(fmt.Sprintf("/api/conversations/%d", conv.ID), `{"title":"log in with `+secretMask+`"}`); code != http.StatusConflict {
+		t.Errorf("a masked chat title was saved: %d %.300s", code, answer)
+	}
+
 	// The archive of all findings: the texts are inside its files.
 	for role, want := range map[string]bool{"admin": true, "member": false} {
 		_, body := get(role, "/api/exploration/findings/export?scope=all&format=md-zip")

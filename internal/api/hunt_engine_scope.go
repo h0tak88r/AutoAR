@@ -506,6 +506,15 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		}
 	}
 	var hosts, wilds []string
+	// noDomain leaves out a name that the engine refuses, and with it the hunt.
+	noDomain := func(h string, a db.ProgramScopeAsset, note string) bool {
+		last := h[strings.LastIndex(h, ".")+1:]
+		if !strings.Contains(h, "..") && strings.Trim(last, "0123456789") != "" {
+			return false
+		}
+		words = append(words, "No rule stands for this entry, which is "+note+": "+a.Asset)
+		return true
+	}
 	// blockHost blocks the addresses in which h follows lead, "://" (h itself) or
 	// "." (everything below h). The engine finds that text anywhere in an address,
 	// so with acme.com.br in scope a rule for acme.com names what follows the host.
@@ -548,7 +557,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 				rule("allow", "domain_suffix", db.NormalizeCatalogHost(parent), "covers "+h+" (AutoAR)")
 			}
 			words = append(words, "Of the hosts under this pattern only the ones that match it are in scope: "+h)
-		case h == "":
+		case h == "", noDomain(h, a, note):
 		case w:
 			wilds = appendUniqueStr(wilds, h)
 			rule("allow", "domain_suffix", h, note)
@@ -613,7 +622,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 			if !hit {
 				rule("block", "fuzzy_domain", lead, note)
 			}
-		case h == "":
+		case h == "", noDomain(h, a, note):
 		case path != "":
 			rule("block", "fuzzy_url", h+strings.TrimRight(strings.TrimSuffix(path, "*"), "/"), note)
 		case w && huntHasFold(hosts, h):

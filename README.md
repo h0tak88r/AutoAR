@@ -532,7 +532,7 @@ The easiest way to run AutoAR with all dependencies (Go, Nuclei, FFUF, APK Audit
 1. **Clone & Configure:**
    ```bash
    git clone https://github.com/h0tak88r/AutoAR.git && cd AutoAR
-   cp .env.example .env
+   cp env.example .env
    # Edit .env to set your API keys and configuration
    ```
 
@@ -633,10 +633,10 @@ go install github.com/h0tak88r/AutoAR/cmd/autoar@latest
 > (`DASHBOARD_USER`/`DASHBOARD_PASSWORD`, `AUTOAR_JWT_SECRET`), and runtime paths — these bootstrap
 > the app before the DB exists. See [Dashboard Settings](#dashboard-settings) below.
 
-Copy `.env.example` to `.env` and fill in your values (or configure via the dashboard):
+Copy `env.example` to `.env` and fill in your values (or configure via the dashboard):
 
 ```bash
-cp .env.example .env
+cp env.example .env
 ```
 
 ### Core Config
@@ -739,20 +739,10 @@ GEMINI_API_KEY=...
 
 ### Scan Tuning
 
+Rates and thread counts are options of each scan. Timeouts of the scan phases:
+
 ```env
-# Nuclei
-NUCLEI_RATE_LIMIT=150       # Requests per second
-NUCLEI_CONCURRENCY=25       # Parallel templates
-
-# Fuzzing
-FFUF_THREADS=50
-FFUF_WORDLIST_PATH=./Wordlists/quick_fuzz.txt
-
-# Subfinder
-SUBFINDER_THREADS=10
-
-# Timeouts (seconds, 0 = no timeout)
-DOMAIN_RUN_TIMEOUT=18000    # 5 hours for full domain runs
+# Seconds, 0 = no timeout
 AUTOAR_TIMEOUT_MISCONFIG=1800
 AUTOAR_TIMEOUT_NUCLEI=0
 ```
@@ -802,7 +792,9 @@ a blank field to keep the stored value or a new value to overwrite.
 ```bash
 # 1. Setup
 git clone https://github.com/h0tak88r/AutoAR.git && cd AutoAR
-cp .env.example .env  # Edit .env with your keys
+cp env.example .env
+# Edit .env: DASHBOARD_USER, DASHBOARD_PASSWORD, and for the bundled Postgres
+# DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
 
 # 2. Start the stack (API + Dashboard + Postgres)
 docker compose --profile localdb up -d
@@ -892,7 +884,6 @@ Docker services automatically load variables from the `.env` file in the root di
 | Variable | Recommended for Docker |
 | -------- | ---------------------- |
 | `AUTOAR_RESULTS_DIR` | `/app/new-results` (mounted as volume) |
-| `NUCLEI_TEMPLATES_PATH` | `/app/nuclei_templates` |
 | `DB_TYPE` | `postgresql` |
 | `DB_HOST` | `postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable` |
 
@@ -900,7 +891,7 @@ Docker services automatically load variables from the `.env` file in the root di
 
 AutoAR's Docker stack includes a dedicated PostgreSQL container. This is the **recommended** way to run AutoAR for persistence and performance.
 
-1. **Persistence:** Data is stored in the `postgres_data` Docker volume.
+1. **Persistence:** Data is stored in the `autoar-pgdata` Docker volume.
 2. **Access:** You can access the DB via `docker exec -it autoar-postgres psql -U autoar -d bughunt`.
 3. **Migration:** No manual migration needed; AutoAR handles schema initialization on startup.
 
@@ -920,10 +911,12 @@ docker compose --profile localdb up -d
 
 ### Path Mapping & Volumes
 
-AutoAR maps the following host directories into the container:
-- `./new-results` → `/app/new-results` (Scan outputs)
-- `./nuclei_templates` → `/app/nuclei_templates` (Nuclei rules)
-- `./Wordlists` → `/app/Wordlists` (Fuzzing lists)
+`docker-compose.yml` mounts into the `autoar-api` container:
+- the `results-data` Docker volume at `/app/new-results` (scan outputs)
+- `./regexes` at `/app/regexes`, read-only
+- the Docker socket, which the dnsreaper scanner needs
+
+The Nuclei templates and wordlists are part of the image.
 
 ### Typical `.env` for Docker Full Stack
 

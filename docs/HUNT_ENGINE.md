@@ -128,7 +128,7 @@ in the app and on the monitoring channel.
 
 Add them under Settings > Hunt Connectors, each with its token. Every hunt gets them. Tick **Sensitive** for phone
 numbers, mailboxes, account creation or payments: such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in
-AutoAR's environment, and every call waits for an approval, also in Turbo mode.
+AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode.
 
 ## Backups
 

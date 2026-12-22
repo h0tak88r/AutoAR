@@ -567,8 +567,10 @@ func TestBrainstormIdeasGoToThePlanner(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("a pass without a new record called the model")
 	}
-	if _, err := task.Store.AddConstraint("deny", "Already reported: IDOR in GET /users/{id}", "user"); err != nil {
-		t.Fatal(err)
+	for _, c := range [][2]string{{"allow", "Test only these assets: " + strings.Repeat("shop.example.test; ", 600)}, {"deny", "Already reported: IDOR in GET /users/{id}"}} {
+		if _, err := task.Store.AddConstraint(c[0], c[1], "user"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "GET /orders/{id} checks the owner", "detail": "GET /orders/{id}/invoice is in app.js"}, 0, "confirmed", "work#1", nil)
 	if err != nil {

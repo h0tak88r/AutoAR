@@ -29,6 +29,8 @@ func TestHuntRequestsThatOnlyAsk(t *testing.T) {
 
 		`curl -s ` + h + `/api/login -d a=1; curl -s -X PATCH ` + h + `/api/users/101 -d '{"role":"admin"}'`:               false,
 		`curl -s -X DELETE ` + h + `/api/session`:                                                                          false,
+		`curl -s -XDELETE ` + h + `/api/sessions`:                                                                          false,
+		`curl -sXPUT ` + h + `/api/session -d role=admin`:                                                                  false,
 		`curl -s -X POST ` + h + `/api/orders -H "Referer: ` + h + `/login" -d '{"next":"/login"}'`:                        false,
 		`curl -s ` + h + `/graphql -d '{"query":"mutation { pay }"}'`:                                                      false,
 		`curl -s -X POST ` + h + `/api/users/101/token`:                                                                    false,

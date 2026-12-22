@@ -574,6 +574,25 @@ func TestHuntEngineScopeRulesKeepLongerNames(t *testing.T) {
 	}
 }
 
+// The engine refuses a whole hunt for one rule whose name is no domain, such as
+// the address ranges that programs list.
+func TestHuntEngineScopeLeavesOutWhatIsNoDomain(t *testing.T) {
+	var p huntProgram
+	for _, a := range []string{"acme.com", "203.0.113.10-203.0.113.20", "a..acme.org", "*.203.0.113"} {
+		p.In = append(p.In, db.ProgramScopeAsset{Asset: a, TypeClass: db.ProgramAssetWeb, InScope: true})
+	}
+	for _, a := range []string{"blog.acme.com", "198.51.100.1-198.51.100.9", "*.b..acme.org"} {
+		p.Out = append(p.Out, db.ProgramScopeAsset{Asset: a, TypeClass: db.ProgramAssetWeb})
+	}
+	rules, grants, words := p.engineScope()
+	if len(rules) != 2 || rules[0].Pattern != "acme.com" || rules[1].Pattern != "blog.acme.com" || len(grants) != 1 {
+		t.Errorf("rules = %+v, grants = %+v", rules, grants)
+	}
+	if n := strings.Join(words, "\n"); !strings.Contains(n, "203.0.113.10-203.0.113.20") || !strings.Contains(n, "198.51.100.1-198.51.100.9") {
+		t.Errorf("words = %q", words)
+	}
+}
+
 func TestHuntEngineTestAccountsAdminOnly(t *testing.T) {
 	huntTestDB(t)
 	newFakeEngine(t)
