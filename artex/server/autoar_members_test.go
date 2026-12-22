@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -114,7 +115,13 @@ func TestMembersReadNoPasswordsInFiles(t *testing.T) {
 }
 
 func TestMembersReplayToPublicAddressesOnly(t *testing.T) {
-	g, do := memberServer(t, "127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := ln.Addr().String()
+	_ = ln.Close()
+	g, do := memberServer(t, proxy)
 	hits := 0
 	inside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++; fmt.Fprint(w, "database") }))
 	t.Cleanup(inside.Close)
