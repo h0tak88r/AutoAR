@@ -21,11 +21,13 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { allowedOr } from "@/lib/api-fetch";
 import { formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { isAdmin } from "@/lib/roles";
 import type { Activity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
@@ -118,6 +120,8 @@ export default function DashboardPage() {
   // The sidebar's company switcher narrows the finding-derived panels to that
   // company (server-side `company` filter). Undefined means all companies.
   const company = useActiveCompany();
+  const { role } = useCurrentUser();
+  const admin = isAdmin(role); // only an admin may read the settings, MCP servers and profiles
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
   const { tasks, live, system, tokenView } = state;
   const { findings, stats, settings, pending, activity, convTokens } = live;
@@ -157,6 +161,7 @@ export default function DashboardPage() {
 
   // The remaining fast sources stay batched so one poll causes a single render.
   React.useEffect(() => {
+    if (!role) return;
     let alive = true;
     let loading = false;
     const load = async () => {
@@ -166,7 +171,7 @@ export default function DashboardPage() {
         const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
           api.findings(undefined, company),
           api.stats(),
-          allowedOr(api.settings(), null),
+          admin ? allowedOr(api.settings(), null) : null,
           api.interceptPending(),
           api.activity(undefined, { limit: 30 }),
           api.tokenStats(),
@@ -197,10 +202,11 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, [company]);
+  }, [company, role, admin]);
 
   // slow poll: traffic, assets, system-static (every 15s)
   React.useEffect(() => {
+    if (!role) return;
     let alive = true;
     const load = async () => {
       try {
@@ -208,10 +214,10 @@ export default function DashboardPage() {
           api.traffic(0, 50),
           api.assetCounts(),
           api.agents(),
-          allowedOr(api.mcpServers(), []),
+          admin ? allowedOr(api.mcpServers(), []) : [],
           api.skills(),
           api.tools(),
-          allowedOr(api.llmProfiles(), []),
+          admin ? allowedOr(api.llmProfiles(), []) : [],
           api.usageStats(365),
         ]);
         if (!alive) return;
@@ -239,7 +245,7 @@ export default function DashboardPage() {
       alive = false;
       stopPolling();
     };
-  }, []);
+  }, [role, admin]);
 
   // ── derived ───────────────────────────────────────────────────────────────
 

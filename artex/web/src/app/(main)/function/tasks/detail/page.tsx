@@ -51,13 +51,14 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { isFramed } from "@/lib/autoar";
+import { huntName } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { isAdmin } from "@/lib/roles";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { QuestionBanner } from "./_components/question-banner";
-import { StopReason } from "./_components/stop-reason";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
+import { StopReason } from "./_components/stop-reason";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -86,6 +87,8 @@ const TABS = [
   { value: "intercept", label: t("Interception approval") },
   { value: "report", label: t("Report") },
 ];
+
+const TAB_VALUES = TABS.map((tab) => tab.value);
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -255,12 +258,10 @@ function TaskDetailInner() {
   const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
-  const [tab, setTab] = useQueryState(
-    "tab",
-    "sessions",
-    TABS.map((tab) => tab.value),
-  );
   const [session] = useQueryState("session", "");
+  const [approval] = useQueryState("approval", "");
+  // The agents at work come first; a link to a session or to a run that asked for an approval opens the chat.
+  const [tab, setTab] = useQueryState("tab", session || approval ? "sessions" : "graph", TAB_VALUES);
   const { pendingSummary, profiles } = state;
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
@@ -474,8 +475,8 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-32 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
-            {task.name || task.description}
+          <h1 className="min-w-32 flex-1 truncate text-sm font-semibold" title={huntName(task)}>
+            {huntName(task)}
           </h1>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
             {task.id}
@@ -586,7 +587,12 @@ function TaskDetailInner() {
           <OverviewTab taskId={id} />
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
-          <GraphTab taskId={id} status={paused && !terminal ? "paused" : task.status} stuck={stuck} />
+          <GraphTab
+            taskId={id}
+            status={paused && !terminal ? "paused" : task.status}
+            stuck={stuck}
+            planning={planning}
+          />
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />

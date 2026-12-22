@@ -2085,7 +2085,6 @@
   "Search project names": "Buscar nomes de projetos",
   "Search Session ID...": "Buscar ID da sessão...",
   "Search source": "Buscar fonte",
-  "Search hunt ID, description, or goal": "Buscar ID da tarefa, descrição ou objetivo",
   "Search hunt name / description / ID": "Buscar nome da tarefa / descrição / ID",
   "Search hunt names": "Buscar nomes de tarefas",
   "Search test failed: {error}": "Teste de busca falhou: {error}",
@@ -2444,7 +2443,6 @@
   "this hunt": "esta tarefa",
   "This hunt has not produced any exploration nodes yet.": "Esta tarefa ainda não produziu nenhum nó de exploração.",
   "This hunt is linked to {count} assets in total": "Esta tarefa está vinculada a {count} ativos no total",
-  "This hunt will be permanently deleted together with its execution records and exploration graph.": "Esta tarefa será excluída permanentemente junto com seus registros de execução e o grafo de exploração.",
   "This tool depends on {capture}.": "Esta ferramenta depende de {capture}.",
   "This vulnerability is already being retested; view the existing session": "Esta vulnerabilidade já está sendo retestada; veja a sessão existente",
   "This will permanently delete {count} asset records. This action cannot be undone.": "Isso excluirá permanentemente {count} registros de ativos. Esta ação não pode ser desfeita.",
@@ -3019,5 +3017,9 @@
   "A worker waits for your answer:": "Um worker aguarda sua resposta:",
   "Answer": "Responder",
   "Workers must be a whole number from 1 to {max}, or empty": "Workers deve ser um número inteiro de 1 a {max}, ou vazio",
-  "The time limit must be whole minutes, at most {max}, or empty": "O limite de tempo deve ser em minutos inteiros, no máximo {max}, ou vazio"
+  "The time limit must be whole minutes, at most {max}, or empty": "O limite de tempo deve ser em minutos inteiros, no máximo {max}, ou vazio",
+  "No model answers right now. The hunt goes on by itself: next try {time}.": "Nenhum modelo responde agora. A caça continua sozinha: próxima tentativa {time}.",
+  "The last planning round failed. The next one starts {time}.": "A última rodada de planejamento falhou. A próxima começa {time}.",
+  "The hunt is starting. The first agents show up here in a moment.": "A caça está começando. Os primeiros agentes aparecem aqui em instantes.",
+  "Search hunt ID, name, or goal": "Buscar por ID, nome ou objetivo da caça"
 }

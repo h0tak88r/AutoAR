@@ -129,6 +129,12 @@ test("idleReason says why nobody works", () => {
     running: /between two rounds/,
   };
   for (const [status, reason] of Object.entries(reasons)) assert.match(idleReason(status), reason);
-  assert.match(idleReason("running", true), /stuck/);
-  assert.match(idleReason("paused", true), /paused/);
+  assert.match(idleReason("running", { stuck: true, modelRetryAt: "2026-12-22T10:00:00Z" }), /stuck/);
+  assert.match(idleReason("paused", { stuck: true, starting: true }), /paused/);
+  assert.match(idleReason("running", { starting: true }), /starting/);
+  assert.match(
+    idleReason("running", { starting: true, modelRetryAt: "2026-12-22T10:00:00Z" }),
+    /No model answers.*12\/22/,
+  );
+  assert.match(idleReason("running", { planRetryAt: "2026-12-22T10:00:00Z" }), /planning round failed.*12\/22/);
 });

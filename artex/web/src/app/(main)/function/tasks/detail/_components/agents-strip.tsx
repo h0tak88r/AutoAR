@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 
 import { t } from "@/i18n";
-import { agentSession, agentStep, idleReason, roleName, shortModel } from "@/lib/agents-at-work";
+import { agentSession, agentStep, type IdleState, idleReason, roleName, shortModel } from "@/lib/agents-at-work";
 import { formatDurationMs } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { type Tone, toneClasses } from "@/lib/status";
@@ -46,15 +46,15 @@ export function AgentsStrip({
   answer,
   stale,
   taskStatus,
-  stuck,
+  idle,
   onLocate,
   onOpenSession,
 }: {
   answer: WorkingAgents | undefined;
   stale: boolean;
   taskStatus: TaskStatus;
-  /** The hunt runs but waits for a person. */
-  stuck: boolean;
+  /** What the page knows about a running hunt without an agent at work. */
+  idle: IdleState;
   onLocate: (intentId: string) => void;
   onOpenSession: (key: string) => void;
 }) {
@@ -75,7 +75,7 @@ export function AgentsStrip({
           running ? cn(ROW, "mt-6") : "py-2.5",
         )}
       >
-        {answer ? idleReason(status, stuck) : stale ? t("Failed to load") : t("Loading…")}
+        {answer ? idleReason(status, idle) : stale ? t("Failed to load") : t("Loading…")}
         {answer && noConnection}
       </div>
     );

@@ -2085,7 +2085,6 @@
   "Search project names": "Tìm kiếm tên dự án",
   "Search Session ID...": "Tìm kiếm Session ID...",
   "Search source": "Tìm kiếm nguồn",
-  "Search hunt ID, description, or goal": "Tìm kiếm ID tác vụ, mô tả, hoặc mục tiêu",
   "Search hunt name / description / ID": "Tìm kiếm tên tác vụ / mô tả / ID",
   "Search hunt names": "Tìm kiếm tên tác vụ",
   "Search test failed: {error}": "Kiểm tra tìm kiếm thất bại: {error}",
@@ -2444,7 +2443,6 @@
   "this hunt": "tác vụ này",
   "This hunt has not produced any exploration nodes yet.": "Tác vụ này chưa tạo nút khám phá nào.",
   "This hunt is linked to {count} assets in total": "Tác vụ này liên kết tổng cộng {count} tài sản",
-  "This hunt will be permanently deleted together with its execution records and exploration graph.": "Tác vụ này sẽ bị xóa vĩnh viễn cùng bản ghi thực thi và đồ thị khám phá của nó.",
   "This tool depends on {capture}.": "Công cụ này phụ thuộc {capture}.",
   "This vulnerability is already being retested; view the existing session": "Lỗ hổng này đang được kiểm thử lại; xem phiên hiện có",
   "This will permanently delete {count} asset records. This action cannot be undone.": "Việc này sẽ xóa vĩnh viễn {count} bản ghi tài sản. Hành động này không thể hoàn tác.",
@@ -3019,5 +3017,9 @@
   "A worker waits for your answer:": "Một worker đang chờ câu trả lời của bạn:",
   "Answer": "Trả lời",
   "Workers must be a whole number from 1 to {max}, or empty": "Số worker phải là số nguyên từ 1 đến {max}, hoặc để trống",
-  "The time limit must be whole minutes, at most {max}, or empty": "Giới hạn thời gian phải là số phút nguyên, tối đa {max}, hoặc để trống"
+  "The time limit must be whole minutes, at most {max}, or empty": "Giới hạn thời gian phải là số phút nguyên, tối đa {max}, hoặc để trống",
+  "No model answers right now. The hunt goes on by itself: next try {time}.": "Hiện không có mô hình nào trả lời. Cuộc săn sẽ tự tiếp tục: lần thử tiếp theo {time}.",
+  "The last planning round failed. The next one starts {time}.": "Lượt lập kế hoạch vừa rồi thất bại. Lượt tiếp theo bắt đầu {time}.",
+  "The hunt is starting. The first agents show up here in a moment.": "Cuộc săn đang bắt đầu. Các agent đầu tiên sẽ xuất hiện ở đây ngay.",
+  "Search hunt ID, name, or goal": "Tìm theo ID, tên hoặc mục tiêu cuộc săn"
 }

@@ -1,7 +1,13 @@
 // Shared display formatters (sizes, token counts, durations, timestamps), so every
 // page renders the same value the same way.
 
-import { intlLocale } from "@/i18n";
+import { intlLocale, t } from "@/i18n";
+
+/** The name of a hunt. AutoAR's hunts always have one; the description is notes for the agents, so only its first line stands in. */
+export function huntName(hunt: { id: string | number; name?: string; description?: string }): string {
+  const line = hunt.description?.trim().split("\n", 1)[0].trim() ?? "";
+  return hunt.name?.trim() || (line.length > 80 ? `${line.slice(0, 80)}…` : line) || t("Hunt #{id}", { id: hunt.id });
+}
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB"] as const;
 

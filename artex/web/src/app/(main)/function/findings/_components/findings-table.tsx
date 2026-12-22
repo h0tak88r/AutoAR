@@ -357,7 +357,7 @@ export function FindingsTable({
                       href={`/function/tasks/detail?id=${f.task_id}`}
                       onClick={(e) => e.stopPropagation()}
                       className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
-                      title={f.task_description}
+                      title={f.task_name || f.task_description}
                     >
                       <span className="truncate">{f.task_name || f.task_description || `#${f.task_id}`}</span>
                       <ArrowUpRightIcon className="size-3 shrink-0" />

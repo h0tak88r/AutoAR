@@ -77,12 +77,12 @@ test("saved Chinese preference wins and sets the document and Intl locale", () =
   assert.equal(api.intlLocale, "zh-CN");
   assert.equal(document.documentElement.lang, "zh-CN");
   assert.equal(api.t("Language"), "语言");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 个任务");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 个任务");
   assert.equal(api.t("Hunt #{id}"), "任务 #{id}");
   assert.equal(api.t("constructor"), "constructor");
   assert.equal(api.t("toString"), "toString");
   assert.equal(api.t("__proto__"), "__proto__");
-  assert.equal(api.t("{count} tasks", Object.create({ count: 3 })), "{count} 个任务");
+  assert.equal(api.t("{count} hunts", Object.create({ count: 3 })), "{count} 个任务");
 });
 
 test("without a saved choice the pages are in English, whatever the browser language", () => {
@@ -100,7 +100,7 @@ test("saved Brazilian Portuguese preference wins and sets the document and Intl 
   assert.equal(api.intlLocale, "pt-BR");
   assert.equal(document.documentElement.lang, "pt-BR");
   assert.equal(api.t("Language"), "Idioma");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tarefas");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 tarefas");
   assert.equal(api.t("Hunt #{id}", { id: 7 }), "Tarefa #7");
   assert.equal(api.t("constructor"), "constructor");
   assert.equal(api.t("__proto__"), "__proto__");
@@ -112,7 +112,7 @@ test("saved French preference wins and sets the document and Intl locale", () =>
   assert.equal(api.intlLocale, "fr-FR");
   assert.equal(document.documentElement.lang, "fr");
   assert.equal(api.t("Language"), "Langue");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tâches");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 tâches");
   assert.equal(api.t("Hunt #{id}", { id: 7 }), "Tâche #7");
   assert.equal(api.t("constructor"), "constructor");
   assert.equal(api.t("__proto__"), "__proto__");

@@ -2085,7 +2085,6 @@
   "Search project names": "Proje adlarında ara",
   "Search Session ID...": "Oturum kimliği ara...",
   "Search source": "Arama kaynağı",
-  "Search hunt ID, description, or goal": "Görev ID'si, açıklama veya hedef ara",
   "Search hunt name / description / ID": "Görev adı / açıklama / ID ara",
   "Search hunt names": "Görev adlarında ara",
   "Search test failed: {error}": "Arama testi başarısız: {error}",
@@ -2444,7 +2443,6 @@
   "this hunt": "bu görev",
   "This hunt has not produced any exploration nodes yet.": "Bu görev henüz hiç keşif düğümü üretmedi.",
   "This hunt is linked to {count} assets in total": "Bu göreve toplam {count} varlık bağlı",
-  "This hunt will be permanently deleted together with its execution records and exploration graph.": "Bu görev, yürütme kayıtları ve keşif grafiğiyle birlikte kalıcı olarak silinecek.",
   "This tool depends on {capture}.": "Bu araç {capture} özelliğine bağlıdır.",
   "This vulnerability is already being retested; view the existing session": "Bu zafiyet zaten yeniden test ediliyor; mevcut oturumu görüntüleyin",
   "This will permanently delete {count} asset records. This action cannot be undone.": "{count} varlık kaydı kalıcı olarak silinecek. Bu işlem geri alınamaz.",
@@ -3019,5 +3017,9 @@
   "A worker waits for your answer:": "Bir worker yanıtınızı bekliyor:",
   "Answer": "Yanıtla",
   "Workers must be a whole number from 1 to {max}, or empty": "Worker sayısı 1 ile {max} arasında bir tam sayı olmalı veya boş bırakılmalı",
-  "The time limit must be whole minutes, at most {max}, or empty": "Süre sınırı tam dakika olmalı, en fazla {max}, veya boş bırakılmalı"
+  "The time limit must be whole minutes, at most {max}, or empty": "Süre sınırı tam dakika olmalı, en fazla {max}, veya boş bırakılmalı",
+  "No model answers right now. The hunt goes on by itself: next try {time}.": "Şu anda hiçbir model yanıt vermiyor. Av kendiliğinden devam eder: sonraki deneme {time}.",
+  "The last planning round failed. The next one starts {time}.": "Son planlama turu başarısız oldu. Sonraki {time} başlar.",
+  "The hunt is starting. The first agents show up here in a moment.": "Av başlıyor. İlk ajanlar birazdan burada görünür.",
+  "Search hunt ID, name, or goal": "Av kimliği, adı veya hedefi ara"
 }

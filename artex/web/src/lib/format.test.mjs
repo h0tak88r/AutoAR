@@ -8,7 +8,7 @@ register(
   `data:text/javascript,${encodeURIComponent(`
     export async function resolve(specifier, context, next) {
       if (specifier === "@/i18n") {
-        return { url: "data:text/javascript,export const intlLocale = 'en-US';", shortCircuit: true };
+        return { url: "data:text/javascript,export const intlLocale = 'en-US'; export const t = (text, values = {}) => text.replace(/\\{(\\w+)\\}/g, (_, key) => values[key]);", shortCircuit: true };
       }
       return next(specifier, context);
     }

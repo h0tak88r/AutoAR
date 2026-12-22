@@ -1,4 +1,5 @@
 import { t } from "@/i18n";
+import { formatShortDateTime } from "@/lib/format";
 import type { TaskStatus, WorkingAgent } from "@/lib/types";
 
 // What the Graph tab says about the agents at work: their names, short model
@@ -153,9 +154,21 @@ export function intentWorkers(
   return same ? prev : next;
 }
 
-// idleReason says why nobody works. stuck means that the hunt runs but waits for a
-// person: its planner gave up or no model is left. The top of the page explains it.
-export function idleReason(status: TaskStatus, stuck = false): string {
+export interface IdleState {
+  /** The hunt runs but waits for a person: its planner gave up or no model is left. The top of the page explains it. */
+  stuck?: boolean;
+  /** No check was planned yet. */
+  starting?: boolean;
+  /** No model answered; the workers try again then. */
+  modelRetryAt?: string | null;
+  /** The last planning round failed; the next one starts then. */
+  planRetryAt?: string | null;
+}
+
+const clock = (iso: string) => formatShortDateTime(iso, { seconds: false });
+
+// idleReason says why nobody works.
+export function idleReason(status: TaskStatus, idle: IdleState = {}): string {
   switch (status) {
     case "created":
       return t("Nobody is at work: the hunt has not started yet.");
@@ -170,8 +183,16 @@ export function idleReason(status: TaskStatus, stuck = false): string {
     case "timeout":
       return t("Nobody is at work: the hunt used up its time.");
     default:
-      return stuck
-        ? t("Nobody is at work: the hunt is stuck and needs you. See the top of the page.")
-        : t("Nobody is at work right now: the hunt is between two rounds.");
+      if (idle.stuck) return t("Nobody is at work: the hunt is stuck and needs you. See the top of the page.");
+      if (idle.modelRetryAt) {
+        return t("No model answers right now. The hunt goes on by itself: next try {time}.", {
+          time: clock(idle.modelRetryAt),
+        });
+      }
+      if (idle.planRetryAt) {
+        return t("The last planning round failed. The next one starts {time}.", { time: clock(idle.planRetryAt) });
+      }
+      if (idle.starting) return t("The hunt is starting. The first agents show up here in a moment.");
+      return t("Nobody is at work right now: the hunt is between two rounds.");
   }
 }

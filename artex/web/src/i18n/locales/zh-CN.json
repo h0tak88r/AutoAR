@@ -2085,7 +2085,6 @@
   "Search project names": "搜索项目名",
   "Search Session ID...": "搜索 Session ID...",
   "Search source": "搜索来源",
-  "Search hunt ID, description, or goal": "搜索任务 ID、描述或目标",
   "Search hunt name / description / ID": "搜索任务名称 / 描述 / ID",
   "Search hunt names": "搜索任务名",
   "Search test failed: {error}": "搜索测试失败：{error}",
@@ -2444,7 +2443,6 @@
   "this hunt": "本任务",
   "This hunt has not produced any exploration nodes yet.": "这个任务还没有产生探索节点。",
   "This hunt is linked to {count} assets in total": "本任务共关联 {count} 个资产",
-  "This hunt will be permanently deleted together with its execution records and exploration graph.": "此任务及其执行记录和探索图谱将被永久删除。",
   "This tool depends on {capture}.": "此工具依赖{capture}。",
   "This vulnerability is already being retested; view the existing session": "该漏洞正在复测，可查看已有会话",
   "This will permanently delete {count} asset records. This action cannot be undone.": "将永久删除 {count} 条资产记录。此操作无法撤销。",
@@ -3019,5 +3017,9 @@
   "A worker waits for your answer:": "有 worker 正在等待你的回答：",
   "Answer": "回答",
   "Workers must be a whole number from 1 to {max}, or empty": "Worker 数必须是 1 到 {max} 的整数，或留空",
-  "The time limit must be whole minutes, at most {max}, or empty": "时间限制必须是整数分钟，最多 {max}，或留空"
+  "The time limit must be whole minutes, at most {max}, or empty": "时间限制必须是整数分钟，最多 {max}，或留空",
+  "No model answers right now. The hunt goes on by itself: next try {time}.": "目前没有模型响应。狩猎会自动继续：下次尝试 {time}。",
+  "The last planning round failed. The next one starts {time}.": "上一轮规划失败。下一轮开始时间：{time}。",
+  "The hunt is starting. The first agents show up here in a moment.": "狩猎正在启动。首批 Agent 稍后会显示在这里。",
+  "Search hunt ID, name, or goal": "搜索狩猎 ID、名称或目标"
 }

@@ -9,14 +9,26 @@ import { crewKey, type IntentWorker, intentWorkers } from "@/lib/agents-at-work"
 import { api } from "@/lib/api";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
-import type { Edge, TaskNode, TaskStatus } from "@/lib/types";
+import type { Edge, TaskNode, TaskPlanning, TaskStatus } from "@/lib/types";
 
 import { AgentsStrip } from "../_components/agents-strip";
 
+const NO_NODES: TaskNode[] = [];
+
 const openSession = (session: string) => updateQuery({ tab: "sessions", session });
 
-export function GraphTab({ taskId, status, stuck }: { taskId: string; status: TaskStatus; stuck: boolean }) {
-  const [nodes, setNodes] = React.useState<TaskNode[]>([]);
+export function GraphTab({
+  taskId,
+  status,
+  stuck,
+  planning,
+}: {
+  taskId: string;
+  status: TaskStatus;
+  stuck: boolean;
+  planning: TaskPlanning | null;
+}) {
+  const [nodes, setNodes] = React.useState<TaskNode[]>();
   const [edges, setEdges] = React.useState<Edge[]>([]);
   const [focus, setFocus] = React.useState<GraphFocus>();
   // Signature of the previous graph data: polling skips setState on identical data to avoid
@@ -75,7 +87,7 @@ export function GraphTab({ taskId, status, stuck }: { taskId: string; status: Ta
 
   const locate = (id: string) => {
     setFocus({ id, at: Date.now() });
-    if (!nodes.some((n) => n.id === id)) loadRef.current?.();
+    if (!nodes?.some((n) => n.id === id)) loadRef.current?.();
   };
 
   return (
@@ -84,13 +96,24 @@ export function GraphTab({ taskId, status, stuck }: { taskId: string; status: Ta
         answer={answer}
         stale={stale}
         taskStatus={status}
-        stuck={stuck || Boolean(answer?.questions?.length)}
+        idle={{
+          stuck: stuck || Boolean(answer?.questions?.length),
+          starting: nodes !== undefined && !nodes.some((n) => n.type === "intent"),
+          modelRetryAt: answer?.model_retry_at,
+          planRetryAt: planning?.state === "retrying" ? planning.next_check_at : null,
+        }}
         onLocate={locate}
         onOpenSession={openSession}
       />
       <Card className="min-h-0 flex-1 py-0">
         <CardContent className="h-full p-0">
-          <ExplorationGraph nodes={nodes} edges={edges} workers={workers} focus={focus} className="h-full" />
+          <ExplorationGraph
+            nodes={nodes ?? NO_NODES}
+            edges={edges}
+            workers={workers}
+            focus={focus}
+            className="h-full"
+          />
         </CardContent>
       </Card>
     </div>

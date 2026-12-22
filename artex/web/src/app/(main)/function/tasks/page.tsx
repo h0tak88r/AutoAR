@@ -127,7 +127,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { appPath } from "@/lib/autoar";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
-import { formatBytes, formatTokens } from "@/lib/format";
+import { formatBytes, formatTokens, huntName } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { canOpen, isAdmin } from "@/lib/roles";
@@ -1420,7 +1420,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
       <Link
         href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
         className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        title={task.name?.trim() ? task.name : task.description}
+        title={huntName(task)}
       >
         {task.name?.trim() ? task.name : <span className="text-muted-foreground">{t("Unnamed")}</span>}
       </Link>
@@ -1965,11 +1965,13 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     <TableCell className="max-w-sm">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="truncate font-medium">
-                          {archive.task_name || archive.task_description || t("Hunt #{id}", { id: archive.task_id })}
+                          {huntName({
+                            id: archive.task_id,
+                            name: archive.task_name,
+                            description: archive.task_description,
+                          })}
                         </span>
-                        <span className="truncate text-muted-foreground text-xs">
-                          #{archive.task_id} · {archive.task_description}
-                        </span>
+                        <span className="truncate text-muted-foreground text-xs">#{archive.task_id}</span>
                       </div>
                     </TableCell>
                     <TableCell>
@@ -2263,14 +2265,10 @@ function DeleteTaskDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t("Delete hunt #{id}?", { id: task.id })}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            {task.description
-              ? t(
-                  "“{description}” will be permanently deleted together with its execution records and exploration graph.",
-                  {
-                    description: task.description.length > 80 ? `${task.description.slice(0, 80)}…` : task.description,
-                  },
-                )
-              : t("This hunt will be permanently deleted together with its execution records and exploration graph.")}
+            {t(
+              "“{description}” will be permanently deleted together with its execution records and exploration graph.",
+              { description: huntName(task) },
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <DeleteOptionFields idPrefix={task.id} options={options} onOptionsChange={setOptions} disabled={deleting} />
@@ -2483,7 +2481,7 @@ function SourceTaskPicker({
       items={taskIDs}
       itemToStringValue={(taskID) => {
         const task = tasksByID.get(taskID);
-        return task ? `${task.id} ${task.description} ${task.goal}` : taskID;
+        return task ? `${task.id} ${huntName(task)} ${task.goal}` : taskID;
       }}
       multiple
       value={value}
@@ -2498,9 +2496,7 @@ function SourceTaskPicker({
         <ComboboxChipsInput
           id="source-tasks"
           placeholder={
-            atLimit
-              ? t("Link up to {count} hunts", { count: MAX_SOURCE_TASKS })
-              : t("Search hunt ID, description, or goal")
+            atLimit ? t("Link up to {count} hunts", { count: MAX_SOURCE_TASKS }) : t("Search hunt ID, name, or goal")
           }
           disabled={atLimit}
         />
@@ -2515,7 +2511,7 @@ function SourceTaskPicker({
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-sm">
-                      #{taskID} · {task?.description ?? t("Unknown hunt")}
+                      #{taskID} · {task ? huntName(task) : t("Unknown hunt")}
                     </p>
                     {task?.goal && <p className="truncate text-muted-foreground text-xs">{task.goal}</p>}
                   </div>
@@ -2811,11 +2807,11 @@ function DraggableCategoryTask({ task, disabled, moving }: { task: Task; disable
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0">
           <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`} className="truncate hover:underline">
-            {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
+            {huntName(task)}
           </Link>
         </ItemTitle>
         <ItemDescription className="line-clamp-1">
-          #{task.id} · {task.description}
+          #{task.id} · {task.goal}
         </ItemDescription>
       </ItemContent>
       <ItemActions>
@@ -2832,9 +2828,7 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
         <GripVerticalIcon className="size-4 text-muted-foreground" />
       </ItemMedia>
       <ItemContent className="min-w-0">
-        <ItemTitle className="w-full min-w-0 truncate">
-          {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
-        </ItemTitle>
+        <ItemTitle className="w-full min-w-0 truncate">{huntName(task)}</ItemTitle>
         <ItemDescription className="line-clamp-1">#{task.id}</ItemDescription>
       </ItemContent>
     </Item>

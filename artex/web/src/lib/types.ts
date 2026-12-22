@@ -898,6 +898,7 @@ export interface WorkingAgents {
   agents: WorkingAgent[];
   status: TaskStatus;
   questions?: WorkerQuestion[];
+  model_retry_at?: string; // no model answers; the workers wait until then
 }
 
 export interface SessionTokenUsage {
