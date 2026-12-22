@@ -89,4 +89,23 @@ func findingSortContract(t *testing.T) {
 			t.Errorf("sort %q: %v, want it refused", bad, err)
 		}
 	}
+
+	// The review's severity is the one shown: a person's edit replaces it.
+	if err := UpsertTriage(&TriageRecord{ID: "k-d", Status: "done", Verdict: "likely", AISeverity: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := GetFindingByFKey("k-d")
+	if err != nil || d == nil || d.AI == nil || d.AI.Severity != "high" {
+		t.Fatalf("reviewed finding: %+v, %v", d, err)
+	}
+	low := "low"
+	if err := UpdateFindingFields(d.ID, FindingEdit{Severity: &low}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = GetFinding(d.ID); err != nil || d.Severity != "low" || d.AI == nil || d.AI.Severity != "low" || d.AI.Verdict != "likely" {
+		t.Fatalf("after the edit: %+v, review %+v, %v", d, d.AI, err)
+	}
+	if got := list(FindingFilter{Severity: "low", Sort: "title"}); got != "aD" {
+		t.Errorf("severity filter after the edit = %s, want aD", got)
+	}
 }

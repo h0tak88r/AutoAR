@@ -838,6 +838,13 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 			return err
 		}
 	}
+	// The severity shown is the review's when it has one (findingSeverityExpr):
+	// an edit goes there too, or it would never show.
+	if e.Severity != nil && cur.AI != nil {
+		if err := c.exec(`UPDATE ai_triage SET ai_severity = ? WHERE id = ?`, strings.ToLower(strings.TrimSpace(*e.Severity)), cur.FKey); err != nil {
+			return err
+		}
+	}
 	set("updated_at", time.Now().UTC().Unix())
 	args = append(args, id)
 	return c.exec(`UPDATE findings SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)

@@ -45,9 +45,21 @@ func TestFindingSetStage(t *testing.T) {
 		t.Errorf("reportable → status=%s, want validated", g.Status)
 	}
 
-	set("not_reviewed")
-	if g, _ = db.GetFinding(f.ID); g.Status != "discovered" || (g.AI != nil && g.AI.HumanVerdict != "") {
-		t.Errorf("not_reviewed → status=%s ai=%+v", g.Status, g.AI)
+	// Back to "not reviewed" holds, also when a review (a hunt writes one for
+	// every finding) called it reportable, and when that review comes again.
+	for range 2 {
+		set("not_reviewed")
+		if err := db.UpsertTriage(&db.TriageRecord{ID: "k-stage", Status: "done", Verdict: "likely", Reportable: true}); err != nil {
+			t.Fatal(err)
+		}
+		if rows, _, err := db.ListFindings(db.FindingFilter{Stage: "not_reviewed"}); err != nil || len(rows) != 1 {
+			g, _ = db.GetFinding(f.ID)
+			t.Fatalf("not_reviewed → status=%s ai=%+v, %v", g.Status, g.AI, err)
+		}
+	}
+	set("reportable")
+	if rows, _, err := db.ListFindings(db.FindingFilter{Stage: "reportable"}); err != nil || len(rows) != 1 {
+		t.Errorf("reportable again: %d rows, %v", len(rows), err)
 	}
 
 	// A reminder is an independent axis: setting a label must not clear it.

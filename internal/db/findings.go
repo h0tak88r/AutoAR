@@ -180,9 +180,10 @@ const findingEffectiveVerdict = `CASE
 
 // findingReportableCond is "confirmed and not yet filed": validated, drafted
 // or approved by the operator, or an untouched finding the AI judged
-// reportable — never one labelled a false positive.
+// reportable — never one labelled a false positive or put back to "not
+// reviewed" by hand.
 const findingReportableCond = `(` + findingEffectiveVerdict + `) NOT IN ('false_positive', 'needs_more_impact') AND (f.status IN ('validated', 'drafted', 'approved')
-	OR (f.status = 'discovered' AND COALESCE(t.reportable, 0) = 1))`
+	OR (f.status = 'discovered' AND COALESCE(t.reportable, 0) = 1 AND COALESCE(t.human_verdict, '') <> 'not_reviewed'))`
 
 // findingUnreviewedCond is an untouched finding no one has judged yet.
 const findingUnreviewedCond = `f.status = 'discovered' AND COALESCE(t.human_verdict, '') = ''
