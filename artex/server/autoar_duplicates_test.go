@@ -133,3 +133,88 @@ func TestClosedDuplicateStillCovers(t *testing.T) {
 		t.Error("covered by a lead")
 	}
 }
+
+// The missing proof of a lead is captured by a later check, which binds it to the
+// finding. Its report is written again in the next round: not when the finding is
+// old enough, and not after the wait that a run without new evidence has.
+func TestLateProofGetsItsReportAtOnce(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	s.autoar = testAutoARMode("")
+	call := newReportCaller(t, s)
+	now := time.Now()
+	due := func(at time.Time) bool {
+		t.Helper()
+		list, err := s.m.pg.FindingsWithoutReport(at.Add(-reportRetryAge), at.Add(-reportRetryAfter))
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(list, func(x *db.DBFinding) bool { return x.ID == f.FindingID })
+		return i >= 0 && s.autoar.reports.due(list[i].ID, list[i].EvidenceVersion, at)
+	}
+	if due(now) {
+		t.Fatal("a finding that was registered a moment ago has its first run already")
+	}
+	// The first run was lost, the second one leaves a lead and a hint for the planner.
+	now = now.Add(reportRetryAfter + time.Second)
+	if !due(now) || due(now.Add(time.Minute)) {
+		t.Fatal("a finding without a report is not judged again, or without a wait")
+	}
+	if out, bad := call(f, map[string]any{"verdict": verdictLead, "title": bountyInput().Title, "report": "## Summary\nSeen once.\n", "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:N",
+		"verdict_reason": "the read with the second account is not captured: send it"}); bad {
+		t.Fatal(out)
+	}
+	hints, err := s.m.ResolveTask(findingTask(t, s, f)).Store.ListByKind(db.KindHint, 0)
+	if err != nil || len(hints) != 1 || !strings.Contains(string(hints[0].Payload), "bind_finding_traffic") {
+		t.Fatalf("the planner is not told how the proof gets to the finding: %v %+v", err, hints)
+	}
+	if now = now.Add(time.Minute); due(now) {
+		t.Fatal("a lead is judged again without new evidence")
+	}
+	if err := s.m.pg.SetSetting(settingAgentTrafficBinding, "true"); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := s.toolBindFindingTraffic().Call(findingTaskContext(t, s, f.NodeID), json.RawMessage(fmt.Sprintf(`{"finding_id":%d,"traffic_refs":[{"traffic_id":"a","role":"proof"}]}`, f.FindingID)), nil)
+	if err != nil || bound.IsError {
+		t.Fatal(err, bound.Flatten())
+	}
+	if now = now.Add(time.Minute); !due(now) {
+		t.Fatal("the proof is there and the finding stays a lead")
+	}
+	if due(now.Add(time.Minute)) || !due(now.Add(reportRetryAfter)) {
+		t.Fatal("the wait after a run on the same evidence is gone")
+	}
+	if out, bad := call(f, submitArgs("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", 0)); bad || !strings.Contains(out, "verification: verified") {
+		t.Fatal(out)
+	}
+	if due(now.Add(time.Hour)) {
+		t.Fatal("still due with its report")
+	}
+}
+
+func findingTask(t *testing.T, s *Server, f *db.RecordedFinding) string {
+	t.Helper()
+	x, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil || x == nil || x.TaskID == nil {
+		t.Fatalf("finding %d: %v", f.FindingID, err)
+	}
+	return fmt.Sprint(*x.TaskID)
+}
+
+// While no agent may run, a report run would only fail and double the wait for the
+// next one: hours after traffic capture is on again there was still no report.
+func TestReportsWaitForTheGuard(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	s.autoar = testAutoARMode("")
+	s.scopeGuardProblem = captureOffProblem
+	for now := time.Now().Add(reportRetryAfter + time.Second); now.Before(time.Now().Add(5 * time.Hour)); now = now.Add(time.Minute) {
+		s.retryReports(now)
+	}
+	if n := len(s.autoar.reports.next); n > 0 {
+		t.Fatalf("finding %d waits %s for its report after the guard is up again", f.FindingID, s.autoar.reports.next[f.FindingID].wait)
+	}
+	s.scopeGuardProblem = ""
+	s.retryReports(time.Now().Add(5 * time.Hour))
+	if len(s.autoar.reports.next) != 1 {
+		t.Fatal("no report run once the guard is up")
+	}
+}

@@ -121,8 +121,9 @@ func (t *reportTries) ask(id int64, q string) bool {
 }
 
 type reportRetry struct {
-	at   time.Time
-	wait time.Duration
+	at      time.Time
+	wait    time.Duration
+	version int64 // of the evidence that run had
 }
 
 func (t *reportTries) refused(id int64) int {
@@ -143,14 +144,18 @@ func (t *reportTries) saved(id int64) {
 }
 
 // due reports whether another report run may start now, and plans the one after
-// it. The wait doubles each time.
-func (t *reportTries) due(id int64, now time.Time) bool {
+// it. The wait doubles each time; evidence no run has seen does not wait.
+func (t *reportTries) due(id, version int64, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r, ok := t.next[id]
+	if ok && r.version != version {
+		r, ok = reportRetry{}, false
+	}
 	if ok && now.Before(r.at) {
 		return false
 	}
+	r.version = version
 	if t.next == nil {
 		t.next = map[int64]reportRetry{}
 	}
@@ -608,6 +613,9 @@ func (s *Server) useBountyReporter() {
 // report, or one older than their evidence: a run that a model error, a full
 // quota or a restart ended is not repeated by its trigger.
 func (s *Server) retryReports(now time.Time) {
+	if s.guardProblem() != "" {
+		return // the run would only fail and double the wait
+	}
 	s.queueMu.Lock()
 	busy := s.triggerActive[reportRetryAgent] > 0 || len(s.triggerQ[reportRetryAgent]) > 0
 	s.queueMu.Unlock()
@@ -639,7 +647,7 @@ func (s *Server) retryReports(now time.Time) {
 			return
 		}
 		task := s.m.ResolveTask(strconv.FormatInt(*f.TaskID, 10))
-		if task == nil || !s.autoar.reports.due(f.ID, now) {
+		if task == nil || !s.autoar.reports.due(f.ID, f.EvidenceVersion, now) {
 			continue
 		}
 		raw, _ := json.Marshal(map[string]any{"finding_id": strconv.FormatInt(f.ID, 10), "finding_node_id": strconv.FormatInt(*f.NodeID, 10),
