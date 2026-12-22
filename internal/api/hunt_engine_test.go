@@ -1101,6 +1101,15 @@ func TestHuntBridgeRound(t *testing.T) {
 	if e.hits["GET /api/llm/profiles"] == hits {
 		t.Fatal("the setup must be checked every ten minutes")
 	}
+	// An engine that was away can come back with an empty database.
+	e.fail["GET /api/health"] = 503
+	b.round(now.Add(huntSetupEvery + 4*huntTick))
+	delete(e.fail, "GET /api/health")
+	e.profiles, e.mcp = nil, nil
+	b.round(now.Add(huntSetupEvery + 5*huntTick))
+	if len(e.profiles) != 3 || len(e.mcp) != 1 {
+		t.Fatalf("a replaced engine is not set up: %d profiles, %d tool servers", len(e.profiles), len(e.mcp))
+	}
 }
 
 func TestHuntRunsMCPOnEngine(t *testing.T) {
