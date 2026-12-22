@@ -42,18 +42,8 @@ upstream v0.7.2.
   (`server/autoar_report_material.go`). A lead keeps the title and the rating of the claim still to be proven. So it carries 7 tools and no
   hunting rules, and a report takes about 2 model calls. Before "submit" the server sends the proof request once more,
   inside the scope and only when it reads; another answer than the proof keeps the report from being saved as proven,
-  and the note says when the request was not sent again, or that the hunt has put its change back since. A run saves only
-  the finding it was started for. What a later direction finds out about a finding (`db/autoar_later_checks.go`,
-  migration `0042`) starts the report writer again: a lead becomes proven or is closed, and a proven finding keeps its
-  report unless the new proof shows more harm. A report and
+  and the note says when the request was not sent again. A run saves only the finding it was started for. A report and
   its verdict are stored in one step, and a retest that reproduces a rejected or fixed finding opens it again.
-- **Retests:** upstream runs a retest as a chat of its own, without scope, accounts or records. Here it works under the hunt
-  that found the bug (`db.RetestSourceTask`): the hosts approved in it, its rules, exclusions and pace, its test accounts and
-  sign-ins (`server/autoar_retest.go`), and its recorded traffic, which also decides what it may delete. When that hunt is
-  gone, it asks for each host. The finding page names what a running retest waits for; when it ends or the engine restarts,
-  its open requests are closed (`CloseRetestRequests`).
-- **Provider failures:** notes and reasons show the sentence of the provider, not its JSON (`agent/plain_error.go`). The
-  whole answer stays in the ledger of model calls.
 - **Proof and duplicates:** a proof is refused when another request of the same session explains it
   (`server/autoar_proof_order.go`). Of two findings about one bug the one that proves more is reported and the other
   one closed (`server/autoar_duplicates.go`); a closed one is judged again when the other one is rejected or stays a lead.
@@ -72,7 +62,7 @@ upstream v0.7.2.
 - **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR
   limits that number, and the task gets a note when the worker model takes over.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents
-  (`agent/hunting_rules.go`); goals, planner, worker and retester also get a block of their own there. Upstream's text allowed a
+  (`agent/hunting_rules.go`); goals, planner and worker also get a block of their own there. Upstream's text allowed a
   worker to prove an access bug on up to three objects of strangers: it now names one object of the second test account
   (`agent/worker.go`, `agent/promptcatalog.go`).
 - **Brainstorming:** when AutoAR runs the engine, the "dreamer" pass proposes attack ideas instead of notes on the log
@@ -91,17 +81,15 @@ upstream v0.7.2.
   scripts, OpenAPI files, forms, `Allow` headers and facts. "Clean" becomes `needs_follow_up` when an access check lacks a known
   write or a second account, or nothing was sent (`agent/coverage_sent.go`); the planner reads what is missing. A call names one route.
 - **Workers on one host:** the mutation lease is per host and test account, read from the text of the intent
-  (`server/hunt_accounts.go`), so workers with different accounts do not wait for each other. An account the worker saves or
-  signs in to later joins them; a worker of a hunt without accounts holds the whole host. A command that carries the password or a
-  token of an account waits for that account only, also when its direction names others. Signing in, GraphQL queries and searches
-  no longer need the host's mutation lease, a holder that has changed nothing for 30 seconds makes room (a call that still runs
-  keeps the turn), a blocked call waits for its turn, and an address that a command only
+  (`server/hunt_accounts.go`), so workers with different accounts do not wait for each other. A command that carries the password or a token of an account waits for that account only,
+  also when its direction names others. Signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
+  has changed nothing for 30 seconds makes room, a blocked call waits for its turn, and an address that a command only
   prints or sends needs no baseline (`intercept/hunt_leases.go`).
 - **Scope guard:** with `ARTEX_SANDBOX=off` upstream checks only the text of a tool call. Here every process of a hunt runs
   in a group of its own, and firewall rules in the container (`scopeguard/`, needs `NET_ADMIN`) send its TCP connections and
   DNS queries to the engine and reject the rest. The engine lets through the approved scope only (`server/scopeguard.go`),
   checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
-  tools and asset probes. A chat reaches only hosts approved in it, a retest also what its hunt reaches. No hunt starts without
+  tools and asset probes. A chat reaches only hosts approved in it. No hunt starts without
   the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too. Bytes that are neither
   proper HTTP nor TLS are searched for host names (`scopeguard/screen.go`). While the noise
   profile is off, `egress.SetFallback` keeps the limit. A burst passes without jitter, for race tests (`egress/pace.go`). In
@@ -125,32 +113,27 @@ upstream v0.7.2.
 - **Retention:** in AutoAR mode the hourly sweep also caps recorded traffic at 10 GB of bodies and trims logs and hunts that
   ended 30 days ago (`server/autoar_retention.go`, `traffic/autoar_cap.go`).
 - **Text checks behind the guard:** a Bash or shell call is no longer read for target hosts, since the guard decides on the
-  connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request, which a
-  hunt does not wait for and a retest does (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
-- **Deletions:** the recording proxy decides on each request that deletes or ends something (`traffic/deletes.go`); a hunt
-  deletes what it made itself and what a declared test account owns, as far as its recorded answers show it
-  (`traffic/delete_owner.go`), and does not change what an answer shows to be a stranger's. The cases it was tried with are in
-  `traffic/deletes_corpus_test.go`. An account the operator declared stays declared when an agent saves it again
-  (`db/task_credentials.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the
-  guard or the recording is off, and to tools other than commands.
+  connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request nobody waits
+  for (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
+- **Deletions:** the recording proxy decides on each request that deletes (`traffic/deletes.go`); a hunt deletes what it made
+  itself and what an answer it recorded names as owned by a declared test account, by login or by user id
+  (`traffic/delete_owner.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording
+  is off, and to tools other than commands.
 - **What a program demands of every request:** `POST /api/tasks` takes `identity` (headers, the end of the User-Agent,
-  requests per second; migration `0044`). The recording proxy's gate, WebFetch, HTTP tools and asset probes put it on each
+  requests per second; migration `0042`). The recording proxy's gate, WebFetch, HTTP tools and asset probes put it on each
   request and keep the rate for the whole hunt (`intercept/identity.go`, `server/request_identity.go`, `egress/window.go`).
 - **Questions to the operator:** in AutoAR mode `ask_operator` refuses to ask for a command to be run by hand. A worker that
   recorded a sign-in only a person gets past is sent to `ask_operator` once per host, at the end of its run
   (`agent/fact_person.go`, `steerHooks.Stop`). A hunt whose planner waits with no check left is listed with the questions
   (`db/autoar_updates.go`).
-- **Hosts that do not answer:** the note of the scope guard after a command names them, since the 502 is the engine's own.
+- **Hosts that do not answer:** the note of the scope guard after a command names them, with the reason: no connection (the 502 is the
+  engine's own), or a host that took the connection and stayed silent (`scopeguard/live.go`).
+- **`Connection: close`:** the recording proxy keeps it to itself (`traffic/pace.go`). A target that closed without announcing it
+  took its answer along, which hit every request of Python's urllib.
 - **Saved output:** `Read` and `Grep` open the run's own spill directory, which the answer to a large output points to.
 - **Built-in rules:** seed v8 replaces the patterns of ten deny rules that matched words, and adds two (`db/autoar_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.
 - **Wording:** every page, note and error a person reads says "hunt" where upstream says "task". Code, addresses, API fields,
   tool names and prompts keep "task".
-- **Callbacks:** while no DNSLog server is set, `dnslog` create and poll use addresses of AutoAR (`server/autoar_callbacks.go`;
-  the endpoint is AutoAR's `internal/api/hunt_callbacks.go`). The scope guard marks what the engine's own browsers load from
-  them (`Hooks.Part` in `scopeguard/parts.go`), and an address in a call's input is no host the call talks to
-  (`intercept/watched.go`). A hit the bound request caused counts as evidence of a finding, for XSS only the run of the script
-  (`server/finding_verification.go`, `server/autoar_report.go`). The retester has the tool too and uses its hunt's addresses.
-  No public callback server is open to agents by default.
 - **Connectors:** `POST /api/mcp/test` (admin) tries an MCP server with the address rules of the hunts and never repeats the
   token (`server/autoar_connector.go`). `GET /api/exploration/agents` carries `model_retry_at` while no model answers.
