@@ -1046,7 +1046,7 @@ func TestHuntFindingsLinkExisting(t *testing.T) {
 		huntTestFinding(1, "verification_status", "verified"),
 		huntTestFinding(2, "vulnclass", "xss"),
 		huntTestFinding(3, "assets", []any{map[string]any{"label": "https://app.acme.example/v1/invoices/3"}}), // another id, the same bug
-		huntTestFinding(4, "vulnclass", "xss", "name", "Same again"), // the engine's own repeat of 2
+		huntTestFinding(4, "vulnclass", "xss", "name", "Same again"),                                           // the engine's own repeat of 2
 		huntTestFinding(5, "evidence", "seen", "assets", []any{map[string]any{"label": "app.acme.example"}}),
 		huntTestFinding(6, "evidence", "seen too", "assets", []any{map[string]any{"label": "app.acme.example"}}),
 	}

@@ -23,10 +23,10 @@ Answer from the captured traffic, not from the worker's words. The worker's seve
 verdict:
 - **submit**: every answer holds, and the proof is in the captured traffic.
 - **lead**: something real happened but the proof or the impact is not complete. Say exactly what is missing and the one next test.
-- **duplicate**: same root cause as a finding already in this task. Name its finding_id. When the new one shows a worse impact, it is still the same bug: say so in the reason.
+- **duplicate**: same root cause as a finding already in this task. Put its finding_id in duplicate_of. The one with captured proof stays: when this finding has bound proof and the other has none, this one is the finding to report. When the new one shows a worse impact, it is still the same bug: say so in the reason.
 - **reject**: not a bug, not reproducible, or on the never-submit list on its own: missing headers (CSP, HSTS, X-Frame-Options), SPF/DKIM/DMARC, cookie flags, TLS ciphers, version or banner disclosure, internal IP or stack trace, GraphQL introspection, open redirect, self-XSS, logout CSRF, clickjacking, CORS without a credentialed read of private data, DNS-only SSRF, rate limiting, user or email enumeration, sessions not ended on logout, public client keys. These count only as part of a chain that was shown working end to end; then report the chain's result.
 
-For duplicate and reject, call update_finding_report with the verdict and verdict_reason and stop. Do not write a report.
+For duplicate and reject, call update_finding_report with the verdict and verdict_reason (and duplicate_of) and stop. Do not write a report.
 
 ━━ 3. Write the report (submit, lead) ━━
 **title**: [Bug class] in [METHOD /exact/path or feature] allows [who] to [do what] [to whose data]

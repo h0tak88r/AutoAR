@@ -240,3 +240,49 @@ func TestBountyReporterPromptIsUsed(t *testing.T) {
 		t.Fatal("an edited prompt was replaced")
 	}
 }
+
+// Two report writers that run at once must not close two findings as duplicates
+// of each other: the bug would be gone.
+func TestBountyReportDuplicateKeepsOne(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	s.autoar = testAutoARMode("")
+	var node, id int64
+	if err := s.m.pg.QueryRow(`INSERT INTO exploration_nodes (exploration_id,kind,payload,state,origin) SELECT exploration_id,kind,payload,state,origin FROM exploration_nodes WHERE id=$1 RETURNING id`, f.NodeID).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.QueryRow(`INSERT INTO findings (task_id,node_id,vulnclass,name,severity,summary) SELECT task_id,$2,vulnclass,'the same bug again',severity,summary FROM findings WHERE id=$1 RETURNING id`, f.FindingID, node).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	call := func(node int64, of any) (string, bool) {
+		t.Helper()
+		args := map[string]any{"finding_id": node, "report": "", "verdict": verdictDuplicate, "verdict_reason": "the same missing owner check on the same route", "duplicate_of": of}
+		raw, _ := json.Marshal(args)
+		res, err := s.toolUpdateFindingReport().Call(findingTaskContext(t, s, node), raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Flatten(), res.IsError
+	}
+	for _, c := range []struct {
+		node int64
+		of   any
+		want string
+	}{{node, nil, "duplicate_of is required"}, {node, id, "itself"}, {node, int64(1 << 40), "no finding"}, {f.NodeID, id, "keep this one"}} {
+		if out, bad := call(c.node, c.of); !bad || !strings.Contains(out, c.want) {
+			t.Fatalf("duplicate of %v: want %q, got %s", c.of, c.want, out)
+		}
+	}
+	if out, bad := call(node, f.FindingID); bad {
+		t.Fatal(out)
+	}
+	if status, _, note, _ := storedVerification(t, s, id); status != db.VerificationFalsePositive || !strings.HasPrefix(note, fmt.Sprintf("Duplicate: of finding %d. ", f.FindingID)) {
+		t.Fatalf("%s %q", status, note)
+	}
+	// Nor in a ring when neither has traffic: the kept one stays.
+	if _, err := s.m.pg.Exec(`DELETE FROM finding_traffic_bindings WHERE finding_id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	if out, bad := call(f.NodeID, id); !bad || !strings.Contains(out, "is closed itself") {
+		t.Fatalf("both findings were closed: %s", out)
+	}
+}

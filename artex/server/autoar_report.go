@@ -72,6 +72,7 @@ type bountyReportInput struct {
 	Reason     string `json:"verdict_reason"`
 	Title      string `json:"title"`
 	CVSSVector string `json:"cvss_vector"`
+	Duplicate  int64  `json:"duplicate_of"`
 }
 
 // bountyReportProperties are the extra parameters of update_finding_report.
@@ -79,6 +80,7 @@ func bountyReportProperties() map[string]any {
 	return map[string]any{
 		"verdict":        map[string]any{"type": "string", "enum": []string{verdictSubmit, verdictLead, verdictDuplicate, verdictReject}, "description": "required. submit = proven and worth reporting; lead = proof or impact incomplete; duplicate = same root cause as another finding of this task; reject = not a bug or on the never-submit list"},
 		"verdict_reason": strParam("one or two sentences for the verdict; required for lead, duplicate and reject. For a lead: what is missing and the next test"),
+		"duplicate_of":   map[string]any{"type": "integer", "description": "finding_id (not the node id) of the finding this one repeats; required for verdict duplicate"},
 		"title":          strParam("report title: [Bug class] in [METHOD /path or feature] allows [who] to [do what]; ids in the path as {id}, no account names"),
 		"cvss_vector":    strParam("CVSS 3.1 base vector of what was shown, for example CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N; the server computes score and severity and adds them to the report"),
 	}
@@ -88,6 +90,7 @@ func bountyReportProperties() map[string]any {
 // satisfy the checks still leaves a report behind.
 type reportTries struct {
 	mu   sync.Mutex
+	dup  sync.Mutex // one duplicate decision at a time
 	n    map[int64]int
 	next map[int64]reportRetry
 }
@@ -131,6 +134,41 @@ func (t *reportTries) due(id int64, now time.Time) bool {
 	return true
 }
 
+// duplicateProblem says why f cannot be closed as a duplicate of finding of. Two
+// report writers can judge a pair at the same time, so one of them must stay.
+func (s *Server) duplicateProblem(f *db.DBFinding, of int64, own *db.FindingTraffic) (string, error) {
+	if of == 0 {
+		return "duplicate_of is required: the finding_id of the finding this one repeats", nil
+	}
+	if of == f.ID {
+		return "a finding cannot be a duplicate of itself: duplicate_of is the other finding's finding_id", nil
+	}
+	kept, err := s.m.pg.GetFinding(of)
+	if err != nil {
+		return "", err
+	}
+	if kept == nil || kept.TaskID == nil || f.TaskID == nil || *kept.TaskID != *f.TaskID {
+		return fmt.Sprintf("no finding %d in this task: duplicate_of is a finding_id from list_task_findings", of), nil
+	}
+	if kept.VerificationStatus == db.VerificationFalsePositive && kept.Status == db.FindingPending {
+		return fmt.Sprintf("finding %d is closed itself (%s), so this one stays: judge it on its own proof with verdict submit, lead or reject", of, kept.VerificationNote), nil
+	}
+	if hasProof(own) {
+		tr, err := s.m.pg.GetFindingTraffic(context.Background(), of)
+		if err != nil {
+			return "", err
+		}
+		if !hasProof(tr) {
+			return fmt.Sprintf("finding %d has no proof traffic and this one has: keep this one, write its report with verdict submit or lead. The other one is closed as its duplicate", of), nil
+		}
+	}
+	return "", nil
+}
+
+func hasProof(tr *db.FindingTraffic) bool {
+	return slices.ContainsFunc(tr.Bindings, func(b db.FindingTrafficBinding) bool { return b.Role == "proof" })
+}
+
 // saveBountyReport is update_finding_report in AutoAR mode.
 func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID int64, report string, version *int64, in bountyReportInput, poe int, quotes []string) (actool.Result, error) {
 	in.Verdict, in.Reason = strings.ToLower(strings.TrimSpace(in.Verdict)), strings.TrimSpace(in.Reason)
@@ -160,7 +198,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	switch in.Verdict {
 	case verdictReject, verdictDuplicate:
 		if len(strings.Fields(in.Reason)) < 4 {
-			return actool.Errorf("verdict_reason is required: say in one or two sentences why this is not reported" + map[bool]string{true: " and which finding_id it repeats"}[in.Verdict == verdictDuplicate]), nil
+			return actool.Errorf("verdict_reason is required: say in one or two sentences why this is not reported"), nil
 		}
 		// A person's decision is not taken back by a model.
 		if f.Status == db.FindingConfirmed {
@@ -168,13 +206,21 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		}
 		what := "Not reported: "
 		if in.Verdict == verdictDuplicate {
-			what = "Duplicate: "
+			s.autoar.reports.dup.Lock()
+			defer s.autoar.reports.dup.Unlock()
+			if msg, err := s.duplicateProblem(f, in.Duplicate, tr); err != nil || msg != "" {
+				if err != nil {
+					msg = err.Error()
+				}
+				return actool.Errorf(msg), nil
+			}
+			what = fmt.Sprintf("Duplicate: of finding %d. ", in.Duplicate)
 		}
 		poe = 0
 		if err := save(what+in.Reason, db.VerificationFalsePositive, what+in.Reason); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		return actool.Text(fmt.Sprintf("finding %d is held back (%s)", nodeID, in.Verdict)), nil
+		return actool.Text(fmt.Sprintf("saved: finding %d is closed as %s and is not reported. Nothing is left to do; do not call this again.", nodeID, in.Verdict)), nil
 	case verdictSubmit, verdictLead:
 	default:
 		return actool.Errorf("verdict is required: submit, lead, duplicate or reject"), nil
@@ -224,7 +270,9 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	if note != "" {
 		msg += " - " + note
 	}
-	if !lead && status != db.VerificationVerified {
+	if lead || status == db.VerificationVerified {
+		msg += "\nNothing is left to do; do not call this again."
+	} else {
 		msg += "\nwarning: not verified yet. Bind the proof traffic, declare poe_level 3 or 4 and pass evidence_quotes copied exactly from the proof response body, then call this again. If that is not possible, call it again with verdict lead."
 	}
 	return actool.Text(msg), nil

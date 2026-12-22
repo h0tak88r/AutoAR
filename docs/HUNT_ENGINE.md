@@ -6,6 +6,11 @@ real tools, and every finding keeps the request and response that prove it. It i
 in its own container. You use it from AutoAR: same address, same login, same menu. Its findings are copied into
 AutoAR's Findings.
 
+What arrives in Findings: a proven finding with its report, title, CVSS score, request, response and a curl command,
+labelled reportable, and one notification. A finding whose proof is not complete arrives as a lead under
+"not reportable", with what is missing. Rejected findings and duplicates stay in the hunt, with the reason. A bug
+AutoAR already has gets a comment instead of a second entry. A finding waits up to 30 minutes for its report.
+
 While it is off, the menu keeps the older built-in Hunt Runs page.
 
 ## Turn it on (Docker Compose)
