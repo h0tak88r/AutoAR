@@ -230,6 +230,14 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 		t.Fatal("told again at once")
 	}
 	told(false)
+	// It shows all the same, also after a restart, until a model answers.
+	for _, want := range []bool{true, false} {
+		registerHuntGatewayRoutes(gin.New())
+		if m := trouble(roleAdmin); (m != "") != want {
+			t.Fatalf("status = %q, want one: %v", m, want)
+		}
+		huntModelBack(huntllm.Workers)
+	}
 	if err := db.SetSetting(huntOutagesKey, `{"workers/stuck":{"at":1,"over":true},"opencode/credit":{"at":1,"over":false}}`); err != nil {
 		t.Fatal(err)
 	}

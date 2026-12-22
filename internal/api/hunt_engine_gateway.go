@@ -36,7 +36,7 @@ func registerHuntGatewayRoutes(r *gin.Engine) {
 	gw.Notify, gw.Tell, gw.Recovered = notifyHuntModel, tellHuntOutage, huntModelBack
 	changeHuntOutages(func(told map[string]huntOutage) bool {
 		for k, o := range told {
-			if path.Dir(k) == huntllm.Workers && !o.Over {
+			if path.Dir(k) == huntllm.Workers && o.on() {
 				gw.StillOut()
 			}
 		}
@@ -78,9 +78,12 @@ func notifyHuntModel(title, body string) {
 
 // huntOutage is the last notice about one outage of a model provider.
 type huntOutage struct {
-	At   int64 `json:"at"`
-	Over bool  `json:"over"` // the provider answered since
+	At    int64 `json:"at"`
+	Over  bool  `json:"over"`            // the provider answered since
+	Quiet bool  `json:"quiet,omitempty"` // and is out again, too soon for another notice
 }
+
+func (o huntOutage) on() bool { return !o.Over || o.Quiet }
 
 var huntOutagesMu sync.Mutex
 
@@ -111,16 +114,23 @@ func changeHuntOutages(change func(told map[string]huntOutage) bool) bool {
 // the monitoring channel without the provider. False: too soon after the last notice
 // about it.
 func tellHuntOutage(key, title, body string) bool {
-	known := false
-	fresh := changeHuntOutages(func(told map[string]huntOutage) bool {
+	var known, fresh bool
+	saved := changeHuntOutages(func(told map[string]huntOutage) bool {
 		o, seen := told[key]
-		if known = seen && !o.Over; known || seen && time.Since(time.Unix(o.At, 0)) < huntOutageQuiet {
+		known = seen && !o.Over
+		fresh = !seen || o.Over && time.Since(time.Unix(o.At, 0)) >= huntOutageQuiet
+		switch {
+		case fresh:
+			o = huntOutage{At: time.Now().Unix()}
+		case known || o.Quiet:
 			return false
+		default:
+			o.Quiet = true
 		}
-		told[key] = huntOutage{At: time.Now().Unix()}
+		told[key] = o
 		return true
 	})
-	if fresh {
+	if fresh = fresh && saved; fresh {
 		link := "/hunts"
 		if strings.Contains(body, "Settings") {
 			link = "/settings"
@@ -139,8 +149,8 @@ func huntModelBack(id string) {
 	}
 	changeHuntOutages(func(told map[string]huntOutage) (changed bool) {
 		for k, o := range told {
-			if path.Dir(k) == id && !o.Over {
-				o.Over = true
+			if path.Dir(k) == id && o.on() {
+				o.Over, o.Quiet = true, false
 				told[k], changed = o, true
 			}
 		}
