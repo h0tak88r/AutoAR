@@ -5281,6 +5281,8 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   position: sticky;
   top: 0;
   z-index: 3;
+  /* The rows scroll under it, and the raise tint alone lets them show through. */
+  background: linear-gradient(var(--bg-raise), var(--bg-raise)), var(--bg-surface);
   display: flex;
   align-items: center;
   gap: 10px;

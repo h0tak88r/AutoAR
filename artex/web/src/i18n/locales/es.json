@@ -2878,7 +2878,7 @@
   "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.": "Al activar Dreamer y guardar, revisa los registros de la tarea y añade hechos sin verificar o intenciones abiertas sin una aprobación adicional. Esto puede afectar lo que la tarea hace a continuación.",
   "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Desactivar Dreamer y guardar detiene nuevas adiciones. Los candidatos, hechos e intenciones existentes permanecen.",
   "Enable Dreamer for this hunt": "Activar Dreamer para esta tarea",
-  "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Desactivado de forma predeterminada. Solo se ejecuta mientras la tarea está activa, con al menos cinco minutos entre intentos y hasta 48 intentos por día.",
+  "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Solo se ejecuta mientras la tarea está activa, con al menos cinco minutos entre intentos y hasta 48 intentos por día.",
   "Attempts today: {count}": "Intentos de hoy: {count}",
   "Dreamer tokens: {input} input / {output} output": "Tokens de Dreamer: {input} de entrada / {output} de salida",
   "Last completed pass: {time}": "Última pasada completada: {time}",

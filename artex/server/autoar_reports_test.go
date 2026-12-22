@@ -11,11 +11,12 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
-// The run of a report writer that a restart or a model outage ended comes back with the
-// words the scheduler gave it: once for each of them, only for a finding without a report,
-// and not next to a run that is still at work.
+// The run of a report writer that a restart, a model outage or a failed model call ended
+// comes back with the words the scheduler gave it: after a restart, after an outage and at
+// the end of a hunt, only for a finding without a report, and not next to a run at work.
 func TestReportWriterStartsAgain(t *testing.T) {
 	skipWithoutDSN(t)
 	defer func(d time.Duration) { reportsWait = d }(reportsWait)
@@ -27,6 +28,7 @@ func TestReportWriterStartsAgain(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, "", m.dir, m.dir)
+	s.autoar, s.sandboxMode = testAutoARMode(""), sandbox.ModeOff
 	t.Cleanup(func() { stopTestServer(t, s, cancel) })
 	s.cfgMu.Lock()
 	s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", m.dir, nil, 10000)
@@ -86,6 +88,8 @@ WHERE c.agent_key='reporter' AND a.kind='user' AND a.detail LIKE '%{"finding_id"
 	s.resumeTasksLater(nil)
 	s.resumeWG.Wait()
 	want("after a restart", first, 3)
+	m.notifyTerminal(task.ID)
+	want("at the end of a hunt", first, 4)
 	want("with a report", done, 1)
 
 	// A run at work may be the one that writes the report.
@@ -94,14 +98,14 @@ WHERE c.agent_key='reporter' AND a.kind='user' AND a.detail LIKE '%{"finding_id"
 	s.queueMu.Unlock()
 	s.resumeTasksLater(nil)
 	time.Sleep(10 * reportsWait)
-	if n, _ := runs(first); n != 3 {
+	if n, _ := runs(first); n != 4 {
 		t.Fatalf("started next to a run at work: %d runs", n)
 	}
 	s.queueMu.Lock()
 	s.triggerActive[reportAgent]--
 	s.queueMu.Unlock()
 	s.resumeWG.Wait()
-	want("when the other run is over", first, 4)
+	want("when the other run is over", first, 5)
 
 	// Judged, closed or old: nothing to write.
 	for _, change := range []string{"verification_status='false_positive'", "verification_status='unverified', status='ignored'", "status='pending', created_at=now()-interval '4 days'"} {
@@ -109,6 +113,6 @@ WHERE c.agent_key='reporter' AND a.kind='user' AND a.detail LIKE '%{"finding_id"
 			t.Fatal(err)
 		}
 		modelsBack()
-		want(change, first, 4)
+		want(change, first, 5)
 	}
 }

@@ -2878,7 +2878,7 @@
   "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.": "Saat Anda mengaktifkan Dreamer dan menyimpan, Dreamer meninjau catatan tugas dan menambahkan fakta belum terverifikasi atau intent terbuka tanpa persetujuan lebih lanjut. Ini dapat memengaruhi tindakan tugas berikutnya.",
   "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Menonaktifkan Dreamer dan menyimpan akan menghentikan penambahan baru. Kandidat, fakta, dan intent yang ada tetap ada.",
   "Enable Dreamer for this hunt": "Aktifkan Dreamer untuk tugas ini",
-  "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Nonaktif secara default. Berjalan hanya saat tugas aktif, dengan jeda minimal lima menit antarpercobaan dan maksimal 48 percobaan per hari.",
+  "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Berjalan hanya saat tugas aktif, dengan jeda minimal lima menit antarpercobaan dan maksimal 48 percobaan per hari.",
   "Attempts today: {count}": "Percobaan hari ini: {count}",
   "Dreamer tokens: {input} input / {output} output": "Token Dreamer: {input} input / {output} output",
   "Last completed pass: {time}": "Putaran selesai terakhir: {time}",

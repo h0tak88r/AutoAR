@@ -61,7 +61,7 @@ hunts stay in the `artex` database.
 |---|---|---|---|
 | Goal Decomposer | breaks the goal of a hunt into checkable sub-goals | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
 | Planner | decides what the workers do next | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
-| Dreamer | looks over a hunt in the background for ideas nobody followed; no row of its own on the Agents page | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
+| Dreamer | reads the notes of a running hunt in the background and adds facts and open questions the others missed, no tests; no row of its own on the Agents page | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
 | Worker | takes one step with the tools and records facts and findings | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
 | Main | the chat of a hunt | same | same |
 | Auto | manages hunts, assets, skills and tools from a chat | same | same |
@@ -276,7 +276,8 @@ A hunt ends when its goals are reached or its time limit is over, as in ARTEX. A
 
 - after 1000 checks it pauses. Resume it for another 1000;
 - while no model answers it waits, 30 minutes at most between two tries, and goes on when one does. After 24 hours it pauses;
-- hunts that were running go on by themselves after a restart or an update, and so do reports that were being written.
+- hunts that were running go on by themselves after a restart or an update, and so do reports that were being written;
+- a report that failed is written again when the hunt ends.
 
 The engine deletes every hour: captured traffic older than 30 days (System Settings, 0 keeps it for ever) and the oldest
 above 10 GB of bodies; log lines older than 30 days; and of a hunt that ended 30 days ago its working transcripts and files

@@ -89,3 +89,19 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   assert.match(html, /id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" >/);
   assert.match(await renderPanel({ ...providers, hunt_opencode_go: true }), /id="ai-hunt-opencode-go"[^>]* checked>/);
 });
+
+test('the unsaved-changes bar goes away once a hunt model is saved', async () => {
+  const bar = { hidden: false, querySelector: () => null };
+  const save = { dataset: { huntModel: 'hunt_worker_model' }, addEventListener: (_, fn) => { save.click = fn; } };
+  const element = (found) => ({ innerHTML: '', querySelectorAll: () => found, querySelector: () => null, appendChild: () => {} });
+  const elements = { 'settings-dirty-bar': bar, 'settings-container': element([]), 'ai-providers-panel': element([]), 'ai-hunt_worker_model': { value: 'm' } };
+  const document = { getElementById: (id) => elements[id] || null, querySelectorAll: () => [], createElement: () => element([save]) };
+  const window = { state: {}, showToast: () => {}, apiPost: async () => ({}), apiFetch: async () => providers };
+  const ctx = { window, document, console, setTimeout, clearTimeout };
+  vm.runInNewContext(escapeSource, ctx);
+  window.esc = window.HtmlEscapePage.esc;
+  vm.runInNewContext(source, ctx);
+  await window.SettingsPage.loadAIProviders();
+  await save.click();
+  assert.equal(bar.hidden, true);
+});

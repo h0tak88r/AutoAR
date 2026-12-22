@@ -82,7 +82,10 @@ func (g *Gateway) Trouble(admin bool) string {
 	g.mu.Lock()
 	out := g.allOut
 	g.mu.Unlock()
-	planner, _, _ := Models()
+	planner, _, worker := Models()
+	if admin && isClaude(worker) && g.claudeBlocked(worker) == "" {
+		out = false // the plan does the workers' job in an admin's hunts
+	}
 	switch {
 	case out && admin:
 		return "No AI model answers, so the hunts wait. Settings, AI Providers says why."

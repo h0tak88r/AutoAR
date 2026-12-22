@@ -2878,7 +2878,7 @@
   "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.": "Khi bạn bật Dreamer và lưu, Dreamer sẽ xem lại các bản ghi của tác vụ và thêm dữ kiện chưa xác minh hoặc ý định đang chờ xử lý mà không cần bạn phê duyệt từng mục. Các mục này có thể ảnh hưởng đến các bước tiếp theo của tác vụ.",
   "Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.": "Khi bạn tắt Dreamer và lưu, Dreamer sẽ ngừng thêm bản ghi mới. Các thông tin ứng viên, dữ kiện và ý định hiện có vẫn được giữ lại.",
   "Enable Dreamer for this hunt": "Bật Dreamer cho tác vụ này",
-  "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Mặc định tắt. Chỉ chạy khi tác vụ đang hoạt động, cách nhau ít nhất năm phút và tối đa 48 lần mỗi ngày.",
+  "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.": "Chỉ chạy khi tác vụ đang hoạt động, cách nhau ít nhất năm phút và tối đa 48 lần mỗi ngày.",
   "Attempts today: {count}": "Số lần thử hôm nay: {count}",
   "Dreamer tokens: {input} input / {output} output": "Token Dreamer: {input} đầu vào / {output} đầu ra",
   "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",

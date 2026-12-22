@@ -1738,7 +1738,7 @@
  // Models of the hunt engine's agents — appended under the provider rows.
  const HUNT_MODELS = {
  hunt_planner_model: ['Planner', 'Sets the goals and plans each step.'],
- hunt_brainstorm_model: ['Brainstormer', 'Comes up with new ideas to test.'],
+ hunt_brainstorm_model: ['Dreamer', 'Reads the notes of a running hunt and adds facts and open questions the others missed.'],
  hunt_worker_model: ['Workers', 'Every other agent: testing, writing up and chat.'],
  hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit.'],
  };
@@ -1814,6 +1814,7 @@
  if (refused) throw new Error(refused);
  try { window.state.config = await window.apiFetch('/api/config'); } catch (_) { /* non-fatal */ }
  await loadAIProviders();
+ updateDirtyBar(); // the rows are new, and none of them is marked as changed
  }
 
  async function saveAIKey(id, btn) {
