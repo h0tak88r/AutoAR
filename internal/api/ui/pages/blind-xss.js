@@ -142,7 +142,7 @@
    <div style="display:flex;align-items:center;gap:8px">
     <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(huntHitText(best))}">${esc(huntHitText(best))}</span>
     ${best.own ? '<span class="badge badge-muted" style="font-size:10px" title="The hunt opened it itself, so it proves nothing">Own test</span>' : ''}
-    <a href="${esc(cb.link)}" style="white-space:nowrap">${esc(cb.hunt)}</a>
+    <a href="${esc(cb.link)}" style="color:var(--accent-cyan);white-space:nowrap">${esc(cb.hunt)}</a>
     <span style="color:var(--text-muted);white-space:nowrap;font-size:11px">${timeAgo(cb.last_hit)}</span>
    </div>
    ${cb.note ? `<div style="color:var(--text-muted);margin-top:4px;word-break:break-word">${esc(cb.note)}</div>` : ''}
