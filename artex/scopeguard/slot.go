@@ -67,7 +67,11 @@ func (g *Guard) listen(o Owner, port int) (*slot, error) {
 	}
 	s := &slot{g: g, owner: o, hooks: g.hooks, port: port, conns: make(chan net.Conn),
 		names: map[netip.Addr]resolved{}, refusals: map[string]Refusal{}, told: map[string]bool{}}
-	if g.hooks.AuditPath != nil {
+	twin := o
+	twin.Browser = !o.Browser
+	if t := g.slots[twin]; t != nil {
+		s.audit = t.audit // one log for the hunt
+	} else if g.hooks.AuditPath != nil {
 		s.audit = sandbox.NewEgressLogger(o.ID(), g.hooks.AuditPath(o), io.Discard)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(s.serveProxy), ReadHeaderTimeout: 30 * time.Second}
@@ -248,18 +252,25 @@ func (s *slot) log(host string, port int, ip, protocol, decision string, n int64
 
 // refuse records a refusal and returns the text for the agent.
 func (s *slot) refuse(host string, port int, protocol string, why error) string {
+	return s.refused(host, port, protocol, why, false)
+}
+
+func (s *slot) refused(host string, port int, protocol string, why error, background bool) string {
 	host = clean(host)
-	key := host + ":" + strconv.Itoa(port)
-	r := Refusal{Time: time.Now(), Host: host, Port: port, Reason: reason(why)}
+	key, tell := host+":"+strconv.Itoa(port), host
+	if background {
+		key, tell = key+" (background)", tell+" (background)"
+	}
+	r := Refusal{Time: time.Now(), Host: host, Port: port, Reason: reason(why), Background: background}
 	s.mu.Lock()
 	old, seen := s.refusals[key]
 	if len(s.refusals) > maxRefusals {
 		clear(s.refusals)
 	}
 	s.refusals[key] = r
-	first := !s.told[host] && len(s.told) < maxRefusals
+	first := !s.told[tell] && len(s.told) < maxRefusals
 	if first {
-		s.told[host] = true
+		s.told[tell] = true
 	}
 	s.mu.Unlock()
 	if !seen || r.Time.Sub(old.Time) > 30*time.Second {
@@ -511,7 +522,7 @@ func (s *slot) tunnel(c *peeked, t target, ready net.Conn, protocol string) {
 	}
 	up := ready
 	if (h.tls || h.http) && s.recorder() != nil {
-		rc, err := s.connectRecorder(t, ready)
+		rc, err := s.connectRecorder(t, func(ctx context.Context) (net.Conn, error) { return s.record(ctx, t, ready, func(string) {}) })
 		if err != nil {
 			log.Printf("[scope] %s: the recording proxy did not take a connection to %s: %v", s.owner.ID(), t, err)
 			ready.Close()
@@ -531,11 +542,11 @@ func (t target) addrString() string {
 	return ""
 }
 
-// connectRecorder asks the recording proxy for a tunnel to t over ready.
-func (s *slot) connectRecorder(t target, ready net.Conn) (net.Conn, error) {
+// connectRecorder asks the recording proxy for a tunnel to t over the connection open makes.
+func (s *slot) connectRecorder(t target, open func(context.Context) (net.Conn, error)) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dialWait)
 	defer cancel()
-	c, err := s.record(ctx, t, ready, func(string) {})
+	c, err := open(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +704,11 @@ func (s *slot) serveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	t.host = strings.TrimSuffix(strings.ToLower(t.host), ".")
 	if err := s.check(t.host, t.port); err != nil {
-		proxyRefusal(w, s.refuse(t.host, t.port, "http-proxy", err))
+		if s.mayGiveParts(r, t) {
+			s.serveParts(w, t)
+			return
+		}
+		proxyRefusal(w, s.refused(t.host, t.port, "http-proxy", err, s.owner.Browser && pageRequest(r)))
 		return
 	}
 	if r.Method != http.MethodConnect {

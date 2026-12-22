@@ -31,6 +31,10 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil || f.ConnContext == nil || f.ConnContext.ClientConn == nil {
 		return
 	}
+	if gate := s.partGate(f); gate != nil {
+		guardPart(f, gate)
+		return
+	}
 	id := f.ConnContext.ClientConn.Id
 	auth := f.Request.Header.Get("Proxy-Authorization")
 	if egress.IsPaceMarker(auth) {

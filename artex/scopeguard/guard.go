@@ -35,10 +35,12 @@ const (
 	lastSlot  = 28191
 )
 
-// Owner is the hunt or the chat an agent process works for.
+// Owner is the hunt or the chat an agent process works for. Its browsers, which
+// the engine starts, have a slot of their own (parts.go).
 type Owner struct {
 	TaskID         int64
 	ConversationID int64
+	Browser        bool
 }
 
 func (o Owner) valid() bool { return (o.TaskID > 0) != (o.ConversationID > 0) }
@@ -54,6 +56,7 @@ func (o Owner) ID() string {
 // Recorder is the recording proxy (traffic.Traffic).
 type Recorder interface {
 	PinTask(ctx context.Context, local net.Addr, taskID string, dial traffic.PinDial, gate traffic.RequestGate) (release func(), err error)
+	PinParts(ctx context.Context, local net.Addr, dial traffic.PinDial, gate traffic.PartGate) (release func(), err error)
 }
 
 // Refusal is one destination an agent process was not let through to.
@@ -62,6 +65,8 @@ type Refusal struct {
 	Host   string
 	Port   int
 	Reason string
+	// Background is a request a page made by itself, not one the agent opened.
+	Background bool
 }
 
 // Hooks connect the guard to the engine. All are set before the first slot.
@@ -76,7 +81,8 @@ type Hooks struct {
 	Pace func(ctx context.Context, host string) error
 	// AuditPath is the owner's audit log file, "" for none.
 	AuditPath func(Owner) string
-	// Refused is called once per owner and host.
+	// Refused is called once per owner and host, and once more when a host refused
+	// in the background only is then opened.
 	Refused func(Owner, Refusal)
 }
 

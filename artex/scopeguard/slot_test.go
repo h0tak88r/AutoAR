@@ -26,12 +26,13 @@ import (
 // world is a small internet: names, addresses and what listens there. Anything
 // the guard dials is noted.
 type world struct {
-	mu     sync.Mutex
-	dialed []string
-	seen   []string // Host and path of every request that arrived
-	listen map[string]string
-	paced  int
-	refuse bool // no more turns
+	mu      sync.Mutex
+	dialed  []string
+	seen    []string // Host and path of every request that arrived
+	secrets string   // cookies and credentials that arrived
+	listen  map[string]string
+	paced   int
+	refuse  bool // no more turns
 }
 
 func (w *world) requests() []string {
@@ -69,7 +70,12 @@ func newSlot(t *testing.T, record bool) (*slot, *world) {
 	h := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
 		w.seen = append(w.seen, r.Host+r.URL.Path)
+		w.secrets += r.Header.Get("Cookie") + r.Header.Get("Authorization")
 		w.mu.Unlock()
+		if r.URL.Path == "/big" {
+			_, _ = rw.Write(make([]byte, traffic.MaxPagePart+1<<20))
+			return
+		}
 		_, _ = io.WriteString(rw, "hello from the target")
 	})
 	plain, secure := httptest.NewServer(h), httptest.NewTLSServer(h)
@@ -92,9 +98,10 @@ func newSlot(t *testing.T, record bool) (*slot, *world) {
 	}()
 	w.listen = map[string]string{
 		"203.0.113.10:80": plain.Listener.Addr().String(), "203.0.113.10:443": secure.Listener.Addr().String(),
-		"203.0.113.10:22": ssh.Addr().String(),
+		"203.0.113.10:22": ssh.Addr().String(), "203.0.113.20:443": secure.Listener.Addr().String(),
 	}
-	names := map[string]string{"shop.test": "203.0.113.10", "api.wild.test": "203.0.113.10", "inner.wild.test": "10.0.0.5"}
+	names := map[string]string{"shop.test": "203.0.113.10", "api.wild.test": "203.0.113.10", "inner.wild.test": "10.0.0.5",
+		"cdn.test": "203.0.113.20", "inner.cdn.test": "10.0.0.6"}
 	proxy := netip.MustParseAddrPort(freePort(t))
 	var rec *traffic.Traffic
 	if record {
