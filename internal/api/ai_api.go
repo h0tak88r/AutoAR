@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
 )
 
 // aiProviderView is one row of the Settings ▸ AI Providers panel. Keys are never
@@ -23,6 +24,13 @@ type aiProviderView struct {
 	Fallback      bool   `json:"fallback"` // listed in AI_FALLBACK
 	DefaultChoice bool   `json:"default_choice"`
 	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
+}
+
+// huntModelView is one model of the hunt engine in the same panel.
+type huntModelView struct {
+	Field        string `json:"field"` // its name in POST /api/settings
+	Model        string `json:"model"`
+	DefaultModel string `json:"default_model"`
 }
 
 // GET /api/ai/providers (admin) — the provider registry with live status.
@@ -53,7 +61,13 @@ func apiAIProviders(c *gin.Context) {
 			AdminOnly:     p.AdminOnly(),
 		})
 	}
+	planner, brainstorm, worker := huntllm.Models()
 	c.JSON(http.StatusOK, gin.H{
+		"hunt_models": []huntModelView{
+			{"hunt_planner_model", planner, huntllm.DefaultPlannerModel},
+			{"hunt_brainstorm_model", brainstorm, huntllm.DefaultBrainstormModel},
+			{"hunt_worker_model", worker, huntllm.DefaultWorkerModel},
+		},
 		"active":          active.ID,
 		"available":       active.Configured(),
 		"chain_available": brain.Available(),

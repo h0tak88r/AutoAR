@@ -14,6 +14,11 @@ const providers = {
   active: 'deepseek',
   available: true,
   fallback: 'openrouter',
+  hunt_models: [
+    { field: 'hunt_planner_model', model: 'claude-opus-5-6', default_model: 'claude-opus-5-6' },
+    { field: 'hunt_worker_model', model: 'my"model', default_model: 'deepseek-v4.1-flash' },
+    { field: 'made_up', model: 'x', default_model: 'x' },
+  ],
   providers: [
     { id: 'deepseek', name: 'DeepSeek', key_set: true, model: 'deepseek-chat', default_model: 'deepseek-chat', active: true, default_choice: true },
     { id: 'openrouter', name: 'OpenRouter', key_set: true, model: 'm', default_model: 'm', fallback: true },
@@ -23,7 +28,8 @@ const providers = {
 };
 
 async function renderPanel() {
-  const host = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
+  const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
+  const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
     state: {},
     showToast: () => {},
@@ -32,6 +38,7 @@ async function renderPanel() {
   const document = {
     getElementById: (id) => (id === 'ai-providers-panel' ? host : null),
     querySelectorAll: () => [],
+    createElement: element,
   };
   const ctx = { window, document, console, setTimeout, clearTimeout };
   vm.runInNewContext(escapeSource, ctx);
@@ -60,4 +67,12 @@ test('the Claude Code row takes a setup-token token and says it is admin only', 
   assert.match(html, /Members, MCP and background jobs never use it/);
   assert.match(source, /claudecode: 'claude_code_token'/);
   assert.match(source, /claudecode: 'claude_code_model'/);
+});
+
+test('the hunt models show the default as a placeholder and a changed one as text', async () => {
+  const html = await renderPanel();
+  assert.match(html, /id="ai-hunt_planner_model"[^>]*value="" placeholder="claude-opus-5-6"/);
+  assert.match(html, /id="ai-hunt_worker_model"[^>]*value="my&quot;model" placeholder="deepseek-v4.1-flash"/);
+  assert.doesNotMatch(html, /made_up/);
+  assert.equal((html.match(/data-hunt-model=/g) || []).length, 2);
 });

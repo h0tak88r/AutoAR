@@ -1696,6 +1696,7 @@
  window.apiFetch('/api/triage/config').catch(() => null),
  ]);
  renderAIProviders(host, data || {});
+ renderHuntModels(host, data && data.hunt_models);
  if (triageCfg) renderTriageConfig(host, triageCfg);
  } catch (e) {
  host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
@@ -1769,6 +1770,44 @@
  const fb = host.querySelector('[data-ai-save-fallback]');
  if (fb) fb.addEventListener('click', () => saveAIFallback(fb));
  attachCopyButtons();
+ }
+
+ // Models of the hunt engine's agents — appended under the provider rows.
+ const HUNT_MODELS = {
+ hunt_planner_model: ['Planner', 'Sets the goals, plans each step and answers in chat.'],
+ hunt_brainstorm_model: ['Brainstormer', 'Comes up with new ideas to test.'],
+ hunt_worker_model: ['Workers', 'Every other agent: testing, checking and writing up.'],
+ };
+ function renderHuntModels(host, models) {
+ const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);
+ if (!rows.length) return;
+ const section = document.createElement('div');
+ section.id = 'ai-hunt-models';
+ section.innerHTML = `
+ <div class="settings-section-header" style="margin-top:18px"> Hunt models</div>
+ <div class="settings-section-description">What the agents on the Hunts page run on. <code>claude-*</code> models use your Claude plan and answer only in hunts an admin started. Any other name runs DeepSeek V4.1 Flash on the first of OpenRouter, CommandCode, OpenCode and DeepSeek that has a working key; this also takes over while the Claude plan is at its limit. Each hunt shows the model that really answered.</div>
+ ${rows.map((m) => `
+ <div class="settings-item">
+ <div class="settings-label"><div class="settings-title">${HUNT_MODELS[m.field][0]}</div><div class="settings-hint">${HUNT_MODELS[m.field][1]}</div></div>
+ <div class="settings-control ai-prov-field">
+ <input type="text" id="ai-${m.field}" aria-label="${HUNT_MODELS[m.field][0]} model" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input ai-prov-input">
+ <button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>
+ </div>
+ </div>`).join('')}`;
+ host.appendChild(section);
+ section.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
+ }
+
+ async function saveHuntModel(field, btn) {
+ const input = document.getElementById(`ai-${field}`);
+ if (!input) return;
+ const model = input.value.trim();
+ try {
+ await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }));
+ window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default model'}. New hunts use it within a minute.`);
+ } catch (e) {
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
  }
 
  // AI triage policy (internal/triage) — appended under the provider rows.
