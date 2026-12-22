@@ -86,6 +86,9 @@ func (s *Server) toolRecordLeakedSecret() actool.CoreTool {
 			if l.Name == "" || l.Location == "" || l.Secret == "" || len(l.Secret) > 16000 {
 				return actool.Errorf("name, location and secret are required, and the secret can have at most 16000 bytes"), nil
 			}
+			if strings.ContainsRune(l.Secret, 0) { // sealed it can be stored here, but not in AutoAR's database
+				return actool.Errorf("the secret holds a NUL byte. Store a binary value as base64 and say so in note"), nil
+			}
 			switch l.Reach {
 			case "", db.ReachNotTried, db.ReachRefused, db.ReachPublic:
 			case db.ReachOpens:

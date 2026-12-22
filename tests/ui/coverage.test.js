@@ -201,6 +201,30 @@ test('Remove says what it deletes and what stays', () => {
   assert.match(page.peekHTML(rows[0]), /data-eg="remove" data-key="k1"/);
 });
 
+test('a toast says what happened, in the colour of the outcome', async () => {
+  const toasts = [];
+  const on = {};
+  const el = { dataset: {}, innerHTML: '', contains: () => false, querySelector: () => null, querySelectorAll: () => [], addEventListener: (ev, fn) => { on[ev] = fn; } };
+  const answers = [null, new Error('the server is away')];
+  const window = {
+    state: { view: 'coverage' }, showToast: (...a) => toasts.push(a), uiConfirm: async () => true,
+    apiFetch: async () => ({ engagements: rows }),
+    apiPost: async () => { const a = answers.shift(); if (a) throw a; return {}; },
+  };
+  const document = { hidden: false, getElementById: (id) => (id === 'view-coverage' ? el : null), addEventListener() {} };
+  vm.runInNewContext(read('pages/coverage.js'), { window, document, console, setTimeout: () => 0, clearTimeout, URL, URLSearchParams, Map, Set,
+    location: { origin: 'https://autoar.example', search: '', pathname: '/coverage' }, navigator: { clipboard: { writeText: async () => {} } } });
+  await window.loadCoveragePage();
+  const press = (data) => {
+    const b = { dataset: data, matches: () => false, closest: (s) => (s.includes('data-eg') ? b : null) };
+    return on.click({ target: b, preventDefault() {}, stopPropagation() {} });
+  };
+  await press({ eg: 'remove', key: 'k1' });
+  await press({ eg: 'remove', key: 'k3' });
+  await press({ eg: 'copy-link', ref: 'k1' });
+  assert.deepEqual(plain(toasts), [['success', 'Removed Acme'], ['error', 'the server is away'], ['success', 'Link copied']]);
+});
+
 test('the page has no program picker or matrix, and its rows are a table', () => {
   const js = read('pages/coverage.js');
   assert.doesNotMatch(js, /cv-program|matrixHTML|cv-matrix/);

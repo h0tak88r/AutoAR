@@ -221,6 +221,14 @@ func GetFoundSecret(id int64) (*FoundSecret, error) {
 	return out, nil
 }
 
+// Longer texts are cut to this many characters.
+const (
+	FoundSecretNameMax     = 200
+	FoundSecretLocationMax = 2000
+	FoundSecretAccessMax   = 2000
+	FoundSecretNoteMax     = 4000
+)
+
 // AddFoundSecret stores a discovered credential and returns its id plus
 // whether it was new. The same value on the same host (same kind) is one row:
 // reporting it again counts a sighting and fills fields that were empty, but
@@ -236,14 +244,14 @@ func AddFoundSecret(in FoundSecret) (int64, bool, error) {
 	}
 	in.Kind = normalizeFoundSecretKind(in.Kind)
 	in.Host = HostOf(in.Host)
-	in.Name = truncateRunes(strings.TrimSpace(in.Name), 200)
+	in.Name = truncateRunes(strings.TrimSpace(in.Name), FoundSecretNameMax)
 	if in.Name == "" {
 		return 0, false, errors.New("name is required (what the secret is, e.g. \"Stripe live key in main.js\")")
 	}
-	in.Location = truncateRunes(strings.TrimSpace(in.Location), 2000)
+	in.Location = truncateRunes(strings.TrimSpace(in.Location), FoundSecretLocationMax)
 	in.Login = truncateRunes(in.Login, 500)
-	in.Access = truncateRunes(strings.TrimSpace(in.Access), 2000)
-	in.Note = truncateRunes(strings.TrimSpace(in.Note), 4000)
+	in.Access = truncateRunes(strings.TrimSpace(in.Access), FoundSecretAccessMax)
+	in.Note = truncateRunes(strings.TrimSpace(in.Note), FoundSecretNoteMax)
 	in.Status = strings.ToLower(strings.TrimSpace(in.Status))
 	if in.Status == "" {
 		in.Status = SecretUnverified
@@ -363,7 +371,7 @@ func UpdateFoundSecret(id int64, e FoundSecretEdit) error {
 	var args []any
 	set := func(col string, v any) { sets = append(sets, col+" = ?"); args = append(args, v) }
 	if e.Name != nil {
-		n := truncateRunes(strings.TrimSpace(*e.Name), 200)
+		n := truncateRunes(strings.TrimSpace(*e.Name), FoundSecretNameMax)
 		if n == "" {
 			return errors.New("name cannot be empty")
 		}
@@ -377,13 +385,13 @@ func UpdateFoundSecret(id int64, e FoundSecretEdit) error {
 		set("status", s)
 	}
 	if e.Access != nil {
-		set("access", truncateRunes(strings.TrimSpace(*e.Access), 2000))
+		set("access", truncateRunes(strings.TrimSpace(*e.Access), FoundSecretAccessMax))
 	}
 	if e.Note != nil {
-		set("note", truncateRunes(strings.TrimSpace(*e.Note), 4000))
+		set("note", truncateRunes(strings.TrimSpace(*e.Note), FoundSecretNoteMax))
 	}
 	if e.Location != nil {
-		set("location", truncateRunes(strings.TrimSpace(*e.Location), 2000))
+		set("location", truncateRunes(strings.TrimSpace(*e.Location), FoundSecretLocationMax))
 	}
 	if e.FindingID != nil {
 		if *e.FindingID < 0 {

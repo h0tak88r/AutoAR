@@ -87,6 +87,10 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	var opened []*db.FoundSecret
 	// Also when the round fails later on: the next one finds these keys known.
 	defer func() { notifyHuntKeys(opened, hide) }()
+	// A row that could not be stored comes again with the next round. Who waits
+	// for an answer is told all the same.
+	var failed error
+pages:
 	for range huntUpdatePagesMax {
 		var out struct {
 			Coverage  []huntCoverageUpdate `json:"coverage"`
@@ -107,7 +111,8 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 				continue
 			}
 			if err := recordHuntCell(cell); err != nil {
-				return fmt.Errorf("coverage %d: %w", u.ID, err)
+				failed = fmt.Errorf("coverage %d: %w", u.ID, err)
+				break pages
 			}
 		}
 		if out.Next != after {
@@ -122,7 +127,8 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 				opened = append(opened, key)
 			}
 			if err != nil {
-				return fmt.Errorf("leaked secret %d: %w", l.ID, err)
+				failed = fmt.Errorf("leaked secret %d: %w", l.ID, err)
+				break pages
 			}
 		}
 		if out.SecretsTo != secretsAfter {
@@ -135,7 +141,7 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 			break
 		}
 	}
-	return notifyHuntWaiting(ctx, cl, questions, hide)
+	return errors.Join(failed, notifyHuntWaiting(ctx, cl, questions, hide))
 }
 
 // What the sync writes where the access of a leaked value belongs.
@@ -155,7 +161,8 @@ func huntReachOwn(access string) bool {
 // returned, so that the next round brings it again. The log never holds the value.
 // opens is the key when this was the first to show that it opens something.
 func storeHuntSecret(l huntLeakedSecret, p *huntProgram) (opens *db.FoundSecret, err error) {
-	if strings.TrimSpace(l.Secret) == "" || strings.TrimSpace(l.Name) == "" || len(strings.TrimSpace(l.Secret)) > 16000 {
+	if strings.TrimSpace(l.Secret) == "" || strings.TrimSpace(l.Name) == "" || len(strings.TrimSpace(l.Secret)) > 16000 ||
+		strings.ContainsRune(l.Secret, 0) { // Postgres takes no NUL byte in a text
 		log.Printf("[hunt-engine] leaked secret %d of task %d has no name or no usable value, left out", l.ID, l.TaskID)
 		return nil, nil
 	}

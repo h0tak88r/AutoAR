@@ -978,12 +978,13 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(fmt.Sprintf("reminder cleared for finding #%d", id))
 
 	case "list_notifications":
-		list, unread, err := db.ListNotifications(getInt("limit", 50))
+		view, err := notificationsFor(role == mcpRoleAdmin)
 		if err != nil {
 			return mcpErr(err)
 		}
-		if role != mcpRoleAdmin {
-			list, unread = mcpMemberNotifications(list)
+		list, unread, err := view.List(getInt("limit", 50))
+		if err != nil {
+			return mcpErr(err)
 		}
 		return mcpText(fmt.Sprintf("%d unread:\n%s", unread, mcpJSON(list)))
 
@@ -998,12 +999,12 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText("notification created")
 
 	case "mark_notification_read":
+		view, err := notificationsFor(role == mcpRoleAdmin)
+		if err != nil {
+			return mcpErr(err)
+		}
 		if all, _ := args["all"].(bool); all {
-			mark := db.MarkAllNotificationsRead
-			if role != mcpRoleAdmin {
-				mark = markMemberNotificationsRead
-			}
-			if err := mark(); err != nil {
+			if err := view.MarkAllRead(); err != nil {
 				return mcpErr(err)
 			}
 			return mcpText("all notifications marked read")
@@ -1012,8 +1013,12 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if id == 0 {
 			return mcpErr(fmt.Errorf("id or all required"))
 		}
-		if err := db.MarkNotificationRead(id); err != nil {
+		found, err := view.MarkRead(id)
+		if err != nil {
 			return mcpErr(err)
+		}
+		if !found {
+			return mcpErr(fmt.Errorf("notification %d not found", id))
 		}
 		return mcpText("marked read")
 

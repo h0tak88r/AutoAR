@@ -14,14 +14,14 @@ func TestNotificationsCRUD(t *testing.T) {
 		t.Fatalf("list=%d unread=%d err=%v", len(list), unread, err)
 	}
 	// Mark one read → unread drops to 2.
-	if err := MarkNotificationRead(list[0].ID); err != nil {
-		t.Fatalf("mark read: %v", err)
+	if found, err := (NotificationView{}).MarkRead(list[0].ID); err != nil || !found {
+		t.Fatalf("mark read: %v %v", found, err)
 	}
 	if _, unread, _ = ListNotifications(10); unread != 2 {
 		t.Fatalf("unread after one read = %d, want 2", unread)
 	}
 	// Mark all → unread 0.
-	if err := MarkAllNotificationsRead(); err != nil {
+	if err := (NotificationView{}).MarkAllRead(); err != nil {
 		t.Fatalf("mark all: %v", err)
 	}
 	if _, unread, _ = ListNotifications(10); unread != 0 {
@@ -34,4 +34,40 @@ func TestNotificationsCRUD(t *testing.T) {
 	if list, _, _ = ListNotifications(10); len(list) != 1 {
 		t.Fatalf("after prune len = %d, want 1", len(list))
 	}
+}
+
+// A view neither lists, counts nor marks what it hides.
+func TestNotificationView(t *testing.T) {
+	huntEngineTestDBs(t, func(t *testing.T) {
+		if err := PruneNotifications(0); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []Notification{{Kind: "health", Title: "mine"}, {Kind: "money", Title: "kind"}, {Kind: "reminder", Title: "link", Link: "/findings?id=1"}} {
+			if err := CreateNotification(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		all, _, err := ListNotifications(10)
+		if err != nil || len(all) != 3 {
+			t.Fatalf("%v %v", all, err)
+		}
+		if links, err := NotificationLinks(); err != nil || len(links) != 1 || links[0] != "/findings?id=1" {
+			t.Errorf("links %q %v", links, err)
+		}
+		v := NotificationView{HideKinds: []string{"money", "other"}, HideLinks: []string{"/findings?id=1"}}
+		if list, unread, err := v.List(1); err != nil || len(list) != 1 || list[0].Title != "mine" || unread != 1 {
+			t.Errorf("%v, %d unread, %v", list, unread, err)
+		}
+		for _, n := range all {
+			if found, err := v.MarkRead(n.ID); err != nil || found != (n.Title == "mine") {
+				t.Errorf("%s: found %v, %v", n.Title, found, err)
+			}
+		}
+		if err := v.MarkAllRead(); err != nil {
+			t.Fatal(err)
+		}
+		if _, unread, _ := ListNotifications(10); unread != 2 {
+			t.Errorf("%d unread, want 2", unread)
+		}
+	})
 }

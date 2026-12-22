@@ -317,7 +317,7 @@ type foundSecretRow struct {
 }
 
 func redactFoundSecret(s *db.FoundSecret) foundSecretRow {
-	hide := func(text string) string { return hideFoundSecret(s.Secret, text) }
+	hide := func(text string, limit int) string { return hideFoundSecret(s.Secret, text, limit) }
 	// A short value ("admin") is part of many addresses; it leaks in the query.
 	at := 0
 	if len(s.Secret) < foundSecretShort {
@@ -326,15 +326,16 @@ func redactFoundSecret(s *db.FoundSecret) foundSecretRow {
 		}
 	}
 	return foundSecretRow{
-		ID: s.ID, Kind: s.Kind, Name: hide(s.Name), Host: s.Host, Program: s.Program, Platform: s.Platform,
-		Location: s.Location[:at] + hide(s.Location[at:]), Status: s.Status, Access: hide(s.Access), FindingID: s.FindingID, Note: hide(s.Note),
+		ID: s.ID, Kind: s.Kind, Name: hide(s.Name, db.FoundSecretNameMax), Host: s.Host, Program: s.Program, Platform: s.Platform,
+		Location: s.Location[:at] + hide(s.Location[at:], db.FoundSecretLocationMax), Status: s.Status,
+		Access: hide(s.Access, db.FoundSecretAccessMax), FindingID: s.FindingID, Note: hide(s.Note, db.FoundSecretNoteMax),
 		Fingerprint: s.Fingerprint, HasLogin: s.Login != "", Preview: foundSecretPreview(s.Kind, s.Secret),
 		Seen: s.Seen, FirstSeen: s.FirstSeen, UpdatedAt: s.UpdatedAt,
 	}
 }
 
 func foundSecretTarget(s *db.FoundSecret) string {
-	return strings.Trim(s.Host+"/"+s.Kind+"/"+hideFoundSecret(s.Secret, s.Name), "/")
+	return strings.Trim(s.Host+"/"+s.Kind+"/"+hideFoundSecret(s.Secret, s.Name, db.FoundSecretNameMax), "/")
 }
 
 func mcpAddFoundSecret(args map[string]any) map[string]any {
@@ -415,11 +416,20 @@ func mcpUpdateFoundSecret(args map[string]any) map[string]any {
 		n := int64(v)
 		e.FindingID = &n
 	}
+	s, err := db.GetFoundSecret(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	// The client knows only what the list shows.
+	shown := redactFoundSecret(s)
+	unhideFoundSecret(s.Secret, s.Name, shown.Name, e.Name, db.FoundSecretNameMax)
+	unhideFoundSecret(s.Secret, s.Location, shown.Location, e.Location, db.FoundSecretLocationMax)
+	unhideFoundSecret(s.Secret, s.Access, shown.Access, e.Access, db.FoundSecretAccessMax)
+	unhideFoundSecret(s.Secret, s.Note, shown.Note, e.Note, db.FoundSecretNoteMax)
 	if err := db.UpdateFoundSecret(id, e); err != nil {
 		return mcpErr(err)
 	}
-	s, err := db.GetFoundSecret(id)
-	if err != nil {
+	if s, err = db.GetFoundSecret(id); err != nil {
 		return mcpErr(err)
 	}
 	return mcpText(mcpJSON(redactFoundSecret(s)))

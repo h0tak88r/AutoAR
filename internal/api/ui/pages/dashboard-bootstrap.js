@@ -190,7 +190,7 @@ function applyRoleNav(me) {
  await window.openScanResultsPage(deepScan, { replace: true });
  } else {
  // Honor a per-view deep link on hard load (e.g. /settings, /monitor).
- window.navigateTo((window.viewForPath && window.viewForPath(location.pathname)) || 'overview');
+ window.navigateTo((window.viewForPath && window.viewForPath(location.pathname)) || 'overview', { fromAddress: true });
  }
  // A 401 while starting (handleAuthError) already cleared the token and showed
  // the login form — stay "not started" so the next sign-in runs this again.

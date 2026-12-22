@@ -211,51 +211,44 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 	return out
 }
 
-// mcpMemberNotificationKinds are notifications a member never sees: money,
+// memberHiddenNotificationKinds are notifications a member never sees: money,
 // platform credentials and the keys targets leaked are the admin's.
-var mcpMemberNotificationKinds = map[string]bool{"money_statement": true, "money_budget": true, "credentials": true, leakedKeyNotifKind: true}
+var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", leakedKeyNotifKind}
 
-var notifFindingLinkRE = regexp.MustCompile(`[?&]id=(\d+)`)
+// notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts,
+// keys and other pages have an id of their own.
+var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)/?\?(?:[^#]*&)?id=(\d+)`)
 
-// mcpMemberNotifications filters a member's notification list: no money or
-// credential notices, no reminders about findings from private scans. The
-// unread count is recomputed over what is left.
-func mcpMemberNotifications(list []db.Notification) ([]db.Notification, int) {
-	out := make([]db.Notification, 0, len(list))
-	unread := 0
-	for _, n := range list {
-		if mcpMemberNotificationKinds[n.Kind] {
-			continue
-		}
-		if m := notifFindingLinkRE.FindStringSubmatch(n.Link); m != nil {
-			if id, err := strconv.ParseInt(m[1], 10, 64); err == nil && db.FindingIsPrivate(id) {
-				continue
-			}
-		}
-		if n.ReadAt == 0 {
-			unread++
-		}
-		out = append(out, n)
+// notificationsFor is the notification feed of an admin or a member, for the
+// bell and for MCP. A member's has no money, credential or leaked key notices and
+// no reminders about findings from private scans. When it is not known which
+// findings are private, it has none about findings.
+func notificationsFor(admin bool) (db.NotificationView, error) {
+	if admin {
+		return db.NotificationView{}, nil
 	}
-	return out, unread
-}
-
-// markMemberNotificationsRead marks read what a member sees, so that the rest
-// stays new for the admin.
-func markMemberNotificationsRead() error {
-	list, _, err := db.ListNotifications(200)
+	v := db.NotificationView{HideKinds: memberHiddenNotificationKinds}
+	links, err := db.NotificationLinks()
 	if err != nil {
-		return err
+		return v, err
 	}
-	list, _ = mcpMemberNotifications(list)
-	for _, n := range list {
-		if n.ReadAt == 0 {
-			if err := db.MarkNotificationRead(n.ID); err != nil {
-				return err
+	byLink := map[string]int64{}
+	var ids []int64
+	for _, l := range links {
+		if m := notifFindingLinkRE.FindStringSubmatch(l); m != nil {
+			if id, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				byLink[l] = id
+				ids = append(ids, id)
 			}
 		}
 	}
-	return nil
+	priv, err := db.PrivateFindingIDs(ids)
+	for l, id := range byLink {
+		if err != nil || priv[id] {
+			v.HideLinks = append(v.HideLinks, l)
+		}
+	}
+	return v, nil
 }
 
 // mcpAutopilotRunsView drops, for a member, autopilot runs whose scan an admin

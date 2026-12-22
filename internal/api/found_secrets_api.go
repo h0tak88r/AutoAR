@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -23,10 +24,29 @@ import (
 // foundSecretShort is the length under which a value can be an ordinary word.
 const foundSecretShort = 6
 
-// hideFoundSecret replaces a value wherever text repeats it, also in its URL
-// form; a short one only as a whole word.
-func hideFoundSecret(value, text string) string {
-	const hidden = "<the value>"
+// foundSecretMask stands where a text repeats the value.
+const foundSecretMask = "<the value>"
+
+var percentEscapeRE = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+// foundSecretForms returns the value as texts repeat it: as is, inside a JSON
+// string, and URL-encoded as Go, a browser and .NET (%2f) do it.
+func foundSecretForms(value string) []string {
+	inJSON, _ := json.Marshal(value)
+	query := url.QueryEscape(value)
+	component := strings.ReplaceAll(query, "+", "%20")
+	browser := strings.NewReplacer("%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(component)
+	forms := []string{value, strings.Trim(string(inJSON), `"`)}
+	for _, f := range []string{query, component, browser, url.PathEscape(value)} {
+		forms = append(forms, f, percentEscapeRE.ReplaceAllStringFunc(f, strings.ToLower))
+	}
+	return forms
+}
+
+// hideFoundSecret replaces a value wherever text repeats it; a short one only as
+// a whole word. A text of limit characters was cut there, so a piece of the value
+// at its end goes too.
+func hideFoundSecret(value, text string, limit int) string {
 	if value == "" || text == "" {
 		return text
 	}
@@ -39,11 +59,44 @@ func hideFoundSecret(value, text string) string {
 		if word.MatchString(value[len(value)-1:]) {
 			expr += `\b`
 		}
-		return regexp.MustCompile(expr).ReplaceAllLiteralString(text, hidden)
+		return regexp.MustCompile(expr).ReplaceAllLiteralString(text, foundSecretMask)
 	}
-	inJSON, _ := json.Marshal(value)
-	return strings.NewReplacer(value, hidden, url.QueryEscape(value), hidden, url.PathEscape(value), hidden,
-		strings.Trim(string(inJSON), `"`), hidden).Replace(text)
+	forms := foundSecretForms(value)
+	var pairs []string
+	for _, f := range forms {
+		pairs = append(pairs, f, foundSecretMask)
+	}
+	out := strings.NewReplacer(pairs...).Replace(text)
+	if utf8.RuneCountInString(text) < limit {
+		return out
+	}
+	piece := 0
+	for _, f := range forms {
+		for n := min(len(f), len(out)); n > piece && n >= foundSecretShort; n-- {
+			if strings.HasSuffix(out, f[:n]) {
+				piece = n
+			}
+		}
+	}
+	if piece > 0 {
+		out = out[:len(out)-piece] + foundSecretMask
+	}
+	return out
+}
+
+// unhideFoundSecret puts back what a list hid in the stored text, in an edit that
+// started from the shown one. Without room for the value the mask stays.
+func unhideFoundSecret(value, stored, shown string, edit *string, limit int) {
+	if edit == nil || shown == stored {
+		return
+	}
+	full := strings.ReplaceAll(*edit, foundSecretMask, value)
+	if before, after, whole := strings.Cut(*edit, shown); whole {
+		full = before + stored + after
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(full)) <= limit {
+		*edit = full
+	}
 }
 
 // leakedKeyRow is a row of the page: what an MCP list shows, and who recorded it.
@@ -140,6 +193,7 @@ func apiUpdateFoundSecret(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
 		return
 	}
+	unhideFoundSecret(s.Secret, s.Note, redactFoundSecret(s).Note, body.Note, db.FoundSecretNoteMax)
 	if err := db.UpdateFoundSecret(s.ID, db.FoundSecretEdit{Status: body.Status, Note: body.Note}); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
