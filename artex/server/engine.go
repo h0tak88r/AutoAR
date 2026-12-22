@@ -1772,6 +1772,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if !errors.As(err, &ferr) {
 			errors.As(workCause, &ferr)
 		}
+		e.modelAnswered(t.ID)
 		if t.turbo.Load() || e.unattended {
 			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
 				log.Printf("[worker %s] task %s intent #%d failed to exhaust after failure loop: %v", name, t.ID, intent.ID, perr)

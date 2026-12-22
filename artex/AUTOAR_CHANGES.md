@@ -61,4 +61,10 @@ upstream v0.7.2.
   checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
   tools and asset probes. A chat reaches only hosts approved in it. The shared browser is not used. No hunt starts without
   the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too.
+- **End of a hunt:** upstream leaves a task running when the planner has no more ideas, gives up for good after three failed
+  planning rounds, loses the checks that ran while no model answered, and waits for a person when a worker loops. In AutoAR
+  mode a hunt ends or pauses with a reason, and waits for the model (`server/autoar_end.go`, `db/autoar_end.go`). Also
+  without AutoAR, a worker that makes the same call 50 times in a row is stopped (`agent/failloop.go`).
+- **Retention:** in AutoAR mode the hourly sweep also caps recorded traffic at 10 GB of bodies and trims logs and hunts that
+  ended 30 days ago (`server/autoar_retention.go`, `traffic/autoar_cap.go`).
 - **Updates:** the check for new ARTEX releases is always off.

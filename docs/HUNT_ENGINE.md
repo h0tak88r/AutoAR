@@ -128,6 +128,32 @@ Add them under Settings > Hunt Connectors, each with its token. Every hunt gets 
 numbers, mailboxes, account creation or payments: such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in
 AutoAR's environment, and every call waits for an approval, also in Turbo mode.
 
+## When a hunt ends, and what is kept
+
+A hunt ends or pauses by itself, and its activity says why. AutoAR also tells you when one paused itself.
+
+| What happens | The hunt |
+|---|---|
+| The goals are reached, or the time limit is over | ends |
+| The planner has no more checks to add, or the last 40 checks brought nothing new | ends |
+| 1000 checks in one run | ends; resume it for another 1000 |
+| No model answers (an error, a usage limit) | waits 1, 5, 15, then 30 minutes between tries and goes on when one answers; pauses after 24 hours |
+| The planner model refuses the hunt, or gives nothing usable three times | pauses |
+| Only checks and approvals that need you are left, or nothing moved for 24 hours | pauses |
+
+A check that makes the same call 50 times in a row is ended, and the planner tries another way.
+
+So that the disk does not fill up, the engine deletes every hour:
+
+- captured traffic older than 30 days (**Settings** of the engine, 0 keeps it for ever), and the oldest when all bodies
+  together pass 10 GB, which take up to 40 GB on disk with the search index;
+- of a hunt that ended 30 days ago: files over 1 MB, unless a finding names them, the working transcripts of planner and
+  workers, and, when it has no findings, the long outputs in its activity;
+- log lines older than 30 days.
+
+Findings with the requests that prove them, reports, facts, coverage, the main chat and the log of what each hunt
+connected to always stay.
+
 ## Backups
 
 When AutoAR's daily database backup is on (`R2_BACKUP_BUCKET_NAME` and the `R2_*` keys, see `env.example`), it includes
