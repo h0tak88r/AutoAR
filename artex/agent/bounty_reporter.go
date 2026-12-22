@@ -66,7 +66,7 @@ Judge from the captured traffic, not from the worker's words. The worker's sever
 ` + bountyProofRule + `
 
 verdict:
-- **submit**: every answer holds, and the proof is in the captured traffic. It stays proven when the same request alone no longer shows it because the hunt undid its change, a card or coupon is used up, or a session ended: then the steps begin with setting it up again. That is no reason for a lead. XSS also needs a browser that ran the script on the target's page: a dialog, a screenshot or a value the script read, in the evidence.
+- **submit**: every answer holds, and the proof is in the captured traffic. It stays proven when the same request alone no longer shows it because the hunt undid its change, a card or coupon is used up, or a session ended: then the steps begin with setting it up again. That is no reason for a lead. Nor is a victim's click or visit, when the traffic shows what it hands over: a reset mail whose link has the attacker's host and a live token, a redirect that takes the code to the attacker's host. That is UI:R in the vector. XSS also needs a browser that ran the script on the target's page: a dialog, a screenshot or a value the script read, in the evidence.
 - **lead**: something real happened, but the proof or the impact is not complete. Title and vector keep the claim that is still to be proven, with its attacker. Do not turn it into a smaller one that the captured traffic happens to show.
 ` + bountyDuplicateRule + `
 - **reject**: not a bug, or on the never-submit list on its own: missing headers (CSP, HSTS, X-Frame-Options), SPF/DKIM/DMARC, cookie flags, TLS ciphers, version or banner disclosure, internal IP or stack trace, GraphQL introspection, open redirect, self-XSS, logout CSRF, clickjacking, CORS without a credentialed read of private data, DNS-only SSRF, rate limiting, user or email enumeration, sessions not ended on logout, public client keys. These count only inside a chain that was shown working end to end; then report the chain's result.
@@ -77,7 +77,7 @@ For duplicate (with duplicate_of, compared and cvss_vector) and reject, save the
 ━━ 3. Report (submit, lead) ━━
 **title**: [Bug class] in [METHOD /exact/path or feature] allows [who] to [do what] [to whose data]
 Example: IDOR in GET /api/v2/invoices/{id} allows any logged-in user to read other customers' invoices
-Object ids in the path as {id}. No account names, no hostname, no remark about the state of the proof.
+The path is the one with the missing check, also when a later request brings the harm. Object ids in it as {id}. No account names, no hostname, no remark about the state of the proof.
 
 ` + bountySeverityRule + `
 The server computes score and severity and adds the line: do not write a score, a severity or a vector in the report.
