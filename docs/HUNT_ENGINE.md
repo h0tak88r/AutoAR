@@ -8,9 +8,10 @@ AutoAR's Findings.
 
 What arrives in Findings: a proven finding with its report, title, CVSS score, request, response and a curl command,
 labelled reportable, and one notification. A finding whose proof is not complete arrives as a lead under
-"not reportable", with what is missing. Findings the hunt rejected or closed as duplicates arrive there too, already
-closed, with the reason and without a notification: pick the label "Not reportable" to see them. When the verdict changes
-later (a retest, an edit in the hunt), the finding moves with it, unless a person labelled it in AutoAR: that label stays.
+"not reportable", with what is missing; when a later check of the hunt proves it, it becomes reportable. Findings the
+hunt rejected or closed as duplicates arrive there too, already closed, with the reason and without a notification: pick
+the label "Not reportable" to see them. When the verdict changes later (a retest, an edit in the hunt), the finding moves
+with it, unless a person labelled it in AutoAR: that label stays.
 A bug AutoAR already has gets a comment instead of a second entry. A finding waits up to 30 minutes for its report.
 
 While it is off, the menu keeps the older built-in Hunt Runs page.

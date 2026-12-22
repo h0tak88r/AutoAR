@@ -40,6 +40,9 @@ const (
 	materialPerRoute   = 60 // captured exchanges of one route that are looked at
 	materialReadCap    = 1 << 20
 
+	materialChecks    = 5 // later checks of the finding, the newest
+	materialCheckText = 1500
+
 	proofReplayTimeout = 30 * time.Second
 )
 
@@ -122,13 +125,54 @@ func (s *Server) addReportMaterial(ctx context.Context, ids []int64, msg string)
 			log.Printf("[autoar] material for the report of finding %d: %v", id, err)
 			return msg // get_finding_traffic answers with the same text
 		}
-		all = append(all, text)
+		all = append(all, text+s.startReportRun(ctx, f))
 	}
 	// The general instructions ask for the calls the material replaces.
 	if head, _, ok := strings.Cut(msg, reporterToolCallMessage); ok {
 		msg = head + "A worker registered this finding. Judge it and save its report."
 	}
 	return msg + agent.FrameTriggerData(strings.Join(all, "\n\n"))
+}
+
+// startReportRun notes what the run that starts now goes by. A finding that is
+// proven and reported can only gain by what is new, and the run is told so.
+func (s *Server) startReportRun(ctx context.Context, f *db.DBFinding) string {
+	var run reportRun
+	news := f.EvidenceVersion > f.ReportEvidenceVersion
+	if checks, err := s.m.pg.LaterChecks(ctx, f.ID, 1); err == nil && len(checks) > 0 {
+		run.check, news = checks[0].ID, news || !checks[0].Seen
+	}
+	if news && f.VerificationStatus == db.VerificationVerified && f.Report != "" {
+		tr, err := s.m.pg.GetFindingTraffic(ctx, f.ID)
+		run.proven = err == nil && hasProof(tr)
+	}
+	s.autoar.reports.start(f.ID, run)
+	if !run.proven {
+		return ""
+	}
+	return fmt.Sprintf("\nTHIS FINDING IS PROVEN AND REPORTED (CVSS %.1f, %s), and there is something new: a later check or bound traffic. When that shows more harm of this same bug, bind its exchange as proof and save the stronger report with verdict submit. "+
+		"A different bug has a finding of its own and does not belong here. When nothing shows more harm, answer \"saved\" without a call.\n", savedScore(f), f.Name)
+}
+
+// reportRunDone closes a run that ended well without a report: a proven finding
+// keeps the one it has. A run that broke off is started again.
+func (s *Server) reportRunDone(ctx context.Context) {
+	ids, _ := ctx.Value(reportFindingsKey{}).([]int64)
+	for _, id := range ids {
+		run := s.autoar.reports.run(id)
+		if !run.proven {
+			continue
+		}
+		f, err := s.m.pg.GetFinding(id)
+		if err == nil && f != nil {
+			err = s.m.pg.KeepFindingReport(id, f.EvidenceVersion, run.check)
+		}
+		if err != nil {
+			log.Printf("[autoar] finding %d: %v", id, err)
+			continue
+		}
+		s.autoar.reports.saved(id)
+	}
 }
 
 // reportMaterial is all a report about f is written from.
@@ -177,8 +221,24 @@ func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, e
 		}
 		b.WriteString("\n" + body + "\n")
 	}
+	checks, err := s.m.pg.LaterChecks(ctx, f.ID, materialChecks)
+	if err != nil {
+		return "", err
+	}
+	told := ""
 	if !hasProof(tr) {
-		b.WriteString(s.materialCandidates(f, tr.Bindings, hide))
+		told = f.Evidence + "\n" + f.Summary + "\n" + f.Counterevidence
+	}
+	if len(checks) > 0 {
+		b.WriteString("\nLATER CHECKS OF THIS FINDING, by the workers who followed it up\n")
+		for _, c := range checks {
+			text := c.Summary + "\n" + clipBytes(c.Detail, materialCheckText) + "\n" + clipBytes(c.Evidence, materialCheckText/2)
+			fmt.Fprintf(&b, "--- %s\n%s\n", cmp.Or(c.Outcome, "observed"), strings.TrimSpace(text))
+			told += "\n" + c.Summary + "\n" + c.Detail + "\n" + c.Evidence
+		}
+	}
+	if told != "" {
+		b.WriteString(s.materialCandidates(f, told, tr.Bindings, hide))
 	}
 
 	others, err := s.m.pg.ListFindingsFiltered(db.FindingFilter{TaskID: strconv.FormatInt(ptrInt64(f.TaskID), 10)}, materialOthers+1)
@@ -282,16 +342,15 @@ func materialState(f *db.DBFinding) string {
 	return "reported"
 }
 
-// materialCandidates shows the captured exchanges the evidence tells about, in the
-// order they were sent, when no proof is bound yet. A busy route has many: first
-// come those whose request and answer the worker quotes, and of requests that
-// differ only in time one is enough.
-func (s *Server) materialCandidates(f *db.DBFinding, bound []db.FindingTrafficBinding, hide *sessionNames) string {
+// materialCandidates shows the captured exchanges that text tells about, in the
+// order they were sent: the evidence while no proof is bound yet, and later checks. A
+// busy route has many: first come those whose request and answer the worker quotes,
+// and of requests that differ only in time one is enough.
+func (s *Server) materialCandidates(f *db.DBFinding, text string, bound []db.FindingTrafficBinding, hide *sessionNames) string {
 	tr := s.m.Traffic()
 	if tr == nil {
 		return ""
 	}
-	text := f.Evidence + "\n" + f.Summary + "\n" + f.Counterevidence
 	said := materialWords(text)
 	seen := map[string]bool{}
 	for _, b := range bound {

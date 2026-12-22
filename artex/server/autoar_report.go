@@ -104,6 +104,29 @@ type reportTries struct {
 	next map[int64]reportRetry
 
 	asked map[int64]string // what a writer was asked about the order of the requests
+
+	runs map[int64]reportRun // by finding, the last one that was started
+}
+
+// reportRun is what a run of the report writer goes by.
+type reportRun struct {
+	check  int64 // the newest later check it was shown
+	proven bool  // the finding is proven and reported: only more harm changes that
+}
+
+func (t *reportTries) start(id int64, r reportRun) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.runs == nil {
+		t.runs = map[int64]reportRun{}
+	}
+	t.runs[id] = r
+}
+
+func (t *reportTries) run(id int64) reportRun {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.runs[id]
 }
 
 // ask reports whether q is new for the finding; the same question is asked once.
@@ -121,10 +144,14 @@ func (t *reportTries) ask(id int64, q string) bool {
 }
 
 type reportRetry struct {
-	at      time.Time
-	wait    time.Duration
-	version int64 // of the evidence that run had
+	at   time.Time
+	wait time.Duration
+	had  reportInput
 }
+
+// reportInput is what a report run works with: the version of the evidence and the
+// newest later check.
+type reportInput struct{ version, check int64 }
 
 func (t *reportTries) refused(id int64) int {
 	t.mu.Lock()
@@ -141,21 +168,22 @@ func (t *reportTries) saved(id int64) {
 	defer t.mu.Unlock()
 	delete(t.n, id)
 	delete(t.asked, id)
+	delete(t.runs, id)
 }
 
 // due reports whether another report run may start now, and plans the one after
 // it. The wait doubles each time; evidence no run has seen does not wait.
-func (t *reportTries) due(id, version int64, now time.Time) bool {
+func (t *reportTries) due(id int64, has reportInput, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r, ok := t.next[id]
-	if ok && r.version != version {
+	if ok && r.had != has {
 		r, ok = reportRetry{}, false
 	}
 	if ok && now.Before(r.at) {
 		return false
 	}
-	r.version = version
+	r.had = has
 	if t.next == nil {
 		t.next = map[int64]reportRetry{}
 	}
@@ -211,6 +239,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
+	run := s.autoar.reports.run(f.ID)
 	secrets := boundSecrets(tr.Bindings)
 	in.Reason, in.Title = maskReportSecrets(in.Reason, secrets), maskReportSecrets(in.Title, secrets)
 
@@ -222,8 +251,23 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		if n == 0 {
 			return db.ErrFindingNotFound
 		}
+		if err := s.m.pg.SetChecksSeen(f.ID, run.check); err != nil {
+			return err
+		}
 		s.autoar.reports.saved(f.ID)
 		return nil
+	}
+	keep := func() (actool.Result, error) {
+		if err := s.m.pg.KeepFindingReport(f.ID, *version, run.check); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		s.autoar.reports.saved(f.ID)
+		return actool.Text(fmt.Sprintf("finding %d is proven already and keeps its report: nothing new shows more harm with proof. Nothing is left to do; do not call this again.", f.ID)), nil
+	}
+	if run.proven {
+		if _, score, _, verr := cvss31Score(in.CVSSVector); in.Verdict != verdictSubmit || verr == nil && score <= savedScore(f) {
+			return keep()
+		}
 	}
 
 	switch in.Verdict {
@@ -309,6 +353,9 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	}
 	if !lead && len(proof) == 0 {
 		replay = s.replayProof(ctx, f, tr.Bindings, strings.Join(reportFence.FindAllString(report, -1), "\n"), quotes)
+		if replay.problem != "" && order.undone != "" {
+			replay = proofReplay{note: "The proof request was sent again and its answer has changed: after the proof the hunt sent " + order.undone + ". Follow the steps from the start before you submit."}
+		}
 		if replay.problem != "" {
 			proof = append(proof, replay.problem)
 		}
@@ -322,6 +369,17 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 			lead, in.Reason = true, "the report misses proof: "+strings.Join(proof, "; ")
 		}
 	}
+	status, note := db.VerificationUnverified, leadNotePrefix+in.Reason
+	if !lead {
+		status, note = s.assessFindingVerification(ctx, f.ID, poe, quotes)
+		note = strings.TrimSpace(note + " " + order.note)
+	}
+	if run.proven && status != db.VerificationVerified {
+		if !lead && s.autoar.reports.refused(f.ID) < bountyReportTries {
+			return actool.Errorf("report not saved, the finding keeps the one it has: " + note + ". Bind the proof traffic, declare poe_level 3 or 4 and pass evidence_quotes copied exactly from the proof response body"), nil
+		}
+		return keep()
+	}
 	if verr == nil && score > 0 {
 		report = addScoreLine(report, vector, score, rating)
 		if _, err := s.m.pg.SetFindingSeverity(f.ID, rating); err != nil {
@@ -332,11 +390,6 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		if _, err := s.m.pg.SetFindingName(f.ID, clipReportText(in.Title, bountyTitleMax)); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-	}
-	status, note := db.VerificationUnverified, leadNotePrefix+in.Reason
-	if !lead {
-		status, note = s.assessFindingVerification(ctx, f.ID, poe, quotes)
-		note = strings.TrimSpace(note + " " + order.note)
 	}
 	// What came of the second request is for the person who submits the report: a
 	// model takes an ended session for a reason to withdraw it.
@@ -610,8 +663,9 @@ func (s *Server) useBountyReporter() {
 }
 
 // retryReports starts the report writer again for findings that still have no
-// report, or one older than their evidence: a run that a model error, a full
-// quota or a restart ended is not repeated by its trigger.
+// report, or one older than their evidence or than a later check of the finding: a
+// run that a model error, a full quota or a restart ended is not repeated by its
+// trigger, and a worker who proves a lead later only records a fact.
 func (s *Server) retryReports(now time.Time) {
 	if s.guardProblem() != "" {
 		return // the run would only fail and double the wait
@@ -641,15 +695,20 @@ func (s *Server) retryReports(now time.Time) {
 		log.Printf("[autoar] findings without a report: %v", err)
 		return
 	}
-	started := 0
-	for _, f := range list {
+	checked, newest, err := s.m.pg.FindingsWithLaterChecks(now.Add(-reportRetryAge))
+	if err != nil {
+		log.Printf("[autoar] findings with later checks: %v", err)
+	}
+	started, had := 0, map[int64]bool{}
+	for _, f := range append(list, checked...) {
 		if started == reportRetryAtOnce {
 			return
 		}
 		task := s.m.ResolveTask(strconv.FormatInt(*f.TaskID, 10))
-		if task == nil || !s.autoar.reports.due(f.ID, f.EvidenceVersion, now) {
+		if task == nil || had[f.ID] || !s.autoar.reports.due(f.ID, reportInput{f.EvidenceVersion, newest[f.ID]}, now) {
 			continue
 		}
+		had[f.ID] = true
 		raw, _ := json.Marshal(map[string]any{"finding_id": strconv.FormatInt(f.ID, 10), "finding_node_id": strconv.FormatInt(*f.NodeID, 10),
 			"task_id": *f.TaskID, "vulnclass": f.VulnClass, "severity": f.Severity, "name": f.Name, "summary": f.Summary})
 		log.Printf("[autoar] finding %d has no current report: starting the report writer again", f.ID)

@@ -629,6 +629,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""
+		s.reportRunDone(ctx)
 	}
 	_ = pg.TouchConversation(c.ID)
 }

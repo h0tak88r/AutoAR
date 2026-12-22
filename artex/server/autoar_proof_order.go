@@ -29,6 +29,7 @@ type proofOrder struct {
 	refuse []string // explains the proof without the bug: the report is not saved as proven
 	ask    []string // the writer says once what it was, then the report is saved
 	note   string   // the ones asked about, for the person who reads the finding
+	undone string   // a change after the proof that explains why its answer differs today
 }
 
 // orderStep is one request of the hunt, in capture order.
@@ -74,12 +75,13 @@ func (s *Server) checkProofOrder(ctx context.Context, tr *db.FindingTraffic, quo
 		steps[i] = newOrderStep(r, roles[r.ID])
 	}
 	out := judgeProofOrder(steps, quotes)
+	out.undone = changedSince(steps)
 	for _, l := range [][]string{out.refuse, out.ask} {
 		for i := range l {
 			l[i] = maskReportSecrets(l[i], secrets)
 		}
 	}
-	out.note = maskReportSecrets(out.note, secrets)
+	out.note, out.undone = maskReportSecrets(out.note, secrets), maskReportSecrets(out.undone, secrets)
 	return out
 }
 
@@ -144,6 +146,9 @@ func (st *orderStep) walk(key string, v any, depth int) {
 			st.walk(key, sub, depth+1)
 		}
 	case nil:
+		if key != "" {
+			st.fields[key] = append(st.fields[key], "null")
+		}
 	default:
 		if raw, _ := json.Marshal(x); key != "" && key != "query" {
 			st.fields[key] = append(st.fields[key], strings.Trim(string(raw), `"`))
@@ -187,16 +192,8 @@ func (st orderStep) sameRoute(o orderStep) bool {
 
 // otherObject: both paths name an object, and not the same one.
 func (st orderStep) otherObject(o orderStep) bool {
-	last := func(p string) (id string) {
-		t := strings.Split(db.TemplatePath(p), "/")
-		for i, seg := range strings.Split(p, "/") {
-			if seg != t[i] {
-				id = seg
-			}
-		}
-		return id
-	}
-	a, b := last(st.path), last(o.path)
+	_, a := st.object()
+	_, b := o.object()
 	return a != "" && b != "" && a != b
 }
 
@@ -239,6 +236,63 @@ func (st orderStep) undoneBy(later orderStep) bool {
 		}
 	}
 	return false
+}
+
+// object is the last id in the path and the segment before it, or "".
+func (st orderStep) object() (kind, id string) {
+	t, segs := strings.Split(db.TemplatePath(st.path), "/"), strings.Split(st.path, "/")
+	for i, seg := range segs {
+		if i > 0 && i < len(t) && seg != t[i] {
+			kind, id = segs[i-1], seg
+		}
+	}
+	return kind, id
+}
+
+// names reports whether st is about that object: in its path, or in its body with a
+// word for its kind ("ticket_id": 20, ticket(id: 20)). A number alone says nothing.
+func (st orderStep) names(kind, id string) bool {
+	if kind == "" || id == "" {
+		return false
+	}
+	if strings.Contains(st.path+"/", "/"+kind+"/"+id+"/") {
+		return true
+	}
+	word := strings.ToLower(kind)
+	if w := strings.TrimRight(strings.TrimSuffix(word, "s"), "ei"); len(w) >= 3 {
+		word = w
+	}
+	return strings.Contains(strings.ToLower(st.body), word) &&
+		regexp.MustCompile(`(?:^|\W)`+regexp.QuoteMeta(id)+`(?:\W|$)`).MatchString(st.body)
+}
+
+// changedSince names the first change after the proof that touched what the
+// evidence is about: it put back a bound step, or it names an object that a bound
+// request names. A hunt puts back what it changed, so the same request then has
+// another answer, which says nothing against the proof.
+func changedSince(steps []orderStep) string {
+	proof := -1
+	var bound []orderStep
+	for i, st := range steps {
+		if st.role == "proof" {
+			proof = i
+		}
+		if st.role != "" {
+			bound = append(bound, st)
+		}
+	}
+	for _, later := range steps[proof+1:] {
+		if proof < 0 || !later.change || later.role != "" {
+			continue
+		}
+		kind, id := later.object()
+		for _, b := range bound {
+			if b.change && b.undoneBy(later) || b.names(kind, id) {
+				return later.method + " " + later.path
+			}
+		}
+	}
+	return ""
 }
 
 // creates: a POST that made a new object. Its values live in that object, so the

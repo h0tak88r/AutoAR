@@ -149,7 +149,7 @@ func TestLateProofGetsItsReportAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		i := slices.IndexFunc(list, func(x *db.DBFinding) bool { return x.ID == f.FindingID })
-		return i >= 0 && s.autoar.reports.due(list[i].ID, list[i].EvidenceVersion, at)
+		return i >= 0 && s.autoar.reports.due(list[i].ID, reportInput{version: list[i].EvidenceVersion}, at)
 	}
 	if due(now) {
 		t.Fatal("a finding that was registered a moment ago has its first run already")

@@ -42,7 +42,10 @@ upstream v0.7.2.
   (`server/autoar_report_material.go`). A lead keeps the title and the rating of the claim still to be proven. So it carries 7 tools and no
   hunting rules, and a report takes about 2 model calls. Before "submit" the server sends the proof request once more,
   inside the scope and only when it reads; another answer than the proof keeps the report from being saved as proven,
-  and the note says when the request was not sent again. A run saves only the finding it was started for. A report and
+  and the note says when the request was not sent again, or that the hunt has put its change back since. A run saves only
+  the finding it was started for. What a later direction finds out about a finding (`db/autoar_later_checks.go`,
+  migration `0042`) starts the report writer again: a lead becomes proven or is closed, and a proven finding keeps its
+  report unless the new proof shows more harm. A report and
   its verdict are stored in one step, and a retest that reproduces a rejected or fixed finding opens it again.
 - **Proof and duplicates:** a proof is refused when another request of the same session explains it
   (`server/autoar_proof_order.go`). Of two findings about one bug the one that proves more is reported and the other
