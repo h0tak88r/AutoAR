@@ -121,9 +121,10 @@ cancel, revoke or archive, and each part of a batch. It passes one only for an o
 that host show,
 
 - the same hunt created: the id came back in the answer to its request, in the redirect, or in the next list beside a text
-  the hunt wrote, and no answer had shown it before; or
+  the hunt wrote, and no answer had shown it before;
 - a declared test account owns: an answer names its login or its user id as the owner, and no answer names somebody else. To
-  be a member, an assignee or a commenter is not enough.
+  be a member, an assignee or a commenter is not enough; or
+- is the sender's own by its address, such as `/cart`, `/session`, a like or `/subscription/cancel`.
 
 Anything else gets a 403 from the engine, the target sees nothing, and the agent is told why. In doubt it refuses, for
 example "select all", a second host name, or the test account itself. Reading the object with its owner's session first
