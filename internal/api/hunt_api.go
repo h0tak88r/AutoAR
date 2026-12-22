@@ -567,14 +567,18 @@ func apiHuntDeleteInput(c *gin.Context) {
 const connectorSettingPrefix = "hunt_conn_"
 
 type ConnectorConfig struct {
-	ID          string            `json:"id"`
-	Label       string            `json:"label"`
-	Kind        string            `json:"kind"`
-	Endpoint    string            `json:"endpoint,omitempty"`
-	AuthToken   string            `json:"auth_token,omitempty"`
-	Extra       map[string]string `json:"extra,omitempty"`
-	Enabled     bool              `json:"enabled"`
-	Description string            `json:"description,omitempty"`
+	ID        string            `json:"id"`
+	Label     string            `json:"label"`
+	Kind      string            `json:"kind"`
+	Endpoint  string            `json:"endpoint,omitempty"`
+	AuthToken string            `json:"auth_token,omitempty"`
+	Extra     map[string]string `json:"extra,omitempty"`
+	Enabled   bool              `json:"enabled"`
+	// Sensitive: it reaches phone numbers, mailboxes, account creation or payments.
+	// The engine gets it only with AUTOAR_HUNT_ALLOW_SENSITIVE=1, and a person
+	// approves every call.
+	Sensitive   bool   `json:"sensitive,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 func apiHuntListConnectors(c *gin.Context) {
@@ -598,7 +602,7 @@ func apiHuntListConnectors(c *gin.Context) {
 		}
 	}
 	caps := hunt.Capabilities()
-	c.JSON(http.StatusOK, gin.H{"connectors": out, "capabilities": caps})
+	c.JSON(http.StatusOK, gin.H{"connectors": out, "capabilities": caps, "sensitive_allowed": huntSensitiveAllowed()})
 }
 
 func apiHuntSaveConnector(c *gin.Context) {

@@ -182,6 +182,22 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "POST /api/visibility/toggle":
 		e.visible[fmt.Sprintf("%v/%v", body["agent_id"], body["resource_id"])] = body["visible"].(bool)
 		reply(200, map[string]any{"ok": true})
+	case route == "GET /api/intercept/rules":
+		reply(200, map[string]any{"rules": e.rules})
+	case route == "POST /api/intercept/rules":
+		body["id"] = id()
+		e.rules = append(e.rules, body)
+		reply(200, body)
+	case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/intercept/rules/"):
+		for i, rule := range e.rules {
+			if fmt.Sprint(rule["id"]) == parts[3] {
+				body["id"], e.rules[i] = rule["id"], body
+			}
+		}
+		reply(200, body)
+	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/intercept/rules/"):
+		e.rules = slices.DeleteFunc(e.rules, func(rule map[string]any) bool { return fmt.Sprint(rule["id"]) == parts[3] })
+		reply(200, map[string]any{"ok": true})
 	case route == "GET /api/settings":
 		reply(200, e.settings)
 	case route == "PUT /api/settings":
@@ -817,6 +833,71 @@ func TestHuntEngineSetup(t *testing.T) {
 	huntProvision(t)
 	if len(e.profiles) != 3 || e.server("autoar") == nil || e.agent("planner") != e.profileID("AutoAR planner") {
 		t.Errorf("new engine: %v %v", e.profiles, e.agents)
+	}
+}
+
+// A connector for phone numbers, accounts or payments reaches the engine only
+// with the owner's switch, and then a person approves every call.
+func TestHuntSensitiveConnector(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	save := func(sensitive bool) {
+		_ = db.SetSetting(connectorSettingPrefix+"sms", fmt.Sprintf(`{"id":"sms","kind":"mcp_server","endpoint":"https://sms.example.com/mcp","enabled":true,"sensitive":%v}`, sensitive))
+	}
+	e.rules = []map[string]any{{"id": 1, "name": "[built-in] x", "pattern": "x"}}
+	save(true)
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "1")
+
+	// Without its approval rules it stays out.
+	e.fail["POST /api/intercept/rules"] = 500
+	cl, _ := huntengine.NewClient()
+	if err := provisionHuntEngine(context.Background(), cl); err == nil || e.server("hunt-sms") != nil {
+		t.Fatalf("err %v, servers %v, rules %v", err, e.mcp, e.rules)
+	}
+	delete(e.fail, "POST /api/intercept/rules")
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "")
+	huntProvision(t)
+	if e.server("hunt-sms") != nil {
+		t.Fatal("a sensitive connector reached the engine without the switch")
+	}
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "1")
+
+	huntProvision(t)
+	rule := func(action string) map[string]any {
+		for _, r := range e.rules {
+			if r["pattern"] == "^mcp__hunt-sms__" && r["action"] == action {
+				return r
+			}
+		}
+		return nil
+	}
+	ask, deny := rule("ask"), rule("deny")
+	if e.server("hunt-sms")["enabled"] != true || ask == nil || deny == nil || ask["priority"].(float64) <= deny["priority"].(float64) ||
+		ask["match_target"] != "tool_name" || ask["match_type"] != "regex" || ask["enabled"] != true {
+		t.Fatalf("servers %v, rules %v", e.mcp, e.rules)
+	}
+	writes := e.writes
+	huntProvision(t)
+	if e.writes != writes || len(e.rules) != 3 {
+		t.Errorf("the second round wrote again: %v", e.rules)
+	}
+	// Loosened in the engine: put back.
+	ask["action"] = "allow"
+	huntProvision(t)
+	if rule("ask") == nil {
+		t.Error("a loosened approval rule stays")
+	}
+	// The switch goes off: so does the connector.
+	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "")
+	huntProvision(t)
+	if e.server("hunt-sms")["enabled"] != false {
+		t.Error("still on without the switch")
+	}
+	// No longer sensitive, by the owner's choice.
+	save(false)
+	huntProvision(t)
+	if e.server("hunt-sms")["enabled"] != true || len(e.rules) != 1 {
+		t.Errorf("servers %v, rules %v", e.mcp, e.rules)
 	}
 }
 

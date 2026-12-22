@@ -201,7 +201,7 @@
  <div class="settings-section" data-tab="connectors">
  <div class="settings-section-header">Hunt Connectors</div>
  <div class="settings-section-description">
- Configure the connectors that Hunt Run agents can use: MCP servers, browser extensions, intercepting proxies, phone/SMS services. Each connector needs its credentials or endpoint configured here before a run can use it.
+ MCP servers the hunt agents may use, each with its token: your proxy (Caido, Burp), a browser, an SMS or mail service. Every hunt gets them. The agents already have AutoAR's own tools.
  </div>
  <div class="settings-section-body">
  <div class="settings-item">
@@ -210,11 +210,6 @@
  <select id="conn-kind" class="form-control premium-input" data-no-dirty="1" style="max-width:200px">
    <option value="">Select type…</option>
    <option value="mcp_server">MCP Server</option>
-   <option value="chrome_extension">Chrome Extension</option>
-   <option value="interceptor">Interceptor (Caido/Burp)</option>
-   <option value="temp_phone">Temp Phone / SMS</option>
-   <option value="gmail">Gmail</option>
-   <option value="custom">Custom</option>
  </select>
  </div>
  </div>
@@ -230,6 +225,10 @@
  <div class="settings-item" id="conn-token-row">
    <div class="settings-label"><div class="settings-title">Auth Token / API Key</div><div class="settings-hint">Authentication credential (stored encrypted)</div></div>
    <div class="settings-value"><input type="password" id="conn-token" class="form-control premium-input" data-no-dirty="1" placeholder="Token or API key"></div>
+ </div>
+ <div class="settings-item">
+   <div class="settings-label"><div class="settings-title">Sensitive</div><div class="settings-hint">Tick this for phone numbers, mailboxes, account creation or payments. Hunts get it only when AutoAR runs with AUTOAR_HUNT_ALLOW_SENSITIVE=1, and every call waits for an approval.</div></div>
+   <div class="settings-value"><input type="checkbox" id="conn-sensitive" data-no-dirty="1" aria-label="Sensitive"></div>
  </div>
  <div class="settings-item">
    <div class="settings-value">
@@ -3007,11 +3006,12 @@
 
  const CONN_KINDS = {
    mcp_server: { label: 'MCP Server', fields: ['endpoint', 'token'], placeholders: { endpoint: 'stdio:command or http://host:port/sse', token: 'Bearer token or API key' } },
-   chrome_extension: { label: 'Chrome Extension', fields: ['endpoint'], placeholders: { endpoint: 'ws://localhost:9222 (Chrome DevTools protocol)' } },
-   interceptor: { label: 'Interceptor', fields: ['endpoint', 'token'], placeholders: { endpoint: 'http://localhost:8080 (Caido/Burp API)', token: 'API token' } },
-   temp_phone: { label: 'Temp Phone / SMS', fields: ['endpoint', 'token'], placeholders: { endpoint: 'Provider API URL', token: 'API key' } },
-   gmail: { label: 'Gmail', fields: ['token'], placeholders: { token: 'OAuth token or app password' } },
-   custom: { label: 'Custom', fields: ['endpoint', 'token'], placeholders: { endpoint: 'Server URL', token: 'Auth token' } },
+   // Saved by older versions. The hunt engine takes MCP servers only.
+   chrome_extension: { label: 'Chrome Extension', unused: true },
+   interceptor: { label: 'Interceptor', unused: true },
+   temp_phone: { label: 'Temp Phone / SMS', unused: true },
+   gmail: { label: 'Gmail', unused: true },
+   custom: { label: 'Custom', unused: true },
  };
 
  function connKindChanged() {
@@ -3019,7 +3019,7 @@
    const form = document.getElementById('conn-form');
    if (!kind) { form.style.display = 'none'; return; }
    form.style.display = '';
-   const cfg = CONN_KINDS[kind] || CONN_KINDS.custom;
+   const cfg = CONN_KINDS[kind];
    const ep = document.getElementById('conn-endpoint-row');
    const tk = document.getElementById('conn-token-row');
    ep.style.display = cfg.fields.includes('endpoint') ? '' : 'none';
@@ -3045,13 +3045,16 @@
        return;
      }
      const rows = conns.map(c => {
-       const kind = CONN_KINDS[c.kind] || { label: c.kind };
+       const kind = CONN_KINDS[c.kind] || { label: c.kind, unused: true };
+       const state = kind.unused ? 'Not used by hunts. Add its MCP server instead.'
+         : c.sensitive ? (r.sensitive_allowed ? 'Every call needs an approval' : 'Off: AUTOAR_HUNT_ALLOW_SENSITIVE=1 is not set') : 'Used by hunts';
        return '<tr><td>' + escValue(c.label || c.id) + '</td><td>' + escValue(kind.label) +
          '</td><td style="font-size:11px;color:var(--text-muted)">' + escValue(c.endpoint ? c.endpoint.substring(0, 40) : '—') +
          '</td><td>' + (c.auth_token ? '<span style="color:var(--accent-emerald);font-size:11px">configured</span>' : '<span style="color:var(--text-muted);font-size:11px">none</span>') +
+         '</td><td style="font-size:11px">' + escValue(state) +
          '</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + escValue(c.id) + '">Delete</button></td></tr>';
      }).join('');
-     list.innerHTML = '<table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Type</th><th>Endpoint</th><th>Auth</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+     list.innerHTML = '<table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Type</th><th>Endpoint</th><th>Auth</th><th>In hunts</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
      list.querySelectorAll('[data-conn-del]').forEach(b => b.addEventListener('click', () => deleteConnector(b.getAttribute('data-conn-del'))));
    } catch (e) {
      const list = document.getElementById('conn-list');
@@ -3068,11 +3071,12 @@
    if (!label) { window.showToast('error', 'Missing label', 'Give this connector a name.'); return; }
    const id = kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, '');
    try {
-     await window.apiPost('/api/hunt/connectors', { id, kind, label, endpoint, auth_token: token, enabled: true });
+     await window.apiPost('/api/hunt/connectors', { id, kind, label, endpoint, auth_token: token, enabled: true, sensitive: document.getElementById('conn-sensitive').checked });
      window.showToast('success', 'Saved', label + ' connector saved.');
      document.getElementById('conn-label').value = '';
      document.getElementById('conn-endpoint').value = '';
      document.getElementById('conn-token').value = '';
+     document.getElementById('conn-sensitive').checked = false;
      document.getElementById('conn-kind').value = '';
      document.getElementById('conn-form').style.display = 'none';
      loadConnectors();
