@@ -141,3 +141,21 @@ func TestClientIgnoresOutboundProxy(t *testing.T) {
 		t.Fatalf("err %v, %d requests went to the proxy", err, proxied.Load())
 	}
 }
+
+// The engine computes the same bytes (artex/server/autoar_callbacks_test.go): a
+// change here needs the same change there.
+func TestCallbackVectors(t *testing.T) {
+	setEnv(t, "http://hunt:8787", testSecret)
+	cfg, _ := Load()
+	if got := cfg.EngineToken(); got != "ahe_431008022ab65083e1c7ebedb2706b927c18b96c919823705ac72d4d16a1e97a" {
+		t.Errorf("token %s", got)
+	}
+	const id, mark = "abcdefghijklmnopqrstuvwx", "d77259a00e748956cfba1b10f59ac5130defb2cecf63e41a24a6e0ab2d155ade"
+	if !IsOwnHit(id, mark) || IsOwnHit(id, "") || IsOwnHit("bbcdefghijklmnopqrstuvwx", mark) {
+		t.Error("IsOwnHit accepts only the mark of this address")
+	}
+	setEnv(t, "", testSecret)
+	if IsOwnHit(id, mark) {
+		t.Error("a mark counts while the engine is off")
+	}
+}

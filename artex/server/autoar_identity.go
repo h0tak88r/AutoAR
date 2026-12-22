@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -48,8 +49,10 @@ type autoarMode struct {
 	origin *url.URL // nil when AUTOAR_URL is not set
 	userID int64    // users.id of the ARTEX row, which stands for every AutoAR user
 
-	planLimits sync.Map    // task id -> the limit on planning calls its last note named
-	reports    reportTries // the report writer's refused and repeated runs (autoar_report.go)
+	planLimits sync.Map // task id -> the limit on planning calls its last note named
+	// callbackHost is the public host of the callback addresses (autoar_callbacks.go).
+	callbackHost atomic.Pointer[string]
+	reports      reportTries // the report writer's refused and repeated runs (autoar_report.go)
 }
 
 // AutoARFromEnv reads AutoAR mode from the environment. The option does nothing
@@ -96,6 +99,9 @@ func (a *autoarMode) start(s *Server) {
 		return
 	}
 	a.userID = u.ID
+	if host, ok, err := s.m.pg.GetSetting(callbackHostSetting); err == nil && ok {
+		a.callbackHost.Store(&host)
+	}
 }
 
 // autoarSignature is the hex HMAC-SHA256 AutoAR sends in X-Autoar-Signature.

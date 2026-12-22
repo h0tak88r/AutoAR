@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"sync"
@@ -108,6 +109,8 @@ type Hooks struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Pace waits for the next turn to send to host. An error means: do not send.
 	Pace func(ctx context.Context, host string) error
+	// Part may add headers to a request for a part of a page that is let through.
+	Part func(*http.Request)
 	// AuditPath is the owner's audit log file, "" for none.
 	AuditPath func(Owner) string
 	// Refused is called once per owner and host, and once more when a host refused

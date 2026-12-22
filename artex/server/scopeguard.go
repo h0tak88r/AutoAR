@@ -155,6 +155,7 @@ func (s *Server) startScopeGuard() {
 			return (&net.Dialer{}).DialContext(ctx, network, addr)
 		},
 		Pace: guardPace,
+		Part: s.autoar.markOwnHit,
 		AuditPath: func(o scopeguard.Owner) string {
 			return filepath.Join(s.m.dir, "egress-audit", o.ID(), "egress.jsonl")
 		},
