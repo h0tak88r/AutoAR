@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
@@ -33,6 +34,9 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 
 	switch action {
 	case "create":
+		if start, set := args["start"].(bool); set && !start {
+			return mcpErr(fmt.Errorf("nothing was created: with AutoAR Hunt a hunt starts at once, so create it when it may run"))
+		}
 		in := huntTaskInput{Name: argStr(args, "name"), Goal: mcpHuntGoal(args), Platform: argStr(args, "platform"), Handle: argStr(args, "program"),
 			Targets: mcpStrings(args["targets"]), Instructions: argStr(args, "instructions"), TimeoutMinutes: argInt(args, "timeout_minutes", 0)}
 		if t := strings.TrimSpace(argStr(args, "target")); t != "" {
@@ -49,7 +53,11 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		if herr != nil {
 			return mcpErr(herr)
 		}
-		return mcpText(fmt.Sprintf("hunt %s created and started: %s%s", tid, huntPagePrefix, huntTaskPath(tid)))
+		note := ""
+		if argInt(args, "budget_tool_calls", 0) > 0 {
+			note = "\nbudget_tool_calls has no effect on it; timeout_minutes limits a hunt"
+		}
+		return mcpText(fmt.Sprintf("hunt %s created and started: %s%s%s", tid, huntPagePrefix, huntTaskPath(tid), note))
 
 	case "list", "status", "start", "resume", "stop":
 	default:
@@ -78,7 +86,11 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		for _, t := range out.Tasks {
 			rows = append(rows, mcpHuntRow(t))
 		}
-		return mcpText(fmt.Sprintf("%d hunt(s):\n%s", len(rows), mcpJSON(rows)))
+		old := ""
+		if runs, err := db.ListRuns(1000); err == nil && len(runs) > 0 {
+			old = fmt.Sprintf(" (and %d old run(s) from before AutoAR Hunt; status still takes their id)", len(runs))
+		}
+		return mcpText(fmt.Sprintf("%d hunt(s)%s:\n%s", len(rows), old, mcpJSON(rows)))
 	}
 	if id == "" {
 		return mcpErr(fmt.Errorf("id is required (action=%s)", action))

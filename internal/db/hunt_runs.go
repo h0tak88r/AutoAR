@@ -57,6 +57,11 @@ const (
 // without having finished a single check in between.
 const maxRunAutoResumes = 3
 
+// runAutoResumeWithin is how recently a run must have worked to continue by
+// itself. AutoAR before 7.0 left a run marked running for good when its process
+// ended, and nobody expects a hunt from weeks ago to start again.
+const runAutoResumeWithin = 6 * time.Hour
+
 var runStatuses = []string{RunPending, RunRunning, RunPaused, RunOperatorNeeded, RunDone, RunFailed, RunStopped}
 
 // Node kinds. goal: an objective (one per vuln class, "…with a live PoC").
@@ -590,14 +595,12 @@ func ReleaseRun(id string) (bool, error) {
 // RecoverInterruptedRuns gives the runs a dead process left behind a truthful
 // status: their intents go back to the queue and runs still marked running are
 // paused. Call it once at boot, before anything starts a run. With resume set
-// it marks them to continue by themselves and returns those, oldest first,
-// together with any an earlier boot marked but did not get to.
+// it marks those that worked within runAutoResumeWithin to continue by
+// themselves and returns them, oldest first, together with any an earlier boot
+// marked but did not get to.
 func RecoverInterruptedRuns(resume bool) (interrupted int, toResume []*HuntRun, err error) {
 	c, err := huntRunsDB()
 	if err != nil {
-		return 0, nil, err
-	}
-	if err := releaseIntents(c, ""); err != nil {
 		return 0, nil, err
 	}
 	var runs []*HuntRun
@@ -613,11 +616,27 @@ func RecoverInterruptedRuns(resume bool) (interrupted int, toResume []*HuntRun, 
 	if err != nil {
 		return 0, nil, err
 	}
-	reason := RunReasonRestart
-	if resume {
-		reason = RunReasonRestartResumes
+	recent := map[string]bool{} // read before the intents below get a new time
+	for _, run := range runs {
+		last := run.UpdatedAt
+		if err := c.query(`SELECT COALESCE(MAX(updated_at), 0) FROM hunt_nodes WHERE run_id = ?`, func(r rowScanner) error {
+			var at int64
+			err := r.Scan(&at)
+			last = max(last, at)
+			return err
+		}, run.ID); err != nil {
+			return 0, nil, err
+		}
+		recent[run.ID] = time.Since(time.Unix(last, 0)) < runAutoResumeWithin
+	}
+	if err := releaseIntents(c, ""); err != nil {
+		return 0, nil, err
 	}
 	for _, run := range runs {
+		reason, resume := RunReasonRestart, resume && recent[run.ID]
+		if resume {
+			reason = RunReasonRestartResumes
+		}
 		if run.Status == RunRunning {
 			interrupted++
 		}
