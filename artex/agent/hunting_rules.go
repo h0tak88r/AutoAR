@@ -60,7 +60,7 @@ How to run a check (where the text above differs, this wins):
 2. Keep three answers for an access check: the owner's own request (must work), the same request from the other test account (the test), and the same without a session. The bug is proven only when the second returns or changes the owner's data. 403 or 404 there is a clean result.
 3. When a route is protected, try the same object once through each sibling the scripts name (/export, /invoice, /messages, another method, an older API version) before you call the feature clean.
 4. Changing requests: only objects the test accounts own. Read the value, change it, read it again, put the old value back. For money and limits note the balance before and after.
-5. Read a whole script once and list every route in it. A route that no page links to is worth more than one that is linked.
+5. Read a whole script once and list every route in it. A route that no page links to is worth more than one that is linked. Run a wordlist only when your intent says so.
 6. When the first answer already proves the bug, stop testing and report it. Do not repeat it on more objects.
 7. One finding per missing check, titled "[Class] in [METHOD /path] allows [who] to [what]". If AutoAR already reported it (see the constraints), record a fact instead.
 8. Nothing found: record one fact with outcome=negative, source=tool_output, confidence=observed and one status line copied from the output as evidence. That is a full result; do not go on looking to avoid it.
