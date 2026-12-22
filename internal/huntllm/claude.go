@@ -495,14 +495,15 @@ type rawCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-// readToolUses reads StructuredOutput's input. Claude sometimes calls it once
-// per tool, or calls one of the listed tools by its own name.
+// readToolUses reads StructuredOutput's input. Claude sometimes calls it once per
+// tool. It also calls listed tools by their own names: those calls count only
+// when StructuredOutput lists none, because otherwise it lists the same ones.
 func readToolUses(uses []brain.ClaudeToolUse) (string, []rawCall, error) {
 	var texts []string
-	var calls []rawCall
+	var calls, direct []rawCall
 	for _, u := range uses {
 		if u.Name != brain.StructuredOutput {
-			calls = append(calls, rawCall{u.Name, u.Input})
+			direct = append(direct, rawCall{u.Name, u.Input})
 			continue
 		}
 		var in struct {
@@ -527,6 +528,9 @@ func readToolUses(uses []brain.ClaudeToolUse) (string, []rawCall, error) {
 			return "", nil, errors.New(`"tool_calls" must be an array of {"name", "arguments"} objects: ` + err.Error())
 		}
 		calls = append(calls, got...)
+	}
+	if len(calls) == 0 {
+		calls = direct
 	}
 	return strings.Join(texts, "\n\n"), calls, nil
 }
