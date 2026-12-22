@@ -143,7 +143,8 @@ Linux 5.2 or newer; the rules do not touch the host. If that fails, hunts are re
 ## What comes back to AutoAR
 
 Every minute AutoAR copies from the engine: findings into Findings, what the workers tested into Coverage, and keys a
-target leaked into Found Secrets (admin only). When a hunt waits for an answer or an approval, it sends one notification
+target leaked into Found Secrets (admin only). There is one row per value and host, and it says what the
+value opens, or that nobody tried. When a hunt waits for an answer or an approval, it sends one notification
 in the app and on the monitoring channel.
 
 ## Your own MCP servers

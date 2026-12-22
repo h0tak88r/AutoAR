@@ -73,6 +73,8 @@ type bountyReportInput struct {
 	Title      string `json:"title"`
 	CVSSVector string `json:"cvss_vector"`
 	Duplicate  int64  `json:"duplicate_of"`
+	Compared   string `json:"compared"`
+	Replaces   int64  `json:"replaces"`
 }
 
 // bountyReportProperties are the extra parameters of update_finding_report.
@@ -81,6 +83,8 @@ func bountyReportProperties() map[string]any {
 		"verdict":        map[string]any{"type": "string", "enum": []string{verdictSubmit, verdictLead, verdictDuplicate, verdictReject}, "description": "required. submit = proven and worth reporting; lead = proof or impact incomplete; duplicate = same root cause as another finding of this task; reject = not a bug or on the never-submit list"},
 		"verdict_reason": strParam("one or two sentences for the verdict; required for lead, duplicate and reject. For a lead: what is missing and the next test"),
 		"duplicate_of":   map[string]any{"type": "integer", "description": "finding_id (not the node id) of the finding this one repeats; required for verdict duplicate"},
+		"compared":       map[string]any{"type": "string", "enum": []string{"weaker", "same", "stronger"}, "description": "required for verdict duplicate: what this finding proves against the one in duplicate_of. stronger = it starts from a lower privilege or shows a worse impact"},
+		"replaces":       map[string]any{"type": "integer", "description": "finding_id of a finding with the same root cause that proves less than this one; with verdict submit it is closed as a duplicate of this one"},
 		"title":          strParam("report title: [Bug class] in [METHOD /path or feature] allows [who] to [do what]; ids in the path as {id}, no account names"),
 		"cvss_vector":    strParam("CVSS 3.1 base vector of what was shown, for example CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N; the server computes score and severity and adds them to the report"),
 	}
@@ -93,6 +97,22 @@ type reportTries struct {
 	dup  sync.Mutex // one duplicate decision at a time
 	n    map[int64]int
 	next map[int64]reportRetry
+
+	asked map[int64]string // what a writer was asked about the order of the requests
+}
+
+// ask reports whether q is new for the finding; the same question is asked once.
+func (t *reportTries) ask(id int64, q string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.asked[id] == q {
+		return false
+	}
+	if t.asked == nil {
+		t.asked = map[int64]string{}
+	}
+	t.asked[id] = q
+	return true
 }
 
 type reportRetry struct {
@@ -114,6 +134,7 @@ func (t *reportTries) saved(id int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.n, id)
+	delete(t.asked, id)
 }
 
 // due reports whether another report run may start now, and plans the one after
@@ -159,7 +180,7 @@ func (s *Server) duplicateProblem(f *db.DBFinding, of int64, own *db.FindingTraf
 			return "", err
 		}
 		if !hasProof(tr) {
-			return fmt.Sprintf("finding %d has no proof traffic and this one has: keep this one, write its report with verdict submit or lead. The other one is closed as its duplicate", of), nil
+			return fmt.Sprintf("finding %d has no proof traffic and this one has: keep this one, write its report with verdict submit or lead. Pass replaces=%d, which closes the other one as its duplicate", of, of), nil
 		}
 	}
 	return "", nil
@@ -214,7 +235,13 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 				}
 				return actool.Errorf(msg), nil
 			}
-			what = fmt.Sprintf("Duplicate: of finding %d. ", in.Duplicate)
+			if msg, err := s.strongerProblem(f, in, tr); err != nil || msg != "" {
+				if err != nil {
+					msg = err.Error()
+				}
+				return actool.Errorf(msg), nil
+			}
+			what = duplicateNote(in.Duplicate)
 		}
 		poe = 0
 		if err := save(what+in.Reason, db.VerificationFalsePositive, what+in.Reason); err != nil {
@@ -222,6 +249,16 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		}
 		return actool.Text(fmt.Sprintf("saved: finding %d is closed as %s and is not reported. Nothing is left to do; do not call this again.", nodeID, in.Verdict)), nil
 	case verdictSubmit, verdictLead:
+		if in.Replaces != 0 {
+			s.autoar.reports.dup.Lock()
+			defer s.autoar.reports.dup.Unlock()
+		}
+		if msg, err := s.closedProblem(f, in); err != nil || msg != "" {
+			if err != nil {
+				msg = err.Error()
+			}
+			return actool.Errorf(msg), nil
+		}
 	default:
 		return actool.Errorf("verdict is required: submit, lead, duplicate or reject"), nil
 	}
@@ -239,6 +276,25 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	})
 	vector, score, rating, verr := cvss31Score(in.CVSSVector)
 	proof, style := bountyReportProblems(in, report, f, tr.Bindings, rating, verr)
+	var weaker *db.DBFinding
+	if in.Replaces != 0 && !lead && verr == nil {
+		msg := ""
+		if weaker, msg, err = s.weakerFinding(f, in.Replaces, score); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		if msg != "" {
+			return actool.Errorf(msg), nil
+		}
+	}
+	var order proofOrder
+	if !lead {
+		order = s.checkProofOrder(ctx, tr, quotes, secrets)
+		proof = append(proof, order.refuse...)
+		if q := strings.Join(order.ask, "\n- "); len(proof)+len(style) == 0 && q != "" && s.autoar.reports.ask(f.ID, q) {
+			return actool.Errorf("report not saved yet. Between the state before and the proof:\n- " + q +
+				"\nIf that is a step of the attack or its preparation, bind it as supporting and write it into the steps. If it explains the answer, use verdict lead: the check has to be repeated alone. If it has nothing to do with it, call update_finding_report again unchanged."), nil
+		}
+	}
 	if len(proof)+len(style) > 0 {
 		if n := s.autoar.reports.refused(f.ID); n < bountyReportTries {
 			return actool.Errorf("report not saved. Fix this and call update_finding_report again:\n- " + strings.Join(append(proof, style...), "\n- ")), nil
@@ -262,6 +318,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	status, note := db.VerificationUnverified, leadNotePrefix+in.Reason
 	if !lead {
 		status, note = s.assessFindingVerification(ctx, f.ID, poe, quotes)
+		note = strings.TrimSpace(note + " " + order.note)
 	}
 	if err := save(report, status, note); err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -269,6 +326,15 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	msg := fmt.Sprintf("finding %d report saved (%d words, CVSS %.1f %s)\nverification: %s", nodeID, len(strings.Fields(report)), score, rating, status)
 	if note != "" {
 		msg += " - " + note
+	}
+	if weaker != nil && status == db.VerificationVerified {
+		if err := s.closeWeaker(ctx, weaker, f.ID); err != nil {
+			return actool.Errorf(fmt.Sprintf("the report is saved, but finding %d could not be closed as its duplicate: %v. Call this again", weaker.ID, err)), nil
+		}
+		msg += fmt.Sprintf("\nfinding %d is closed as a duplicate of this one", weaker.ID)
+	}
+	if lead {
+		s.hintNextTest(f, in.Reason)
 	}
 	if lead || status == db.VerificationVerified {
 		msg += "\nNothing is left to do; do not call this again."

@@ -217,3 +217,37 @@ func mustAccountSecret(t *testing.T) string {
 	}
 	return list[0].Secret
 }
+
+// Two workers report one key under two names, the second one knows what it opens.
+func TestHuntLeakedSecretIsOneRow(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	key := func(id int, kind, location, reach, opened string) map[string]any {
+		return map[string]any{"id": id, "task_id": 7, "kind": kind, "name": "Key " + kind, "location": location, "secret": "leaked-value-1234", "reach": reach, "opened": opened}
+	}
+	only := func() *db.FoundSecret {
+		t.Helper()
+		list, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 10})
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%d rows, %v", len(list), err)
+		}
+		return list[0]
+	}
+	e.secrets = []map[string]any{key(1, "api_key", "https://shop.example/app.js", "not_tried", "")}
+	huntUpdates(t)
+	if s := only(); s.Status != db.SecretUnverified || s.Access != huntReachUnknown {
+		t.Errorf("%+v", s)
+	}
+	e.secrets = append(e.secrets, key(2, "token", "https://shop.example/config.json", "opens", "GET /v1/orders returned the orders of the shop"))
+	huntUpdates(t)
+	if s := only(); s.Status != db.SecretValid || !strings.Contains(s.Access, "orders of the shop") || s.Kind != "api_key" {
+		t.Errorf("%+v", s)
+	}
+	// Later news does not take back what was shown.
+	e.secrets = append(e.secrets, key(3, "other", "https://shop.example/app.js", "not_tried", ""))
+	huntUpdates(t)
+	if s := only(); s.Status != db.SecretValid || !strings.Contains(s.Access, "orders of the shop") {
+		t.Errorf("%+v", s)
+	}
+}

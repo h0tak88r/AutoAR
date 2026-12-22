@@ -1473,6 +1473,8 @@ CREATE TABLE IF NOT EXISTS leaked_secrets (
     note       TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE leaked_secrets ADD COLUMN IF NOT EXISTS reach  TEXT NOT NULL DEFAULT 'not_tried';
+ALTER TABLE leaked_secrets ADD COLUMN IF NOT EXISTS opened TEXT NOT NULL DEFAULT '';
 
 ALTER TABLE task_intercept_rules ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'block';
 DROP TRIGGER IF EXISTS trg_task_intercept_rules_upd ON task_intercept_rules;

@@ -50,6 +50,8 @@ type huntLeakedSecret struct {
 	Login    string `json:"login"`
 	Secret   string `json:"secret"`
 	Note     string `json:"note"`
+	Reach    string `json:"reach"`
+	Opened   string `json:"opened"`
 }
 
 type huntQuestion struct {
@@ -125,6 +127,9 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	return notifyHuntWaiting(ctx, cl, questions, hide)
 }
 
+// huntReachUnknown stands where the access of a leaked value belongs.
+const huntReachUnknown = "Not known: the hunt did not try what it opens."
+
 // storeHuntSecret puts a leaked value into Found Secrets, which only the admin
 // reads. One that Found Secrets never takes is left out; any other failure is
 // returned, so that the next round brings it again. The log never holds the value.
@@ -141,9 +146,32 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) error {
 	} else if p != nil {
 		in.Platform, in.Program = p.id.Platform, p.id.Handle
 	}
+	switch l.Reach {
+	case "opens":
+		in.Status, in.Access = db.SecretValid, l.Opened
+	case "refused":
+		in.Status, in.Access = db.SecretInvalid, "Tried by the hunt, it was refused."
+	case "public":
+		in.Status, in.Access = db.SecretInvalid, "A public client key: it opens only what the page itself shows."
+	default:
+		in.Access = huntReachUnknown
+	}
+	// Workers name the same value differently. One row per value and host.
+	same, err := db.FoundSecretOnHost(in.Host, in.Secret)
+	if err != nil {
+		return err
+	}
+	if same != nil {
+		in.Kind, in.Login = same.Kind, same.Login
+	}
 	id, created, err := db.AddFoundSecret(in)
 	if err != nil {
 		return err
+	}
+	if same != nil && same.Access == huntReachUnknown && in.Access != huntReachUnknown {
+		if err := db.UpdateFoundSecret(id, db.FoundSecretEdit{Access: &in.Access}); err != nil {
+			return err
+		}
 	}
 	if created {
 		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt engine task "+strconv.FormatInt(l.TaskID, 10))
