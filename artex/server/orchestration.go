@@ -600,7 +600,9 @@ func (s *Server) seedOrchestrationTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		bindings := autoAgents
 		if t.Name() == "bind_finding_traffic" {
-			bindings = json.RawMessage(`["reporter"]`)
+			// Workers too: the planner sends one when the reporter left a finding
+			// without its traffic.
+			bindings = json.RawMessage(`["reporter","worker"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
