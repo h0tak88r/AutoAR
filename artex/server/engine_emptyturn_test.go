@@ -5,8 +5,10 @@ import (
 	"iter"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -204,4 +206,105 @@ func TestSteerHooksStopNudgesEmptyTurn(t *testing.T) {
 			t.Fatalf("should not inject without a counter: %v", blocking)
 		}
 	})
+}
+
+func TestRunIntentEmptyCompletionIsExhausted(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+
+	intentID, err := task.Store.AddIntent(
+		map[string]any{"summary": "test empty worker completion"},
+		1, nil, "planner",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	intent, token, claimedAt := g.s.engine.claimNext(task, "work#1")
+	if intent == nil {
+		t.Fatal("no intent claimed")
+	}
+
+	worker := agent.NewWorker(
+		stopReasonProvider{stop: "end_turn"},
+		"test-model", g.m.dir, nil, 0, 8,
+	)
+
+	g.s.engine.runIntent(
+		context.Background(), task, "work#1",
+		worker, intent, token, claimedAt, "", "",
+	)
+
+	var state string
+	err = g.m.pg.QueryRow(
+		`SELECT state FROM exploration_nodes WHERE id = $1`,
+		intentID,
+	).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if state != "exhausted" {
+		t.Fatalf("empty completion state = %q, want exhausted", state)
+	}
+}
+
+func TestRunDetachedIntentTextOnlyCompletionIsDone(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+
+	intentID, err := task.Store.AddIntent(
+		map[string]any{"summary": "test text-only chat completion"},
+		1, nil, "planner",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Detached chat can only claim a paused intent.
+	token, err := task.Store.ClaimIntentToken(intentID, "work#1")
+	if err != nil || token == "" {
+		t.Fatalf("claim intent: token=%q err=%v", token, err)
+	}
+	if err := task.Store.SettleIntentClaim(intentID, token, "paused"); err != nil {
+		t.Fatal(err)
+	}
+
+	worker := agent.NewWorker(
+		stopReasonProvider{stop: "end_turn"},
+		"test-model", g.m.dir, nil, 0, 8,
+	)
+	g.s.engine.SetAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+		return &agent.Planner{}, worker
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := g.s.engine.runDetachedIntent(
+		ctx, task, intentID, "test-request",
+		"Please explain the result.",
+		"Please explain the result.",
+	); err != nil {
+		t.Fatalf("runDetachedIntent: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for g.s.engine.inflightCount(task.ID) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for detached intent to finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	node, err := task.Store.GetNode(intentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node == nil {
+		t.Fatal("intent not found")
+	}
+	if node.State != "done" {
+		t.Fatalf("text-only chat completion state = %q, want done", node.State)
+	}
 }

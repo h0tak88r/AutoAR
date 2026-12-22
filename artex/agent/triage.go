@@ -301,10 +301,7 @@ func triageFirstLine(b []byte) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	return cutRunes(s, 200)
 }
 
 // --- wiring into report_finding ---

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/Autumn-27/artex/internal/clihelp"
 	"io"
 	"log"
 	"log/slog"
@@ -29,6 +30,7 @@ import (
 	"github.com/Autumn-27/artex/internal/vedascatalog"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
+	"github.com/Autumn-27/artex/telemetry"
 )
 
 // configSnapshot is the single startup log line describing the effective
@@ -81,8 +83,8 @@ const banner = `
 // printBanner writes the startup banner + version/runtime info to stdout.
 func printBanner(addr string) {
 	fmt.Print(banner)
-	fmt.Println("  AI autonomous penetration testing system")
-	fmt.Printf("  version %s  ·  %s/%s  ·  %s  ·  listening on %s\n\n",
+	fmt.Println(clihelp.T("  AI autonomous penetration testing system", "  Sistem pengujian penetrasi otonom berbasis AI"))
+	fmt.Printf(clihelp.T("  version %s  ·  %s/%s  ·  %s  ·  listening on %s\n\n", "  versi %s  ·  %s/%s  ·  %s  ·  mendengarkan pada %s\n\n"),
 		version, runtime.GOOS, runtime.GOARCH, runtime.Version(), addr)
 }
 
@@ -110,32 +112,33 @@ func flagWasSet(name string) bool {
 
 func run() int {
 	var (
-		addr    = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)")
-		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		addr    = flag.String("addr", "127.0.0.1:8787", clihelp.T("HTTP listen address", "alamat HTTP untuk mendengarkan"))
+		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), clihelp.T("runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)", "direktori data runtime: indeks trafik, berkas tugas, transkrip (default: data/ di samping executable)"))
+		proxy   = flag.String("proxy", "127.0.0.1:8788", clihelp.T("traffic recording proxy address (empty to disable)", "alamat proxy perekam trafik (kosongkan untuk menonaktifkan)"))
 		// Identity of every agent process (Bash, the shell, custom tools, MCP stdio).
 		// A negative uid turns the drop off; 0 (root) is refused.
-		execUID = flag.Int("exec-uid", server.DefaultExecUID, "uid that agent processes run as (Bash, shell, custom tools, MCP stdio); -1 turns the drop off")
-		execGID = flag.Int("exec-gid", server.DefaultExecGID, "gid that agent processes run as")
+		execUID = flag.Int("exec-uid", server.DefaultExecUID, clihelp.T("uid that agent processes run as (Bash, shell, custom tools, MCP stdio); -1 turns the drop off", "uid yang dipakai proses agen saat berjalan (Bash, shell, alat kustom, MCP stdio); -1 untuk menonaktifkan drop"))
+		execGID = flag.Int("exec-gid", server.DefaultExecGID, clihelp.T("gid that agent processes run as", "gid yang dipakai proses agen saat berjalan"))
 		// Opt-in shared Chromium for live view and operator take-over in the web UI.
 		// Disabled by default so each agent run keeps its own private headless browser.
-		sharedBrowser            = flag.Bool("shared-browser", envBool("ARTEX_SHARED_BROWSER", false), "opt-in: run a shared browser with live view and operator take-over in the web UI; default false gives each agent run a private headless browser (env ARTEX_SHARED_BROWSER)")
-		sharedBrowserLockTimeout = flag.Duration("shared-browser-lock-timeout", envDuration("ARTEX_SHARED_BROWSER_LOCK_TIMEOUT", server.DefaultSharedBrowserLockTimeout), "how long an idle operator take-over or ask_operator hold keeps the shared browser before automatically expiring (env ARTEX_SHARED_BROWSER_LOCK_TIMEOUT)")
+		sharedBrowser            = flag.Bool("shared-browser", envBool("ARTEX_SHARED_BROWSER", false), clihelp.T("opt-in: run a shared browser with live view and operator take-over in the web UI; default false gives each agent run a private headless browser (env ARTEX_SHARED_BROWSER)", "opt-in: menjalankan browser bersama dengan tampilan langsung dan pengambilalihan oleh operator di UI web; default false membuat setiap proses agen menggunakan browser headless privat (env ARTEX_SHARED_BROWSER)"))
+		sharedBrowserHeaded      = flag.Bool("shared-browser-headed", envBool("ARTEX_BROWSER_HEADED", false), clihelp.T("opt-in: launch the shared browser headed instead of headless so an operator can complete an interactive login; requires DISPLAY on the server host (env ARTEX_BROWSER_HEADED)", "opt-in: menjalankan browser bersama dalam mode headed, bukan headless, agar operator dapat menyelesaikan login interaktif; memerlukan DISPLAY di host server (env ARTEX_BROWSER_HEADED)"))
+		sharedBrowserLockTimeout = flag.Duration("shared-browser-lock-timeout", envDuration("ARTEX_SHARED_BROWSER_LOCK_TIMEOUT", server.DefaultSharedBrowserLockTimeout), clihelp.T("how long an idle operator take-over or ask_operator hold keeps the shared browser before automatically expiring (env ARTEX_SHARED_BROWSER_LOCK_TIMEOUT)", "berapa lama pengambilalihan operator saat idle atau penahanan ask_operator menahan browser bersama sebelum berakhir otomatis (env ARTEX_SHARED_BROWSER_LOCK_TIMEOUT)"))
 		// Development escape of the isolation self-test, off by default (prefer ARTEX_ALLOW_UNISOLATED=1).
-		devNoIsolation = flag.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: start even when the agent isolation self-test fails (legacy alias for ARTEX_ALLOW_UNISOLATED=1); agent processes and file tools may then read the server's keys, config and database credentials")
+		devNoIsolation = flag.Bool(server.DevNoIsolationFlag, false, clihelp.T("DEVELOPMENT ONLY: start even when the agent isolation self-test fails (legacy alias for ARTEX_ALLOW_UNISOLATED=1); agent processes and file tools may then read the server's keys, config and database credentials", "KHUSUS PENGEMBANGAN: tetap mulai meskipun uji mandiri isolasi agen gagal (alias lama untuk ARTEX_ALLOW_UNISOLATED=1); proses agen dan alat berkas kemudian dapat membaca kunci server, konfigurasi, dan kredensial basis data"))
 		// Offline/atomic secret rotation helper invoked by scripts/rotate-secrets.sh.
-		rotateSecrets       = flag.Bool("rotate-secrets", false, "re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit")
-		rotateOldSecretFile = flag.String("rotate-old-secret-file", "", "path to current secret.key (used with -rotate-secrets)")
-		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
+		rotateSecrets       = flag.Bool("rotate-secrets", false, clihelp.T("re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit", "enkripsi ulang rahasia basis data dari -rotate-old-secret-file ke -rotate-new-secret-file, batalkan sesi JWT aktif, lalu keluar"))
+		rotateOldSecretFile = flag.String("rotate-old-secret-file", "", clihelp.T("path to current secret.key (used with -rotate-secrets)", "jalur ke secret.key saat ini (digunakan bersama -rotate-secrets)"))
+		rotateNewSecretFile = flag.String("rotate-new-secret-file", "", clihelp.T("path to staged new secret.key (used with -rotate-secrets)", "jalur ke secret.key baru yang disiapkan (digunakan bersama -rotate-secrets)"))
 		// Scope export for the optional egress-guard overlay, invoked by egress-guard/export-scope.sh.
-		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
-		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
+		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, clihelp.T("print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit", "cetak cakupan tugas yang disetujui operator dalam format yang dibaca egress-guard/export-scope.sh, lalu keluar"))
+		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", clihelp.T("comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)", "ID tugas yang dipisahkan koma untuk -export-egress-guard-scope (default: semua tugas yang belum selesai)"))
 	)
-	vedasRoot := flag.String("vedas-catalog-root", "", "inspect an operator-staged VEDAS catalog under this absolute directory and exit")
-	vedasRevision := flag.String("vedas-revision", "", "full commit SHA of the staged VEDAS snapshot")
-	vedasQuery := flag.String("vedas-query", "", "optional VEDAS path or template ID substring")
-	vedasOffset := flag.Int("vedas-offset", 0, "VEDAS catalog page offset")
-	vedasLimit := flag.Int("vedas-limit", 50, "VEDAS catalog page size (maximum 100)")
+	vedasRoot := flag.String("vedas-catalog-root", "", clihelp.T("inspect an operator-staged VEDAS catalog under this absolute directory and exit", "periksa katalog VEDAS yang ditempatkan operator di direktori absolut ini, lalu keluar"))
+	vedasRevision := flag.String("vedas-revision", "", clihelp.T("full commit SHA of the staged VEDAS snapshot", "SHA commit lengkap dari snapshot VEDAS yang disiapkan"))
+	vedasQuery := flag.String("vedas-query", "", clihelp.T("optional VEDAS path or template ID substring", "substring opsional dari path VEDAS atau ID templat"))
+	vedasOffset := flag.Int("vedas-offset", 0, clihelp.T("VEDAS catalog page offset", "offset halaman katalog VEDAS"))
+	vedasLimit := flag.Int("vedas-limit", 50, clihelp.T("VEDAS catalog page size (maximum 100)", "ukuran halaman katalog VEDAS (maksimum 100)"))
 	flag.Parse()
 
 	vedasMode := flagWasSet("vedas-catalog-root") || flagWasSet("vedas-revision") ||
@@ -288,6 +291,15 @@ func run() int {
 	ctx, shutdown := shutdownContext(sigCtx)
 	defer shutdown(agent.AbortShutdown)
 
+	// Trace export is opt-in through the standard OTEL_* variables; a broken
+	// telemetry setup must never stop the panel from starting.
+	shutdownTelemetry, err := telemetry.Init(ctx, version)
+	if err != nil {
+		slog.Error("[telemetry] init failed, continuing without trace export", "err", err)
+	} else if telemetry.Enabled() {
+		slog.Info("[telemetry] OpenTelemetry trace export enabled")
+	}
+
 	mgr, err := server.NewManager(*dataDir, *proxy)
 	if err != nil {
 		log.Fatalf("open stores: %v", err)
@@ -328,7 +340,7 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -369,6 +381,13 @@ func run() int {
 	// The health writer flushes on ctx.Done(). Wait for it before the deferred
 	// store close, so the last cooling window is not written at a closed database.
 	srv.FlushLLMHealth()
+	// Flush spans after the drain, so calls made by tasks that finished during
+	// it are exported too.
+	telemetryCtx, telemetryCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := shutdownTelemetry(telemetryCtx); err != nil {
+		slog.Error("[telemetry] flush failed", "err", err)
+	}
+	telemetryCancel()
 	if httpErr != nil || drainErr != nil {
 		return 1
 	}

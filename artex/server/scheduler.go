@@ -19,6 +19,9 @@ import (
 // (StartTriggeredRun): fires for the same agent run one at a time in FIFO order,
 // distinct agents still run concurrently. State is persisted (per-trigger last_fire
 // + finding watermark + fired-goal set) so a restart resumes without double-firing.
+// Event conditions also carry a per-trigger activation stamp: a trigger only
+// fires for events at or after the moment its condition became active, never
+// for an event from just before activation that a cycle had not consumed yet.
 // Triggers only attach to CUSTOM agents.
 type Scheduler struct {
 	s    *Server
@@ -118,15 +121,35 @@ func (sc *Scheduler) step() {
 	if err != nil {
 		return
 	}
-	if len(triggers) == 0 {
-		return
-	}
+	// No early return when no trigger is enabled: the fire* scans below also
+	// consume events (advance watermarks / fired sets), so a trigger enabled
+	// later fires only for new events instead of replaying the backlog that
+	// accumulated while none was enabled. Each scan already fires nothing
+	// when its want list is empty.
 	sc.fireIntervals(triggers)
 	sc.fireFindings(triggers)
 	sc.fireGoals(triggers)
 	sc.fireTaskTimeouts(triggers)
 	sc.fireToolCalls(triggers)
 	sc.fireTaskCreates(triggers)
+}
+
+// activatedTriggers filters want to the triggers whose condition was already
+// active when e occurred. Without this bound, an event from just before a
+// trigger was enabled (but after the previous cycle consumed up to its
+// watermark) would fire that trigger on the next cycle, alongside events
+// from just after activation. A nil stamp means the condition was active
+// before activation stamps existed, so it has no lower bound. A zero event
+// time cannot be shown to predate activation, so it is not excluded.
+func activatedTriggers(want []*db.AgentTrigger, e db.TaskEvent, at func(*db.AgentTrigger) *time.Time) []*db.AgentTrigger {
+	var out []*db.AgentTrigger
+	for _, tr := range want {
+		stamp := at(tr)
+		if stamp == nil || e.OccurredAt.IsZero() || !e.OccurredAt.Before(*stamp) {
+			out = append(out, tr)
+		}
+	}
+	return out
 }
 
 // fireIntervals fires triggers whose interval has elapsed since last_fire.
@@ -172,7 +195,7 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 			continue
 		}
 		msgCtx := findingTriggerContext(e)
-		for _, tr := range want {
+		for _, tr := range activatedTriggers(want, e, func(tr *db.AgentTrigger) *time.Time { return tr.FindingEnabledAt }) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Finding trigger · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
@@ -205,7 +228,7 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 			continue
 		}
 		msgCtx := goalTriggerContext(e)
-		for _, tr := range want {
+		for _, tr := range activatedTriggers(want, e, func(tr *db.AgentTrigger) *time.Time { return tr.GoalEnabledAt }) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Goal trigger · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
@@ -231,7 +254,7 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 			continue
 		}
 		msgCtx := "\n\n[This run was triggered by a task timeout]"
-		for _, tr := range want {
+		for _, tr := range activatedTriggers(want, e, func(tr *db.AgentTrigger) *time.Time { return tr.TaskTimeoutEnabledAt }) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Timeout trigger · task#%d", e.TaskID), tr.TaskTimeoutMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
@@ -285,7 +308,7 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 			continue
 		}
 		msgCtx := "\n\n[This run was triggered by task creation]"
-		for _, tr := range want {
+		for _, tr := range activatedTriggers(want, e, func(tr *db.AgentTrigger) *time.Time { return tr.TaskCreateEnabledAt }) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Task-create trigger · task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
@@ -322,7 +345,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 			continue
 		}
 		msgCtx := toolCallTriggerContext(e)
-		for _, tr := range want {
+		for _, tr := range activatedTriggers(want, e, func(tr *db.AgentTrigger) *time.Time { return tr.ToolCallEnabledAt }) {
 			if !containsFold(tr.ToolNames, e.Tool) {
 				continue
 			}

@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -37,6 +37,7 @@ export function LayoutControls({
   readonly side?: "right" | "top";
   readonly children: ReactNode;
 }) {
+  const id = useId();
   const [version, setVersion] = useState("");
   useEffect(() => {
     if (!open || version) return;
@@ -127,17 +128,30 @@ export function LayoutControls({
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor asChild>{children}</PopoverAnchor>
-      <PopoverContent side={side} align="end" sideOffset={16} className="max-h-[calc(100svh-1rem)] overflow-y-auto">
+      <PopoverContent
+        side={side}
+        align="end"
+        sideOffset={16}
+        className="max-h-[calc(100svh-1rem)] overflow-y-auto"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={`${id}-description`}
+      >
         <div className="flex flex-col gap-5">
           <div className="space-y-1.5">
-            <h4 className="font-medium text-sm leading-none">{t("Preferences")}</h4>
-            <p className="text-muted-foreground text-xs">{t("Customize your dashboard layout preferences.")}</p>
+            <h4 id={`${id}-title`} className="font-medium text-sm leading-none">
+              {t("Preferences")}
+            </h4>
+            <p id={`${id}-description`} className="text-muted-foreground text-xs">
+              {t("Customize your dashboard layout preferences.")}
+            </p>
           </div>
           <div className="space-y-3 **:data-[slot=toggle-group]:w-full **:data-[slot=toggle-group-item]:flex-1 **:data-[slot=toggle-group-item]:text-xs">
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Language")}</Label>
+              <Label htmlFor={`${id}-language`} className="font-medium text-xs">
+                {t("Language")}
+              </Label>
               <Select value={locale} onValueChange={(v: string) => v && setLocale(v as Locale)}>
-                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("Language")}>
+                <SelectTrigger id={`${id}-language`} size="sm" className="w-full text-xs">
                   <SelectValue placeholder={t("Language")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -153,9 +167,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Theme Preset")}</Label>
+              <Label htmlFor={`${id}-preset`} className="font-medium text-xs">
+                {t("Theme Preset")}
+              </Label>
               <Select value={themePreset} onValueChange={onThemePresetChange}>
-                <SelectTrigger size="sm" className="w-full text-xs">
+                <SelectTrigger id={`${id}-preset`} size="sm" className="w-full text-xs">
                   <SelectValue placeholder={t("Preset")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -178,9 +194,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Fonts")}</Label>
+              <Label htmlFor={`${id}-font`} className="font-medium text-xs">
+                {t("Fonts")}
+              </Label>
               <Select value={font} onValueChange={onFontChange}>
-                <SelectTrigger size="sm" className="w-full text-xs">
+                <SelectTrigger id={`${id}-font`} size="sm" className="w-full text-xs">
                   <SelectValue placeholder={t("Select font")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -196,8 +214,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Theme Mode")}</Label>
+              <div id={`${id}-mode`} className="select-none font-medium text-xs leading-none">
+                {t("Theme Mode")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-mode`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -218,8 +239,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Page Layout")}</Label>
+              <div id={`${id}-layout`} className="select-none font-medium text-xs leading-none">
+                {t("Page Layout")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-layout`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -237,8 +261,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Navbar Behavior")}</Label>
+              <div id={`${id}-navbar`} className="select-none font-medium text-xs leading-none">
+                {t("Navbar Behavior")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-navbar`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -256,8 +283,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Sidebar Style")}</Label>
+              <div id={`${id}-sidebar`} className="select-none font-medium text-xs leading-none">
+                {t("Sidebar Style")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-sidebar`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -278,8 +308,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Sidebar Collapse Mode")}</Label>
+              <div id={`${id}-collapse`} className="select-none font-medium text-xs leading-none">
+                {t("Sidebar Collapse Mode")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-collapse`}
                 size="sm"
                 spacing={0}
                 variant="outline"

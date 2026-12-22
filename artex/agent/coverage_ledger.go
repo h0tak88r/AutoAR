@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -21,9 +22,9 @@ import (
 func (t *ToolSet) recordCoverage() actool.CoreTool {
 	return writeRawTool(
 		"record_coverage",
-		"Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
+		"Record what you examined on a surface for one canonical risk class (reuse the seeded frontier risk_area verbatim when present, e.g. route_discovery, authn_authz, idor_bola, injection, ssrf, business_logic, misconfig; or a concise lowercase class like sqli, xss, secrets_leakage), including negative results, so an absent finding is never read as a clean target.",
 		recordCoverageSchema(),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.coverageDisabled {
 				return actool.Errorf("record_coverage is disabled: the coverage feature is off for this task"), nil
 			}
@@ -38,7 +39,8 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
 			e.Worker, e.IntentID = t.worker, t.ownerNode
 			exhaustClaim := isRouteDiscoveryRiskArea(e.RiskArea) && (e.Outcome == db.OutcomeNoIssueFound || e.Outcome == db.OutcomeRuledOut)
-			if raw.DiscoveryArtifact != nil || exhaustClaim {
+			needDiscoveryFact := raw.DiscoveryArtifact != nil || exhaustClaim
+			if needDiscoveryFact {
 				if raw.DiscoveryArtifact == nil {
 					return actool.Errorf(missingDiscoveryCoverageError(nil).Error()), nil
 				}
@@ -48,6 +50,16 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 				if strings.TrimSpace(e.Evidence) == "" {
 					e.Evidence = raw.DiscoveryArtifact.CompactSummary()
 				}
+			}
+			// Validate every distinct cited traffic id in the finalized evidence
+			// (including auto-constructed discovery summaries) BEFORE creating any
+			// exploration fact or writing to coverage_ledger/history/frontier.
+			if e.Outcome == db.OutcomeNoIssueFound {
+				if err := t.checkCitedTraffic(ctx, e.Evidence); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
+			if needDiscoveryFact {
 				if _, ferr := recordDiscoveryCoverageFact(t.ts, t.ownerNode, e.Surface, *raw.DiscoveryArtifact); ferr != nil {
 					return actool.Errorf(ferr.Error()), nil
 				}
@@ -61,6 +73,59 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			}
 			return actool.Text("recorded"), nil
 		})
+}
+
+// coverageTrafficIDRe matches the exchange ids the capture store assigns (unix
+// seconds, a dash, four digits).
+var coverageTrafficIDRe = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
+
+// checkCitedTraffic refuses a clean result whose evidence cites a traffic id
+// the live capture does not hold for the current task: that citation shows no
+// test, and the entry would close its coverage cell. Evidence citing no traffic
+// id is left alone, and so is a tool set with no capture wired. A failed lookup
+// refuses.
+func (t *ToolSet) checkCitedTraffic(ctx context.Context, evidence string) error {
+	taskID := t.taskID
+	if taskID <= 0 {
+		if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
+			taskID = ri.TaskID
+		}
+	}
+	var check func(ctx context.Context, id string) (bool, error)
+	switch {
+	case t.taskTrafficChecker != nil:
+		check = func(ctx context.Context, id string) (bool, error) {
+			return t.taskTrafficChecker(ctx, taskID, id)
+		}
+	case t.findingRecorder != nil:
+		if tc, ok := t.findingRecorder.(TaskTrafficCaptureChecker); ok {
+			check = func(ctx context.Context, id string) (bool, error) {
+				return tc.TrafficExistsForTask(ctx, taskID, id)
+			}
+		} else if t.trafficProofChecker != nil {
+			check = t.trafficProofChecker
+		}
+	case t.trafficProofChecker != nil:
+		check = t.trafficProofChecker
+	}
+	if check == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	for _, id := range coverageTrafficIDRe.FindAllString(evidence, -1) {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ok, err := check(ctx, id)
+		if err != nil {
+			return fmt.Errorf("cannot verify traffic id %s cited as evidence: %w", id, err)
+		}
+		if !ok {
+			return fmt.Errorf("evidence cites traffic id %s, which is not in the recorded traffic for this task; cite the id of a recorded exchange captured for this task that shows the test", id)
+		}
+	}
+	return nil
 }
 
 func recordCoverageSchema() map[string]any {
@@ -87,14 +152,20 @@ func recordCoverageSchema() map[string]any {
 	artifact["description"] = "Required for route-discovery no_issue_found or ruled_out, and validated whenever supplied. All five checks must be complete. For incomplete discovery, use needs_follow_up and omit this artifact; never invent completed checks."
 	return obj(map[string]any{
 		"surface":            bounded("what was examined: a URL, endpoint, parameter, host or feature", db.MaxCoverageSurface),
-		"risk_area":          bounded("risk class, e.g. sqli, xss, idor", db.MaxCoverageRiskArea),
-		"actor":              str("optional identity, role, or auth state tested (e.g. anon, user_a, admin)"),
+		"risk_area":          bounded("canonical risk class (reuse the seeded frontier risk_area verbatim when present, e.g. route_discovery, authn_authz, idor_bola, injection, ssrf, business_logic, misconfig; or a concise class like sqli, xss, secrets_leakage)", db.MaxCoverageRiskArea),
+		"vector":             bounded("optional entry vector for the surface (e.g. http, deeplink, exported_activity)", db.MaxCoverageVector),
+		"actor":              bounded("optional caller identity or auth state tested (e.g. anon, user_a, admin, app:com.other.package, shell)", db.MaxCoverageActor),
 		"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
 		"evidence":           bounded("required for no_issue_found: a fact id, intent id or traffic id that shows the test", db.MaxCoverageEvidence),
 		"reason":             bounded("required for ruled_out and not_applicable: why", db.MaxCoverageReason),
 		"discovery_artifact": artifact,
 	}, "surface", "risk_area", "outcome")
 }
+
+const (
+	legacyRecordCoverageDescription  = "Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target."
+	legacyRecordCoverageRiskAreaDesc = "risk class, e.g. sqli, xss, idor"
+)
 
 // Keep stored annotations while repairing the fixed handler's input structure.
 func repairCoverageSchema(stored map[string]any) map[string]any {
@@ -103,7 +174,11 @@ func repairCoverageSchema(stored map[string]any) map[string]any {
 	for name, field := range schema["properties"].(map[string]any) {
 		previous, _ := old[name].(map[string]any)
 		if desc, ok := previous["description"].(string); ok && strings.TrimSpace(desc) != "" && name != "discovery_artifact" {
-			field.(map[string]any)["description"] = desc
+			if name == "risk_area" && desc == legacyRecordCoverageRiskAreaDesc {
+				// Upgrade the legacy default parameter text to canonical-class guidance.
+			} else {
+				field.(map[string]any)["description"] = desc
+			}
 		}
 		if value, ok := previous["default"]; ok && name != "discovery_artifact" {
 			field.(map[string]any)["default"] = value

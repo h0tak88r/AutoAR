@@ -53,7 +53,7 @@ func (e dataEnvelope) intro() string {
 // wrap frames content as the derived field named field.
 func (e dataEnvelope) wrap(field, content string) string {
 	return dataOpenPrefix + e.nonce + " field=" + field + "]]\n" +
-		dataMarkerNeutraliser.Replace(content) + "\n" +
+		quoteHookRefusals(dataMarkerNeutraliser.Replace(content)) + "\n" +
 		dataClosePrefix + e.nonce + "]]"
 }
 
@@ -104,6 +104,11 @@ func renderWorkerIntentAssets(assets any, env dataEnvelope) string {
 // chat and the no-LLM steering fallback store "human" (see addOneHint).
 const operatorHintOrigin = "human"
 
+// WorldModelHintOrigin is the hint origin of the JEPA world model. Its hints
+// are advisory signals the panel wrote from typed values; like every hint not
+// written by the operator they are shown inside the agent frame.
+const WorldModelHintOrigin = "jepa"
+
 // agentCredentialSource marks credentials written by an agent via save_task_credential.
 const agentCredentialSource = "agent"
 
@@ -134,7 +139,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 				}
 			}
 			operator[k] = own
-		case "stagnation_warning":
+		case "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "prior_falsified_claims", "prior_observed_deltas":
 			derived[k] = v
 		case "task_credentials":
 			cs, _ := v.([]map[string]any)
@@ -218,6 +223,18 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	fields := append([]string(nil), overviewDerivedFields...)
 	if _, ok := derived["stagnation_warning"]; ok {
 		fields = append(fields, "stagnation_warning")
+	}
+	if _, ok := derived["unlocked_chains"]; ok {
+		fields = append(fields, "unlocked_chains")
+	}
+	if _, ok := derived["hypothesis_reassessment"]; ok {
+		fields = append(fields, "hypothesis_reassessment")
+	}
+	if _, ok := derived["prior_falsified_claims"]; ok {
+		fields = append(fields, "prior_falsified_claims")
+	}
+	if _, ok := derived["prior_observed_deltas"]; ok {
+		fields = append(fields, "prior_observed_deltas")
 	}
 	if len(agentHints) > 0 {
 		derived["agent_hints"] = agentHints

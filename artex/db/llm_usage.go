@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -50,6 +51,90 @@ func (d *DB) TaskLLMSpend(taskID string) (tokens, turns int64, err error) {
 FROM llm_usage
 WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns)
 	return tokens, turns, err
+}
+
+// UsageCostMicros computes the cost of one LLM call in micro-units (1,000,000
+// micros = 1.00 currency unit) from the profile's prices per 1M tokens.
+// InputTokens already includes cacheRead and cacheWrite; only the remaining
+// fresh input (clamped at 0) is billed at PriceInputPerM. Returns priced=false
+// when p is nil or has no positive prices configured.
+func UsageCostMicros(inputTokens, outputTokens, cacheRead, cacheWrite int64, p *LLMProfile) (micros int64, priced bool) {
+	if p == nil {
+		return 0, false
+	}
+	price := func(v float64) float64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return 0
+		}
+		return v
+	}
+	inP := price(p.PriceInputPerM)
+	outP := price(p.PriceOutputPerM)
+	crP := price(p.PriceCacheReadPerM)
+	cwP := price(p.PriceCacheWritePerM)
+	if inP == 0 && outP == 0 && crP == 0 && cwP == 0 {
+		return 0, false
+	}
+	inTok := max(inputTokens, 0)
+	outTok := max(outputTokens, 0)
+	crTok := max(cacheRead, 0)
+	cwTok := max(cacheWrite, 0)
+	freshInput := max(inTok-crTok-cwTok, 0)
+	cost := float64(freshInput)*inP +
+		float64(outTok)*outP +
+		float64(crTok)*crP +
+		float64(cwTok)*cwP
+	if cost <= 0 {
+		return 0, true
+	}
+	rounded := math.Round(cost)
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) || rounded >= float64(math.MaxInt64) {
+		return math.MaxInt64, true
+	}
+	return int64(rounded), true
+}
+
+// TaskLLMSpendWithCost returns the task's spent tokens, turns, and cost (in
+// micro-units) from a single query over llm_usage across the same worker lanes
+// as TaskLLMSpend, so all three counters observe one consistent snapshot. Each
+// call's cost is rounded to the nearest micro-unit before summing to match live
+// per-call metering in UsageCostMicros. Rows whose profile has no prices or is
+// missing contribute 0 cost while still counting toward tokens and turns.
+func (d *DB) TaskLLMSpendWithCost(taskID string) (tokens, turns, costMicros int64, err error) {
+	if d == nil || taskID == "" {
+		return 0, 0, 0, nil
+	}
+	err = d.QueryRow(`
+SELECT COALESCE(SUM(u.input_tokens::bigint + u.output_tokens::bigint), 0),
+       COUNT(*),
+       COALESCE(SUM(ROUND(
+           GREATEST(u.input_tokens::bigint - GREATEST(u.cache_read::bigint, 0) - GREATEST(u.cache_write::bigint, 0), 0)::numeric * GREATEST(COALESCE(p.price_input_per_m, 0), 0) +
+           GREATEST(u.output_tokens::bigint, 0)::numeric * GREATEST(COALESCE(p.price_output_per_m, 0), 0) +
+           GREATEST(u.cache_read::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_read_per_m, 0), 0) +
+           GREATEST(u.cache_write::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_write_per_m, 0), 0)
+       )), 0)::bigint
+FROM llm_usage u
+LEFT JOIN (
+    SELECT DISTINCT ON (name)
+           name,
+           COALESCE(price_input_per_m, 0) AS price_input_per_m,
+           COALESCE(price_output_per_m, 0) AS price_output_per_m,
+           COALESCE(price_cache_read_per_m, 0) AS price_cache_read_per_m,
+           COALESCE(price_cache_write_per_m, 0) AS price_cache_write_per_m
+    FROM llm_profiles
+    ORDER BY name, id
+) p ON p.name = u.profile_name
+WHERE u.task_id = $1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns, &costMicros)
+	return tokens, turns, costMicros, err
+}
+
+// TaskLLMSpendCostMicros returns the task's total spent cost in micro-units
+// across the same worker lanes as TaskLLMSpend, using each profile's configured
+// per-1M-token prices and rounding each row before summing. Rows whose profile
+// has no prices or is missing contribute 0.
+func (d *DB) TaskLLMSpendCostMicros(taskID string) (int64, error) {
+	_, _, micros, err := d.TaskLLMSpendWithCost(taskID)
+	return micros, err
 }
 
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on

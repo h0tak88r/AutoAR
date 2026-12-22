@@ -45,7 +45,7 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 			_, _ = w.Write([]byte(f.nets))
 		case "GET /networks/artex-task-n1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true,
-				"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
+				"Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte(`{}`))
 		case "DELETE /containers/artex-egress-n1":

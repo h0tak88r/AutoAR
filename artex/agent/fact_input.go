@@ -33,10 +33,20 @@ const factASCIISpace = "\t "
 // pattern), hence the [+]? class form below.
 const factHSpace = "\t \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
 
+// factAssetIDSchema publishes the asset ID union as an anyOf-only schema
+// object, with each keyword inside the branch it applies to. A multi-type
+// `type` array beside minimum/pattern is valid JSON Schema, but
+// OpenAI-compatible gateways rewrite it into `any_of` plus those sibling
+// keywords, and Gemini function calling rejects any_of unless it is the only
+// field of its schema object (Vertex AI HTTP 400 on every worker turn that
+// sends record_fact). The handler's parseFactAssetIDs still normalizes
+// numeric strings.
 func factAssetIDSchema() map[string]any {
 	return map[string]any{
-		"type": []string{"integer", "string"}, "minimum": 1,
-		"pattern": "^[" + factHSpace + "]*[+]?0*[1-9][0-9]*[" + factHSpace + "]*$",
+		"anyOf": []any{
+			map[string]any{"type": "integer", "minimum": 1},
+			map[string]any{"type": "string", "pattern": "^[" + factHSpace + "]*[+]?0*[1-9][0-9]*[" + factHSpace + "]*$"},
+		},
 	}
 }
 
@@ -46,7 +56,7 @@ func factAssetIDSchema() map[string]any {
 func factItemSchema() map[string]any {
 	schema := obj(map[string]any{
 		"outcome":           str("Optional: verified, negative, blocked or incomplete. A checkpoint or blocker is not goal completion."),
-		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work."),
+		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work. Never include literal secrets (passwords, tokens, cookies, Authorization headers)."),
 		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work."),
 		"test_dimension":    str("Specific dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),

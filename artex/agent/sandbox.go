@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
@@ -25,6 +26,7 @@ import (
 // the runner client (*sandbox.Client in production, fakes in unit tests).
 type SandboxRunner interface {
 	Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 }
 
 // SandboxExecutor wires the panel's sandbox mode and runner client into agent tools.
@@ -186,15 +188,21 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		}
 		return sandbox.ExecResponse{}, err
 	}
+	meta := bashSandboxExecMetaFrom(ctx)
+	capCfg := sandboxCapture(ex)
+	if capCfg != nil && meta.callToken != "" {
+		capCfg.CallToken = meta.callToken
+	}
 	req := sandbox.ExecRequest{
 		Argv:         argv,
+		ExecID:       meta.execID,
 		Workdir:      containerWorkdir(info.TaskDir, workingDir),
 		TimeoutMS:    timeoutMS,
 		Env:          sandbox.FilterPanelEnv(env),
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
-		Capture:      sandboxCapture(ex),
+		Capture:      capCfg,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
@@ -233,7 +241,95 @@ type sandboxBashTool struct {
 	actool.CoreTool
 }
 
+var bashPreemptCancelGrace = 5 * time.Second
+
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	hooks, _ := bashLoopHooksFrom(ctx)
+	if hooks.Begin == nil {
+		return t.callBash(ctx, input, tc, nil)
+	}
+	taskID := bashLoopTaskID(ctx)
+	if taskID == "" {
+		return t.callBash(ctx, input, tc, nil)
+	}
+
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var preempted atomic.Bool
+	sandboxReq := SandboxRequired()
+	execID := ""
+	if sandboxReq {
+		execID = newBashExecID()
+	}
+
+	var cancelOnce sync.Once
+	onPreempt := func() {
+		cancelOnce.Do(func() {
+			preempted.Store(true)
+			if !sandboxReq {
+				cancel()
+				return
+			}
+			ex := activeSandboxExecutor.Load()
+			info, ok := SandboxRunInfoFromContext(ctx)
+			if ex == nil || ex.Runner == nil || !ok || info.TaskID == "" || execID == "" {
+				cancel()
+				return
+			}
+			go func() {
+				if subCtx.Err() != nil {
+					return
+				}
+				cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), bashPreemptCancelGrace)
+				defer ccancel()
+				if err := ex.Runner.CancelExec(cctx, info.TaskID, execID); err != nil {
+					cancel()
+					return
+				}
+				timer := time.NewTimer(bashPreemptCancelGrace)
+				defer timer.Stop()
+				select {
+				case <-subCtx.Done():
+				case <-timer.C:
+					cancel()
+				}
+			}()
+		})
+	}
+
+	session := hooks.Begin(taskID, onPreempt)
+	var finishOnce sync.Once
+	finish := func() string {
+		var digest string
+		finishOnce.Do(func() {
+			if session.Finish != nil {
+				digest = session.Finish()
+			}
+		})
+		return digest
+	}
+	defer finish()
+
+	callCtx := subCtx
+	callTC := tc
+	if sandboxReq {
+		callCtx = withBashSandboxExecMeta(subCtx, bashSandboxExecMeta{
+			callToken: session.CallToken,
+			execID:    execID,
+		})
+	} else if tc != nil && session.ProxyURL != nil {
+		tcCopy := *tc
+		tcCopy.Env = rewriteBashProxyEnv(tc.Env, session.ProxyURL)
+		callTC = &tcCopy
+	}
+
+	res, err := t.callBash(callCtx, input, callTC, &preempted)
+	res = appendBashLoopDigest(res, finish())
+	return res, err
+}
+
+func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, tc *actool.ToolContext, preempted *atomic.Bool) (actool.Result, error) {
 	if !SandboxRequired() {
 		return t.CoreTool.Call(ctx, input, tc)
 	}
@@ -255,6 +351,9 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 	}
 	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, in.TimeoutMS, env)
 	if err != nil {
+		if preempted != nil && preempted.Load() {
+			return actool.Text("(command stopped by proxy loop preemption)"), nil
+		}
 		if errors.Is(err, sandbox.ErrMissingSandboxContext) {
 			// Standalone chat agents carry no task sandbox context (#805): say so,
 			// name the supported workflow, and stop the model from retrying Bash
@@ -263,7 +362,34 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		}
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
+	if preempted != nil && preempted.Load() {
+		return formatPreemptedSandboxExecResult(resp, tc), nil
+	}
 	return formatSandboxExecResult(resp, tc), nil
+}
+
+func formatPreemptedSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
+	var b strings.Builder
+	if resp.Stdout != "" {
+		b.WriteString(resp.Stdout)
+	}
+	if resp.Stderr != "" {
+		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(resp.Stderr)
+	}
+	if resp.Truncated {
+		b.WriteString("\n[output truncated at 1 MiB]")
+	}
+	out := b.String()
+	if tc != nil {
+		out = actool.Capture(tc, out)
+	}
+	if strings.TrimSpace(out) == "" {
+		out = "(command stopped by proxy loop preemption)"
+	}
+	return actool.Text(out)
 }
 
 func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {
@@ -337,10 +463,16 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 
 // RecordingProxyPin makes dial open every upstream connection of the client
 // connection the caller has just opened to the recording proxy from local
-// (traffic.Traffic.PinUpstream). dial checks target and opens the address it
-// approves with open, the proxy's own way out of this host (its global egress
-// proxy when one is set). release ends the pin.
-type RecordingProxyPin func(ctx context.Context, local net.Addr, dial func(ctx context.Context, network, target string, open func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error)) (release func(), err error)
+// RecordingProxyPin is the upstream pin callback of the recording proxy
+// (traffic.Traffic.PinUpstream). taskID attributes every exchange recorded on
+// the pinned connection ("" when unknown). dial checks target and opens the
+// address it approves with open, the proxy's own way out of this host (its
+// global egress proxy when one is set). release ends the pin.
+type RecordingProxyPin func(ctx context.Context, local net.Addr, taskID string, dial func(ctx context.Context, network, target string, open func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error)) (release func(), err error)
+
+// RecordingProxyTaskURL mints a per-task HMAC-attributed proxy URL for
+// non-sandbox connections to the recording proxy (traffic.Traffic.TaskProxyURL).
+type RecordingProxyTaskURL func(rawURL, taskID string, paced bool) string
 
 // recordingProxy is the traffic recording proxy registered by
 // SetSandboxRecordingProxy: its host:port, the only proxy hop the sandbox
@@ -351,7 +483,10 @@ type recordingProxyRegistration struct {
 	pin RecordingProxyPin
 }
 
-var recordingProxy atomic.Pointer[recordingProxyRegistration]
+var (
+	recordingProxy        atomic.Pointer[recordingProxyRegistration]
+	recordingProxyTaskURL atomic.Pointer[RecordingProxyTaskURL]
+)
 
 // SetSandboxRecordingProxy registers the address of the panel's traffic
 // recording proxy (traffic.ProxyAddr, "http://127.0.0.1:8788" by default) and
@@ -364,6 +499,62 @@ var recordingProxy atomic.Pointer[recordingProxyRegistration]
 // clears the registration: without a pin there is no hop.
 func SetSandboxRecordingProxy(proxyURL string, pin RecordingProxyPin) {
 	recordingProxy.Store(&recordingProxyRegistration{hop: proxyHostPort(proxyURL), pin: pin})
+	if proxyURL == "" || pin == nil {
+		recordingProxyTaskURL.Store(nil)
+	}
+}
+
+// SetRecordingProxyTaskURL registers the callback that mints per-task
+// authenticated proxy URLs for non-sandbox connections to the recording proxy.
+// Passing nil clears the registration.
+func SetRecordingProxyTaskURL(fn RecordingProxyTaskURL) {
+	if fn == nil {
+		recordingProxyTaskURL.Store(nil)
+		return
+	}
+	recordingProxyTaskURL.Store(&fn)
+}
+
+// RecordingProxyTaskURLFor returns proxyURL carrying per-task attribution
+// credentials when proxyURL matches the registered recording proxy, taskID is
+// non-empty, and a task URL signer is registered; otherwise it returns proxyURL
+// unchanged.
+func RecordingProxyTaskURLFor(proxyURL, taskID string, paced bool) string {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || SandboxProxyHop(proxyURL) == "" {
+		return proxyURL
+	}
+	fn := recordingProxyTaskURL.Load()
+	if fn == nil || *fn == nil {
+		return proxyURL
+	}
+	return (*fn)(proxyURL, taskID, paced)
+}
+
+// recordingProxyTaskID extracts the owning task id for traffic attribution from
+// ctx (RunInfo, TargetScope, SandboxRunInfo) or falls back to policy.TaskID.
+func recordingProxyTaskID(ctx context.Context, policy *sandbox.EgressPolicy) string {
+	if ctx != nil {
+		if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
+			return strconv.FormatInt(ri.TaskID, 10)
+		}
+		if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+			if id := strings.TrimSpace(scope.TaskID); id != "" {
+				return id
+			}
+		}
+		if info, ok := SandboxRunInfoFromContext(ctx); ok {
+			if id := strings.TrimSpace(info.TaskID); id != "" {
+				return id
+			}
+		}
+	}
+	if policy != nil {
+		if id := strings.TrimSpace(policy.TaskID); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 // SandboxProxyHop returns the host:port the sandbox dialer opens as a proxy
@@ -390,7 +581,7 @@ func SandboxProxyHop(proxy string) string {
 // one place), under the values of the tool's own dial context. Without a
 // registered pin for hop the dial is refused, so a tool never reaches a proxy
 // that would dial unchecked.
-func dialRecordingProxyHop(ctx context.Context, label string, policyFn func(context.Context) *sandbox.EgressPolicy, hop, network string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.EgressPolicy, policyFn func(context.Context) *sandbox.EgressPolicy, hop, network string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
 	reg := recordingProxy.Load()
 	if reg == nil || reg.pin == nil || reg.hop != hop {
 		return nil, fmt.Errorf("sandbox %s blocked: the recording proxy %s cannot pin its upstream connections", label, hop)
@@ -403,7 +594,8 @@ func dialRecordingProxyHop(ctx context.Context, label string, policyFn func(cont
 		return nil, err
 	}
 	values := context.WithoutCancel(ctx)
-	release, err := reg.pin(ctx, conn.LocalAddr(), func(legCtx context.Context, network, target string, open func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+	taskID := recordingProxyTaskID(ctx, policy)
+	release, err := reg.pin(ctx, conn.LocalAddr(), taskID, func(legCtx context.Context, network, target string, open func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
 		dialCtx, cancel := context.WithCancel(values)
 		defer cancel()
 		defer context.AfterFunc(legCtx, cancel)()
@@ -477,7 +669,7 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		if hop != "" && addr == hop {
 			// The recording proxy itself, not a target: the proxy connects to
 			// the target, and the pin makes that connection one of policy's.
-			return dialRecordingProxyHop(ctx, label, policyFn, hop, network, baseDial)
+			return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, network, baseDial)
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {

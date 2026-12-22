@@ -36,8 +36,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 
 	// Kill running or open intents still targeting oldHost.
 	staleCount := 0
-	oldLower := strings.ToLower(strings.TrimSpace(res.OldHost))
-	if oldLower != "" && t.Store != nil {
+	if t.Store != nil {
 		intents, _ := t.Store.ListByKind(db.KindIntent, 500)
 		for _, in := range intents {
 			if in.State != "open" && in.State != "running" && in.State != "paused" {
@@ -47,7 +46,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 				Summary string `json:"summary"`
 			}
 			_ = json.Unmarshal(in.Payload, &p)
-			if !strings.Contains(strings.ToLower(p.Summary), oldLower) {
+			if !db.MentionsHost(p.Summary, res.OldHost) {
 				continue
 			}
 			if in.State == "running" && s.engine != nil {

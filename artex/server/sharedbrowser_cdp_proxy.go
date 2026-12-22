@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -39,6 +40,13 @@ type cdpProxy struct {
 
 	mu     sync.Mutex
 	tokens map[string]string // token -> holder
+	active map[*websocket.Conn]cdpClient
+	epoch  uint64 // invalidates upgrades in progress during an operator takeover
+}
+
+type cdpClient struct {
+	token  string
+	cancel context.CancelFunc
 }
 
 func newCDPProxy(b *sharedBrowser) (*cdpProxy, error) {
@@ -51,10 +59,14 @@ func newCDPProxy(b *sharedBrowser) (*cdpProxy, error) {
 		ln:     ln,
 		addr:   ln.Addr().String(),
 		tokens: map[string]string{},
+		active: make(map[*websocket.Conn]cdpClient),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1 << 16,
 			WriteBufferSize: 1 << 16,
-			CheckOrigin:     func(*http.Request) bool { return true },
+			CheckOrigin: func(r *http.Request) bool {
+				origins := r.Header.Values("Origin")
+				return len(origins) == 0 || len(origins) == 1 && originMatchesRequest(r)
+			},
 		},
 	}
 	p.srv = &http.Server{
@@ -71,6 +83,7 @@ func (p *cdpProxy) Close() {
 	}
 	p.mu.Lock()
 	p.tokens = map[string]string{}
+	p.disconnectLocked("")
 	p.mu.Unlock()
 	_ = p.srv.Close()
 }
@@ -92,7 +105,29 @@ func (p *cdpProxy) RevokeToken(token string) {
 	}
 	p.mu.Lock()
 	delete(p.tokens, token)
+	p.disconnectLocked(token)
 	p.mu.Unlock()
+}
+
+// Upgraded sockets are not closed by http.Server.Close. Cancel in-flight
+// requests as well as closing each socket, including idle readers.
+func (p *cdpProxy) disconnectLocked(token string) {
+	if token == "" {
+		p.epoch++
+	}
+	for ws, client := range p.active {
+		if token == "" || token == client.token {
+			delete(p.active, ws)
+			client.cancel()
+			_ = ws.Close()
+		}
+	}
+}
+
+func (p *cdpProxy) disconnectAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disconnectLocked("")
 }
 
 // authenticate extracts the bearer token from Authorization header or
@@ -141,6 +176,9 @@ func (p *cdpProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.b.mu.Lock()
 	now := p.b.now()
 	conn := p.b.conn
+	p.mu.Lock()
+	epoch := p.epoch
+	p.mu.Unlock()
 	opActive := p.b.operatorActiveLocked(now)
 	leaseBlocked := p.b.lease.holder != "" && p.b.lease.holder != holder && p.b.lease.activeLocked(now)
 	p.b.mu.Unlock()
@@ -158,7 +196,7 @@ func (p *cdpProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if websocket.IsWebSocketUpgrade(r) {
-		p.handleWS(w, r, token, holder, conn)
+		p.handleWS(w, r, token, holder, conn, epoch)
 		return
 	}
 
@@ -179,72 +217,148 @@ func (p *cdpProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holder string, conn *cdpConn) {
+// A dedicated flattened browser target gives each socket its own auto-attach
+// events. The shared connection also carries unrelated panel and run sessions.
+func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holder string, conn *cdpConn, epoch uint64) {
 	ws, err := p.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer ws.Close()
 	ws.SetReadLimit(32 << 20)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	p.mu.Lock()
+	if _, ok := p.tokens[token]; !ok || p.epoch != epoch {
+		p.mu.Unlock()
+		return
+	}
+	p.active[ws] = cdpClient{token, cancel}
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.active, ws)
+		p.mu.Unlock()
+	}()
 
+	authorized := func(event bool) bool {
+		p.b.mu.Lock()
+		defer p.b.mu.Unlock()
+		now := p.b.now()
+		lease := p.b.lease
+		if ctx.Err() != nil || p.b.conn != conn || p.b.operatorActiveLocked(now) {
+			return false
+		}
+		if lease.activeLocked(now) {
+			return lease.holder == holder
+		}
+		// Initial browser RPCs can precede the first tool call. Never stream
+		// events without an active lease.
+		return !event
+	}
+
+	_, msg, err := ws.ReadMessage()
+	if err != nil || !authorized(false) {
+		return
+	}
+	result, err := conn.Call(ctx, "", "Target.attachToBrowserTarget", nil)
+	var root cdpMessage
+	if err != nil || json.Unmarshal(result, &root) != nil || root.SessionID == "" {
+		return
+	}
+	defer conn.Send("", "Target.detachFromTarget", map[string]string{"sessionId": root.SessionID})
 	evCh, unsub := conn.SubscribeRawEvents()
 	defer unsub()
 
-	var writeMu sync.Mutex
-	writeText := func(b []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return ws.WriteMessage(websocket.TextMessage, b)
+	var mu sync.Mutex
+	sessions := map[string]bool{root.SessionID: true}
+	// Serialize event and reply delivery, restoring the browser session to
+	// the unscoped form expected by the client.
+	deliver := func(raw []byte, command string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !authorized(command == "") {
+			return errCDPClosed
+		}
+		var frame cdpMessage
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			return err
+		}
+		if command == "" {
+			if !sessions[frame.SessionID] || frame.Method == "Page.screencastFrame" {
+				return nil
+			}
+			if frame.Method == "Target.attachedToTarget" || frame.Method == "Target.detachedFromTarget" {
+				var child cdpMessage
+				if json.Unmarshal(frame.Params, &child) != nil || child.SessionID == "" {
+					return nil
+				}
+				if frame.Method == "Target.attachedToTarget" {
+					sessions[child.SessionID] = true
+				} else {
+					delete(sessions, child.SessionID)
+				}
+			}
+		} else if command == "Target.attachToTarget" || command == "Target.attachToBrowserTarget" {
+			var child cdpMessage
+			if json.Unmarshal(frame.Result, &child) == nil && child.SessionID != "" {
+				sessions[child.SessionID] = true
+			}
+		}
+		if frame.SessionID == root.SessionID {
+			var envelope map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &envelope); err != nil {
+				return err
+			}
+			delete(envelope, "sessionId")
+			raw, _ = json.Marshal(envelope)
+		}
+		return ws.WriteMessage(websocket.TextMessage, raw)
 	}
-
-	done := make(chan struct{})
-	defer close(done)
 	go func() {
+		defer cancel()
+		defer ws.Close()
 		for {
 			select {
-			case <-done:
+			case <-ctx.Done():
 				return
 			case <-conn.Done():
-				_ = ws.Close()
 				return
 			case ev, ok := <-evCh:
-				if !ok {
-					return
-				}
-				if writeText(ev) != nil {
+				if !ok || deliver(ev, "") != nil {
 					return
 				}
 			}
 		}
 	}()
 
-	for {
-		_, msg, err := ws.ReadMessage()
-		if err != nil {
+	for authorized(false) {
+		var req cdpMessage
+		if json.Unmarshal(msg, &req) != nil || req.Method == "" {
 			return
 		}
-		// Re-check token validity and operator lock on every message.
-		p.mu.Lock()
-		_, stillValid := p.tokens[token]
-		p.mu.Unlock()
-		if !stillValid {
-			return
-		}
-		p.b.mu.Lock()
-		opActive := p.b.operatorActiveLocked(p.b.now())
-		leaseBlocked := p.b.lease.holder != "" && p.b.lease.holder != holder && p.b.lease.activeLocked(p.b.now())
-		p.b.mu.Unlock()
-		if opActive || leaseBlocked {
-			return
-		}
-		reply, err := conn.ForwardRaw(r.Context(), msg)
-		if err != nil {
-			return
-		}
-		if len(reply) > 0 {
-			if writeText(reply) != nil {
+		if req.SessionID == "" {
+			var envelope map[string]json.RawMessage
+			if json.Unmarshal(msg, &envelope) != nil {
 				return
 			}
+			envelope["sessionId"], _ = json.Marshal(root.SessionID)
+			msg, _ = json.Marshal(envelope)
+		} else {
+			mu.Lock()
+			allowed := sessions[req.SessionID]
+			mu.Unlock()
+			if !allowed {
+				return
+			}
+		}
+		reply, err := conn.ForwardRaw(ctx, msg)
+		if err != nil || len(reply) > 0 && deliver(reply, req.Method) != nil {
+			return
+		}
+		_, msg, err = ws.ReadMessage()
+		if err != nil {
+			return
 		}
 	}
 }

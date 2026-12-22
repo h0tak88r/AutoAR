@@ -78,10 +78,13 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 		return b.removeMCP(ctx, m, id)
 	}
 	raw, _ := json.Marshal(req)
+	// No policy mode: MCP containers are administrator-supplied images with
+	// their own mounts, and an older bridge image carries a wrapper that would
+	// reject the flag. They keep the argv they were built for.
 	res, err := b.execContainer(ctx, id, ExecRequest{
 		Argv:    append([]string{MCPBridge, "--call"}, mcpPayloadArgs(raw)...),
 		Workdir: "/workspace", TimeoutMS: req.TimeoutMS + 10000,
-	}, cleanup)
+	}, cleanup, "")
 	if err != nil {
 		cleanupErr := cleanup(ctx)
 		out.Reset = cleanupErr == nil
@@ -140,6 +143,10 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	}
 	proxy := ProxyName(tc.taskID)
 	env := mcpContainerEnv(proxy)
+	if len(b.cfg.ADBAllowEndpoints) > 0 {
+		socksURL := fmt.Sprintf("socks5h://%s:%d", proxy, DefaultSocksPort)
+		env = append(env, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
+	}
 	// The bridge applies only the administrator's explicit process environment.
 	containerName := mcpContainerName(tc.taskID, name)
 	id, err := b.createContainer(ctx, containerName, map[string]any{

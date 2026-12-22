@@ -84,3 +84,33 @@ func TestDelayedIntentCannotBeClaimedOrStarveReadyWork(t *testing.T) {
 		t.Fatalf("malformed schedule %v %v", fr, err)
 	}
 }
+
+// Only an intent that can still run keeps a task with no open goal open.
+func TestHasActiveIntentByState(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	exp, err := d.CreateExploration("active intent states", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, exp)
+	s := d.Exploration(exp)
+	id, err := s.AddIntent(map[string]any{"summary": "probe"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for state, want := range map[string]bool{
+		"open": true, "running": true, "paused": true,
+		"done": false, "blocked": false, "exhausted": false, "stopped": false, StateIntentDeleted: false,
+	} {
+		if _, err := d.Exec(`UPDATE exploration_nodes SET state=$1 WHERE id=$2`, state, id); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.HasActiveIntent(); err != nil || got != want {
+			t.Errorf("state %s: active=%v err=%v, want %v", state, got, err, want)
+		}
+	}
+}

@@ -48,14 +48,15 @@
 
   function extractApiUrlsFromText(text) {
     if (!CONFIG.extractUrlsFromResponse || !text) return;
-    const re = /["'](\/(?:api|apis|v\d+|dev|internal|graphql)[^"'`\\s]*)["'`]/gi;
+    const re = /(["'])(\/(?:api|apis|v\d+|dev|internal|graphql)(?:(?!\1)[^\\\s])*)\1|`(\/(?:api|apis|v\d+|dev|internal|graphql)(?:(?!\$\{)[^`\\\s])*)`/gi;
     let m;
     while ((m = re.exec(text))) {
-      const p = m[1].split('?')[0];
+      const p = (m[2] || m[3]).split('?')[0];
       window.__API_RECON_LOG__.add('GET ' + p);
     }
     const broad = /\/api\/[a-zA-Z0-9_./-]+/g;
     while ((m = broad.exec(text))) {
+      if (text.startsWith('${', m.index + m[0].length)) continue;
       const p = m[0].split('?')[0];
       if (!/\.(svg|png|jpg|gif|ico)$/i.test(p)) window.__API_RECON_LOG__.add('GET ' + p);
     }
@@ -189,7 +190,7 @@
   }
 
   // --- Mock helpers ---
-  const NEGATIVE_RE = /not\s*logged\s*in|not\s*authorized|authorized|not\s*login|unauthorized|forbidden/i;
+  const NEGATIVE_RE = /not[\s_-]*logged[\s_-]*in|(?:^|[^a-z0-9])no[\s_-]+longer[\s_-]+authorized(?:$|[^a-z0-9])|(?:^|[^a-z0-9])not(?![\s_-]+(?:only|just(?![\s_-]+yet(?![\s_-]+another)))(?:$|[^a-z0-9]))(?:[\s_-]+[a-z0-9]+){0,3}[\s_-]*authorized(?:$|[^a-z0-9])|not[\s_-]*login|unauthorized|forbidden/i;
   const tier = CONFIG.mockTier || 'L1+L2';
 
   function patchJsonBody(text) {

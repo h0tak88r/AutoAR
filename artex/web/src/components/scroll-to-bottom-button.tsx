@@ -9,6 +9,8 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_BOTTOM_THRESHOLD = 60;
+// A requested scroll should reach the end. Allow for fractional scrollTop against rounded heights.
+const SCROLL_END_TOLERANCE = 1;
 
 export interface ScrollMetrics {
   scrollTop: number;
@@ -25,6 +27,18 @@ export interface StickyScrollTracker {
 export function isViewportAtBottom(el: ScrollMetrics, threshold = DEFAULT_BOTTOM_THRESHOLD): boolean {
   if (el.clientHeight <= 0) return true;
   return el.scrollTop + el.clientHeight >= el.scrollHeight - threshold;
+}
+
+export function scrollTopAfterPrepend(
+  current: ScrollMetrics,
+  previous: Pick<ScrollMetrics, "scrollTop" | "scrollHeight">,
+  jumped: boolean,
+): number | null {
+  const added = current.scrollHeight - previous.scrollHeight;
+  if (!jumped) return previous.scrollTop + added;
+  // A newer jump supersedes the saved row. Only compensate if the browser left us at the old end.
+  const oldEnd = previous.scrollHeight - current.clientHeight;
+  return added > 0 && Math.abs(current.scrollTop - oldEnd) <= SCROLL_END_TOLERANCE ? oldEnd + added : null;
 }
 
 export function scrollViewportToBottom(
@@ -52,7 +66,7 @@ export function stepStickyScrollOnScroll(
         showButton: !atBottom,
       };
     }
-    if (atBottom) {
+    if (isViewportAtBottom(metrics, SCROLL_END_TOLERANCE)) {
       return {
         next: { atBottom: true, scrollingToBottom: false, lastScrollTop: metrics.scrollTop },
         showButton: false,
@@ -77,7 +91,7 @@ export interface UseStickyBottomScrollOptions {
   autoScroll?: boolean;
   suppressAutoScroll?: boolean;
   ignoreScroll?: () => boolean;
-  onScroll?: (viewport: HTMLElement) => void;
+  onScroll?: (viewport: HTMLElement, restoreAfterPrepend: () => void) => void;
   threshold?: number;
 }
 
@@ -99,27 +113,27 @@ export function useStickyBottomScroll({
     scrollingToBottom: false,
     lastScrollTop: 0,
   });
-  const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cleanupJumpRef = React.useRef<(() => void) | null>(null);
+  const jumpVersion = React.useRef(0);
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
 
-  const clearScrollTimer = React.useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+  const clearJump = React.useCallback(() => {
+    cleanupJumpRef.current?.();
+    cleanupJumpRef.current = null;
   }, []);
 
-  React.useEffect(() => clearScrollTimer, [clearScrollTimer]);
+  React.useEffect(() => clearJump, [clearJump]);
 
   const resetToBottom = React.useCallback(() => {
-    clearScrollTimer();
+    jumpVersion.current++;
+    clearJump();
     const vp = getViewport();
     if (!vp) return;
     scrollViewportToBottom(vp, "instant");
     atBottomRef.current = true;
     trackerRef.current = { atBottom: true, scrollingToBottom: false, lastScrollTop: vp.scrollTop };
     setShowScrollToBottom(false);
-  }, [atBottomRef, clearScrollTimer, getViewport]);
+  }, [atBottomRef, clearJump, getViewport]);
 
   const syncBottom = React.useCallback(() => {
     const vp = getViewport();
@@ -148,16 +162,20 @@ export function useStickyBottomScroll({
     }
     const vp = getViewport();
     if (!vp) return;
-    clearScrollTimer();
+    jumpVersion.current++;
+    clearJump();
     atBottomRef.current = true;
     trackerRef.current = { atBottom: true, scrollingToBottom: true, lastScrollTop: vp.scrollTop };
     setShowScrollToBottom(false);
+    // Native anchoring can move the viewport back during a prepend and look like an upward gesture.
+    const anchor = vp.style.overflowAnchor;
+    vp.style.overflowAnchor = "none";
     scrollViewportToBottom(vp, "smooth");
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null;
+    const timer = setTimeout(() => {
+      clearJump();
       const current = getViewport();
       if (!current) return;
-      if (trackerRef.current.scrollingToBottom && !isViewportAtBottom(current, threshold)) {
+      if (trackerRef.current.scrollingToBottom && !isViewportAtBottom(current, SCROLL_END_TOLERANCE)) {
         scrollViewportToBottom(current, "instant");
       }
       const atBottom = isViewportAtBottom(current, threshold);
@@ -165,29 +183,42 @@ export function useStickyBottomScroll({
       trackerRef.current = { atBottom, scrollingToBottom: false, lastScrollTop: current.scrollTop };
       setShowScrollToBottom(!atBottom);
     }, 900);
-  }, [atBottomRef, clearScrollTimer, getViewport, resetToBottom, threshold]);
+    cleanupJumpRef.current = () => {
+      clearTimeout(timer);
+      vp.style.overflowAnchor = anchor;
+    };
+  }, [atBottomRef, clearJump, getViewport, resetToBottom, threshold]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: rebindKey reattaches listeners when the scrollable pane switches sessions/conversations.
   React.useEffect(() => {
     const vp = getViewport();
     if (!vp) return;
     const handleScroll = () => {
-      if (!ignoreScroll?.()) {
+      // Track an explicit jump even while passive scroll events are ignored, so scrolling up cancels it.
+      if (trackerRef.current.scrollingToBottom || !ignoreScroll?.()) {
         const result = stepStickyScrollOnScroll(
           { ...trackerRef.current, atBottom: atBottomRef.current },
           vp,
           threshold,
         );
-        if (!result.next.scrollingToBottom) clearScrollTimer();
+        if (!result.next.scrollingToBottom) clearJump();
         trackerRef.current = result.next;
         atBottomRef.current = result.next.atBottom;
         setShowScrollToBottom(result.showButton);
       }
-      onScroll?.(vp);
+      if (onScroll && !trackerRef.current.scrollingToBottom) {
+        const previous = { scrollTop: vp.scrollTop, scrollHeight: vp.scrollHeight };
+        const version = jumpVersion.current;
+        onScroll(vp, () => {
+          if (getViewport() !== vp || trackerRef.current.scrollingToBottom) return;
+          const top = scrollTopAfterPrepend(vp, previous, jumpVersion.current !== version);
+          if (top !== null) vp.scrollTop = top;
+        });
+      }
     };
     vp.addEventListener("scroll", handleScroll, { passive: true });
     return () => vp.removeEventListener("scroll", handleScroll);
-  }, [atBottomRef, clearScrollTimer, getViewport, ignoreScroll, onScroll, rebindKey, threshold]);
+  }, [atBottomRef, clearJump, getViewport, ignoreScroll, onScroll, rebindKey, threshold]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: rebindKey reattaches ResizeObserver when switching sessions/conversations.
   React.useEffect(() => {

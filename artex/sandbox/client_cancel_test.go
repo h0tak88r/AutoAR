@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -41,8 +42,8 @@ func TestClientCancellationIsNotRunnerUnavailable(t *testing.T) {
 					}()
 				}
 				_, err := NewClient(srv.URL, "").Exec(ctx, "1", ExecRequest{Argv: []string{"true"}})
-				if !errors.Is(err, want) || IsUnavailable(err) {
-					t.Fatalf("Exec error = %v, want %v without unavailability", err, want)
+				if !errors.Is(err, want) || !errors.Is(err, ErrRunnerCanceled) || IsUnavailable(err) {
+					t.Fatalf("Exec error = %v, want %v and ErrRunnerCanceled without unavailability", err, want)
 				}
 			})
 		}
@@ -57,6 +58,21 @@ type failedRunnerBody struct{}
 
 func (failedRunnerBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 func (failedRunnerBody) Close() error             { return nil }
+
+// A retryable failure that ends while the retry wait watches the context is a
+// run cancellation too, not a runner outage (#1295).
+func TestClientRetryWaitCancellationIsNotRunnerUnavailable(t *testing.T) {
+	c := NewClient("http://runner.invalid", "")
+	c.http.Transport = cancelTestTransport(func(*http.Request) (*http.Response, error) {
+		return nil, &net.OpError{Op: "dial", Err: errors.New("connect: connection refused")}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := c.Exec(ctx, "1", ExecRequest{Argv: []string{"true"}})
+	if !errors.Is(err, ErrRunnerCanceled) || !errors.Is(err, context.DeadlineExceeded) || IsUnavailable(err) {
+		t.Fatalf("Exec error = %v, want ErrRunnerCanceled and deadline without unavailability", err)
+	}
+}
 
 func TestClientLiveContextFailuresRemainUnavailable(t *testing.T) {
 	for _, stage := range []string{"transport", "body", "http"} {

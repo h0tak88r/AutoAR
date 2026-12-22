@@ -155,7 +155,7 @@ func TestSharedBrowserOptInDefaultOff(t *testing.T) {
 		t.Fatalf("status HTTP %d", w.Code)
 	}
 	var st SharedBrowserStatus
-	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || st.Enabled || st.Running {
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || st.Enabled || st.Headed || st.Running {
 		t.Fatalf("unexpected default status: %+v err=%v", st, err)
 	}
 	w2 := httptest.NewRecorder()
@@ -200,7 +200,7 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 		t.Fatal("missing CA file must return an error")
 	}
 
-	args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:8788", spki, "linux")
+	args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:8788", spki, "linux", false)
 	hasPipe := false
 	hasSPKI := false
 	for _, a := range args {
@@ -225,6 +225,70 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 	}
 	if !hasSPKI {
 		t.Fatalf("expected --ignore-certificate-errors-spki-list=%s, got %v", spki, args)
+	}
+}
+
+// TestSharedBrowserHeadedMode verifies the opt-in headed launch: headless is
+// the default, headed omits only --headless=new, an empty DISPLAY fails fast,
+// and Status reports the configured mode for the web UI.
+func TestSharedBrowserHeadedMode(t *testing.T) {
+	profile := "/data/browser-profiles/task-7"
+	headless := sharedBrowserArgs(profile, "http://127.0.0.1:8788", "spki", "linux", false)
+	headed := sharedBrowserArgs(profile, "http://127.0.0.1:8788", "spki", "linux", true)
+	has := func(args []string, want string) bool {
+		for _, a := range args {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(headless, "--headless=new") {
+		t.Fatalf("default mode must stay headless: %v", headless)
+	}
+	if has(headed, "--headless=new") {
+		t.Fatalf("headed mode must not pass --headless=new: %v", headed)
+	}
+	for _, want := range []string{"--remote-debugging-pipe", "--user-data-dir=" + profile, "--no-sandbox", "about:blank"} {
+		if !has(headed, want) {
+			t.Fatalf("headed args missing %q: %v", want, headed)
+		}
+	}
+	for _, a := range headed {
+		if a == "--ignore-certificate-errors" || strings.Contains(a, "AutomationControlled") || strings.HasPrefix(a, "--user-agent") {
+			t.Fatalf("headed mode must keep hardening flags intact: %v", headed)
+		}
+	}
+
+	t.Setenv("DISPLAY", "")
+	b := newSharedBrowser(context.Background(), sharedBrowserConfig{ProfileDir: t.TempDir(), Headed: true})
+	if err := b.requireHeadedDisplay(); err == nil || !strings.Contains(err.Error(), "DISPLAY") {
+		t.Fatalf("headed mode without DISPLAY must fail with a clear error, got %v", err)
+	}
+	if err := b.Ensure(context.Background(), "operator", "", "", ""); err == nil || !strings.Contains(err.Error(), "DISPLAY") {
+		t.Fatalf("Ensure must fail fast without DISPLAY, got %v", err)
+	}
+	st := b.Status()
+	if !st.Headed || st.Running || !strings.Contains(st.Error, "DISPLAY") {
+		t.Fatalf("unexpected headed status after fail-fast: %+v", st)
+	}
+	if err := b.requireHeadedDisplay(); err == nil {
+		t.Fatal("headed mode must still fail while DISPLAY is empty")
+	}
+	t.Setenv("DISPLAY", ":99")
+	if err := b.requireHeadedDisplay(); err != nil {
+		t.Fatalf("headed mode with DISPLAY set: %v", err)
+	}
+
+	headlessCfg := newSharedBrowser(context.Background(), sharedBrowserConfig{ProfileDir: t.TempDir()})
+	if err := headlessCfg.requireHeadedDisplay(); err != nil {
+		t.Fatalf("default headless mode must not require DISPLAY: %v", err)
+	}
+	if fakeRunning().Status().Headed {
+		t.Fatal("default status must report headless")
+	}
+	if !fakeRunningWithConfig(sharedBrowserConfig{Headed: true}).Status().Headed {
+		t.Fatal("Status must report configured headed mode")
 	}
 }
 
@@ -294,9 +358,13 @@ func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
 			if json.Unmarshal(raw, &req) != nil {
 				continue
 			}
+			result := map[string]any{"echo": req.Method}
+			if req.Method == "Target.attachToBrowserTarget" {
+				result["sessionId"] = "browser"
+			}
 			resp, _ := json.Marshal(map[string]any{
 				"id":     req.ID,
-				"result": map[string]any{"echo": req.Method},
+				"result": result,
 			})
 			if err := tr.WriteMessage(resp); err != nil {
 				return

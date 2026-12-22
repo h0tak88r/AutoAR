@@ -352,7 +352,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
 			var callerID int64
+			turbo := true
 			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+				if scope.Turbo != nil {
+					turbo = scope.Turbo()
+				}
 				if id, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && id > 0 {
 					callerID = id
 				}
@@ -380,7 +384,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
-				Turbo:                true,
+				Turbo:                turbo,
 				TurboChangedBy:       "system",
 			})
 			if err != nil {
@@ -881,66 +885,75 @@ func (s *Server) reseedAutoPrompt() {
 	log.Printf("[prompts] auto prompt: appended a new default version (explicit dispatch rules, one-time)")
 }
 
-// reseedPlannerPrompt refreshes the planner prompt to [the current code default] — the default body was slimmed down and "restraint" demoted to
-// dedup-only, adding "depth over coverage" and the "hard floor: with unmet goals and no running intents, output is mandatory", and bounding the re-check of negative conclusions.
-// Bump the flag below (currently v2) whenever the default changes materially so existing old DBs refresh once more. SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management
-// [appends a new version] and switches to it (ResetPromptToDefault); old versions stay in history, and users who customized can recover from the version record.
-// settings flag guard → done only once. Fresh DBs need nothing (SeedPromptIfEmpty already seeds the latest default). Structurally identical to
-// reseedGoalsPrompt.
-func (s *Server) reseedPlannerPrompt() {
-	const flag = "planner_prompt_compact_realistic_v2"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("planner")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
-	}
-	tmpl := agent.BuiltinPromptSeeds()["planner"]
-	if tmpl == "" {
-		return
-	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
-		return
-	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh planner prompt to the new default: %v", err)
-		return
-	}
-	log.Printf("[prompts] planner prompt: appended a new default version (slimmed rework + restraint demoted to dedup + depth-first + bounded negative re-checks, one-time)")
+// promptReseedStore is the subset of *db.DB used by the default-prompt
+// refresh helpers, kept as an interface so the versioned refresh logic can be
+// unit tested without PostgreSQL.
+type promptReseedStore interface {
+	GetSetting(key string) (value string, ok bool, err error)
+	SetSetting(key, value string) error
+	GetAgentByKey(key string) (*db.Agent, error)
+	CurrentPrompt(agentID int64) (string, error)
+	ResetPromptToDefault(agentID int64, tmpl string) (int, error)
 }
 
-// reseedWorkerPrompt refreshes the worker prompt to [the current code default] — the record_fact section of the default body dropped the whole "for negative conclusions,
-// write observations + tentative readings" sentence and decoupled confidence (observed/inferred) from "whether this intent's options are exhausted" (these easily mislead the planner),
-// and tightened per-item facts arrays to the rare exception of "fully independent of each other, impossible to merge". v5: evidence quotes output lines only
-// and the command goes in detail, matching the provenance check. Bump the flag so existing old DBs refresh once more.
-// SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management [appends a new version] and switches to it; old versions stay in history and can be recovered.
-// settings flag guard → done only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
-func (s *Server) reseedWorkerPrompt() {
-	const flag = "worker_prompt_compact_v5"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+const (
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v6"
+	workerPromptReseedFlag  = "worker_prompt_compact_v9"
+)
+
+// reseedPromptDefault appends the current code default as a new prompt version
+// once per flag when the stored prompt differs. Fresh DBs seed the latest
+// default directly and need no duplicate version.
+func reseedPromptDefault(pg promptReseedStore, agentKey, flag, logFailure, logSuccess string) {
+	if pg == nil {
 		return
 	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("worker")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
+	if v, _, _ := pg.GetSetting(flag); v == "true" {
+		return
 	}
-	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	a, err := pg.GetAgentByKey(agentKey)
+	if err != nil {
+		return
+	}
+	if a == nil {
+		_ = pg.SetSetting(flag, "true")
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()[agentKey]
 	if tmpl == "" {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+	if cur, err := pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh worker prompt to the new default: %v", err)
+	if _, err := pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf(logFailure, err)
 		return
 	}
-	log.Printf("[prompts] worker prompt: appended a new default version (evidence quotes output lines only, the command goes in detail, one-time)")
+	_ = pg.SetSetting(flag, "true")
+	log.Print(logSuccess)
+}
+
+// reseedPlannerPrompt refreshes the planner prompt to the current code default,
+// adding the wire-tool RaceHTTP guidance (never re-dispatch a FALSIFIED_CLAIMS
+// hypothesis without new evidence, prioritize OBSERVED_DELTAS and
+// ADJACENT_PIVOTS). Bump the flag whenever the default changes materially.
+func (s *Server) reseedPlannerPrompt() {
+	reseedPromptDefault(s.m.pg, "planner", plannerPromptReseedFlag,
+		"[prompts] failed to refresh planner prompt to the new default: %v",
+		"[prompts] planner prompt: appended a new default version (wire tools / RaceHTTP guidance, one-time)")
+}
+
+// reseedWorkerPrompt refreshes the worker prompt to the current code default,
+// adding the RaceHTTP concurrency rule, falsification-first, mutation-budget, mandatory-oracle, and
+// structured-identifier discipline. Bump the flag whenever the default changes
+// materially.
+func (s *Server) reseedWorkerPrompt() {
+	reseedPromptDefault(s.m.pg, "worker", workerPromptReseedFlag,
+		"[prompts] failed to refresh worker prompt to the new default: %v",
+		"[prompts] worker prompt: appended a new default version (RaceHTTP / falsification-first discipline, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.

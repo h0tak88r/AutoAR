@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -65,6 +67,62 @@ func parseDNSList(v string) []string {
 	return out
 }
 
+func validExtraHostName(host string) bool {
+	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
+		return false
+	}
+	lower := strings.ToLower(host)
+	if lower == "artex" || lower == "artex-runner" || lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
+		strings.HasPrefix(lower, "artex-proxy-") || strings.HasPrefix(lower, "artex-egress-") ||
+		strings.HasPrefix(lower, "artex-worker-") || strings.HasPrefix(lower, "artex-mcp-") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validExtraHostAddress(address string) bool {
+	if address == "host-gateway" {
+		return true
+	}
+	addr, err := netip.ParseAddr(address)
+	return err == nil && addr.Zone() == "" && !sandbox.IsNeverAllowedIP(addr)
+}
+
+func parseExtraHosts(v, captureUpstream string) []string {
+	captureHost := ""
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(captureUpstream)); err == nil {
+		captureHost = strings.TrimSuffix(host, ".")
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		host, address, ok := strings.Cut(f, ":")
+		if !ok || !validExtraHostName(host) || strings.EqualFold(host, captureHost) || !validExtraHostAddress(address) {
+			log.Printf("[runner] ARTEX_TASK_EXTRA_HOSTS: ignoring invalid or reserved entry %q", f)
+			continue
+		}
+		key := strings.ToLower(host)
+		if _, exists := seen[key]; exists {
+			log.Printf("[runner] ARTEX_TASK_EXTRA_HOSTS: ignoring duplicate hostname entry %q", f)
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, f)
+	}
+	return out
+}
+
 // envBool reads a boolean env var: 1, true, on or yes (any case) is true.
 func envBool(k string) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
@@ -83,9 +141,30 @@ func envInt(k string) int {
 	return n
 }
 
+// logLandlockState reports the configured mode and runner ABI at startup.
+// Workers may use a different kernel or runtime. Only the worker's wrapper
+// can confirm whether the complete policy was applied.
+func logLandlockState(mode string) {
+	abi := landlock.ABI()
+	log.Printf("[runner] %s=%s configured for worker commands; this runner host reports Landlock ABI %d", sandbox.EnvLandlockMode, mode, abi)
+	if abi >= 1 || mode == sandbox.LandlockOff {
+		return
+	}
+	if mode == sandbox.LandlockRequired {
+		log.Printf("[runner] required mode refuses to run a command it cannot confine (exit 126); whether that happens depends on each worker's own kernel or runtime")
+		return
+	}
+	log.Printf("[runner] with ABI 0 on this host, a worker that cannot enforce the policy runs the command unconfined and warns on stderr; set %s=required to fail closed instead", sandbox.EnvLandlockMode)
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
+	landlockMode, err := sandbox.ParseLandlockMode(os.Getenv(sandbox.EnvLandlockMode))
+	if err != nil {
+		return nil, err
+	}
+	logLandlockState(landlockMode)
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	keysRoot := envOr(sandbox.EnvKeysRoot, sandbox.DefaultKeysRoot)
@@ -102,8 +181,22 @@ func buildBackend() (sandbox.Backend, error) {
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
-		log.Printf("[runner] backend=docker socket=%s", sock)
+		adbEndpoints, droppedADB := sandbox.ParseADBAllowEndpoints(os.Getenv("ARTEX_ADB_ENDPOINTS"))
+		if len(droppedADB) > 0 {
+			log.Printf("[runner] ignoring invalid ARTEX_ADB_ENDPOINTS entries: %s", strings.Join(droppedADB, ","))
+		}
+		adbSerial := strings.TrimSpace(os.Getenv(sandbox.EnvADBSerial))
+		if adbSerial != "" && !sandbox.ValidADBSerial(adbSerial) {
+			log.Printf("[runner] ignoring invalid %s: expected one device serial", sandbox.EnvADBSerial)
+			adbSerial = ""
+		}
+		if len(adbEndpoints) > 0 && adbSerial == "" {
+			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
+		}
+		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			Landlock:          landlockMode,
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
 			WorkerImage:       workerImage,
@@ -117,11 +210,14 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+			TaskExtraHosts:    parseExtraHosts(os.Getenv("ARTEX_TASK_EXTRA_HOSTS"), captureUpstream),
 			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
-			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
+			CaptureUpstream:   captureUpstream,
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
 			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
+			ADBAllowEndpoints: adbEndpoints,
+			ADBSerial:         adbSerial,
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
@@ -130,6 +226,7 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
+		cfg.Landlock = landlockMode
 		b, err := sandbox.NewKubernetesBackend(cfg)
 		if err != nil {
 			return nil, err
@@ -141,10 +238,23 @@ func buildBackend() (sandbox.Backend, error) {
 	}
 }
 
-func main() {
+// runnerToken reads ARTEX_RUNNER_TOKEN. The runner does not start without a
+// token, nor with one that nothing expanded (sandbox.CheckRunnerToken).
+func runnerToken() (string, error) {
 	token := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
 	if token == "" {
-		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
+		return "", fmt.Errorf("%s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
+	}
+	if err := sandbox.CheckRunnerToken(token); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func main() {
+	token, err := runnerToken()
+	if err != nil {
+		log.Fatalf("[runner] %v", err)
 	}
 	addr := envOr("ARTEX_RUNNER_ADDR", sandbox.DefaultRunnerAddr)
 	backend, err := buildBackend()

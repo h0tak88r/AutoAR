@@ -6,8 +6,8 @@ A task closes its goals by proof: `prove_goal` accepts a finding or a fact only 
 
 | Check | Why | Where |
 |---|---|---|
-| **Traffic capture on** | `prove_goal` closes a goal with an HTTP finding only when verified captured traffic is bound to it. Capture is off by default. | System Settings, `traffic_capture` |
-| **Agent Auto Traffic Binding on** | With it off, the agent never sees the binding tool or the traffic fields of `report_finding`, so a web finding cannot get the bound traffic the proof needs. It is off by default ([vulnerability-traffic-evidence.md](vulnerability-traffic-evidence.md)) and costs extra tokens. | System Settings, `agent_traffic_binding` |
+| **Traffic capture on** | `prove_goal` closes a goal with an HTTP finding only when verified captured traffic is bound to it. Capture is on by default; check that it was not turned off. | System Settings, `traffic_capture` |
+| **Agent Auto Traffic Binding on** | With it off, the agent never sees the binding tool or the traffic fields of `report_finding`, so a web finding cannot get the bound traffic the proof needs. It is on by default ([vulnerability-traffic-evidence.md](vulnerability-traffic-evidence.md)) and costs extra tokens. | System Settings, `agent_traffic_binding` |
 | **Context window set on the model profile** | A profile left at `context_window_k = 0` is treated as a 200K window for compaction (`defaultWindowK` in `agent/provider.go`). A model served with 128K or less overflows before compaction starts. Set it a little below the served window, for example 120 for 128K. | LLM Configuration, the profile's context window |
 | **Enough parallel slots on the model server** | In our runs ARTEX made about as many concurrent model calls as workers plus three. With fewer parallel slots on the server, calls queue and intents run into their time limit. We served 2 workers with 5 slots. | Your model server (for example llama-server `--parallel`, vLLM, LM Studio) |
 

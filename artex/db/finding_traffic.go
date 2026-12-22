@@ -423,6 +423,7 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	// ("High" -> "high"): the severity counters and the min_severity filter of
 	// the notification channels compare it exactly.
 	in.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
+	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)

@@ -30,6 +30,7 @@ import (
 
 	arv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	nodev1 "k8s.io/api/node/v1"
@@ -185,6 +186,13 @@ type checker struct {
 		Postgres struct {
 			Enabled *bool `json:"enabled"`
 		} `json:"postgres"`
+		Jepa struct {
+			Enabled bool `json:"enabled"`
+			Weights struct {
+				URL    string `json:"url"`
+				SHA256 string `json:"sha256"`
+			} `json:"weights"`
+		} `json:"jepa"`
 		NetworkPolicy struct {
 			Enabled                                             *bool    `json:"enabled"`
 			APIServerCIDRs                                      []string `json:"apiServerCIDRs"`
@@ -1183,17 +1191,21 @@ func (c *checker) fields(reqs []recorded) {
 // rendered checks the chart's own NetworkPolicies, Role and ServiceAccounts.
 func (c *checker) rendered(docs []doc, reqs []recorded) {
 	env := runnerEnv(docs, c.ns)
-	var protected []netip.Prefix // cluster and API server CIDRs, metadata, and NAT64 forms
-	for _, s := range append(strings.Split(env["ARTEX_KUBE_CLUSTER_CIDRS"], ","),
-		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128") {
-		p := netip.MustParsePrefix(s).Masked()
-		protected = append(protected, p)
-		if p.Addr().Is4() {
-			a, v := netip.MustParseAddr("64:ff9b::").As16(), p.Addr().As4()
-			copy(a[12:], v[:])
-			protected = append(protected, netip.PrefixFrom(netip.AddrFrom16(a), 96+p.Bits()))
+	withNAT64 := func(cidrs []string) (out []netip.Prefix) { // each range, and the NAT64 form of an IPv4 one
+		for _, s := range cidrs {
+			p := netip.MustParsePrefix(s).Masked()
+			out = append(out, p)
+			if p.Addr().Is4() {
+				a, v := netip.MustParseAddr("64:ff9b::").As16(), p.Addr().As4()
+				copy(a[12:], v[:])
+				out = append(out, netip.PrefixFrom(netip.AddrFrom16(a), 96+p.Bits()))
+			}
 		}
+		return out
 	}
+	// cluster and API server CIDRs, metadata, and NAT64 forms
+	protected := withNAT64(append(strings.Split(env["ARTEX_KUBE_CLUSTER_CIDRS"], ","),
+		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128"))
 	inside := func(p, in netip.Prefix) bool { return in.Bits() <= p.Bits() && in.Contains(p.Addr()) }
 	ports := func(ps []netv1.NetworkPolicyPort) string {
 		var out []string
@@ -1223,6 +1235,12 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 		wantNP = append(wantNP, c.full+"-default-deny", c.full+"-panel")
 		if on(c.values.Postgres.Enabled) {
 			wantNP = append(wantNP, c.full+"-postgres")
+		}
+		if c.values.Jepa.Enabled {
+			wantNP = append(wantNP, c.full+"-jepa")
+			if c.values.Jepa.Weights.URL != "" {
+				wantNP = append(wantNP, c.full+"-jepa-fetch")
+			}
 		}
 	}
 	var gotNP []string
@@ -1257,6 +1275,65 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 			pg.Spec.Ingress[0].From[0].NamespaceSelector == nil && pg.Spec.Ingress[0].From[0].PodSelector != nil &&
 			fmt.Sprint(pg.Spec.Ingress[0].From[0].PodSelector.MatchLabels) == fmt.Sprint(panel.Spec.Selector.MatchLabels) &&
 			ports(pg.Spec.Ingress[0].Ports) == "TCP/5432", "rendered: PostgreSQL is reached only by the panel on 5432 and reaches nothing", "")
+	}
+	// The world model sidecar exists only with jepa.enabled, and like
+	// PostgreSQL is reached only by the panel and reaches nothing.
+	jd := find[appsv1.Deployment](docs, "Deployment", "-jepa")
+	c.result((jd != nil) == c.values.Jepa.Enabled, "rendered: the world model sidecar exactly when jepa.enabled", "")
+	if jp := find[netv1.NetworkPolicy](docs, "NetworkPolicy", "-jepa"); jp != nil {
+		panel := find[appsv1.Deployment](docs, "Deployment", "-panel")
+		c.result(both(jp) && jd != nil && selects(jp, jd.Spec.Selector) && jp.Spec.Egress == nil && len(jp.Spec.Ingress) == 1 && len(jp.Spec.Ingress[0].From) == 1 &&
+			jp.Spec.Ingress[0].From[0].NamespaceSelector == nil && jp.Spec.Ingress[0].From[0].PodSelector != nil &&
+			fmt.Sprint(jp.Spec.Ingress[0].From[0].PodSelector.MatchLabels) == fmt.Sprint(panel.Spec.Selector.MatchLabels) &&
+			ports(jp.Spec.Ingress[0].Ports) == "TCP/8790", "rendered: the world model sidecar is reached only by the panel on 8790 and reaches nothing", "")
+	}
+	// jepa.weights: a one-off Job downloads the checkpoint, in a pod of its
+	// own that is none of the sidecar's. The sidecar only waits for the file.
+	w := c.values.Jepa.Weights
+	var fetch *batchv1.Job
+	for _, d := range docs {
+		if d.Kind == "Job" && strings.HasPrefix(d.Metadata.Name, c.full+"-jepa-fetch-") {
+			fetch = new(batchv1.Job)
+			must(yaml.UnmarshalStrict(d.raw, fetch))
+		}
+	}
+	c.result((fetch != nil) == (c.values.Jepa.Enabled && w.URL != ""), "rendered: the weights download Job exactly when jepa.weights is set", "")
+	if jd != nil {
+		waits := len(jd.Spec.Template.Spec.InitContainers)
+		c.result(len(jd.Spec.Template.Spec.Containers) == 1 && (fetch == nil && waits == 0 || fetch != nil && waits == 1 &&
+			!slices.ContainsFunc(jd.Spec.Template.Spec.InitContainers[0].Command, func(s string) bool { return strings.Contains(s, "fetch_weights") })),
+			"rendered: the world model sidecar downloads nothing, it waits for the checkpoint when jepa.weights is set", "")
+	}
+	if fetch != nil {
+		spec := fetch.Spec.Template.Spec
+		ok := jd != nil && len(spec.Containers) == 1 && len(spec.InitContainers) == 0 && spec.RestartPolicy == corev1.RestartPolicyNever && !spec.HostNetwork &&
+			spec.AutomountServiceAccountToken != nil && !*spec.AutomountServiceAccountToken &&
+			spec.SecurityContext != nil && spec.SecurityContext.RunAsNonRoot != nil && *spec.SecurityContext.RunAsNonRoot &&
+			// Neither the sidecar's Deployment and Service nor its policy selects the Job's pods.
+			!labels.SelectorFromSet(jd.Spec.Selector.MatchLabels).Matches(labels.Set(fetch.Spec.Template.Labels))
+		if ok {
+			sc := spec.Containers[0].SecurityContext
+			ok = sc != nil && sc.AllowPrivilegeEscalation != nil && !*sc.AllowPrivilegeEscalation && sc.ReadOnlyRootFilesystem != nil && *sc.ReadOnlyRootFilesystem &&
+				(sc.Privileged == nil || !*sc.Privileged) && sc.Capabilities != nil && len(sc.Capabilities.Add) == 0 && slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"})
+		}
+		c.result(ok, "rendered: the weights download runs unprivileged, without a ServiceAccount token, in a pod the sidecar's selector does not match", "")
+		c.result(len(spec.Containers) == 1 && strings.HasPrefix(w.URL, "https://") &&
+			slices.Equal(spec.Containers[0].Args, []string{"--url", w.URL, "--sha256", w.SHA256, "--out", "/data/jepa/model.safetensors"}),
+			"rendered: the weights download gets the https URL and the SHA-256 of jepa.weights", "")
+		// The sidecar waits for the file with the checkpoint claim mounted while
+		// the Job writes it, and that claim may be ReadWriteOnce: both pods are
+		// held on one node, the panel's.
+		panelLabels := fmt.Sprint(find[appsv1.Deployment](docs, "Deployment", "-panel").Spec.Selector.MatchLabels)
+		onPanelNode := func(a *corev1.Affinity) bool {
+			if a == nil || a.PodAffinity == nil || len(a.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution) != 1 {
+				return false
+			}
+			t := a.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0]
+			return t.TopologyKey == "kubernetes.io/hostname" && len(t.Namespaces) == 0 && t.NamespaceSelector == nil &&
+				t.LabelSelector != nil && len(t.LabelSelector.MatchExpressions) == 0 && fmt.Sprint(t.LabelSelector.MatchLabels) == panelLabels
+		}
+		c.result(jd != nil && onPanelNode(spec.Affinity) && onPanelNode(jd.Spec.Template.Spec.Affinity),
+			"rendered: the weights download and the sidecar run on the panel's node, where a ReadWriteOnce checkpoint claim serves both", "")
 	}
 
 	// The runner: from the panel on 8789; to apiServerCIDRs on 443 and 6443.
@@ -1331,7 +1408,11 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	}
 	c.result(len(diff) == 0 && bindings == 1 && bound, "rendered: the runner's Role grants exactly the calls the backend makes", strings.Join(diff, ", "))
 
-	for _, comp := range []string{"panel", "postgres", "task"} {
+	comps := []string{"panel", "postgres", "task"}
+	if c.values.Jepa.Enabled {
+		comps = append(comps, "jepa")
+	}
+	for _, comp := range comps {
 		sa := find[corev1.ServiceAccount](docs, "ServiceAccount", "-"+comp)
 		var spec *corev1.PodSpec
 		if d := find[appsv1.Deployment](docs, "Deployment", "-"+comp); d != nil {
@@ -1378,12 +1459,16 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	}
 	c.result(both(pn) && selects(pn, panel.Spec.Selector) && slices.Equal(got, want), "rendered: the panel is reached only on 8787 from panelIngressFrom and on 8788 from recordingProxyFrom", strings.Join(got, "; "))
 	// Its egress besides the address blocks: the DNS pods the task proxies
-	// reach, PostgreSQL on 5432, the runner on 8789 and panelEgressTo.
+	// reach, PostgreSQL on 5432, the runner on 8789, panelEgressTo and, with
+	// jepa.enabled, the world model sidecar on 8790.
 	dns := dnsRule(c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy))
 	want = []string{rule(ports(dns.Ports), dns.To), rule("", vn.PanelEgressTo),
 		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}})}
 	if pg := find[appsv1.StatefulSet](docs, "StatefulSet", "-postgres"); pg != nil {
 		want = append(want, rule("TCP/5432", []netv1.NetworkPolicyPeer{{PodSelector: pg.Spec.Selector}}))
+	}
+	if c.values.Jepa.Enabled && jd != nil {
+		want = append(want, rule("TCP/8790", []netv1.NetworkPolicyPeer{{PodSelector: jd.Spec.Selector}}))
 	}
 	got = nil
 	for _, r := range pn.Spec.Egress {
@@ -1419,4 +1504,77 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	}
 	c.result(len(open) == 0, "rendered: the panel reaches no metadata, cluster or API server address, nor their NAT64 forms", strings.Join(open, ", "))
 	c.result(public["0.0.0.0/0"] && public["::/0"], "rendered: the panel reaches public IPv4 and IPv6 addresses on every port", "")
+
+	// jepa.weights: the policy of the download Job selects its pods and no
+	// workload of the release, the sidecar included, and admits nothing in.
+	// Out: the DNS pods, and TCP 443 on public addresses only.
+	fp := find[netv1.NetworkPolicy](docs, "NetworkPolicy", "-jepa-fetch")
+	if fp == nil || fetch == nil {
+		return
+	}
+	pod, sel := labels.Set(fetch.Spec.Template.Labels), labels.SelectorFromSet(fp.Spec.PodSelector.MatchLabels)
+	rd := find[netv1.NetworkPolicy](docs, "NetworkPolicy", c.full+"-default-deny")
+	ok = both(fp) && fp.Spec.Ingress == nil && len(fp.Spec.PodSelector.MatchLabels) > 0 && len(fp.Spec.PodSelector.MatchExpressions) == 0 && sel.Matches(pod) &&
+		rd != nil && labels.SelectorFromSet(rd.Spec.PodSelector.MatchLabels).Matches(pod)
+	for _, d := range docs {
+		if ok && (d.Kind == "Deployment" || d.Kind == "StatefulSet") {
+			wl := &appsv1.Deployment{} // a StatefulSet has its pod template at the same path
+			must(yaml.Unmarshal(d.raw, wl))
+			ok = !sel.Matches(labels.Set(wl.Spec.Template.Labels))
+		}
+	}
+	c.result(ok, "rendered: the weights download policy selects the Job's pods only, under the release default-deny, and admits nothing in", "")
+	// Unlike the panel's, its blocks leave no private address open. Besides
+	// the protected ranges they except what the internet rule of a task's
+	// egress proxy excepts (the backend's own list, sandbox.proxyDeniedCIDRs
+	// included), the private, shared and loopback ranges named here whatever
+	// that list becomes, the unique local IPv6 addresses, the NAT64 form of
+	// each IPv4 range, and the whole local-use NAT64 prefix, where a private
+	// address may stand under a form the chart does not know.
+	private := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "::1/128", "fc00::/7", "64:ff9b:1::/48"}
+	for _, r := range c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy).Spec.Egress {
+		for _, p := range r.To {
+			if p.IPBlock != nil && p.IPBlock.CIDR == "0.0.0.0/0" {
+				private = append(private, p.IPBlock.Except...)
+			}
+		}
+	}
+	closed := append(slices.Clone(protected), withNAT64(private)...)
+	// A public IPv4 address, a public IPv6 one, and the first through NAT64.
+	reach := map[string]bool{"8.8.8.8/32": false, "2001:4860:4860::8888/128": false, "64:ff9b::808:808/128": false}
+	got, open = nil, nil
+	blocks := 0
+	for _, r := range fp.Spec.Egress {
+		if ports(r.Ports) != "TCP/443" || len(r.To) == 0 || slices.ContainsFunc(r.To, func(p netv1.NetworkPolicyPeer) bool { return p.IPBlock == nil }) {
+			got = append(got, rule(ports(r.Ports), r.To))
+			continue
+		}
+		blocks++
+		for _, p := range r.To {
+			b := netip.MustParsePrefix(p.IPBlock.CIDR)
+			excepted := func(n netip.Prefix) bool {
+				return slices.ContainsFunc(p.IPBlock.Except, func(e string) bool { return inside(n, netip.MustParsePrefix(e)) })
+			}
+			for _, n := range closed {
+				if inside(b, n) || inside(n, b) && !excepted(n) {
+					open = append(open, b.String()+" opens "+n.String())
+				}
+			}
+			for a := range reach {
+				if n := netip.MustParsePrefix(a); inside(n, b) && !excepted(n) {
+					reach[a] = true
+				}
+			}
+		}
+	}
+	c.result(blocks == 1 && slices.Equal(got, []string{rule(ports(dns.Ports), dns.To)}) && len(open) == 0,
+		"rendered: the weights download reaches only DNS, and TCP 443 on no private, loopback, metadata, cluster or API server address, nor their NAT64 forms", strings.Join(append(got, open...), "; "))
+	var missed []string
+	for a, ok := range reach {
+		if !ok {
+			missed = append(missed, a)
+		}
+	}
+	slices.Sort(missed)
+	c.result(len(missed) == 0, "rendered: the weights download still reaches public IPv4 and IPv6 addresses on TCP 443, and public IPv4 through NAT64", strings.Join(missed, ", "))
 }

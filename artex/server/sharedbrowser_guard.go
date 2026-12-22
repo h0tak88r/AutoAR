@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -158,6 +159,21 @@ func sanitizeProfileScope(in string) string {
 	return out
 }
 
+func blockedSharedBrowserTool(name string) bool {
+	if i := strings.LastIndex(name, "__"); i >= 0 {
+		name = name[i+2:]
+	}
+	switch name {
+	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop":
+		return true
+	}
+	return false
+}
+
+func filterSharedBrowserTools(tools []actool.CoreTool) []actool.CoreTool {
+	return slices.DeleteFunc(tools, func(t actool.CoreTool) bool { return blockedSharedBrowserTool(t.Name()) })
+}
+
 // sharedBrowserTool wraps one browser MCP tool with the shared-browser gate:
 // operator control, the one-run-at-a-time lease, and the CAPTCHA handoff.
 type sharedBrowserTool struct {
@@ -168,6 +184,9 @@ type sharedBrowserTool struct {
 }
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if blockedSharedBrowserTool(t.Name()) {
+		return actool.Errorf("tool is disabled for the shared browser"), nil
+	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
@@ -265,11 +284,21 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 	proxy, caCertPath := browserMCPProxy(args, jsonStrMap(m.Env))
 	scope := browserProfileScope(ri)
 	if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
+		if b.cfg.Headed {
+			// Explicit headed mode must not silently run the stock private
+			// headless browser when the shared display/browser is unavailable.
+			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
+			return nil, false, nil
+		}
 		logSharedBrowserFallback(err)
 		return m, false, nil
 	}
 	endpoint, revoke, err := b.IssueMCPEndpoint(holder)
 	if err != nil {
+		if b.cfg.Headed {
+			logExecOnce("[browser] shared browser unavailable in headed mode, browser tools disabled: %v", err)
+			return nil, false, nil
+		}
 		logSharedBrowserFallback(err)
 		return m, false, nil
 	}

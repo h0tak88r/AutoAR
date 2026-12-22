@@ -106,10 +106,10 @@ const DefaultTargetWaitBound = 300 * time.Second
 // WaitBound caps the wait for a human decision; 0 means never wait.
 // Interceptor is the one that owns the gate of this session, so that code
 // holding only a context (an HTTP redirect callback) can reach it.
-// Turbo reports the Turbo mode of the task and is read live, like Enabled; nil
-// means off. It is separate from Enabled: with Turbo on the gate still checks
-// every call, and only the wait for an operator is replaced by an automatic
-// acceptance (see turboAccept). A conversation scope has no Turbo mode.
+// Turbo reports the Turbo mode of the task or conversation and is read live,
+// like Enabled; nil means off. It is separate from Enabled: with Turbo on the
+// gate still checks every call, and only the wait for an operator is replaced
+// by an automatic acceptance (see turboAccept).
 type TargetScope struct {
 	TaskID         string
 	ConversationID int64
@@ -455,6 +455,7 @@ var defaultEnabledTools = []string{
 	// background command; both execute third-party or shell commands, so they
 	// belong in the default gate with the rest.
 	"ExecuteExtraTool", "Monitor",
+	"set_finding_status",
 }
 
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
@@ -1099,11 +1100,12 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	return Decision{}, false
 }
 
-// SetRulesForTest installs rules (in priority order) as the loaded rule set, with
-// the default intercept-enabled tools, on an interceptor that may have no
-// database. It is a test seam for the guard package, which cannot reach the
-// unexported cache; production code loads the rules from the database.
-func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
+// SetRulesForTest installs rules (in priority order) as the loaded rule set on
+// an interceptor that may have no database. With no enabledTools arguments it
+// uses the defaults; arguments model a saved explicit list. It is a test seam
+// for the guard package, which cannot reach the unexported cache; production
+// code loads rules and enabled tools from the database.
+func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule, enabledTools ...string) {
 	out := []compiledRule{}
 	for _, r := range rules {
 		if !r.Enabled {
@@ -1115,8 +1117,12 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
 		}
 		out = append(out, cr)
 	}
-	tools := make(map[string]bool, len(defaultEnabledTools))
-	for _, n := range defaultEnabledTools {
+	names := defaultEnabledTools
+	if enabledTools != nil {
+		names = enabledTools
+	}
+	tools := make(map[string]bool, len(names))
+	for _, n := range names {
 		tools[n] = true
 	}
 	i.mu.Lock()

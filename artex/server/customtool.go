@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -818,6 +819,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
+	if toolProxy.own == "" && toolProxy.caFile != "" && !agent.SandboxRequired() {
+		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+			toolProxy.url = agent.RecordingProxyTaskURLFor(toolProxy.url, strconv.FormatInt(ri.TaskID, 10), false)
+		}
+	}
 	tr, recorder := s.httpToolTransport(ctx, key, toolProxy)
 	if httpToolTransportHook != nil {
 		httpToolTransportHook()

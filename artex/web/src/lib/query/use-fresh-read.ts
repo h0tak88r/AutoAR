@@ -23,11 +23,11 @@ export function retryToast(id: string, message: string, retry: () => Promise<voi
   });
 }
 
-type ReadOptions = { enabled?: boolean; quietAfterSeen?: boolean };
+type ReadOptions = { enabled?: boolean; quietAfterSeen?: boolean; silent?: boolean };
 
 export function useReadState(
   queryKey: QueryKey,
-  { enabled = true, quietAfterSeen = false }: ReadOptions = {},
+  { enabled = true, quietAfterSeen = false, silent = false }: ReadOptions = {},
 ): ReadState {
   const queryClient = useQueryClient();
   const keyHash = hashKey(queryKey);
@@ -45,7 +45,7 @@ export function useReadState(
         if (read.fresh) toast.dismiss(keyHash);
       },
       onFailed: (_key, error, retry) => {
-        if (quietAfterSeen && seen) return;
+        if (silent || (quietAfterSeen && seen)) return;
         retryToast(keyHash, error.message, retry);
       },
     });
@@ -53,7 +53,7 @@ export function useReadState(
       watch.stop();
       toast.dismiss(keyHash);
     };
-  }, [queryClient, keyHash, enabled, quietAfterSeen]);
+  }, [queryClient, keyHash, enabled, quietAfterSeen, silent]);
   return enabled && state?.key === keyHash ? state.read : NOT_READ;
 }
 

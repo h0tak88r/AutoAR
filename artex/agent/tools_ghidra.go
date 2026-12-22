@@ -80,7 +80,7 @@ func clipToolJSON(raw json.RawMessage) string {
 	if len(raw) <= ghidraMaxToolBytes {
 		return string(raw)
 	}
-	return string(raw[:ghidraMaxToolBytes]) + "\n... result truncated at " + strconv.Itoa(ghidraMaxToolBytes) + " bytes; narrow the query with offset/limit or a search term"
+	return cutRunes(string(raw), ghidraMaxToolBytes) + "\n... result truncated at " + strconv.Itoa(ghidraMaxToolBytes) + " bytes; narrow the query with offset/limit or a search term"
 }
 
 func (t *ToolSet) ghidraStatus() actool.CoreTool {

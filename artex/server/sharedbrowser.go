@@ -73,6 +73,11 @@ type sharedBrowserConfig struct {
 	// profiles are isolated.
 	ProfileDir string
 	Priv       ExecPrivilege
+	// Headed opts out of --headless=new so an operator can complete an
+	// interactive login in a real browser window. It requires DISPLAY on the
+	// server host (an X socket or an Xvfb + VNC/noVNC sidecar); with Headed
+	// false the browser always runs headless.
+	Headed bool
 	// OperatorLockTimeout bounds how long an idle operator take-over or an
 	// ask_operator hold keeps the browser before expiring automatically.
 	// Zero defaults to DefaultSharedBrowserLockTimeout (15m).
@@ -115,6 +120,7 @@ func (l sbLease) activeLocked(now time.Time) bool {
 // SharedBrowserStatus is the state the live view shows.
 type SharedBrowserStatus struct {
 	Enabled      bool       `json:"enabled"`
+	Headed       bool       `json:"headed"`
 	Running      bool       `json:"running"`
 	Error        string     `json:"error,omitempty"`
 	ProfileScope string     `json:"profile_scope,omitempty"`
@@ -296,15 +302,18 @@ func findChromium() (string, error) {
 }
 
 // sharedBrowserArgs builds the hardened Chromium command line:
+//   - headed=false adds --headless=new (live view uses screencasts); headed
+//     omits it so an operator can use a real window when DISPLAY is available.
 //   - On Unix (linux/darwin/etc.), uses --remote-debugging-pipe (zero listening
 //     TCP port so agent Bash cannot connect directly to Chromium).
 //   - Never passes --ignore-certificate-errors; trusts only ARTEX's capture CA
 //     SPKI pin (--ignore-certificate-errors-spki-list) when caSPKI is non-empty.
 //   - Never passes anti-bot stealth flags (--disable-blink-features=AutomationControlled
 //     or --user-agent HeadlessChrome rewriting).
-func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string) []string {
-	args := []string{
-		"--headless=new", // a container has no display; the live view uses screencasts
+func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []string {
+	var args []string
+	if !headed {
+		args = append(args, "--headless=new") // default: live view uses screencasts
 	}
 	if goos == "windows" {
 		args = append(args,
@@ -341,6 +350,13 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string) []string {
 // session), or restarts it when the scope, proxy, or capture CA pin changed.
 func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, holder string) error {
 	scope = sanitizeProfileScope(scope)
+	if err := b.requireHeadedDisplay(); err != nil {
+		b.mu.Lock()
+		b.lastErr = err.Error()
+		b.mu.Unlock()
+		b.broadcastStatus()
+		return err
+	}
 	var caSPKI string
 	if proxy != "" && caCertPath != "" {
 		hash, err := certSPKIHash(caCertPath)
@@ -405,7 +421,54 @@ func (b *sharedBrowser) IssueMCPEndpoint(holder string) (endpoint string, revoke
 	return ep, rev, nil
 }
 
+// errSharedBrowserHeadedNoDisplay is returned when headed mode is configured
+// without a display. It is a sentinel so setup can reject the configuration
+// instead of falling back to a private headless browser.
+var errSharedBrowserHeadedNoDisplay = errors.New("shared browser headed mode requires DISPLAY; set DISPLAY (an X socket or Xvfb + VNC/noVNC sidecar) or disable -shared-browser-headed / ARTEX_BROWSER_HEADED=true to run headless")
+
+// requireHeadedDisplay fails closed when headed mode is configured without a
+// display: silently falling back to headless would hide why an interactive
+// login fails during operator take-over.
+func (b *sharedBrowser) requireHeadedDisplay() error {
+	if !b.cfg.Headed {
+		return nil
+	}
+	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
+		return errSharedBrowserHeadedNoDisplay
+	}
+	return nil
+}
+
+// sharedBrowserProcessEnv builds the Chromium child environment. With an
+// enabled executor privilege drop the general allowlist strips DISPLAY and
+// XAUTHORITY, so add them back for a headed window only. Chromium needs both
+// to reach the operator's X display; headless mode keeps the allowlist.
+func sharedBrowserProcessEnv(p ExecPrivilege, headed bool) []string {
+	env := agentProcessEnv(p)
+	if !headed {
+		return env
+	}
+	have := map[string]bool{}
+	for _, kv := range env {
+		if name, _, ok := strings.Cut(kv, "="); ok {
+			have[name] = true
+		}
+	}
+	for _, name := range []string{"DISPLAY", "XAUTHORITY"} {
+		if have[name] {
+			continue
+		}
+		if v := os.Getenv(name); v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
+
 func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string) error {
+	if err := b.requireHeadedDisplay(); err != nil {
+		return err
+	}
 	exe := b.cfg.Executable
 	if exe == "" {
 		var err error
@@ -418,9 +481,9 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 		return fmt.Errorf("browser profile: %w", err)
 	}
 
-	args := sharedBrowserArgs(profileDir, proxy, caSPKI, runtime.GOOS)
+	args := sharedBrowserArgs(profileDir, proxy, caSPKI, runtime.GOOS, b.cfg.Headed)
 	cmd := exec.Command(exe, args...)
-	cmd.Env = agentProcessEnv(b.cfg.Priv)
+	cmd.Env = sharedBrowserProcessEnv(b.cfg.Priv, b.cfg.Headed)
 	applyExecCredential(cmd, b.cfg.Priv) // after Env: runs as the executor, HOME in its home
 	cmd.Stdout = nil
 	stderr, _ := cmd.StderrPipe()
@@ -808,7 +871,7 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	st := SharedBrowserStatus{Enabled: true, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
+	st := SharedBrowserStatus{Enabled: true, Headed: b.cfg.Headed, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
 		Operator: b.operatorActiveLocked(now), Width: sharedBrowserWidth, Height: sharedBrowserHeight, Tabs: []sbPage{}}
 	for _, p := range b.pages {
 		st.Tabs = append(st.Tabs, *p)
@@ -836,15 +899,23 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 // While the operator holds control the agent's browser tools are refused.
 func (b *sharedBrowser) SetOperator(on bool) {
 	b.mu.Lock()
-	b.operator = on
 	if on {
-		b.operatorSince = b.now()
+		b.takeControlLocked(b.now())
 	} else {
+		b.operator = false
 		b.operatorSince = time.Time{}
 		b.pinned = false
 	}
 	b.mu.Unlock()
 	b.broadcastStatus()
+}
+
+func (b *sharedBrowser) takeControlLocked(now time.Time) {
+	b.operator = true
+	b.operatorSince = now
+	if b.cdpProxy != nil {
+		b.cdpProxy.disconnectAll()
+	}
 }
 
 // SelectTab shows a tab in the live view.
@@ -906,8 +977,7 @@ func (b *sharedBrowser) Input(ctx context.Context, events []sbInput) error {
 		b.mu.Unlock()
 		return nil
 	}
-	b.operator = true
-	b.operatorSince = now
+	b.takeControlLocked(now)
 	b.mu.Unlock()
 	if !wasOperator {
 		b.broadcastStatus()
@@ -988,8 +1058,7 @@ func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) err
 	b.mu.Lock()
 	conn := b.conn
 	viewed := b.viewed
-	b.operator = true
-	b.operatorSince = b.now()
+	b.takeControlLocked(b.now())
 	b.mu.Unlock()
 	b.broadcastStatus()
 	if conn == nil {

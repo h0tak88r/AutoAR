@@ -227,7 +227,7 @@ export type FindingsPageAction =
   | { type: "rowCollapsed" }
   | { type: "editChanged"; edit: FindingEditUpdate }
   | { type: "reportLoadStarted"; key: string }
-  | { type: "reportLoaded"; key: string; text: string }
+  | { type: "reportLoaded"; key: string; finding: Pick<Finding, "report" | "traffic_count" | "report_stale"> }
   | { type: "reportLoadFailed"; key: string };
 
 export function createInitialFindingsPageState(): FindingsPageState {
@@ -495,10 +495,15 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
       return { ...state, expandedRow: { ...state.expandedRow, edit } };
     }
     case "reportLoadStarted":
-      return withReport(state, action.key, { status: "loading", text: "" });
+      return withReport(state, action.key, { status: "loading" });
     case "reportLoaded":
-      return withReport(state, action.key, { status: "done", text: action.text });
+      return withReport(state, action.key, {
+        status: "done",
+        report: action.finding.report,
+        traffic_count: action.finding.traffic_count,
+        report_stale: action.finding.report_stale,
+      });
     case "reportLoadFailed":
-      return withReport(state, action.key, { status: "error", text: "" });
+      return withReport(state, action.key, { status: "error" });
   }
 }

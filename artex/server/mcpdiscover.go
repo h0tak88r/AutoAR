@@ -121,7 +121,7 @@ func (s *Server) discoverEmptyMCPsOnStartup() {
 		return
 	}
 	for _, m := range servers {
-		if !m.Enabled || len(m.Tools) > 0 {
+		if !m.Enabled || len(m.Tools) > 0 || sandboxBlocksStdioMCP(m) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 90*time.Second)

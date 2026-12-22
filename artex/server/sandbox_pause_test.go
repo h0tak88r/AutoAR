@@ -1,12 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -130,6 +134,114 @@ func TestSandboxFailurePersistsPauseAndCanResume(t *testing.T) {
 	stored, err = m.pg.GetTask(mustTaskID(t, task.ID))
 	if err != nil || stored == nil || stored.Paused {
 		t.Fatalf("resume not persisted: %+v %v", stored, err)
+	}
+}
+
+// A runner transport timeout is not the task's deadline: while the task
+// context is alive, a wrapped context.DeadlineExceeded from the runner stays a
+// runner failure (#1295 review).
+func TestSandboxTransportTimeoutKeepsRunnerCause(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	prev := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+	stub := &stubSandboxClient{execFn: func(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		return sandbox.ExecResponse{}, fmt.Errorf("%w: %w", sandbox.ErrRunnerUnavailable, context.DeadlineExceeded)
+	}}
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: stub, OnUnavailable: s.pauseTaskForSandboxFailure})
+	ctx := agent.WithSandboxRunInfo(s.engine.execContextFor(t.Context(), task.ID), agent.SandboxRunInfo{TaskID: task.ID})
+	if _, err := agent.ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err == nil {
+		t.Fatal("transport timeout returned success")
+	}
+	if !s.engine.IsPaused(task.ID) || !task.lifecycleSnapshot().Paused {
+		t.Fatal("transport timeout pause not reflected in lifecycle and engine")
+	}
+	stored, err := m.pg.GetTask(mustTaskID(t, task.ID))
+	if err != nil || stored == nil || !stored.Paused {
+		t.Fatalf("persisted pause=%+v err=%v", stored, err)
+	}
+	if cause := context.Cause(ctx); !errors.Is(cause, agent.AbortSandboxUnavailable) || !taskExecutionPaused(cause) {
+		t.Fatalf("pause cause = %v, want the runner-unavailable cause", cause)
+	}
+}
+
+// A real HTTP client timeout is a transport failure, not the task deadline,
+// while the task context still has an hour left (#1295 review).
+func TestSandboxHTTPTransportTimeoutKeepsRunnerCause(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(250 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"exit_code":0}`))
+	}))
+	defer runner.Close()
+	prev := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{
+		Mode:          sandbox.ModeRequired,
+		Runner:        &httpTimeoutRunner{url: runner.URL, client: &http.Client{Timeout: 50 * time.Millisecond}},
+		OnUnavailable: s.pauseTaskForSandboxFailure,
+	})
+	taskCtx := s.engine.execContextFor(t.Context(), task.ID)
+	ctx, cancel := context.WithTimeout(taskCtx, time.Hour)
+	defer cancel()
+	ctx = agent.WithSandboxRunInfo(ctx, agent.SandboxRunInfo{TaskID: task.ID})
+	if _, err := agent.ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); err == nil {
+		t.Fatal("HTTP transport timeout returned success")
+	}
+	if !s.engine.IsPaused(task.ID) || !task.lifecycleSnapshot().Paused {
+		t.Fatal("HTTP transport timeout pause not reflected in lifecycle and engine")
+	}
+	stored, err := m.pg.GetTask(mustTaskID(t, task.ID))
+	if err != nil || stored == nil || !stored.Paused {
+		t.Fatalf("persisted pause=%+v err=%v", stored, err)
+	}
+	if cause := context.Cause(taskCtx); !errors.Is(cause, agent.AbortSandboxUnavailable) || !taskExecutionPaused(cause) {
+		t.Fatalf("pause cause = %v, want the runner-unavailable cause", cause)
+	}
+}
+
+type httpTimeoutRunner struct {
+	url    string
+	client *http.Client
+}
+
+func (r *httpTimeoutRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return sandbox.ExecResponse{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url+"/v1/tasks/"+taskID+"/exec", bytes.NewReader(body))
+	if err != nil {
+		return sandbox.ExecResponse{}, err
+	}
+	resp, err := r.client.Do(httpReq)
+	if err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("%w: %w", sandbox.ErrRunnerUnavailable, err)
+	}
+	resp.Body.Close()
+	return sandbox.ExecResponse{}, nil
+}
+
+func (r *httpTimeoutRunner) CancelExec(context.Context, string, string) error { return nil }
+
+// A run's own deadline expiring must not pause the task: the context error is
+// not a runner outage (#1295).
+func TestSandboxExpiredDeadlineDoesNotPauseTask(t *testing.T) {
+	prev := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+	var calls int
+	stub := &stubSandboxClient{execFn: func(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		calls++
+		return sandbox.ExecResponse{}, sandbox.ErrRunnerUnavailable
+	}}
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: stub, OnUnavailable: func(string, error) { t.Error("expired run deadline paused task") }})
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	ctx = agent.WithSandboxRunInfo(ctx, agent.SandboxRunInfo{TaskID: "1"})
+	if _, err := agent.ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context deadline exceeded", err)
+	}
+	if calls != 0 {
+		t.Fatal("expired run deadline reached the runner")
 	}
 }
 

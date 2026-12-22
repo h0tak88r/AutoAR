@@ -12,6 +12,58 @@ import (
 	"time"
 )
 
+// MaxDerivedFindingNameRunes bounds a finding name auto-derived from summary or
+// vulnclass when the caller omitted name.
+const MaxDerivedFindingNameRunes = 120
+
+// ResolveFindingName returns a clean single-line finding name. Explicit names
+// are trimmed and whitespace-collapsed. When name is empty or whitespace-only,
+// it derives a bounded title from the first non-empty line of summary, falling
+// back to vulnclass.
+func ResolveFindingName(name, summary, vulnclass string) string {
+	if s := cleanFindingTitle(name, 0); s != "" {
+		return s
+	}
+	if s := firstNonEmptyLine(summary); s != "" {
+		return cleanFindingTitle(s, MaxDerivedFindingNameRunes)
+	}
+	return cleanFindingTitle(vulnclass, MaxDerivedFindingNameRunes)
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func cleanFindingTitle(s string, maxRunes int) string {
+	cleaned := strings.Join(strings.Fields(s), " ")
+	if cleaned == "" || maxRunes <= 0 {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	const ellipsis = "..."
+	if maxRunes <= len(ellipsis) {
+		return string(runes[:maxRunes])
+	}
+	cut := maxRunes - len(ellipsis)
+	prefix := string(runes[:cut])
+	if idx := strings.LastIndexByte(prefix, ' '); idx > cut/2 {
+		prefix = prefix[:idx]
+	}
+	prefix = strings.TrimRight(prefix, " ,;:.-")
+	if prefix == "" {
+		prefix = string(runes[:cut])
+	}
+	return prefix + ellipsis
+}
+
 // DBFinding is a row in the standalone findings table. It persists across task
 // deletion unless the caller explicitly requests related finding cleanup.
 type DBFinding struct {
@@ -108,6 +160,7 @@ func ValidSeverity(s string) bool {
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
 func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
+	name = ResolveFindingName(name, summary, vulnclass)
 	aidsJSON, _ := json.Marshal(assetIDs)
 	if assetIDs == nil {
 		aidsJSON = []byte("[]")
@@ -152,6 +205,7 @@ func scanFindings(rows interface {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -624,6 +678,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -781,6 +836,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+	f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 	return f, nil
 }
 

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -344,6 +345,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
 		return nil, err
 	}
+	if t.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, t.ID); err != nil {
+			return nil, err
+		}
+	}
 	if len(opts.LLMProfileIDs) == 0 {
 		t.LLMFailoverState = "default"
 	} else {
@@ -481,7 +487,8 @@ WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
               WHERE ts.task_id = $2
                 AND ts.kind = 'company'
                 AND ts.company_id = ids.id
-                AND ts.approved_by_operator IS TRUE)
+                AND ts.approved_by_operator IS TRUE
+                AND ts.source = 'manual')
 ORDER BY ids.id`, companyIDs, callerTaskID)
 	if err != nil {
 		return nil, err
@@ -622,6 +629,14 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	if patch.Turbo != nil {
+		// A Turbo switch also orders itself after in-flight Turbo scope
+		// decisions on this task (turboCovers); the row lock above comes first,
+		// as on every path that takes both.
+		if err := lockTaskScopeDecisions(context.Background(), tx, id); err != nil {
+			return nil, err
+		}
+	}
 	task, err := updateTask(tx, id, patch)
 	if err != nil || task == nil {
 		return nil, err
@@ -645,6 +660,11 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	}
 	if turboBefore != task.Turbo {
 		if err := recordTurboChange(d, tx, task.ExplorationID, id, turboBefore, task.Turbo, patch.ChangedBy, patch.ClientIP); err != nil {
+			return nil, err
+		}
+	}
+	if patch.Turbo != nil && *patch.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, id); err != nil {
 			return nil, err
 		}
 	}
@@ -952,8 +972,15 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 	return result, tx.Commit()
 }
 
+var (
+	ErrTaskNotFound         = errors.New("task not found")
+	ErrTaskTerminal         = errors.New("task is terminal")
+	ErrTaskTimeoutUnbounded = errors.New("task has no timeout configured")
+)
+
 // ExtendTaskTimeout increases timeout_seconds and pushes deadline_at forward by
-// addSeconds (or sets deadline_at to now + addSeconds if the task already started).
+// addSeconds (or sets deadline_at to now + addSeconds if the task already started)
+// for a non-terminal, bounded task.
 func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error) {
 	if addSeconds <= 0 {
 		return 0, nil, fmt.Errorf("seconds must be positive")
@@ -962,14 +989,70 @@ func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error
 	var deadline *time.Time
 	err := d.QueryRow(`
 UPDATE tasks
-   SET timeout_seconds = CASE
-           WHEN timeout_seconds > 0 THEN timeout_seconds + $2
-           ELSE $2 END,
+   SET timeout_seconds = timeout_seconds + $2,
        deadline_at = CASE
            WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, now()) + make_interval(secs => $2)
            WHEN first_run_at IS NOT NULL THEN now() + make_interval(secs => $2)
            ELSE NULL END
- WHERE id = $1 AND deleted_at IS NULL
+ WHERE id = $1
+   AND deleted_at IS NULL
+   AND status NOT IN ('done','failed','timeout')
+   AND timeout_seconds > 0
  RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
+	if errors.Is(err, sql.ErrNoRows) {
+		var status string
+		var currentTimeout int
+		qErr := d.QueryRow(`SELECT status, timeout_seconds FROM tasks WHERE id = $1 AND deleted_at IS NULL`, id).Scan(&status, &currentTimeout)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return 0, nil, ErrTaskNotFound
+		}
+		if qErr != nil {
+			return 0, nil, qErr
+		}
+		if IsTerminal(status) {
+			return 0, nil, ErrTaskTerminal
+		}
+		if currentTimeout <= 0 {
+			return 0, nil, ErrTaskTimeoutUnbounded
+		}
+		return 0, nil, ErrTaskTerminal
+	}
 	return timeoutSeconds, deadline, err
+}
+
+// ClearTaskTimeout removes the configured timeout and its absolute deadline for
+// a non-terminal task so it becomes unlimited immediately. It returns
+// changed=true only when the row transitioned from having a timeout or deadline
+// to unlimited; calling it on an already unlimited non-terminal task returns
+// changed=false, nil.
+func (d *DB) ClearTaskTimeout(id int64) (bool, error) {
+	res, err := d.Exec(`
+UPDATE tasks
+   SET timeout_seconds = 0,
+       deadline_at = NULL
+ WHERE id = $1
+   AND deleted_at IS NULL
+   AND status NOT IN ('done','failed','timeout')
+   AND (timeout_seconds > 0 OR deadline_at IS NOT NULL)`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	var status string
+	if err := d.QueryRow(`SELECT status FROM tasks WHERE id = $1 AND deleted_at IS NULL`, id).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrTaskNotFound
+		}
+		return false, err
+	}
+	if IsTerminal(status) {
+		return false, ErrTaskTerminal
+	}
+	return false, nil
 }

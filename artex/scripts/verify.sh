@@ -100,11 +100,21 @@ if want_go; then
     printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip themselves\n'
   fi
 
+  existing_go_files() {
+    local path
+    while IFS= read -r -d '' path; do
+      if [ -f "$path" ]; then
+        printf '%s\0' "$path"
+      fi
+    done
+  }
+
   check_gofmt() {
     local out
-    # Batch tracked paths for Git Bash's command-line limit. run_step calls
-    # this function in an if, so propagate git and gofmt errors explicitly.
-    out=$(git ls-files -z -- '*.go' | xargs -0 -n 100 gofmt -l) || return "$?"
+    # Check the files contributors can still edit, including new untracked
+    # files. Batch paths for Git Bash's command-line limit.
+    out=$(git ls-files -z --cached --others --exclude-standard -- '*.go' \
+      | existing_go_files | xargs -0 -n 100 gofmt -l --) || return "$?"
     if [ -n "$out" ]; then
       printf 'gofmt required:\n%s\n' "$out"
       return 1
@@ -186,21 +196,27 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   require_cmd python3
   if command -v shellcheck >/dev/null 2>&1; then
     run_step "shellcheck" shellcheck -S warning \
-      install.sh update.sh start.sh build.sh scripts/backup.sh scripts/verify.sh \
+      install.sh update.sh start.sh build.sh scripts/backup.sh scripts/rotate-secrets.sh \
+      scripts/test-rotate-secrets.sh scripts/verify.sh \
       wordlists/fetch-seclists.sh \
       reset-password.sh scripts/extract-changelog-section.sh \
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
-      scripts/test-bot-context.sh scripts/test-docker-sock.sh scripts/test-verify.sh \
-      scripts/test-build-packaging.sh
+      scripts/test-bot-context.sh scripts/test-bot-mention.sh \
+      scripts/test-docker-sock.sh scripts/test-verify.sh \
+      scripts/test-build-packaging.sh scripts/test-runner-token.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
   fi
   run_step "posture check" python3 scripts/posture_check_test.py
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+  run_step "submission review tests" python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
   run_step "bot context tests" bash scripts/test-bot-context.sh
+  run_step "bot mention tests" bash scripts/test-bot-mention.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
+  run_step "runner token tests" bash scripts/test-runner-token.sh
   run_step "build packaging tests" bash scripts/test-build-packaging.sh
+  run_step "rotate secrets tests" bash scripts/test-rotate-secrets.sh
   run_step "verification script tests" bash scripts/test-verify.sh
 fi
 

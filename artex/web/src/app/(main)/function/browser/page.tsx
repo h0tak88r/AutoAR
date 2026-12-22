@@ -38,6 +38,7 @@ import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/s
 const EMPTY: SharedBrowserStatus = {
   enabled: true,
   running: false,
+  headed: false,
   tabs: [],
   viewed: "",
   operator: false,
@@ -303,6 +304,17 @@ export default function SharedBrowserPage() {
           {t(
             "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.",
           )}
+        </div>
+      )}
+
+      {status.enabled && !status.headed && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
+          <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>
+            {t(
+              "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.",
+            )}
+          </span>
         </div>
       )}
 

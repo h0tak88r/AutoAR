@@ -52,6 +52,7 @@
         "runner": { "$ref": "#/definitions/image" },
         "worker": { "$ref": "#/definitions/image" },
         "egressProxy": { "$ref": "#/definitions/image" },
+        "jepa": { "$ref": "#/definitions/image" },
         "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] },
         "pullSecrets": { "type": "array", "items": { "$ref": "#/definitions/dnsLabel" } }
       }
@@ -69,7 +70,7 @@
               "anyOf": [
                 { "pattern": "_([kK][eE][yY]|[tT][oO][kK][eE][nN]|[pP][aA][sS][sS][wW][oO][rR][dD]|[sS][eE][cC][rR][eE][tT])$" },
                 { "pattern": "^(ARTEX_PG_|ARTEX_RUNNER_|ARTEX_KUBE_|PG)" },
-                { "enum": ["ARTEX_SANDBOX", "ARTEX_ALLOW_UNISOLATED", "ARTEX_JWT_KEY_DIR"] }
+                { "enum": ["ARTEX_SANDBOX", "ARTEX_ALLOW_UNISOLATED", "ARTEX_JWT_KEY_DIR", "ARTEX_JEPA_MODE", "ARTEX_JEPA_URL", "ARTEX_JEPA_RECORD"] }
               ]
             }
           },
@@ -103,11 +104,30 @@
         "tolerations": { "type": "array" }
       }
     },
+    "jepa": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mode": { "enum": ["shadow", "active"] },
+        "record": { "type": "boolean" },
+        "resources": { "$ref": "#/definitions/resources" },
+        "weights": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "maxLength": 2048, "pattern": "^(https://[^\\s'\"]+)?$" },
+            "sha256": { "type": "string", "pattern": "^([A-Fa-f0-9]{64})?$" }
+          }
+        }
+      }
+    },
     "sandbox": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "runtimeClassName": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
+        "landlock": { "enum": ["enforce", "required", "off"] },
         "globalDefaultPriorityClass": { "type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$" },
         "podReadyTimeout": {
           "type": "string",
@@ -155,7 +175,8 @@
             "storageClass": { "$ref": "#/definitions/storageClass" },
             "accessMode": { "enum": ["ReadWriteOnce", "ReadWriteMany"] }
           }
-        }
+        },
+        "jepa": { "$ref": "#/definitions/volume" }
       }
     },
     "postgres": {

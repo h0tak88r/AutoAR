@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 )
@@ -51,7 +52,9 @@ func TestRecordCallPolicy(t *testing.T) {
 	t.Run("atomic deadline exceeded keeps", func(t *testing.T) {
 		reg := NewRegistry(nil, nil)
 		reg.Trip(7, "status 402: no credit", true)
-		reg.RecordCall(ctx, 7, false, false, context.DeadlineExceeded)
+		dctx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+		defer cancel()
+		reg.RecordCall(dctx, 7, false, false, context.DeadlineExceeded)
 		if st := reg.Get(7); !st.Open() || st.Trips != 1 {
 			t.Fatalf("state=%+v after an atomic deadline exceeded, want open breaker kept", st)
 		}
@@ -74,7 +77,9 @@ func TestRecordCallPolicy(t *testing.T) {
 	})
 	t.Run("stream cancel keeps", func(t *testing.T) {
 		reg := seed(t)
-		reg.RecordCall(ctx, 7, true, false, context.Canceled)
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		reg.RecordCall(cctx, 7, true, false, context.Canceled)
 		if st := reg.Get(7); st.Fails != 1 || st.Trips != 0 {
 			t.Fatalf("state=%+v after a cancel, want the failure kept", st)
 		}

@@ -77,7 +77,7 @@ func (p *planningProvider) Stream(ctx context.Context, req llm.CompletionRequest
 }
 
 func (t *ToolSet) reportPlanningWait() actool.CoreTool {
-	return t.writeExpTool("report_planning_wait", "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. Cite same-task delayed/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient.", obj(map[string]any{
+	return t.writeExpTool("report_planning_wait", "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. For a future clock time or service window, first create the future work with add_intent(not_before=<RFC3339 with timezone>), reusing an existing matching future intent; then cite that scheduled intent (and any other real prerequisites) here. Cite same-task future-scheduled/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient; if other authorized work is ready, dispatch it instead of waiting.", obj(map[string]any{
 		"prerequisite_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "minItems": 1, "maxItems": 32},
 		"reason":           str("Explain which unmet goal needs each cited prerequisite and why no independent authorized step can run now."),
 	}, "prerequisite_ids", "reason"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -218,12 +218,18 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	// Uncovered frontier cells of a coverage-mode task are unfinished work all the
 	// same, so that round is held to the acceptance check below.
 	uncovered := 0
+	candidatesOmitted := false
 	if after.OpenGoals == 0 {
 		if uncovered, err = tools.coverageFrontierOpen(); err != nil {
 			return err
 		}
 		if uncovered == 0 {
-			return nil
+			if candidatesOmitted, err = tools.coverageFrontierCandidatesOmitted(); err != nil {
+				return err
+			}
+			if !candidatesOmitted {
+				return nil
+			}
 		}
 	}
 	if after.Ready > 0 || after.Running > 0 || after.Done > before.Done {
@@ -240,13 +246,16 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if uncovered > 0 {
 		detail = fmt.Sprintf("uncovered_frontier_cells=%d %s", uncovered, detail)
 	}
+	if candidatesOmitted {
+		detail = "frontier_candidates_omitted=true " + detail
+	}
 	if len(toolErrors) > 0 {
 		detail += " Tool failures: " + strings.Join(toolErrors, "; ")
 	}
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted)}
 }
 
 const planningRoundContract = `
@@ -255,5 +264,6 @@ Large-graph planning contract:
 - planning_continuations and list_planning_continuations search old checkpoints and blocker facts beyond recent windows. Read node_detail and validate current relevance before continuing; a candidate is not permission to repeat work.
 - Round acceptance: when an unmet goal has no ready/running work, dispatch useful authorized non-duplicate work or call report_planning_wait with existing prerequisite IDs. A normal response alone is not progress. Never duplicate paused or scheduled work to satisfy a dispatch count.
 - If all remaining steps depend on a real prerequisite, explain why no independent step is available. Waiting never proves completion. Do not mark an unmet goal done to end a round.
+- Scheduling and waiting: when the next action must wait for a future clock time or window (a checkpoint, service-hours gate, or rate window), create that future work with add_intent(not_before=<RFC3339 timestamp with timezone>). Before adding it, reuse an existing matching future intent instead of duplicating it. Only when no ready or running work remains, call report_planning_wait citing the scheduled intent(s) and all relevant prerequisites; if other authorized work is ready, continue dispatching it and do not register a wait. Never create a worker intent whose plan is to sleep or poll until the time arrives: a worker run has a fixed wall-clock budget and sleeping consumes it, ending as exhausted. report_planning_wait accepts only future-scheduled, paused, or blocked intents, or confirmed blocked facts with evidence and revisit_condition.
 - Record incomplete work with checkpoint, and externally blocked work with evidence and revisit_condition. Budget exhaustion is incomplete work, not a negative result. The planner dispatches remaining execution through add_intent.
 `

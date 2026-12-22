@@ -3,18 +3,24 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 var (
@@ -120,18 +126,39 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	reqCtx = intercept.WithTargetScope(reqCtx, t.targetScope(intercept.DefaultTargetWaitBound))
-	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL); res.Code != "" {
-		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
-	}
 
 	rootHost := strings.ToLower(u.Hostname())
 	cleanRoot := *u
 	cleanRoot.User = nil
 	sanitizedURL := cleanRoot.String()
 
+	var sandboxPolicy *sandbox.EgressPolicy
+	if agent.SandboxRequired() {
+		if _, ok := agent.SandboxRunInfoFromContext(reqCtx); !ok {
+			if s.m != nil && s.m.pg != nil {
+				info, infoErr := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, t.ID)
+				if infoErr != nil {
+					return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: %w", infoErr)
+				}
+				reqCtx = agent.WithSandboxRunInfo(reqCtx, info)
+			}
+		}
+		sandboxPolicy = agent.SandboxEgressPolicy(reqCtx)
+		if sandboxPolicy == nil {
+			return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: missing task egress policy")
+		}
+		if err := sandboxPolicy.CheckURL(reqCtx, sanitizedURL); err != nil {
+			return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: %w", err)
+		}
+	}
+
+	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL); res.Code != "" {
+		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
+	}
+
 	var redirects []string
 	var crossHostRedirect string
-	transport := fingerprintTransport()
+	transport := s.fingerprintTransport(t.ID, sandboxPolicy)
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Transport: transport,
@@ -151,6 +178,11 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 				return http.ErrUseLastResponse
 			}
 			redirects = append(redirects, req.URL.String())
+			if sandboxPolicy != nil {
+				if err := sandboxPolicy.CheckURL(reqCtx, req.URL.String()); err != nil {
+					return fmt.Errorf("sandbox target_fingerprint blocked redirect: %w", err)
+				}
+			}
 			if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", req.URL.String()); res.Code != "" {
 				return fmt.Errorf("redirect gated: %s", res.Reason)
 			}
@@ -166,8 +198,11 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if err != nil {
 		return nil, 0, err
 	}
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, traffic.FingerprintRecordBodyLimit))
 	resp.Body.Close()
+	if readErr != nil {
+		return nil, 0, fmt.Errorf("target fingerprint response body: %w", readErr)
+	}
 
 	ct := resp.Header.Get("Content-Type")
 	bodyStr := string(bodyBytes)
@@ -232,8 +267,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	probeExists := map[string]bool{}
 	if allowFingerprintExtraProbes(t.Goal, t.Description) {
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
-		for _, p := range []string{"/login", "/signup", "/app", "/docs"} {
-			st := probeHeadThenGet(reqCtx, client, originBase+p)
+		paths := []string{"/login", "/signup", "/app", "/docs"}
+		for i, p := range paths {
+			st := probeHeadThenGet(reqCtx, client, originBase+p, len(paths)-i)
 			probePaths[p] = st
 			probeExists[p] = st > 0 && st != http.StatusNotFound && st != http.StatusGone
 		}
@@ -315,27 +351,186 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	return fp, factID, nil
 }
 
-// fingerprintTransport is the transport of the fingerprint client. It never
-// reads the *_PROXY environment: a proxy would be dialled instead of the target
-// and would resolve the name itself. It connects through the target gate's
-// pinned dialer: in a gated scope every connection (the goal URL, a redirect
-// hop, a probe path) resolves the name again at the dial and goes only to the
-// addresses a pin covers, so a name that answers another address after the
-// gate check (loopback, private, instance metadata) is not reached. The
-// fingerprint always runs with the task's scope on its context; a scope lost
-// on the way fails the dial closed.
-func fingerprintTransport() *http.Transport {
+// fingerprintTransport routes through the recording proxy while capture is on,
+// attributing each exchange to the task. The recorder's pinned upstream leg
+// preserves the target-gate and sandbox address checks and leaves through the
+// configured global proxy. With capture off, gate and sandbox checks choose a
+// pinned target address before a tunnel to that address is opened through the
+// global proxy, so the external proxy never resolves the target name. Without
+// either proxy, the same pinned direct transport is retained.
+func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolicy) *fingerprintProxyTransport {
+	if s != nil && s.m != nil {
+		configuredProxy := strings.TrimSpace(s.m.GlobalProxy())
+		if recorder := s.m.Traffic(); recorder != nil && s.m.TrafficEnabled() && recorder.UsesUpstreamProxy(configuredProxy) {
+			proxy := httpToolProxy{url: proxyURLString(recorder.ProxyAddr()), caFile: recorder.CACertPath()}
+			if tr, _ := s.httpProxyTransport(proxy); tr != nil {
+				transport := &fingerprintProxyTransport{Transport: tr}
+				captureTaskID := taskID
+				if captureTaskID == "0" {
+					captureTaskID = ""
+				}
+				baseDial := (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+				tr.DialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := baseDial(dialCtx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					errorState, _ := dialCtx.Value(fingerprintUpstreamErrorKey{}).(*fingerprintUpstreamError)
+					values := context.WithoutCancel(dialCtx)
+					pinCtx := traffic.WithFingerprintPin(dialCtx, func(err error) {
+						if errorState != nil {
+							errorState.recordTLSVerification(err)
+						}
+					}, func(err error) {
+						if errorState != nil {
+							errorState.record(err)
+						}
+					})
+					release, err := recorder.PinUpstream(pinCtx, conn.LocalAddr(), captureTaskID,
+						func(legCtx context.Context, network, target string, open func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+							pinCtx, cancel := context.WithCancel(values)
+							defer cancel()
+							defer context.AfterFunc(legCtx, cancel)()
+							dial := intercept.PinnedDialerVia("target_fingerprint", true, open)
+							if policy != nil {
+								dial = agent.SandboxScopeDialContext("target_fingerprint", policy, dial)
+							}
+							conn, err := dial(pinCtx, network, target)
+							if errorState != nil {
+								errorState.record(err)
+							}
+							return conn, err
+						})
+					if err != nil {
+						_ = conn.Close()
+						return nil, err
+					}
+					return &fingerprintPinnedConn{Conn: conn, release: release}, nil
+				}
+				return transport
+			}
+		}
+		if configuredProxy != "" {
+			proxy := proxyURLString(configuredProxy)
+			open, err := traffic.ProxyDialer(proxy)
+			if err != nil {
+				open = func(context.Context, string, string) (net.Conn, error) {
+					return nil, errors.New("target fingerprint: configured global proxy is invalid")
+				}
+			}
+			return &fingerprintProxyTransport{Transport: fingerprintTransportVia(policy, open)}
+		}
+	}
+	return &fingerprintProxyTransport{Transport: directFingerprintTransport(policy)}
+}
+
+// fingerprintProxyTransport restores an error that the recording proxy had to
+// turn into an HTTP proxy failure. Only errors from this transport's pinned
+// upstream leg are restored: an actual 502 response from a reachable target is
+// left untouched.
+//
+// Each request carries its own synchronized dial and TLS-verification error
+// slots into DialContext. This keeps concurrent requests independent and
+// associates asynchronous pinned-route failures with the RoundTrip that caused
+// them.
+type fingerprintProxyTransport struct {
+	*http.Transport
+}
+
+type fingerprintUpstreamErrorKey struct{}
+
+type fingerprintUpstreamError struct {
+	mu              sync.Mutex
+	dialErr         error
+	verificationErr error
+}
+
+func (s *fingerprintUpstreamError) record(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.dialErr == nil {
+		s.dialErr = err
+	}
+	s.mu.Unlock()
+}
+
+func (s *fingerprintUpstreamError) recordTLSVerification(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	s.verificationErr = err
+	s.mu.Unlock()
+}
+
+func (s *fingerprintUpstreamError) load() (dialErr, verificationErr error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dialErr, s.verificationErr
+}
+
+func (t *fingerprintProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	errorState := &fingerprintUpstreamError{}
+	req = req.Clone(context.WithValue(req.Context(), fingerprintUpstreamErrorKey{}, errorState))
+	resp, err := t.Transport.RoundTrip(req)
+	upstreamErr, verificationErr := errorState.load()
+	if verificationErr != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, verificationErr
+	}
+	if upstreamErr != nil && (err != nil || resp == nil || resp.StatusCode == http.StatusBadGateway) {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, upstreamErr
+	}
+	return resp, err
+}
+
+type fingerprintPinnedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *fingerprintPinnedConn) Close() error {
+	c.once.Do(c.release)
+	return c.Conn.Close()
+}
+
+func directFingerprintTransport(policy *sandbox.EgressPolicy) *http.Transport {
+	return fingerprintTransportVia(policy, nil)
+}
+
+// fingerprintTransportVia leaves HTTP proxying disabled deliberately: net/http
+// dials the target, the sandbox and gate replace its name with an approved IP,
+// and open then tunnels that IP through global_proxy. The request still keeps
+// the original URL host for the HTTP Host header and TLS ServerName.
+func fingerprintTransportVia(policy *sandbox.EgressPolicy, open func(context.Context, string, string) (net.Conn, error)) *http.Transport {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		base = &http.Transport{}
 	}
 	tr := base.Clone()
 	tr.Proxy = nil
-	tr.DialContext = intercept.PinnedDialer("target_fingerprint", true)
+	var dial func(context.Context, string, string) (net.Conn, error)
+	if open == nil {
+		dial = intercept.PinnedDialer("target_fingerprint", true)
+	} else {
+		dial = intercept.PinnedDialerVia("target_fingerprint", true, open)
+	}
+	if policy != nil {
+		dial = agent.SandboxScopeDialContext("target_fingerprint", policy, dial)
+	}
+	tr.DialContext = dial
 	return tr
 }
 
-func probeHeadThenGet(ctx context.Context, client *http.Client, target string) int {
+func probeHeadThenGet(ctx context.Context, client *http.Client, target string, probesRemaining int) int {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
 	if err != nil {
 		return 0
@@ -355,8 +550,19 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string) i
 	if err != nil {
 		return 0
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(respGet.Body, 4096))
-	respGet.Body.Close()
+	closeBody := sync.OnceFunc(func() {
+		_ = respGet.Body.Close()
+	})
+	var drainTimer *time.Timer
+	if deadline, ok := ctx.Deadline(); ok && probesRemaining > 0 {
+		drainBudget := time.Until(deadline) / time.Duration(probesRemaining)
+		drainTimer = time.AfterFunc(drainBudget, closeBody)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(respGet.Body, traffic.FingerprintRecordBodyLimit))
+	if drainTimer != nil {
+		drainTimer.Stop()
+	}
+	closeBody()
 	return respGet.StatusCode
 }
 
@@ -371,7 +577,19 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if urlStr == "" {
 		return
 	}
+	if s.engine == nil {
+		go func() {
+			if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
+				log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			}
+		}()
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		return
+	}
 	go func() {
+		defer s.engine.decInflight(t.ID)
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
 			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
 		}

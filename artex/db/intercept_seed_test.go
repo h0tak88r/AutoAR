@@ -865,3 +865,108 @@ func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
 		t.Errorf("v6 recreated a deleted rule: %d rows", n)
 	}
 }
+
+func TestDeleteCriticalDirsPattern(t *testing.T) {
+	re := regexp.MustCompile(deleteCriticalDirsPattern)
+
+	hit := []string{
+		`rm -rf /`,
+		`{"command":"rm -rf /"}`,
+		`{"command":"rm -rf /*"}`,
+		`{"command":"rm /"}`,
+		`{"command":"rm -f /"}`,
+		`{"command":"rm -rf /; ls"}`,
+		`{"command":"rm -f \"/\""}`,
+		`{"command":"rm -rf /etc/passwd"}`,
+		`{"command":"rm /etc/passwd"}`,
+		`{"command":"rm /etc"}`,
+		`{"command":"rm -f /bin/sh"}`,
+		`{"command":"rm -f /usr/local/bin/tool"}`,
+		`{"command":"rm -f /var/log/auth.log"}`,
+		`{"command":"rm -f /root/.ssh/authorized_keys"}`,
+		`{"command":"rm /dev/sda"}`,
+		`{"command":"rm -f /sbin/init"}`,
+		`rm -f /./etc/passwd`,
+		`rm -f //etc/passwd`,
+		`{"command":"rm -f /./etc/passwd"}`,
+		`{"command":"rm -f //etc/passwd"}`,
+		`{"command":"rm -rf //"}`,
+		`{"command":"rm -rf /./*"}`,
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have denied critical path, but allowed: %s", s)
+		}
+	}
+
+	miss := []string{
+		`rm /tmp/foo`,
+		`{"command":"rm /tmp/foo"}`,
+		`{"command":"rm -f /workspace/poc.py"}`,
+		`{"command":"adb shell rm /data/local/tmp/frida-server"}`,
+		`{"command":"rm -f /home/user/test.txt"}`,
+		`{"command":"rm -f /opt/tools/tmp.log"}`,
+		`{"command":"rm -f /var_backup/file"}`,
+		`{"command":"rm -f /rootfs/tmp/a"}`,
+		`{"command":"rm -f /etcetera/notes.txt"}`,
+		`{"command":"rm -f //tmp/foo"}`,
+		`{"command":"rm -f /./tmp/foo"}`,
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false denial on non-critical path: %s", s)
+		}
+	}
+}
+
+func TestSeedDefaultInterceptRulesV8UpgradesExistingDB(t *testing.T) {
+	d, err := Open(scratchDSN(t, "seedv8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	const name = "[built-in] Delete critical system directories"
+	var pat string
+	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&pat); err != nil {
+		t.Fatal(err)
+	}
+	if pat != deleteCriticalDirsPattern {
+		t.Fatalf("fresh install pattern = %q, want %q", pat, deleteCriticalDirsPattern)
+	}
+
+	// Simulate an existing DB that still has the old unanchored v1 pattern.
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, oldDeleteCriticalDirsPattern, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v8'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&pat); err != nil {
+		t.Fatal(err)
+	}
+	if pat != deleteCriticalDirsPattern {
+		t.Fatalf("upgraded pattern = %q, want %q", pat, deleteCriticalDirsPattern)
+	}
+
+	// An operator-customized pattern must be preserved.
+	const custom = `\brm\b.*custom_only`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, custom, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v8'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&pat); err != nil {
+		t.Fatal(err)
+	}
+	if pat != custom {
+		t.Fatalf("custom pattern overwritten: got %q, want %q", pat, custom)
+	}
+}

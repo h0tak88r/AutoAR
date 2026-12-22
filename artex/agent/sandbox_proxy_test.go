@@ -20,6 +20,8 @@ func (r proxyHostsRunner) Exec(context.Context, string, sandbox.ExecRequest) (sa
 	return sandbox.ExecResponse{ProxyHosts: r.hosts}, nil
 }
 
+func (r proxyHostsRunner) CancelExec(context.Context, string, string) error { return nil }
+
 // execReportingProxy runs one sandboxed command for taskID through a runner
 // that reports the task's egress proxy address, as artex-runner does.
 func execReportingProxy(t *testing.T, taskID string, hosts ...string) {

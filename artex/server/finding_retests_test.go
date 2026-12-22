@@ -147,7 +147,7 @@ func TestRetestActiveStatusLifecycle(t *testing.T) {
 		}
 		check("running", c.ID)
 		if terminal == "completed" {
-			if err := s.m.pg.RecordFindingRetestResult(t.Context(), c.ID, "fixed", "summary", "proof"); err != nil {
+			if err := s.m.pg.RecordFindingRetestResult(t.Context(), c.ID, "fixed", "summary", "proof", "benign control request returned 200"); err != nil {
 				t.Fatal(err)
 			}
 			check("running", c.ID) // A staged verdict is still running until the turn ends.
@@ -268,7 +268,7 @@ func TestRetestFixedUpdatesFindingThroughConversation(t *testing.T) {
 	var calls atomic.Int32
 	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		if calls.Add(1) == 1 {
-			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixed-result", Name: "record_finding_retest_result", Input: json.RawMessage(`{"verdict":"fixed","summary":"fix is effective","evidence":"the original trigger condition no longer works; the normal control remains usable."}`)}}}, "tool_use", llm.Usage{}, nil
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "fixed-result", Name: "record_finding_retest_result", Input: json.RawMessage(`{"verdict":"fixed","summary":"fix is effective","evidence":"the original trigger condition no longer works; the normal control remains usable.","negative_control":"GET /orders/1 as the owner returned 200"}`)}}}, "tool_use", llm.Usage{}, nil
 		}
 		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("conclusion saved")}}, "end_turn", llm.Usage{}, nil
 	}})
@@ -305,7 +305,7 @@ func TestRetestValidationSeedingAndScope(t *testing.T) {
 		t.Fatal("invalid request created state")
 	}
 	for _, tool := range s.findingRetestTools() {
-		res, err := tool.Call(t.Context(), json.RawMessage(`{"verdict":"fixed","summary":"x","evidence":"y"}`), nil)
+		res, err := tool.Call(t.Context(), json.RawMessage(`{"verdict":"fixed","summary":"x","evidence":"y","negative_control":"z"}`), nil)
 		if err != nil || !res.IsError {
 			t.Fatal("unassociated conversation accepted", tool.Name(), res, err)
 		}

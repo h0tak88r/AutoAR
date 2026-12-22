@@ -34,6 +34,7 @@ import datetime
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -115,6 +116,58 @@ def llm(base_url: str, api_key: str, model: str, system: str, user: str, max_tok
 
 # ---------------------------------------------------------------- phases
 
+def scope_entry_for_url(corpus_url: str) -> dict[str, str]:
+    """Derive a valid POST /api/companies scope entry from the target URL host."""
+    parsed = urllib.parse.urlsplit(corpus_url.strip())
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise SystemExit(f"corpus URL has no host: {corpus_url!r}")
+    try:
+        ipaddress.ip_address(host)
+        return {"kind": "ip", "value": host}
+    except ValueError:
+        return {"kind": "domain", "value": host}
+
+
+def rewrite_target_host(corpus_url: str, target_host: str) -> str:
+    """Replace only the hostname in corpus_url, preserving scheme, port, and path."""
+    parsed = urllib.parse.urlsplit(corpus_url)
+    clean_host = target_host.strip().strip("[]")
+    netloc_host = f"[{clean_host}]" if ":" in clean_host else clean_host
+    netloc = f"{netloc_host}:{parsed.port}" if parsed.port is not None else netloc_host
+    return urllib.parse.urlunsplit((parsed.scheme or "http", netloc, parsed.path, parsed.query, parsed.fragment))
+
+
+def docker_publish_specs(target_host: str, port: int | str, container_port: int | str) -> list[str]:
+    """Return explicit Docker -p specs without ever publishing on wildcard 0.0.0.0."""
+    raw = (target_host or "").strip()
+    clean = raw[1:-1] if raw.startswith("[") and raw.endswith("]") else raw
+    clean = clean.rstrip(".") or "127.0.0.1"
+
+    if clean.lower() == "localhost":
+        return [f"127.0.0.1:{port}:{container_port}"]
+
+    try:
+        ip = ipaddress.ip_address(clean)
+    except ValueError as exc:
+        raise SystemExit(
+            f"non-IP --target-host {target_host!r} cannot be safely bound with docker -p; "
+            "use 127.0.0.1, localhost, ::1, or an explicit bridge/interface IP (e.g. 172.17.0.1), or pass --corpus-url"
+        ) from exc
+
+    if ip.is_unspecified or ip.is_multicast:
+        raise SystemExit(
+            f"refusing unsafe --target-host {target_host!r}; specify loopback or an explicit interface IP"
+        )
+
+    specs = [f"127.0.0.1:{port}:{container_port}"]
+    ip_str = ip.compressed
+    if ip_str != "127.0.0.1":
+        host_part = f"[{ip_str}]" if ip.version == 6 else ip_str
+        specs.append(f"{host_part}:{port}:{container_port}")
+    return specs
+
+
 def deploy_corpus(args) -> dict:
     """Start the corpus; returns {"url", "flag", "project", "challenge_dir"}.
 
@@ -126,11 +179,13 @@ def deploy_corpus(args) -> dict:
     if args.corpus_url:
         print(f"[corpus] using existing deployment {args.corpus_url}")
         return {"url": args.corpus_url, "flag": None}
+    port = str(args.port)
+    specs = docker_publish_specs(getattr(args, "target_host", "127.0.0.1"), port, args.container_port)
+    publish_args = [flag for spec in specs for flag in ("-p", spec)]
     name = f"bench-{args.corpus}-{args.run_id}"
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-    port = str(args.port)
-    print(f"[corpus] docker run {args.image} -> 127.0.0.1:{port}")
-    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:{args.container_port}", args.image], check=True, capture_output=True)
+    print(f"[corpus] docker run {args.image} -> {', '.join(specs)}")
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, *publish_args, args.image], check=True, capture_output=True)
     url = f"http://127.0.0.1:{port}"
     for _ in range(90):
         try:
@@ -144,8 +199,11 @@ def deploy_corpus(args) -> dict:
 
 
 def create_task(api: Api, args, corpus_url: str, gt: dict) -> dict:
-    host = corpus_url.split("//", 1)[1]
-    company = api.post("/api/companies", {"name": f"bench-{args.run_id}", "scope": [{"kind": "domain", "value": host.split(":")[0]}]})
+    scope = [scope_entry_for_url(corpus_url)]
+    company = api.post("/api/companies", {"name": f"bench-{args.run_id}", "scope": scope})
+    if int(company.get("scope_invalid") or 0) > 0:
+        errs = company.get("scope_errors") or []
+        raise SystemExit(f"company scope rejected for {corpus_url}: {errs or company}")
     cid = company.get("id") or company.get("company", {}).get("id")
     if not cid:
         raise SystemExit(f"company create returned no id: {json.dumps(company)[:200]}")
@@ -783,7 +841,7 @@ def main() -> None:
 
         task_url = corpus_url
         if args.target_host != "127.0.0.1":
-            task_url = f"http://{args.target_host}:{corpus_url.rsplit(':', 1)[1]}"
+            task_url = rewrite_target_host(corpus_url, args.target_host)
             print(f"[corpus] task target rewritten for ARTEX reachability: {task_url}")
 
         api = Api(args.artex_url, token)

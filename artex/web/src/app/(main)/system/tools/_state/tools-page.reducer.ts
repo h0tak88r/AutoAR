@@ -1,11 +1,4 @@
-import type { Agent, Tool } from "@/lib/types";
-
-export type ToolsPageData = {
-  tools: Tool[];
-  agents: Agent[];
-  /** Global traffic capture switch; gates the traffic tools. */
-  captureOn: boolean;
-};
+import type { Tool } from "@/lib/types";
 
 export type ToolsPageEditing = {
   selectedKey: string | null;
@@ -13,15 +6,11 @@ export type ToolsPageEditing = {
 };
 
 export type ToolsPageState = {
-  data: ToolsPageData;
   query: string;
   editing: ToolsPageEditing;
 };
 
 export type ToolsPageAction =
-  | { type: "toolsLoaded"; tools: Tool[] }
-  | { type: "agentsLoaded"; agents: Agent[] }
-  | { type: "captureLoaded"; captureOn: boolean }
   | { type: "queryChanged"; query: string }
   | { type: "toolOpened"; tool: Tool }
   | { type: "customToolCreateStarted" }
@@ -29,7 +18,6 @@ export type ToolsPageAction =
   | { type: "customEditorClosed" };
 
 export const initialToolsPageState: ToolsPageState = {
-  data: { tools: [], agents: [], captureOn: false },
   query: "",
   editing: { selectedKey: null, customEdit: null },
 };
@@ -44,13 +32,6 @@ function setEditing(state: ToolsPageState, patch: Partial<ToolsPageEditing>): To
 
 export function toolsPageReducer(state: ToolsPageState, action: ToolsPageAction): ToolsPageState {
   switch (action.type) {
-    case "toolsLoaded":
-      return { ...state, data: { ...state.data, tools: action.tools } };
-    case "agentsLoaded":
-      return { ...state, data: { ...state.data, agents: action.agents } };
-    case "captureLoaded":
-      if (action.captureOn === state.data.captureOn) return state;
-      return { ...state, data: { ...state.data, captureOn: action.captureOn } };
     case "queryChanged":
       return action.query === state.query ? state : { ...state, query: action.query };
     case "toolOpened":

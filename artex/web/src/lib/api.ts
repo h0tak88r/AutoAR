@@ -65,6 +65,7 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  LLMModelLimits,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -324,6 +325,64 @@ export type TaskEgressView = {
   entries_truncated: boolean;
 };
 
+// World model (jepa) view of a task: the panel-wide service status plus this task's counters,
+// calibration and latest surprises (newest first, at most 20). Always 200; mode "off" is the default.
+export type TaskJepaCounters = {
+  observed: number;
+  advised: number;
+  pruned_noop: number;
+  pruned_block: number;
+  surprises: number;
+  suppressed: number;
+};
+
+export type TaskJepaStatus = {
+  mode: string;
+  recording: boolean;
+  service: string;
+  last_error?: string;
+  failures: number;
+  model?: string;
+  trained: boolean;
+  timeout_ms: number;
+  transitions_written: number;
+  transitions_dropped: number;
+  exchanges_dropped: number;
+  totals: TaskJepaCounters;
+};
+
+export type TaskJepaCalibration = {
+  compared: number;
+  noop_hit: number;
+  noop_miss: number;
+  noop_false: number;
+  block_hit: number;
+  block_miss: number;
+  block_false: number;
+  uncertainty_sum: number;
+  surprise_sum: number;
+};
+
+export type TaskJepaSurprise = {
+  id: number;
+  created_at: string;
+  asset_id: number | null;
+  actor: string;
+  endpoint: string;
+  exchange_id: string;
+  code: string;
+  surprise: number;
+  uncertainty: number;
+  node_id: number | null;
+};
+
+export type TaskJepaView = {
+  status: TaskJepaStatus;
+  counters: TaskJepaCounters;
+  calibration: TaskJepaCalibration;
+  surprises: TaskJepaSurprise[];
+};
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -531,7 +590,7 @@ export const api = {
       pct: number | null;
       by_type: { type: string; total: number; tested: number }[];
       // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
-      gaps?: { kind: string; surface?: string; risk_area: string }[];
+      gaps?: { kind: string; surface?: string; risk_area: string; vector?: string }[];
       completeness?: { complete: boolean; state: string; caveat: string };
       frontier?: CoverageFrontierReport;
     }>(`/tasks/${id}/coverage`),
@@ -596,6 +655,8 @@ export const api = {
   taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
+  taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
@@ -1380,7 +1441,7 @@ export const api = {
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
   fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
-    post<{ ok: boolean; error?: string; models?: string[] }>("/llm/models", {
+    post<{ ok: boolean; error?: string; models?: string[]; limits?: Record<string, LLMModelLimits> }>("/llm/models", {
       provider,
       base_url,
       api_key,
@@ -1400,10 +1461,11 @@ export const api = {
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
   createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
     post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
-  updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
+  updateConversation: (id: number, input: { title?: string; pinned?: boolean; turbo?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),
   pinConversation: (id: number, pinned: boolean) => patch<Conversation>(`/conversations/${id}`, { pinned }),
+  setConversationTurbo: (id: number, turbo: boolean) => patch<Conversation>(`/conversations/${id}`, { turbo }),
   updateConversationProfile: (id: number, llm_profile_id: number | null) =>
     patch<{ ok: boolean }>(`/conversations/${id}/profile`, { llm_profile_id }),
   deleteConversation: (id: number) => del<{ deleted: number }>(`/conversations/${id}`),
@@ -1473,8 +1535,6 @@ export const api = {
   previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>) =>
     post<{ rendered: string; error?: string }>(`/agents/${key}/prompt/preview`, { template, sample }),
   getAgentVisibility: (key: string) => get<{ mcp: number[]; skill: string[] }>(`/agents/${key}/visibility`),
-  setAgentVisibility: (key: string, mcp: number[], skill: string[]) =>
-    put<{ ok: boolean }>(`/agents/${key}/visibility`, { mcp, skill }),
 
   // ---- tools (built-in tool catalog) ----
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),

@@ -2666,6 +2666,12 @@ func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {
 // resolve strictly to public addresses unless their exact host:port is listed
 // in ARTEX_LLM_PRIVATE_ENDPOINTS. Errors never include resolved IP addresses.
 func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*url.URL, error) {
+	return g.validateModelURL(ctx, rawURL, role, false)
+}
+
+// The search probe has no dial hook. Pin its proxy to a validated address
+// so a second lookup cannot change the destination. TLS verification stays on.
+func (g *modelURLGuard) validateModelURL(ctx context.Context, rawURL, role string, pin bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}
@@ -2696,6 +2702,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		if allowPrivate {
 			g.allowDialAddr(addr, port)
 		}
+		if pin {
+			u.Host = hostPort
+		}
 		return u, nil
 	}
 	if !allowPrivate && !(g.s != nil && g.s.allowLoopbackModels) && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
@@ -2714,6 +2723,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		for _, addr := range addrs {
 			g.allowDialAddr(addr, port)
 		}
+	}
+	if pin {
+		u.Host = net.JoinHostPort(addrs[0].String(), strconv.Itoa(port))
 	}
 	return u, nil
 }
@@ -2782,6 +2794,7 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		dialCtx = s.modelDialContext
 	}
 	transport.DialContext = dialCtx
+	agent.ApplyLLMTransportTimeouts(transport)
 	return transport
 }
 
@@ -2872,6 +2885,25 @@ func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.R
 		return http.ErrUseLastResponse
 	}
 	return p.guard.CheckRedirect(req, via)
+}
+
+type modelTokenLimits struct {
+	ContextWindow   int `json:"context_window,omitempty"`
+	MaxOutputTokens int `json:"max_output_tokens,omitempty"`
+}
+
+// Keep optional metadata independent of ID decoding. Only accept positive JSON
+// integers that fit the profile's integer fields, with model-level values first.
+func firstTokenCount(fields ...json.RawMessage) int {
+	for _, field := range fields {
+		if len(field) == 0 {
+			continue
+		}
+		if n, err := strconv.ParseInt(string(field), 10, 32); err == nil && n > 0 {
+			return int(n)
+		}
+	}
+	return 0
 }
 
 // pgListModels fetches available models from the provider's API endpoint.
@@ -3028,7 +3060,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{
 		Transport:     transport,
 		Timeout:       30 * time.Second,
-		CheckRedirect: guard.CheckRedirect,
+		CheckRedirect: sameOriginModelRedirects{guard: guard}.CheckRedirect,
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.
@@ -3068,7 +3100,11 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
 		var parsed struct {
 			Data []struct {
-				ID string `json:"id"`
+				ID              string          `json:"id"`
+				ContextWindow   json.RawMessage `json:"context_window"`
+				ContextLength   json.RawMessage `json:"context_length"`
+				MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
+				TopProvider     json.RawMessage `json:"top_provider"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
@@ -3076,13 +3112,33 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		models := make([]string, 0, len(parsed.Data))
+		limits := make(map[string]modelTokenLimits)
 		for _, m := range parsed.Data {
-			if m.ID != "" {
-				models = append(models, m.ID)
+			if m.ID == "" {
+				continue
+			}
+			models = append(models, m.ID)
+			var top struct {
+				ContextLength       json.RawMessage `json:"context_length"`
+				MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+			}
+			if len(m.TopProvider) > 0 {
+				_ = json.Unmarshal(m.TopProvider, &top)
+			}
+			l := modelTokenLimits{
+				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, top.ContextLength),
+				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, top.MaxCompletionTokens),
+			}
+			if l != (modelTokenLimits{}) {
+				limits[m.ID] = l
 			}
 		}
 		if len(models) > 0 {
-			writeJSON(w, 200, map[string]any{"ok": true, "models": models})
+			result := map[string]any{"ok": true, "models": models}
+			if len(limits) > 0 {
+				result["limits"] = limits
+			}
+			writeJSON(w, 200, result)
 			return
 		}
 		emptyOK = true // 200 but no model ids — keep trying other candidates

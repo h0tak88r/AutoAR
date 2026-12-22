@@ -58,10 +58,73 @@ const (
 )
 
 type job struct {
-	kind jobKind
-	id   int64           // asset id (domain for DNS, site for HTTP)
-	arg  string          // host (DNS) or url (HTTP)
-	ctx  context.Context // carries the target scope the lookup or the probe runs under
+	kind   jobKind
+	id     int64           // asset id (domain for DNS, site for HTTP)
+	arg    string          // host (DNS) or url (HTTP)
+	taskID int64           // writing task id, scopes the cooldown across ownership changes
+	ctx    context.Context // carries the target scope the lookup or the probe runs under
+}
+
+type taskIDContextKey struct{}
+
+// WithTaskID attaches the writing task id to ctx so asynchronous enrichment
+// writes stay attributable to that task's company scope.
+func WithTaskID(ctx context.Context, taskID int64) context.Context {
+	if taskID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, taskIDContextKey{}, taskID)
+}
+
+func taskIDFromContext(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	id, _ := ctx.Value(taskIDContextKey{}).(int64)
+	return id
+}
+
+type originCompanyContextKey struct{}
+
+// WithOriginCompany attaches the company owner captured when the observation
+// was queued so a delayed write stays bound to its original ownership period.
+func WithOriginCompany(ctx context.Context, companyID *int64) context.Context {
+	if companyID == nil || *companyID <= 0 {
+		return ctx
+	}
+	v := *companyID
+	return context.WithValue(ctx, originCompanyContextKey{}, v)
+}
+
+func originCompanyFromContext(ctx context.Context) *int64 {
+	if ctx == nil {
+		return nil
+	}
+	v, ok := ctx.Value(originCompanyContextKey{}).(int64)
+	if !ok || v <= 0 {
+		return nil
+	}
+	return &v
+}
+
+type attributionIPContextKey struct{}
+
+// WithAttributionIP attaches the resolved asset IP to ctx so asynchronous
+// probe writes keep the same task-company attribution as the original insert.
+func WithAttributionIP(ctx context.Context, ip string) context.Context {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, attributionIPContextKey{}, ip)
+}
+
+func attributionIPFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	ip, _ := ctx.Value(attributionIPContextKey{}).(string)
+	return strings.TrimSpace(ip)
 }
 
 // Engine owns the resolver, the proxy-routed HTTP client, and the worker pool.
@@ -309,19 +372,22 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 // runs only if that scope approves host when the job runs (see lookupAllowed).
 // No-op for an empty engine.
 func (e *Engine) ResolveDomain(ctx context.Context, id int64, host string) {
-	e.enqueue(job{jobDNS, id, host, ctx})
+	e.enqueue(job{kind: jobDNS, id: id, arg: host, taskID: taskIDFromContext(ctx), ctx: ctx})
 }
 
 // ProbeSite enqueues an HTTP probe for a web-asset (site). rawURL is the site URL.
 // ctx carries the target scope of the call that asks for the probe: the probe
 // connects under that scope (see buildClient).
 func (e *Engine) ProbeSite(ctx context.Context, id int64, rawURL string) {
-	e.enqueue(job{jobHTTP, id, rawURL, ctx})
+	e.enqueue(job{kind: jobHTTP, id: id, arg: rawURL, taskID: taskIDFromContext(ctx), ctx: ctx})
 }
 
 func (e *Engine) enqueue(j job) {
 	if e == nil || id0(j.id) || j.arg == "" {
 		return
+	}
+	if j.taskID == 0 {
+		j.taskID = taskIDFromContext(j.ctx)
 	}
 	if j.ctx != nil {
 		// The job runs after the call that queued it, usually a tool call of a
@@ -363,7 +429,7 @@ func (e *Engine) worker() {
 				if err := e.lookupAllowed(j.ctx, j.arg); err != nil {
 					slog.Info("[enrich] DNS lookup refused", "host", j.arg, "err", err)
 				} else {
-					e.doDNS(j.id, j.arg)
+					e.doDNSContext(j.ctx, j.id, j.arg)
 				}
 			case jobHTTP:
 				e.doHTTP(j.ctx, j.id, j.arg)
@@ -372,9 +438,14 @@ func (e *Engine) worker() {
 	}
 }
 
-// onCooldown returns true (skip) if this (kind,id) ran within the cooldown window.
+// onCooldown returns true (skip) if this (kind,id[,task]) ran within the
+// cooldown window. The writing task scopes the key so a new owner's fresh
+// enrichment request is not dropped by the previous owner's attempt.
 func (e *Engine) onCooldown(j job) bool {
 	key := string(rune(j.kind)) + ":" + itoa(j.id)
+	if j.taskID > 0 {
+		key += ":" + itoa(j.taskID)
+	}
 	if v, ok := e.cool.Load(key); ok {
 		if t, ok := v.(time.Time); ok && time.Since(t) < cooldown {
 			return true
@@ -408,6 +479,10 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 }
 
 func (e *Engine) doDNS(id int64, host string) {
+	e.doDNSContext(context.Background(), id, host)
+}
+
+func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 	if e.resolv == nil {
 		return
 	}
@@ -415,34 +490,48 @@ func (e *Engine) doDNS(id int64, host string) {
 	if err != nil || data == nil {
 		return
 	}
+	taskID := taskIDFromContext(ctx)
+	originCompany := originCompanyFromContext(ctx)
 	ips := uniq(append(append([]string{}, data.A...), data.AAAA...))
 	// Upsert resolved IPs into the asset store.
 	for _, ip := range ips {
 		_, _ = e.as.UpsertIP(db.UpsertIPReq{
-			IP:           ip,
-			BoundDomains: []string{host},
+			IP:              ip,
+			BoundDomains:    []string{host},
+			TaskID:          taskID,
+			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 	// Record A records as subdomains if host looks like a subdomain.
 	for _, a := range data.A {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
-			Domain:      host,
-			RecordType:  "A",
-			RecordValue: []string{a},
+			Domain:          host,
+			RecordType:      "A",
+			RecordValue:     []string{a},
+			TaskID:          taskID,
+			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 	for _, aaaa := range data.AAAA {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
-			Domain:      host,
-			RecordType:  "AAAA",
-			RecordValue: []string{aaaa},
+			Domain:          host,
+			RecordType:      "AAAA",
+			RecordValue:     []string{aaaa},
+			TaskID:          taskID,
+			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 	for _, cname := range data.CNAME {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
-			Domain:      host,
-			RecordType:  "CNAME",
-			RecordValue: []string{cname},
+			Domain:          host,
+			RecordType:      "CNAME",
+			RecordValue:     []string{cname},
+			TaskID:          taskID,
+			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 }
@@ -481,10 +570,14 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	bodyLen := int64(len(body))
 	title := extractTitle(body)
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
-		URL:           rawURL,
-		StatusCode:    &statusCode,
-		ContentLength: &bodyLen,
-		PageTitle:     title,
+		URL:             rawURL,
+		StatusCode:      &statusCode,
+		ContentLength:   &bodyLen,
+		PageTitle:       title,
+		IP:              attributionIPFromContext(ctx),
+		TaskID:          taskIDFromContext(ctx),
+		ObservationOnly: true,
+		OriginCompanyID: originCompanyFromContext(ctx),
 	})
 }
 
@@ -493,7 +586,9 @@ func extractTitle(body []byte) string {
 	if m == nil {
 		return ""
 	}
-	return strings.TrimSpace(html.UnescapeString(string(m[1])))
+	title := strings.ReplaceAll(string(m[1]), "\x00", "")
+	title = strings.ToValidUTF8(title, "\uFFFD")
+	return strings.TrimSpace(html.UnescapeString(title))
 }
 
 func hostOf(rawURL string) string {

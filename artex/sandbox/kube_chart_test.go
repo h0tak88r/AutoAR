@@ -49,12 +49,14 @@ func TestKubeChartPolicy(t *testing.T) {
 
 // chartPolicy is the data of the admission policies (their JSON variables).
 type chartPolicy struct {
-	WorkerVolumes map[string]struct{ MountPath, SizeLimit string }
-	WorkerEnv     [][2]string // name, RE2 pattern of the value
-	ProxyEnv      []string
-	NeverCIDRs    []string
-	ProxyProbes   [][]string
-	runnerEnv     map[string]string
+	WorkerVolumes     map[string]struct{ MountPath, SizeLimit string }
+	WorkerEnv         [][2]string // name, RE2 pattern of the value
+	ProxyEnv          []string
+	NeverCIDRs        []string
+	ProxyProbes       [][]string
+	WorkerAnnotations []string
+	ProxyAnnotations  []string
+	runnerEnv         map[string]string
 }
 
 // chartK3s are the required CIDR values of a k3s cluster.
@@ -143,7 +145,8 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 		}
 	}
 	for name, v := range map[string]any{"workerVolumes": &p.WorkerVolumes, "workerEnv": &p.WorkerEnv,
-		"proxyEnv": &p.ProxyEnv, "neverCIDRs": &p.NeverCIDRs, "proxyProbes": &p.ProxyProbes} {
+		"proxyEnv": &p.ProxyEnv, "neverCIDRs": &p.NeverCIDRs, "proxyProbes": &p.ProxyProbes,
+		"workerAnnotations": &p.WorkerAnnotations, "proxyAnnotations": &p.ProxyAnnotations} {
 		if err := json.Unmarshal([]byte(exprs[name]), v); err != nil {
 			t.Fatalf("policy variable %s: %v", name, err)
 		}
@@ -163,7 +166,7 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		}
 	}
 	for k, v := range pol.runnerEnv {
-		if strings.HasPrefix(k, "ARTEX_KUBE_") {
+		if strings.HasPrefix(k, "ARTEX_KUBE_") || k == EnvLandlockMode {
 			t.Setenv(k, v)
 		}
 	}
@@ -172,6 +175,10 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	cfg, err := KubeConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The chart's default policy mode must reach the backend unchanged.
+	if cfg.Landlock != LandlockEnforce {
+		t.Errorf("chart runner env -> landlock mode = %q, want %q", cfg.Landlock, LandlockEnforce)
 	}
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
@@ -193,6 +200,40 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	worker, proxy := pods["artex-w"], pods["artex-p"]
 	if worker == nil || proxy == nil {
 		t.Fatalf("pods created: %v", f.opsSnapshot())
+	}
+
+	// The admission policy's annotation allowlists must cover exactly what the
+	// backend puts on each pod: an annotation the runner writes but the chart
+	// does not allow would make every new worker pod fail admission.
+	for _, tc := range []struct {
+		name    string
+		obj     map[string]any
+		allowed []string
+	}{
+		{"worker", worker, pol.WorkerAnnotations},
+		{"proxy", proxy, pol.ProxyAnnotations},
+	} {
+		meta, _ := dig(tc.obj, "metadata").(map[string]any)
+		ann, _ := meta["annotations"].(map[string]any)
+		if len(ann) == 0 {
+			t.Fatalf("%s pod has no annotations", tc.name)
+		}
+		for k := range ann {
+			if !slices.Contains(tc.allowed, k) {
+				t.Errorf("%s pod annotation %q is not in the chart's allowlist %v; update admission.yaml", tc.name, k, tc.allowed)
+			}
+		}
+		if tc.name == "worker" {
+			mode, _ := ann[AnnotationLandlock].(string)
+			if mode != LandlockEnforce {
+				t.Errorf("worker pod %s = %q, want %q", AnnotationLandlock, mode, LandlockEnforce)
+			}
+		}
+		if tc.name == "proxy" {
+			if _, ok := ann[AnnotationLandlock]; ok {
+				t.Errorf("proxy pod must not carry %s", AnnotationLandlock)
+			}
+		}
 	}
 
 	// Worker volumes and mounts: the data claim and the policy's emptyDirs.
@@ -656,4 +697,21 @@ func jsonCopy(t *testing.T, v map[string]any) map[string]any {
 		t.Error(err)
 	}
 	return out
+}
+
+// TestKubeChartLandlockMode pins the operator-facing value: every mode renders
+// into ARTEX_LANDLOCK on the runner, and the runner's own env parser accepts
+// exactly the values the schema allows.
+func TestKubeChartLandlockMode(t *testing.T) {
+	helm := chartHelm(t)
+	for _, mode := range []string{LandlockEnforce, LandlockRequired, LandlockOff} {
+		values := append(slices.Clone(chartK3s), `sandbox.landlock="`+mode+`"`)
+		pol := renderChartPolicy(t, helm, values)
+		if got := pol.runnerEnv[EnvLandlockMode]; got != mode {
+			t.Errorf("sandbox.landlock=%s: runner %s = %q", mode, EnvLandlockMode, got)
+		}
+		if parsed, err := ParseLandlockMode(pol.runnerEnv[EnvLandlockMode]); err != nil || parsed != mode {
+			t.Errorf("sandbox.landlock=%s: ParseLandlockMode = %q, %v", mode, parsed, err)
+		}
+	}
 }

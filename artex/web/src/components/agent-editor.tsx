@@ -2,12 +2,18 @@
 
 import * as React from "react";
 
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { agentEditorReducer, initialAgentEditorState } from "@/components/_state/agent-editor.reducer";
-import { agentTriggersTabReducer, createAgentTriggersTabState } from "@/components/_state/agent-triggers-tab.reducer";
+import {
+  type AgentEditorForm,
+  agentEditorReducer,
+  createAgentEditorState,
+} from "@/components/_state/agent-editor.reducer";
+import { agentTriggersTabReducer, initialAgentTriggersTabState } from "@/components/_state/agent-triggers-tab.reducer";
 import { Markdown } from "@/components/markdown";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,8 +34,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
-import type { Agent, AgentTrigger, Tool } from "@/lib/types";
+import { ApiError, api } from "@/lib/api";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import { usePendingVariables } from "@/lib/query/use-pending";
+import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
@@ -41,19 +51,61 @@ function rich(s: string): React.ReactNode[] {
 // only usable when capture is on. Keep this list in sync with traffic.SeedToolMetas.
 const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 
+// biome-ignore-start lint/suspicious/noUnnecessaryConditions: the backend may send null for nil slices/strings despite the type.
+function agentLists(d: AgentDetail | undefined) {
+  return { versions: d?.versions ?? [], variables: d?.variables ?? [], llmProfiles: d?.llm_profiles ?? [] };
+}
+
+function agentDefaults(d: AgentDetail | undefined) {
+  return {
+    wrapup: d?.wrapup_default ?? "",
+    wrapupTurns: d?.wrapup_max_turns_default ?? 5,
+    ttSupported: !!d?.task_timeout_wrapup_supported,
+    ttWrapup: d?.task_timeout_wrapup_default ?? "",
+    ttTurns: d?.task_timeout_wrapup_max_turns_default ?? 5,
+  };
+}
+// biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
+
+type TriggerPolicy = Partial<Pick<Agent, "trigger_run_mode" | "trigger_merge_mode" | "trigger_max_parallel">>;
+type Toggle = { id: string | number; on: boolean };
+type VisibilityToggle = Toggle & { kind: "mcp" | "skill"; name: string };
+
+function toggled<T>(list: T[], item: T, on: boolean): T[] {
+  return on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item);
+}
+
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
 // drawer (and reused full-page for deep links). Tabs: Config & Prompt / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
-export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
-  const [state, dispatch] = React.useReducer(agentEditorReducer, initialAgentEditorState);
-  const { detail, loaded, versions, variables, llmProfiles } = state.agent;
+export function AgentEditor(props: { agentKey: string; onSaved?: () => void }) {
+  return <AgentEditorTabs key={props.agentKey} {...props} />;
+}
+
+function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
+  const queryClient = useQueryClient();
+  const [state, dispatch] = React.useReducer(agentEditorReducer, undefined, () =>
+    createAgentEditorState(queryClient.getQueryData<AgentDetail>(queryKeys.getAgent(agentKey))),
+  );
+  const [acceptedPolicy, setAcceptedPolicy] = React.useState<TriggerPolicy | null>(null);
+  const agentQuery = useQuery({
+    queryKey: queryKeys.getAgent(agentKey),
+    queryFn: async ({ signal }) => {
+      const read = await api.getAgent(agentKey);
+      if (!signal.aborted) setAcceptedPolicy(null);
+      return read;
+    },
+  });
+  const detail = agentQuery.data ?? null;
+  const agentFresh = useFreshRead(queryKeys.getAgent(agentKey), { silent: true });
+  const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
     wrapup: wrapupDefault,
     wrapupTurns: wrapupTurnsDefault,
     ttSupported,
     ttWrapup: ttWrapupDefault,
     ttTurns: ttTurnsDefault,
-  } = state.defaults;
+  } = agentDefaults(agentQuery.data);
   const {
     prompt,
     maxTurns,
@@ -66,43 +118,37 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     ttWrapup,
     ttTurns,
   } = state.form;
-  const { mcp: mcpVisible, skill: skillVisible } = state.visibility;
-  const { mcp, skills, tools, settings } = state.catalog;
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
 
-  React.useEffect(() => {
-    api
-      .mcpServers()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { mcp: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-    api
-      .skills()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { skills: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-    api
-      .tools()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { tools: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-    api
-      .settings()
-      .then((v) => dispatch({ type: "catalogLoaded", patch: { settings: v } }))
-      .catch((error) => toast.error(t("Load failed: {error}", { error: (error as Error).message })));
-  }, []);
+  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
+  const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
+  const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
+  const toolsFresh = useFreshRead(queryKeys.tools(), { silent: true });
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const mcp = mcpQuery.data ?? [];
+  const skills = skillsQuery.data ?? [];
+  const tools = toolsQuery.data ?? [];
+  const settings = settingsQuery.data ?? null;
   // global gates: traffic tools need traffic capture, web search needs the master switch.
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
-  const reload = React.useCallback(() => {
-    api
-      .getAgent(agentKey)
-      .then((d) => dispatch({ type: "agentLoaded", detail: d }))
-      .catch(() => dispatch({ type: "agentLoadFailed" }))
-      .finally(() => dispatch({ type: "agentLoadFinished" }));
-  }, [agentKey]);
+  const formKey = ["agentForm", agentKey];
+  const formWrite = useMutation({ mutationKey: formKey, mutationFn: (run: () => Promise<void>) => run() });
+  const writing = useIsMutating({ mutationKey: formKey, exact: true }) > 0;
+  const canWrite = agentFresh && !writing && !agentQuery.isFetching;
   React.useEffect(() => {
-    reload();
-  }, [reload]);
+    if (canWrite && agentQuery.data && agentQuery.dataUpdatedAt)
+      dispatch({ type: "agentLoaded", detail: agentQuery.data });
+  }, [canWrite, agentQuery.data, agentQuery.dataUpdatedAt]);
+  const reload = (submitted: Partial<AgentEditorForm>) => {
+    dispatch({ type: "formSubmitted", submitted });
+    return refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
+  };
+  const write = (run: () => Promise<void>) => () => {
+    if (canWrite) formWrite.mutate(run);
+  };
 
   async function doPreview() {
     try {
@@ -119,8 +165,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     try {
       const r = await api.saveAgentPrompt(agentKey, prompt);
       toast.success(t("Saved as version v{version}", { version: r.version }));
-      reload();
       onSaved?.();
+      await reload({ prompt });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
@@ -129,7 +175,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     try {
       const r = await api.resetAgentPrompt(agentKey);
       toast.success(t("Restored to built-in default (v{version})", { version: r.version }));
-      reload();
+      await reload({ prompt });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
@@ -143,7 +189,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           ? t("Wrap-up config saved (takes effect on the next run)")
           : t("Cleared; the built-in default will be used"),
       );
-      reload();
+      await reload({ wrapup, wrapupTurns });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
@@ -152,7 +198,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     try {
       await api.resetAgentWrapup(agentKey);
       toast.success(t("Restored to built-in default"));
-      reload();
+      await reload({ wrapup, wrapupTurns });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
@@ -162,7 +208,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       const turns = Math.max(0, Math.floor(Number(ttTurns) || 0));
       await api.saveAgentTaskTimeoutWrapup(agentKey, ttWrapup, turns);
       toast.success(t("Task timeout wrap-up config saved (takes effect on the next run)"));
-      reload();
+      await reload({ ttWrapup, ttTurns });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
@@ -171,7 +217,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     try {
       await api.resetAgentTaskTimeoutWrapup(agentKey);
       toast.success(t("Restored to built-in default"));
-      reload();
+      await reload({ ttWrapup, ttTurns });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
@@ -190,74 +236,103 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       if (showInteractiveShell) patch.interactive_shell = interactiveShell;
       await api.saveAgentConfig(agentKey, patch);
       toast.success(t("Run config saved (effective immediately)"));
-      reload();
+      await reload({ llmProfileId, maxTurns, runSecs, webSearch, interactiveShell });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
-  // applyVis optimistically updates, persists, and toasts success/failure. On
-  // failure it reverts to the prior selection so the UI never lies about state.
-  async function applyVis(nextMcp: number[], nextSkill: string[], okMsg: string) {
-    const prevMcp = mcpVisible;
-    const prevSkill = skillVisible;
-    dispatch({ type: "visibilityChanged", patch: { mcp: nextMcp, skill: nextSkill } });
-    try {
-      await api.setAgentVisibility(agentKey, nextMcp, nextSkill);
-      toast.success(okMsg);
+  const visibilityKey = ["agentVisibility", agentKey];
+  const visibilityToggles = usePendingVariables<VisibilityToggle & { agentId: string }>(visibilityKey).filter(
+    (v) => v.agentId === detail?.agent.id,
+  );
+  const isVisible = (kind: VisibilityToggle["kind"], id: string | number) =>
+    visibilityToggles.filter((v) => v.kind === kind && v.id === id).at(-1)?.on ??
+    (agentQuery.data?.visibility[kind] as (string | number)[] | null | undefined)?.includes(id) ??
+    false;
+  const setVisibility = useMutation({
+    mutationKey: visibilityKey,
+    scope: { id: `agent-visibility-${agentKey}` },
+    mutationFn: ({ agentId, kind, id, on }: VisibilityToggle & { agentId: string }) =>
+      kind === "mcp"
+        ? api.toggleVisibility(agentId, "mcp", Number(id), on)
+        : api.toggleSkillVisibility(agentId, String(id), on),
+    onSuccess: async (_, { agentId, kind, id, name, on }) => {
+      await writeQueryData<AgentDetail>(queryClient, queryKeys.getAgent(agentKey), (d) => {
+        if (d?.agent.id !== agentId) return d;
+        const { mcp: mcpIds, skill: skillNames } = d.visibility;
+        // biome-ignore-start lint/suspicious/noUnnecessaryConditions: the backend may send null for nil slices despite the type.
+        const visibility =
+          kind === "mcp"
+            ? { ...d.visibility, mcp: toggled(mcpIds ?? [], Number(id), on) }
+            : { ...d.visibility, skill: toggled(skillNames ?? [], String(id), on) };
+        // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
+        return { ...d, visibility };
+      });
+      if (kind === "mcp")
+        toast.success(
+          on ? t('Granted MCP "{name}" visibility', { name }) : t('Revoked MCP "{name}" visibility', { name }),
+        );
+      else
+        toast.success(
+          on ? t('Granted Skill "{name}" visibility', { name }) : t('Revoked Skill "{name}" visibility', { name }),
+        );
       onSaved?.(); // refresh the list so the card's MCP/Skill counts stay in sync
-    } catch (e) {
-      dispatch({ type: "visibilityChanged", patch: { mcp: prevMcp, skill: prevSkill } });
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    }
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+    onSettled: () => void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
+  });
+  function toggleVisibility(kind: VisibilityToggle["kind"], id: string | number, name: string) {
+    if (agentFresh && detail)
+      setVisibility.mutate({ agentId: detail.agent.id, kind, id, name, on: !isVisible(kind, id) });
   }
-  function toggleMcp(id: number) {
-    const on = mcpVisible.includes(id);
-    const name = mcp.find((m) => m.id === id)?.name ?? String(id);
-    void applyVis(
-      on ? mcpVisible.filter((x) => x !== id) : [...mcpVisible, id],
-      skillVisible,
-      on ? t('Revoked MCP "{name}" visibility', { name }) : t('Granted MCP "{name}" visibility', { name }),
-    );
-  }
-  function toggleSkill(name: string) {
-    const on = skillVisible.includes(name);
-    void applyVis(
-      mcpVisible,
-      on ? skillVisible.filter((x) => x !== name) : [...skillVisible, name],
-      on ? t('Revoked Skill "{name}" visibility', { name }) : t('Granted Skill "{name}" visibility', { name }),
-    );
-  }
-  async function toggleTool(tool: Tool) {
-    const on = tool.agents.includes(agentKey);
-    const nextAgents = on ? tool.agents.filter((k) => k !== agentKey) : [...tool.agents, agentKey];
-    // optimistic update
-    dispatch({ type: "toolAgentsChanged", key: tool.key, agents: nextAgents });
-    try {
+
+  const bindingKey = ["toolBinding"];
+  const bindingToggles = usePendingVariables<Toggle & { agent: string }>(bindingKey);
+  const isBound = (tool: Tool) =>
+    bindingToggles.filter((v) => v.id === tool.key && v.agent === agentKey).at(-1)?.on ??
+    tool.agents.includes(agentKey);
+  const setBinding = useMutation({
+    mutationKey: bindingKey,
+    scope: { id: "tool-binding" },
+    mutationFn: async ({ id, agent, on }: Toggle & { agent: string }) => {
+      const all = await queryClient.ensureQueryData({ queryKey: queryKeys.tools(), queryFn: api.tools });
+      const tool = all.find((x) => x.key === id);
+      if (!tool) throw new Error(String(id));
+      const agents = toggled(tool.agents, agent, on);
       await api.saveTool(tool.key, {
         description: tool.description,
         schema: tool.schema,
-        agents: nextAgents,
+        agents,
         enabled: tool.enabled,
       });
-      toast.success(on ? t('Unbound tool "{key}"', { key: tool.key }) : t('Bound tool "{key}"', { key: tool.key }));
+      return agents;
+    },
+    onSuccess: async (agents, { id, on }) => {
+      await writeQueryData<Tool[]>(queryClient, queryKeys.tools(), (cur) =>
+        cur?.map((x) => (x.key === id ? { ...x, agents } : x)),
+      );
+      toast.success(on ? t('Bound tool "{key}"', { key: id }) : t('Unbound tool "{key}"', { key: id }));
       onSaved?.(); // refresh the list so the card's tool count stays in sync
-    } catch (e) {
-      toast.error(t("Failed to save tool bindings: {error}", { error: (e as Error).message }));
-      reload();
-      api
-        .tools()
-        .then((v) => dispatch({ type: "catalogLoaded", patch: { tools: v } }))
-        .catch((error) => console.error("Failed to reload tools after saving bindings:", error));
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Failed to save tool bindings: {error}", { error: e.message })),
+    onSettled: () => void refreshQueries(queryClient, { queryKey: queryKeys.tools() }),
+  });
 
-  if (loaded && !detail) {
+  if (!detail && agentQuery.error instanceof ApiError && agentQuery.error.status === 404) {
     return (
       <div className="text-muted-foreground p-6 text-center text-sm">
         {t("Agent not found: {key}", { key: agentKey })}
       </div>
     );
   }
+  if (!detail && agentQuery.isError) {
+    return (
+      <div className="p-6">
+        <ReadErrorNotice error={agentQuery.error} onRetry={() => void agentQuery.refetch()} />
+      </div>
+    );
+  }
+  if (!detail) return <div className="text-muted-foreground p-6 text-center text-sm">{t("Loading…")}</div>;
   // config is meaningless for the conversational main agent and the fixed-budget
   // goals decomposer; every other agent (workers, custom assistants) honors it.
   const showConfig = agentKey !== "mainagent" && agentKey !== "goals";
@@ -269,10 +344,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // Every agent (including goals/mainagent) runs on some LLM, so the "default model" binding is open to all agents.
   const showLLM = true;
   // triggers (P3) only attach to custom agents.
-  const isCustom = !!detail && !detail.agent?.builtin;
+  const isCustom = !detail.agent?.builtin;
 
   return (
     <Tabs defaultValue="prompt" className="flex min-h-0 flex-1 flex-col">
+      {agentQuery.isError && (
+        <div className="px-4 pt-2">
+          <ReadErrorNotice error={agentQuery.error} onRetry={() => void agentQuery.refetch()} />
+        </div>
+      )}
       <TabsList className="mx-4 mt-2 w-fit">
         <TabsTrigger value="prompt">{t("Config & Prompt")}</TabsTrigger>
         <TabsTrigger value="wrapup">{t("Wrap-up Prompt")}</TabsTrigger>
@@ -352,7 +432,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     </div>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={saveConfig}>
+                <Button size="sm" variant="outline" onClick={write(saveConfig)} disabled={!canWrite}>
                   <SaveIcon /> {t("Save config")}
                 </Button>
               </div>
@@ -368,13 +448,19 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     <Label htmlFor="web-search" className="text-sm">
                       {t("Web search")}
                     </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {webSearchGlobalOn
-                        ? t(
-                            "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
-                          )
-                        : t("Enable web search in System settings and configure a backend before enabling it here")}
-                    </span>
+                    {settingsQuery.isError ? (
+                      <ReadErrorNotice error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
+                    ) : (
+                      <span className="text-muted-foreground text-xs">
+                        {!settings
+                          ? t("Loading…")
+                          : webSearchGlobalOn
+                            ? t(
+                                "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
+                              )
+                            : t("Enable web search in System settings and configure a backend before enabling it here")}
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -456,10 +542,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 </div>
               </DialogContent>
             </Dialog>
-            <Button size="sm" onClick={savePrompt}>
+            <Button size="sm" onClick={write(savePrompt)} disabled={!canWrite}>
               <SaveIcon /> {t("Save as new version")}
             </Button>
-            <Button variant="outline" size="sm" onClick={resetPrompt}>
+            <Button variant="outline" size="sm" onClick={write(resetPrompt)} disabled={!canWrite}>
               <RotateCcwIcon /> {t("Restore default")}
             </Button>
           </div>
@@ -659,10 +745,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             />
           </div>
           <div className="flex gap-2">
-            <Button size="sm" onClick={saveWrapup}>
+            <Button size="sm" onClick={write(saveWrapup)} disabled={!canWrite}>
               {t("Save")}
             </Button>
-            <Button size="sm" variant="outline" onClick={resetWrapup}>
+            <Button size="sm" variant="outline" onClick={write(resetWrapup)} disabled={!canWrite}>
               {t("Restore default")}
             </Button>
           </div>
@@ -725,10 +811,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 />
               </div>
               <div className="flex gap-2">
-                <Button size="sm" onClick={saveTaskTimeoutWrapup}>
+                <Button size="sm" onClick={write(saveTaskTimeoutWrapup)} disabled={!canWrite}>
                   {t("Save")}
                 </Button>
-                <Button size="sm" variant="outline" onClick={resetTaskTimeoutWrapup}>
+                <Button size="sm" variant="outline" onClick={write(resetTaskTimeoutWrapup)} disabled={!canWrite}>
                   {t("Restore default")}
                 </Button>
               </div>
@@ -755,14 +841,19 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             <div key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox
                 aria-label={m.name}
-                checked={mcpVisible.includes(m.id)}
-                onCheckedChange={() => toggleMcp(m.id)}
+                checked={isVisible("mcp", m.id)}
+                disabled={!agentFresh}
+                onCheckedChange={() => toggleVisibility("mcp", m.id, m.name)}
               />
               {m.name}
               <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
             </div>
           ))}
-          {mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>}
+          {mcpQuery.isError && <ReadErrorNotice error={mcpQuery.error} onRetry={() => void mcpQuery.refetch()} />}
+          {mcpQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+          {mcpQuery.isSuccess && mcp.length === 0 && (
+            <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>
+          )}
         </div>
       </TabsContent>
 
@@ -774,14 +865,21 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox
                 aria-label={s.name}
-                checked={skillVisible.includes(s.name)}
-                onCheckedChange={() => toggleSkill(s.name)}
+                checked={isVisible("skill", s.name)}
+                disabled={!agentFresh}
+                onCheckedChange={() => toggleVisibility("skill", s.name, s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>
               {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
             </div>
           ))}
-          {skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>}
+          {skillsQuery.isError && (
+            <ReadErrorNotice error={skillsQuery.error} onRetry={() => void skillsQuery.refetch()} />
+          )}
+          {skillsQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+          {skillsQuery.isSuccess && skills.length === 0 && (
+            <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>
+          )}
         </div>
       </TabsContent>
 
@@ -799,9 +897,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               >
                 <Checkbox
                   aria-label={tool.key}
-                  checked={tool.agents.includes(agentKey)}
-                  disabled={gated}
-                  onCheckedChange={() => toggleTool(tool)}
+                  checked={isBound(tool)}
+                  disabled={gated || !toolsFresh}
+                  onCheckedChange={() => setBinding.mutate({ id: tool.key, agent: agentKey, on: !isBound(tool) })}
                 />
                 <span className="font-mono text-xs">{tool.key}</span>
                 {isTraffic && (
@@ -826,14 +924,25 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               </div>
             );
           })}
-          {tools.length === 0 && <span className="text-muted-foreground text-xs">{t("(no tools)")}</span>}
+          {toolsQuery.isError && <ReadErrorNotice error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} />}
+          {toolsQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+          {toolsQuery.isSuccess && tools.length === 0 && (
+            <span className="text-muted-foreground text-xs">{t("(no tools)")}</span>
+          )}
         </div>
       </TabsContent>
 
       {/* Triggers (P3, custom agents only) */}
       {isCustom && (
         <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-          <AgentTriggersTab agentKey={agentKey} agent={detail?.agent} />
+          <AgentTriggersTab
+            key={detail.agent.id}
+            agentKey={agentKey}
+            agent={detail.agent}
+            acceptedPolicy={acceptedPolicy}
+            onPolicyAccepted={(patch) => setAcceptedPolicy((cur) => ({ ...cur, ...patch }))}
+            agentReady={agentFresh}
+          />
         </TabsContent>
       )}
     </Tabs>
@@ -897,11 +1006,39 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 // AgentTriggersTab manages a custom agent's P3 triggers: list + add + delete.
 // Each trigger fires (schedule/finding found/goal met/task timeout/tool call, multi-select) → a new conversation runs
 // in parallel with the base user message + auto context appended by the backend.
-function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent }) {
-  const [state, dispatch] = React.useReducer(agentTriggersTabReducer, agent, createAgentTriggersTabState);
-  const { triggers, tools } = state;
-  // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
-  const { runMode, mergeMode, maxParallel } = state.behavior;
+function AgentTriggersTab({
+  agentKey,
+  agent,
+  acceptedPolicy,
+  onPolicyAccepted,
+  agentReady,
+}: {
+  agentKey: string;
+  agent: Agent;
+  acceptedPolicy: TriggerPolicy | null;
+  onPolicyAccepted: (patch: TriggerPolicy) => void;
+  agentReady: boolean;
+}) {
+  const [state, dispatch] = React.useReducer(agentTriggersTabReducer, initialAgentTriggersTabState);
+  const queryClient = useQueryClient();
+  const triggersQuery = useQuery({
+    queryKey: queryKeys.agentTriggers(agentKey),
+    queryFn: () => api.agentTriggers(agentKey),
+  });
+  const triggers = triggersQuery.data ?? [];
+  const triggersRead = useReadState(queryKeys.agentTriggers(agentKey), { silent: true });
+  const triggersFresh = triggersRead.fresh;
+  const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
+  const tools = toolsQuery.data ?? [];
+  // post-trigger handling policy (per agent), saved on change.
+  const policyKey = ["agentTriggerPolicy", agentKey];
+  const policy = usePendingVariables<TriggerPolicy>(policyKey).reduce<Agent>((cur, patch) => ({ ...cur, ...patch }), {
+    ...agent,
+    ...acceptedPolicy,
+  });
+  const runMode = policy.trigger_run_mode ?? "serial";
+  const mergeMode = policy.trigger_merge_mode ?? "all";
+  const maxParallel = state.maxParallelDraft ?? String(policy.trigger_max_parallel ?? 5);
   const { editingId, form } = state.editor;
   const {
     onInterval,
@@ -919,48 +1056,50 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     taskCreateMsg,
     toolNames,
   } = form;
-  const saving = state.requests.save.pending;
-  React.useEffect(() => {
-    dispatch({
-      type: "behaviorSynced",
-      policy: {
-        trigger_run_mode: agent?.trigger_run_mode,
-        trigger_merge_mode: agent?.trigger_merge_mode,
-        trigger_max_parallel: agent?.trigger_max_parallel,
-      },
-    });
-  }, [agent?.trigger_run_mode, agent?.trigger_merge_mode, agent?.trigger_max_parallel]);
+  const savePolicy = useMutation({
+    mutationKey: policyKey,
+    scope: { id: `agent-trigger-policy-${agentKey}` },
+    mutationFn: (patch: TriggerPolicy) => api.saveAgentConfig(agentKey, patch),
+    onSuccess: (_, patch) => {
+      onPolicyAccepted(patch);
+      return queryClient.cancelQueries({ queryKey: queryKeys.getAgent(agentKey) });
+    },
+    onError: (e) => toast.error(t("Failed to save policy: {error}", { error: e.message })),
+    onSettled: () => refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
+  });
 
-  async function saveBehavior(patch: {
-    trigger_run_mode?: "serial" | "parallel";
-    trigger_merge_mode?: "by_task" | "all" | "none";
-    trigger_max_parallel?: number;
-  }) {
-    try {
-      await api.saveAgentConfig(agentKey, patch);
-    } catch (e) {
-      toast.error(t("Failed to save policy: {error}", { error: (e as Error).message }));
-    }
-  }
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.agentTriggers(agentKey) });
 
-  const reload = React.useCallback(() => {
-    api
-      .agentTriggers(agentKey)
-      .then((v) => dispatch({ type: "triggersLoaded", triggers: v }))
-      .catch(() => dispatch({ type: "triggersLoaded", triggers: [] }));
-  }, [agentKey]);
-  React.useEffect(() => {
-    reload();
-  }, [reload]);
-  React.useEffect(() => {
-    api
-      .tools()
-      .then((v) => dispatch({ type: "toolsLoaded", tools: v }))
-      .catch(() => dispatch({ type: "toolsLoaded", tools: [] }));
-  }, []);
+  const save = useMutation({
+    mutationFn: async ({
+      id,
+      body,
+    }: {
+      id: number | null;
+      body: Omit<Parameters<typeof api.createTrigger>[1], "enabled">;
+    }) => {
+      if (id != null) {
+        const cur = triggers.find((x) => x.id === id);
+        await api.updateTrigger(id, { ...body, enabled: cur?.enabled ?? true });
+      } else {
+        await api.createTrigger(agentKey, { ...body, enabled: true });
+      }
+    },
+    onSuccess: (_, { id }) => {
+      toast.success(id != null ? t("Changes saved") : t("Trigger added"));
+      dispatch({ type: "formReset" });
+      reload();
+    },
+    onError: (e, { id }) => {
+      const error = e.message;
+      toast.error(id != null ? t("Save failed: {error}", { error }) : t("Add failed: {error}", { error }));
+    },
+  });
+  const saving = save.isPending;
 
   // submit creates or saves changes based on editingId; editing keeps the trigger's enabled state.
-  async function submit() {
+  function submit() {
+    if (!triggersFresh) return;
     const n = onInterval ? Math.max(1, Math.floor(Number(intervalSec) || 0)) : 0;
     if (n === 0 && !onFinding && !onGoalMet && !onTaskTimeout && !onToolCall && !onTaskCreate) {
       toast.error(t("Select at least one trigger condition"));
@@ -985,26 +1124,10 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       task_create_message: taskCreateMsg.trim(),
       tool_names: onToolCall ? toolNames : [],
     };
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editingId != null) {
-        const cur = triggers.find((x) => x.id === editingId);
-        await api.updateTrigger(editingId, { ...body, enabled: cur?.enabled ?? true });
-        toast.success(t("Changes saved"));
-      } else {
-        await api.createTrigger(agentKey, { ...body, enabled: true });
-        toast.success(t("Trigger added"));
-      }
-      dispatch({ type: "formReset" });
-      reload();
-    } catch (e) {
-      const error = (e as Error).message;
-      toast.error(editingId != null ? t("Save failed: {error}", { error }) : t("Add failed: {error}", { error }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    save.mutate({ id: editingId, body });
   }
   async function toggleEnabled(trg: AgentTrigger) {
+    if (!triggersFresh) return;
     try {
       await api.updateTrigger(trg.id, {
         enabled: !trg.enabled,
@@ -1028,6 +1151,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     }
   }
   async function del(id: number) {
+    if (!triggersRead.seen) return;
     try {
       await api.deleteTrigger(id);
       if (editingId === id) dispatch({ type: "formReset" });
@@ -1068,10 +1192,9 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Label className="text-xs">{t("Run mode")}</Label>
             <Select
               value={runMode}
+              disabled={!agentReady}
               onValueChange={(v) => {
-                const rm = v as "serial" | "parallel";
-                dispatch({ type: "behaviorChanged", patch: { runMode: rm } });
-                void saveBehavior({ trigger_run_mode: rm });
+                if (agentReady) savePolicy.mutate({ trigger_run_mode: v as "serial" | "parallel" });
               }}
             >
               <SelectTrigger size="sm" className="h-8 w-40">
@@ -1088,11 +1211,9 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Label className="text-xs">{t("Merge mode")}</Label>
             <Select
               value={mergeMode}
-              disabled={runMode === "parallel"}
+              disabled={!agentReady || runMode === "parallel"}
               onValueChange={(v) => {
-                const mm = v as "by_task" | "all" | "none";
-                dispatch({ type: "behaviorChanged", patch: { mergeMode: mm } });
-                void saveBehavior({ trigger_merge_mode: mm });
+                if (agentReady) savePolicy.mutate({ trigger_merge_mode: v as "by_task" | "all" | "none" });
               }}
             >
               <SelectTrigger size="sm" className="h-8 w-44">
@@ -1117,11 +1238,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 min={0}
                 className="h-8 w-28"
                 value={maxParallel}
-                onChange={(e) => dispatch({ type: "behaviorChanged", patch: { maxParallel: e.target.value } })}
+                disabled={!agentReady}
+                onChange={(e) => dispatch({ type: "maxParallelChanged", draft: e.target.value })}
                 onBlur={() => {
-                  const n = Math.max(0, Math.floor(Number(maxParallel) || 0));
-                  dispatch({ type: "behaviorChanged", patch: { maxParallel: String(n) } });
-                  void saveBehavior({ trigger_max_parallel: n });
+                  if (state.maxParallelDraft === null || !agentReady) return;
+                  savePolicy.mutate({ trigger_max_parallel: Math.max(0, Math.floor(Number(maxParallel) || 0)) });
+                  dispatch({ type: "maxParallelChanged", draft: null });
                 }}
               />
             </div>
@@ -1276,8 +1398,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                   ),
                 )}
               </div>
+              {toolsQuery.isError && (
+                <ReadErrorNotice error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} />
+              )}
               <div className="max-h-40 overflow-y-auto rounded-md border p-2">
-                {tools.length === 0 && (
+                {toolsQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+                {toolsQuery.data?.length === 0 && (
                   <span className="text-muted-foreground text-xs">{t("(tool list is empty)")}</span>
                 )}
                 <div className="grid gap-1">
@@ -1336,7 +1462,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
         </div>
 
         <div className="flex items-center gap-2">
-          <Button size="sm" onClick={submit} disabled={saving}>
+          <Button size="sm" onClick={submit} disabled={saving || !triggersFresh}>
             <SaveIcon /> {editingId != null ? t("Save changes") : t("Add trigger")}
           </Button>
           {editingId != null && (
@@ -1350,7 +1476,13 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       {/* existing triggers */}
       <div className="grid gap-2">
         <Label className="text-muted-foreground text-xs">{t("Existing triggers")}</Label>
-        {triggers.length === 0 && <span className="text-muted-foreground text-xs">{t("(none)")}</span>}
+        {triggersQuery.isError && (
+          <ReadErrorNotice error={triggersQuery.error} onRetry={() => void triggersQuery.refetch()} />
+        )}
+        {triggersQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+        {triggersQuery.isSuccess && triggers.length === 0 && (
+          <span className="text-muted-foreground text-xs">{t("(none)")}</span>
+        )}
         {triggers.map((trg) => (
           <div
             key={trg.id}
@@ -1359,7 +1491,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               editingId === trg.id && "border-primary bg-primary/5",
             )}
           >
-            <Switch checked={trg.enabled} onCheckedChange={() => toggleEnabled(trg)} className="mt-0.5" />
+            <Switch
+              checked={trg.enabled}
+              disabled={!triggersFresh}
+              onCheckedChange={() => toggleEnabled(trg)}
+              className="mt-0.5"
+            />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{condLabel(trg)}</span>
@@ -1404,6 +1541,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground"
               onClick={() => dispatch({ type: "editStarted", trigger: trg })}
+              disabled={!triggersFresh}
               title={t("Edit")}
               aria-label={t("Edit")}
             >
@@ -1413,6 +1551,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
               variant="ghost"
               size="icon-sm"
               className="text-muted-foreground hover:text-destructive"
+              disabled={!triggersRead.seen}
               onClick={() => del(trg.id)}
               title={t("Delete")}
               aria-label={t("Delete")}

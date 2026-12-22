@@ -97,6 +97,14 @@ func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, er
 }
 
 func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error) (taskControlResult, error) {
+	return s.applyTaskControlWithCauseCheck(t, action, pauseCause, nil)
+}
+
+// applyTaskControlWithCauseCheck is applyTaskControlWithCause with an optional
+// check executed after acquiring concMu and before any pause is authorized.
+// Target-health uses it to revalidate its outage and execution generation at
+// the final control boundary.
+func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCause error, check func() error) (taskControlResult, error) {
 	if t == nil {
 		return taskControlResult{}, fmt.Errorf("task not found")
 	}
@@ -105,6 +113,11 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 	case "pause":
 		s.concMu.Lock()
 		defer s.concMu.Unlock()
+		if check != nil {
+			if err := check(); err != nil {
+				return out, err
+			}
+		}
 		current, exists := s.m.Task(t.ID)
 		if !exists || current != t || s.engine.IsDeleting(t.ID) {
 			return out, fmt.Errorf("task is being deleted, control unavailable")

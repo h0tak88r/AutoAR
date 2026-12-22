@@ -1,22 +1,5 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { Agent, AgentTrigger, Tool } from "@/lib/types";
-
-export type TriggerRunMode = "serial" | "parallel";
-export type TriggerMergeMode = "by_task" | "all" | "none";
-
-export type TriggerBehavior = {
-  runMode: TriggerRunMode;
-  mergeMode: TriggerMergeMode;
-  /** Typed value; normalized and saved on blur. */
-  maxParallel: string;
-};
+import { mergePatch } from "@/lib/reducers/slice";
+import type { AgentTrigger } from "@/lib/types";
 
 export type TriggerForm = {
   onInterval: boolean;
@@ -41,25 +24,14 @@ export type TriggerEditor = {
   form: TriggerForm;
 };
 
-export type AgentTriggersTabRequest = "save";
-
-export type TriggerPolicy = Pick<Agent, "trigger_run_mode" | "trigger_merge_mode" | "trigger_max_parallel">;
-
 export type AgentTriggersTabState = {
-  triggers: AgentTrigger[];
-  tools: Tool[];
-  behavior: TriggerBehavior;
+  /** Typed max concurrency, saved on blur; null = show the policy's value. */
+  maxParallelDraft: string | null;
   editor: TriggerEditor;
-  requests: Requests<AgentTriggersTabRequest>;
 };
 
 export type AgentTriggersTabAction =
-  | RequestAction<AgentTriggersTabRequest>
-  | { type: "triggersLoaded"; triggers: AgentTrigger[] }
-  | { type: "toolsLoaded"; tools: Tool[] }
-  /** The agent's saved policy changed (new agent or reload); replaces the local values. */
-  | { type: "behaviorSynced"; policy: TriggerPolicy }
-  | { type: "behaviorChanged"; patch: Partial<TriggerBehavior> }
+  | { type: "maxParallelChanged"; draft: string | null }
   | { type: "formFieldChanged"; patch: Partial<TriggerForm> }
   | { type: "toolNameToggled"; key: string }
   | { type: "formReset" }
@@ -82,23 +54,10 @@ export const emptyTriggerForm: TriggerForm = {
   toolNames: [],
 };
 
-function behaviorOf(agent?: TriggerPolicy): TriggerBehavior {
-  return {
-    runMode: agent?.trigger_run_mode ?? "serial",
-    mergeMode: agent?.trigger_merge_mode ?? "all",
-    maxParallel: String(agent?.trigger_max_parallel ?? 5),
-  };
-}
-
-export function createAgentTriggersTabState(agent?: TriggerPolicy): AgentTriggersTabState {
-  return {
-    triggers: [],
-    tools: [],
-    behavior: behaviorOf(agent),
-    editor: { editingId: null, form: emptyTriggerForm },
-    requests: createRequests(["save"]),
-  };
-}
+export const initialAgentTriggersTabState: AgentTriggersTabState = {
+  maxParallelDraft: null,
+  editor: { editingId: null, form: emptyTriggerForm },
+};
 
 function formOf(trg: AgentTrigger): TriggerForm {
   return {
@@ -128,18 +87,9 @@ export function agentTriggersTabReducer(
   state: AgentTriggersTabState,
   action: AgentTriggersTabAction,
 ): AgentTriggersTabState {
-  if (isRequestAction<AgentTriggersTabRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
-    case "triggersLoaded":
-      return { ...state, triggers: action.triggers };
-    case "toolsLoaded":
-      return { ...state, tools: action.tools };
-    case "behaviorSynced":
-      return setSlice(state, "behavior", mergePatch(state.behavior, behaviorOf(action.policy)));
-    case "behaviorChanged":
-      return setSlice(state, "behavior", mergePatch(state.behavior, action.patch));
+    case "maxParallelChanged":
+      return action.draft === state.maxParallelDraft ? state : { ...state, maxParallelDraft: action.draft };
     case "formFieldChanged":
       return setForm(state, mergePatch(state.editor.form, action.patch));
     case "toolNameToggled": {

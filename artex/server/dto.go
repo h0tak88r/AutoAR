@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -384,10 +385,10 @@ type FindingDTO struct {
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass   string `json:"vulnclass"`
-	Name        string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
-	Severity    string `json:"severity"`       // critical | high | medium | low
-	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Name        string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
+	Severity    string `json:"severity"`     // critical | high | medium | low
+	Status      string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState string `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
 	Summary     string `json:"summary"`
 	Evidence    string `json:"evidence"`
 	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
@@ -445,6 +446,7 @@ func assetLabel(a *db.Asset) string {
 type findingPayload struct {
 	VulnClass string          `json:"vulnclass"`
 	Name      string          `json:"name"`
+	Title     string          `json:"title"`
 	Severity  string          `json:"severity"`
 	Summary   string          `json:"summary"`
 	Evidence  json.RawMessage `json:"evidence"`
@@ -453,10 +455,15 @@ type findingPayload struct {
 func findingDTO(n *db.Node) FindingDTO {
 	var p findingPayload
 	_ = json.Unmarshal(n.Payload, &p)
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		name = strings.TrimSpace(p.Title)
+	}
+	name = db.ResolveFindingName(name, p.Summary, p.VulnClass)
 	d := FindingDTO{
 		ID:        i64s(n.ID),
 		VulnClass: p.VulnClass,
-		Name:      p.Name,
+		Name:      name,
 		Severity:  p.Severity,
 		Status:    db.FindingPending,
 		Summary:   p.Summary,
@@ -528,7 +535,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		VulnClass:   f.VulnClass,
-		Name:        f.Name,
+		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
 		Severity:    f.Severity,
 		Status:      status,
 		ReportState: reportState,

@@ -145,7 +145,7 @@ export default function SetupPage() {
               </Button>
               <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
                 {t(
-                  "Traffic capture is off by default. Enable it in System settings after setup if you need provable HTTP findings — captured traffic is required for findings to prove goals.",
+                  "Traffic capture is on by default: captured HTTP traffic is required for findings to prove goals. Turn it off in System settings if requests must not be recorded. Disabling it stops agent and proxy recording, but the browser extension keeps capturing until you press Stop in the extension.",
                 )}
               </p>
             </form>

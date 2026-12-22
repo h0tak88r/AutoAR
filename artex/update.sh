@@ -61,8 +61,17 @@ normalize_env(){
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
 # runner authenticate the internal execution API with it; an empty value makes
 # the panel fail closed, so an existing .env gets one before the upgrade.
+# A token that nothing expands is replaced too: Compose hands over as written a
+# value that holds $( and a single-quoted one that holds ${, and the panel and
+# the runner refuse to start with either. A ${VAR} outside single quotes stays:
+# Compose expands it. Neither the old value nor the new one is printed.
 ensure_runner_token(){
   [ -f .env ] || return 0
+  if grep -Eq "^ARTEX_RUNNER_TOKEN=([^#]*[$][(]|'[^']*[$][{])" .env; then
+    set_env ARTEX_RUNNER_TOKEN "$(rand)"
+    warn "ARTEX_RUNNER_TOKEN in .env held an unexpanded command or variable: it was regenerated in .env. A runner deployed elsewhere needs the new value."
+    return 0
+  fi
   grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
   ok "ARTEX_RUNNER_TOKEN generated"
@@ -99,12 +108,13 @@ DOCKER_HOST_OS="$(uname -s)"
 DOCKER_SOCK_RESOLVED=""
 DOCKER_ENGINE_PODMAN=0
 resolve_docker_sock(){
-  local sock="" engine="" ctx_host="" mount=""
+  local sock="" engine="" ctx_host="" mount="" pipe=""
   DOCKER_SOCK_RESOLVED=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
     "") ;;
     unix://*) sock="${DOCKER_HOST#unix://}" ;;
+    npipe://*) pipe="$DOCKER_HOST" ;;
     *) die "the sandbox runner needs a local Unix Docker socket, but DOCKER_HOST=${DOCKER_HOST} cannot be mounted into a container. Unset DOCKER_HOST or point it at a unix:// socket" ;;
   esac
 
@@ -119,7 +129,7 @@ resolve_docker_sock(){
 
   # Podman advertises a Docker-compatible socket; ask it where its API socket
   # actually is instead of assuming the Docker default.
-  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ]; then
+  if [ "$DOCKER_ENGINE_PODMAN" = 1 ] && [ -z "$sock" ] && [ -z "$pipe" ]; then
     if command -v podman >/dev/null 2>&1; then
       sock="$(podman info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null || true)"
     fi
@@ -131,12 +141,23 @@ resolve_docker_sock(){
   # register one there. A tcp:// or ssh:// context is a remote engine whose
   # socket cannot be mounted, so refuse it rather than mounting an unrelated
   # local socket.
-  if [ -z "$sock" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
+  if [ -z "$sock" ] && [ -z "$pipe" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
     ctx_host="$(docker context inspect --format '{{ .Endpoints.docker.Host }}' 2>/dev/null || true)"
     case "$ctx_host" in
       "") ;;
       unix://*) sock="${ctx_host#unix://}" ;;
+      npipe://*) pipe="$ctx_host" ;;
       *) die "the active Docker context points at ${ctx_host}, which cannot be mounted into a container. Switch to a local context ('docker context use default') or set DOCKER_HOST=unix:///path/to.sock and rerun" ;;
+    esac
+  fi
+
+  # Docker Desktop on Windows: the CLI reaches the engine over a named pipe, which
+  # has no host socket to check, but the engine runs in a VM and mounts its own
+  # /var/run/docker.sock, as on macOS. Outside Windows a named pipe is not local.
+  if [ -n "$pipe" ]; then
+    case "$DOCKER_HOST_OS" in
+      MINGW*|MSYS*|CYGWIN*) DOCKER_SOCK_RESOLVED="$DOCKER_DEFAULT_SOCK"; return 0 ;;
+      *) die "the Docker endpoint ${pipe} cannot be mounted into a container; point DOCKER_HOST or the active context at a unix:// socket" ;;
     esac
   fi
   [ -n "$sock" ] || sock="$DOCKER_DEFAULT_SOCK"

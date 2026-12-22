@@ -136,20 +136,32 @@ func (s *Server) agentFindingTrafficAccess(ctx context.Context, id int64, write 
 	if f == nil {
 		return fmt.Errorf("%w: finding_id=%d. Evidence tools use the standalone finding record ID; read it from the finding_id field of list_task_findings / get_task_node_detail; do not pass id / finding_node_id", db.ErrFindingNotFound, id)
 	}
-	if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
-		task := s.m.ResolveTask(strconv.FormatInt(ri.TaskID, 10))
+	ids := findingCallerTaskIDs(ctx)
+	if len(ids) == 0 {
+		return errors.New("the current task cannot read this finding: traffic evidence tools require a task context")
+	}
+	inherited := false
+	for _, id := range ids {
+		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
 		if task == nil {
-			return errors.New("task not found")
+			continue
 		}
-		_, inherited, allowed := findingProvenanceInTask(task, f.TaskID)
+		_, in, allowed := findingProvenanceInTask(task, f.TaskID)
 		if !allowed {
-			return errors.New("the current task cannot read this finding")
+			continue
 		}
-		if write && inherited {
+		if !in {
+			return nil // the finding belongs to this caller task
+		}
+		inherited = true
+	}
+	if inherited {
+		if write {
 			return errors.New("traffic evidence of an inherited finding is read-only; modify it in the source task")
 		}
+		return nil
 	}
-	return nil
+	return errors.New("the current task cannot read this finding")
 }
 
 // findingCallerTaskIDs returns the task ids the current tool call may act for:
@@ -196,7 +208,12 @@ func (s *Server) toolBindFindingTraffic() actool.CoreTool {
 	return wrTool("bind_finding_traffic", "Bind verified real HTTP traffic to an already-registered finding. finding_id is the standalone finding record ID; do not pass an exploration node ID. All refs in a batch succeed or fail together; duplicate refs do not overwrite existing notes. Binding marks any existing report as pending update; do not re-probe or create duplicate findings just to attach more evidence.",
 		objSchema(map[string]any{"finding_id": strParam("standalone finding record ID, read from the finding_id field of list_task_findings / get_task_node_detail"), "traffic_refs": agent.HintTrafficSchema()}, "finding_id", "traffic_refs"),
 		func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
-			if !s.m.pg.GetBool(settingAgentTrafficBinding, false) {
+			on, err := readBoolSetting(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding)
+			if err != nil {
+				log.Printf("[evidence] %v", err)
+				return actool.Errorf("agent automatic traffic binding is unavailable: the setting could not be read"), nil
+			}
+			if !on {
 				return actool.Errorf("agent automatic traffic binding is disabled; enable it in system settings, or bind manually on the page."), nil
 			}
 			var args struct {

@@ -63,16 +63,85 @@ func parseFinding(n *db.Node) findingView {
 	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
 }
 
-var sevRank = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3}
+var severities = [...]string{"Critical", "High", "Medium", "Low"}
 
 // severityRank orders a severity for the report and the exports: critical
 // first, then high, medium and low. Anything else (empty, "info", a free-text
 // label the model wrote) goes after low, as the findings list orders it in SQL.
 func severityRank(s string) int {
-	if r, ok := sevRank[strings.ToLower(strings.TrimSpace(s))]; ok {
-		return r
+	s = strings.TrimSpace(s)
+	for rank, label := range severities {
+		if strings.EqualFold(s, label) {
+			return rank
+		}
 	}
-	return len(sevRank)
+	return len(severities)
+}
+
+// Count the same rows that appear in the detail section. Severity, machine
+// verification and the operator's triage decision are independent.
+type findingCounts struct {
+	severity     [len(severities) + 1]int
+	verification map[string]int
+}
+
+func (c *findingCounts) add(severity string, q Quality) {
+	c.severity[severityRank(severity)]++
+	if c.verification == nil {
+		c.verification = make(map[string]int)
+	}
+	label := verificationLabel(q.Verification)
+	switch {
+	case q.Missing:
+		label = "No record"
+	case q.Unavailable:
+		label = "Lookup failed"
+	case q.Verification != "" && !db.ValidVerificationStatus(q.Verification):
+		label = "Other"
+	}
+	c.verification[label]++
+}
+
+func (c *findingCounts) writeSummary(b *strings.Builder) {
+	b.WriteString("| Severity | Count |\n| --- | ---: |\n")
+	for i, label := range severities {
+		fmt.Fprintf(b, "| %s | %d |\n", label, c.severity[i])
+	}
+	if other := c.severity[len(severities)]; other > 0 {
+		fmt.Fprintf(b, "| Other / unrated | %d |\n", other)
+	}
+	b.WriteString("\n")
+	if len(c.verification) > 0 {
+		var counts []string
+		for label, count := range c.verification {
+			counts = append(counts, fmt.Sprintf("%s %d", label, count))
+		}
+		sort.Strings(counts)
+		fmt.Fprintf(b, "**Verification**: %s\n\n", strings.Join(counts, " · "))
+	}
+}
+
+func findingHeading(severity, name string) string {
+	return fmt.Sprintf("[%s] %s", strings.ToUpper(nz(strings.TrimSpace(severity), "unrated")), name)
+}
+
+// A legacy record's entire summary can also be its derived display name.
+// Only omit it when the heading already contains the full text.
+func writeFindingSummary(b *strings.Builder, name, summary string, single bool) {
+	if summary == name {
+		return
+	}
+	if single {
+		b.WriteString("## Summary\n\n")
+	}
+	fmt.Fprintf(b, "%s\n\n", nz(summary, "_No summary provided._"))
+}
+
+func reportTime(t time.Time) string {
+	if t.IsZero() {
+		return "Unknown"
+	}
+	return t.Format("2006-01-02 15:04:05 -07:00")
 }
 
 // Markdown renders the report.
@@ -80,27 +149,28 @@ func Markdown(in Input) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Penetration Test Report — %s\n\n", nz(in.Title, "Unnamed task"))
 	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
-	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", in.GeneratedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", reportTime(in.GeneratedAt))
 
 	// A finding triaged as false positive, duplicate or ignored is not a
 	// vulnerability of this task (the same rule as findings_total and goal
 	// proof), so the deliverable neither counts nor lists it.
 	fs := make([]findingView, 0, len(in.Findings))
+	var counts findingCounts
 	excluded := 0
 	for _, n := range in.Findings {
 		v := parseFinding(n)
 		v.Q = qualityFromRows(n.ID, in.Quality)
-		status := v.Status
 		// getReport reads the standalone rows after the nodes. A triage edit
 		// between those reads leaves the node snapshot's status out of date.
 		if row, ok := in.Quality[n.ID]; ok && strings.TrimSpace(row.Status) != "" {
-			status = row.Status
+			v.Status = row.Status
 		}
-		if db.FindingStatusInvalidatesGoal(status) {
+		if db.FindingStatusInvalidatesGoal(v.Status) {
 			excluded++
 			continue
 		}
 		fs = append(fs, v)
+		counts.add(v.Severity, v.Q)
 	}
 
 	// summary
@@ -110,6 +180,11 @@ func Markdown(in Input) string {
 		fmt.Fprintf(&b, "- Left out after triage (false positive, duplicate or ignored): %d\n", excluded)
 	}
 	fmt.Fprintf(&b, "- Assets: ")
+	if in.AssetCounts == nil {
+		b.WriteString("counts unavailable")
+	} else if len(in.AssetCounts) == 0 {
+		b.WriteString("none recorded")
+	}
 	var types []string
 	for t := range in.AssetCounts {
 		types = append(types, t)
@@ -122,6 +197,9 @@ func Markdown(in Input) string {
 		fmt.Fprintf(&b, "%s %d", t, in.AssetCounts[t])
 	}
 	b.WriteString("\n\n")
+	if len(fs) > 0 {
+		counts.writeSummary(&b)
+	}
 
 	// findings
 	fmt.Fprintf(&b, "## Findings\n\n")
@@ -130,17 +208,16 @@ func Markdown(in Input) string {
 	} else {
 		sort.SliceStable(fs, func(i, j int) bool { return severityRank(fs[i].Severity) < severityRank(fs[j].Severity) })
 		for i, f := range fs {
-			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
-			fmt.Fprintf(&b, "%s\n\n", nz(f.Summary, ""))
-			b.WriteString(qualityBullets(f.Q, true)) // honest proof strength, including its gaps
-			if f.PoC != "" {
-				fmt.Fprintf(&b, "**PoC / Evidence:**\n\n%s\n", fencedBlock(f.PoC))
+			if i > 0 {
+				b.WriteString("---\n\n")
 			}
-			b.WriteString(qualityNarrative(f.Q)) // why it holds / what failed, only when written
-			// The same warning, from the same helper, that the findings export prints: a
-			// report written against older evidence is stale on both surfaces or on neither.
+			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
+			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(f.Severity, name))
+			writeFindingSummary(&b, name, f.Summary, false)
+			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
+			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
-			b.WriteString(detailedReport(f.Q.Report, "**Detailed report:**"))
+			b.WriteString(detailedReport(reportBody(f.Q.Report, name, f.Severity), "**Detailed report:**"))
 		}
 	}
 

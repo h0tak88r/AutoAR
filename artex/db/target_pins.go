@@ -387,18 +387,19 @@ func (d *DB) resolveTargetRequest(id int64, allowed bool, by decisionActor, reso
 	}
 	defer tx.Rollback()
 	var initialTaskID sql.NullString
-	err = tx.QueryRow(`SELECT task_id FROM intercept_pending
-WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialTaskID)
+	var initialConvID sql.NullInt64
+	err = tx.QueryRow(`SELECT task_id, conversation_id FROM intercept_pending
+WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialTaskID, &initialConvID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	if turbo && !initialTaskID.Valid {
+	if turbo && !initialTaskID.Valid && !initialConvID.Valid {
 		return nil, false, ErrTurboNotApplied
 	}
-	taskGateEnabled, taskTurbo := true, false
+	taskGateEnabled, taskTurbo, convTurbo := true, false, false
 	if allowed && initialTaskID.Valid {
 		taskIDValue, parseErr := strconv.ParseInt(initialTaskID.String, 10, 64)
 		if parseErr != nil {
@@ -409,6 +410,15 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialT
 WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&taskGateEnabled, &taskTurbo)
 		if errors.Is(lockErr, sql.ErrNoRows) {
 			taskGateEnabled, taskTurbo = false, false
+		} else if lockErr != nil {
+			return nil, false, lockErr
+		}
+	} else if turbo && initialConvID.Valid {
+		// Lock conversation before pending, matching conversation deletion's lock order.
+		lockErr := tx.QueryRow(`SELECT turbo FROM conversations
+WHERE id=$1 FOR UPDATE`, initialConvID.Int64).Scan(&convTurbo)
+		if errors.Is(lockErr, sql.ErrNoRows) {
+			convTurbo = false
 		} else if lockErr != nil {
 			return nil, false, lockErr
 		}
@@ -424,8 +434,18 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	if err != nil {
 		return nil, false, err
 	}
-	if turbo && !(taskID.Valid && taskTurbo) {
-		return nil, false, ErrTurboNotApplied
+	if turbo {
+		if taskID.Valid {
+			if !taskTurbo {
+				return nil, false, ErrTurboNotApplied
+			}
+		} else if convID.Valid {
+			if !convTurbo {
+				return nil, false, ErrTurboNotApplied
+			}
+		} else {
+			return nil, false, ErrTurboNotApplied
+		}
 	}
 	if allowed && taskID.Valid && !taskGateEnabled {
 		if err := systemDenyTargetRequest(tx, id, TargetGateDisabledReason); err != nil {
@@ -469,6 +489,11 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		}
 		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, by.remoteAddr); err != nil {
 			return nil, false, err
+		}
+		if turbo && scope.TaskID > 0 {
+			if err = promoteTargetForTurboTx(tx, scope.TaskID, &audit.Targets[0]); err != nil {
+				return nil, false, err
+			}
 		}
 		status, action = "allowed", "allow"
 		// A plain target request is host-level: no single call owns its result.

@@ -237,7 +237,9 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 // comparing it would rewrite the same fact on every run.
 func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs []string, err error) {
 	seen := map[string]bool{}
-	key := func(summary, detail string) string { return summary + "\x00" + detail }
+	key := func(summary, detail string) string {
+		return quoteHookRefusals(summary) + "\x00" + quoteHookRefusals(detail)
+	}
 	for before, more := int64(0), true; more; {
 		var nodes []*db.Node
 		if nodes, more, err = t.ts.ListByKindPage(db.KindFact, before, 500); err != nil {

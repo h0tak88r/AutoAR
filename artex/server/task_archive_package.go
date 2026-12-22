@@ -660,7 +660,31 @@ func stageTaskArchivePackageDelete(archivePath string, archiveID int64) (string,
 	return staged, false, nil
 }
 
-func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot) (originalSize, compressedSize int64, checksum string, err error) {
+// Packing and extraction must count the same tar headers. Once a package
+// commits, the staged originals can be removed and only the archive remains.
+type taskArchiveBudget struct {
+	entriesLeft int
+	bytesLeft   int64
+}
+
+func newTaskArchiveBudget() taskArchiveBudget {
+	return taskArchiveBudget{entriesLeft: maxArchiveFiles, bytesLeft: maxArchiveBytes}
+}
+
+func (b *taskArchiveBudget) consume(size int64) error {
+	if b.entriesLeft <= 0 || size < 0 || size > b.bytesLeft {
+		return errors.New("task archive exceeds extraction safety limits")
+	}
+	b.entriesLeft--
+	b.bytesLeft -= size
+	return nil
+}
+
+func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot) (int64, int64, string, error) {
+	return writeTaskArchivePackageWithBudget(path, payloadDir, snapshot, newTaskArchiveBudget())
+}
+
+func writeTaskArchivePackageWithBudget(path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot, budget taskArchiveBudget) (originalSize, compressedSize int64, checksum string, err error) {
 	if snapshot == nil {
 		return 0, 0, "", errors.New("nil task archive snapshot")
 	}
@@ -745,6 +769,9 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 			return err
 		}
 		header.Name = relative
+		if err := budget.consume(header.Size); err != nil {
+			return err
+		}
 		if err := tarWriter.WriteHeader(header); err != nil {
 			return err
 		}
@@ -865,8 +892,7 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 	if err := os.MkdirAll(destination, archiveDirMode); err != nil {
 		return err
 	}
-	var entries int
-	var total int64
+	budget := newTaskArchiveBudget()
 	for {
 		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
@@ -875,11 +901,9 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 		if err != nil {
 			return err
 		}
-		entries++
-		if entries > maxArchiveFiles || header.Size < 0 || total+header.Size > maxArchiveBytes {
-			return errors.New("task archive exceeds extraction safety limits")
+		if err := budget.consume(header.Size); err != nil {
+			return err
 		}
-		total += header.Size
 		clean := filepath.Clean(filepath.FromSlash(header.Name))
 		if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("unsafe task archive path %q", header.Name)

@@ -26,6 +26,8 @@ import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
 
+import { humanMs } from "../_state/retry-interval";
+
 export const ZERO_RULE: LLMRetryRule = { attempts: 0, interval_ms: 0 };
 export const ZERO_OVERRIDE: LLMRetryOverride = {
   connect: ZERO_RULE,
@@ -141,14 +143,6 @@ export const RETRY_LAYERS = {
 } satisfies Record<string, LayerMeta>;
 
 type LayerKey = keyof typeof RETRY_LAYERS;
-
-/** Milliseconds in human terms, only echoed next to the input so nobody counts zeros. */
-function humanMs(ms: number) {
-  if (!Number.isFinite(ms) || ms <= 0) return "";
-  if (ms < 1000) return t("{n}ms", { n: ms });
-  if (ms < 60_000) return t("{n}s", { n: Number((ms / 1000).toFixed(2)) });
-  return t("{n}min", { n: Number((ms / 60_000).toFixed(2)) });
-}
 
 /** Controlled numeric input: empty string ↔ 0; intermediate states ("-", "1e") stay local and never bother the parent. */
 function NumField({

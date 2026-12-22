@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -149,19 +148,41 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 // chain-exhaustion behavior.
 func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	order := p.order(req)
+	var total llm.Usage
 	var lastErr error
 	for i, m := range order {
-		msg, sr, usage, err := m.Prov.Complete(ctx, req)
+		// Each member starts from the caller's original request: a between_tools
+		// compatibility correction is retried on the same member only and must
+		// not leak to the next member on failover.
+		memberReq := req
+		compatTried := false
+		msg, sr, usage, err := m.Prov.Complete(ctx, memberReq)
+		total.Add(usage)
+		if err != nil && ctx.Err() == nil && memberReq.Thinking != "between_tools" &&
+			!llmpolicy.IsThinkingCompatibilityRetried(err) && llmpolicy.IsThinkingBetweenToolsError(err) {
+			compatTried = true
+			compatReq := memberReq
+			compatReq.Thinking = "between_tools"
+			msg, sr, usage, err = m.Prov.Complete(ctx, compatReq)
+			total.Add(usage)
+		}
+		if err != nil && (compatTried || memberReq.Thinking == "between_tools") && llmpolicy.IsThinkingBetweenToolsError(err) {
+			// The pool already retried this compatibility rejection (or the
+			// caller requested between_tools itself): mark it so an outer layer
+			// does not retry it again and failover does not treat it as a
+			// provider outage.
+			err = llmpolicy.MarkThinkingCompatibilityRetried(err)
+		}
 		if err == nil {
 			p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
-			return msg, sr, usage, nil
+			return msg, sr, total, nil
 		}
 		if !shouldFailover(ctx, err) {
 			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
 			// without tripping health. RecordCall clears state on provider 4xx
 			// responses while leaving breaker state untouched on ctx cancellation.
 			p.health.RecordCall(ctx, m.ID, false, false, err)
-			return llm.Message{}, "", llm.Usage{}, err
+			return llm.Message{}, "", total, err
 		}
 		lastErr = err
 		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
@@ -177,7 +198,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		lastErr = ErrExhausted
 	}
 	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
-	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr)
+	return llm.Message{}, "", total, fmt.Errorf("%w: %w", ErrExhausted, lastErr)
 }
 
 // order picks the members to try, in order: skip those in a cooling-off window
@@ -227,19 +248,11 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 	return out
 }
 
-// statusRe pulls the HTTP status out of the SDK's error text, which is formatted
-// as "<prefix>: status <code>: <body>" (norma/llm/retry.go). The SDK exposes no
-// typed error, so the string is what we have.
-var statusRe = regexp.MustCompile(`status (\d{3})`)
-
-// statusOf returns the HTTP status carried by err, or 0 if it isn't one.
+// statusOf returns the explicit HTTP status carried by err, or 0 if it isn't
+// one. It shares the parser with quota classification so "status 503",
+// "HTTP 400", "status_code=400" and "HTTP/1.1 429" are all recognized.
 func statusOf(err error) int {
-	m := statusRe.FindStringSubmatch(err.Error())
-	if m == nil {
-		return 0
-	}
-	code, _ := strconv.Atoi(m[1])
-	return code
+	return llmpolicy.HTTPStatus(err.Error())
 }
 
 // shouldFailover reports whether err justifies trying the next profile.
@@ -250,10 +263,11 @@ func statusOf(err error) int {
 // provider content/safety refusal (isContentPolicyRefusal): a different model may
 // accept the same request. A malformed or over-long 400 fails identically
 // everywhere and is not retried.
-// isContextErr reports whether the call was aborted by context cancellation or
-// deadline expiration rather than a provider response.
-func isContextErr(ctx context.Context, err error) bool {
-	return (ctx != nil && ctx.Err() != nil) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+// isContextErr reports whether the caller's context was canceled or reached its
+// deadline. Transport or provider timeouts that wrap context.DeadlineExceeded
+// while ctx is still live are treated as provider failures so failover runs.
+func isContextErr(ctx context.Context, _ error) bool {
+	return ctx != nil && ctx.Err() != nil
 }
 
 func shouldFailover(ctx context.Context, err error) bool {
@@ -263,15 +277,24 @@ func shouldFailover(ctx context.Context, err error) bool {
 	if isContextErr(ctx, err) {
 		return false
 	}
+	// A compatibility rejection already retried with the corrected thinking mode
+	// is a deterministic request rejection, not a reason to burn a backup key or
+	// count a breaker failure (even when its text says "HTTP 400" rather than
+	// "status 400").
+	if llmpolicy.IsThinkingCompatibilityRetried(err) {
+		return false
+	}
 	switch code := statusOf(err); {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
 		// A provider content/safety refusal (e.g. OpenAI cyber_policy) is NOT
 		// "identical everywhere": a non-refusing fallback model may well accept
-		// the same request, so fail over to it. A malformed/over-long 400 still
-		// fails identically everywhere and does not.
-		return isContentPolicyRefusal(err)
+		// the same request, so fail over to it. Some gateways also report
+		// exhausted quota/credit as HTTP 400 rather than 402; that must fail
+		// over too. A malformed/over-long 400 still fails identically everywhere
+		// and does not.
+		return isContentPolicyRefusal(err) || llmpolicy.IsQuotaExhaustedMessage(err.Error())
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
@@ -311,6 +334,11 @@ func isContentPolicyRefusal(err error) bool {
 // keep failing until a human fixes it) rather than transient. Hard failures open
 // the breaker on the first occurrence.
 func isHardFailure(err error) bool {
+	// Gateways sometimes report exhausted credit/quota as HTTP 400 rather than
+	// 402; it is still a deterministic failure that opens the breaker at once.
+	if llmpolicy.IsQuotaExhaustedMessage(err.Error()) {
+		return true
+	}
 	switch statusOf(err) {
 	case 401, 402, 403, 404:
 		return true

@@ -137,7 +137,9 @@ export interface FindingEdit {
   severity: Severity;
 }
 
-export type FindingReport = { status: "loading" | "done" | "error"; text: string };
+export type FindingReport =
+  | { status: "loading" | "error" }
+  | ({ status: "done" } & Pick<Finding, "report" | "traffic_count" | "report_stale">);
 
 // Exploration node ids are only unique inside a task. Prefer the persisted
 // finding id and otherwise namespace the node id by task so editing one group
@@ -235,10 +237,7 @@ export function FindingsTable({
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
           const rep = reports[rowKey];
-          const report =
-            open && rep?.status === "done"
-              ? findingReportMarkdown({ report: rep.text, traffic_count: f.traffic_count })
-              : "";
+          const report = open && rep?.status === "done" ? findingReportMarkdown(rep) : "";
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
           return (
             <React.Fragment key={rowKey}>
@@ -273,18 +272,25 @@ export function FindingsTable({
                 </TableCell>
                 <TableCell className="max-w-md">
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    {f.finding_id ? (
-                      <Link
-                        href={`/function/findings/detail?id=${f.finding_id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="truncate font-medium hover:text-primary hover:underline"
-                        title={t("View finding details")}
-                      >
-                        {f.name || f.vulnclass || t("Uncategorized")}
-                      </Link>
-                    ) : (
-                      <span className="truncate font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
-                    )}
+                    <div className="flex min-w-0 items-center gap-2">
+                      {f.finding_id && (
+                        <Badge variant="outline" className="shrink-0 font-mono">
+                          #{f.finding_id}
+                        </Badge>
+                      )}
+                      {f.finding_id ? (
+                        <Link
+                          href={`/function/findings/detail?id=${f.finding_id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="truncate font-medium hover:text-primary hover:underline"
+                          title={t("View finding details")}
+                        >
+                          {f.name || f.vulnclass || t("Uncategorized")}
+                        </Link>
+                      ) : (
+                        <span className="truncate font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
+                      )}
+                    </div>
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>
@@ -505,10 +511,14 @@ export function FindingsTable({
                       {f.finding_id && (
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                            <span className="flex items-center gap-2">
+                            <Link
+                              className="inline-flex items-center gap-2 text-foreground hover:underline"
+                              href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&tab=report`}
+                            >
                               <FileTextIcon className="size-3.5" />
                               {t("Detailed report")}
-                            </span>
+                              <ArrowUpRightIcon className="size-3.5" />
+                            </Link>
                             {report && (
                               <CopyButton
                                 text={report}

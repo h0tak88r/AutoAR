@@ -82,27 +82,27 @@ func TestRetestAtomicDeduplicationAndHistory(t *testing.T) {
 	if err != nil || strings.Contains(string(full.Snapshot), "changed evidence") {
 		t.Fatal("snapshot changed", err)
 	}
-	if err = d.RecordFindingRetestResult(ctx, *r.ConversationID, "fixed", "summary", "proof"); !errors.Is(err, ErrRetestNotRunning) {
+	if err = d.RecordFindingRetestResult(ctx, *r.ConversationID, "fixed", "summary", "proof", "benign control request returned 200"); !errors.Is(err, ErrRetestNotRunning) {
 		t.Fatal("pending accepted result", err)
 	}
 	if ok, err := d.StartFindingRetest(ctx, r.ID); err != nil || !ok {
 		t.Fatalf("start=%t %v", ok, err)
 	}
-	if err := d.RecordFindingRetestResult(ctx, 0, "fixed", "summary", "proof"); !errors.Is(err, ErrRetestNotRunning) {
+	if err := d.RecordFindingRetestResult(ctx, 0, "fixed", "summary", "proof", "benign control request returned 200"); !errors.Is(err, ErrRetestNotRunning) {
 		t.Fatal("unscoped write accepted", err)
 	}
 	for range 2 {
-		if err := d.RecordFindingRetestResult(ctx, *r.ConversationID, "fixed", "fix verification passed", "control works normally, original trigger condition no longer applies"); err != nil {
+		if err := d.RecordFindingRetestResult(ctx, *r.ConversationID, "fixed", "fix verification passed", "control works normally, original trigger condition no longer applies", "benign control request returned 200"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := d.RecordFindingRetestResult(ctx, *r.ConversationID, "reproduced", "different", "proof"); !errors.Is(err, ErrRetestNotRunning) {
+	if err := d.RecordFindingRetestResult(ctx, *r.ConversationID, "reproduced", "different", "proof", "benign control request returned 200"); !errors.Is(err, ErrRetestNotRunning) {
 		t.Fatal("overwrote staged result", err)
 	}
 	if err := d.FinishFindingRetest(r.ID, "completed", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RecordFindingRetestResult(ctx, *r.ConversationID, "fixed", "summary", "proof"); !errors.Is(err, ErrRetestNotRunning) {
+	if err := d.RecordFindingRetestResult(ctx, *r.ConversationID, "fixed", "summary", "proof", "benign control request returned 200"); !errors.Is(err, ErrRetestNotRunning) {
 		t.Fatal("overwrote sealed result", err)
 	}
 	f, _ := d.GetFinding(fid)
@@ -171,7 +171,7 @@ func TestRetestValidationAndRollback(t *testing.T) {
 		t.Fatal("cancelled creation succeeded")
 	}
 	for _, args := range [][3]string{{"unknown", "summary", "proof"}, {"fixed", " ", "proof"}, {"fixed", "summary", ""}, {"fixed", strings.Repeat("x", 16001), "proof"}} {
-		if err := d.RecordFindingRetestResult(t.Context(), 0, args[0], args[1], args[2]); err == nil {
+		if err := d.RecordFindingRetestResult(t.Context(), 0, args[0], args[1], args[2], "benign control request returned 200"); err == nil {
 			t.Fatal("bad result accepted", args[0])
 		}
 	}
@@ -211,7 +211,7 @@ func TestRetestFixedTriageOnlyAfterSuccessfulCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.verdict != "" {
-				if err := d.RecordFindingRetestResult(t.Context(), c.ID, tc.verdict, "summary", "proof"); err != nil {
+				if err := d.RecordFindingRetestResult(t.Context(), c.ID, tc.verdict, "summary", "proof", "benign control request returned 200"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -236,6 +236,55 @@ func TestRetestFixedTriageOnlyAfterSuccessfulCompletion(t *testing.T) {
 			f, err = d.GetFinding(fid)
 			if err != nil || f.Status != FindingIgnored {
 				t.Fatal("replayed completion overwrote triage", err, f)
+			}
+		})
+	}
+}
+
+func TestRetestConclusiveVerdictRequiresNegativeControl(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict, control string
+		wantErr                error
+	}{
+		{"reproduced without control", "reproduced", "", ErrRetestNegativeControlRequired},
+		{"fixed without control", "fixed", "", ErrRetestNegativeControlRequired},
+		{"blank control", "fixed", " \n\t", ErrRetestNegativeControlRequired},
+		{"reproduced with control", "reproduced", "GET /orders/1 returned 200", nil},
+		{"fixed with control", "fixed", "GET /orders/1 returned 200", nil},
+		{"inconclusive without control", "inconclusive", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, fid := retestDB(t)
+			ctx := t.Context()
+			r, c, _, err := d.CreateFindingRetest(ctx, fid, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := d.StartFindingRetest(ctx, r.ID); err != nil || !ok {
+				t.Fatalf("start=%t err=%v", ok, err)
+			}
+			if err := d.RecordFindingRetestResult(ctx, c.ID, tc.verdict, "summary", "proof", tc.control); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err=%v, want %v", err, tc.wantErr)
+			}
+			got, err := d.FindingRetestForConversation(ctx, c.ID)
+			if err != nil || got == nil {
+				t.Fatalf("retest=%+v err=%v", got, err)
+			}
+			wantVerdict, wantEvidence := tc.verdict, "proof"
+			if tc.wantErr != nil {
+				wantVerdict, wantEvidence = "", ""
+			} else if tc.control != "" {
+				wantEvidence += "\n\n### Equivalent negative control\n" + tc.control
+			}
+			if got.Verdict != wantVerdict || got.Evidence != wantEvidence {
+				t.Fatalf("stored verdict=%q evidence=%q", got.Verdict, got.Evidence)
+			}
+			if tc.wantErr == nil {
+				return
+			}
+			// A rejected call must leave the retest open for a corrected one.
+			if err := d.RecordFindingRetestResult(ctx, c.ID, tc.verdict, "summary", "proof", "GET /orders/1 returned 200"); err != nil {
+				t.Fatalf("corrected retry: %v", err)
 			}
 		})
 	}

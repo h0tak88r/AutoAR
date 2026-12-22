@@ -69,6 +69,11 @@ services:
       # of data/). Set this only if your keys live outside the compose install dir.
       ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-}
       ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
+      # Worker filesystem policy (Linux Landlock): "enforce" (default) confines
+      # every agent command and degrades with a stderr warning where the kernel
+      # or runtime cannot enforce it; "required" fails such an exec closed;
+      # "off" skips the policy. See docs/SANDBOX.md.
+      ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}

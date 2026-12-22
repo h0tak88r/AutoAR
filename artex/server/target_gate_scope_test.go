@@ -272,12 +272,12 @@ func (f *targetScopeFixture) workerIntent(t *testing.T, task *Task) scopeProbe {
 	if _, err := task.Store.AddIntent(map[string]any{"summary": "scope probe"}, 1, nil, "planner"); err != nil {
 		t.Fatal(err)
 	}
-	intent, token := f.e.claimNext(task, "work#1")
+	intent, token, claimedAt := f.e.claimNext(task, "work#1")
 	if intent == nil {
 		t.Fatal("no intent claimed")
 	}
 	worker := agent.NewWorker(probe, "test-model", f.m.dir, nil, 0, 3)
-	f.e.runIntent(context.Background(), task, "work#1", worker, intent, token, "", "")
+	f.e.runIntent(context.Background(), task, "work#1", worker, intent, token, claimedAt, "", "")
 	return probe.first(t)
 }
 

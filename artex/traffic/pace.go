@@ -46,6 +46,26 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if s.t != nil {
+		var r *upstreamRoute
+		if route, ok := s.t.routes.Load(id); ok {
+			r = route.(*upstreamRoute)
+			if err := r.tlsVerificationError(); err != nil {
+				// The recorder authenticated fingerprint TLS after its upstream
+				// handshake. Refuse before forwarding any HTTP bytes; the caller's
+				// synchronized error slot restores err instead of storing this 502.
+				f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header)}
+				return
+			}
+		}
+		if r != nil && !r.bypassRewrites && r.taskID != "" && r.bashCallToken != "" {
+			if g := s.t.bashLoopGuardIfSet(); g != nil {
+				if resp := g.PreemptResponse(r.taskID, r.bashCallToken, f.Request.Method, f.Request.URL); resp != nil {
+					f.Response = resp
+					return
+				}
+			}
+		}
+		s.t.rememberFingerprintFlow(f)
 		s.t.rememberFlowTask(f)
 	}
 	if otherUpstream(f) {
@@ -53,6 +73,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	}
 	if _, marked := s.paced.Load(id); marked {
 		pace(f)
+	}
+	if s.t != nil {
+		s.t.rememberFlowStart(f)
 	}
 }
 

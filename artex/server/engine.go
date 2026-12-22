@@ -152,16 +152,29 @@ type Engine struct {
 	// the message to the model (blocking that call) so it re-plans — no kill needed.
 	steerMu  sync.Mutex
 	steerBox map[int64][]string
+	warnBox  map[int64][]string // automatic stagnation warnings drained by PreToolUse
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md):
+	timeoutMu    sync.Map // taskID -> *sync.Mutex, serializes settle entry with timeout mutations and deadline cache updates
 	settling     sync.Map // taskID -> bool, the task has entered the settlement sequence (stop dispatching/claiming intents)
 	deadline     sync.Map // taskID -> int64 unix, absolute deadline (stamped on first run; 0/missing = no limit)
 	stamped      sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
+
+	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
+	priceCacheMu     sync.Mutex
+	priceCacheGen    uint64
+	priceCacheAt     time.Time
+	priceCacheByName map[string]*db.LLMProfile
+	priceListFn      func() ([]*db.LLMProfile, error) // nil = e.m.pg.ListProfiles; overridden in tests
+	pendingCostMu    sync.Mutex
+	pendingCost      map[string][]pendingCostUsage
+	pendingCostCount atomic.Int64
+	unpricedWarned   sync.Map // "<taskID>\x00<profileName>" -> struct{}, warns once per task+profile
 
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
@@ -180,6 +193,7 @@ type taskRuntime struct {
 }
 
 type workExecution struct {
+	taskID string // owning task id, for task-scoped warnings
 	cancel context.CancelCauseFunc
 	done   chan error
 	action string // user action: pause | cancel
@@ -211,7 +225,35 @@ func (e *Engine) killSandboxTask(taskID string) {
 	}
 }
 
+func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
+	if e == nil || e.m == nil || e.m.traffic == nil {
+		return ctx
+	}
+	tr := e.m.traffic
+	guard := tr.BashLoopGuard()
+	if guard == nil {
+		return ctx
+	}
+	return agent.WithBashLoopHooks(ctx, agent.BashLoopHooks{
+		Begin: func(taskID string, cancel func()) agent.BashLoopSession {
+			call := guard.BeginBashCall(taskID, cancel)
+			if call == nil {
+				return agent.BashLoopSession{}
+			}
+			tok := call.Token()
+			return agent.BashLoopSession{
+				CallToken: tok,
+				ProxyURL: func(rawURL string) string {
+					return tr.BashCallProxyURL(rawURL, taskID, tok)
+				},
+				Finish: call.Finish,
+			}
+		},
+	})
+}
+
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
+	ctx = e.withBashLoopHooks(ctx)
 	if e.sandboxMode != sandbox.ModeRequired {
 		return ctx
 	}
@@ -438,6 +480,9 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.clearPendingCost(taskID)
+	e.clearUnpricedWarnings(taskID)
+	e.timeoutMu.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
@@ -565,16 +610,26 @@ func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix(
 
 func NewEngine(m *Manager) *Engine {
 	enableLocalKillSubreaper()
-	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
+	e := &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
-		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
+		work: map[int64]*workExecution{}, steerBox: map[int64][]string{}, warnBox: map[int64][]string{},
 		runtimes: map[string]*taskRuntime{}}
+	if m != nil {
+		m.engine.Store(e)
+	}
+	return e
 }
 
 // registerWork records the cancel for the work currently running intentID.
 func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
+	e.registerWorkForTask("", intentID, cancel)
+}
+
+// registerWorkForTask records the cancel and owning task for the work running
+// intentID.
+func (e *Engine) registerWorkForTask(taskID string, intentID int64, cancel context.CancelCauseFunc) {
 	e.workMu.Lock()
-	e.work[intentID] = &workExecution{cancel: cancel, done: make(chan error, 1)}
+	e.work[intentID] = &workExecution{taskID: taskID, cancel: cancel, done: make(chan error, 1)}
 	e.workMu.Unlock()
 }
 
@@ -589,10 +644,11 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 		action = run.action
 		run.cancel(agent.AbortWorkFinished) // release resources (no-op if already cancelled)
 	}
-	e.workMu.Unlock()
 	e.steerMu.Lock()
 	delete(e.steerBox, intentID) // drop any undelivered steering for a finished work
+	delete(e.warnBox, intentID)
 	e.steerMu.Unlock()
+	e.workMu.Unlock()
 	if run == nil {
 		return action, func(error) {}
 	}
@@ -699,6 +755,63 @@ func (e *Engine) drainSteer(intentID int64) (string, bool) {
 	return msg, true
 }
 
+// WarnWork queues an automatic stagnation warning for a running work. The
+// worker's PreToolUse hook drains it and blocks the next tool call.
+func (e *Engine) WarnWork(intentID int64, msg string) error {
+	if strings.TrimSpace(msg) == "" {
+		return fmt.Errorf("stagnation warning must not be empty")
+	}
+	e.workMu.Lock()
+	if e.work[intentID] == nil {
+		e.workMu.Unlock()
+		return fmt.Errorf("intent %d currently has no running work", intentID)
+	}
+	e.steerMu.Lock()
+	if e.warnBox == nil {
+		e.warnBox = map[int64][]string{}
+	}
+	if len(e.warnBox[intentID]) < 8 {
+		e.warnBox[intentID] = append(e.warnBox[intentID], msg)
+	}
+	e.steerMu.Unlock()
+	e.workMu.Unlock()
+	return nil
+}
+
+// WarnTask queues a stagnation warning for every running work of the task.
+func (e *Engine) WarnTask(taskID string, msg string) {
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(msg) == "" {
+		return
+	}
+	var intents []int64
+	e.workMu.Lock()
+	for id, run := range e.work {
+		if run.taskID == taskID {
+			intents = append(intents, id)
+		}
+	}
+	e.workMu.Unlock()
+	for _, id := range intents {
+		_ = e.WarnWork(id, msg)
+	}
+}
+
+func (e *Engine) drainWarn(intentID int64) (string, bool) {
+	e.steerMu.Lock()
+	defer e.steerMu.Unlock()
+	q := e.warnBox[intentID]
+	if len(q) == 0 {
+		return "", false
+	}
+	msg := q[0]
+	if len(q) == 1 {
+		delete(e.warnBox, intentID)
+	} else {
+		e.warnBox[intentID] = q[1:]
+	}
+	return msg, true
+}
+
 // steerHooks wraps the guard's hook runner so the planner can steer a running work:
 // before each tool call it drains a queued course-correction (if any) and blocks the
 // call, handing the message back to the model — which re-plans its next step instead
@@ -707,6 +820,7 @@ func (e *Engine) drainSteer(intentID int64) (string, bool) {
 type steerHooks struct {
 	inner harness.HookRunner
 	drain func() (string, bool)
+	warn  func() (string, bool)
 	// nudges counts the idle-turn reruns already injected for this intent, capped by
 	// limit. It is a pointer: the harness holds a copy of steerHooks, and the count must be shared.
 	nudges *atomic.Int64
@@ -754,9 +868,21 @@ func isThinkingOnlyTurn(messages []llm.Message) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if msg, ok := h.drain(); ok {
-		return true, "[Planner real-time steering] " + msg +
-			"\n(This is the planner's immediate instruction for this intent; the tool call was not executed — adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
+	if h.drain != nil {
+		if msg, ok := h.drain(); ok {
+			return true, "[Planner real-time steering] " + msg +
+				"\n(This is the planner's immediate instruction for this intent; the tool call was not executed — adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
+		}
+	}
+	if h.warn != nil {
+		if msg, ok := h.warn(); ok {
+			if strings.HasPrefix(msg, "[Target health]") {
+				return true, msg +
+					"\n(This is an automatic target-health warning for this intent; the tool call was not executed — verify the target is reachable before continuing.)", nil
+			}
+			return true, "[Stagnation detector] " + msg +
+				"\n(This is an automatic warning for this intent; the tool call was not executed — vary the probe or record the negative result before continuing.)", nil
+		}
 	}
 	if h.budget != nil && agent.BudgetWrapupBlocks(name) && h.budget.Exhausted() {
 		return true, agent.WorkerBudgetWrapup, nil
@@ -1151,7 +1277,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// goalless (human direct-inject) branch: when the task has no open goals the
 		// planner does not run — running it would re-judge met→cancelExec and kill intents
 		// the user injected directly via the main agent. Whether to end is decided by the
-		// frontier instead: open/running intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
+		// frontier instead: open/running/paused intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
 		open, err := t.Store.HasOpenGoal()
 		if err == nil && !open {
 			// Coverage mode: an uncovered frontier cell keeps the task open the way an
@@ -1165,7 +1291,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// Frontier drained and no running intents → settle. Use the Guarded variant for
+				// Frontier drained and no running or paused intents → settle. Use the Guarded variant for
 				// the CAS, to avoid stepping on concurrent pause/delete/timeout-settlement state transitions.
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
@@ -1202,8 +1328,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// they do not accumulate and let the heartbeat supervise; the next edge
 		// after a goal opens or closes, or once the frontier drains and all
 		// workers are idle, plans for real.
-		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) {
-			t.drainTriggers()
+		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) && t.drainTriggersIfNoOOB() {
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
 			return
 		}
@@ -1226,13 +1351,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
+		triggers = e.filterStaleTransientHints(triggers)
 		if src == "recovery" {
 			if state, err := t.Store.PlanningProgress(ectx); err == nil && state.State == "stalled" {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
 			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
-		pctx := e.withTaskSandbox(budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), ledger, false), t.ID)
+		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t.ID, ledger, false), t.ID)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1250,6 +1376,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
+			t.RequeueTransientHints(triggers)
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
@@ -1335,29 +1462,63 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 // busy. A heartbeat rejected with db.ErrIntentClaimLost means the claim expired
 // and another worker took the intent over: the run is cancelled with
 // AbortWorkClaimLost so the stale worker stops. Any other store error is logged
-// and retried on the next tick; the claim survives until db.IntentClaimTTL
-// passes without a heartbeat. stop blocks until the heartbeat has ended.
-func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, label string, intentID int64, token string, cancel context.CancelCauseFunc) (stop func()) {
+// and retried on the next tick. Independently of those statements, the run is
+// cancelled the same way when its lease runs out: without an acknowledged
+// heartbeat the claim expires db.IntentClaimTTL after the last renewal, so a
+// timer, armed from claimedAt (taken before the claim statement was sent) and
+// re-armed from the send time of every acknowledged heartbeat, cancels the run
+// one interval before that expiry. The timer does not wait for a heartbeat
+// statement to return, so a stalled or slow renewal cannot keep the run alive
+// past its lease. Each heartbeat statement is bounded by half an interval. stop
+// blocks until the heartbeat has ended.
+func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, label string, intentID int64, token string, claimedAt time.Time, cancel context.CancelCauseFunc) (stop func()) {
 	quit, done := make(chan struct{}), make(chan struct{})
+	// The claim expires db.IntentClaimTTL after its last acknowledged renewal,
+	// when another worker may take the intent over, so give up one interval
+	// before that.
+	giveUpAfter := db.IntentClaimTTL - interval
+	expired := make(chan struct{})
+	// The claim statement may have been slow to return, so count the lease
+	// from before it was sent, not from now.
+	leaseTimer := time.AfterFunc(time.Until(claimedAt.Add(giveUpAfter)), func() {
+		log.Printf("[worker %s] intent #%d claim not renewed for %v, cancelling this run before its lease expires", label, intentID, giveUpAfter)
+		cancel(agent.AbortWorkClaimLost)
+		close(expired)
+	})
 	go func() {
 		defer close(done)
+		defer leaseTimer.Stop()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-quit:
 				return
+			case <-expired:
+				return
 			case <-ticker.C:
 			}
-			err := store.HeartbeatIntentClaim(intentID, token)
+			// The database stamps the renewal no earlier than this, so the
+			// renewed lease lasts at least until sent + db.IntentClaimTTL.
+			sent := time.Now()
+			hbCtx, hbCancel := context.WithTimeout(context.Background(), interval/2)
+			err := store.HeartbeatIntentClaimContext(hbCtx, intentID, token)
+			hbCancel()
 			if errors.Is(err, db.ErrIntentClaimLost) {
-				log.Printf("[worker %s] intent #%d heartbeat rejected, cancelling this run: %v", label, intentID, err)
-				cancel(agent.AbortWorkClaimLost)
+				if leaseTimer.Stop() {
+					log.Printf("[worker %s] intent #%d heartbeat rejected, cancelling this run: %v", label, intentID, err)
+					cancel(agent.AbortWorkClaimLost)
+				}
 				return
 			}
-			if err != nil {
-				log.Printf("[worker %s] intent #%d heartbeat failed, retrying: %v", label, intentID, err)
+			if err == nil {
+				if !leaseTimer.Stop() {
+					return // the lease already ran out and the run was cancelled
+				}
+				leaseTimer.Reset(time.Until(sent.Add(giveUpAfter)))
+				continue
 			}
+			log.Printf("[worker %s] intent #%d heartbeat failed, retrying: %v", label, intentID, err)
 		}
 	}()
 	return func() { close(quit); <-done }
@@ -1419,12 +1580,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 // runIntent. Returns false when nothing was claimable. The pool worker loop is its
 // only caller.
 func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent, token := e.claimNext(t, name)
+	intent, token, claimedAt := e.claimNext(t, name)
 	if intent == nil {
 		return false
 	}
 	log.Printf("[worker %s] task %s claimed intent #%d", name, t.ID, intent.ID)
-	return e.runIntent(ctx, t, name, worker, intent, token, "", "")
+	return e.runIntent(ctx, t, name, worker, intent, token, claimedAt, "", "")
 }
 
 // intentWorkContext resolves the cached per-task exec context and returns a
@@ -1515,10 +1676,11 @@ func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
 // transcript marker that dedups re-injection across model_error retries. The caller
 // must already hold one task-operation admission for the whole sequence so a delete
 // cannot observe quiescence between the LLM return and the final DB writes.
-// token is the unclaim token of the caller's claim: a heartbeat renews the claim
-// while the worker is busy, and every intent state write below is fenced on it,
+// token is the unclaim token of the caller's claim, and claimedAt the time just
+// before that claim statement was sent: a heartbeat renews the claim while the
+// worker is busy (its lease counted from claimedAt), and every intent state write below is fenced on it,
 // so a worker whose claim was taken over cannot overwrite the new claimer.
-func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token, requestID, message string) bool {
+func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token string, claimedAt time.Time, requestID, message string) bool {
 	hasChatMessage := message != ""
 	ledger, budgetErr := e.budgetFor(t.ID)
 	if budgetErr != nil {
@@ -1530,7 +1692,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	e.stampFirstRun(t) // first real execution → stamp first_run_at + compute the deadline (only for tasks with a timeout)
 	e.touch(t.ID)
-	emit := func(r db.Activity) { e.emitActivity(t, r) }
+	var lastResultActivityID atomic.Int64
+	emit := func(r db.Activity) {
+		stored := e.emitActivity(t, r)
+		if r.Kind == "result" && stored.ID > 0 {
+			lastResultActivityID.Store(stored.ID)
+		}
+	}
 	ectx, workCtx, workCancel, ok := e.intentWorkContext(ctx, t)
 	if !ok {
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "open"); err != nil {
@@ -1538,8 +1706,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		return true
 	}
-	e.registerWork(intent.ID, workCancel)
-	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, workCancel)
+	e.registerWorkForTask(t.ID, intent.ID, workCancel)
+	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, claimedAt, workCancel)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -1551,6 +1719,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
+	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
@@ -1559,7 +1728,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
 	// min(intent budget, task remaining above the wrap-up reserve).
-	workCtx, meter := budgetIntent(workCtx, ledger)
+	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	if intent.Origin == "seed" {
 		var seedOnce sync.Once
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {
@@ -1567,7 +1736,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				t.Notify()
 			})
 		})
-		if capDur := agent.SeedIntentBudget(t.TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
+		if capDur := agent.SeedIntentBudget(t.lifecycleSnapshot().TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
 			workCtx = agent.WithSeedBudgetCap(workCtx, capDur)
 		}
 	}
@@ -1576,6 +1745,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	hooks := steerHooks{
 		inner:  t.Guard.Hooks(),
 		drain:  func() (string, bool) { return e.drainSteer(iid) },
+		warn:   func() (string, bool) { return e.drainWarn(iid) },
 		nudges: &atomic.Int64{},
 		limit:  e.emptyTurnNudgeLimit(),
 		label:  label,
@@ -1597,11 +1767,16 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
+	var attemptWrote agent.WriteCounts
+	lastResultActivityID.Store(0)
 	if hasChatMessage {
-		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		reason, attemptWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 	} else {
-		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		reason, attemptWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 	}
+	wrote.Facts += attemptWrote.Facts
+	wrote.Assets += attemptWrote.Assets
+	wrote.Findings += attemptWrote.Findings
 	e.EndLLMCall(t.ID)
 	// model_error finish → a few extra reruns (retry after backoff). Retry only while
 	// the intent still belongs to this work and the task is not paused/killed/cancelled
@@ -1616,11 +1791,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			break // cancelled during backoff (kill/pause) → handled by the branches below
 		}
 		e.BeginLLMCall(t.ID)
+		lastResultActivityID.Store(0)
 		if hasChatMessage {
-			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+			reason, attemptWrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 		} else {
-			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+			reason, attemptWrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 		}
+		wrote.Facts += attemptWrote.Facts
+		wrote.Assets += attemptWrote.Assets
+		wrote.Findings += attemptWrote.Findings
 		e.EndLLMCall(t.ID)
 	}
 	stopHeartbeat() // no longer busy: the state writes below follow within the just-renewed claim
@@ -1696,12 +1875,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below: a run that lost
+		// its claim did not pause the intent and must not ask for a reply to it.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after sweep loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
-		t.Notify()
+		t.Notify() // let the planner switch approach while the operator is asked
 		return true
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
@@ -1722,10 +1904,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after poll loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
@@ -1758,9 +1942,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// Settle before emitting: when the fenced claim write fails (e.g. the
 		// claim was lost to another worker) the intent is not paused by this
 		// run, and the handoff below would be a phantom activity. No
-		// t.Notify() here, like the operator-pause path: on a goalless task a
-		// notify lets plannerLoop see no active intent (paused is excluded)
-		// and mark the task done, stranding the operator request.
+		// t.Notify() here, like the operator-pause path: the operator's reply
+		// moves this intent on, not a planning round.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after failure loop: %v", name, t.ID, intent.ID, perr)
 			return true
@@ -1818,8 +2001,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if err != nil {
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
 	}
-	// Terminal routing: hitting the turn cap is not completion. max_turns → exhausted
-	// (so the planner knows this direction was tried but not truly finished and needs a different angle, instead of skipping it forever as covered); error → blocked; normal → done.
+	// Terminal routing: errors are blocked; interrupted or incomplete work is
+	// exhausted; only a normal completion that persisted output is done.
 	state := "done"
 	switch {
 	case err != nil:
@@ -1830,6 +2013,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	case reason == harness.ReasonTimeout:
 		state = "exhausted"
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
+	case reason == harness.ReasonCompleted && wrote.Total() == 0 && !hasChatMessage:
+		state = "exhausted"
+		log.Printf("[worker %s] intent %d completed without persisted output (exhausted)", name, intent.ID)
 	}
 	var stateErr error
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
@@ -1845,7 +2031,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
-	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
+	resultID := lastResultActivityID.Load()
+	if resultID == 0 {
+		resultID = -1 // this run stored no result; do not fall back to another run
+	}
+	t.NotifyDoneWithResult(intent.ID, resultID) // results changed the graph -> wake the planner (with the just-finished intent + exact result)
 	return true
 }
 
@@ -1885,6 +2075,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	if node == nil || node.Kind != db.KindIntent {
 		return fmt.Errorf("intent not found")
 	}
+	claimedAt := time.Now()
 	token, err := t.Store.ClaimPausedIntentToken(intentID)
 	if err != nil {
 		return err
@@ -1902,7 +2093,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, token, requestID, agentMessage)
+		e.runIntent(ctx, t, "chat", worker, node, token, claimedAt, requestID, agentMessage)
 	}()
 	return nil
 }
@@ -1914,7 +2105,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "target_unhealthy", "task_deleted":
 		return true
 	default:
 		return false
@@ -1930,14 +2121,18 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	}
 }
 
-func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {
+// claimNext claims the first claimable intent of the ready frontier. claimedAt
+// is taken just before the successful claim statement was sent: the database
+// stamps the claim no earlier than that, so its lease is counted from there.
+func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	fr, _ := t.Store.ReadyFrontier(20)
 	for _, in := range fr {
+		claimedAt := time.Now()
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
-			return in, token
+			return in, token, claimedAt
 		}
 	}
-	return nil, ""
+	return nil, "", time.Time{}
 }
 
 func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {

@@ -188,3 +188,45 @@ func TestGateConstantParaphraseAndRouteBlockScope(t *testing.T) {
 		t.Fatalf("expected reopen_reason+new_evidence to allow intent, got err=%v res=%s", err, res.Flatten())
 	}
 }
+
+// An IPv6 host is written in brackets, and the closing one is part of the URL.
+func TestGateConstantIPv6Host(t *testing.T) {
+	const route = "http://[2001:db8::1]:8080/api/v1/upload"
+	det := newGateConstantDetector(GateConstantHooks{})
+	var rec *GateConstantRecord
+	var sweep bool
+	for i := 1; i <= sweepLoopThreshold(); i++ {
+		id := "v6-" + itoa(int64(i))
+		det.onToolUse(id, "Bash", `{"command":"curl -g -si -H 'X-Peer: `+id+`' `+route+`"}`)
+		got, s := det.onToolResult(id, "HTTP/1.1 403 Forbidden\r\n\r\nlocked", false)
+		if got != nil {
+			rec = got
+		}
+		sweep = s
+	}
+	if rec == nil || rec.Host != "2001:db8::1" || rec.Path != "/api/v1/upload" {
+		t.Fatalf("gate_constant record = %+v, want one for 2001:db8::1/api/v1/upload", rec)
+	}
+	if !sweep {
+		t.Errorf("no sweep loop after %d identical answers", sweepLoopThreshold())
+	}
+	if !routeMatchesText("Send another header to "+route, rec.Host, rec.Path) {
+		t.Error("an intent on the gated IPv6 route does not match the recorded route")
+	}
+	if routeMatchesText("Send another header to http://[2001:db8::2]:8080/api/v1/upload", rec.Host, rec.Path) {
+		t.Error("an intent on another IPv6 host matches the recorded route")
+	}
+}
+
+func TestProbeURLStopsAtClosingBracket(t *testing.T) {
+	for text, want := range map[string]string{
+		"http://[2001:db8::1]":              "http://[2001:db8::1]",
+		"[report](http://[2001:db8::1]/a)":  "http://[2001:db8::1]/a",
+		"[see http://[2001:db8::1]:8080/a]": "http://[2001:db8::1]:8080/a",
+		"[see https://edge.lab.local/a]":    "https://edge.lab.local/a",
+	} {
+		if got := probeURLRe.FindString(text); got != want {
+			t.Errorf("URL in %q = %q, want %q", text, got, want)
+		}
+	}
+}

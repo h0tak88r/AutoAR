@@ -225,8 +225,17 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	return s.AddNodeContext(context.Background(), kind, payload, priority, state, origin, anchors)
+}
+
+// AddNodeContext is AddNode with a caller-supplied context bounding the
+// transaction, statement execution and commit.
+func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	raw, _ := json.Marshal(payload)
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -234,19 +243,19 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
 	if len(anchors) > 0 {
-		if err := checkAnchorAssets(tx, anchors); err != nil {
+		if err := checkAnchorAssetsContext(ctx, tx, anchors); err != nil {
 			return 0, err
 		}
 	}
 	var id int64
-	if err := tx.QueryRow(`
+	if err := tx.QueryRowContext(ctx, `
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 		s.expID, kind, string(raw), priority, state, origin).Scan(&id); err != nil {
 		return 0, err
 	}
 	for _, a := range anchors {
-		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_anchors(node_id, asset_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, id, a); err != nil {
 			return 0, err
 		}
 	}
@@ -254,7 +263,11 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 }
 
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
-	rows, err := tx.Query("SELECT id FROM assets WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE", ids)
+	return checkAnchorAssetsContext(context.Background(), tx, ids)
+}
+
+func checkAnchorAssetsContext(ctx context.Context, tx *sql.Tx, ids []int64) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM assets WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE", ids)
 	if err != nil {
 		return err
 	}
@@ -1320,15 +1333,14 @@ ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	return scanNodes(rows)
 }
 
-// HasActiveIntent reports whether this exploration has any intent still in play
-// (state open OR running). Used to decide whether to kick the FIRST planner round:
-// a seeded task's intent may already have been claimed (open→running) by a worker
-// before the check, so counting only 'open' (Frontier) races with worker claim and
-// wrongly kicks a redundant first round. Counting open+running is race-proof.
+// HasActiveIntent reports whether this exploration has any intent still in play:
+// open, running or paused. plannerLoop uses it to decide whether a task with no
+// open goal is finished. A paused intent waits for the operator, and a done task
+// refuses the reply, so it keeps the task open until it is resumed or deleted.
 func (s *ExplorationStore) HasActiveIntent() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running'))`, s.expID).Scan(&exists)
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running','paused'))`, s.expID).Scan(&exists)
 	return exists, err
 }
 
@@ -1417,7 +1429,13 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'`, id, s.e
 // touches the row only while token is the running intent's current unclaim
 // token; otherwise it returns ErrIntentClaimLost and writes nothing.
 func (s *ExplorationStore) HeartbeatIntentClaim(id int64, token string) error {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now()
+	return s.HeartbeatIntentClaimContext(context.Background(), id, token)
+}
+
+// HeartbeatIntentClaimContext is HeartbeatIntentClaim bounded by ctx, so a
+// hung statement cannot stall the caller past its deadline.
+func (s *ExplorationStore) HeartbeatIntentClaimContext(ctx context.Context, id int64, token string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE exploration_nodes SET last_heartbeat_at=now()
 WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='running' AND unclaim_token=$3`, id, s.expID, token)
 	if err != nil {
 		return err
@@ -1513,8 +1531,151 @@ func (s *ExplorationStore) appendActivity(q queryRower, a Activity) (int64, erro
 INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg)
 VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
 RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
-		metadata, a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id)
+		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id)
 	return id, err
+}
+
+func (s *ExplorationStore) appendActivityCtx(ctx context.Context, tx *sql.Tx, a Activity) (int64, error) {
+	metadata := a.Metadata
+	if len(metadata) == 0 {
+		metadata = json.RawMessage(`{}`)
+	}
+	var id int64
+	err := tx.QueryRowContext(ctx, `
+INSERT INTO activity(exploration_id, node_id, worker, kind, tool, tool_use_id, is_error, summary, detail, metadata, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg)
+VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
+RETURNING id`, s.expID, a.NodeID, utf8Clean(a.Worker), utf8Clean(a.Kind), utf8Clean(a.Tool), utf8Clean(a.ToolUseID), a.IsError, utf8Clean(a.Summary), utf8Clean(a.Detail),
+		jsonbClean(metadata), a.InputTokens, a.OutputTokens, a.CacheReadTokens, a.CacheWriteTokens, a.MainSeg).Scan(&id)
+	return id, err
+}
+
+func (s *ExplorationStore) taskActiveForOOBTx(ctx context.Context, tx *sql.Tx, taskID int64, forShare bool) (bool, error) {
+	query := `SELECT status, paused, queued, deleted_at IS NULL
+FROM tasks
+WHERE id=$1 AND exploration_id=$2
+FOR KEY SHARE`
+	if forShare {
+		query = `SELECT status, paused, queued, deleted_at IS NULL
+FROM tasks
+WHERE id=$1 AND exploration_id=$2
+FOR SHARE`
+	}
+	var status string
+	var paused, queued, alive bool
+	err := tx.QueryRowContext(ctx, query, taskID, s.expID).Scan(&status, &paused, &queued, &alive)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !alive || paused || queued {
+		return false, nil
+	}
+	return status == "created" || status == "running", nil
+}
+
+// RecordDNSLogOOBTx atomically writes an asynchronous DNSLog OOB callback
+// activity, its observed target_response fact, and optional intent link inside
+// one transaction. It verifies that the owning task row is still active both
+// before writing (FOR KEY SHARE, so concurrent pause is not blocked while a
+// write waits on another lock) and right before commit (FOR SHARE, observing
+// any concurrent pause, terminal transition, or deletion). When commitFn is
+// non-nil, it is invoked right before commit to check in-memory pause/delete
+// barriers and call txCommit; returning (false, nil) rolls back all writes.
+func (s *ExplorationStore) RecordDNSLogOOBTx(
+	ctx context.Context,
+	taskID int64,
+	act Activity,
+	factPayload map[string]any,
+	intentID int64,
+	commitFn func(actID, factID int64, txCommit func() error) (bool, error),
+) (actID int64, factID int64, committed bool, err error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return 0, 0, false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, 0, false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer tx.Rollback()
+
+	active, err := s.taskActiveForOOBTx(ctx, tx, taskID, false)
+	if err != nil || !active {
+		return 0, 0, false, err
+	}
+
+	linkIntent := false
+	if intentID > 0 {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2)`, intentID, s.expID).Scan(&linkIntent); err != nil {
+			return 0, 0, false, err
+		}
+		if linkIntent {
+			iid := intentID
+			act.NodeID = &iid
+		} else {
+			act.NodeID = nil
+		}
+	}
+
+	actID, err = s.appendActivityCtx(ctx, tx, act)
+	if err != nil {
+		return 0, 0, false, err
+	}
+
+	payload := make(map[string]any, len(factPayload)+2)
+	for k, v := range factPayload {
+		payload[k] = v
+	}
+	if actID > 0 {
+		payload["provenance"] = "recorded_activity"
+		payload["provenance_activity_id"] = actID
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if err := tx.QueryRowContext(ctx, `
+INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		s.expID, KindFact, string(jsonbClean(raw)), 0, "confirmed", "dnslog").Scan(&factID); err != nil {
+		return 0, 0, false, err
+	}
+
+	if linkIntent {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`,
+			s.expID, intentID, RelYields, factID); err != nil {
+			return 0, 0, false, err
+		}
+	}
+
+	active, err = s.taskActiveForOOBTx(ctx, tx, taskID, true)
+	if err != nil || !active {
+		return 0, 0, false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, 0, false, err
+	}
+
+	if commitFn != nil {
+		ok, err := commitFn(actID, factID, tx.Commit)
+		if err != nil || !ok {
+			return 0, 0, false, err
+		}
+		return actID, factID, true, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, false, err
+	}
+	return actID, factID, true, nil
 }
 
 // ExplorationDiag probes, at the moment of an activity FK violation (23503), why the
@@ -1817,12 +1978,50 @@ func scanTerminalActivity(rows *sql.Rows) (Activity, error) {
 	return a, err
 }
 
+func scanTerminalActivityDebrief(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
+		&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens)
+	return a, err
+}
+
 func activityCursor(items []Activity, sinceID int64) int64 {
 	cursor := sinceID
 	for _, a := range items {
 		cursor = max(cursor, a.ID)
 	}
 	return cursor
+}
+
+// LatestWorkerOutput returns the newest result and newest text activity of one
+// node, using two bounded indexed queries instead of scanning the entire
+// activity history.
+func (s *ExplorationStore) LatestWorkerOutput(nodeID int64) (result, text *Activity, err error) {
+	if s == nil || s.db == nil || nodeID <= 0 {
+		return nil, nil, nil
+	}
+	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg`
+	queryKind := func(kind string) (*Activity, error) {
+		items, err := queryList(s.db, scanActivity, `SELECT `+cols+`
+FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind=$3
+ORDER BY id DESC LIMIT 1`, s.expID, nodeID, kind)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return nil, nil
+		}
+		return &items[0], nil
+	}
+	result, err = queryKind("result")
+	if err != nil {
+		return nil, nil, err
+	}
+	text, err = queryKind("text")
+	if err != nil {
+		return nil, nil, err
+	}
+	return result, text, nil
 }
 
 // ActivityContainingEvidence returns the newest activity recorded for nodeID
@@ -1851,6 +2050,23 @@ ORDER BY id DESC LIMIT 1`, s.expID, nodeID, lines).Scan(&id, &createdAt)
 	}
 	return id, createdAt, true, nil
 }
+
+// authoritativeToolResultFilter matches only authoritative tool_result rows,
+// excluding non-authoritative external OOB callback receipts (including legacy
+// kind='tool_result' rows emitted before OOB receipts moved to kind='oob_callback').
+const authoritativeToolResultFilter = `kind='tool_result'
+  AND COALESCE(worker,'') <> 'dnslog'
+  AND COALESCE(metadata->>'source','') <> 'target_response'
+  AND COALESCE(metadata->>'oob_callback','') <> 'true'
+  AND COALESCE(metadata->>'kind','') NOT IN ('oob_callback','dnslog_oob_callback')
+  AND NOT (
+    COALESCE(tool,'') = 'dnslog'
+    AND (
+      COALESCE(summary,'') LIKE 'OOB DNSLog callback %'
+      OR strpos(COALESCE(detail,''), 'dnslog_oob ') > 0
+      OR strpos(COALESCE(detail,''), 'dnslog_oob_callback') > 0
+    )
+  )`
 
 // evidenceMaxToolResults bounds the tool_result rows one evidence lookup
 // examines, newest first.
@@ -1891,7 +2107,7 @@ func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, li
                              WHERE strpos(COALESCE(a.detail,''), line) > 0
                                 OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
 FROM activity a
-WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result'
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+`
   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS line
               WHERE strpos(COALESCE(a.detail,''), line) > 0
                  OR strpos(COALESCE(a.summary,''), line) > 0)
@@ -1982,7 +2198,7 @@ func EvidenceLinesIn(output string, quoted []string) bool {
 func (s *ExplorationStore) ToolResultContainsQuotedLines(activityID int64, quoted []string) (bool, error) {
 	var summary, detail string
 	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
-WHERE exploration_id=$1 AND id=$2 AND kind='tool_result'`, s.expID, activityID).Scan(&summary, &detail)
+WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter, s.expID, activityID).Scan(&summary, &detail)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -2099,6 +2315,74 @@ func jsonStrings(detail string) string {
 	return sb.String()
 }
 
+// hookRefusalsMax bounds how many refusals of one intent are read back.
+const hookRefusalsMax = 200
+
+// HookRefusals returns the refusals the platform gave nodeID in THIS
+// exploration: for each authoritative tool_result recorded as an error with the
+// harness-owned hook_refused metadata marker and detail starting with prefix,
+// the first line of what follows it, newest first. Requiring the metadata
+// marker binds the lookup to real PreToolUse refusals even when
+// ARTEX_UNTRUSTED_BOUNDARY=0 disables output framing on failed tool commands.
+func (s *ExplorationStore) HookRefusals(nodeID int64, prefix string) ([]string, error) {
+	if nodeID <= 0 || prefix == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT btrim(split_part(substr(detail, char_length($3::text)+1), E'\n', 1))
+FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+` AND is_error
+  AND COALESCE(metadata->>'hook_refused','') = 'true'
+  AND strpos(COALESCE(detail,''), $3) = 1
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, prefix, hookRefusalsMax)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		out = append(out, strings.TrimRight(line, "\r"))
+	}
+	return out, rows.Err()
+}
+
+// WebFetchPlatformRefusals returns platform-control refusal lines emitted by
+// WebFetch's own dial/redirect policy (recorded via harness-owned
+// platform_refused metadata) for nodeID in THIS exploration, newest first.
+// Binding recognition to metadata ensures neither target HTTP responses nor
+// malformed redirect headers can spoof a WebFetch target-gate refusal.
+func (s *ExplorationStore) WebFetchPlatformRefusals(nodeID int64, marker string) ([]string, error) {
+	if nodeID <= 0 || marker == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT btrim(split_part(COALESCE(metadata->>'platform_refusal',''), E'\n', 1))
+FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+` AND is_error
+  AND tool='WebFetch'
+  AND COALESCE(metadata->>'platform_refused','') = 'true'
+  AND strpos(COALESCE(metadata->>'platform_refusal',''), $3) = 1
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, marker, hookRefusalsMax)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		line = strings.TrimRight(line, "\r")
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out, rows.Err()
+}
+
 // ActivityMatchesProvenance checks that activityID exists in THIS task's
 // exploration with the expected provenance kind: when wantOperator is true,
 // the row must be a human turn (worker='user' AND kind='user'); otherwise it
@@ -2114,7 +2398,7 @@ func (s *ExplorationStore) ActivityMatchesProvenance(activityID int64, wantOpera
 WHERE exploration_id=$1 AND id=$2 AND worker='user' AND kind='user')`, s.expID, activityID).Scan(&ok)
 	} else {
 		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
-WHERE exploration_id=$1 AND id=$2 AND kind='tool_result')`, s.expID, activityID).Scan(&ok)
+WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter+`)`, s.expID, activityID).Scan(&ok)
 	}
 	return ok, err
 }
@@ -2143,8 +2427,9 @@ func (s *ExplorationStore) ActivityListForTerminalIntent(nodeID, sinceID int64, 
 	if limit <= 0 {
 		limit = 300
 	}
-	out, err := queryList(s.db, scanTerminalActivity, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	out, err := queryList(s.db, scanTerminalActivityDebrief, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
+		CASE WHEN a.kind='result' AND a.metadata ? 'debrief' THEN jsonb_build_object('debrief', a.metadata->'debrief') ELSE '{}'::jsonb END,
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id

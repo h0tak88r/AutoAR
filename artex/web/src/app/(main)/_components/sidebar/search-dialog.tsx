@@ -70,6 +70,10 @@ function getAvailableItems(items: SearchItem[]) {
 
 const recommendations = getAvailableItems(searchItems);
 
+function isSearchShortcut(e: KeyboardEvent) {
+  return e.key === "j" && (e.metaKey || e.ctrlKey) && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229;
+}
+
 function groupBy(items: SearchItem[]) {
   const groups = [...new Set(items.map((item) => item.group))];
   return groups.map((group) => ({
@@ -85,10 +89,13 @@ export function SearchDialog() {
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === "j" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setOpen((prev) => !prev);
+      if (!isSearchShortcut(e) || e.repeat) return;
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea, select"))) {
+        return;
       }
+      e.preventDefault();
+      setOpen(true);
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
@@ -145,7 +152,14 @@ export function SearchDialog() {
         </kbd>
       </Button>
       <CommandDialog open={open} onOpenChange={handleOpenChange}>
-        <Command>
+        <Command
+          onKeyDown={(e) => {
+            // Handle the shortcut before cmdk uses Ctrl+J to move the selection.
+            if (!isSearchShortcut(e.nativeEvent)) return;
+            e.preventDefault();
+            if (!e.repeat) handleOpenChange(false);
+          }}
+        >
           <CommandInput placeholder={t("Search dashboards, users, and more…")} value={query} onValueChange={setQuery} />
           <CommandList>
             <CommandEmpty>{t("No results found.")}</CommandEmpty>

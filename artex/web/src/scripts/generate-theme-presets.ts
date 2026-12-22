@@ -15,6 +15,7 @@
  * - You may optionally integrate it directly into a build step if preferred.
  */
 
+import { readThemeColors, readThemePreset } from "./theme-colors";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,32 +39,13 @@ const presets = files.map((file) => {
   const filePath = path.join(presetDir, file);
   const content = fs.readFileSync(filePath, "utf8");
 
-  const labelMatch = content.match(/label:\s*(.+)/);
-  const valueMatch = content.match(/value:\s*(.+)/);
+  const preset = readThemePreset(content, file);
 
-  if (!labelMatch) {
-    console.warn(`⚠️ No 'label:' found in ${file}, using filename as fallback.`);
-  }
-  if (!valueMatch) {
-    console.warn(`⚠️ No 'value:' found in ${file}, using filename as fallback.`);
-  }
-
-  const label = labelMatch?.[1]?.trim() ?? file.replace(".css", "");
-  const value = valueMatch?.[1]?.trim() ?? file.replace(".css", "");
-
-  const lightPrimaryMatch = content.match(/:root\[data-theme-preset="[^"]*"\][\s\S]*?--primary:\s*([^;]+);/);
-  const darkPrimaryMatch = content.match(/\.dark:root\[data-theme-preset="[^"]*"\][\s\S]*?--primary:\s*([^;]+);/);
-
-  const primary = {
-    light: lightPrimaryMatch?.[1]?.trim() ?? "",
-    dark: darkPrimaryMatch?.[1]?.trim() ?? "",
-  };
-
-  if (!lightPrimaryMatch || !darkPrimaryMatch) {
+  if (!preset.primary.light || !preset.primary.dark) {
     console.warn(`⚠️ Missing --primary for ${file} (light or dark). Check CSS syntax.`);
   }
 
-  return { label, value, primary };
+  return preset;
 });
 
 const globalStylesPath = path.resolve(__dirname, "../app/globals.css");
@@ -77,16 +59,7 @@ try {
   process.exit(1);
 }
 
-const defaultLightPrimaryRegex = /:root\s*{[^}]*--primary:\s*([^;]+);/;
-const defaultDarkPrimaryRegex = /\.dark\s*{[^}]*--primary:\s*([^;]+);/;
-
-const defaultLightPrimaryMatch = defaultLightPrimaryRegex.exec(globalContent);
-const defaultDarkPrimaryMatch = defaultDarkPrimaryRegex.exec(globalContent);
-
-const defaultPrimary = {
-  light: defaultLightPrimaryMatch?.[1]?.trim() ?? "",
-  dark: defaultDarkPrimaryMatch?.[1]?.trim() ?? "",
-};
+const defaultPrimary = readThemeColors(globalContent);
 
 presets.unshift({ label: "Default", value: "default", primary: defaultPrimary });
 

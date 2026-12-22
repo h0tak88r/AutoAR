@@ -16,7 +16,9 @@ export function StatTile({ label, value, hint, tone }: { label: string; value: s
 // formatBacklog renders backlog milliseconds as a human-readable magnitude.
 export function formatBacklog(ms: number): string {
   if (!ms) return "—";
-  if (ms < 60_000) return t("{n}s", { n: Math.round(ms / 1000) });
-  if (ms < 3_600_000) return t("{n}min", { n: Math.round(ms / 60_000) });
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return t("{n}s", { n: seconds });
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return t("{n}min", { n: minutes });
   return t("{n}h", { n: (ms / 3_600_000).toFixed(1) });
 }

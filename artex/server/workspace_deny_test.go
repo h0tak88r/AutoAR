@@ -269,3 +269,44 @@ func TestWorkspaceDeniesEgressAuditAndResolverFile(t *testing.T) {
 		t.Fatalf("resolver file was modified or removed: content=%q err=%v", got, err)
 	}
 }
+
+func TestWorkspaceDeniesInternalServerDirs(t *testing.T) {
+	dir := t.TempDir()
+	s := newTestWorkspaceServer(dir)
+	targets := []string{
+		"transcripts/session.jsonl",
+		"noa/state.json",
+		"exec-scripts/run.sh",
+		".exec-permissions-v1/cache.json",
+	}
+	for _, rel := range targets {
+		mustWriteFile(t, filepath.Join(dir, rel), "internal-secret")
+	}
+	for _, rel := range []string{
+		"transcripts",
+		"TRANSCRIPTS/session.jsonl",
+		"transcripts./session.jsonl",
+		"noa",
+		"noa/state.json",
+		"exec-scripts",
+		"exec-scripts/run.sh",
+		".exec-permissions-v1",
+		".exec-permissions-v1/cache.json",
+	} {
+		if _, ok := s.wsResolveConfined(rel); ok {
+			t.Errorf("wsResolveConfined(%q) succeeded, want refusal", rel)
+		}
+		if rec := wsDo(t, "GET", "/api/workspace/read?path="+url.QueryEscape(rel), s.wsRead); rec.Code != http.StatusBadRequest {
+			t.Errorf("read %q: status=%d, want 400", rel, rec.Code)
+		}
+		if rec := doJSONReq(t, "POST", "/api/workspace/write", map[string]string{"path": rel, "content": "overwrite"}, s.wsWrite); rec.Code != http.StatusBadRequest {
+			t.Errorf("write %q: status=%d, want 400", rel, rec.Code)
+		}
+	}
+	for _, rel := range targets {
+		got, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil || string(got) != "internal-secret" {
+			t.Fatalf("%s modified: content=%q err=%v", rel, got, err)
+		}
+	}
+}

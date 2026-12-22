@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/Autumn-27/artex/landlock"
 )
 
 // Pinned environment variables, defaults, limits, and labels from CONTRACT.md.
@@ -23,6 +25,10 @@ const (
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
+	// EnvLandlockMode selects the worker filesystem policy: "enforce" (default,
+	// degrades with a warning where the kernel or runtime cannot enforce it),
+	// "required" (fails such an exec closed) or "off". See docs/SANDBOX.md.
+	EnvLandlockMode = "ARTEX_LANDLOCK"
 
 	// Docker worker memory limits, in MiB.
 	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
@@ -64,8 +70,12 @@ const (
 	// and dialled like any other connection of the proxy.
 	DefaultCaptureDirectPort = 3129
 	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
-	// to the recording proxy; the password is "<direct leg port>:<token>".
+	// to the recording proxy; the password is "<direct leg port>:<token>[:<task id>[:<call token>]]".
 	CaptureMarkerUser = "artex-capture"
+	// CallTokenUser is the Proxy-Authorization user injected into per-exec
+	// worker HTTP(S)_PROXY URLs so the egress proxy can forward a per-Bash-call
+	// attribution token to the recording proxy.
+	CallTokenUser = "artex-call"
 	// WorkerCaptureDir holds the recording proxy CA in the worker (read-only).
 	WorkerCaptureDir = "/etc/artex-capture"
 	// MaxCaptureCAPEMBytes bounds ExecCapture.CACertPEM.
@@ -92,6 +102,10 @@ const (
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
 	LabelManagedBy = "artex.managed_by"
+	// LabelLandlock records the filesystem policy mode a worker was created
+	// with, so a runner started with a different mode replaces the worker (and
+	// the interactive sessions it holds) instead of reusing a weaker one.
+	LabelLandlock = "artex.landlock"
 
 	ComponentWorker = "worker"
 	ComponentProxy  = "egress-proxy"
@@ -122,6 +136,18 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrRunnerCanceled marks a runner call that ended because its own context
+	// ended: the run deadline expired or the task was canceled. The runner may
+	// be healthy, so IsUnavailable is false for it (#1295); the caller sees the
+	// context error too, through errors.Is(err, context.DeadlineExceeded) or
+	// context.Canceled.
+	ErrRunnerCanceled = errors.New("sandbox runner request canceled")
+	// ErrWorkerPolicy marks a worker command that cannot start under the
+	// configured policy (required mode on a host that cannot enforce it). The
+	// Docker backend reports the same situation as an ordinary exit-126 result,
+	// so the Kubernetes backend surfaces it the same way instead of as a runner
+	// outage.
+	ErrWorkerPolicy = errors.New("sandbox worker cannot enforce the filesystem policy")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be
@@ -129,9 +155,48 @@ var (
 	ErrMissingSandboxContext = errors.New("missing sandbox execution context")
 )
 
+// PathGrant is one operator-approved extra directory for a task's worker
+// filesystem policy. The runner forwards it to artex-exec-wrap, which merges it
+// into landlock.WorkerPolicy(); it can only add the rights it names.
+type PathGrant struct {
+	Path   string `json:"path"`
+	Access string `json:"access"` // read | write
+}
+
+// Path grant access modes.
+const (
+	PathGrantRead  = "read"
+	PathGrantWrite = "write"
+)
+
+// MaxPathGrants bounds one exec request.
+const MaxPathGrants = 16
+
+// LandlockRule converts a validated grant into a Landlock rule. It re-validates
+// so a caller that skipped ValidateExecRequest cannot smuggle a refused path.
+func (g PathGrant) LandlockRule() (landlock.Rule, error) {
+	clean, err := landlock.ValidateGrantPath(g.Path)
+	if err != nil {
+		return landlock.Rule{}, err
+	}
+	switch g.Access {
+	case PathGrantRead:
+		return landlock.Rule{Path: clean, Access: landlock.Read}, nil
+	case PathGrantWrite:
+		return landlock.Rule{Path: clean, Access: landlock.Write}, nil
+	}
+	return landlock.Rule{}, fmt.Errorf("invalid path grant access %q (want read or write)", g.Access)
+}
+
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
 type ExecRequest struct {
-	Argv         []string          `json:"argv"`
+	Argv []string `json:"argv"`
+	// ExecID optionally identifies this exec call so CancelExec can stop only
+	// this command's process tree inside the shared worker container/pod.
+	ExecID string `json:"exec_id,omitempty"`
+	// PathGrants are the operator-approved extra directories for this task. They
+	// come from the panel, never from the agent's command or environment.
+	PathGrants   []PathGrant       `json:"path_grants,omitempty"`
 	Workdir      string            `json:"workdir,omitempty"`
 	TimeoutMS    int               `json:"timeout_ms,omitempty"`
 	Env          map[string]string `json:"env,omitempty"`
@@ -158,6 +223,9 @@ type ExecCapture struct {
 	// presents it in its capture marker; the recording proxy opens the
 	// capture chain for no other client.
 	Token string `json:"token"`
+	// CallToken optionally attributes this exec's HTTP(S) traffic to one active
+	// Bash call at the recording proxy (16 to 64 lowercase hex characters).
+	CallToken string `json:"call_token,omitempty"`
 }
 
 // ExecResponse is the response body for POST /v1/tasks/{id}/exec.
@@ -178,6 +246,11 @@ type KillResponse struct {
 	Killed bool `json:"killed"`
 }
 
+// CancelExecResponse is the response body for POST /v1/tasks/{id}/exec/{exec_id}/cancel.
+type CancelExecResponse struct {
+	Canceled bool `json:"canceled"`
+}
+
 // DeleteResponse is the response body for DELETE /v1/tasks/{id}.
 type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
@@ -185,11 +258,27 @@ type DeleteResponse struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
+	// Configured mode only. An empty value means the backend did not report it.
+	LandlockMode string `json:"landlock_mode"`
+
 	OK      bool     `json:"ok"`
 	Docker  bool     `json:"docker"`
 	Workers int      `json:"workers"`
 	TaskIDs []string `json:"task_ids,omitempty"`
 	Version string   `json:"version"`
+	// LandlockABI is the ABI visible to this runner. A worker may run on
+	// a different node or under a different runtime.
+	LandlockABI int `json:"landlock_abi"`
+	// LandlockPaths lists base grants including inherited policy rights.
+	// Neither this table nor the ABI probe confirms per-worker enforcement.
+	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+}
+
+// PolicyPath is one row of the admin-visible filesystem manifest.
+type PolicyPath struct {
+	Path      string `json:"path"`
+	Explicit  string `json:"explicit"`
+	Effective string `json:"effective"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.
@@ -212,6 +301,17 @@ func ModeFromEnv() (string, error) {
 	}
 }
 
+// CheckRunnerToken refuses a runner token that nothing expanded. A file that
+// runs no command, such as a Compose .env, hands over $(openssl rand -hex 32)
+// as written: those characters would be the token of every installation that
+// copied the line. The error never holds the token.
+func CheckRunnerToken(token string) error {
+	if strings.Contains(token, "$(") || strings.Contains(token, "${") {
+		return errors.New(EnvRunnerToken + " holds an unexpanded $( or ${: set it to what the command prints, not to the command")
+	}
+	return nil
+}
+
 // PanelConfigFromEnv parses panel sandbox env vars (ARTEX_SANDBOX, ARTEX_RUNNER_URL, ARTEX_RUNNER_TOKEN).
 func PanelConfigFromEnv() (PanelConfig, error) {
 	mode, err := ModeFromEnv()
@@ -222,10 +322,14 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 	if u == "" {
 		u = DefaultRunnerURL
 	}
+	token := strings.TrimSpace(os.Getenv(EnvRunnerToken))
+	if err := CheckRunnerToken(token); err != nil {
+		return PanelConfig{}, err
+	}
 	return PanelConfig{
 		Mode:        mode,
 		RunnerURL:   strings.TrimRight(u, "/"),
-		RunnerToken: strings.TrimSpace(os.Getenv(EnvRunnerToken)),
+		RunnerToken: token,
 	}, nil
 }
 

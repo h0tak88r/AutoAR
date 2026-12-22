@@ -77,11 +77,30 @@ echo '{"scripts":{}}' > web/package.json
 verify 1 --web-only --keep-going
 grep -Fq 'No test:* scripts found' log
 
-# No output from a failed gofmt used to be mistaken for clean formatting.
 printf '#!/usr/bin/env bash\necho go1.99.0\n' > bin/go
+chmod +x bin/go
+
+# Exercise working-tree file selection with Git itself.
+git init -q
+printf '*.gen.go\n' > .gitignore
+touch removed.go 'new file.go' ignored.gen.go
+git add removed.go
+rm removed.go
+cat > bin/gofmt <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = '-l -- new file.go' ] && [ "$#" -eq 3 ] || exit 3
+printf '%s\n' "$3"
+STUB
+chmod +x bin/gofmt
+verify 1 --go-only
+grep -Fxq 'gofmt required:' log
+grep -Fxq 'new file.go' log
+
+# No output from a failed gofmt used to be mistaken for clean formatting.
+touch example.go
 printf '#!/usr/bin/env bash\nprintf "example.go\\0"\n' > bin/git
 printf '#!/usr/bin/env bash\nexit 2\n' > bin/gofmt
 chmod +x bin/go bin/git bin/gofmt
 verify 1 --go-only
 grep -Fq 'FAILED: gofmt' log
-echo 'ok: web CI parity, failure reporting and gofmt error handling'
+echo 'ok: web CI parity, failure reporting and gofmt working-tree checks'

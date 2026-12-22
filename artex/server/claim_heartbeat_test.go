@@ -48,7 +48,7 @@ func TestClaimHeartbeatRenewsThenCancelsOnTakeover(t *testing.T) {
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", id, token, cancel)
+	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", id, token, time.Now(), cancel)
 	defer stop()
 
 	// Renewal: an expired-looking heartbeat is refreshed by the next ticks.

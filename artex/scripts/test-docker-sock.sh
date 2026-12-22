@@ -141,34 +141,48 @@ run_suite(){
   CONTEXT="unix://$sock_dir/stopped.sock"
   resolves "macos: missing context socket refused" "<refused>"
 
+  # ── Windows (Git Bash): Docker Desktop's named pipe, mounted from the VM ──
+  DOCKER_HOST_OS=MINGW64_NT-10.0-26100
+
+  # 10. The npipe context and an npipe DOCKER_HOST mount the VM socket.
+  CONTEXT="npipe:////./pipe/dockerDesktopLinuxEngine"
+  resolves "windows: npipe context mounts the VM socket" "$DOCKER_DEFAULT_SOCK"
+  export DOCKER_HOST="npipe:////./pipe/docker_engine"
+  resolves "windows: npipe DOCKER_HOST mounts the VM socket" "$DOCKER_DEFAULT_SOCK"
+  unset DOCKER_HOST
+
+  # 11. A named pipe outside Windows is refused.
+  DOCKER_HOST_OS=Linux
+  resolves "linux: npipe context refused" "<refused>"
+
   # ── Podman (Linux) and DOCKER_HOST ──
   DOCKER_HOST_OS=Linux
   DOCKER_DEFAULT_SOCK="$default_sock"
 
-  # 10. Rootless Podman: its own socket is used and the Docker context is ignored.
+  # 12. Rootless Podman: its own socket is used and the Docker context is ignored.
   ENGINE="podman" CONTEXT="tcp://10.0.0.5:2375" PODMAN_SOCK="$sock_path"
   resolves "rootless podman socket resolved" "$sock_path"
 
-  # 11. Unsafe or unusable sockets are refused before any image is built.
+  # 13. Unsafe or unusable sockets are refused before any image is built.
   chmod 666 "$sock_path"
   resolves "world-writable socket refused" "<refused>"
   chmod 660 "$sock_path"
   PODMAN_SOCK="$sock_dir/missing.sock"
   resolves "missing socket refused" "<refused>"
 
-  # 12. DOCKER_HOST: a remote one is refused, a Unix one wins over everything.
+  # 14. DOCKER_HOST: a remote one is refused, a Unix one wins over everything.
   ENGINE="Docker Engine - Community" CONTEXT="unix://$default_sock" PODMAN_SOCK=""
   DOCKER_HOST=tcp://10.0.0.5:2375
   resolves "remote DOCKER_HOST refused" "<refused>"
   export DOCKER_HOST="unix://$sock_path"
   resolves "unix DOCKER_HOST honoured" "$sock_path"
 
-  # 13. A symlinked socket is accepted (Docker Desktop publishes one on macOS).
+  # 15. A symlinked socket is accepted (Docker Desktop publishes one on macOS).
   ln -sf "$sock_path" "$sock_dir/link.sock"
   export DOCKER_HOST="unix://$sock_dir/link.sock"
   resolves "symlinked socket accepted" "$sock_dir/link.sock"
 
-  # 14. An explicit DOCKER_HOST served by Podman still warns that it is unverified.
+  # 16. An explicit DOCKER_HOST served by Podman still warns that it is unverified.
   export DOCKER_HOST="unix://$sock_path"
   ENGINE="Podman Engine"
   warnings=""

@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,8 +16,8 @@ func TestCORSVerificationRejectsInvalidBoundProof(t *testing.T) {
 	}
 
 	trafficID := "cors-invalid-proof"
-	_, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,1,'evidence.local','GET','/','https://evidence.local/',200,'text/plain',0,?,'')`, trafficID, len("cors proof body"))
+	_, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,1,'evidence.local','GET','/','https://evidence.local/',200,'text/plain',0,?,'',?)`, trafficID, len("cors proof body"), strconv.FormatInt(findingTaskID(t, s, finding.FindingID), 10))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,6 +53,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
@@ -508,7 +509,22 @@ function ChatView({
   const loadingMoreRef = React.useRef(false); // guard: one scroll-up load at a time
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
+  const turboOn = conv.turbo ?? true;
+  const [turboBusy, setTurboBusy] = React.useState(false);
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+
+  async function toggleTurbo(next: boolean) {
+    if (turboBusy) return;
+    setTurboBusy(true);
+    try {
+      await api.setConversationTurbo(conv.id, next);
+      onConvUpdated();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setTurboBusy(false);
+    }
+  }
 
   async function changeProfile(id: number | null) {
     try {
@@ -618,38 +634,33 @@ function ChatView({
     () => (contentRef.current?.closest('[data-slot="scroll-area-viewport"]') as HTMLElement | null) ?? null,
     [],
   );
-  // Scroll-up loads one older page and prepends it, preserving the visual position
-  // so the view doesn't jump (record height/offset before, restore the delta after).
-  const loadEarlier = React.useCallback(async () => {
-    if (loadingMoreRef.current || !hasMoreRef.current) return;
-    const vp = viewport();
-    if (!vp) return;
-    loadingMoreRef.current = true;
-    const prevH = vp.scrollHeight;
-    const prevTop = vp.scrollTop;
-    try {
-      const r = await api.conversationHistory(conv.id, earliestRef.current, HISTORY_PAGE);
-      dispatch({ type: "olderHistoryMerged", items: r.items, hasMore: r.hasMore });
-      if (r.items.length) earliestRef.current = r.items[0].seq;
-      hasMoreRef.current = r.hasMore;
-      requestAnimationFrame(() => {
-        const v = viewport();
-        if (v) v.scrollTop = prevTop + (v.scrollHeight - prevH);
-      });
-    } catch {
-      /* transient — a later scroll retries */
-    } finally {
-      loadingMoreRef.current = false;
-    }
-  }, [conv.id, viewport]);
+  // Scroll-up loads one older page and preserves the visible row unless the reader jumps to the end.
+  const loadEarlier = React.useCallback(
+    async (restoreAfterPrepend: () => void) => {
+      if (loadingMoreRef.current || !hasMoreRef.current) return;
+      loadingMoreRef.current = true;
+      try {
+        const r = await api.conversationHistory(conv.id, earliestRef.current, HISTORY_PAGE);
+        dispatch({ type: "olderHistoryMerged", items: r.items, hasMore: r.hasMore });
+        if (r.items.length) earliestRef.current = r.items[0].seq;
+        hasMoreRef.current = r.hasMore;
+        requestAnimationFrame(restoreAfterPrepend);
+      } catch {
+        /* transient — a later scroll retries */
+      } finally {
+        loadingMoreRef.current = false;
+      }
+    },
+    [conv.id],
+  );
   const ignoreTranscriptScroll = React.useCallback(
     () => Boolean(approvalFocus.state && !focusHistory.ready),
     [approvalFocus.state, focusHistory.ready],
   );
   const handleTranscriptScroll = React.useCallback(
-    (vp: HTMLElement) => {
+    (vp: HTMLElement, restoreAfterPrepend: () => void) => {
       if (approvalFocus.state && !focusHistory.ready) return;
-      if (vp.scrollTop <= 80) void loadEarlier(); // near top → pull an older page
+      if (vp.scrollTop <= 80) void loadEarlier(restoreAfterPrepend); // near top → pull an older page
     },
     [approvalFocus.state, focusHistory.ready, loadEarlier],
   );
@@ -768,6 +779,27 @@ function ChatView({
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
+        <label
+          htmlFor={`conv-turbo-${conv.id}`}
+          title={t("Turbo mode (accept approvals automatically)")}
+          className={cn(
+            "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors",
+            turboOn
+              ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+              : "text-muted-foreground",
+          )}
+        >
+          <ZapIcon className="size-3 shrink-0" />
+          <span>{t("Turbo")}</span>
+          <Switch
+            id={`conv-turbo-${conv.id}`}
+            aria-label={t("Turbo mode (accept approvals automatically)")}
+            checked={turboOn}
+            disabled={turboBusy}
+            onCheckedChange={(checked) => void toggleTurbo(checked)}
+            className="scale-75"
+          />
+        </label>
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title={t("Agent loop turns (model calls)")} className="tabular-nums">

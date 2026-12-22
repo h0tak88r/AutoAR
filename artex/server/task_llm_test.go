@@ -724,3 +724,54 @@ func TestProfileDeleteRestoresQuotaBlockedIntentWhenFallbackAvailable(t *testing
 		t.Fatalf("task did not return to fallback state: %+v", state)
 	}
 }
+
+func TestTaskLLMStreamHandlesProviderTimeoutsSafely(t *testing.T) {
+	defer withZeroRetryBackoff()()
+
+	t.Run("pre-commit timeout retries on same provider", func(t *testing.T) {
+		resetLLMFailStreaksForTest()
+		p := &flakyThenOKProvider{
+			failCount: 1,
+			failErr:   fmt.Errorf("stream stalled: %w", agent.ErrLLMStreamIdleTimeout),
+			okEvents:  []llm.StreamEvent{{Type: llm.SEMessageStart}, {Type: llm.SETextDelta, Text: "recovered"}},
+		}
+		hooks := taskLLMStreamHooks{
+			current: func(context.Context) (taskLLMSelection, error) {
+				return taskLLMSelection{profileID: 11, provider: p}, nil
+			},
+			exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+				return db.TaskLLMTransition{}, nil
+			},
+		}
+		events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+		if err != nil {
+			t.Fatalf("pre-commit timeout should retry to success, got %v", err)
+		}
+		if p.calls != 2 || len(events) == 0 || events[len(events)-1].Text != "recovered" {
+			t.Fatalf("calls=%d events=%+v, want 2 calls ending with recovered", p.calls, events)
+		}
+	})
+
+	t.Run("post-commit idle timeout surfaces without replay", func(t *testing.T) {
+		resetLLMFailStreaksForTest()
+		p := &scriptedLLMProvider{
+			events: []llm.StreamEvent{{Type: llm.SETextDelta, Text: "partial"}},
+			err:    fmt.Errorf("stream stalled: %w", agent.ErrLLMStreamIdleTimeout),
+		}
+		hooks := taskLLMStreamHooks{
+			current: func(context.Context) (taskLLMSelection, error) {
+				return taskLLMSelection{profileID: 11, provider: p}, nil
+			},
+			exhaust: func(taskLLMSelection, error) (db.TaskLLMTransition, error) {
+				return db.TaskLLMTransition{}, nil
+			},
+		}
+		events, err := collectTaskLLMStream(streamTaskLLM(context.Background(), "7", llm.CompletionRequest{}, hooks))
+		if !errors.Is(err, agent.ErrLLMStreamIdleTimeout) {
+			t.Fatalf("err = %v, want ErrLLMStreamIdleTimeout", err)
+		}
+		if p.calls != 1 || len(events) != 1 || events[0].Text != "partial" {
+			t.Fatalf("post-commit timeout replayed or dropped partial output: calls=%d events=%+v", p.calls, events)
+		}
+	})
+}

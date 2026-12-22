@@ -127,6 +127,7 @@ func ValidateGrantPath(p string) (string, error) {
 }
 
 // WorkerPolicyWith extends the worker allowlist with read and write grants.
+// Each granted directory must exist when Restrict installs the policy.
 // Only the base policy can grant execution.
 // A grant on a path that already has a rule merges into it (rights union), so a
 // grant can only add the rights it names.
@@ -144,12 +145,13 @@ func WorkerPolicyWith(grants []Rule) (Policy, error) {
 		for i := range p.Rules {
 			if p.Rules[i].Path == clean {
 				p.Rules[i].Access |= g.Access
+				p.Rules[i].directoryOnly = true
 				merged = true
 				break
 			}
 		}
 		if !merged {
-			p.Rules = append(p.Rules, Rule{Path: clean, Access: g.Access})
+			p.Rules = append(p.Rules, Rule{Path: clean, Access: g.Access, directoryOnly: true})
 		}
 	}
 	return p, nil
