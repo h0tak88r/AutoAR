@@ -3,8 +3,10 @@ package egress
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Bash commands reach targets through the recording proxy, outside the clients
@@ -64,4 +66,38 @@ func (g *Governor) Wait(ctx context.Context, hostKey string) error {
 	h.sent++
 	g.mu.Unlock()
 	return err
+}
+
+// WaitWithin is Wait on the current governor for a sender that must keep the
+// rate. See Governor.WaitWithin.
+func WaitWithin(ctx context.Context, hostKey string, limit time.Duration) error {
+	return Current().WaitWithin(ctx, hostKey, limit)
+}
+
+// WaitWithin is Wait for a sender that sends nothing when it returns an error.
+// It fails at once when the turn is further away than limit, and gives the token
+// back when ctx ends first: requests that are never sent use up no rate.
+func (g *Governor) WaitWithin(ctx context.Context, hostKey string, limit time.Duration) error {
+	if g.off() {
+		return nil
+	}
+	h := g.host(hostKey)
+	d := g.reserve(h)
+	giveBack := func() {
+		g.mu.Lock()
+		h.tokens++
+		g.mu.Unlock()
+	}
+	if d > limit {
+		giveBack()
+		return fmt.Errorf("rate limit: too many requests to %s are waiting already. This hunt sends at most %g per second to one host; use fewer threads and a lower rate", hostKey, g.p.RPS)
+	}
+	if err := sleep(ctx, d+g.jitter()); err != nil {
+		giveBack()
+		return err
+	}
+	g.mu.Lock()
+	h.sent++
+	g.mu.Unlock()
+	return nil
 }
