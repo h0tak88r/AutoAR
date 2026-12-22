@@ -313,7 +313,18 @@ html {
   color-scheme: light;
 }
 
-/* The canvas takes the page background, so it fits each of the three themes. */
+/*
+ * The canvas takes the page background, so it fits each of the three themes.
+ * It is one graphics layer: something that moves above it (the agents' cards)
+ * else makes Safari give each of its hundreds of cards and lines a layer, and
+ * the page dies.
+ */
 :root .react-flow {
   --xy-background-color: var(--background);
+  will-change: transform;
+}
+
+/* Dashes that run redraw the whole canvas 60 times a second. These stand still. */
+:root .react-flow__edge.animated path {
+  animation: none;
 }

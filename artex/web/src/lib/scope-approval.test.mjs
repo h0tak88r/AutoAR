@@ -419,6 +419,26 @@ test("an approved root domain does not hide a pending subdomain", () => {
   );
 });
 
+test("a domain that the server grants needs no approval for its subdomains", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com" }),
+      row({ id: 2, kind: "subdomain", domain: "API.example.com" }),
+      row({ id: 3, kind: "subdomain", domain: "notexample.com" }),
+      row({ id: 4, kind: "root_domain", domain: "example.org" }),
+    ],
+    "7",
+    [
+      { kind: "domain", value: "example.com" },
+      { kind: "domain", value: "api.example.org" },
+    ],
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["notexample.com", "example.org"],
+  );
+});
+
 test("default-denied overlap prevents a grant from covering other rows", () => {
   const cgnatOverlap = pendingScopeApprovals(
     [
