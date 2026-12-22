@@ -1705,7 +1705,10 @@ func TestHuntSameBug(t *testing.T) {
 	for in, want := range map[string]string{"idor (BOLA) - broken object-level authorization on profile read": "idor", "Stored XSS that allows account takeover": "xss",
 		"Broken Object Level Authorization": "idor", "SQL Injection": "sqli", "weird new thing": "weird-new-thing",
 		"bac": "access-control", "IDOR / BOLA": "idor", "Broken access control (IDOR)": "idor", "Backup file": "backup-file",
-		"BAC / Mass Assignment / Broken Function Level Authorization": "mass-assignment", "business_logic": "business-logic"} {
+		"BAC / Mass Assignment / Broken Function Level Authorization": "mass-assignment", "business_logic": "business-logic",
+		"sql-injection": "sqli", "cross-site-scripting": "xss", "command_injection": "rce", "directory-traversal": "path-traversal",
+		"broken_access_control": "access-control", "privilege-escalation": "access-control", "authorization": "access-control",
+		"insecure-direct-object-reference": "idor", "account-takeover": "takeover", "auth-bypass": "auth-bypass", "rate-limiting": "rate-limiting"} {
 		if got := huntClass(in); got != want {
 			t.Errorf("huntClass(%q) = %q, want %q", in, got, want)
 		}
