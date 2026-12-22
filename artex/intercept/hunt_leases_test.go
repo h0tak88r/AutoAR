@@ -70,14 +70,14 @@ func TestHuntLeaseEndsAfterTheLastChange(t *testing.T) {
 		t.Fatal("no lease")
 	}
 	step := func(d time.Duration) { now = now.Add(d); g.Heartbeat("1", 7) }
-	step(50 * time.Second)
+	step(huntLeaseIdle - 5*time.Second)
 	g.changed("1", []string{"H."}, 7) // the end of a long call
 	g.changed("1", []string{"h"}, 8)  // not the holder
-	step(50 * time.Second)
+	step(huntLeaseIdle - 5*time.Second)
 	if ok, by := g.AcquireMutationLease("1", "h", 8); ok || by != 7 {
-		t.Fatalf("taken over 50 s after a change: %v %d", ok, by)
+		t.Fatalf("taken over too soon after a change: %v %d", ok, by)
 	}
-	step(11 * time.Second)
+	step(6 * time.Second)
 	if st := g.LeaseStatuses("1", "h"); len(st) != 0 { // "stale" would tell the planner to kill the worker
 		t.Errorf("status = %+v, want no lease", st)
 	}

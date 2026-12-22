@@ -2,11 +2,14 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
 
 func TestGateConstantBashWriteOutParserAndTransientZero(t *testing.T) {
+	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
+	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	// Without -w context, "403" / "403:31" stay non-HTTP status=0; "000" is always transient.
 	st, _, _, hasHTTP, tr := parseToolHTTPResponse("403")
 	if st != 0 || hasHTTP || tr {
@@ -66,6 +69,8 @@ func TestGateConstantBashWriteOutParserAndTransientZero(t *testing.T) {
 }
 
 func TestGateConstantMultiURLLoopAndExplicitForms(t *testing.T) {
+	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
+	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	// 1. Shell loop form must expand $p into concrete paths instead of host="host$p", path="/".
 	loopCmd := `{"command":"for p in /configuration /configuration/index; do curl -sk -o /dev/null -w '%{http_code}:%{size_download}\n' https://host$p; done"}`
 	targets := extractProbeTargets("Bash", loopCmd)
@@ -119,6 +124,8 @@ func TestGateConstantMultiURLLoopAndExplicitForms(t *testing.T) {
 }
 
 func TestGateConstantParaphraseAndRouteBlockScope(t *testing.T) {
+	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
+	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	store := testDB(t).Exploration(mustCreateExploration(t))
 	tsx := NewToolSet(store, "planner")
 	SetGateConstantStrictMode(true)
@@ -186,5 +193,34 @@ func TestGateConstantParaphraseAndRouteBlockScope(t *testing.T) {
 	})
 	if res, err := tsx.addIntent().Call(t.Context(), reopenPayload, nil); err != nil || res.IsError {
 		t.Fatalf("expected reopen_reason+new_evidence to allow intent, got err=%v res=%s", err, res.Flatten())
+	}
+}
+
+// A check that sends its 10 requests twice and always gets the same answer is a
+// result, not a loop: it must be able to write that down.
+func TestSameAnswersToOneCheckAreNoLoop(t *testing.T) {
+	det := newGateConstantDetector(GateConstantHooks{})
+	probe := func(i int) (*GateConstantRecord, bool) {
+		id := fmt.Sprintf("c%d", i)
+		det.onToolUse(id, "Bash", fmt.Sprintf(`{"command":"curl -s -w '%%{http_code}:%%{size_download}' 'http://shop.example/invoices/download?file=%d'"}`, i))
+		return det.onToolResult(id, "404:9", false)
+	}
+	for i := range 20 {
+		if rec, sweep := probe(i); rec != nil || sweep {
+			t.Fatalf("request %d of a check: recorded %+v, stopped %v", i+1, rec, sweep)
+		}
+	}
+	recorded, stopped := 0, 0
+	for i := 20; i < 60 && stopped == 0; i++ {
+		rec, sweep := probe(i)
+		if rec != nil && recorded == 0 {
+			recorded = i + 1
+		}
+		if sweep {
+			stopped = i + 1
+		}
+	}
+	if recorded != 25 || stopped != 40 {
+		t.Fatalf("guessing values: recorded after %d inputs, stopped after %d", recorded, stopped)
 	}
 }

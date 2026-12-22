@@ -17,7 +17,7 @@ import (
 //     cost the worker several model calls.
 
 const (
-	huntLeaseIdle = 60 * time.Second // after the holder's last change
+	huntLeaseIdle = 30 * time.Second // after the holder's last change
 	huntLeaseWait = 90 * time.Second // how long a call waits for its turn
 	huntLeasePoll = 250 * time.Millisecond
 )

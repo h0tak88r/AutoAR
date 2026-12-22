@@ -103,6 +103,8 @@ upstream v0.7.2.
   planning rounds, loses the checks that ran while no model answered, and waits for a person when a worker loops. In AutoAR
   mode a hunt ends or pauses with a reason, and waits for the model (`server/autoar_end.go`, `db/autoar_end.go`). Also
   without AutoAR, a worker that makes the same call 50 times in a row is stopped (`agent/failloop.go`).
+- **Same answers:** upstream records a "gate" after 5 inputs that got the same answer from one address and stops the worker
+  after 8. That cut ordinary checks off before they wrote their result; now it is 25 and 40 (`agent/gate_constant.go`).
 - **Retention:** in AutoAR mode the hourly sweep also caps recorded traffic at 10 GB of bodies and trims logs and hunts that
   ended 30 days ago (`server/autoar_retention.go`, `traffic/autoar_cap.go`).
 - **Text checks behind the guard:** a Bash or shell call is no longer read for target hosts, since the guard decides on the
