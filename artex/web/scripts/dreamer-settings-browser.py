@@ -53,7 +53,7 @@ with sync_playwright() as p:
         detail = os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18956/hunt') + '/function/tasks/detail/?id=1&tab='
         page.goto(detail + 'dreamer', wait_until='domcontentloaded')
         panel = page.get_by_test_id('dreamer-settings')
-        toggle = panel.get_by_role('switch', name='Enable Dreamer for this task')
+        toggle = panel.get_by_role('switch', name='Enable Dreamer for this hunt')
         save = panel.get_by_role('button', name='Save', exact=True)
         reload = panel.get_by_role('button', name='Reload', exact=True)
         status = panel.get_by_test_id('dreamer-saved-status')
@@ -106,7 +106,7 @@ with sync_playwright() as p:
 
         box = panel.bounding_box()
         assert box['x'] >= 0 and box['x'] + box['width'] <= width + 1, box
-        expect(panel.get_by_role('link', name='View Dreamer candidates')).to_have_attribute('href', '/function/tasks/detail/?id=1&tab=broadcast')
+        expect(panel.get_by_role('link', name='View Dreamer candidates')).to_have_attribute('href', '/hunt/function/tasks/detail/?id=1&tab=broadcast')
 
         toggle.click()
         click(save, 409, (False, '4'), expected='Disabled')
@@ -124,7 +124,7 @@ with sync_playwright() as p:
         expect(toggle).to_be_disabled()
         expect(reload).to_be_disabled()
         assert len(pending) == 1 and not replies
-        page.evaluate("history.pushState(null, '', '/function/tasks/detail/?id=2&tab=dreamer')")
+        page.evaluate("history.pushState(null, '', '/hunt/function/tasks/detail/?id=2&tab=dreamer')")
         saved('Disabled')
         with suppress(Error):  # Navigation may already have aborted the request.
             pending[0].fulfill(json={'enabled': True, 'revision': '7'})

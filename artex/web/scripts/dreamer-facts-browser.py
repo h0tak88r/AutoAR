@@ -57,7 +57,7 @@ with sync_playwright() as p:
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto(os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18956/hunt') + '/function/tasks/detail/?id=1&tab=broadcast', wait_until='domcontentloaded')
         panel = page.get_by_test_id('dreamer-facts')
-        expect(panel.get_by_text(re.compile(r'automatically adds .*existing candidates and task records in place'))).to_be_visible()
+        expect(panel.get_by_text(re.compile(r'automatically adds .*existing candidates and hunt records in place'))).to_be_visible()
         expect(page.get_by_text('Unverified', exact=True).first).to_be_visible()
         expect(page.get_by_text('Confirmed', exact=True)).to_have_count(0)
         expect(panel.get_by_role('alert')).to_be_visible()
@@ -90,7 +90,7 @@ with sync_playwright() as p:
             panel.get_by_role('button', name='Reload', exact=True).click()
         expect(panel.get_by_text('Loading…', exact=True)).to_be_visible()
         assert len(pending) == 1
-        page.evaluate("history.pushState(null, '', '/function/tasks/detail/?id=2&tab=broadcast')")
+        page.evaluate("history.pushState(null, '', '/hunt/function/tasks/detail/?id=2&tab=broadcast')")
         expect(panel.get_by_text('No Dreamer candidates yet.')).to_be_visible()
         for route in pending:
             try:
