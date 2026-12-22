@@ -44,8 +44,8 @@ func TestHuntIdentity(t *testing.T) {
 		args []any
 	}{
 		{&finding, `INSERT INTO findings(task_id, name) VALUES ($1,'x') RETURNING id`, []any{n}},
-		{&retest, `INSERT INTO conversations(title) VALUES ('retest') RETURNING id`, nil},
-		{&chat, `INSERT INTO conversations(title) VALUES ('chat') RETURNING id`, nil},
+		{&retest, `INSERT INTO conversations(agent_key, title) VALUES ('auxiliary', 'retest') RETURNING id`, nil},
+		{&chat, `INSERT INTO conversations(agent_key, title) VALUES ('auxiliary', 'chat') RETURNING id`, nil},
 	} {
 		if err := pg.QueryRow(q.sql, q.args...).Scan(q.to); err != nil {
 			t.Fatal(q.sql, err)
@@ -89,7 +89,7 @@ func TestHuntIdentity(t *testing.T) {
 
 func linkRetest(t *testing.T, pg *db.DB, finding, conversation int64) {
 	t.Helper()
-	if _, err := pg.Exec(`INSERT INTO finding_retests(finding_id, conversation_id) VALUES ($1,$2)`, finding, conversation); err != nil {
+	if _, err := pg.Exec(`INSERT INTO finding_retests(finding_id, conversation_id, snapshot) VALUES ($1,$2,'{}')`, finding, conversation); err != nil {
 		t.Fatal(err)
 	}
 }
