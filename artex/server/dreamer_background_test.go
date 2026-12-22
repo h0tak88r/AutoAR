@@ -567,6 +567,9 @@ func TestBrainstormIdeasGoToThePlanner(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("a pass without a new record called the model")
 	}
+	if _, err := task.Store.AddConstraint("deny", "Already reported: IDOR in GET /users/{id}", "user"); err != nil {
+		t.Fatal(err)
+	}
 	fact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "GET /orders/{id} checks the owner", "detail": "GET /orders/{id}/invoice is in app.js"}, 0, "confirmed", "work#1", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +579,8 @@ func TestBrainstormIdeasGoToThePlanner(t *testing.T) {
 	}
 	body = "```json\n{\"proposals\":[" + idea("Request the invoice of B's order as A.", "/invoice is in app.js") + "," + idea("Made up.", "never recorded") + "]}\n```"
 	pass()
-	if calls != 1 || !strings.Contains(system, "attack ideas") || !strings.Contains(input, "/invoice is in app.js") {
+	if calls != 1 || !strings.Contains(system, "attack ideas") || !strings.Contains(input, "/invoice is in app.js") ||
+		!strings.Contains(input, "Already reported: IDOR in GET /users/{id}") {
 		t.Fatalf("calls %d, system %.80q, input %s", calls, system, input)
 	}
 	hints := func(state string) (texts []string) {
