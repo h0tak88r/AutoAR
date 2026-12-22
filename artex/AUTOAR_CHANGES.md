@@ -22,4 +22,7 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
   `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that answered a session last.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents
   (`agent/hunting_rules.go`).
+- **Handed to AutoAR:** workers are asked to record what they tested (`record_coverage`) and get `record_leaked_secret`,
+  whose values are stored encrypted (table `leaked_secrets`) and hidden from members. `GET /api/autoar/updates` gives
+  AutoAR both, and the questions agents asked a person.
 - **Updates:** the check for new ARTEX releases is always off.

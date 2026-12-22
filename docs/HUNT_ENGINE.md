@@ -84,6 +84,18 @@ socket, no AutoAR settings and no provider keys. At every start the engine check
 its environment or its database, and refuses to start if it can. Scope and the hunting rules come from the program in
 AutoAR.
 
+## What comes back to AutoAR
+
+Every minute AutoAR copies from the engine: findings into Findings, what the workers tested into Coverage, and keys a
+target leaked into Found Secrets (admin only). When a hunt waits for an answer or an approval, it sends one notification
+in the app and on the monitoring channel.
+
+## Your own MCP servers
+
+Add them under Settings > Hunt Connectors, each with its token. Every hunt gets them. Tick **Sensitive** for phone
+numbers, mailboxes, account creation or payments: such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in
+AutoAR's environment, and every call waits for an approval, also in Turbo mode.
+
 ## Backups
 
 When AutoAR's daily database backup is on (`R2_BACKUP_BUCKET_NAME` and the `R2_*` keys, see `env.example`), it includes
