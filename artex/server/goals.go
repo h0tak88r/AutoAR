@@ -48,9 +48,11 @@ func (s *Server) startTaskEngine(t *Task) {
 	}
 	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
 		Summary: "round 0 goal decomposition"})
-	goals, err := s.createGoals(ctx, t, func(r db.Activity) {
-		s.engine.emitActivity(t, r)
-	})
+	emit := func(r db.Activity) { s.engine.emitActivity(t, r) }
+	goals, err := s.createGoals(ctx, t, emit)
+	for err != nil && s.engine.holdGoals(ctx, t, err) {
+		goals, err = s.createGoals(ctx, t, emit)
+	}
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
@@ -470,6 +472,10 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
 			}
 			return []goalSpec{{Text: g}}, nil
+		}
+		// The model can go away after it wrote the goals down: they stand.
+		if nodes, lerr := t.Store.ListByKind(db.KindGoal, 1); lerr == nil && len(nodes) > 0 {
+			return nil, nil
 		}
 		return nil, err
 	}

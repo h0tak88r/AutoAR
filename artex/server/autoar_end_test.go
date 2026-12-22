@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,6 +234,114 @@ func TestModelsBackEndsTheWait(t *testing.T) {
 	e.ResumePlanning(paused)
 	if e.modelHeld(paused.ID) {
 		t.Fatal("a resumed hunt still waits")
+	}
+}
+
+// A hunt that starts while no model answers waits for one instead of failing. A person
+// can pause it meanwhile, and it goes on when the models are back, also when they go
+// away again as soon as the goals are written down.
+func TestHuntStartedInAnOutageWaits(t *testing.T) {
+	skipWithoutDSN(t)
+	defer func(w []time.Duration) { huntOutageWaits = w }(huntOutageWaits)
+	huntOutageWaits = []time.Duration{time.Hour}
+	var up, wrote atomic.Bool
+	var asked atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if !up.Load() || wrote.Swap(true) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"No AI model is available right now."}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"goal-1","type":"function","function":{"name":"set_goals","arguments":"{\"goals\":[{\"text\":\"Review the shop\"}]}"}}]},"finish_reason":"tool_calls"}]}`))
+	}))
+	defer gateway.Close()
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	t.Cleanup(restoreConcurrencySetting(t, m))
+	if err := m.SetConcurrency(false, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	s.allowLoopbackModels, s.engine.unattended = true, true
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	once := db.RetryRule{Attempts: -1}
+	pid, err := m.pg.SaveProfile(&db.LLMProfile{Name: "outage", Format: "openai", BaseURL: gateway.URL + "/v1", Model: "m", APIKey: "test-key",
+		Retry: db.RetryOverride{Connect: once, Empty: once, Stream: once}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pg.DeleteProfile(pid) })
+	task, err := m.CreateTaskWithOptions("outage", "Review the shop", db.TaskCreateOptions{LLMProfileIDs: []int64{pid}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	waits := func() bool { return s.engine.modelHeld(task.ID) }
+
+	if _, err := s.admitTask(task, "bootstrap"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the hunt to wait", waits)
+	if note, st := lastNote(t, s.engine, task), m.TaskStatus(task.ID); st != "running" ||
+		note != "No model answers. The hunt waits and tries again in 60 min. Last error: No AI model is available right now." {
+		t.Fatalf("status %q, note %q", st, note)
+	}
+	before := asked.Load()
+	if _, err := s.applyTaskControl(task, "pause"); err != nil {
+		t.Fatal(err)
+	}
+	quiet, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	if err := s.waitTaskQuiescent(quiet, task.ID); err != nil {
+		t.Fatalf("a paused hunt still waits: %v", err)
+	}
+	if st := m.TaskStatus(task.ID); st != "running" || !task.lifecycleSnapshot().Paused || asked.Load() != before {
+		t.Fatalf("paused by a person: status %q, %+v, asked %d and %d times", st, task.lifecycleSnapshot(), before, asked.Load())
+	}
+	if _, err := s.applyTaskControl(task, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "another try after the resume", func() bool { return asked.Load() > before && waits() })
+	if s.engine.Started(task.ID) {
+		t.Fatal("runs without goals")
+	}
+
+	up.Store(true)
+	s.autoarModelsBack(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/autoar/models-back", nil))
+	waitUntil(t, "the hunt to go on", func() bool { return s.engine.Started(task.ID) })
+	if goals, err := task.Store.ListByKind(db.KindGoal, 10); err != nil || len(goals) != 1 || m.TaskStatus(task.ID) != "running" {
+		t.Fatalf("status %q, goals %+v %v", m.TaskStatus(task.ID), goals, err)
+	}
+}
+
+// Waiting helps only when no model answers.
+func TestGoalsThatFailOtherwiseDoNotWait(t *testing.T) {
+	e, task, _ := endTestHunt(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, cause := range []error{
+		errors.New("hunt has empty goal"),
+		fmt.Errorf("%w after retry", agent.ErrGoalDecompositionContract),
+		fmt.Errorf("goal decomposition failed: %w", errors.New("openai: status 400: bad request")),
+	} {
+		if e.holdGoals(ctx, task, cause) || e.modelHeld(task.ID) {
+			t.Errorf("waits after: %v", cause)
+		}
+	}
+	// After a day without a model the hunt is paused like any other.
+	e.modelFailed(task.ID, 0, time.Now().Add(-huntOutageMax))
+	down := fmt.Errorf("goal decomposition failed: %w", errors.New("openai: status 503: down"))
+	if e.holdGoals(e.execContextFor(ctx, task.ID), task, down) {
+		t.Error("tries for ever")
+	}
+	if l := task.lifecycleSnapshot(); !l.Paused || !strings.HasPrefix(l.PauseReason, "Paused: no model has answered for 24 hours. Last error: ") {
+		t.Errorf("not paused: %+v", l)
 	}
 }
 

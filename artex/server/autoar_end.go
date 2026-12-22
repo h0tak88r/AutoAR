@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/harness"
 )
 
 // In AutoAR mode nobody watches a hunt, so it has to end or pause by itself and
@@ -149,6 +150,11 @@ func (e *Engine) holdForModel(t *Task, intentID int64, token string, cause error
 		log.Printf("[autoar] task %s intent #%d: put back after a model failure: %v", t.ID, intentID, err)
 		return true
 	}
+	e.noteModelWait(t, down, wait, cause)
+	return true
+}
+
+func (e *Engine) noteModelWait(t *Task, down bool, wait time.Duration, cause error) {
 	switch {
 	case down:
 		e.pauseHunt(t, "Paused: no model has answered for 24 hours. Last error: "+huntError(cause)+" Resume the hunt when the models work again; it goes on where it stopped.")
@@ -156,14 +162,31 @@ func (e *Engine) holdForModel(t *Task, intentID int64, token string, cause error
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", IsError: true,
 			Summary: fmt.Sprintf("No model answers. The hunt waits and tries again in %d min. Last error: %s", int(wait.Minutes()), huntError(cause))})
 	}
-	return true
+}
+
+// holdGoals waits like holdForModel when no model answers the first call of a hunt,
+// which works out its goals. True means try again; false, that the hunt was stopped
+// meanwhile or that waiting does not help. createGoals' own errors wrap no other.
+func (e *Engine) holdGoals(ctx context.Context, t *Task, cause error) bool {
+	if !e.unattended || errors.Unwrap(cause) == nil || errors.Is(cause, agent.ErrGoalDecompositionContract) ||
+		!retryableWorkerModelError(harness.ReasonModelError, cause) || !isRetryableStreamError(cause) {
+		return false
+	}
+	again, down, wait := e.modelFailed(t.ID, 0, time.Now())
+	e.noteModelWait(t, down, wait, cause)
+	for e.modelHeld(t.ID) {
+		if sleepCtx(ctx, time.Second) {
+			break
+		}
+	}
+	return again && ctx.Err() == nil
 }
 
 func huntError(err error) string {
 	if err == nil {
 		return "none."
 	}
-	return strings.TrimRight(preview(err.Error(), 240), ". ") + "."
+	return strings.TrimRight(preview(agent.PlainError(err.Error()), 240), ". ") + "."
 }
 
 func (e *Engine) pauseHunt(t *Task, reason string) { e.pauseHuntNoted(t, reason, nil) }
