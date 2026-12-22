@@ -171,6 +171,25 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 	}
 }
 
+// An admin can give the workers' job to the Claude plan. Their hunts go on then,
+// while a member's still wait for a provider.
+func TestPlanInPlaceOfTheWorkersEndsTheWait(t *testing.T) {
+	r := newRig(t, map[string]http.HandlerFunc{"deepseek": status(402, `{}`)})
+	fakeClaude(t, toolReply)
+	r.post(t, "member", workerReq)
+	if r.Trouble(true) == "" {
+		t.Fatal("no trouble although no worker model answers")
+	}
+	t.Setenv(WorkerModelEnv, "claude-haiku-5-5")
+	if admin, member := r.Trouble(true), r.Trouble(false); admin != "" || member == "" {
+		t.Fatalf("trouble = %q, for a member %q", admin, member)
+	}
+	t.Setenv(brain.ClaudeCodeTokenEnv, "")
+	if r.Trouble(true) == "" {
+		t.Fatal("no trouble although the plan has no token")
+	}
+}
+
 // Nobody has to press Test: a new key ends the outage with its first answer, although
 // the old one is still paused.
 func TestNewKeyEndsTheOutage(t *testing.T) {
