@@ -30,6 +30,7 @@ require (
 	github.com/projectdiscovery/tlsx v1.4.0
 	github.com/rs/zerolog v1.34.0
 	github.com/sa7mon/s3scanner v0.0.0-20251106040855-9e26bc46e8ee
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
 	github.com/shakinm/xlsReader v0.9.12
 	github.com/shirou/gopsutil/v3 v3.24.5
 	github.com/sirupsen/logrus v1.10.2
@@ -374,7 +375,6 @@ require (
 	github.com/rs/xid v1.6.0 // indirect
 	github.com/sagikazarmark/locafero v0.12.0 // indirect
 	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d // indirect
-	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
 	github.com/sashabaranov/go-openai v1.37.0 // indirect
 	github.com/segmentio/ksuid v1.0.4 // indirect
 	github.com/seh-msft/burpxml v1.0.1 // indirect
