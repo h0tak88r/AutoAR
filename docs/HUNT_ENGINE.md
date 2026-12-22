@@ -177,6 +177,10 @@ original's MCP server `browser`, switched on. Each run has its own, which ends w
 One needs about 300 MB, and at most 6 run at once (`AUTOAR_HUNT_MAX_BROWSERS`). A page in scope may load scripts, styles,
 fonts and images from other public hosts; opening or posting to a host out of scope stays refused.
 
+The page **Browser** lists the open ones. Choose one to watch it. **Take over** lets you use it yourself, to sign in or to pass
+a human check, and the agent's browser tools wait until **Hand back**. The scope holds for you as well, and the requests are
+recorded like the agent's. When an agent asks you for help, its browser stays open for 15 minutes.
+
 ## Callback addresses for blind bugs
 
 Blind SSRF, XXE, a command without output, or a script that runs only in an admin's browser show by a request from the

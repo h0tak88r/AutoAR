@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,12 +81,22 @@ var browserPlaces = sync.OnceValue(func() chan struct{} {
 
 var browserCount atomic.Uint32
 
+var errBrowserTaken = errors.New("a person has taken over the browser")
+
 type runBrowser struct {
 	m      *db.MCPServer
 	priv   ExecPrivilege
 	owner  scopeguard.Owner
 	ctx    context.Context // ends with the run
 	cancel context.CancelFunc
+
+	// For the page Browser (run_browser_view.go).
+	id, holder, label string
+	created           time.Time
+	view              *sharedBrowser
+	endView           context.CancelFunc
+	asked             bool      // its agent has asked a person something
+	waits             time.Time // since when it waits for the answer, its run being over
 
 	mu     sync.Mutex // one call at a time
 	proc   *browserProc
@@ -96,19 +107,30 @@ type runBrowser struct {
 }
 
 type browserProc struct {
-	cl    mcpClient
-	tools map[string]actool.CoreTool
-	dir   string
-	tag   uint32
-	idle  *time.Timer
+	cl     mcpClient
+	tools  map[string]actool.CoreTool
+	dir    string
+	tag    uint32
+	idle   *time.Timer
+	unlink func() // lets go of the pipes that the live view uses
 }
 
-// newRunBrowser prepares the browser of the run in ctx without starting it.
-func newRunBrowser(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) *runBrowser {
-	b := &runBrowser{m: m, owner: guardOwner(agent.RunInfoFrom(ctx)), noted: time.Now(), told: map[string]bool{}}
+// newRunBrowser prepares the browser of the run in ctx without starting it. holder and
+// label name the run (browserRunHolder).
+func newRunBrowser(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, holder, label string) *runBrowser {
+	now := time.Now()
+	label = strings.Replace(label, "task ", "hunt ", 1) // the word of the pages, which alone show it
+	b := &runBrowser{m: m, owner: guardOwner(agent.RunInfoFrom(ctx)), id: rand.Text(), holder: holder, label: label, created: now,
+		noted: now, told: map[string]bool{}}
 	b.owner.Browser = true
 	b.priv = priv.forOwner(b.owner)
 	b.ctx, b.cancel = context.WithCancel(ctx)
+	if !b.goOn() {
+		var viewCtx context.Context
+		viewCtx, b.endView = context.WithCancel(context.WithoutCancel(ctx))
+		b.view = newSharedBrowser(viewCtx, sharedBrowserConfig{OfRun: true})
+	}
+	b.register()
 	context.AfterFunc(b.ctx, func() { _ = b.Close() })
 	return b
 }
@@ -164,6 +186,12 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(b.ctx, cancel)()
+	// The page is a person's from the moment they take over.
+	callCtx, take := context.WithCancelCause(ctx)
+	defer b.view.onTakeOver(func() { take(errBrowserTaken) })()
+	if refusal := b.view.AgentGate(ctx, b.holder, b.label, name); refusal != "" {
+		return actool.Errorf(refusal), nil
+	}
 	fresh := ""
 	if b.proc == nil && b.lost != "" {
 		fresh = "[Browser] This is a new, empty browser: the one before it " + b.lost + ". Sign in again.\n"
@@ -173,11 +201,17 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 		return actool.Errorf("The browser could not be used: " + err.Error()), nil
 	}
 	p.idle.Stop()
-	callCtx, done := context.WithTimeout(ctx, browserCallLimit)
+	callCtx, done := context.WithTimeout(callCtx, browserCallLimit)
 	res, err := p.tools[name].Call(callCtx, in, tc)
-	late := callCtx.Err() != nil && ctx.Err() == nil
+	taken := context.Cause(callCtx) == errBrowserTaken
+	late := !taken && callCtx.Err() != nil && ctx.Err() == nil
 	done()
-	if gone := !late && ctx.Err() == nil && (err != nil || res.IsError) && !p.answers(ctx); gone {
+	if taken {
+		if err != nil || res.IsError {
+			res, err = actool.Errorf(operatorHasBrowser), nil
+		}
+		p.idle.Reset(browserIdleLimit)
+	} else if gone := !late && ctx.Err() == nil && (err != nil || res.IsError) && !p.answers(ctx); gone {
 		b.lost = "ended unexpectedly"
 		b.stop()
 		res, err = actool.Errorf("The browser ended unexpectedly, for example because the page used too much memory. The next call starts a new, empty one."), nil
@@ -190,6 +224,9 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 	}
 	if g := scopeGuardFor.Load(); g != nil {
 		since := b.noted
+		if used := b.view.lastUse(); used.After(since) {
+			since = used // what a person opened is not the agent's
+		}
 		b.noted = time.Now()
 		if note := browserRefusals(g.Refusals(b.owner, since), b.told); note != "" {
 			res.Content = append(res.Content[:len(res.Content):len(res.Content)], actool.Text(note).Content...)
@@ -243,6 +280,14 @@ func (b *runBrowser) running(ctx context.Context) (*browserProc, error) {
 		return b.proc, nil
 	}
 	places := browserPlaces()
+	if len(places) == cap(places) {
+		for _, old := range waitingBrowsers() {
+			if !old.view.held() {
+				old.drop()
+				break
+			}
+		}
+	}
 	wait := time.NewTimer(browserWaitLimit)
 	defer wait.Stop()
 	select {
@@ -258,16 +303,29 @@ func (b *runBrowser) running(ctx context.Context) (*browserProc, error) {
 		log.Printf("[browser] start for %s: %v", b.owner.ID(), err)
 		return nil, err
 	}
+	b.proc = p
+	b.endWhenIdle(p)
+	return p, nil
+}
+
+// endWhenIdle ends p when neither the agent nor a person has used it for a while.
+func (b *runBrowser) endWhenIdle(p *browserProc) {
 	p.idle = time.AfterFunc(browserIdleLimit, func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.proc == p {
-			b.lost = fmt.Sprintf("was closed after %.0f minutes without a call", browserIdleLimit.Minutes())
-			b.stop()
+		if b.proc != p {
+			return
+		}
+		if left := browserIdleLimit - time.Since(b.view.lastUse()); left > 0 {
+			p.idle.Reset(left)
+			return
+		}
+		b.lost = fmt.Sprintf("was closed after %.0f minutes without a call", browserIdleLimit.Minutes())
+		b.stop()
+		if b.closed {
+			b.end()
 		}
 	})
-	b.proc = p
-	return p, nil
 }
 
 func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
@@ -312,10 +370,19 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 			launch = append(launch, "--ignore-certificate-errors-spki-list="+pin)
 		}
 	}
+	options := map[string]any{"args": launch}
+	if browserFlag(args, "--browser") == "chromium" && browserFlag(args, "--executable-path") == "" {
+		exe, unlink, err := linkBrowser(p.dir, b.view.held, b.show)
+		if err != nil {
+			log.Printf("[browser] the browsers of the runs cannot be watched: %v", err)
+		} else {
+			options["executablePath"], p.unlink = exe, unlink
+		}
+	}
 	conf, _ := json.Marshal(map[string]any{
 		"browser": map[string]any{
 			"isolated":       true,
-			"launchOptions":  map[string]any{"args": launch},
+			"launchOptions":  options,
 			"contextOptions": map[string]any{"ignoreHTTPSErrors": true},
 		},
 		"outputDir":     files,
@@ -328,7 +395,7 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 	if err = shareBrowserDir(b.priv, p.dir); err != nil {
 		return nil, err
 	}
-	if g := scopeGuardFor.Load(); g != nil && !hasBrowserFlag(args, "--proxy-server") {
+	if g := scopeGuardFor.Load(); g != nil && browserFlag(args, "--proxy-server") == "" {
 		args = append(args, "--proxy-server", "http://"+g.ProxyAddr().String())
 	}
 	args = append([]string{"-C", work, "HOME=" + home, "TMPDIR=" + home, "XDG_CACHE_HOME=" + home, "XDG_CONFIG_HOME=" + home, b.m.Command}, args...)
@@ -366,13 +433,17 @@ func (p *browserProc) answers(ctx context.Context) bool {
 	return err == nil
 }
 
-func hasBrowserFlag(args []string, flag string) bool {
-	for _, a := range args {
-		if a == flag || strings.HasPrefix(a, flag+"=") {
-			return true
+// browserFlag is the value of flag in the browser server's arguments.
+func browserFlag(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+		if v, ok := strings.CutPrefix(a, flag+"="); ok {
+			return v
 		}
 	}
-	return false
+	return ""
 }
 
 // end stops every process of the browser and removes its files.
@@ -384,6 +455,9 @@ func (p *browserProc) end() {
 		_ = p.cl.Close()
 	}
 	killTagged(p.tag)
+	if p.unlink != nil {
+		p.unlink()
+	}
 	if p.dir != "" {
 		if err := os.RemoveAll(p.dir); err != nil {
 			log.Printf("[browser] remove %s: %v", p.dir, err)
@@ -400,14 +474,31 @@ func (b *runBrowser) stop() {
 	}
 }
 
-// Close ends the browser with its run.
+// Close ends the browser with its run. When the agent has asked a person something
+// about it, it stays open until the agent is back with the answer or nobody uses it.
 func (b *runBrowser) Close() error {
 	b.cancel() // a call that still runs returns
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closed = true
-	b.stop()
+	if b.proc == nil || !b.wait() {
+		b.end()
+	}
 	return nil
+}
+
+// drop ends a browser that waits.
+func (b *runBrowser) drop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.end()
+}
+
+// end ends the browser and its live view. The caller holds b.mu.
+func (b *runBrowser) end() {
+	b.stop()
+	b.unregister()
+	b.endView()
 }
 
 var _ io.Closer = (*runBrowser)(nil)

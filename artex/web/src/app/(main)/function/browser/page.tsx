@@ -17,23 +17,35 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useCurrentUser } from "@/hooks/use-current-user";
+import { usePageShown } from "@/hooks/use-page-shown";
+import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
-import { api, openSSE } from "@/lib/api";
+import { api, browserQuery, openSSE } from "@/lib/api";
+import { ApiError } from "@/lib/api-fetch";
 import { MOCK } from "@/lib/mock/enabled";
-import type { SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } from "@/lib/types";
+import { updateQuery } from "@/lib/navigation";
+import { setVisibleInterval } from "@/lib/polling";
+import type { RunBrowser, SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/shared-browser-page.reducer";
 
-// The shared browser: the same Chromium the agents drive through the browser MCP.
-// The page shows its viewed tab live (CDP screencast frames over SSE). Take over to
-// solve a CAPTCHA, enter an OTP or sign in; the agent's browser tools wait while
-// you hold control, and continue in the same tab with the same cookies after
-// Hand back. See server/sharedbrowser.go.
+// The live view of a browser the agents drive through the browser MCP: the one of a
+// run, picked from the list, or the shared browser where the server has one. The page
+// shows its viewed tab live (CDP screencast frames over SSE). Take over to solve a
+// CAPTCHA, enter an OTP or sign in; the agent's browser tools wait while you hold
+// control, and continue in the same tab with the same cookies after Hand back. See
+// server/sharedbrowser.go and server/run_browser_view.go.
+
+const LIST_MS = 5_000;
 
 const EMPTY: SharedBrowserStatus = {
   enabled: true,
@@ -67,7 +79,91 @@ function tabLabel(tab: { title: string; url: string }): string {
   return tab.url || t("New tab");
 }
 
-export default function SharedBrowserPage() {
+export default function BrowserPage() {
+  const [id, setId] = useQueryState("id", "");
+  const [list, setList] = React.useState<{ shared: boolean; items: RunBrowser[] }>();
+  const [error, setError] = React.useState<Error | null>(null);
+  const { username } = useCurrentUser();
+  const shared = MOCK || list?.shared;
+
+  const load = React.useCallback(
+    () =>
+      api.runBrowsers().then((l) => {
+        setList(l);
+        setError(null);
+      }, setError),
+    [],
+  );
+  React.useEffect(() => {
+    if (shared) return;
+    void load(); // also for the name of the hunt above the picture
+    if (!id) return setVisibleInterval(load, LIST_MS);
+  }, [id, shared, load]);
+
+  if (id) return <LiveBrowser key={id} id={id} name={list?.items.find((b) => b.id === id)?.name} />;
+  if (shared) return <LiveBrowser id="" />;
+  return (
+    <div className="flex flex-1 flex-col gap-3">
+      <div>
+        <h1 className="font-semibold text-xl tracking-tight">{t("Browser")}</h1>
+        <p className="text-muted-foreground text-sm">
+          {t("The browsers your agents have open. Choose one to watch it or to take over.")}
+        </p>
+      </div>
+      {!list && error && <ReadErrorNotice error={error} onRetry={() => void load()} />}
+      {list?.items.length === 0 && (
+        <p className="rounded-lg border p-4 text-muted-foreground text-sm">
+          {t("No agent has a browser open right now.")}
+        </p>
+      )}
+      {list && list.items.length > 0 && (
+        <Card className="overflow-hidden py-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t("Hunt")}</TableHead>
+                <TableHead className="w-2/3">{t("Page")}</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {list.items.map((b) => (
+                <TableRow key={b.id} className="cursor-pointer" onClick={() => setId(b.id)}>
+                  <TableCell className="whitespace-normal">
+                    <button type="button" className="text-left font-medium">
+                      {b.name}
+                    </button>
+                    <div className="text-muted-foreground text-xs">{b.agent}</div>
+                  </TableCell>
+                  <TableCell className="min-w-40 max-w-0">
+                    <div className="truncate">{b.title}</div>
+                    <div className="truncate font-mono text-muted-foreground text-xs">{b.url}</div>
+                  </TableCell>
+                  <TableCell>
+                    {b.operator && <ControlBadge name={b.operator_name === username ? "" : b.operator_name} />}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// Who holds the browser; no name is you.
+function ControlBadge({ name }: { name?: string }) {
+  return (
+    <Badge className="gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300">
+      <HandIcon className="size-3" />
+      {name ? t("{name} has control", { name }) : t("You have control")}
+    </Badge>
+  );
+}
+
+// id is the browser of a run; empty means the shared browser.
+function LiveBrowser({ id, name }: { id: string; name?: string }) {
   const [state, dispatch] = React.useReducer(sharedBrowserPageReducer, EMPTY, initSharedBrowserPageState);
   const { status, frame, connected } = state;
   const { value: address, editing: editingAddress } = state.address;
@@ -77,10 +173,16 @@ export default function SharedBrowserPage() {
   const imgRef = React.useRef<HTMLImageElement>(null);
   const queue = React.useRef<SharedBrowserInput[]>([]);
   const flushTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pressed = React.useRef(false);
+  // Where the picture was at the press. Taking control moves it, and the release belongs to the same place.
+  const pressed = React.useRef<DOMRect | null>(null);
   const lastMove = React.useRef(0);
   const operatorRef = React.useRef(false);
-  operatorRef.current = status.operator;
+
+  // One person at a time has the browser of a run. The shared one asks for no name.
+  const { username } = useCurrentUser();
+  const other = (id && status.operator && status.operator_name !== username && status.operator_name) || "";
+  const mine = status.operator && !other;
+  operatorRef.current = mine;
 
   const viewedTab = status.tabs.find((tab) => tab.id === status.viewed);
 
@@ -89,15 +191,19 @@ export default function SharedBrowserPage() {
     if (!editingAddress) dispatch({ type: "addressChanged", patch: { value: viewedTab?.url ?? "" } });
   }, [viewedTab?.url, editingAddress]);
 
-  // Live view: status and frame events.
+  // Live view: status and frame events, for as long as the page can be seen.
+  const shown = usePageShown();
   React.useEffect(() => {
-    if (MOCK) return;
+    if (MOCK || !shown) return;
     let es: ReturnType<typeof openSSE> | null = null;
     let closed = false;
     const open = () => {
-      es = openSSE("/api/browser/stream");
+      es = openSSE(`/api/browser/stream${browserQuery(id)}`);
       es.onopen = () => dispatch({ type: "connectionChanged", connected: true });
-      es.onerror = () => dispatch({ type: "connectionChanged", connected: false }); // The stream reconnects by itself.
+      es.onerror = () => {
+        dispatch({ type: "connectionChanged", connected: false }); // The stream reconnects by itself.
+        if (id) void look(); // unless the run is over
+      };
       es.onmessage = (e) => {
         try {
           const ev = JSON.parse(e.data) as
@@ -111,22 +217,30 @@ export default function SharedBrowserPage() {
         }
       };
     };
-    // The stream answers 409 when the shared browser is turned off: read the status first.
-    api
-      .browserStatus()
-      .then((s) => {
-        if (closed) return;
-        dispatch({ type: "statusChanged", status: s });
-        if (s.enabled) open();
-      })
-      .catch((e: unknown) =>
-        dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
-      );
+    // The stream gives no reason when there is no such browser: read the status first.
+    const look = () =>
+      api
+        .browserStatus(id)
+        .then((s) => {
+          if (closed) return;
+          dispatch({ type: "statusChanged", status: s });
+          if (s.enabled && !es) open();
+        })
+        .catch((e: unknown) => {
+          if (closed) return;
+          if (id && e instanceof ApiError && e.status === 404) {
+            es?.close();
+            dispatch({ type: "statusChanged", status: { ...EMPTY, enabled: false } });
+          } else if (!es) {
+            dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) });
+          }
+        });
+    void look();
     return () => {
       closed = true;
       es?.close();
     };
-  }, []);
+  }, [id, shown]);
 
   const run = React.useCallback(async (fn: () => Promise<SharedBrowserStatus | undefined>) => {
     dispatch({ type: "request/started", key: "control" });
@@ -141,8 +255,8 @@ export default function SharedBrowserPage() {
   }, []);
 
   const control = React.useCallback(
-    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(action, target)),
-    [run],
+    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(id, action, target)),
+    [id, run],
   );
 
   // Input is batched: one request per ~30ms instead of one per event.
@@ -152,30 +266,31 @@ export default function SharedBrowserPage() {
     queue.current = [];
     if (!events.length) return;
     api
-      .browserInput(events)
+      .browserInput(id, events)
       .catch((e: unknown) =>
         dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
       );
-  }, []);
+  }, [id]);
   const send = React.useCallback(
     (ev: SharedBrowserInput) => {
+      if (other) return; // you watch
       queue.current.push(ev);
       if (!flushTimer.current) flushTimer.current = setTimeout(flush, 30);
     },
-    [flush],
+    [flush, other],
   );
 
   // Pointer position as fractions of the frame; the server maps them to page pixels.
   const point = (e: { clientX: number; clientY: number }) => {
-    const r = imgRef.current?.getBoundingClientRect();
+    const r = pressed.current ?? imgRef.current?.getBoundingClientRect();
     if (!r || r.width === 0 || r.height === 0) return { x: 0, y: 0 };
     return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
   };
 
   const onMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
-    viewRef.current?.focus();
-    pressed.current = true;
+    viewRef.current?.focus({ preventScroll: true }); // or the click lands beside its target
+    pressed.current = imgRef.current?.getBoundingClientRect() ?? null;
     send({
       kind: "mouse",
       type: "mousePressed",
@@ -187,7 +302,6 @@ export default function SharedBrowserPage() {
   };
   const onMouseUp = (e: React.MouseEvent) => {
     e.preventDefault();
-    pressed.current = false;
     send({
       kind: "mouse",
       type: "mouseReleased",
@@ -196,6 +310,7 @@ export default function SharedBrowserPage() {
       clickCount: e.detail || 1,
       modifiers: modifiers(e),
     });
+    pressed.current = null;
   };
   const onMouseMove = (e: React.MouseEvent) => {
     // Hover only matters once you hold control (sliders, press-and-hold checks).
@@ -212,6 +327,7 @@ export default function SharedBrowserPage() {
     });
   };
   const onWheel = (e: React.WheelEvent) => {
+    if (!operatorRef.current) return; // scrolling on to the rest of the picture is not input
     send({ kind: "wheel", ...point(e), deltaX: e.deltaX, deltaY: e.deltaY, modifiers: modifiers(e) });
   };
   const onKey = (type: "keyDown" | "keyUp") => (e: React.KeyboardEvent) => {
@@ -243,6 +359,7 @@ export default function SharedBrowserPage() {
     if (address.trim()) void control("goto", address.trim());
   };
 
+  const locked = !status.running || busy || other !== "";
   let holder: "operator" | "agent" | "idle" = "idle";
   if (status.operator) holder = "operator";
   else if (status.agent) holder = "agent";
@@ -253,6 +370,10 @@ export default function SharedBrowserPage() {
     placeholder = <span>{t("The live browser view needs the AutoAR Hunt backend.")}</span>;
   } else if (status.running) {
     placeholder = <span>{t("Waiting for the first frame…")}</span>;
+  } else if (id) {
+    placeholder = (
+      <span>{t("This browser is closed at the moment. The picture comes back when the agent opens it again.")}</span>
+    );
   } else {
     placeholder = (
       <>
@@ -274,7 +395,13 @@ export default function SharedBrowserPage() {
     <div className="flex flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Shared browser")}</h1>
+          {id && (
+            <Button size="sm" variant="ghost" className="-ml-2.5" onClick={() => updateQuery({ id: null })}>
+              <ArrowLeftIcon className="size-3.5" />
+              {t("All browsers")}
+            </Button>
+          )}
+          <h1 className="text-xl font-semibold tracking-tight">{id ? (name ?? t("Browser")) : t("Shared browser")}</h1>
           <p className="text-muted-foreground text-sm">
             {t(
               "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.",
@@ -282,12 +409,7 @@ export default function SharedBrowserPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {holder === "operator" && (
-            <Badge className="gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300">
-              <HandIcon className="size-3" />
-              {t("You have control")}
-            </Badge>
-          )}
+          {holder === "operator" && <ControlBadge name={other} />}
           {holder === "agent" && (
             <Badge variant="secondary" className="gap-1">
               <BotIcon className="size-3" />
@@ -300,14 +422,10 @@ export default function SharedBrowserPage() {
       </div>
 
       {!status.enabled && (
-        <div className="rounded-lg border p-4 text-sm text-muted-foreground">
-          {t(
-            "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.",
-          )}
-        </div>
+        <div className="rounded-lg border p-4 text-sm text-muted-foreground">{t("This browser has ended.")}</div>
       )}
 
-      {status.enabled && !status.headed && (
+      {!id && status.enabled && !status.headed && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
           <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
@@ -322,9 +440,11 @@ export default function SharedBrowserPage() {
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
           <ShieldAlertIcon className="size-4 text-amber-600 dark:text-amber-400" />
           <span>
-            {t("Human check on this page: {kind}. The agent's page actions wait until you deal with it.", {
-              kind: status.captcha.kind,
-            })}
+            {id
+              ? t("Human check on this page: {kind}. Take over to deal with it.", { kind: status.captcha.kind })
+              : t("Human check on this page: {kind}. The agent's page actions wait until you deal with it.", {
+                  kind: status.captcha.kind,
+                })}
           </span>
           {!status.operator && (
             <Button size="sm" className="ml-auto h-7" disabled={busy} onClick={() => void control("take")}>
@@ -342,7 +462,7 @@ export default function SharedBrowserPage() {
             variant="outline"
             className="size-8"
             title={t("Back")}
-            disabled={!status.running || busy}
+            disabled={locked}
             onClick={() => void control("back")}
           >
             <ArrowLeftIcon className="size-4" />
@@ -352,7 +472,7 @@ export default function SharedBrowserPage() {
             variant="outline"
             className="size-8"
             title={t("Forward")}
-            disabled={!status.running || busy}
+            disabled={locked}
             onClick={() => void control("forward")}
           >
             <ArrowRightIcon className="size-4" />
@@ -362,7 +482,7 @@ export default function SharedBrowserPage() {
             variant="outline"
             className="size-8"
             title={t("Reload")}
-            disabled={!status.running || busy}
+            disabled={locked}
             onClick={() => void control("reload")}
           >
             <RotateCwIcon className="size-4" />
@@ -372,14 +492,18 @@ export default function SharedBrowserPage() {
               className="h-8 font-mono text-xs"
               value={address}
               placeholder={t("Address")}
-              disabled={!status.running}
+              disabled={!status.running || other !== ""}
               onFocus={() => dispatch({ type: "addressChanged", patch: { editing: true } })}
               onBlur={() => dispatch({ type: "addressChanged", patch: { editing: false } })}
               onChange={(e) => dispatch({ type: "addressChanged", patch: { value: e.target.value } })}
             />
           </form>
           {status.tabs.length > 0 && (
-            <Select value={status.viewed} onValueChange={(v) => v && void control("select_tab", v)}>
+            <Select
+              value={status.viewed}
+              disabled={other !== ""}
+              onValueChange={(v) => v && void control("select_tab", v)}
+            >
               <SelectTrigger className="h-8 w-56 text-xs">
                 <SelectValue placeholder={t("Tab")} />
               </SelectTrigger>
@@ -397,7 +521,7 @@ export default function SharedBrowserPage() {
             variant="outline"
             className="size-8"
             title={t("New tab")}
-            disabled={!status.running || busy}
+            disabled={locked}
             onClick={() => void control("new_tab", "")}
           >
             <PlusIcon className="size-4" />
@@ -407,19 +531,25 @@ export default function SharedBrowserPage() {
             variant="outline"
             className="size-8"
             title={t("Close tab")}
-            disabled={!status.running || busy || !status.viewed}
+            disabled={locked || !status.viewed}
             onClick={() => void control("close_tab")}
           >
             <XIcon className="size-4" />
           </Button>
           {status.running &&
-            (status.operator ? (
+            (mine ? (
               <Button size="sm" className="h-8" disabled={busy} onClick={() => void control("release")}>
                 <UndoIcon className="size-3.5" />
                 {t("Hand back")}
               </Button>
             ) : (
-              <Button size="sm" variant="outline" className="h-8" disabled={busy} onClick={() => void control("take")}>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8"
+                disabled={locked}
+                onClick={() => void control("take")}
+              >
                 <HandIcon className="size-3.5" />
                 {t("Take over")}
               </Button>
@@ -435,10 +565,10 @@ export default function SharedBrowserPage() {
           // biome-ignore lint/a11y/noNoninteractiveTabindex: the live view receives keyboard input for the remote page.
           tabIndex={0}
           role="application"
-          aria-label={t("Shared browser view")}
+          aria-label={t("Browser")}
           className={cn(
             "relative overflow-hidden rounded-lg border bg-muted/30 outline-none",
-            status.operator ? "ring-2 ring-amber-500/70" : "focus:ring-2 focus:ring-ring",
+            mine ? "ring-2 ring-amber-500/70" : "focus:ring-2 focus:ring-ring",
           )}
           onKeyDown={onKey("keyDown")}
           onKeyUp={onKey("keyUp")}
@@ -449,11 +579,11 @@ export default function SharedBrowserPage() {
             // biome-ignore lint/performance/noImgElement: a live JPEG stream, not a static asset.
             <img
               ref={imgRef}
-              alt={t("Live view of the shared browser")}
+              alt={t("Browser")}
               src={`data:image/jpeg;base64,${frame}`}
               draggable={false}
               className="block h-auto w-full select-none"
-              style={{ aspectRatio: `${status.width} / ${status.height}` }}
+              style={{ aspectRatio: `auto ${status.width} / ${status.height}` }} // auto: the picture's own shape
               onMouseDown={onMouseDown}
               onMouseUp={onMouseUp}
               onMouseMove={onMouseMove}
@@ -471,9 +601,9 @@ export default function SharedBrowserPage() {
         </div>
       )}
 
-      {status.enabled && status.running && (
+      {status.enabled && status.running && !other && (
         <p className="text-muted-foreground text-xs">
-          {status.operator
+          {mine
             ? t("Click and type in the view. Agent browser tools are paused until you press Hand back.")
             : t("Clicking or typing in the view takes control from the agent.")}
         </p>

@@ -351,7 +351,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 			return a.TaskTimeoutWrapupMaxTurns, true
 		})
-		if s.sharedBrowserOn {
+		if s.sharedBrowserOn && !agent.NetworkGuarded() { // it has no scope; behind the guard each run has its own
 			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{
 				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
 				Priv:                s.execPriv,

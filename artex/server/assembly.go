@@ -103,7 +103,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				// take over, instead of a private headless one (sharedbrowser.go). A
 				// hunt's run has a browser of its own: a shared one has no scope.
 				dial, shared, own := m, false, usesRunBrowser(m)
-				if browser != nil && isSharedBrowserMCP(m) && !agent.NetworkGuarded() {
+				if browser != nil && isSharedBrowserMCP(m) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue
@@ -122,7 +122,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 				var cl mcpClient
 				if own {
-					cl, err = newRunBrowser(ctx, m, priv), nil
+					cl, err = newRunBrowser(ctx, m, priv, browserHolder, browserLabel), nil
 				} else if shared {
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned
 					// client: it can only reach the run's authenticated loopback CDP

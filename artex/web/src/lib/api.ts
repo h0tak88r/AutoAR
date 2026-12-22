@@ -88,6 +88,7 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  RunBrowser,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -241,6 +242,11 @@ export function sseUrl(path: string): string {
 
 export function openSSE(path: string): SSEStream {
   return new SSEStream(sseUrl(path), getToken, goToLogin);
+}
+
+// browserQuery names the browser of a run in the /browser requests; "" is the shared one.
+export function browserQuery(id: string): string {
+  return id ? `?id=${encodeURIComponent(id)}` : "";
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -551,12 +557,16 @@ export const api = {
       deadline_at: number;
       remaining_seconds: number;
     }>(`/tasks/${id}/extend`, { seconds }),
-  // ---- shared browser (Function → Browser) ----
-  browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
+  // ---- the browsers of the runs, and the shared browser (Function → Browser) ----
+  runBrowsers: () =>
+    get<{ shared: boolean; items: RunBrowser[] }>("/browser/list").then((r) => ({ ...r, items: arr(r.items) })),
+  browserStatus: (id: string) =>
+    get<SharedBrowserStatus>(`/browser/status${browserQuery(id)}`).then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
-  browserControl: (action: SharedBrowserAction, target?: string) =>
-    post<SharedBrowserStatus>("/browser/control", { action, target: target ?? "" }),
-  browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
+  browserControl: (id: string, action: SharedBrowserAction, target?: string) =>
+    post<SharedBrowserStatus>(`/browser/control${browserQuery(id)}`, { action, target: target ?? "" }),
+  browserInput: (id: string, events: SharedBrowserInput[]) =>
+    post<void>(`/browser/input${browserQuery(id)}`, { events }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {

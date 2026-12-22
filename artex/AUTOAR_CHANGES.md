@@ -60,6 +60,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Browser** (`server/run_browser.go`): the original's MCP server `browser` is switched on and shown to worker, pentest and retester. Each
   run gets one of its own behind the guard, with Playwright's tools and answers except `browser_run_code_unsafe`. A page may load
   scripts, styles, fonts and images from public hosts out of scope (`scopeguard/parts.go`, `traffic/page_part.go`).
+  The page Browser lists these browsers and works on the one you pick; behind the guard the original's shared browser does not start.
+  The engine relays the pipe between Playwright and Chromium and adds the live view to it (`server/run_browser_tap_unix.go`,
+  `server/run_browser_view.go`), so no port is open. One person holds a browser at a time.
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
   made itself or a declared test account owns. Eleven built-in deny rules have other patterns, and two are new
   (`db/autoar_rules.go`).

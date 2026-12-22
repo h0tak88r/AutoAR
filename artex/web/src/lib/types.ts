@@ -2065,12 +2065,25 @@ export interface SharedBrowserStatus {
   viewed: string;
   // The operator holds control; the agent's browser tools wait.
   operator: boolean;
+  // Who that is, for the browser of a run.
+  operator_name?: string;
   // Label of the agent run driving the browser, empty when idle.
   agent: string;
   profile_scope?: string;
   captcha?: { kind: string; url: string; since: string };
   width: number;
   height: number;
+}
+
+// RunBrowser is a browser that a run has open, as GET /api/browser/list names it.
+export interface RunBrowser {
+  id: string;
+  name: string; // of the hunt or the chat
+  agent: string;
+  title: string;
+  url: string;
+  operator: boolean;
+  operator_name?: string;
 }
 
 export type SharedBrowserAction =

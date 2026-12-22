@@ -273,7 +273,7 @@ func shareBrowserDir(p ExecPrivilege, dir string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.Chown(path, -1, int(gid)); err != nil {
+		if err := os.Lchown(path, -1, int(gid)); err != nil { // not the programs the links name
 			return err
 		}
 		if d.IsDir() {
@@ -813,6 +813,9 @@ func RunExecShimIfRequested(argv []string) {
 	}
 	if filepath.Base(argv[0]) == "bash" && os.Getenv(envExecBash) != "" {
 		runBashShim(argv)
+	}
+	if filepath.Base(argv[0]) == browserShim {
+		runBrowserShim(argv)
 	}
 	if len(argv) >= 2 && argv[1] == execDropArg {
 		runDropShim(argv[2:])

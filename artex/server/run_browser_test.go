@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/scopeguard"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // What the agent opened is told each time, what a page asked for once, and what
@@ -26,7 +28,7 @@ func TestRunBrowserRefusalNote(t *testing.T) {
 
 func TestRunBrowserStartsNothingAfterItsRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	b := newRunBrowser(ctx, &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{})
+	b := newRunBrowser(ctx, &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{}, "", "")
 	cancel()
 	res, err := b.call(context.Background(), "mcp__browser__browser_navigate", nil, nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "this run is over") {
@@ -38,7 +40,7 @@ func TestRunBrowserStartsNothingAfterItsRun(t *testing.T) {
 }
 
 func TestRunBrowserFailedStartGivesItsPlaceBack(t *testing.T) {
-	b := newRunBrowser(context.Background(), &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{})
+	b := newRunBrowser(context.Background(), &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{}, "", "")
 	defer b.Close()
 	start := time.Now()
 	res, _ := b.call(context.Background(), "mcp__browser__browser_navigate", nil, nil)
@@ -56,7 +58,115 @@ func TestRunBrowserReportsNoOldRefusals(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	before := time.Now()
-	if b := newRunBrowser(ctx, &db.MCPServer{Name: "browser"}, ExecPrivilege{}); b.noted.Before(before) {
+	if b := newRunBrowser(ctx, &db.MCPServer{Name: "browser"}, ExecPrivilege{}, "", ""); b.noted.Before(before) {
 		t.Errorf("the first answer lists every refusal since %v", b.noted)
+	}
+}
+
+type noMCP struct{}
+
+func (noMCP) Tools(context.Context) ([]actool.CoreTool, error) { return nil, nil }
+func (noMCP) Close() error                                     { return nil }
+
+// openRunBrowser is the browser of a run with a page open, without the processes.
+func openRunBrowser(t *testing.T, task int64) (b *runBrowser, end func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: task, IntentID: 1}))
+	holder, label := browserRunHolder(agent.RunInfoFrom(ctx), "worker")
+	b = newRunBrowser(ctx, &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{}, holder, label)
+	if b.proc == nil {
+		browserPlaces() <- struct{}{}
+		b.proc = &browserProc{cl: noMCP{}, tag: browserTagBase + browserCount.Add(1)}
+		b.endWhenIdle(b.proc)
+		b.view.conn = &cdpConn{}
+	}
+	b.view.AgentGate(ctx, holder, label, "")
+	t.Cleanup(func() { cancel(); b.drop() })
+	return b, func() { cancel(); _ = b.Close() }
+}
+
+func TestRunBrowserWaitsForAnAnswer(t *testing.T) {
+	limit, idle := browserWaitLimit, browserIdleLimit
+	t.Cleanup(func() { browserWaitLimit, browserIdleLimit = limit, idle })
+	browserWaitLimit = 50 * time.Millisecond
+	gone := func(b *runBrowser) bool { return runBrowserByID(b.id) == nil && b.view.parent.Err() != nil }
+	asks := func(task int64) *runBrowser {
+		b, end := openRunBrowser(t, task)
+		if !runBrowserAsks(b.holder) {
+			t.Fatal("the question is not about its page")
+		}
+		end()
+		if gone(b) || len(waitingBrowsers()) == 0 {
+			t.Fatal("the browser has ended with its run")
+		}
+		return b
+	}
+
+	b, end := openRunBrowser(t, 1)
+	if runBrowserAsks("t2/i1") {
+		t.Error("another run's question is about this browser")
+	}
+	end()
+	if !gone(b) {
+		t.Error("nobody was asked anything, and the browser stays open")
+	}
+
+	// The run that goes on has the same browser, once.
+	b = asks(1)
+	again, end := openRunBrowser(t, 1)
+	if again.id != b.id || again.view != b.view || runBrowserByID(b.id) != again || len(waitingBrowsers()) != 0 {
+		t.Error("the run that goes on has another browser")
+	}
+	_ = b.Close()
+	if gone(again) || len(browserPlaces()) != 1 {
+		t.Error("the end of the first run ends the browser of the second")
+	}
+	end()
+	if !gone(again) || len(browserPlaces()) != 0 {
+		t.Error("the browser stays open after the second run")
+	}
+
+	// Pausing the hunt ends it.
+	b = asks(1)
+	e := &Engine{localCleanup: func(string, ExecPrivilege) error { return nil }}
+	if _ = e.killLocalTask("2"); gone(b) {
+		t.Error("another hunt was paused")
+	}
+	if _ = e.killLocalTask("1"); !gone(b) {
+		t.Error("it stays open in a paused hunt")
+	}
+
+	// One that waits makes room, unless a person has it.
+	places := browserPlaces()
+	first, second := asks(1), asks(2)
+	for range cap(places) - 2 {
+		places <- struct{}{}
+	}
+	if err := first.view.SetOperator("mona", true); err != nil {
+		t.Fatal(err)
+	}
+	other := newRunBrowser(context.Background(), &db.MCPServer{Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{}, "t3/i1", "")
+	if _, err := other.running(context.Background()); err == nil || strings.Contains(err.Error(), "in use") || gone(first) || !gone(second) {
+		t.Errorf("no room was made: %v", err)
+	}
+	places <- struct{}{}
+	if _, err := other.running(context.Background()); err == nil || !strings.Contains(err.Error(), "in use") || gone(first) {
+		t.Errorf("a person's browser was taken: %v", err)
+	}
+	for range cap(places) - 1 {
+		<-places
+	}
+	first.drop()
+
+	// Nobody comes.
+	browserIdleLimit = 50 * time.Millisecond
+	b = asks(1)
+	for end := time.Now().Add(5 * time.Second); !gone(b); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it waits for ever")
+		}
+	}
+	if n := len(places); n != 0 {
+		t.Errorf("%d places are still taken", n)
 	}
 }
