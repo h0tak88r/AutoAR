@@ -192,6 +192,22 @@ jobs:
           ARTEX_PG_DSN: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/artex_test?sslmode=disable
         run: go test -p=1 -timeout 20m ./...
 
+      # The hunts' firewall, their users and the rights of their files. These tests
+      # start programs as other users, so theirs goes where everybody may run it.
+      - name: Test what needs root
+        env:
+          ARTEX_PG_DSN: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/artex_test?sslmode=disable
+        run: |
+          sudo apt-get install -y nftables
+          printf '%s\n' '#!/bin/sh' 't=/usr/local/bin/$(basename "$1")' 'install -m755 "$1" "$t"' 'shift' 'exec "$t" "$@"' > "$RUNNER_TEMP/as-root"
+          chmod 755 "$RUNNER_TEMP/as-root"
+          go test -p=1 -timeout 10m -v -exec "sudo -E env PATH=$PATH $RUNNER_TEMP/as-root" \
+            -run 'AsRoot$|^TestLookupsOfAHunt|^TestLoopbackStays|^TestExecDropShim|^TestOpenJepaDirRefuses|^TestArchiveRefuses' \
+            ./agent ./jepa ./scopeguard ./server > "$RUNNER_TEMP/root.log" 2>&1 \
+            || { grep -v '^ *=== ' "$RUNNER_TEMP/root.log" | tail -n 200; exit 1; }
+          grep -E '^(ok|--- )' "$RUNNER_TEMP/root.log"
+          ! grep -E '^ *--- SKIP' "$RUNNER_TEMP/root.log"
+
       - name: Test the start script
         run: SH=dash bash scripts/test-start-sh.sh
 
