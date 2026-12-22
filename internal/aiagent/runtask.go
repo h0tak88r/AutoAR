@@ -27,3 +27,10 @@ type platformWatchKey struct{}
 func WithPlatformWatch(ctx context.Context, fn func(tool string, args map[string]any, output string)) context.Context {
 	return context.WithValue(ctx, platformWatchKey{}, fn)
 }
+
+// NotePlatformCall tells ctx's watcher, if there is one, about a platform call.
+func NotePlatformCall(ctx context.Context, tool string, args map[string]any, output string) {
+	if fn, _ := ctx.Value(platformWatchKey{}).(func(string, map[string]any, string)); fn != nil {
+		fn(tool, args, output)
+	}
+}

@@ -568,9 +568,7 @@ func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool st
 		name := str("tool")
 		pargs, _ := args["args"].(map[string]any)
 		out := toolFn(caller, name, pargs)
-		if watch, _ := ctx.Value(platformWatchKey{}).(func(string, map[string]any, string)); watch != nil {
-			watch(name, pargs, out)
-		}
+		NotePlatformCall(ctx, name, pargs, out)
 		return out
 	case "discord":
 		msg := str("message")
