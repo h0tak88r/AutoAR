@@ -1,0 +1,126 @@
+import type { HuntProgram, HuntProgramDetail, HuntTaskInput, HuntTestAccount } from "@/lib/types";
+
+// The part of the New task form that starts from an AutoAR program. Its scope
+// comes from AutoAR, so the form only narrows it.
+export type ProgramTaskState = {
+  program: HuntProgram | null;
+  detail: HuntProgramDetail | null;
+  detailError: string;
+  accounts: HuntTestAccount[];
+  accountsError: string;
+  /** Ticked in-scope assets; all of them at first. */
+  targets: ReadonlySet<string>;
+  accountIDs: ReadonlySet<number>;
+  name: string;
+  goal: string;
+  instructions: string;
+  workers: string;
+  timeoutMin: string;
+};
+
+type TextField = "name" | "goal" | "instructions" | "workers" | "timeoutMin";
+
+export type ProgramTaskAction =
+  | { type: "programChosen"; program: HuntProgram | null }
+  | { type: "detailLoaded"; detail: HuntProgramDetail }
+  | { type: "detailFailed"; error: string }
+  | { type: "accountsLoaded"; accounts: HuntTestAccount[] }
+  | { type: "accountsFailed"; error: string }
+  | { type: "targetsTicked"; targets: readonly string[]; ticked: boolean }
+  | { type: "accountTicked"; id: number; ticked: boolean }
+  | { type: "fieldChanged"; field: TextField; value: string }
+  | { type: "taskCreated" };
+
+export const initialProgramTaskState: ProgramTaskState = {
+  program: null,
+  detail: null,
+  detailError: "",
+  accounts: [],
+  accountsError: "",
+  targets: new Set(),
+  accountIDs: new Set(),
+  name: "",
+  goal: "",
+  instructions: "",
+  workers: "",
+  timeoutMin: "",
+};
+
+function ticked<T>(set: ReadonlySet<T>, values: readonly T[], on: boolean): ReadonlySet<T> {
+  const next = new Set(set);
+  for (const value of values) {
+    if (on) next.add(value);
+    else next.delete(value);
+  }
+  return next;
+}
+
+export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskAction): ProgramTaskState {
+  switch (action.type) {
+    case "programChosen":
+      if (action.program?.paused) return state;
+      // What was typed stays; everything read from the previous program goes.
+      return {
+        ...initialProgramTaskState,
+        name: state.name,
+        goal: state.goal,
+        instructions: state.instructions,
+        workers: state.workers,
+        timeoutMin: state.timeoutMin,
+        program: action.program,
+      };
+    case "detailLoaded":
+      return { ...state, detail: action.detail, detailError: "", targets: new Set(action.detail.in_scope) };
+    case "detailFailed":
+      return { ...state, detailError: action.error };
+    case "accountsLoaded":
+      return {
+        ...state,
+        accounts: action.accounts,
+        accountsError: "",
+        accountIDs: new Set(action.accounts.map((a) => a.id).filter((id) => state.accountIDs.has(id))),
+      };
+    case "accountsFailed":
+      return { ...state, accountsError: action.error };
+    case "targetsTicked":
+      return { ...state, targets: ticked(state.targets, action.targets, action.ticked) };
+    case "accountTicked":
+      return { ...state, accountIDs: ticked(state.accountIDs, [action.id], action.ticked) };
+    case "fieldChanged":
+      return { ...state, [action.field]: action.value };
+    case "taskCreated":
+      return initialProgramTaskState;
+  }
+}
+
+function wholeNumber(raw: string): number {
+  return Math.max(0, Math.floor(Number(raw) || 0));
+}
+
+export type ProgramTaskProblem = "goal" | "scope" | "targets";
+
+// programTaskInput builds the request, or names what is missing. An empty target
+// list means "every in-scope asset" to AutoAR, so it is sent only when every asset
+// is ticked; with none ticked there is nothing to start.
+export function programTaskInput(
+  state: ProgramTaskState,
+): { input: HuntTaskInput; problem?: undefined } | { input?: undefined; problem: ProgramTaskProblem } {
+  const { program, detail } = state;
+  if (!program || !detail || detail.in_scope.length === 0) return { problem: "scope" };
+  if (!state.goal.trim()) return { problem: "goal" };
+  const targets = detail.in_scope.filter((asset) => state.targets.has(asset));
+  if (targets.length === 0) return { problem: "targets" };
+  return {
+    input: {
+      name: state.name.trim(),
+      goal: state.goal.trim(),
+      platform: program.platform,
+      handle: program.handle,
+      targets: targets.length === detail.in_scope.length ? [] : targets,
+      instructions: state.instructions.trim(),
+      test_account_ids: [...state.accountIDs],
+      workers: wholeNumber(state.workers),
+      timeout_minutes: wholeNumber(state.timeoutMin),
+    },
+  };
+}
