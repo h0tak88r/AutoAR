@@ -15,13 +15,15 @@ export type ProgramTaskState = {
   name: string;
   goal: string;
   instructions: string;
+  /** null until somebody edits them: the standard ones from AutoAR. */
+  limits: string | null;
   workers: string;
   timeoutMin: string;
   /** The agents are not told what AutoAR already found. */
   blind: boolean;
 };
 
-type TextField = "name" | "goal" | "instructions" | "workers" | "timeoutMin";
+type TextField = "name" | "goal" | "instructions" | "limits" | "workers" | "timeoutMin";
 
 export type ProgramTaskAction =
   | { type: "programChosen"; program: HuntProgram | null }
@@ -46,6 +48,7 @@ export const initialProgramTaskState: ProgramTaskState = {
   name: "",
   goal: "",
   instructions: "",
+  limits: null,
   workers: "",
   timeoutMin: "",
   blind: false,
@@ -70,6 +73,7 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
         name: state.name,
         goal: state.goal,
         instructions: state.instructions,
+        limits: state.limits,
         workers: state.workers,
         timeoutMin: state.timeoutMin,
         blind: state.blind,
@@ -101,7 +105,12 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
   }
 }
 
-// The limits AutoAR checks too (internal/api/hunt_engine_tasks.go).
+// programTaskLimits is the text of the Limits field, one limit per line.
+export function programTaskLimits({ limits, detail }: ProgramTaskState): string {
+  return limits ?? (detail?.limits ?? []).join("\n");
+}
+
+// The largest numbers AutoAR takes too (internal/api/hunt_engine_tasks.go).
 export const MAX_WORKERS = 20;
 export const MAX_TIMEOUT_MIN = 7 * 24 * 60;
 
@@ -137,6 +146,10 @@ export function programTaskInput(
       handle: program.handle,
       targets: targets.length === detail.in_scope.length ? [] : targets,
       instructions: state.instructions.trim(),
+      limits: programTaskLimits(state)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean),
       test_account_ids: [...state.accountIDs],
       workers,
       timeout_minutes: timeout,

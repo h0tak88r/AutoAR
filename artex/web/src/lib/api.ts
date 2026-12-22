@@ -426,6 +426,7 @@ export const api = {
       in_scope: arr(r.in_scope),
       out_of_scope: arr(r.out_of_scope),
       policy_notes: arr(r.policy_notes),
+      limits: arr(r.limits),
     })),
   huntTestAccounts: (handle: string, signal?: AbortSignal) =>
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/test-accounts?${new URLSearchParams({ program: handle })}`, {

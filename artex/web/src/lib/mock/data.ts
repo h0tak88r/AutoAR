@@ -4599,7 +4599,11 @@ export function huntProgramDetail(program: HuntProgram): HuntProgramDetail {
     url: `https://example.com/${program.handle}`,
     in_scope: names.slice(0, program.in_scope).map((name) => `${name}.${domain}`),
     out_of_scope: [`blog.${domain}`, `careers.${domain}`],
-    policy_notes: ["No denial of service.", "Use only your own test accounts."],
+    policy_notes: ["Submit one bug per report."],
+    limits: [
+      "Denial of service or load tests.",
+      "Changing anything that does not belong to this hunt's own test accounts.",
+    ],
   };
 }
 

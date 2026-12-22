@@ -115,7 +115,7 @@ func TestHuntCarriesWhatThePolicyDemands(t *testing.T) {
 	}
 	task := e.created[len(e.created)-1]
 	rules := fmt.Sprint(huntSent(task, "constraints"))
-	for _, want := range []string{"done for you", "X-Bug-Bounty: hunter-7; a User-Agent that ends in acme-bounty/1.0; at most 3 requests a second in all", "Clickjacking on pages with no sensitive actions",
+	for _, want := range []string{"Every request already carries", "X-Bug-Bounty: hunter-7; a User-Agent that ends in acme-bounty/1.0; at most 3 requests a second in all", "Clickjacking on pages with no sensitive actions",
 		"every request has to carry this header: X-Bug-Bounty: <your HackerOne username>"} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("rules lack %q: %s", want, rules)

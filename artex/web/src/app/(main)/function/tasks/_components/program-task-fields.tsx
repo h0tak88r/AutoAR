@@ -16,6 +16,7 @@ import {
   MAX_WORKERS,
   type ProgramTaskAction,
   type ProgramTaskState,
+  programTaskLimits,
 } from "../_state/program-task.reducer";
 
 // Rows shown at once; the filter reaches the rest of a very large scope.
@@ -113,6 +114,19 @@ export function ProgramTaskFields({
           value={state.instructions}
           onChange={(e) => dispatch({ type: "fieldChanged", field: "instructions", value: e.target.value })}
         />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="program-task-limits">{t("Limits")}</Label>
+        <Textarea
+          id="program-task-limits"
+          className="min-h-28"
+          aria-describedby="program-task-limits-hint"
+          value={programTaskLimits(state)}
+          onChange={(e) => dispatch({ type: "fieldChanged", field: "limits", value: e.target.value })}
+        />
+        <p id="program-task-limits-hint" className="text-muted-foreground text-xs">
+          {t("What the agents must not do, one per line.")}
+        </p>
       </div>
 
       {admin && <AccountPicker state={state} dispatch={dispatch} />}

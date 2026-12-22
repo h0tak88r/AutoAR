@@ -297,6 +297,53 @@ func TestHuntCallbackOwnHits(t *testing.T) {
 	}
 }
 
+// The engine asks for what is new at the addresses of a running hunt. It gets each hit
+// once, never those of another hunt, and does not hear of its own requests.
+func TestHuntCallbackUnread(t *testing.T) {
+	x := newCallbackTest(t)
+	unread := func(owner string) string {
+		t.Helper()
+		w := x.do("GET", huntengine.CallbacksPath+"?owner="+owner, "172.20.0.4", "", "Authorization: Bearer "+x.token)
+		var v struct{ Callbacks []callbackView }
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", owner, w.Code, w.Body)
+		}
+		var got []string
+		for _, cb := range v.Callbacks {
+			if cb.URL != "https://203.0.113.5/c/"+cb.ID {
+				t.Errorf("url %q", cb.URL)
+			}
+			for _, h := range cb.Hits {
+				got = append(got, cb.Note+" "+h.Source)
+			}
+		}
+		return strings.Join(got, ", ")
+	}
+	a, b, other := x.create("task:1@5", "a"), x.create("task:1@5", "b"), x.create("task:2@5", "other")
+	x.do("GET", "/c/"+b.ID, "172.20.0.4", "")
+	if got := unread("task:1@5"); got != "" {
+		t.Errorf("the hunt's own request is news: %s", got)
+	}
+	x.do("GET", "/c/"+a.ID, "203.0.113.7", "")
+	x.do("GET", "/c/"+other.ID, "203.0.113.8", "")
+	if got := unread("task:1@5"); got != "a 203.0.113.7" {
+		t.Errorf("news: %q", got)
+	}
+	x.do("GET", "/c/"+a.ID, "203.0.113.9", "")
+	if got := unread("task:1@5"); got != "a 203.0.113.9" {
+		t.Errorf("later: %q", got)
+	}
+	if got := unread("task:1@5") + unread("") + unread("task:3@5"); got != "" {
+		t.Errorf("again: %q", got)
+	}
+	if got := x.read(a, "task:1@5"); len(got.Hits) != 2 {
+		t.Errorf("an agent still sees all: %+v", got.Hits)
+	}
+	if w := x.do("GET", huntengine.CallbacksPath+"?owner=task:2@5", "203.0.113.9", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("without the engine's token: %d", w.Code)
+	}
+}
+
 // Late hits are told about once, whatever their number, and never when the hunt
 // has read them or made them itself.
 func TestHuntCallbackMessages(t *testing.T) {

@@ -37,6 +37,9 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		if t := strings.TrimSpace(argStr(args, "target")); t != "" {
 			in.Targets = append([]string{t}, in.Targets...)
 		}
+		if limits, set := args["limits"].([]any); set { // an empty list means none
+			in.Limits = append([]string{}, mcpStrings(limits)...)
+		}
 		// "h1 acme", the label findings show, names the platform too.
 		if in.Platform == "" || strings.Contains(strings.TrimSpace(in.Handle), " ") {
 			in.Platform, in.Handle = mcpProgramRef(in.Platform, "", in.Handle)

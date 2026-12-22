@@ -2949,6 +2949,8 @@
   "What to look for, e.g. access to another user's records": "O que procurar, p. ex. acesso aos registros de outro usuário",
   "Instructions (optional)": "Instruções (opcional)",
   "Anything the agents should know or avoid": "O que os agentes devem saber ou evitar",
+  "Limits": "Limites",
+  "What the agents must not do, one per line.": "O que os agentes não devem fazer, um item por linha.",
   "Workers (optional)": "Workers (opcional)",
   "Empty = default": "Vazio = padrão",
   "Blind hunt": "Hunt às cegas",

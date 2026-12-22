@@ -2949,6 +2949,8 @@
   "What to look for, e.g. access to another user's records": "Cần tìm gì, ví dụ truy cập dữ liệu của người dùng khác",
   "Instructions (optional)": "Hướng dẫn (tùy chọn)",
   "Anything the agents should know or avoid": "Những điều agent cần biết hoặc tránh",
+  "Limits": "Giới hạn",
+  "What the agents must not do, one per line.": "Những điều agent không được làm, mỗi dòng một mục.",
   "Workers (optional)": "Số worker (tùy chọn)",
   "Empty = default": "Trống = mặc định",
   "Blind hunt": "Hunt mù",
