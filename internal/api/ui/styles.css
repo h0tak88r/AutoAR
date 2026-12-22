@@ -6010,8 +6010,14 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 #fx-root .eg-toolbar { min-height: 34px; }
 #fx-results > .eg-toolbar { margin-bottom: 14px; }
 .fx-n { font-size: 12px; font-weight: 500; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-#fx-scope { cursor: pointer; font-family: inherit; }
-#fx-program { max-width: 220px; }
+/* Always one line: the boxes give way, not the buttons. */
+#fx-bar { flex-wrap: nowrap; }
+#fx-bar > :is(.btn, details) { flex: none; }
+#fx-bar > #fx-search { min-width: 90px; }
+#fx-program { width: 220px; min-width: 90px; }
+#fx-scope { min-width: 0; cursor: pointer; font-family: inherit; }
+#fx-scope span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#fx-scope svg { flex: none; }
 /* The shared toolbar takes away the arrow that menus have. */
 #view-findings .eg-toolbar select { background: var(--bg-input) var(--menu-arrow) no-repeat right 10px center; padding-right: 28px; }
 #fx-picked { font-size: 13px; }
@@ -6092,6 +6098,15 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 @media (max-width: 1180px) {
   .fx-tbl .fx-c-added, .fx-tbl .fx-c-report { display: none; }
 }
+@media (max-width: 900px) {
+  /* Search and the buttons on the first line, the filters below */
+  #fx-bar { flex-wrap: wrap; }
+  #fx-bar > * { order: 1; }
+  #fx-bar > .eg-spacer { display: none; }
+  #fx-bar > #fx-search { order: 0; flex: 1 1 45%; }
+  #fx-bar > select { order: 2; flex: 1 1 40%; }
+  #fx-bar > #fx-scope { order: 3; }
+}
 @media (max-width: 700px) {
   .fx-tbl :is(.fx-c-check, .fx-c-host, .fx-c-program, .fx-c-with, .fx-c-share) { display: none; }
   .fx-c-severity { width: 88px; }
@@ -6099,11 +6114,6 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
   #fx-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   #fx-tabs .eg-vtab { flex: none; }
   #fx-tabs .eg-vtab.on::after { bottom: -2px; }
-  /* Search and the buttons on the first line, the two filters below */
-  #fx-bar > * { order: 1; }
-  #fx-bar > .eg-spacer { display: none; }
-  #fx-bar > #fx-search { order: 0; flex: 1 1 45%; min-width: 0; }
-  #fx-bar > select { order: 2; flex: 1 1 40%; min-width: 0; max-width: none; }
   .fx-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fx-fields > .fx-ref { grid-column: 1 / -1; }
 }
