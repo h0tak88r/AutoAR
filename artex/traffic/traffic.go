@@ -431,7 +431,12 @@ func Open(dir, addr string) (*Traffic, error) {
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
+	// A connection of the scope guard is never tunneled: nothing could check its
+	// requests then.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
+		if route, err := t.route(req); err == nil && route.admit != nil {
+			return true
+		}
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
