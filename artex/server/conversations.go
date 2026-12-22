@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/sidequestion"
 )
 
@@ -609,6 +610,12 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	gate := c.TargetGate
 	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{ConversationID: c.ID, Enabled: func() bool { return gate },
 		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: s.m.interceptor})
+	// The ledger lists this chat's calls under its agent, and under the task that
+	// triggered it, so the task's usage includes its report writer.
+	gctx = llmrec.WithWorker(gctx, c.AgentKey)
+	if tasks := agent.SourceTasksFrom(ctx); len(tasks) == 1 {
+		gctx = llmrec.WithTaskID(gctx, strconv.FormatInt(tasks[0], 10))
+	}
 	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped by the user"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	if _, err := ca.Chat(s.chatModelCaller(gctx, c.AgentKey), c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
