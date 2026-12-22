@@ -73,6 +73,39 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Made-up keys ARTEX's tests must find in traffic, in Android apps and in reports"
+condition = "AND"
+targetRules = ["aws-access-token", "gcp-api-key", "github-pat", "jwt", "stripe-access-token"]
+paths = [
+  '''^artex/agent/(causal_topology_envelope|debrief|passive_signals|reassessment)_test\.go$''',
+  '''^artex/android/(dex|staticfacts|surface)_test\.go$''',
+  '''^artex/server/passive_signals_test\.go$''',
+  '''^artex/traffic/(causal|signals)_test\.go$''',
+]
+regexes = [
+  '''^AKIAABCDEFGHIJKLMNOP$''',
+  '''^AKIAIOSFODNN7(LEAKERR|PATHKEY)$''',
+  '''^AIzaSyA1234567890abcdefghijklmnopqrstuv$''',
+  '''^AIzaSyD-1234567890abcdefghijklmnopqrstu$''',
+  '''^ghp_1234567890abcdefghijklmnopqrstuvwx99$''',
+  '''^eyjhbgcioijiuzi1niJ9\.eyjzdwiioiixmjm0nteyin0\.abcdefghij123456(7890)?$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.(abcdefghijk|signatureval)$''',
+  '''^sk_live_(abcdefghijkl|0123456789abcdef(ghij|ABCDEF)|9876543210(abcdefgh|mapsecret)|1122334455667788path|e2e1234567890abcdef)$''',
+]
+
+[[allowlists]]
+description = "Commands whose made-up passwords an agent's closing words must not show"
+condition = "AND"
+targetRules = ["curl-auth-header", "curl-auth-user"]
+paths = [ '''^artex/agent/(debrief|wrapup_checkpoint)_test\.go$''' ]
+regexes = [
+  '''^examplevalue$''',
+  '''^((admin|a):)?SECRET[A-Z]+(123456)?$''',
+  '''^admin:'(two words|first\\nSECRETTAIL)'$''',
+  '''^'admin:(first|secret)\\\\'$''',
+]
+
+[[allowlists]]
 description = "Fake token the hunt texts must redact"
 condition = "AND"
 targetRules = ["curl-auth-header"]
