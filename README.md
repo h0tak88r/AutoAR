@@ -34,7 +34,7 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications |
 | Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
-| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track keys a target leaked until they are shown to work |
+| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track the keys targets leaked on the **Leaked keys** page: where each was found, what it opens, and who found it |
 | Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |
 | Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts; informational templates remain alert-only |
 | Security Lab | Search dorks, SSRF payloads, XSS references, JWT analysis, regex tooling, dependency-confusion triage, and takeover references |
@@ -69,12 +69,12 @@ Scope Autopilot can plan and launch capped scans when program assets change. Hac
 
 ### Team access and private scans
 
-AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**, and Settings shows them only the Users tab, to change their own password.
+AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management** and **Leaked keys**, and Settings shows them only the Users tab, to change their own password.
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and R2 files, and launch their own. They stop, pause, resume, rescan, edit and delete only the scans they started; bulk delete is the admin's. Through the MCP, a member token controls only the scans member tokens started (recorded as `mcp-member`), never an admin token's (`mcp`).
 - **Shared work.** Members work Findings, the AI agent, Tasks (create, edit, add notes) and the Coverage Map (record and resolve cells, add to a task) with the team.
 - **Read-only for members.** Programs, Platforms (status only), the asset inventory and program lookup, Domains, Subdomains, Port Surface, CVE Radar and PoC-day, Monitor, R2 Browser, Report Templates, Blind XSS and the system metrics. The buttons the server refuses are hidden.
-- **Admin only.** Money Management; Settings writes, stored API keys, platform accounts (password reveal, TOTP), program credentials and found secrets, MCP tokens, users, backups, the audit log and notifications; deleting tasks, notes, R2 objects, Blind XSS payloads and reports; CVE Radar blocklist and re-review, monitor changes, report template edits, triage actions, program refresh, Scope Autopilot config and PoC-day approvals. The same holds through a member MCP token.
+- **Admin only.** Money Management; Settings writes, stored API keys, platform accounts (password reveal, TOTP), program credentials and found secrets (the **Leaked keys** page), MCP tokens, users, backups, the audit log and notifications; deleting tasks, notes, R2 objects, Blind XSS payloads and reports; CVE Radar blocklist and re-review, monitor changes, report template edits, triage actions, program refresh, Scope Autopilot config and PoC-day approvals. The same holds through a member MCP token.
 - **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
 
 An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), AI triage results, the R2 Browser (the scan's objects), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
