@@ -2,12 +2,12 @@
  function navigateTo(view, opts) {
  opts = opts || {};
  const state = window.state;
- // Admin-only views (MEMBER_HIDDEN_VIEWS: Settings, Money Management): keep
+ // Admin-only views (MEMBER_HIDDEN_VIEWS: Settings, Money, Leaked keys): keep
  // non-admins out even via a programmatic navigate or a deep link (the backend
  // also 403s the endpoints — this is the UX half). An unknown identity counts
  // as a member. Settings is admin-only; members are redirected to overview.
  const isAdmin = !!(state._me && state._me.role === 'admin');
- const memberHidden = window.MEMBER_HIDDEN_VIEWS || ['money', 'settings'];
+ const memberHidden = window.MEMBER_HIDDEN_VIEWS || ['money', 'settings', 'leaked-keys'];
  if (memberHidden.includes(view) && !isAdmin) {
  if (typeof window.showToast === 'function') window.showToast('error', 'Admins only', 'That section is restricted to administrators.');
  view = 'overview';
@@ -66,6 +66,7 @@
  }
 
  if (view !== 'hunt-engine' && window.HuntEnginePage) window.HuntEnginePage.leave();
+ if (view !== 'leaked-keys' && window.LeakedKeysPage) window.LeakedKeysPage.leave();
 
  // Reset group-head "contains the active view" markers; recomputed in the loop below.
  document.querySelectorAll('.nav-group-head').forEach((h) => h.classList.remove('has-active-child'));

@@ -640,12 +640,21 @@ func apiLocalAuthLogin(c *gin.Context) {
 
 // redactTokenInPath replaces the value of a `token=` query parameter with
 // "REDACTED" so session JWTs passed via query string don't appear in access logs.
+// The same goes for a search among the leaked keys: it can be a pasted key.
 func redactTokenInPath(path string) string {
-	i := strings.Index(path, "token=")
+	path = redactQueryValue(path, "token=")
+	if strings.HasPrefix(path, "/api/found-secrets?") {
+		path = redactQueryValue(path, "q=")
+	}
+	return path
+}
+
+func redactQueryValue(path, param string) string {
+	i := strings.Index(path, param)
 	if i < 0 {
 		return path
 	}
-	start := i + len("token=")
+	start := i + len(param)
 	end := start
 	for end < len(path) && path[end] != '&' {
 		end++

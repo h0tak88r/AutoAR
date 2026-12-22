@@ -13,6 +13,7 @@ import (
 )
 
 // GET /api/notifications?limit=50 — the in-app notification feed + unread count.
+// A member's leaves out what is the admin's.
 func apiListNotifications(c *gin.Context) {
 	_ = db.Init()
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
@@ -20,6 +21,9 @@ func apiListNotifications(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+	if c.GetString("auth_role") != roleAdmin {
+		list, unread = mcpMemberNotifications(list)
 	}
 	if list == nil {
 		list = []db.Notification{}
@@ -37,6 +41,8 @@ func apiReadNotifications(c *gin.Context) {
 	_ = c.ShouldBindJSON(&b)
 	var err error
 	switch {
+	case b.All && c.GetString("auth_role") != roleAdmin:
+		err = markMemberNotificationsRead()
 	case b.All:
 		err = db.MarkAllNotificationsRead()
 	case b.ID > 0:

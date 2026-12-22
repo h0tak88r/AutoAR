@@ -211,9 +211,9 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 	return out
 }
 
-// mcpMemberNotificationKinds are notifications a member never sees: money
-// statements and platform credentials are the admin's.
-var mcpMemberNotificationKinds = map[string]bool{"money_statement": true, "credentials": true}
+// mcpMemberNotificationKinds are notifications a member never sees: money,
+// platform credentials and the keys targets leaked are the admin's.
+var mcpMemberNotificationKinds = map[string]bool{"money_statement": true, "money_budget": true, "credentials": true, leakedKeyNotifKind: true}
 
 var notifFindingLinkRE = regexp.MustCompile(`[?&]id=(\d+)`)
 
@@ -238,6 +238,24 @@ func mcpMemberNotifications(list []db.Notification) ([]db.Notification, int) {
 		out = append(out, n)
 	}
 	return out, unread
+}
+
+// markMemberNotificationsRead marks read what a member sees, so that the rest
+// stays new for the admin.
+func markMemberNotificationsRead() error {
+	list, _, err := db.ListNotifications(200)
+	if err != nil {
+		return err
+	}
+	list, _ = mcpMemberNotifications(list)
+	for _, n := range list {
+		if n.ReadAt == 0 {
+			if err := db.MarkNotificationRead(n.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // mcpAutopilotRunsView drops, for a member, autopilot runs whose scan an admin

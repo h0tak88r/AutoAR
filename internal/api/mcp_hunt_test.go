@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -313,6 +314,49 @@ func TestMCPFoundSecrets(t *testing.T) {
 	for _, want := range []string{"found_secret.add", "found_secret.reveal", "found_secret.delete"} {
 		if !seen[want] {
 			t.Errorf("no %s audit event (got %v)", want, seen)
+		}
+	}
+}
+
+// An agent often writes the value into the name or the location too. Lists and
+// the audit log hide it there; reveal still shows where exactly it was.
+func TestMCPFoundSecretHiddenInEveryField(t *testing.T) {
+	withTestSQLite(t)
+	const key, pin = "fixture/value+not=a-real-key", "4711"
+	for _, in := range []map[string]any{
+		{"kind": "token", "name": "Reset token " + key, "host": "app.example.com", "secret": key,
+			"location": "https://app.example.com/reset?token=" + url.QueryEscape(key) + "&lang=en", "access": key + " opens /me", "note": "sent as X-Token: " + key},
+		{"kind": "password", "name": "Door PIN " + pin, "location": "https://door47110.example.com/pin", "secret": pin, "note": "PIN=" + pin},
+	} {
+		in["action"] = "add"
+		if text, isErr := mcpToolText(t, mcpCallTool("found_secrets", in)); isErr {
+			t.Fatal(text)
+		}
+	}
+	list := mcpToolJSON(t, "found_secrets", map[string]any{"action": "list"}, &[]foundSecretRow{})
+	for _, leak := range []string{key, url.QueryEscape(key), "PIN " + pin, "PIN=" + pin} {
+		if strings.Contains(list, leak) {
+			t.Errorf("the list shows %q: %s", leak, list)
+		}
+	}
+	for _, keep := range []string{"Reset token ", "https://app.example.com/reset?token=", "lang=en", " opens /me", "https://door47110.example.com/pin"} {
+		if !strings.Contains(list, keep) {
+			t.Errorf("the list lost %q: %s", keep, list)
+		}
+	}
+	var full db.FoundSecret
+	mcpToolJSON(t, "found_secrets", map[string]any{"action": "reveal", "id": float64(1)}, &full)
+	if full.Secret != key || !strings.Contains(full.Location, url.QueryEscape(key)) {
+		t.Errorf("reveal = %+v", full)
+	}
+	mcpCallTool("found_secrets", map[string]any{"action": "delete", "id": float64(1)})
+	events, err := db.ListAuditEvents(50, "", "")
+	if err != nil || len(events) != 4 {
+		t.Fatalf("%d audit events, %v", len(events), err)
+	}
+	for _, ev := range events {
+		if strings.Contains(ev.Target+ev.Detail, key) || strings.Contains(ev.Target+ev.Detail, " "+pin) {
+			t.Errorf("the audit entry %s holds the value: %s", ev.Action, ev.Target)
 		}
 	}
 }

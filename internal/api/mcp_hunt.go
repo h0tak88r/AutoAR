@@ -317,16 +317,24 @@ type foundSecretRow struct {
 }
 
 func redactFoundSecret(s *db.FoundSecret) foundSecretRow {
+	hide := func(text string) string { return hideFoundSecret(s.Secret, text) }
+	// A short value ("admin") is part of many addresses; it leaks in the query.
+	at := 0
+	if len(s.Secret) < foundSecretShort {
+		if at = strings.IndexAny(s.Location, "?#"); at < 0 {
+			at = len(s.Location)
+		}
+	}
 	return foundSecretRow{
-		ID: s.ID, Kind: s.Kind, Name: s.Name, Host: s.Host, Program: s.Program, Platform: s.Platform,
-		Location: s.Location, Status: s.Status, Access: s.Access, FindingID: s.FindingID, Note: s.Note,
+		ID: s.ID, Kind: s.Kind, Name: hide(s.Name), Host: s.Host, Program: s.Program, Platform: s.Platform,
+		Location: s.Location[:at] + hide(s.Location[at:]), Status: s.Status, Access: hide(s.Access), FindingID: s.FindingID, Note: hide(s.Note),
 		Fingerprint: s.Fingerprint, HasLogin: s.Login != "", Preview: foundSecretPreview(s.Kind, s.Secret),
 		Seen: s.Seen, FirstSeen: s.FirstSeen, UpdatedAt: s.UpdatedAt,
 	}
 }
 
 func foundSecretTarget(s *db.FoundSecret) string {
-	return strings.Trim(s.Host+"/"+s.Kind+"/"+s.Name, "/")
+	return strings.Trim(s.Host+"/"+s.Kind+"/"+hideFoundSecret(s.Secret, s.Name), "/")
 }
 
 func mcpAddFoundSecret(args map[string]any) map[string]any {

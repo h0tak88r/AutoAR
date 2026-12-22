@@ -544,7 +544,7 @@ func SetupAPI() *gin.Engine {
 	// section is bookmarkable/shareable with working back/forward (the client
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss", "announcements", "hunts"} {
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss", "announcements", "leaked-keys", "hunts"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
@@ -659,6 +659,11 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
 		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
+		// Leaked keys: what hunts and MCP clients put into Found Secrets.
+		apiGroup.GET("/found-secrets", requireAdmin(), apiListFoundSecrets)
+		apiGroup.GET("/found-secrets/:id/reveal", requireAdmin(), apiRevealFoundSecret)
+		apiGroup.PATCH("/found-secrets/:id", requireAdmin(), apiUpdateFoundSecret)
+		apiGroup.DELETE("/found-secrets/:id", requireAdmin(), apiDeleteFoundSecret)
 
 		// ── Autonomous Hunt Runs ────────────────────────────────────────────
 		// A feature, so members get it like any other (the member-access rule):
