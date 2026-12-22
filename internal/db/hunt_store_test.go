@@ -265,18 +265,6 @@ func foundSecretsContract(t *testing.T) {
 		t.Error("unknown status filter accepted")
 	}
 
-	// A value that opens something is known on whatever host it was found.
-	for _, st := range []string{SecretInvalid, SecretReported, SecretRevoked, SecretUnverified} {
-		if _, _, err := AddFoundSecret(FoundSecret{Kind: "token", Name: "The " + st + " one", Host: st + ".test", Secret: "value-" + st, Status: st}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for value, want := range map[string]bool{key: true, "value-reported": true, "value-revoked": false, "value-invalid": false, "value-unverified": false, "new": false} {
-		if got, err := FoundSecretOpens(value); err != nil || got != want {
-			t.Errorf("FoundSecretOpens(%s) = %v %v", value, got, err)
-		}
-	}
-
 	// Edits: nothing to change, bad status, unknown id.
 	if err := UpdateFoundSecret(id, FoundSecretEdit{}); err == nil {
 		t.Error("empty edit accepted")

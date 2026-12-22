@@ -120,19 +120,6 @@ func HuntEngineFindings() (map[string]HuntEngineFinding, error) {
 	return out, err
 }
 
-// HuntEngineFindingCopy returns the AutoAR finding of an engine finding, 0 when
-// there is none. A number used again after the engine's database was replaced
-// means the newest.
-func HuntEngineFindingCopy(engineID int64) (id int64, err error) {
-	c, err := huntEngineDB()
-	if err != nil {
-		return 0, err
-	}
-	err = c.query(`SELECT finding_id FROM hunt_engine_findings WHERE engine_id = ? ORDER BY created_at DESC, engine_created DESC LIMIT 1`,
-		func(r rowScanner) error { return r.Scan(&id) }, engineID)
-	return id, err
-}
-
 // HuntEngineFindingKey identifies one engine finding. It is also the fkey of the
 // AutoAR finding made from it, so one engine finding is never added twice.
 func HuntEngineFindingKey(engineID int64, created string) string {
@@ -242,11 +229,11 @@ func UpdateHuntFinding(id int64, fields string, to *Finding) (newFields string, 
 		return "", false, err
 	}
 	// The WHERE repeats the check for an edit that lands in between.
-	err = c.query(`UPDATE findings SET title = ?, severity = ?, cvss = ?, status = ?, template_id = ?, matched_at = ?, notes = ?,
+	err = c.query(`UPDATE findings SET title = ?, severity = ?, status = ?, template_id = ?, matched_at = ?, notes = ?,
 		evidence = ?, report_md = ?, updated_at = ?
 		WHERE id = ? AND title = ? AND severity = ? AND status = ? AND notes = ? AND updated_at = ? RETURNING id`,
 		func(r rowScanner) error { ok = true; return r.Scan(&id) },
-		to.Title, to.Severity, to.CVSS, to.Status, to.TemplateID, to.MatchedAt, to.Notes, evidence, to.ReportMD, time.Now().UTC().Unix(),
+		to.Title, to.Severity, to.Status, to.TemplateID, to.MatchedAt, to.Notes, evidence, to.ReportMD, time.Now().UTC().Unix(),
 		id, cur.Title, cur.Severity, cur.Status, cur.Notes, cur.UpdatedAt)
 	if err != nil || !ok {
 		return "", false, err

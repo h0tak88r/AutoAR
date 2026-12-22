@@ -12,7 +12,6 @@ package db
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -109,10 +108,6 @@ type HuntCoverage struct {
 	Source   string `json:"source,omitempty"`  // who recorded it: an agent bus, mcp, manual
 	Agent    string `json:"agent,omitempty"`   // model or skill that did the testing
 	Session  string `json:"session,omitempty"` // the hunt session it came from
-	// Methods were sent to the endpoint ("GET PUT"), Missing are those the test still
-	// needs. Both come from recorded requests; "" = not known.
-	Methods string `json:"methods,omitempty"`
-	Missing string `json:"missing,omitempty"`
 	// Runs counts how many times the cell was reported; UpdatedAt is the last.
 	Runs      int   `json:"runs"`
 	FirstAt   int64 `json:"first_at"`
@@ -191,8 +186,6 @@ func huntCoverageDB() (triageConn, error) {
 		}
 		// Added after the table shipped; fails harmlessly once the column is there.
 		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN reason TEXT NOT NULL DEFAULT ''`)
-		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN methods TEXT NOT NULL DEFAULT ''`)
-		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN missing TEXT NOT NULL DEFAULT ''`)
 		huntCoverageReadyOn = dbInstance
 	}
 	return c, nil
@@ -217,60 +210,23 @@ func NormalizeCoverageClass(s string) string {
 	return truncateRunes(strings.Trim(b.String(), "-"), 60)
 }
 
-const huntCoverageCols = `id, host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason, methods, missing`
+const huntCoverageCols = `id, host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason`
 
 func scanHuntCoverage(r rowScanner, h *HuntCoverage) error {
 	var runs int64
 	if err := r.Scan(&h.ID, &h.Host, &h.Area, &h.Class, &h.Result, &h.Detail, &h.Program, &h.Platform,
-		&h.Source, &h.Agent, &h.Session, &runs, &h.FirstAt, &h.UpdatedAt, &h.Reason, &h.Methods, &h.Missing); err != nil {
+		&h.Source, &h.Agent, &h.Session, &runs, &h.FirstAt, &h.UpdatedAt, &h.Reason); err != nil {
 		return err
 	}
 	h.Runs = int(runs)
 	return nil
 }
 
-// coversMethods reports whether every method of need is in methods.
-func coversMethods(methods, need string) bool {
-	have := strings.Fields(methods)
-	for _, m := range strings.Fields(need) {
-		if !slices.Contains(have, m) {
-			return false
-		}
-	}
-	return true
-}
-
-// settleCoverage compares a new result with the stored one by the methods behind
-// them, and returns what to store. keep = the stored one says more.
-func settleCoverage(in HuntCoverage, cur *HuntCoverage) (out HuntCoverage, keep bool) {
-	switch {
-	case in.Result == CoverageClean && in.Methods != "" && !coversMethods(in.Methods, cur.Missing):
-		// Clean, but without the methods an earlier test left open.
-		if cur.Result != CoverageFinding {
-			return in, true
-		}
-		in.Result, in.Missing = CoveragePartial, cur.Missing
-	case in.Result == CoveragePartial && cur.Result == CoverageClean && in.Missing != "" && cur.Methods != "" && !coversMethods(cur.Methods, in.Missing):
-		// The clean result never saw these methods.
-	default:
-		keep = coverageRank[in.Result] < coverageRank[cur.Result]
-	}
-	if !keep && cur.Methods != "" {
-		all := strings.Fields(cur.Methods + " " + in.Methods)
-		slices.Sort(all)
-		in.Methods = strings.Join(slices.Compact(all), " ")
-	}
-	if in.Result == CoverageFinding && in.Missing == "" && !coversMethods(in.Methods, cur.Missing) {
-		in.Missing = cur.Missing // one bug on a route does not test the rest of it
-	}
-	return in, keep
-}
-
 // RecordHuntCoverage stores one tested cell and returns the row as it now
 // stands, plus whether it was new. Reporting the same (host, area, class)
 // again counts a run and refreshes the time; the result and its detail are
 // replaced unless the new result says less than the stored one (see
-// coverageRank and settleCoverage), in which case the stored conclusion stays.
+// coverageRank), in which case the stored conclusion stays.
 func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 	in.Host = HostOf(in.Host)
 	in.Area = truncateRunes(strings.TrimSpace(in.Area), 300)
@@ -321,9 +277,9 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 	}
 	created := false
 	if cur == nil {
-		err = c.exec(`INSERT INTO hunt_coverage (host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason, methods, missing)
-			VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)`,
-			in.Host, in.Area, in.Class, in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, now, in.Reason, in.Methods, in.Missing)
+		err = c.exec(`INSERT INTO hunt_coverage (host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason)
+			VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?)`,
+			in.Host, in.Area, in.Class, in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, now, in.Reason)
 		if err == nil {
 			created = true
 		} else if cur, _ = find(); cur == nil {
@@ -332,17 +288,16 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 		}
 	}
 	if !created {
-		in, keep := settleCoverage(in, cur)
-		if keep {
+		if coverageRank[in.Result] < coverageRank[cur.Result] {
 			err = c.exec(`UPDATE hunt_coverage SET runs = runs + 1, updated_at = ? WHERE id = ?`, now, cur.ID)
 		} else {
 			// Keep a program that was resolved earlier when this report has none.
 			if in.Program == "" {
 				in.Program, in.Platform = cur.Program, cur.Platform
 			}
-			err = c.exec(`UPDATE hunt_coverage SET result = ?, detail = ?, reason = ?, program = ?, platform = ?, source = ?, agent = ?, session = ?, methods = ?, missing = ?,
+			err = c.exec(`UPDATE hunt_coverage SET result = ?, detail = ?, reason = ?, program = ?, platform = ?, source = ?, agent = ?, session = ?,
 				runs = runs + 1, updated_at = ? WHERE id = ?`,
-				in.Result, in.Detail, in.Reason, in.Program, in.Platform, in.Source, in.Agent, in.Session, in.Methods, in.Missing, now, cur.ID)
+				in.Result, in.Detail, in.Reason, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, cur.ID)
 		}
 		if err != nil {
 			return nil, false, err

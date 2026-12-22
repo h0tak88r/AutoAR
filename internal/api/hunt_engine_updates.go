@@ -19,8 +19,9 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// What the engine's workers tested goes into AutoAR's Coverage, the secrets
-// targets leaked into Found Secrets, and a hunt that waits for a person says so.
+// What the engine's workers tested goes into AutoAR's Coverage, the credentials they
+// wrote on the assets of a target into Found Secrets, and a hunt that waits for a
+// person says so.
 
 const (
 	huntCoverageCursorKey = "hunt_engine.coverage_after"
@@ -39,23 +40,15 @@ type huntCoverageUpdate struct {
 	Outcome  string   `json:"outcome"`
 	Evidence string   `json:"evidence"`
 	Reason   string   `json:"reason"`
-	Methods  string   `json:"methods"` // sent to the route by the whole hunt
-	Missing  string   `json:"missing"` // known for it and never sent
-	Accounts int      `json:"accounts"`
 	Hosts    []string `json:"hosts"`
 }
 
 type huntLeakedSecret struct {
-	ID       int64  `json:"id"`
 	TaskID   int64  `json:"task_id"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
-	Location string `json:"location"`
+	Kind     string `json:"kind"`     // in the agent's own words
+	Location string `json:"location"` // the asset it is written on
 	Login    string `json:"login"`
 	Secret   string `json:"secret"`
-	Note     string `json:"note"`
-	Reach    string `json:"reach"`
-	Opened   string `json:"opened"`
 }
 
 type huntQuestion struct {
@@ -67,7 +60,7 @@ type huntQuestion struct {
 }
 
 // syncHuntUpdates copies the coverage and the leaked secrets recorded since the
-// last round and tells about new questions and approvals.
+// last round and tells about new secrets, questions and approvals.
 func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	hide, err := huntAccountMask()
 	if err != nil {
@@ -84,9 +77,9 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	secretsAfter, _ := strconv.ParseInt(saved, 10, 64)
 	programs := map[int64]*huntProgram{}
 	var questions []huntQuestion
-	var opened []*db.FoundSecret
-	// Also when the round fails later on: the next one finds these keys known.
-	defer func() { notifyHuntKeys(opened, hide) }()
+	var found []*db.FoundSecret
+	// Also when the round fails later on: the next one finds these stored.
+	defer func() { notifyHuntSecrets(found, hide) }()
 	// A row that could not be stored comes again with the next round. Who waits
 	// for an answer is told all the same.
 	var failed error
@@ -122,13 +115,13 @@ pages:
 			}
 		}
 		for _, l := range out.Secrets {
-			key, err := storeHuntSecret(l, huntTaskProgram(programs, l.TaskID))
-			if key != nil {
-				opened = append(opened, key)
-			}
+			s, err := storeHuntSecret(l, huntTaskProgram(programs, l.TaskID))
 			if err != nil {
-				failed = fmt.Errorf("leaked secret %d: %w", l.ID, err)
+				failed = fmt.Errorf("leaked secret of task %d: %w", l.TaskID, err)
 				break pages
+			}
+			if s != nil {
+				found = append(found, s)
 			}
 		}
 		if out.SecretsTo != secretsAfter {
@@ -144,113 +137,60 @@ pages:
 	return errors.Join(failed, notifyHuntWaiting(ctx, cl, questions, hide))
 }
 
-// What the sync writes where the access of a leaked value belongs.
-const (
-	huntReachUnknown = "Not known: the hunt did not try what it opens."
-	huntReachRefused = "Tried by the hunt, it was refused."
-	huntReachPublic  = "A public client key: it opens only what the page itself shows."
-)
-
-// huntReachOwn reports whether nobody but the sync said what a key opens.
-func huntReachOwn(access string) bool {
-	return access == "" || access == huntReachUnknown || access == huntReachRefused || access == huntReachPublic
-}
-
 // storeHuntSecret puts a leaked value into Found Secrets, which only the admin
-// reads. One that Found Secrets never takes is left out; any other failure is
-// returned, so that the next round brings it again. The log never holds the value.
-// opens is the key when this was the first to show that it opens something.
-func storeHuntSecret(l huntLeakedSecret, p *huntProgram) (opens *db.FoundSecret, err error) {
-	if strings.TrimSpace(l.Secret) == "" || strings.TrimSpace(l.Name) == "" || len(strings.TrimSpace(l.Secret)) > 16000 ||
-		strings.ContainsRune(l.Secret, 0) { // Postgres takes no NUL byte in a text
-		log.Printf("[hunt-engine] leaked secret %d of task %d has no name or no usable value, left out", l.ID, l.TaskID)
+// reads, and returns the row when it is new. The engine sends the values of an asset
+// again whenever the asset is seen again. One that Found Secrets never takes is left
+// out; any other failure is returned, so that the next round brings it again. The log
+// never holds the value.
+func storeHuntSecret(l huntLeakedSecret, p *huntProgram) (*db.FoundSecret, error) {
+	if l.Secret = strings.TrimSpace(l.Secret); l.Secret == "" || len(l.Secret) > 16000 {
+		log.Printf("[hunt-engine] a leaked secret of task %d has no usable value, left out", l.TaskID)
 		return nil, nil
 	}
 	host, _ := huntSurface(l.Location, nil, p)
-	in := db.FoundSecret{Kind: l.Kind, Name: l.Name, Host: host, Location: l.Location, Login: l.Login, Secret: l.Secret, Note: l.Note,
-		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(l.TaskID)}
+	if same, err := db.FoundSecretOnHost(host, l.Secret); err != nil || same != nil {
+		return nil, err
+	}
+	in := db.FoundSecret{Kind: l.Kind, Name: firstNonEmptyStr(strings.TrimSpace(l.Kind), "credential"), Host: host, Location: l.Location, Login: l.Login,
+		Secret: l.Secret, Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(l.TaskID)}
 	if host != "" {
 		in.Platform, in.Program = huntCellProgram(host, p)
 	} else if p != nil {
 		in.Platform, in.Program = p.id.Platform, p.id.Handle
 	}
-	switch l.Reach {
-	case "opens":
-		in.Status, in.Access = db.SecretValid, l.Opened
-	case "refused":
-		in.Status, in.Access = db.SecretInvalid, huntReachRefused
-	case "public":
-		in.Status, in.Access = db.SecretInvalid, huntReachPublic
-	default:
-		in.Access = huntReachUnknown
-	}
-	// Workers name the same value differently. One row per value and host.
-	same, err := db.FoundSecretOnHost(in.Host, in.Secret)
+	id, _, err := db.AddFoundSecret(in)
 	if err != nil {
 		return nil, err
 	}
-	known, err := db.FoundSecretOpens(in.Secret)
-	if err != nil {
-		return nil, err
-	}
-	var edit db.FoundSecretEdit
-	if same != nil {
-		in.Kind, in.Login, in.Name = same.Kind, same.Login, same.Name
-		// What was shown, or a person's words, stay.
-		if in.Access != huntReachUnknown && same.Access == huntReachUnknown || l.Reach == "opens" && huntReachOwn(same.Access) {
-			edit.Access = &in.Access
-			if l.Reach == "opens" && (same.Status == db.SecretInvalid || same.Status == db.SecretRevoked) {
-				edit.Status = &in.Status // it opens something after all
-			}
-		}
-	}
-	id, created, err := db.AddFoundSecret(in)
-	if err != nil {
-		return nil, err
-	}
-	if created {
-		auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt "+strconv.FormatInt(l.TaskID, 10))
-	}
-	now := same == nil || same.Status == db.SecretUnverified
-	if edit.Access != nil {
-		if err = db.UpdateFoundSecret(id, edit); err == nil && edit.Status != nil {
-			now = true
-		}
-	}
-	if now && !known && in.Status == db.SecretValid {
-		in.ID, opens = id, &in
-	}
-	return opens, err
+	auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt "+strconv.FormatInt(l.TaskID, 10))
+	in.ID = id
+	return &in, nil
 }
 
 const leakedKeyNotifKind = "leaked_key"
 
-// notifyHuntKeys tells once, in one message, about the keys that turned out to
-// open something. Their values stay in AutoAR.
-func notifyHuntKeys(keys []*db.FoundSecret, hide *strings.Replacer) {
-	if len(keys) == 0 {
+// notifyHuntSecrets tells once, in one message, about the secrets that were found.
+// Their values stay in AutoAR.
+func notifyHuntSecrets(found []*db.FoundSecret, hide *strings.Replacer) {
+	if len(found) == 0 {
 		return
 	}
-	n := db.Notification{Kind: leakedKeyNotifKind, Title: "AutoAR Hunt found a key that opens something", Link: huntPagePrefix}
-	if len(keys) > 1 {
-		n.Title = fmt.Sprintf("AutoAR Hunt found %d keys that open something", len(keys))
+	n := db.Notification{Kind: leakedKeyNotifKind, Title: "AutoAR Hunt found a leaked secret", Link: huntPagePrefix}
+	if len(found) > 1 {
+		n.Title = fmt.Sprintf("AutoAR Hunt found %d leaked secrets", len(found))
 	}
-	// The hunt that found them. Keys of several hunts lead to the list of hunts.
-	if !slices.ContainsFunc(keys, func(k *db.FoundSecret) bool { return k.Session != keys[0].Session }) {
-		n.Link += huntTaskPath(strings.TrimPrefix(keys[0].Session, "hunt "))
+	// The hunt that found them. Those of several hunts lead to the list of hunts.
+	if !slices.ContainsFunc(found, func(s *db.FoundSecret) bool { return s.Session != found[0].Session }) {
+		n.Link += huntTaskPath(strings.TrimPrefix(found[0].Session, "hunt "))
 	}
 	var lines []string
-	for i, k := range keys {
+	for i, s := range found {
 		if i == 5 {
-			lines = append(lines, fmt.Sprintf("and %d more", len(keys)-i))
+			lines = append(lines, fmt.Sprintf("and %d more", len(found)-i))
 			break
 		}
-		row := redactFoundSecret(k)
-		line := clipRunes(row.Name, 100) + " on " + firstNonEmptyStr(row.Host, "an unknown host")
-		if row.Access != "" {
-			line += ": " + clipRunes(row.Access, 200)
-		}
-		lines = append(lines, redactHuntText(hide.Replace(line)))
+		row := redactFoundSecret(s)
+		lines = append(lines, redactHuntText(hide.Replace(clipRunes(row.Name, 100)+" on "+firstNonEmptyStr(row.Host, "an unknown host"))))
 	}
 	n.Body = strings.Join(lines, "\n")
 	huntTell(n)
@@ -325,44 +265,12 @@ func huntCoverageCell(u huntCoverageUpdate, p *huntProgram, hide *strings.Replac
 	if e := strings.TrimSpace(u.Evidence); e != "" {
 		detail = append(detail, "Evidence: "+e)
 	}
-	cell.Methods = strings.Join(strings.Fields(u.Methods), " ")
-	if huntNeedsWrites(cell.Class) {
-		cell.Missing = strings.Join(huntWrites(u.Missing), " ")
-	}
-	if cell.Methods != "" {
-		sent := "Sent: " + strings.ReplaceAll(cell.Methods, " ", ", ")
-		if u.Accounts == 1 {
-			sent += ", by one account"
-		} else if u.Accounts > 1 {
-			sent += fmt.Sprintf(", by %d accounts", u.Accounts)
-		}
-		if cell.Missing != "" {
-			sent += ". Never sent: " + strings.ReplaceAll(cell.Missing, " ", ", ")
-		}
-		detail = append(detail, sent+".")
-	}
 	if a := strings.TrimSpace(u.Actor); a != "" && !strings.EqualFold(a, "unspecified") {
 		detail = append(detail, "Tested as: "+a)
 	}
 	cell.Detail = redactHuntText(hide.Replace(strings.TrimSpace(strings.Join(detail, "\n"))))
 	cell.Platform, cell.Program = huntCellProgram(host, p)
 	return cell, true
-}
-
-// huntNeedsWrites reports whether reading alone cannot show that a route is clean
-// for class.
-func huntNeedsWrites(class string) bool {
-	switch class {
-	case "idor", huntWideClass, "mass-assignment", "csrf":
-		return true
-	}
-	return false
-}
-
-func huntWrites(methods string) []string {
-	return slices.DeleteFunc(strings.Fields(methods), func(m string) bool {
-		return m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch && m != http.MethodDelete
-	})
 }
 
 func huntCoverageSession(taskID int64) string { return "hunt " + strconv.FormatInt(taskID, 10) }
@@ -464,7 +372,7 @@ func huntCoverageArea(path string) string {
 // huntFindingCoverage records the endpoint of a finding as tested, and as clean
 // once the finding turned out to be a false positive.
 func huntFindingCoverage(f huntFinding, rec *db.Finding) {
-	if f.dismissed() && (f.Status == "duplicate" || strings.HasPrefix(f.VerifyNote, huntDuplicateStart)) {
+	if f.Status == "duplicate" {
 		return // the finding it repeats says what is there
 	}
 	u, err := url.Parse(rec.MatchedAt)
@@ -477,10 +385,6 @@ func huntFindingCoverage(f huntFinding, rec *db.Finding) {
 		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(taskID)}
 	if u.Host == "" {
 		cell.Area = ""
-	}
-	// Its verdict is about this request, not about the whole route.
-	if m := huntMethodNote.FindStringSubmatch(rec.Notes); m != nil {
-		cell.Methods = m[1]
 	}
 	if f.Status == "false_positive" || f.Verification == "false_positive" {
 		if other, err := huntOtherFindingAt(cell, rec.FKey); err != nil || other {

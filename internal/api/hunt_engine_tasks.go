@@ -48,6 +48,8 @@ type huntTaskInput struct {
 	Workers        int      `json:"workers"`
 	TimeoutMinutes int      `json:"timeout_minutes"`
 	Blind          bool     `json:"blind"` // the agents are not told what AutoAR already found or tested
+	// Limits are what the agents must not do, one per entry. nil = huntLimits.
+	Limits []string `json:"limits"`
 }
 
 // huntError is a refusal or failure with the HTTP status to answer. Its text is
@@ -63,10 +65,16 @@ func huntRefuse(status int, format string, a ...any) *huntError {
 	return &huntError{Status: status, Message: fmt.Sprintf(format, a...)}
 }
 
-// huntRules is what no hunt may do. The engine's own hunting rules, which every
-// agent's prompt carries, say the rest: here it would only cost tokens twice.
-const huntRules = "Denial of service or load tests, guessing or spraying passwords, bulk sign-ups, social engineering, " +
-	"contact with the target's staff or users, reading or changing other people's data, and using an out-of-scope host to reach an in-scope one."
+// huntLimits are the limits of a bug bounty hunt, as the New hunt form offers them.
+// They become entries of the task's forbidden operations, so each one names what is
+// forbidden.
+var huntLimits = []string{
+	"Denial of service, load tests, or anything else that can slow down or break the target.",
+	"Guessing or spraying passwords of other people's accounts.",
+	"Bulk sign-ups, social engineering, and contact with the target's staff or users.",
+	"Changing or deleting anything that does not belong to this hunt's own test accounts.",
+	"Reading on when another person's data shows up. Record the least that proves it and stop there.",
+}
 
 // createHuntTask checks the request against the program and creates the task.
 // user and role are the AutoAR user who starts it.
@@ -80,11 +88,16 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	in.Name = clipRunes(strings.Join(strings.Fields(in.Name), " "), huntNameMax)
 	in.Goal, in.Instructions = strings.TrimSpace(in.Goal), strings.TrimSpace(in.Instructions)
+	if in.Limits == nil {
+		in.Limits = huntLimits
+	}
 	switch {
 	case strings.TrimSpace(in.Platform) == "" || strings.TrimSpace(in.Handle) == "":
 		return "", huntRefuse(http.StatusBadRequest, "Choose a program first.")
 	case len(in.Goal) > huntTextMax || len(in.Instructions) > huntTextMax:
 		return "", huntRefuse(http.StatusBadRequest, "The goal and the instructions can each have at most %d characters.", huntTextMax)
+	case len(strings.Join(in.Limits, "")) > huntTextMax:
+		return "", huntRefuse(http.StatusBadRequest, "The limits can have at most %d characters.", huntTextMax)
 	case len(in.Targets) > huntTargetsMax:
 		return "", huntRefuse(http.StatusBadRequest, "Choose at most %d targets, or none for everything in scope.", huntTargetsMax)
 	case in.TimeoutMinutes < 0 || in.TimeoutMinutes > huntTimeoutMax:
@@ -134,7 +147,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	body := map[string]any{
 		"name":            firstNonEmptyStr(in.Name, "Hunt "+p.Name),
-		"description":     p.description(targets) + known.brief(p.id.Handle, in.Blind),
+		"description":     fmt.Sprintf("Bug bounty hunt on %s (%s), started from AutoAR.", p.Name, p.label()) + known.brief(in.Blind),
 		"goal":            huntGoal(p, in.Goal, targets, said, elsewhere),
 		"timeout_seconds": in.TimeoutMinutes * 60,
 		"target_gate":     true,  // hosts outside the scope below wait for an approval
@@ -159,9 +172,6 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	defer cancel()
 	if err := huntMakeReady(ctx, cl); err != nil {
 		return "", huntEngineFailure("The hunt was not started, because the hunt engine could not be set up", err, true)
-	}
-	if id := huntBrainstormPin(); id > 0 { // known only after the setup
-		body["llm_profile_ids"] = []int64{id}
 	}
 	var made struct {
 		ID string `json:"id"`
@@ -299,11 +309,6 @@ func (p *huntProgram) testAccounts(ids []int64) ([]*db.TargetTestAccount, *huntE
 
 func (p *huntProgram) label() string { return p.id.Platform + " " + p.id.Handle }
 
-func (p *huntProgram) description(targets []string) string {
-	return fmt.Sprintf("Bug bounty hunt on %s (%s), started from AutoAR. Test only what the program has in scope: %s.",
-		p.Name, p.label(), huntJoin(targets, 40))
-}
-
 // huntGoal is the goal the engine plans from. It always names the targets, which
 // the engine requires. said is what the program adds in words, elsewhere what it
 // lists and no request of a hunt reaches.
@@ -318,7 +323,7 @@ func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) st
 	if len(elsewhere) > 0 {
 		goal += "\nThe program also lists these, which this hunt cannot test: " + huntJoin(elsewhere, 20) + "."
 	}
-	return goal + "\nProve each finding with the exact request and response."
+	return goal
 }
 
 func huntJoin(list []string, max int) string {
@@ -333,9 +338,10 @@ type huntConstraint struct {
 	Text string `json:"text"`
 }
 
-// constraints are the program's scope, exclusions and policy, what is already
-// reported, AutoAR's rules and the user's instructions, as the engine's operation
-// constraints.
+// constraints are the program's scope, exclusions and policy, the limits, what is
+// already reported and the user's instructions, as the engine's operation
+// constraints. The engine shows them to its agents in two lists, "Allowed
+// operations" and "Forbidden operations".
 func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words, reported []string) []huntConstraint {
 	var out []huntConstraint
 	list := func(kind, head string, items []string) {
@@ -355,19 +361,19 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 		}
 	}
 	assets, _, _ := p.reachable(huntAssetNames(p.In))
-	list("allow", "Test only these assets of the program: ", assets)
+	list("allow", "Authorized target scope: ", assets)
 	list("deny", "Out of scope, never send traffic to: ", huntAssetNames(p.Out))
 	list("deny", "Scope details: ", words)
-	out = append(out, huntConstraint{"deny", huntRules})
+	for _, l := range in.Limits {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, huntConstraint{"deny", l})
+		}
+	}
 	list("deny", "From the program's policy (quoted, follow its limits): ", p.Notes)
 	if !identity.empty() {
-		out = append(out, huntConstraint{"allow", "What the program demands of every request is done for you, on commands, browser and tools alike: " +
-			identity.words() + ". Leave it out of commands and of the work you hand out: do not add, change or look for it, and do not sleep between requests for it."})
+		out = append(out, huntConstraint{"allow", "Every request already carries what the program asks for, there is nothing to add: " + identity.words() + "."})
 	}
-	list("deny", "AutoAR already has these findings. Do not report them again or spend a check on them; routes next to them are worth testing: ", reported)
-	if in.Blind {
-		out = append(out, huntConstraint{"deny", "Reading AutoAR's coverage, program record or earlier findings: this hunt is blind and works from the target alone."})
-	}
+	list("deny", "Already reported, do not report again: ", reported)
 	if in.Instructions != "" {
 		out = append(out, huntConstraint{"allow", "Instructions from the operator: " + in.Instructions})
 	}
