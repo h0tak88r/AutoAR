@@ -171,3 +171,16 @@ func TestBountyReportOfAChangeMadeByAnotherRequest(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// The names of the requests around a proof reach the note, the log and AutoAR:
+// what was typed into a password field does not.
+func TestProofOrderHidesPasswords(t *testing.T) {
+	for _, body := range []string{`{"current_password":"Hidden-1","newPassword":"Hidden-2","role":"admin"}`, `role=admin&new_password=Hidden-1&otp=Hidden-2`,
+		`{"role":"admin","query":"mutation { setRole(role:\"admin\", password:\"Hidden-1\"){ id } }"}`} {
+		got := judgeProofOrder([]orderStep{step(0, "GET /api/me 200 mia baseline"), step(1, "PATCH /api/account 200 mia - "+body),
+			step(2, `PATCH /api/me 200 mia proof {"role":"admin"}`)}, []string{`"role": "admin"`})
+		if text := maskReportSecrets(strings.Join(got.refuse, "|"), nil); !strings.Contains(text, "PATCH /api/account") || strings.Contains(text, "Hidden") {
+			t.Errorf("%s:\n%s", body, text)
+		}
+	}
+}
