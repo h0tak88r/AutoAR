@@ -10,7 +10,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// huntBoardRouter wires the two member-open run-board read endpoints on the
+// huntBoardRouter wires the member-open hunt run endpoints on the
 // real auth chain, as api.go registers them (no requireAdmin).
 func huntBoardRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
@@ -18,6 +18,13 @@ func huntBoardRouter() *gin.Engine {
 	hunts := r.Group("/api/hunt", supabaseJWTAuth())
 	hunts.GET("/runs/:id/findings", apiHuntRunFindings)
 	hunts.GET("/runs/:id/coverage", apiHuntRunCoverage)
+	hunts.GET("/runs", apiHuntListRuns)
+	hunts.POST("/runs", apiHuntCreateRun)
+	hunts.GET("/runs/:id", apiHuntGetRun)
+	hunts.GET("/runs/:id/graph", apiHuntRunGraph)
+	hunts.POST("/runs/:id/stop", apiHuntStopRun)
+	hunts.POST("/runs/:id/start", apiHuntStartRun)
+	hunts.GET("/connectors", apiHuntListConnectors)
 	return r
 }
 
@@ -82,8 +89,8 @@ func TestHuntRunBoardEndpoints(t *testing.T) {
 		t.Errorf("total = %d, want 2 (1 finding + 1 candidate)", fres.Total)
 	}
 
-	// Coverage — scoped to the run's target (host + subdomains), out-of-scope excluded.
-	w = req(t, r, http.MethodGet, "/api/hunt/runs/"+run.ID+"/coverage", env.member, nil)
+	// Coverage, everything known — scoped to the run's target (host + subdomains), out-of-scope excluded.
+	w = req(t, r, http.MethodGet, "/api/hunt/runs/"+run.ID+"/coverage?view=all", env.member, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("coverage = %d %s", w.Code, w.Body.String())
 	}
@@ -93,6 +100,15 @@ func TestHuntRunBoardEndpoints(t *testing.T) {
 	}
 	if strings.Contains(body, "other.example.org") {
 		t.Errorf("coverage must not include the out-of-scope host: %s", body)
+	}
+
+	// The default is the run's own rows: it recorded none.
+	w = req(t, r, http.MethodGet, "/api/hunt/runs/"+run.ID+"/coverage", env.member, nil)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "api.shop.example.com") {
+		t.Errorf("the run claims a check it did not record: %d %s", w.Code, w.Body.String())
+	}
+	if w := req(t, r, http.MethodGet, "/api/hunt/runs/"+run.ID+"/coverage?view=mine", env.member, nil); w.Code != http.StatusBadRequest {
+		t.Errorf("unknown view = %d, want 400", w.Code)
 	}
 
 	// Unknown run → 404 on coverage.

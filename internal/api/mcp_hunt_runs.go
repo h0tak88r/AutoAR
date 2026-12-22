@@ -44,9 +44,9 @@ func init() {
 	mcpRoleTools["hunt_runs"] = mcpHuntRuns
 }
 
-// mcpHuntRuns handles the hunt_runs tool. role/actor/base beyond the member
-// allowlist that already gated the call are unused: hunt reads and controls are
-// the same for every role (as on the dashboard).
+// mcpHuntRuns handles the hunt_runs tool. Every role on the allowlist that
+// already gated the call can do the same (as on the dashboard); only admins see
+// tokens and passwords typed into a run's text.
 func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 	_ = db.Init()
 	action := strings.ToLower(argStr(args, "action"))
@@ -82,20 +82,20 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 				if g == "" {
 					continue
 				}
-				if _, gerr := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeGoal, Title: g}); gerr != nil {
+				if _, gerr := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeGoal, Title: g, Model: db.ModelNone}); gerr != nil {
 					return mcpErr(gerr)
 				}
 			}
 		}
 		auditActor(actor, "hunt.run.create", run.ID, run.Target)
 		if argBool(args, "start") {
-			if serr := huntSvc.Start(run.ID); serr != nil {
-				return mcpText(fmt.Sprintf("run %s created but start failed: %v\n%s", run.ID, serr, mcpJSON(run)))
+			if serr := startHuntRun(run.ID); serr != nil {
+				return mcpText(fmt.Sprintf("run %s created but start failed: %v\n%s", run.ID, serr, mcpJSON(huntRunView(run, role == mcpRoleAdmin))))
 			}
 			auditActor(actor, "hunt.run.start", run.ID, "")
-			return mcpText(fmt.Sprintf("run %s created and started\n%s", run.ID, mcpJSON(run)))
+			return mcpText(fmt.Sprintf("run %s created and started\n%s", run.ID, mcpJSON(huntRunView(run, role == mcpRoleAdmin))))
 		}
-		return mcpText(fmt.Sprintf("run %s created (pending — call start to launch)\n%s", run.ID, mcpJSON(run)))
+		return mcpText(fmt.Sprintf("run %s created (pending — call start to launch)\n%s", run.ID, mcpJSON(huntRunView(run, role == mcpRoleAdmin))))
 
 	case "list":
 		limit := argInt(args, "limit", 50)
@@ -112,7 +112,7 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		}
 		out := make([]row, 0, len(runs))
 		for _, r := range runs {
-			out = append(out, row{HuntRun: r, Live: huntSvc.IsRunning(r.ID)})
+			out = append(out, row{HuntRun: huntRunView(r, false), Live: huntSvc.IsRunning(r.ID)})
 		}
 		return mcpText(fmt.Sprintf("%d run(s):\n%s", len(out), mcpJSON(out)))
 
@@ -132,10 +132,10 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		for _, n := range nodes {
 			counts[n.Kind]++
 		}
-		res := map[string]any{"run": run, "live": huntSvc.IsRunning(run.ID), "counts": counts}
+		res := map[string]any{"run": huntRunView(run, role == mcpRoleAdmin), "live": huntSvc.IsRunning(run.ID), "counts": counts, "models": huntRunModels(nodes)}
 		if run.Status == db.RunOperatorNeeded {
 			res["operator_needed"] = true
-			if msg := latestOperatorNeededMessage(nodes); msg != "" {
+			if msg := latestOperatorNeededMessage(huntNodesView(nodes, role == mcpRoleAdmin)); msg != "" {
 				res["operator_message"] = msg
 			}
 		}
@@ -152,7 +152,7 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		if run == nil {
 			return mcpErr(fmt.Errorf("run not found"))
 		}
-		if err := huntSvc.Start(id); err != nil {
+		if err := startHuntRun(id); err != nil {
 			return mcpErr(err)
 		}
 		auditActor(actor, "hunt.run."+action, id, run.Status)
@@ -166,11 +166,15 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		if id == "" {
 			return mcpErr(fmt.Errorf("id is required (action=stop)"))
 		}
-		if !huntSvc.Stop(id) {
+		status, err := stopHuntRun(id)
+		if err != nil {
+			return mcpErr(err)
+		}
+		if status == "not running" {
 			return mcpText(fmt.Sprintf("run %s is not running", id))
 		}
 		auditActor(actor, "hunt.run.stop", id, "")
-		return mcpText(fmt.Sprintf("run %s stopping (paused, resumable)", id))
+		return mcpText(fmt.Sprintf("run %s %s (resumable)", id, status))
 
 	default:
 		return mcpErr(fmt.Errorf("hunt_runs: action must be one of list | status | start | stop | resume"))
