@@ -305,7 +305,7 @@ func searchHuntPrograms(q string, limit int) []map[string]any {
 func (p *huntProgram) readPolicy() {
 	p.Notes = []string{}
 	add := func(s string, max int) {
-		s = strings.Join(strings.Fields(strings.Trim(strings.TrimSpace(s), "*-•#>| ")), " ")
+		s = strings.Join(strings.Fields(huntBareLine(s)), " ")
 		if len(s) >= 8 && len(p.Notes) < huntNotesMax {
 			p.Notes = appendUniqueStr(p.Notes, clipRunes(s, max))
 		}
@@ -461,28 +461,43 @@ func (p *huntProgram) allowed() []string {
 	return out
 }
 
-// reachable splits entries of the scope into what a hunt can send a request to and
-// the rest: apps, repositories, programs to install, free text. A list with nothing
-// to reach stays as it is.
-func (p *huntProgram) reachable(entries []string) (reach, rest []string) {
+// reachable sorts entries of the scope: what a hunt can send a request to, what the
+// program says in words, and the rest, which is apps, repositories and programs to
+// install. A list with nothing to reach stays as it is.
+func (p *huntProgram) reachable(entries []string) (reach, said, rest []string) {
 	kind := map[string]db.ProgramScopeAsset{}
 	for _, a := range p.In {
 		kind[strings.TrimSpace(a.Asset)] = a
 	}
 	for _, e := range entries {
 		a, listed := kind[e]
-		host, _, _, _ := huntAssetHost(e)
+		host, path, wild, _ := huntAssetHost(e)
 		_, _, isRange := huntAssetRange(e)
-		if isRange || host != "" && (!listed || huntAssetIsWeb(a)) {
+		web := !listed || huntAssetIsWeb(a)
+		switch {
+		case isRange || host != "" && web:
 			reach = append(reach, e)
-		} else {
+		case !web && a.TypeClass != db.ProgramAssetOther:
 			rest = append(rest, e)
+		case host != "" && path == "" && !strings.Contains(e, " ") && p.whole(host, wild):
+			// Another spelling of an entry that is here already.
+		default:
+			said = append(said, e)
 		}
 	}
 	if len(reach) == 0 {
-		return entries, nil
+		return entries, nil, nil
 	}
-	return reach, rest
+	return reach, said, rest
+}
+
+// whole reports whether the scope lists all of host (all below it when wild), not
+// only single addresses.
+func (p *huntProgram) whole(host string, wild bool) bool {
+	return slices.ContainsFunc(p.In, func(a db.ProgramScopeAsset) bool {
+		h, path, w, mid := huntAssetHost(a.Asset)
+		return !mid && h != "" && path == "" && huntAssetIsWeb(a) && huntPatternCovers(h, w, host, wild)
+	})
 }
 
 var huntCoveringAssets = db.ProgramScopeAssetsCoveringHost // tests count the calls
@@ -668,7 +683,11 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		}
 		h, path, w, m := huntAssetHost(a.Asset)
 		if path != "" && !m && h != "" {
-			words = append(words, "On "+h+" only this address and what is below it is listed in scope: "+a.Asset)
+			if p.whole(h, w) {
+				words = append(words, "All of "+h+" is in scope, not only "+a.Asset+", except what is listed as out of scope")
+			} else {
+				words = append(words, "On "+h+" only this address and what is below it is listed in scope: "+a.Asset)
+			}
 		}
 		switch {
 		case m:

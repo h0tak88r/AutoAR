@@ -75,7 +75,9 @@ func TestHuntCarriesWhatThePolicyDemands(t *testing.T) {
 	e := newFakeEngine(t)
 	if res, err := importPrograms([]importProgramInput{{Name: "Ident", Handle: "ident", Platform: "HackerOne", Policy: huntTestPolicy, Scope: []importScopeInput{
 		{Asset: "https://www.ident.example/", Type: "URL"}, {Asset: "*.api.ident.example", Type: "WILDCARD"}, {Asset: "192.0.2.0/28", Type: "CIDR"},
-		{Asset: "com.ident.shop", Type: "GOOGLE_PLAY_APP_ID"}, {Asset: "https://git.example.com/ident/tools", Type: "SOURCE_CODE"}, {Asset: "Ident Desktop for macOS", Type: "OTHER"}}}}, "test"); err != nil || res[0].Error != "" {
+		{Asset: "com.ident.shop", Type: "GOOGLE_PLAY_APP_ID"}, {Asset: "https://git.example.com/ident/tools", Type: "SOURCE_CODE"}, {Asset: "Ident Desktop for macOS", Type: "DOWNLOADABLE_EXECUTABLES"},
+		{Asset: "https://eu.api.ident.example/v2/", Type: "API"}, {Asset: "https://pay.ident.example/v1/", Type: "API"}, {Asset: "https://*.api.ident.example/*", Type: "OTHER"},
+		{Asset: "The API gateway (docs: https://eu.api.ident.example/docs)", Type: "OTHER"}}}}, "test"); err != nil || res[0].Error != "" {
 		t.Fatal(res, err)
 	}
 	start := func(instructions string) (int, string) {
@@ -113,7 +115,8 @@ func TestHuntCarriesWhatThePolicyDemands(t *testing.T) {
 	}
 	task := e.created[len(e.created)-1]
 	rules := fmt.Sprint(huntSent(task, "constraints"))
-	for _, want := range []string{"done for you", "X-Bug-Bounty: hunter-7; a User-Agent that ends in acme-bounty/1.0; at most 3 requests a second in all", "Clickjacking on pages with no sensitive actions"} {
+	for _, want := range []string{"done for you", "X-Bug-Bounty: hunter-7; a User-Agent that ends in acme-bounty/1.0; at most 3 requests a second in all", "Clickjacking on pages with no sensitive actions",
+		"every request has to carry this header: X-Bug-Bounty: <your HackerOne username>"} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("rules lack %q: %s", want, rules)
 		}
@@ -130,6 +133,14 @@ func TestHuntCarriesWhatThePolicyDemands(t *testing.T) {
 		if !strings.Contains(test, a) || !strings.Contains(list, a) {
 			t.Errorf("%s is missing: goal %q, targets %q", a, goal, list)
 		}
+	}
+	// What the program says in words is no reason to leave anything out, and one address of a
+	// host does not narrow a wildcard that covers all of it.
+	if strings.Contains(rest, "eu.api.ident.example") || strings.Contains(rest, "*.api.ident.example") || !strings.Contains(test, "in its own words: The API gateway (docs: https://eu.api.ident.example/docs).") {
+		t.Errorf("goal = %q", goal)
+	}
+	if strings.Contains(rules, "On eu.api.ident.example only") || !strings.Contains(rules, "On pay.ident.example only this address") || !strings.Contains(rules, "All of eu.api.ident.example is in scope, not only https://eu.api.ident.example/v2/") {
+		t.Errorf("rules = %s", rules)
 	}
 	// A program without such demands sends nothing of the kind.
 	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"}); code != 201 || e.created[len(e.created)-1]["identity"] != nil {

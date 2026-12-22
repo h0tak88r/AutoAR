@@ -121,7 +121,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		return "", huntRefuse(http.StatusConflict, "%s wants every request to carry \"%s\", and AutoAR does not know what to fill in. Write the finished line in the instructions, or save your username with your platform account in Settings.",
 			p.Name, clipRunes(strings.Join(missing, "\", \""), 300))
 	}
-	targets, elsewhere := p.reachable(targets)
+	targets, said, elsewhere := p.reachable(targets)
 
 	known := p.known(targets)
 	if in.Blind {
@@ -135,7 +135,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	body := map[string]any{
 		"name":            firstNonEmptyStr(in.Name, "Hunt "+p.Name),
 		"description":     p.description(targets) + known.brief(p.id.Handle, in.Blind),
-		"goal":            huntGoal(p, in.Goal, targets, elsewhere),
+		"goal":            huntGoal(p, in.Goal, targets, said, elsewhere),
 		"timeout_seconds": in.TimeoutMinutes * 60,
 		"target_gate":     true,  // hosts outside the scope below wait for an approval
 		"turbo":           false, // and nobody approves them automatically
@@ -305,13 +305,16 @@ func (p *huntProgram) description(targets []string) string {
 }
 
 // huntGoal is the goal the engine plans from. It always names the targets, which
-// the engine requires. elsewhere is what the program lists besides them and no
-// request of a hunt reaches.
-func huntGoal(p *huntProgram, goal string, targets, elsewhere []string) string {
+// the engine requires. said is what the program adds in words, elsewhere what it
+// lists and no request of a hunt reaches.
+func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) string {
 	if goal == "" {
 		goal = "Find security bugs with real, demonstrated impact that the program would accept."
 	}
 	goal += "\n\nTargets of " + p.Name + " to test, all in scope: " + huntJoin(targets, 40) + "."
+	if len(said) > 0 {
+		goal += "\nThe program adds in its own words: " + strings.Join(said[:min(len(said), 10)], "; ") + "."
+	}
 	if len(elsewhere) > 0 {
 		goal += "\nThe program also lists these, which this hunt cannot test: " + huntJoin(elsewhere, 20) + "."
 	}
@@ -351,7 +354,7 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 			out = append(out, huntConstraint{kind, head + text})
 		}
 	}
-	assets, _ := p.reachable(huntAssetNames(p.In))
+	assets, _, _ := p.reachable(huntAssetNames(p.In))
 	list("allow", "Test only these assets of the program: ", assets)
 	list("deny", "Out of scope, never send traffic to: ", huntAssetNames(p.Out))
 	list("deny", "Scope details: ", words)
