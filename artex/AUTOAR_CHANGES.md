@@ -48,8 +48,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   page has a button with the steps and a token. What it records is stored as in the original. It does not record AutoAR itself, whose
   requests carry the sign-in; nothing is lost after Stop or a closed tab; its window keeps what is typed and shows why a start failed.
 - **Wording**: pages, notes and errors a person reads say "hunt" where the original says "task".
-- The check for new ARTEX releases is off. The original's installers, compose files and benchmarks are not included; Ghidra and the
-  world model are in AutoAR's `docker-compose.yml`.
+- The check for new ARTEX releases is off. The original's installers and benchmarks are not included, and its compose files are not used:
+  Ghidra and the world model are in AutoAR's `docker-compose.yml`.
 
 ## Below the agents
 

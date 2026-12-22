@@ -223,6 +223,9 @@ with Go 1.26, and use a token from **Record your browser**:
 claude mcp add artex -e ARTEX_URL=https://<autoar>/hunt -e ARTEX_TOKEN=<token> -- "$PWD/artex/dist/artex-mcp-server"
 ```
 
+A hunt it starts may reach the hosts its text names, with their sub-domains, and knows no program: not what one excludes, demands or
+forbids. For a hunt on a program use AutoAR's own MCP server, `hunt_runs action=create`.
+
 ## Switches of the original
 
 All of these are off, or without a limit, until you set them in `.env` and run `docker compose --profile hunt up -d`.
@@ -255,7 +258,7 @@ docker compose --profile hunt --profile ghidra up -d
 up to 2 GB. Put `ARTEX_JEPA_TOKEN=` with the output of `openssl rand -hex 32` in `.env`, then:
 
 ```bash
-docker compose --profile hunt --profile jepa up -d --build
+docker compose --profile hunt --profile jepa up -d
 ```
 
 It knows nothing until you train it on recorded requests, after some hunts:
@@ -309,8 +312,8 @@ Keep `hunt-keys` as private as a password: without `secret.key` the secrets stor
 ## Updates
 
 Run AutoAR and the engine from the same version, and update them together: `git pull`, then
-`docker compose --profile hunt up -d --build`. The engine updates its database at start, and an older version refuses a
-newer database, so make a dump first. With the bundled Postgres:
+`docker compose --profile hunt up -d --build`, with `--profile jepa` too if you use the world model. The engine updates its
+database at start, and an older version refuses a newer database, so make a dump first. With the bundled Postgres:
 
 ```bash
 (umask 077; docker compose exec -T postgres pg_dump -U autoar -Fc artex > artex.dump)

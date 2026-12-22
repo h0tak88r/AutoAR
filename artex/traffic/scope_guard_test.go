@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 )
 
@@ -42,6 +44,15 @@ func TestRulesAndHooksStayWithinTheGuards(t *testing.T) {
 		return &releasingConn{Conn: conn, release: release}, nil
 	}
 
+	// WebFetch opens no connection of the guard: its hunt is asked about what came out.
+	fetch := proxyClient(t, tr, egress.OwnerProxyURL(proxyURL, "7", 0))
+	tr.SetOwnerCheck(func(_ context.Context, owner, method string, u *url.URL, _ http.Header, _ []byte) error {
+		if owner != "task-7" || method != http.MethodGet || strings.HasPrefix(u.Path, "/excluded") {
+			return errors.New("REFUSED: " + owner + ": " + method + " " + u.Path)
+		}
+		return nil
+	})
+
 	const hook = "package hook\nfunc OnRequest(req *Request) error {\n\t"
 	for _, c := range []struct {
 		name, path string
@@ -63,21 +74,26 @@ func TestRulesAndHooksStayWithinTheGuards(t *testing.T) {
 		tr.SetRewriteRules(nil)
 		tr.SetTamperHooks(nil)
 		c.set()
-		app.mu.Lock()
-		app.reached = nil
-		app.mu.Unlock()
-		resp, err := client.Get("http://app.example" + c.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		app.mu.Lock()
-		reached := slices.Clone(app.reached)
-		app.mu.Unlock()
-		refused := resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-Artex-Refused") == "1" && strings.HasPrefix(string(body), "REFUSED")
-		if strings.Join(reached, ", ") != c.want || refused != (c.want == "") {
-			t.Errorf("%s: the target saw %q, want %q (%d %s)", c.name, reached, c.want, resp.StatusCode, body)
+		for who, by := range map[string]struct {
+			client *http.Client
+			target string
+		}{"a command": {client, "http://app.example"}, "WebFetch": {fetch, srv.URL}} {
+			app.mu.Lock()
+			app.reached = nil
+			app.mu.Unlock()
+			resp, err := by.client.Get(by.target + c.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			app.mu.Lock()
+			reached := slices.Clone(app.reached)
+			app.mu.Unlock()
+			refused := resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-Artex-Refused") == "1" && strings.HasPrefix(string(body), "REFUSED")
+			if strings.Join(reached, ", ") != c.want || refused != (c.want == "") {
+				t.Errorf("%s of %s: the target saw %q, want %q (%d %s)", c.name, who, reached, c.want, resp.StatusCode, body)
+			}
 		}
 	}
 }

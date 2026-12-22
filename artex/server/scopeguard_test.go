@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -373,6 +374,35 @@ func TestCheckRaw(t *testing.T) {
 	}
 }
 
+// What a rewrite rule or a hook makes of a WebFetch is held to the hunt it runs for.
+func TestRewrittenWebFetchStaysInScope(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"rewritten","goal":"`+gateTestGoal+`","scope":[{"kind":"ip","value":"203.0.113.7","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", `{"enabled":true,"action":"block","kind":"fuzzy_url","pattern":"203.0.113.7/legal"}`); code >= 300 {
+		t.Fatalf("rule: %d %v", code, out)
+	}
+	check := g.s.checkRewritten(nil)
+	for _, c := range []struct{ owner, url, refused string }{
+		{"task-" + id, "http://203.0.113.7/a", ""},
+		{id + ".signature", "http://203.0.113.7/a", ""}, // as in the signed mark of a task
+		{"task-" + id, "http://203.0.113.7/legal/terms", "/legal/terms"},
+		{"task-" + id, "http://203.0.113.8/a", "203.0.113.8"},
+		{"task-999999999", "http://203.0.113.7/a", "no longer exists"},
+		{"chat-0", "http://203.0.113.7/a", "no hunt or chat"},
+	} {
+		u, err := url.Parse(c.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = check(t.Context(), c.owner, "GET", u, http.Header{}, nil)
+		if (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
 // With example.com.br in scope too, AutoAR ends the rules for example.com with what
 // follows the host. They are still about the host: also without a request to look at.
 func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
@@ -399,12 +429,21 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 	}
 }
 
-// Ghidra answers everybody who reaches it, and holds the files of every hunt.
+// Ghidra answers everybody who reaches it, and holds the files of every hunt. A network
+// in scope does not open it, also when it started after the guard.
 func TestNoScopeOpensTheHelpers(t *testing.T) {
 	g := newGateServer(t)
+	never := scopeguard.Never(g.s.ownAddrs()...)
 	t.Setenv("ARTEX_GHIDRA_URL", "http://192.0.2.9:9090")
 	t.Setenv("ARTEX_JEPA_URL", "http://192.0.2.10:8790")
-	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeCIDRs: []string{"192.0.2.0/24"}}, taskRules{}, nil, nil, scopeguard.Never(g.s.ownAddrs()...))
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"lab","goal":"`+gateTestGoal+`","scope":[{"kind":"cidr","value":"192.0.2.0/24","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := g.s.scopePolicy(scopeguard.Owner{TaskID: n}, never)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -106,6 +106,22 @@ func (t *Traffic) identifyRequest(f *mproxy.Flow, owner string) bool {
 	return err == nil
 }
 
+// OwnerCheck decides on a request of WebFetch as a rule or a hook left it: WebFetch has
+// checked what it asked for, and neither guard watches its connection. owner is the one
+// of identifyRequest.
+type OwnerCheck = func(ctx context.Context, owner, method string, u *url.URL, h http.Header, body []byte) error
+
+// SetOwnerCheck sets the check. Without one such a request goes out.
+func (t *Traffic) SetOwnerCheck(check OwnerCheck) { t.ownerCheck.Store(&check) }
+
+func (t *Traffic) checkOwner(f *mproxy.Flow, owner string) {
+	if check, r := t.ownerCheck.Load(), f.Request; check != nil {
+		if err := (*check)(flowContext(f), owner, r.Method, r.URL, r.Header, r.Body); err != nil {
+			t.refuseRequest(f, http.StatusForbidden, err.Error())
+		}
+	}
+}
+
 // refuseRequest answers f here. The library calls no hook for such a flow later,
 // so what was kept for it is dropped.
 func (t *Traffic) refuseRequest(f *mproxy.Flow, status int, text string) {

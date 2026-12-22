@@ -23,6 +23,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
+	"github.com/Autumn-27/artex/traffic"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -178,6 +179,9 @@ func (s *Server) startScopeGuard() {
 		}
 	})
 	deletes := s.watchDeletes()
+	if tr := s.m.Traffic(); tr != nil {
+		tr.SetOwnerCheck(s.checkRewritten(never))
+	}
 	agent.SetNetworkGuard(&agent.NetworkGuard{
 		ShellEnv: func(ctx context.Context) []string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
@@ -275,6 +279,21 @@ func (s *Server) checkRaw(ctx context.Context, o scopeguard.Owner, p *sandbox.Eg
 	return guardPace(ctx, u.Hostname())
 }
 
+// checkRewritten is checkRaw for a request of WebFetch that a rewrite rule or a hook
+// changed on its way out.
+func (s *Server) checkRewritten(never []netip.Prefix) traffic.OwnerCheck {
+	return func(ctx context.Context, owner, method string, u *url.URL, h http.Header, body []byte) error {
+		task, chat := egress.ParseOwner(owner)
+		o := scopeguard.Owner{ConversationID: chat}
+		o.TaskID, _ = strconv.ParseInt(task, 10, 64)
+		p, err := s.scopePolicy(o, never)
+		if err != nil {
+			return err
+		}
+		return s.checkRaw(ctx, o, p, method, u.String(), h, body, 1)
+	}
+}
+
 // publicName reports whether host is a name or an address of the Internet. Any other, such
 // as admin.internal, can only be a virtual host of the server the request goes to.
 func publicName(host string) bool {
@@ -340,6 +359,13 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	pins, err := pg.ScopeTargetPins(ref)
 	if err != nil {
 		return unreadable(err)
+	}
+	if len(info.ScopeCIDRs) > 0 { // nothing else opens a private address
+		helpers, err := helperAddrs()
+		if err != nil {
+			return unreadable(err)
+		}
+		never = slices.Concat(never, scopeguard.Never(helpers...))
 	}
 	return buildScopePolicy(o.ID(), info, rules, pins, scopeAllowHosts(), never)
 }
@@ -461,12 +487,6 @@ func (s *Server) ownAddrs() []netip.Addr {
 	if s.autoar != nil && s.autoar.origin != nil {
 		hosts = append(hosts, s.autoar.origin.Hostname())
 	}
-	// Ghidra asks nobody who he is, and holds the files of every hunt.
-	for _, k := range []string{"ARTEX_GHIDRA_URL", "ARTEX_JEPA_URL"} {
-		if u, err := url.Parse(os.Getenv(k)); err == nil && u.Hostname() != "" {
-			hosts = append(hosts, u.Hostname())
-		}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, h := range hosts {
@@ -475,7 +495,30 @@ func (s *Server) ownAddrs() []netip.Addr {
 			out = append(out, addrs...)
 		}
 	}
-	return out
+	helpers, _ := helperAddrs()
+	return append(out, helpers...)
+}
+
+// helperAddrs are the addresses of Ghidra, which asks nobody who he is and holds the
+// files of every hunt, and of the world model. They can start after the engine, or
+// again with another address. The error is a lookup without an answer.
+func helperAddrs() ([]netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var out []netip.Addr
+	for _, k := range []string{"ARTEX_GHIDRA_URL", "ARTEX_JEPA_URL"} {
+		u, err := url.Parse(os.Getenv(k))
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", u.Hostname())
+		var no *net.DNSError
+		if errors.As(err, &no) && no.IsTimeout {
+			return nil, err
+		}
+		out = append(out, addrs...)
+	}
+	return out, nil
 }
 
 // scopeRefused records the first refusal of a host in the hunt's activity.
