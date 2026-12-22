@@ -21,7 +21,7 @@ func (r *routeRecorder) TaskRoutes(context.Context, int64, []string) ([]traffic.
 }
 
 func sentRoute(path string, accounts int, known []string, sent ...string) traffic.Route {
-	r := traffic.Route{Host: "app.example.com", Path: path, Sent: map[string]int{}, Known: known, LetIn: true}
+	r := traffic.Route{Host: "app.example.com", Path: path, Sent: map[string]int{}, Known: known, LetIn: true, Exists: len(sent) > 0}
 	for _, m := range sent {
 		r.Sent[m]++
 	}
@@ -91,6 +91,9 @@ func TestRenderRoutesIsShort(t *testing.T) {
 		sentRoute("/static/app.js", 1, nil, "GET"),
 		sentRoute("/api/hidden", 0, []string{"POST"}),
 	}
+	guessed := sentRoute("/api/guessed", 1, nil, "GET")
+	guessed.Exists = false // a wordlist hit nothing
+	routes = append(routes, guessed)
 	got := renderRoutes(routes, []db.CoverageEntry{{Surface: "https://app.example.com/api/tickets/{id}"}}, env)
 	for _, want := range []string{"\n/api/tickets/{id} GET +PUT +DELETE\n/api/hidden +POST\n", "No coverage recorded: /api/orders\n"} {
 		if !strings.Contains(got, want) {

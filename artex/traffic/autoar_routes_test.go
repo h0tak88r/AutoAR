@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -208,5 +209,23 @@ func TestTaskRoutesPathsAndLimits(t *testing.T) {
 	var none *Traffic
 	if rs, err := none.TaskRoutes(context.Background(), 7, nil); err != nil || rs != nil {
 		t.Fatal("no recorder, no routes")
+	}
+}
+
+// A wordlist run leaves thousands of paths; the planner and every record_coverage
+// call read them.
+func TestTaskRoutesManyPaths(t *testing.T) {
+	l := &routeLog{routes: map[routeKey]*Route{}, known: map[knownMethod]bool{}, who: newIdentities()}
+	for i := range 6000 {
+		k := routeKey{"app.example.com", fmt.Sprintf("/api/a%d/list%d", i%50, i)}
+		l.routes[k] = &Route{Host: k.host, Path: k.path, Sent: map[string]int{"GET": 1}, who: map[string]bool{}}
+	}
+	for i := range routeKnownMax {
+		l.learn(knownMethod{host: "app.example.com", path: fmt.Sprintf("/api/{id}/item%d", i), method: "PUT", partial: i%2 == 0})
+	}
+	start := time.Now()
+	rs := l.result(nil)
+	if d := time.Since(start); d > 2*time.Second || len(rs) != 7000 {
+		t.Errorf("%d routes in %s", len(rs), d)
 	}
 }

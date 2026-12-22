@@ -29,6 +29,8 @@ type Route struct {
 	Unsure   bool
 	// LetIn says that a signed-in request was answered with success.
 	LetIn bool
+	// Exists says that some answer was not "404 not found".
+	Exists bool
 
 	who map[string]bool
 }
@@ -221,6 +223,7 @@ func (l *routeLog) add(x routeExchange, body func() []byte) {
 		}
 	}
 	r.Sent[method]++
+	r.Exists = r.Exists || x.status != 404
 	if who != routeNobody {
 		r.who[who] = true
 		r.LetIn = r.LetIn || (x.status >= 200 && x.status < 300)
@@ -236,7 +239,7 @@ func (l *routeLog) add(x routeExchange, body func() []byte) {
 }
 
 func (l *routeLog) learn(k knownMethod) {
-	if len(l.known) < routeKnownMax {
+	if len(l.known) < routeKnownMax && lastSegment(k.path) != "*" {
 		l.known[k] = true
 	}
 }
@@ -258,13 +261,16 @@ func (l *routeLog) result(facts []string) []Route {
 					k.host = h
 				}
 			}
-			known[k] = true
+			if lastSegment(k.path) != "*" {
+				known[k] = true
+			}
 		}
 	}
-	templates := map[routeKey]bool{}
+	// Paths that can be the same end in the same segment: no need to compare all.
+	templates := map[string][]routeKey{}
 	for k := range known {
-		if !k.partial && strings.Contains(k.path, "{id}") {
-			templates[routeKey{k.host, k.path}] = true
+		if t := (routeKey{k.host, k.path}); !k.partial && strings.Contains(k.path, "{id}") && !slices.Contains(templates[lastSegment(k.path)], t) {
+			templates[lastSegment(k.path)] = append(templates[lastSegment(k.path)], t)
 		}
 	}
 
@@ -282,17 +288,18 @@ func (l *routeLog) result(facts []string) []Route {
 		for w := range r.who {
 			c.who[l.who.name(w)] = true
 		}
-		c.LetIn = c.LetIn || r.LetIn
+		c.LetIn, c.Exists = c.LetIn || r.LetIn, c.Exists || r.Exists
 	}
-	requested := make([]*Route, 0, len(out))
+	byEnd := map[string][]*Route{}
 	for _, r := range out {
 		r.countAccounts()
-		requested = append(requested, r)
+		byEnd[lastSegment(r.Path)] = append(byEnd[lastSegment(r.Path)], r)
 	}
 	for k := range known {
 		if !k.partial {
 			k.path = templateOf(routeKey{k.host, k.path}, templates)
 		}
+		requested := byEnd[lastSegment(k.path)]
 		fits := k.routes(requested)
 		// "/tickets/{id}" in a note is short for a longer path when one ends so.
 		short := slices.ContainsFunc(requested, func(r *Route) bool { return r.Path != k.path && strings.HasSuffix(r.Path, k.path) })
@@ -323,9 +330,9 @@ func (l *routeLog) result(facts []string) []Route {
 
 // templateOf is the widest path of the documents and notes a path belongs to:
 // "/orgs/acme/users" is "/orgs/{id}/users". Two versions of an API stay apart.
-func templateOf(k routeKey, templates map[routeKey]bool) string {
+func templateOf(k routeKey, templates map[string][]routeKey) string {
 	best, most := k.path, strings.Count(k.path, "{id}")
-	for t := range templates {
+	for _, t := range templates[lastSegment(k.path)] {
 		n := strings.Count(t.path, "{id}")
 		if t.host == k.host && (n > most || n == most && t.path < best) && pathFits(t.path, k.path, false) && !hidesVersion(t.path, k.path) {
 			best, most = t.path, n
@@ -333,6 +340,8 @@ func templateOf(k routeKey, templates map[routeKey]bool) string {
 	}
 	return best
 }
+
+func lastSegment(path string) string { return path[strings.LastIndexByte(path, '/')+1:] }
 
 var apiVersion = regexp.MustCompile(`^v[0-9]+$`)
 
@@ -397,7 +406,7 @@ func FindRoute(routes []Route, host, path string) (Route, bool) {
 			out.who[w] = true
 		}
 		out.Known = append(out.Known, r.Known...)
-		out.LetIn = out.LetIn || r.LetIn
+		out.LetIn, out.Exists = out.LetIn || r.LetIn, out.Exists || r.Exists
 	}
 	out.countAccounts()
 	out.Known = sortMethods(out.Known)

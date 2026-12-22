@@ -234,7 +234,7 @@ func renderRoutes(routes []traffic.Route, entries []db.CoverageEntry, env dataEn
 				unread = append(unread, line)
 			}
 		}
-		if len(rows) > 0 && len(r.Sent) > 0 && !slices.ContainsFunc(rows, func(x row) bool {
+		if len(rows) > 0 && r.Exists && !slices.ContainsFunc(rows, func(x row) bool {
 			_, ok := traffic.FindRoute([]traffic.Route{r}, x.host, x.path)
 			return ok
 		}) {
