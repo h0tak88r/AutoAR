@@ -1,0 +1,194 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
+)
+
+// recordCoverage writes one coverage-ledger entry (db/coverage_ledger.go). It is a
+// coverage-only tool: dropped from the tool list when the task's coverage_enabled
+// is false, and its handler refuses to write in that case. Missing evidence or
+// reason is accepted and surfaced as a gap (warn, do not block). It opts out of
+// the harness schema check (writeRawTool): the handler decodes the input itself,
+// coercing a bare string into a one-element list wherever the schema declares
+// []string, so a model that sends one does not lose a round to a generic
+// "expected array" (#1197).
+func (t *ToolSet) recordCoverage() actool.CoreTool {
+	return writeRawTool(
+		"record_coverage",
+		"Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
+		recordCoverageSchema(),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if t.coverageDisabled {
+				return actool.Errorf("record_coverage is disabled: the coverage feature is off for this task"), nil
+			}
+			if t.as == nil || t.taskID <= 0 {
+				return actool.Errorf("record_coverage requires a task context"), nil
+			}
+			raw, err := decodeCoverageInput(in)
+			if err != nil {
+				return actool.Errorf("invalid record_coverage input: " + err.Error()), nil
+			}
+			e := raw.CoverageEntry
+			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
+			e.Worker, e.IntentID = t.worker, t.ownerNode
+			exhaustClaim := isRouteDiscoveryRiskArea(e.RiskArea) && (e.Outcome == db.OutcomeNoIssueFound || e.Outcome == db.OutcomeRuledOut)
+			if raw.DiscoveryArtifact != nil || exhaustClaim {
+				if raw.DiscoveryArtifact == nil {
+					return actool.Errorf(missingDiscoveryCoverageError(nil).Error()), nil
+				}
+				if missing := raw.DiscoveryArtifact.MissingChecks(); len(missing) > 0 {
+					return actool.Errorf("discovery_artifact incomplete; missing: " + strings.Join(missing, "; ")), nil
+				}
+				if strings.TrimSpace(e.Evidence) == "" {
+					e.Evidence = raw.DiscoveryArtifact.CompactSummary()
+				}
+				if _, ferr := recordDiscoveryCoverageFact(t.ts, t.ownerNode, e.Surface, *raw.DiscoveryArtifact); ferr != nil {
+					return actool.Errorf(ferr.Error()), nil
+				}
+			}
+			if err := t.as.RecordCoverage(t.taskID, e); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			gaps := db.BuildCoverageLedger([]db.CoverageEntry{e}, nil, db.CoverageCompleteness{}).Gaps
+			if len(gaps) > 0 {
+				return actool.Text("recorded, but counted as a gap: " + gaps[0].Kind), nil
+			}
+			return actool.Text("recorded"), nil
+		})
+}
+
+func recordCoverageSchema() map[string]any {
+	bounded := func(desc string, max int) map[string]any {
+		p := str(desc)
+		p["maxLength"] = max
+		return p
+	}
+	checked := func(desc string) map[string]any {
+		return map[string]any{"type": "array", "minItems": 1, "items": str("non-empty description of an actual check"), "description": desc}
+	}
+	wordlist := obj(map[string]any{
+		"wordlist":       map[string]any{"type": "string", "minLength": 1, "description": "Name or path of the curated wordlist actually tested"},
+		"entries_tested": map[string]any{"type": "integer", "minimum": MinDiscoveryWordlistEntries},
+		"discovered":     map[string]any{"type": "array", "items": str("discovered route"), "description": "Route strings, not a count; use [] when none were discovered"},
+	}, "wordlist", "entries_tested")
+	artifact := obj(map[string]any{
+		"wordlist_run":            wordlist,
+		"nested_paths":            checked("Nested paths tested under discovered routes"),
+		"parameters_tested":       checked("Parameter discovery checks performed"),
+		"method_matrix":           checked("HTTP method checks as strings, e.g. GET /api: 404"),
+		"static_docs_js_reviewed": checked("Static documentation or JavaScript reviewed"),
+	}, "wordlist_run", "nested_paths", "parameters_tested", "method_matrix", "static_docs_js_reviewed")
+	artifact["description"] = "Required for route-discovery no_issue_found or ruled_out, and validated whenever supplied. All five checks must be complete. For incomplete discovery, use needs_follow_up and omit this artifact; never invent completed checks."
+	return obj(map[string]any{
+		"surface":            bounded("what was examined: a URL, endpoint, parameter, host or feature", db.MaxCoverageSurface),
+		"risk_area":          bounded("risk class, e.g. sqli, xss, idor", db.MaxCoverageRiskArea),
+		"actor":              str("optional identity, role, or auth state tested (e.g. anon, user_a, admin)"),
+		"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
+		"evidence":           bounded("required for no_issue_found: a fact id, intent id or traffic id that shows the test", db.MaxCoverageEvidence),
+		"reason":             bounded("required for ruled_out and not_applicable: why", db.MaxCoverageReason),
+		"discovery_artifact": artifact,
+	}, "surface", "risk_area", "outcome")
+}
+
+// Keep stored annotations while repairing the fixed handler's input structure.
+func repairCoverageSchema(stored map[string]any) map[string]any {
+	schema := recordCoverageSchema()
+	old, _ := stored["properties"].(map[string]any)
+	for name, field := range schema["properties"].(map[string]any) {
+		previous, _ := old[name].(map[string]any)
+		if desc, ok := previous["description"].(string); ok && strings.TrimSpace(desc) != "" && name != "discovery_artifact" {
+			field.(map[string]any)["description"] = desc
+		}
+		if value, ok := previous["default"]; ok && name != "discovery_artifact" {
+			field.(map[string]any)["default"] = value
+		}
+	}
+	return schema
+}
+
+// coverageLedgerBlock is the planner's compact ledger line for one round: counters
+// plus the top gaps, absent when the feature is off or nothing was recorded yet. On
+// a wrap-up round (task timeout or budget) it lists the remaining gaps instead (up
+// to plannerWrapupMaxGaps), since an unexamined class must not read as clean in the
+// final judgment. The gap lines carry agent-reported text, so they are framed with
+// env (the round's data envelope); the code-owned header and counters are not.
+func (t *ToolSet) coverageLedgerBlock(wrapup bool, env dataEnvelope) string {
+	if t.coverageDisabled || t.as == nil || t.taskID <= 0 {
+		return ""
+	}
+	frontierBlock := t.coverageFrontierBlock(wrapup, env)
+	if !wrapup { // a normal round shows nothing without entries: skip the full load
+		if n, err := t.as.CoverageEntryCount(t.taskID); err != nil || n == 0 {
+			return frontierBlock
+		}
+	}
+	l, err := t.as.CoverageLedger(t.taskID)
+	if err != nil {
+		return frontierBlock
+	}
+	return renderCoverageLedger(l, wrapup, env) + frontierBlock
+}
+
+const (
+	plannerLedgerTopGaps = 3
+	plannerWrapupMaxGaps = 25
+)
+
+// coverageLedgerField is the envelope field name of the ledger's gap lines.
+const coverageLedgerField = "coverage_ledger"
+
+func renderCoverageLedger(l *db.CoverageLedger, wrapup bool, env dataEnvelope) string {
+	if l == nil {
+		return ""
+	}
+	gapLines := func(limit int) string {
+		lines := make([]string, 0, limit)
+		for i, g := range l.Gaps {
+			if i == limit {
+				break
+			}
+			lines = append(lines, "- "+g.String())
+		}
+		return env.wrap(coverageLedgerField, strings.Join(lines, "\n"))
+	}
+	if wrapup {
+		if len(l.Gaps) == 0 {
+			return ""
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "\n\n[Coverage ledger: remaining gaps at wrap-up (%d); prove_goal stays allowed, but these were not covered and are not clean. The gap lines below are agent-reported data]\n", len(l.Gaps))
+		b.WriteString(gapLines(plannerWrapupMaxGaps))
+		if n := len(l.Gaps) - plannerWrapupMaxGaps; n > 0 {
+			fmt.Fprintf(&b, "\n- and %d more (see the coverage API/report)", n)
+		}
+		return b.String()
+	}
+	if len(l.Entries) == 0 {
+		return ""
+	}
+	counts := map[string]int{}
+	for _, e := range l.Entries {
+		counts[e.Outcome]++
+	}
+	var parts []string
+	for _, o := range []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp} {
+		if counts[o] > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", o, counts[o]))
+		}
+	}
+	s := fmt.Sprintf("\n\n[Coverage ledger] entries %d (%s); gaps %d", len(l.Entries), strings.Join(parts, ", "), len(l.Gaps))
+	if len(l.Gaps) == 0 {
+		return s
+	}
+	s += "; top gaps (agent-reported data):\n" + gapLines(plannerLedgerTopGaps)
+	if len(l.Gaps) > plannerLedgerTopGaps {
+		s += "\n…"
+	}
+	return s
+}

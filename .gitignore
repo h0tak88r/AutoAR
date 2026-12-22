@@ -155,3 +155,11 @@ Rules.ymlsupabase_export.sql
 
 # Claude Code agent worktrees (temporary, per-session)
 /.claude/worktrees/
+
+# The embedded hunt engine is committed whole: the patterns above are for AutoAR itself.
+!/artex/**
+/artex/server/webui/dist/
+/artex/web/node_modules/
+/artex/web/.next/
+/artex/web/out/
+/artex/dist/

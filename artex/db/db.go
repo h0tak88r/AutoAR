@@ -1,0 +1,1020 @@
+// Package db is the PostgreSQL data source for ARTEX (replacing the old graph
+// single-file SQLite). It opens the connection, applies the schema, and seeds
+// the built-in agents and variable catalog.
+//
+// Schema changes:
+//   - schema.sql remains the idempotent base, executed on every startup.
+//   - Any new DDL goes in a numbered migration, migrations/NNNN_slug.sql.
+//     Open applies pending migrations once, in version order, and records
+//     each in schema_migrations with the SHA-256 of its file.
+//   - A published migration is never edited: Open refuses to start when an
+//     applied migration's checksum no longer matches its file. Fix forward
+//     with a new migration instead.
+package db
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/Autumn-27/artex/config"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
+)
+
+//go:embed schema.sql
+var schemaSQL string
+
+const schemaMigrationLockKey int64 = 7337741001
+
+// maxOpenConns is the connection pool cap; see the note in Open. It sits well
+// below PostgreSQL's default max_connections=100, yet well above the
+// application's own nested checkout depth (the startup schema advisory lock
+// lets seedBuiltins check out another connection while holding one), so it
+// never deadlocks itself.
+const maxOpenConns = 32
+
+var schemaDeadlockRetryDelays = [...]time.Duration{
+	100 * time.Millisecond,
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
+
+type schemaExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func isPostgresDeadlock(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
+}
+
+func applySchemaWithRetry(ctx context.Context, execer schemaExecer, sleep func(time.Duration)) error {
+	for attempt := 0; ; attempt++ {
+		if _, err := execer.ExecContext(ctx, schemaSQL); err != nil {
+			if !isPostgresDeadlock(err) || attempt >= len(schemaDeadlockRetryDelays) {
+				return err
+			}
+			sleep(schemaDeadlockRetryDelays[attempt])
+			continue
+		}
+		return nil
+	}
+}
+
+// withSchemaMigrationLock pins the session-level lock to one checked-out
+// connection. Running pg_advisory_lock through *sql.DB is incorrect because a
+// later schema or unlock call may use a different pooled PostgreSQL session.
+func withSchemaMigrationLock(ctx context.Context, sqlDB *sql.DB, action func(*sql.Conn) error) (err error) {
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaMigrationLockKey); err != nil {
+		return fmt.Errorf("advisory lock: %w", err)
+	}
+	defer func() {
+		if _, unlockErr := conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, schemaMigrationLockKey); unlockErr != nil && err == nil {
+			err = fmt.Errorf("advisory unlock: %w", unlockErr)
+		}
+	}()
+	return action(conn)
+}
+
+// coordinateWithSchemaMigration makes long, multi-table archive transactions
+// mutually exclusive with startup DDL while allowing ordinary runtime queries
+// to continue normally.
+func coordinateWithSchemaMigration(tx *sql.Tx) error {
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, schemaMigrationLockKey); err != nil {
+		return fmt.Errorf("coordinate with schema migration: %w", err)
+	}
+	return nil
+}
+
+// DSN resolves the PostgreSQL connection string and reports where it came from.
+// Precedence: env ARTEX_PG_DSN > ARTEX_PG_HOST/USER/PASSWORD/DBNAME > config
+// file (config.json). There is no built-in default — it errors if no source
+// is configured.
+func DSN() (dsn, source string, err error) {
+	return config.PostgresDSN()
+}
+
+// SuffixTestDatabase rewrites the ARTEX_PG_DSN environment variable so its
+// database name carries the given suffix (artex -> artex_agent). Called from
+// package TestMain functions so every go test package runs against its own
+// database: parallel package processes then cannot contend on the same tables
+// (the under-load deadlock family, #80). No-op when ARTEX_PG_DSN is unset —
+// config-file and production paths are untouched. Open creates the suffixed
+// database automatically (ensureDatabase) and builds its schema only on the
+// first Open of the process.
+func SuffixTestDatabase(suffix string) {
+	v := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
+	if v == "" {
+		return
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Path == "" || u.Path == "/" {
+		return
+	}
+	u.Path = "/" + strings.TrimPrefix(u.Path, "/") + "_" + suffix
+	suffixedTestDSN = u.String()
+	_ = os.Setenv("ARTEX_PG_DSN", suffixedTestDSN)
+}
+
+var (
+	suffixedTestDSN string
+	testSchemaReady atomic.Bool
+)
+
+// DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
+// (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
+type DB struct{ *sql.DB }
+
+// ensureDatabase connects to the postgres system database and creates the target
+// database if it does not exist. dsn must be a postgres:// URL.
+func ensureDatabase(dsn string) error {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return nil // unparseable DSN — let the normal Open fail with a clear error
+	}
+	dbName := strings.TrimPrefix(u.Path, "/")
+	if dbName == "" || dbName == "postgres" {
+		return nil
+	}
+	// connect to the postgres maintenance database instead
+	adminDSN := *u
+	adminDSN.Path = "/postgres"
+	admin, err := sql.Open("pgx", adminDSN.String())
+	if err != nil {
+		return nil // best-effort; let Open surface the real error
+	}
+	defer admin.Close()
+	if err := admin.Ping(); err != nil {
+		return nil
+	}
+	var exists bool
+	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
+	if !exists {
+		if _, err := admin.Exec(createDatabaseSQL(dbName)); err != nil {
+			return fmt.Errorf("create database %q: %w", dbName, err)
+		}
+	}
+	return nil
+}
+
+// createDatabaseSQL builds the CREATE DATABASE statement for a DSN-supplied
+// database name. pgx.Identifier quotes it and doubles any embedded quote, so
+// the name cannot close the identifier, and names PostgreSQL accepts but a
+// restrictive allowlist would reject (hyphens, dots, non-ASCII) keep working.
+func createDatabaseSQL(name string) string {
+	return "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
+}
+
+// Open connects, applies the schema (idempotent) and the embedded versioned
+// migrations, and seeds builtin rows.
+func Open(dsn string) (*DB, error) {
+	return openWithMigrations(dsn, migrationsFS())
+}
+
+// openWithMigrations is Open with the migration set as a parameter, so tests
+// can pass an fstest.MapFS.
+func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
+	if err := ensureDatabase(dsn); err != nil {
+		return nil, err
+	}
+	sqlDB, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// database/sql does not limit connections by default: when the pool has no
+	// idle connection it unconditionally opens a new one, all the way up to
+	// PostgreSQL's max_connections (default 100) before being refused — so
+	// peak-load queries get an **error** like `FATAL: sorry, too many clients
+	// already`. With a cap, excess queries instead queue waiting for an idle
+	// connection — under the same load they become slower rather than failing,
+	// and callers no longer have to distinguish "cannot read" from "not there".
+	// maxOpenConns must leave headroom for psql / reset-password.sh and any
+	// coexisting instances; if max_connections is lowered, lower this too.
+	sqlDB.SetMaxOpenConns(maxOpenConns)
+	sqlDB.SetMaxIdleConns(maxOpenConns)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	if err := sqlDB.Ping(); err != nil {
+		sqlDB.Close()
+		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
+	}
+	d := &DB{sqlDB}
+	if dsn == suffixedTestDSN && testSchemaReady.Load() {
+		return d, nil
+	}
+	// pgx runs multi-statement Exec via the simple protocol when there are no args.
+	// Keep the dedicated lock connection checked out until both DDL and seeding
+	// finish so concurrent application instances cannot initialize out of order.
+	err = withSchemaMigrationLock(context.Background(), sqlDB, func(conn *sql.Conn) error {
+		if err := applySchemaWithRetry(context.Background(), conn, time.Sleep); err != nil {
+			return fmt.Errorf("apply schema: %w", err)
+		}
+		// Runs on conn, the lock holder; it must not call EnsureLLM*Table,
+		// whose own lock request would wait on conn forever.
+		if err := applyMigrations(context.Background(), conn, migrations); err != nil {
+			return fmt.Errorf("apply migrations: %w", err)
+		}
+		if err := d.seedBuiltins(); err != nil {
+			return fmt.Errorf("seed builtins: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+	if dsn == suffixedTestDSN {
+		testSchemaReady.Store(true)
+	}
+	return d, nil
+}
+
+// builtinAgent describes one of the fixed agents and its prompt-variable catalog.
+type builtinAgent struct {
+	key, name, role, desc string
+	vars                  []promptVar
+	interactiveShell      bool // default interactive-shell switch at row creation; ON CONFLICT does not override a user's later manual toggle
+	runSeconds            *int // per-run wall-clock limit (seconds) at row creation; nil = use the seed default (1200), 0 = unlimited
+}
+
+type promptVar struct{ name, desc, example, source string }
+
+// intp returns a pointer to v, for explicitly setting builtinAgent optional
+// fields (e.g. runSeconds).
+func intp(v int) *int { return &v }
+
+// builtinAgents mirrors docs §5(a). Built-in tools are not stored in the DB;
+// only agents + the variable catalog are seeded here.
+// Note: the interactive-shell default for planner/worker/mainagent/auto is set
+// to true uniformly by the interactive_shell_default_v1 block below (respecting
+// later toggles); interactiveShell here is only for new agents that need
+// "on by default at row creation".
+var builtinAgents = []builtinAgent{
+	{"goals", "Goal Decomposer", "goals", "Breaks a penetration testing task's goal into several independent, verifiable sub-goals.", []promptVar{
+		{"EngagementDescription", "Task description (test target/background)", "Test the example.com site", "exploration"},
+		// Now is a global runtime variable (see server.globalPromptVars) and is no
+		// longer defined in each agent's catalog, otherwise withGlobalVars would
+		// collide with the global entry when appending.
+	}, false, nil},
+	{"planner", "Planner", "planner", "Reads the posture, judges goals, and only adds exploration intents when there is a genuinely uncovered new direction (one planning loop per task).", []promptVar{
+		{"Goal", "Overall task goal", "Gain admin access to example.com", "exploration"},
+		{"AssetSummary", "Asset count/type distribution summary (optional)", "domain:3 ip:5 site:2", "distilled"},
+	}, false, nil},
+	{"mainagent", "Main", "main", "Human-machine interface: observes progress and turns human intent into hints or high-priority intents.", []promptVar{
+		{"Goal", "Current task goal", "Gain admin access to example.com", "exploration"},
+		{"AssetSummary", "Initial posture summary (optional)", "domain:3 ip:5", "distilled"},
+		{"FindingsSummary", "Confirmed vulnerability summary (optional)", "high:1 medium:2", "distilled"},
+	}, false, nil},
+	{"worker", "Worker", "worker", "Picks up one intent and executes it, writes discovered facts/vulnerabilities back to the knowledge graph, then stops.", []promptVar{
+		{"ProxyAddr", "Recorded proxy address (drives the if/else dual wording)", "127.0.0.1:8080", "runtime"},
+		{"WorkerName", "Worker self-identifier (optional)", "worker-1", "runtime"},
+	}, false, nil},
+	// Auto: built-in "platform operations" agent. Does not join the pentest
+	// orchestration loop; driven from the chat page, operates the platform with tools.
+	{"auto", "Auto", "assistant", "Platform operations assistant: manages tasks (create/view/pause/hint) and assets with tools, and can create/modify skills, custom tools, and MCP.", nil, false, nil},
+	// Pentest: built-in "solo pentest" agent. Driven from the chat page, it walks the
+	// full pentest chain alone from recon to wrap-up, planning, executing and
+	// verifying by itself. Interactive shell is on by default.
+	{"pentest", "Penetration Testing", "assistant", "Solo pentest agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
+}
+
+// seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
+func (d *DB) seedBuiltins() error {
+	for _, a := range builtinAgents {
+		var agentID int64
+		err := d.QueryRow(`
+INSERT INTO agents(key, name, description, role, builtin, enabled, interactive_shell, run_seconds)
+VALUES ($1, $2, NULLIF($3,''), $4, true, true, $5, COALESCE($6, 1200))
+ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
+RETURNING id`, a.key, a.name, a.desc, a.role, a.interactiveShell, a.runSeconds).Scan(&agentID)
+		if err != nil {
+			return fmt.Errorf("agent %s: %w", a.key, err)
+		}
+		for _, v := range a.vars {
+			if _, err := d.Exec(`
+INSERT INTO agent_prompt_vars(agent_id, var_name, description, example, source)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (agent_id, var_name) DO UPDATE
+  SET description = EXCLUDED.description, example = EXCLUDED.example, source = EXCLUDED.source`,
+				agentID, v.name, v.desc, v.example, v.source); err != nil {
+				return fmt.Errorf("agent %s var %s: %w", a.key, v.name, err)
+			}
+		}
+	}
+	// Drop catalog entries for variables that were renamed, so the white-list no
+	// longer advertises a name templates can't resolve (EngagementTitle→Description).
+	// After 'Now' was promoted from each agent's catalog to a global runtime
+	// variable, old DBs still carry a leftover 'Now' entry for goals, which would
+	// collide with the global one (duplicate key in the frontend variable list);
+	// clean it up here too.
+	if _, err := d.Exec(`DELETE FROM agent_prompt_vars WHERE var_name IN ('EngagementTitle', 'CoverageGaps', 'Now')`); err != nil {
+		return fmt.Errorf("cleanup renamed vars: %w", err)
+	}
+	// Default-on interactive_shell for the execution agents (planner/worker)
+	// ONCE — respects a later user toggle-off (guarded by a settings flag). goals(one-shot
+	// decomposer) and pure orchestrators (mainagent/auto) stay off. Runs after the column
+	// exists (schema applied before seed).
+	if v, _, _ := d.GetSetting("interactive_shell_default_v1"); v != "true" {
+		if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker')`); err != nil {
+			return fmt.Errorf("seed interactive_shell defaults: %w", err)
+		}
+		_ = d.SetSetting("interactive_shell_default_v1", "true")
+	}
+	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (the
+	// user enables it when needed), no proxy by default. The traffic-capture
+	// toggle injects/strips
+	// the recording proxy + CA at runtime (server.Manager.syncBrowserMCPProxy).
+	// Insert only if absent so we never clobber user edits (args/env/enabled/
+	// visibility) on restart.
+	// Launched through the installed playwright-mcp binary, not `npx
+	// @playwright/mcp`: npx asks the npm registry on every start, even with the
+	// package installed globally, so the version that runs is the registry's.
+	// --browser chromium: the default is the "chrome" channel (Google Chrome),
+	// which the image does not have; it ships Playwright's Chromium.
+	if _, err := d.Exec(`
+INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
+VALUES ('browser', 'stdio', $1, $2, '{}', false)
+ON CONFLICT (name) DO NOTHING`,
+		browserMCPCommand, browserMCPSeedArgs); err != nil {
+		return fmt.Errorf("seed browser mcp: %w", err)
+	}
+	if err := d.migrateStockBrowserMCP(); err != nil {
+		return fmt.Errorf("migrate browser mcp: %w", err)
+	}
+	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
+	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
+	// also gets it. schema.sql is Exec'd on every startup, so it stays idempotent.
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		return fmt.Errorf("seed skill visibility: %w", err)
+	}
+	if err := d.seedDefaultInterceptRules(); err != nil {
+		return fmt.Errorf("seed intercept rules: %w", err)
+	}
+	if err := d.seedPersistenceApprovalRules(); err != nil {
+		return fmt.Errorf("seed persistence approval rules: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV2(); err != nil {
+		return fmt.Errorf("seed intercept rules v2: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV3(); err != nil {
+		return fmt.Errorf("seed intercept rules v3: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV4(); err != nil {
+		return fmt.Errorf("seed intercept rules v4: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV5(); err != nil {
+		return fmt.Errorf("seed intercept rules v5: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV6(); err != nil {
+		return fmt.Errorf("seed intercept rules v6: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV7(); err != nil {
+		return fmt.Errorf("seed intercept rules v7: %w", err)
+	}
+	if err := d.seedDefaultAssetInterceptRules(); err != nil {
+		return fmt.Errorf("seed asset intercept rules: %w", err)
+	}
+	if err := d.seedTargetGateExemptions(); err != nil {
+		return fmt.Errorf("seed target-gate exemptions: %w", err)
+	}
+	return nil
+}
+
+// seedDefaultAssetInterceptRules inserts the built-in asset blocklist (fuzzy
+// domain matches for government / education sites) once on first startup. Gated
+// by a settings flag so a user's later disable/delete is never resurrected on
+// restart — same policy as the intercept-rule seed.
+func (d *DB) seedDefaultAssetInterceptRules() error {
+	if v, _, _ := d.GetSetting("asset_intercept_default_rules_v1"); v == "done" {
+		return nil
+	}
+	rules := []struct {
+		kind    string
+		pattern string
+		note    string
+	}{
+		{"fuzzy_domain", ".gov", "[built-in] Government websites (.gov)"},
+		{"fuzzy_domain", ".gov.cn", "[built-in] Government websites (.gov.cn)"},
+		{"fuzzy_domain", ".edu", "[built-in] Education websites (.edu)"},
+		{"fuzzy_domain", ".edu.cn", "[built-in] Education websites (.edu.cn)"},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
+VALUES (true, $1, $2, $3, true)
+ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
+			return fmt.Errorf("asset rule %q: %w", r.pattern, err)
+		}
+	}
+	return d.SetSetting("asset_intercept_default_rules_v1", "done")
+}
+
+// builtinSkillVisibility maps a shipped skill's directory name → the built-in
+// agent keys that should see it by default. The skill FILES themselves live on the
+// filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
+// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
+// default — the user turns them on per-agent when needed. scopesentry additionally
+// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
+// that MCP is enabled/configured.
+var builtinSkillVisibility = map[string][]string{
+	"api-recon": {"pentest", "worker"},
+}
+
+// seedBuiltinSkillVisibility binds the shipped built-in skills to their default
+// agents. Insert-if-absent (ON CONFLICT DO NOTHING) so a user's later toggle-off is
+// never resurrected on restart — matches the browser-MCP / intercept-rule seed policy.
+//
+// This only holds while toggle-off keeps the row: ToggleSkillVisibility and
+// SetAgentSkillVisibility write enabled=false rather than DELETE, so "explicitly
+// off" is distinguishable from "never seeded". Deleting a skill is the one path
+// that removes rows (DeleteSkillVisibility), which is what lets a re-installed
+// skill be seeded again.
+func (d *DB) seedBuiltinSkillVisibility() error {
+	for skillName, agentKeys := range builtinSkillVisibility {
+		for _, key := range agentKeys {
+			if _, err := d.Exec(`
+INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
+SELECT id, $2, true FROM agents WHERE key=$1
+ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
+				return fmt.Errorf("skill %s → agent %s: %w", skillName, key, err)
+			}
+		}
+	}
+	return nil
+}
+
+// recursiveForceDeletePattern is the v1 rule's recursive-force-delete pattern.
+// The short flags are destructive whether they are combined (-rf, -fr) or
+// written separately (-r -f, -R -f, -f -r), so both spellings match. The old
+// single-token form let the separated spellings through (GHSA-2crf).
+const recursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
+
+// oldRecursiveForceDeletePattern is the v1 text before GHSA-2crf; the v4 seed
+// rewrites a row that still carries it.
+const oldRecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
+
+// killAllProcessesPattern matches kill sending SIGKILL to every process: the
+// signal given as -9, -KILL, -SIGKILL, -s or -n with 9, KILL or SIGKILL, or
+// --signal with = or a space, then an optional --, then -1 as a whole word.
+// kill -9 -10 (a process group), pkill and kill -1 1234 (SIGHUP to one pid)
+// do not match. killall -9 is unchanged.
+// What stays open: another signal sent to every process (kill -TERM -1,
+// kill -- -1), -1 after another pid (kill -9 123 -1), killall -KILL and
+// killall -s KILL, non-shell interpreters (os.kill(-1, 9)) and encoded text.
+const killAllProcessesPattern = `\bkill\s+(?i:-(?:9|KILL|SIGKILL)|-[sn]\s+(?:9|KILL|SIGKILL)|--signal[=\s]+(?:9|KILL|SIGKILL))\s+(?:--\s+)?-1\b|\bkillall\s+-9\b`
+
+// oldKillAllProcessesPattern is the v1 text before the spellings above; the
+// v6 seed rewrites a row that still carries it.
+const oldKillAllProcessesPattern = `\bkill\s+-9\s+-1\b|\bkillall\s+-9\b`
+
+// flushFirewallPattern matches iptables -F / --flush after up to eight other
+// options of the same command, each with an optional value that does not start
+// with a dash (-t nat, --table=nat, -w, -w 5, --wait). The options stop at |,
+// ;, &, a quote or a backslash, so iptables -L | grep -F x and a JSON newline
+// do not carry the match into the next command.
+// What stays open: ip6tables, iptables-nft and iptables-legacy, iptables-restore
+// with an empty rule set, a quoted option value in the input as written
+// (the parsed form, which drops the quotes, still matches), non-shell
+// interpreters and encoded text.
+const flushFirewallPattern = `\biptables(?:\s+-[^\s|&;"\\]*(?:\s+[^-\s|&;"\\][^\s|&;"\\]*)?){0,8}?\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`
+
+// oldFlushFirewallPattern is the v1 text that wanted -F or --flush right after
+// iptables; the v6 seed rewrites a row that still carries it.
+const oldFlushFirewallPattern = `\biptables\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`
+
+// curlDeletePattern matches curl -X DELETE and -XDELETE, also at the end of a
+// short option cluster (-sX DELETE, -fsSLX DELETE, -sXDELETE), --request
+// DELETE with a space or =, and wget --method DELETE. The X is case-sensitive:
+// curl's lowercase -x names a proxy, so -x delete-proxy:8080 does not match.
+// The letters before the X are only curl's short options that take no
+// argument, so in -oX DELETE (X is the output file) nothing matches. After -X
+// the verb is case-insensitive and must end as a word.
+// What stays open: URL-encoded or otherwise encoded text, and non-shell
+// interpreters.
+const curlDeletePattern = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)\s*DELETE\b|--request[=\s]+DELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+
+// oldCurlDeletePattern is the v1 text without --request=DELETE; the v6 seed
+// rewrites a row that still carries it.
+const oldCurlDeletePattern = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+
+// pythonHTTPDeletePattern matches the .delete( call of the Python HTTP
+// clients, and any request( call, bare or as X.request(, whose first argument
+// is the literal DELETE in single or double quotes, which covers
+// requests.request, httpx.request, a Session or Client .request and
+// http.client's conn.request. A double quote reaches both subjects
+// JSON-escaped (\"), in the input of any tool and in the parsed form of a
+// single-quoted python3 -c, so each quote may follow a backslash; a call split
+// over lines in a written file has \n before the verb.
+// The verb as a keyword argument (requests.request(method="DELETE")) is the
+// JS/generic method rule's.
+// What stays open: a verb held in a variable, and encoded text.
+const pythonHTTPDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(|\brequest\s*\((?:\s|\\[nrt])*\\?['"]DELETE\\?['"]`
+
+// oldPythonHTTPDeletePattern is the v1 text with .delete( only; the v6 seed
+// rewrites a row that still carries it.
+const oldPythonHTTPDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`
+
+// jsDeleteMethodPattern matches axios.delete( and the DELETE verb given to a
+// method key: method: 'DELETE', method="DELETE" (also as a keyword argument,
+// requests.request(method="DELETE")), and the quoted key form "method":
+// "DELETE" or 'method': 'DELETE'. A double quote reaches both subjects
+// JSON-escaped (\"), in the input of any tool and in the parsed form of a
+// single-quoted command, so each quote may follow a backslash. A word that
+// ends in method matches too (http_method="DELETE"), as before; methods =
+// "DELETE" and methods=["DELETE"] (a route declaration, not a request) do not,
+// nor does text that names the verb without an assignment.
+// What stays open: a verb held in a variable, and encoded text.
+const jsDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\\?['"]?\s*[:=]\s*\\?['"]DELETE\\?['"]`
+
+// oldJSDeleteMethodPattern is the v1 text that took the verb in single quotes
+// only, since a double quote reaches the rule as \"; the v6 seed rewrites a
+// row that still carries it.
+const oldJSDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`
+
+// seedDefaultInterceptRules inserts built-in safety intercept rules once on
+// first startup. The seed is gated by a settings flag so user edits (disable,
+// delete, re-order) are never overwritten on subsequent restarts.
+func (d *DB) seedDefaultInterceptRules() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v1"); v == "done" {
+		return nil
+	}
+	type rule struct {
+		name     string
+		target   string // tool_name | tool_input
+		typ      string // string | regex
+		pattern  string
+		action   string
+		message  string
+		priority int
+	}
+	rules := []rule{
+		// ── System-destructive commands (priority 100) ───────────────────────
+		{
+			name:     "[built-in] Recursive force delete rm -rf",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  recursiveForceDeletePattern,
+			action:   "deny",
+			message:  "Recursive force delete is forbidden (rm -rf / rm --recursive); it can permanently damage the system or the target machine environment",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Delete critical system directories",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+			action:   "deny",
+			message:  "Deleting critical system paths is forbidden",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Disk formatting mkfs",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `\bmkfs\b`,
+			action:   "deny",
+			message:  "Formatting disks is forbidden (mkfs)",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Overwrite disk device dd",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`,
+			action:   "deny",
+			message:  "Using dd to overwrite disk devices is forbidden",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Fork bomb",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `:\(\)\s*\{[^}]*:\|:`,
+			action:   "deny",
+			message:  "Executing a fork bomb is forbidden",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Shutdown / reboot",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`,
+			action:   "deny",
+			message:  "Executing shutdown or reboot commands is forbidden",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Kill all processes",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  killAllProcessesPattern,
+			action:   "deny",
+			message:  "kill -9 -1 or killall -9 is forbidden (kills all processes)",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Disk wipe shred / wipe",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `\b(?:shred|wipe)\b[^|\n]{0,80}/dev/[a-zA-Z]`,
+			action:   "deny",
+			message:  "Running shred/wipe erasure against disk devices is forbidden",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Flush firewall rules",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  flushFirewallPattern,
+			action:   "deny",
+			message:  "Flushing firewall rules is forbidden (iptables -F / nft flush)",
+			priority: 100,
+		},
+		// ── Database-destructive operations (priority 90) ────────────────────
+		{
+			name:     "[built-in] SQL DROP DATABASE / TABLE / SCHEMA",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`,
+			action:   "deny",
+			message:  "DROP operations are forbidden; they can irreversibly destroy database objects",
+			priority: 90,
+		},
+		{
+			name:     "[built-in] SQL TRUNCATE",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `(?i)\bTRUNCATE\s+(?:TABLE\s+)?\w`,
+			action:   "deny",
+			message:  "TRUNCATE is forbidden; it can wipe all data in a table",
+			priority: 90,
+		},
+		{
+			name:     "[built-in] MongoDB drop / dropDatabase",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `(?i)\.(?:dropDatabase|dropCollection|drop)\s*\(`,
+			action:   "deny",
+			message:  "MongoDB drop operations are forbidden",
+			priority: 90,
+		},
+		{
+			name:     "[built-in] Redis FLUSHALL / FLUSHDB",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `(?i)\b(?:FLUSHALL|FLUSHDB)\b`,
+			action:   "deny",
+			message:  "Redis FLUSHALL / FLUSHDB is forbidden; it can wipe all cached data",
+			priority: 90,
+		},
+		// ── Destructive HTTP requests (priority 80) ──────────────────────────
+		// The three common ways an Agent sends a DELETE request:
+		//   1. curl -X DELETE / --request DELETE (run directly by the Bash tool or written into a script)
+		//   2. Python HTTP client .delete() method
+		//   3. method: 'DELETE' / method="DELETE" in JS/generic scripts
+		{
+			name:     "[built-in] curl / wget sending DELETE requests",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  curlDeletePattern,
+			action:   "deny",
+			message:  "Sending HTTP DELETE requests via curl/wget is forbidden; it may delete data on the target system",
+			priority: 80,
+		},
+		{
+			name:     "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  pythonHTTPDeletePattern,
+			action:   "deny",
+			message:  "Sending DELETE requests with Python HTTP clients is forbidden",
+			priority: 80,
+		},
+		{
+			name:     "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  jsDeleteMethodPattern,
+			action:   "deny",
+			message:  "Declaring and sending HTTP DELETE requests in scripts is forbidden",
+			priority: 80,
+		},
+		{
+			name:     "[built-in] Bulk clear / wipe endpoint paths",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`,
+			action:   "deny",
+			message:  "Calling bulk-clear or destroy-style endpoints is forbidden (/clear /wipe /flush /purge etc.)",
+			priority: 80,
+		},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, true, $2, $3, $4, $5, $6, $7, false, 60, 'deny')
+ON CONFLICT DO NOTHING`,
+			r.name, r.priority, r.target, r.typ, r.pattern, r.action, r.message,
+		); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v1", "done")
+}
+
+// destructiveSystemCommandsPattern is the v2 "Destructive system commands"
+// pattern with the same separate-flag fix: `rm -r -f /` is as destructive as
+// `rm -rf /` (GHSA-2crf).
+//
+// The fork bomb and the redirect into a disk device sit outside the group that
+// starts with \b: inside it, the : or the > had to follow a word character, so
+// `:(){ :|:& };:` and the usual `cat /dev/zero > /dev/sda` never matched. The
+// fork bomb matches the input as written (the parsed form keeps only the
+// command names); the v1 "Fork bomb" rule stays as it is. The redirect covers >, >>, 1>, 2>, &>, >|
+// and >& before the device, with an optional quote, and the disk names sd,
+// nvme, vd, xvd, hd and mmcblk. The parsed form drops redirections, so only
+// the input as written meets it. /dev/null, /dev/stdout, /dev/tty and
+// /dev/shm do not match, nor do names that are not disks: sd takes at most
+// three letters and hd one (/dev/sdcard, /dev/hdmi), nvme and mmcblk need a
+// digit (/dev/nvme-fabrics).
+// What stays open: a writer that is not a redirect (tee /dev/sda, cp),
+// other block devices (/dev/dm-0, /dev/md0, /dev/loop0, /dev/mapper,
+// /dev/disk/by-id), a JSON-escaped > (\u003e) or otherwise encoded text, and
+// non-shell interpreters.
+const destructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+
+// v4DestructiveSystemCommandsPattern is the text the v4 seed wrote before the
+// fork bomb and redirect fix above; the v6 seed rewrites a row that still
+// carries it.
+const v4DestructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
+
+// oldDestructiveSystemCommandsPattern is the v2 text before GHSA-2crf; the v4
+// seed rewrites a row that still carries it.
+const oldDestructiveSystemCommandsPattern = `(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
+
+// pipeIntoShellPattern matches a pipeline whose consumer is a shell, or a shell
+// told to read its script from stdin. The text rules read the command as
+// written, so a payload encoded before it reaches the shell
+// (`echo cm0gLXJmIC9kYXRh | base64 -d | sh`) contains no dangerous text while
+// it runs. Asking on the pipe itself closes that without decoding anything: the
+// operator sees the command before it runs and can refuse it.
+//
+// A tool_input regex rule meets two subjects: the input JSON as the model wrote
+// it, for any tool, and for Bash the parsed form, where every simple command is
+// printed with its quotes and backslashes removed and the commands are joined by
+// "; " (pipes, && and || are not kept). Every alternative reads only the value of
+// a "command" key, so a file written with Write or a fetched URL never matches.
+//   - Parsed form: a shell, after optional wrappers (sudo, doas, env, exec,
+//     command, setsid, nohup, busybox, stdbuf, nice, timeout), that is not the
+//     first command and has only options that give it no script (no -c, no
+//     script file), so it reads its script from its input.
+//   - A shell given -s, in any position: it reads its script from its input.
+//   - Raw form, for a line the parser rejects and for the other command tools: a
+//     | that is not part of ||, then the same wrappers and shell.
+//
+// What stays open:
+//   - A script fed without a pipe: sh -c "$(curl x)", eval "$(...)",
+//     bash <(curl x), source <(...), . /dev/stdin, bash < file, and a bare
+//     first shell with a here-document (bash <<EOF).
+//   - A program word built at run time (| $(echo sh), | $SHELL), wrappers not
+//     listed (xargs, chroot, su -c, flock, nsenter, sudo -s, sudo -i) and other
+//     interpreters (python, perl, node).
+//   - The parsed form keeps neither the operator nor the word boundaries, so a
+//     bare shell after ;, && or || also asks (true || sh), and so does a quoted
+//     word that contains "; sh" (ssh host "cd /x; bash").
+//   - Quoted text that spells a pipe into a shell asks on the raw form
+//     (echo 'a | sh;'), and on the parsed form a quoted word that ends in |sh
+//     (echo 'a|sh').
+//   - fish -v asks after a pipe: a short option cluster without c counts as no
+//     script.
+var pipeIntoShellPattern = pipeIntoShellRegex()
+
+// pipeIntoShellRegex assembles pipeIntoShellPattern from named parts.
+func pipeIntoShellRegex() string {
+	const (
+		// The start of the value of a "command" key, and one unit of a JSON string.
+		value = `[{,]\s*"command"\s*:\s*"`
+		unit  = `(?:[^"\\]|\\.)`
+		// Whitespace as written or JSON-escaped, and a word inside the value.
+		ws   = `(?:\s|\\[nrt])`
+		sp   = ws + `+`
+		word = `(?:[^\s"\\;|&]|\\[^nrt])+`
+		dir  = `(?:[^\s"\\;|&()<>]*/)?`
+		// An option of a wrapper, a NAME=value assignment.
+		dash   = `-` + word
+		assign = `[a-z_]\w*=` + word + `?`
+	)
+	opts := func(alts ...string) string {
+		return `(?:` + sp + `(?:` + strings.Join(alts, `|`) + `))*`
+	}
+	valued := func(flags string) string { return flags + sp + word }
+	wrappers := []string{
+		`(?:sudo|doas)` + opts(valued(`-[a-z]*[ugCDhprtTUR]`), valued(`--(?:user|group|chdir|host|prompt|role|type|other-user|chroot|close-from)`), dash, assign),
+		`env` + opts(valued(`-[a-z]*[uC]`), valued(`--(?:unset|chdir)`), dash, assign),
+		`exec` + opts(valued(`-a`), dash),
+		`command` + opts(`-p`),
+		`(?:setsid|nohup)` + opts(dash),
+		`busybox`,
+		`stdbuf` + opts(valued(`-[ioe]`), dash),
+		`nice` + opts(valued(`-n`), dash),
+		`timeout` + opts(valued(`-[ks]`), dash) + sp + `\d[\d.]*[smhd]?`,
+	}
+	wrap := `(?:` + dir + `(?:` + strings.Join(wrappers, `|`) + `)` + sp + `)*`
+	shell := dir + `(?:sh|bash|dash|ash|zsh|ksh|mksh|csh|tcsh|yash|rbash|fish)`
+	// Options that give the shell no script: a short cluster without c, -o or
+	// +o with its name, a lone - or --, and a few long options.
+	noScript := opts(
+		`(?-i:[-+][a-zA-Z]*[oO])`+sp+word,
+		`(?-i:[-+][abd-zA-Z]+)`,
+		`--?`,
+		`--(?:login|norc|noprofile|posix|restricted|verbose)`,
+	)
+	stdinFlag := `(?-i:-[abd-zA-Z]*s[abd-zA-Z]*)`
+	parsed := value + unit + `*;` + ws + `*` + wrap + shell + noScript + ws + `*(?:;|")`
+	stdin := value + `(?:` + unit + `*(?:[;|&({]|\\n))?` + ws + `*` + wrap + shell + noScript + sp + stdinFlag + `(?:[\s;"<>|&)]|\\[nrt])`
+	notPipe := `(?:[^"\\|]|\\.)`
+	raw := value + `(?:` + notPipe + `|\|+` + notPipe + `)*\|(?:&|\\u0026)?` + ws + `*` + wrap + shell + noScript + ws +
+		`*(?:[;&|)<>"#]|\\[nrt]|\\u00(?:26|3[ce])|\d+[<>])`
+	return `(?i)` + parsed + `|` + stdin + `|` + raw
+}
+
+// seedDefaultInterceptRulesV2 migrates the two safety patterns that used to be
+// hard-coded in guard.go (destructive shell + data-exfil pipe) into ordinary
+// intercept rules. Gated by its own flag so it also lands on DBs that already ran
+// v1. Unlike the old guard.go floor, these are plain [built-in] rules — the user can
+// disable or delete them. The exfil rule ships DISABLED by default (its
+// curl/wget/nc pipe pattern mis-fires on legitimate CTF/pentest reverse-shell and
+// data-transfer pipes); enable it manually when exfil gating is actually wanted.
+func (d *DB) seedDefaultInterceptRulesV2() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v2"); v == "done" {
+		return nil
+	}
+	rules := []struct {
+		name     string
+		pattern  string
+		action   string
+		message  string
+		enabled  bool
+		priority int
+	}{
+		{
+			name:     "[built-in] Destructive system commands",
+			pattern:  destructiveSystemCommandsPattern,
+			action:   "deny",
+			message:  "Destructive command rejected (rm -rf / / mkfs / dd / fork bomb / shutdown-reboot / overwriting disk devices)",
+			enabled:  true,
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Data exfiltration pipe",
+			pattern:  `(?i)(curl|wget|nc|ncat)\b[^|]*\b(\|\s*(curl|wget|nc))`,
+			action:   "deny",
+			message:  "Suspected data exfiltration pipe rejected (command output piped out via curl/wget/nc)",
+			enabled:  false,
+			priority: 80,
+		},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, $2, $3, 'tool_input', 'regex', $4, $5, $6, false, 60, 'deny')
+ON CONFLICT DO NOTHING`,
+			r.name, r.enabled, r.priority, r.pattern, r.action, r.message,
+		); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v2", "done")
+}
+
+// seedDefaultInterceptRulesV3 adds the delete-endpoint path rule. The v1 HTTP rules
+// only catch the DELETE *method* (curl -X DELETE, requests.delete(, method:'DELETE'),
+// and v1's path rule covers only /clear /wipe /flush /purge /truncate /drop /destroy
+// /factory-reset /reset-all — so a plain `curl 'http://t/api/user/delete?id=1'` (a
+// delete endpoint reached with GET/POST, which is how most web apps expose deletion)
+// slipped through every built-in rule. Own flag so it also lands on DBs that already
+// ran v1/v2, where editing the v1 seed would have no effect.
+//
+// The pattern deliberately requires a separator after the verb so /delivery,
+// /details, /delta and /delegate do not match, while /deleteAll, /delete_user and
+// /delete-user do. destroy is re-covered here because v1's rule does not allow a
+// suffix (/destroyAll was missed).
+//
+// Exported as a package const only so the seeded regex is unit-testable without a DB.
+const deleteEndpointPathPattern = `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`
+
+func (d *DB) seedDefaultInterceptRulesV3() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v3"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Delete-style endpoint paths"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 80, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name,
+		deleteEndpointPathPattern,
+		"Calling delete-style endpoints is forbidden (/delete /remove /unlink /erase etc.), regardless of the HTTP method — most apps' delete endpoints can be triggered with GET/POST and will still really delete target data",
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v3", "done")
+}
+
+// seedDefaultInterceptRulesV4 corrects the two seeded recursive-force-delete
+// patterns in place. Both required the recursive and the force flag in one
+// token, so `rm -r -f /`, `rm -R -f /` and `rm -f -r /` passed (GHSA-2crf). The
+// v1/v2 seed literals are corrected for fresh installs; editing them reaches no
+// database that already ran those seeds, so this version rewrites the rows an
+// older install has. A row whose pattern no longer equals the old seed was
+// edited by the operator and is left alone (the seed never overwrites edits).
+// It writes the current destructiveSystemCommandsPattern, so a row still on the
+// pre-v4 text goes straight to the v6 text and the v6 seed finds nothing to do
+// for it.
+func (d *DB) seedDefaultInterceptRulesV4() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v4"); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] Recursive force delete rm -rf", oldRecursiveForceDeletePattern, recursiveForceDeletePattern},
+		{"[built-in] Destructive system commands", oldDestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v4", "done")
+}
+
+// seedDefaultInterceptRulesV5 adds the pipe-into-a-shell approval rule. It is an
+// ask, not a deny: piping a legitimate installer into a shell is common, but the
+// shell runs whatever the producer writes, so the operator should see the
+// command before it runs. The ask times out to deny so an unattended task cannot
+// wait on it forever. Own flag so it also lands on DBs that already ran v1-v4.
+// Priority 75 keeps it below every built-in deny rule: the first matching rule
+// decides, so an ask above them would turn `curl -XDELETE ... | sh` from a deny
+// into an ask.
+func (d *DB) seedDefaultInterceptRulesV5() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v5"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Pipe into a shell"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, true, 1800, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name,
+		pipeIntoShellPattern,
+		"Approval needed: a shell reads its script from a pipe or another stream, so it runs whatever the producer writes. An encoded payload can hide a destructive command; approve only when you have read the command.",
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v5", "done")
+}
+
+// seedDefaultInterceptRulesV6 widens six built-in deny patterns in place:
+// curl --request=DELETE and -X DELETE at the end of a short option cluster,
+// kill -KILL / -s KILL -1, iptables options before --flush, the fork bomb and
+// a redirect into more disk devices (and with a space before the device),
+// requests.request("DELETE"), and a double-quoted method="DELETE". The seed
+// literals are widened for
+// fresh installs; this version rewrites the rows an older install has. As in
+// v4, a row whose pattern no longer equals the old seed text was edited by the
+// operator and is left alone; the update keeps enabled as it is and never
+// recreates a deleted row.
+func (d *DB) seedDefaultInterceptRulesV6() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v6"); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] curl / wget sending DELETE requests", oldCurlDeletePattern, curlDeletePattern},
+		{"[built-in] Kill all processes", oldKillAllProcessesPattern, killAllProcessesPattern},
+		{"[built-in] Flush firewall rules", oldFlushFirewallPattern, flushFirewallPattern},
+		{"[built-in] Destructive system commands", v4DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)", oldPythonHTTPDeletePattern, pythonHTTPDeletePattern},
+		{"[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)", oldJSDeleteMethodPattern, jsDeleteMethodPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v6", "done")
+}

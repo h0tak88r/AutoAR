@@ -1,0 +1,161 @@
+{{- $full := include "artex.fullname" . }}
+{{- /* The task pods' default-deny and the runner's policy do not depend on
+       networkPolicy.enabled: they hold a compromised runner, which could
+       otherwise start a task pod without its per-task policies. */}}
+# No traffic for any pod the runner creates unless its per-task policies allow
+# it. The runner adds a policy pair per task (worker to its proxy; proxy to
+# DNS, the internet and the task scope) before the pods and probes it before
+# the first command.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-tasks-default-deny
+  labels:
+    {{- include "artex.labels" (list . "network") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      artex.managed_by: artex-runner
+  policyTypes: ["Ingress", "Egress"]
+---
+# Only the panel calls the runner. The runner talks only to the API server, by
+# address (exec into task pods goes through it).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-runner
+  labels:
+    {{- include "artex.labels" (list . "runner") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "runner") | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8789
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+      to:
+        {{- range .Values.networkPolicy.apiServerCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# No traffic for any other pod of the release unless a policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-default-deny
+  labels:
+    {{- include "artex.labels" (list . "network") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: ["Ingress", "Egress"]
+{{- if .Values.postgres.enabled }}
+---
+# Only the panel reaches the database; the database reaches nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-postgres
+  labels:
+    {{- include "artex.labels" (list . "postgres") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "postgres") | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}
+---
+# The panel UI is open to panelIngressFrom (any source when empty), the
+# recording proxy only to recordingProxyFrom. Egress: cluster DNS, the database,
+# the runner, panelEgressTo, and any address except the cloud metadata
+# endpoints and the cluster and API server CIDRs, and their NAT64 forms
+# (LLM APIs, notification webhooks, an external database).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-panel
+  labels:
+    {{- include "artex.labels" (list . "panel") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "panel") | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8787
+      {{- with .Values.networkPolicy.panelIngressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- /* An empty "from" admits every source: no peers, no rule. */}}
+    {{- if and .Values.panel.recordingProxy.enabled .Values.networkPolicy.recordingProxyFrom }}
+    - ports:
+        - protocol: TCP
+          port: 8788
+      from:
+        {{- toYaml .Values.networkPolicy.recordingProxyFrom | nindent 8 }}
+    {{- end }}
+  egress:
+    {{- include "artex.dnsEgress" . | nindent 4 }}
+    {{- if .Values.postgres.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "postgres") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "runner") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8789
+    {{- with .Values.networkPolicy.panelEgressTo }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- /* No IPv4-mapped except under ::/0: the API server rejects it, and
+           mapped addresses leave the pod as IPv4, where the first block applies. */}}
+    {{- $v4 := list "169.254.0.0/16" "100.100.100.200/32" "168.63.129.16/32" }}
+    {{- $v6 := list "fe80::/10" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" }}
+    {{- range splitList "," (include "artex.clusterCIDRs" .) }}
+    {{- if contains ":" . }}{{ $v6 = append $v6 . }}{{ else }}{{ $v4 = append $v4 . }}{{ end }}
+    {{- end }}
+    {{- range $v4 }}{{ $v6 = append $v6 (include "artex.nat64" .) }}{{ end }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ toJson (uniq $v4) }}
+        - ipBlock:
+            cidr: ::/0
+            except: {{ toJson (uniq $v6) }}
+{{- end }}

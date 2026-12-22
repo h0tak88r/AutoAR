@@ -1,0 +1,114 @@
+# ARTEX sandbox compatibility overlay.
+#
+# Since 0.7.1 the runner, worker and egress proxy are part of
+# docker-compose.yml and docker-compose.ghcr.yml, so a plain
+# `docker compose up -d` runs the sandbox. This file is kept so existing
+# `-f docker-compose.yml -f docker-compose.sandbox.yml` commands keep working;
+# it is no longer required.
+#
+# Security boundary:
+# - artex (panel): holds DB credentials, keys, LLM keys; never mounts docker.sock;
+#   routes every agent execution to artex-runner over internal runner-net.
+# - artex-runner: ONLY service mounting /var/run/docker.sock; listens on :8789 on
+#   runner-net only; requires Authorization: Bearer $ARTEX_RUNNER_TOKEN.
+# - artex-worker / artex-egress-proxy: built via compose, instantiated per task by
+#   artex-runner on an isolated internal: true network artex-task-<id>.
+services:
+  artex:
+    networks:
+      - default
+      - runner-net
+      # Traffic capture in sandbox mode: the chained task egress proxies reach
+      # the recording proxy (:8788) here, on an internal network of its own.
+      # The panel stays off egress-net, where every task proxy and any
+      # container an operator attaches would reach :8787 and :8788.
+      - capture-net
+    depends_on:
+      artex-runner:
+        condition: service_healthy
+    environment:
+      ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
+      ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+
+  artex-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+    image: artex-runner:local
+    networks:
+      - runner-net
+    volumes:
+      # Only the host side of the engine socket is configurable (rootless Podman
+      # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
+      # fixed so every deployment dials the same socket from inside the runner.
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - ./data/tasks:/app/data/tasks
+      - ./data/egress-audit:/app/data/egress-audit
+      # Each ARTEX_WORKER_EXTRA_BIND_ROOTS entry MUST also be identity-mounted here,
+      # read-only, at the SAME host path, so the runner can resolve the real
+      # (symlink-followed) source and prove it stays inside the root. Example:
+      # - /srv/kb:/srv/kb:ro
+    environment:
+      DOCKER_SOCK: /var/run/docker.sock
+      ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
+      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
+      # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.
+      ARTEX_WORKER_EXTRA_BINDS: ${ARTEX_WORKER_EXTRA_BINDS:-}
+      # Allowlist of host roots (comma-separated absolute paths) extra-bind sources
+      # must sit under; each MUST also be identity-mounted RO into this runner (see
+      # volumes). Empty => extra binds are refused. See .env.example.
+      ARTEX_WORKER_EXTRA_BIND_ROOTS: ${ARTEX_WORKER_EXTRA_BIND_ROOTS:-}
+      ARTEX_WORKSPACE_ROOT: /app/data/tasks
+      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-./data/tasks}
+      ARTEX_AUDIT_ROOT: /app/data/egress-audit
+      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-./data/egress-audit}
+      # Optional: host path of the key dir, used only to refuse extra binds that
+      # resolve into it. Unset => derived from the host data dir (keys/ is a sibling
+      # of data/). Set this only if your keys live outside the compose install dir.
+      ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-}
+      ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
+      ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
+      ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
+      ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
+      ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
+      ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}
+      # Recording proxy on capture-net. While traffic capture is on, each task's
+      # egress proxy joins that network, checks a request against the task scope
+      # first, then sends it through here to be recorded. Set to an empty value
+      # to keep worker traffic out of the recording (the proxy then dials
+      # targets directly).
+      ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-artex:8788}
+      ARTEX_CAPTURE_NET: ${ARTEX_CAPTURE_NET:-capture-net}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  artex-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: artex-worker:local
+    profiles: ["build-only"]
+
+  artex-egress-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.egress-proxy
+    image: artex-egress-proxy:local
+    profiles: ["build-only"]
+
+networks:
+  runner-net:
+    internal: true
+  egress-net:
+    name: ${ARTEX_EGRESS_NET:-egress-net}
+    driver: bridge
+  capture-net:
+    name: ${ARTEX_CAPTURE_NET:-capture-net}
+    driver: bridge
+    internal: true

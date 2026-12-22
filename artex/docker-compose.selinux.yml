@@ -1,0 +1,12 @@
+# Optional SELinux overlay for enforcing hosts (Fedora, RHEL, Rocky, Alma).
+# Labels bind mounts as private (:Z) so no other container can read ./keys
+# (jwt.key, secret.key), ./data, or ./skills.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
+services:
+  artex:
+    volumes: !override
+      - ./data:/app/data:Z
+      - ./keys:/app/keys:Z
+      - ./skills:/app/skills:Z

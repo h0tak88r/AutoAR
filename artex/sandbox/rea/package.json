@@ -1,0 +1,14 @@
+{
+  "name": "artex-mcp-rea",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": { "rea-agents": "6.8.0" },
+  "overrides": {
+    "@electron/asar": "4.3.4",
+    "cross-spawn": "7.1.2",
+    "isomorphic-git": "1.38.10",
+    "minimatch": "11.0.12",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
+  }
+}

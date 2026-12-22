@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="artex-nmap" args="nmap -Pn -sT -n -p 80,81 203.0.113.10 198.51.100.20 -oX scan.xml" version="task-proxy-connect">
+ <scaninfo type="connect" protocol="tcp"></scaninfo>
+ <host>
+  <status state="up" reason="proxy-connect"></status>
+  <address addr="203.0.113.10" addrtype="ipv4"></address>
+  <hostnames></hostnames>
+  <ports>
+   <port protocol="tcp" portid="80">
+    <state state="open" reason="proxy-connect"></state>
+    <service name="http" method="table"></service>
+   </port>
+   <port protocol="tcp" portid="81">
+    <state state="inconclusive" reason="proxy-refused"></state>
+    <service name="hosts2-ns" method="table"></service>
+   </port>
+  </ports>
+ </host>
+ <host>
+  <status state="unknown" reason="no-port-reached"></status>
+  <address addr="198.51.100.20" addrtype="ipv4"></address>
+  <hostnames></hostnames>
+  <ports>
+   <port protocol="tcp" portid="80">
+    <state state="inconclusive" reason="proxy-refused"></state>
+    <service name="http" method="table"></service>
+   </port>
+   <port protocol="tcp" portid="81">
+    <state state="inconclusive" reason="proxy-refused"></state>
+    <service name="hosts2-ns" method="table"></service>
+   </port>
+  </ports>
+ </host>
+</nmaprun>

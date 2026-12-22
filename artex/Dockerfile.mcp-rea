@@ -1,0 +1,50 @@
+# Optional example; not part of the default worker build. The runtime target is
+# also a base for other administrator-installed Node/Python stdio MCP servers.
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY sandbox/ ./sandbox/
+COPY internal/managementnet/ ./internal/managementnet/
+COPY cmd/artex-mcp-bridge/ ./cmd/artex-mcp-bridge/
+COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-mcp-bridge ./cmd/artex-mcp-bridge \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
+
+FROM eclipse-temurin:21-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf AS java
+
+FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10001 exec && useradd -u 10001 -g 10001 -d /home/exec -m exec \
+    && mkdir /workspace && chown 10001:10001 /workspace \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY --from=build /out/ /usr/local/bin/
+USER 10001:10001
+WORKDIR /workspace
+
+FROM runtime AS rea
+USER root
+COPY --from=java /opt/java/openjdk /opt/java/openjdk
+WORKDIR /opt/rea
+COPY sandbox/rea/package.json sandbox/rea/package-lock.json ./
+# npm ci verifies the entire locked dependency graph; no lifecycle scripts run.
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && curl -fL --retry 3 https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar -o /opt/rea/jadx.jar \
+    && echo '6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75  /opt/rea/jadx.jar' | sha256sum -c - \
+    && npm cache clean --force
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' 'mkdir -p /workspace/.rea-cache /workspace/.rea-tmp' 'exec /opt/rea/node_modules/.bin/rea "$@"' > /usr/local/bin/rea-task \
+    && chmod 755 /usr/local/bin/rea-task \
+    && apt-get update && apt-get install -y --no-install-recommends procps \
+    && rm -rf /var/lib/apt/lists/*
+ENV JAVA_HOME=/opt/java/openjdk \
+    REA_JADX_MCP_JAR=/opt/rea/jadx.jar \
+    REA_JADX_HEAP_MIB=2048 \
+    REA_JADX_ACTIVE_PROCESSOR_COUNT=2 \
+    JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=/workspace/.rea-tmp \
+    TMPDIR=/workspace/.rea-tmp \
+    XDG_CACHE_HOME=/workspace/.rea-cache
+WORKDIR /workspace
+USER 10001:10001
+CMD ["/usr/local/bin/rea-task", "mcp"]

@@ -1,0 +1,148 @@
+# ARTEX bundled ffuf wordlists
+
+Small, curated, offline-first wordlists so `ffuf` works out of the box in every
+deployment (Docker image, release zip, local checkout) without downloading
+SecLists at runtime.
+
+| File | Use | Image path | Checkout path |
+|---|---|---|---|
+| `common.txt` | web content discovery (`/FUZZ`) | `/opt/wordlists/common.txt` | `./wordlists/common.txt` |
+| `api.txt` | API path segments (`/api/FUZZ`) | `/opt/wordlists/api.txt` | `./wordlists/api.txt` |
+| `subdomains.txt` | vhost fuzz (`Host: FUZZ.target`) | `/opt/wordlists/subdomains.txt` | `./wordlists/subdomains.txt` |
+| `params.txt` | parameter names (`?FUZZ=test`) | `/opt/wordlists/params.txt` | `./wordlists/params.txt` |
+
+`WORDLISTS_DIR` / `FFUF_WORDLISTS_DIR` point at `/opt/wordlists` in the image.
+When running locally (no Docker), the same files are at `./wordlists/`.
+
+## Image footprint and licenses
+
+The 4 bundled wordlists are curated in-house for ARTEX (not redistributed
+third-party files) and are licensed under **AGPL-3.0** (same as ARTEX):
+
+| File | Entries | Size (bytes) | License | Source |
+|---|---:|---:|---|---|
+| `common.txt` | 391 | 3,091 | AGPL-3.0 | ARTEX curated |
+| `api.txt` | 964 | 10,121 | AGPL-3.0 | ARTEX curated |
+| `subdomains.txt` | 453 | 3,160 | AGPL-3.0 | ARTEX curated |
+| `params.txt` | 949 | 9,641 | AGPL-3.0 | ARTEX curated |
+| **Wordlists subtotal** | **2,757** | **26,013** | | |
+
+The list files hold entries only, with no comment header: ffuf reads every line,
+including a `#` line, as a word to try.
+
+`Dockerfile` (`COPY wordlists/ /opt/wordlists/`) also copies `fetch-seclists.sh`
+(~17 KB, AGPL-3.0) and this `README.md` (~7 KB, AGPL-3.0); `.dockerignore`
+excludes `.cache/`, `upstream/`, and `seclists/`. Total added to the Docker
+image is **~50 KB** (26,013 bytes of wordlists).
+
+### On-demand upstream licenses (`fetch-seclists.sh`)
+
+None of the upstream community lists are bundled in the repository, release
+zips, or Docker image; `fetch-seclists.sh` downloads them on demand into
+git-ignored / `.dockerignore`-excluded scratch space:
+
+| Upstream | License |
+|---|---|
+| `danielmiessler/SecLists` | MIT |
+| `chrislockard/api_wordlist` | MIT |
+| `n0kovo/n0kovo_subdomains` | GPL-3.0 |
+| Assetnote (`wordlists-cdn.assetnote.io`) | Apache-2.0 (`commonspeak2-wordlists` / Assetnote public wordlists) |
+| `six2dez/OneListForAll` | No license file upstream |
+| `jhaddix` gists | No license header upstream |
+
+## Quick recipes
+
+```bash
+# 1. content discovery (fast default: first 200 lines for a deadline-safe pass)
+head -n 200 /opt/wordlists/common.txt > /tmp/common-fast.txt
+ffuf -u https://target/FUZZ -w /tmp/common-fast.txt \
+  -mc 200,301,302,307,308,401,403 -fc 404 \
+  -rate 50 -t 20 -of json -o ffuf.json
+
+# 2. full curated run
+ffuf -u https://target/FUZZ -w /opt/wordlists/common.txt \
+  -mc 200,301,302,307,308,401,403 \
+  -rate 50 -t 20 -of json -o ffuf.json
+
+# 3. API surface
+ffuf -u https://target/api/FUZZ -w /opt/wordlists/api.txt \
+  -mc 200,201,301,302,401,403 -e .json \
+  -rate 50 -t 20 -of json -o ffuf-api.json
+
+# 4. vhost / subdomain
+ffuf -u http://target -H "Host: FUZZ.target" -w /opt/wordlists/subdomains.txt \
+  -mc 200,301,302 -rate 50 -t 20 -of json -o ffuf-vhost.json
+
+# 5. parameter discovery
+ffuf -u "https://target/page?FUZZ=test" -w /opt/wordlists/params.txt \
+  -mc 200 -rate 50 -t 20 -of json -o ffuf-param.json
+```
+
+Always ingest with `ingest_scan_output` (`ffuf-json`) instead of pasting raw
+output, and respect the task's noise profile (`-rate`/`-t` flags from the prompt).
+
+## Community tiers on demand (`fetch-seclists.sh`)
+
+The bundled files are intentionally small. For a bigger engagement, pull the
+community sets — SecLists, Assetnote, Jhaddix gists, OneListForAll, n0kovo,
+chrislockard/api_wordlist — merged per bucket with an order-preserving
+**unique check**:
+
+```bash
+./wordlists/fetch-seclists.sh --list    # inventory with sizes, no download
+./wordlists/fetch-seclists.sh --check   # HEAD-check every URL, no download
+./wordlists/fetch-seclists.sh --small   # fast tier, default (<1 MB)
+./wordlists/fetch-seclists.sh --medium  # standard engagement tier (~55 MB)
+./wordlists/fetch-seclists.sh --full    # deep tier (~400 MB: best-dns, 2m-subs, OLFA short, dir-list-big)
+```
+
+| Tier | Content | API | DNS | Params |
+|---|---|---|---|---|
+| `--small` | seclists common + raft-small-dirs | seclists api-endpoints + api-seen-in-wild + mazen160 + apilist (objects/actions/paths/seen-in-wild) | seclists top-5k | burp-parameter-names |
+| `--medium` | + raft-large-dirs/files, OLFA micro, Jhaddix content_discovery | + assetnote apiroutes (dated file) | + top-20k, n0kovo-small, Jhaddix all | + assetnote parameters (dated file) |
+| `--full` | + dir-list-2.3-medium/big, OLFA short | — | + n0kovo medium/large/huge, best-dns 10M, 2m-subs, assetnote subdomains (dated file) | — |
+
+Outputs (scratch space, git-ignored, regenerated by the script, never committed):
+
+- `wordlists/.cache/<tier>/<bucket>/*.txt` — raw downloads
+- `wordlists/upstream/<bucket>.txt` — merged ffuf-ready sets (`content/api/dns/params.txt`)
+- `wordlists/upstream/MANIFEST.txt` — tier, date, pinned revisions, the url and sha256 of
+  every source, and per-bucket in/unique/dupes-removed counts
+
+### Pinned sources
+
+Every source of every tier is checked against a sha256 stored in the script, and a
+source with no pinned hash is refused. A run therefore produces the same bytes, or
+fails with `checksum mismatch`; upstream data never changes silently.
+
+- GitHub sources (SecLists, OneListForAll, n0kovo, chrislockard) are pinned to a commit.
+- The two Jhaddix gists are pinned to a gist revision.
+- The Assetnote `automated` feeds are pinned to a dated CDN file (`2026_08_27`).
+- The two Assetnote `manual` files (`best-dns-wordlist.txt`, `2m-subdomains.txt`) are not
+  versioned upstream. If upstream replaces one, the run fails on its checksum rather than
+  using the new content; nothing else is affected.
+
+To move to newer upstream data, change the revision or file in the script together with
+its hash (download the file and run `sha256sum` on it). If a pinned file disappears
+upstream the run fails and says which one.
+
+All results are built in a staging directory and moved into `wordlists/upstream/` only after
+every download, checksum and merge succeeded. A failed run leaves the previous sets and
+`MANIFEST.txt` untouched, so the two always match.
+
+```bash
+ffuf -u https://target/FUZZ -w wordlists/upstream/content.txt -mc 200,301,302,401,403 -of json -o ffuf.json
+```
+
+### Unique + case policy (why merges stay correct for ffuf)
+
+- **Unique, exact match, case-sensitive**: `Admin`, `ADMIN` and `admin`
+  are three different entries and all are kept — targets are
+  case-sensitive (`/Admin` can be a different resource than `/admin`),
+  so the merge **never lowercases, never case-folds, any bucket**.
+- **First occurrence wins, order preserved**: frequency-ordered sources
+  (raft, assetnote, n0kovo) keep their ranking, so hits come early;
+  later sources only fill the gaps (their dupes are reported, not added).
+- Normalization is limited to CRLF stripping, whitespace trimming, empty
+  line and `#`-comment removal. Every run prints per-bucket
+  `in / unique / dupes-removed (%)` plus a MANIFEST for audit.

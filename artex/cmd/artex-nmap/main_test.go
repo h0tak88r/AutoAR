@@ -1,0 +1,402 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/sandbox"
+)
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// taskProxy is the project's own egress proxy (sandbox.EgressProxy) serving
+// SOCKS5 on loopback with a task policy. Its dialer stands in for the egress
+// network: it reaches only the addresses in routes. The scan's own process has
+// no route to them, as in the worker.
+type taskProxy struct {
+	env    func(string) string
+	audit  *syncBuf
+	mu     sync.Mutex
+	dialed []string
+}
+
+func newTaskProxy(t *testing.T, cidrs, never []string, routes map[string]string) *taskProxy {
+	t.Helper()
+	tp := &taskProxy{audit: &syncBuf{}}
+	pol, err := sandbox.NewEgressPolicy("t1060", nil, cidrs, sandbox.NewEgressLogger("t1060", "", tp.audit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range never {
+		pol.Never = append(pol.Never, netip.MustParsePrefix(n))
+	}
+	pol.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		tp.mu.Lock()
+		tp.dialed = append(tp.dialed, addr)
+		tp.mu.Unlock()
+		if to, ok := routes[addr]; ok {
+			var d net.Dialer
+			return d.DialContext(ctx, network, to)
+		}
+		return nil, errors.New("connection refused")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = sandbox.NewEgressProxy(pol).ServeSOCKS5(ctx, ln) }()
+	t.Cleanup(func() { cancel(); _ = ln.Close() })
+	tp.env = envOf(map[string]string{"ALL_PROXY": "socks5h://" + ln.Addr().String()})
+	return tp
+}
+
+func (tp *taskProxy) dials() []string {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	return append([]string(nil), tp.dialed...)
+}
+
+// waitDecision waits for the proxy audit line of host:port with decision.
+func (tp *taskProxy) waitDecision(t *testing.T, host string, port int, decision string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		for _, line := range strings.Split(tp.audit.String(), "\n") {
+			var e sandbox.EgressLogEntry
+			if json.Unmarshal([]byte(line), &e) == nil && e.Host == host && e.Port == port && e.Decision == decision && e.Protocol == "socks5" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("proxy audit has no %s for %s:%d:\n%s", decision, host, port, tp.audit.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func envOf(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+// listenTarget is an open TCP port that accepts and closes connections.
+func listenTarget(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln.Addr().String()
+}
+
+func useServices(t *testing.T) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "nmap-services")
+	if err := os.WriteFile(p, []byte("# fixture\nhttp\t80/tcp\t0.484143\nhosts2-ns\t81/tcp\t0.012\nhttps\t443/tcp\t0.208669\ndomain\t53/udp\t0.2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := servicesPath
+	servicesPath = p
+	t.Cleanup(func() { servicesPath = old })
+}
+
+var portLine = regexp.MustCompile(`(?m)^(\d+)/tcp\s+(\S+)\s+\S+\s+(\S+)$`)
+
+// portStates maps "80" to "open proxy-connect" from the normal output.
+func portStates(out string) map[string]string {
+	m := map[string]string{}
+	for _, g := range portLine.FindAllStringSubmatch(out, -1) {
+		m[g[1]] = g[2] + " " + g[3]
+	}
+	return m
+}
+
+// noClosedOrFiltered fails when a port line claims a state the scan cannot
+// know through the proxy.
+func noClosedOrFiltered(t *testing.T, out string) {
+	t.Helper()
+	for p, s := range portStates(out) {
+		if st := strings.Fields(s)[0]; st != stateOpen && st != stateUnknown {
+			t.Fatalf("port %s reported %q; only open or inconclusive may be reported:\n%s", p, s, out)
+		}
+	}
+	if strings.Contains(out, "0 open ports") || strings.Contains(strings.ToLower(out), "no open ports") {
+		t.Fatalf("output claims no open ports:\n%s", out)
+	}
+}
+
+func scanWith(env func(string) string, args ...string) (code int, stdout, stderr string) {
+	var o, e bytes.Buffer
+	code = run(args, env, &o, &e)
+	return code, o.String(), e.String()
+}
+
+// An approved target and port is reached through the task proxy and reported
+// open, the proxy records allow, and the XML ingests (agent/testdata).
+func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
+	useServices(t)
+	tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, map[string]string{"203.0.113.10:80": listenTarget(t)})
+	xmlPath := filepath.Join(t.TempDir(), "scan.xml")
+	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "203.0.113.10", "198.51.100.20", "-oX", xmlPath)
+	if code != 0 {
+		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	_, approved, _ := strings.Cut(out, "Nmap scan report for 203.0.113.10\n")
+	approved, refused, _ := strings.Cut(approved, "Nmap scan report for 198.51.100.20\n")
+	states := portStates(approved)
+	if states["80"] != "open proxy-connect" {
+		t.Fatalf("approved 203.0.113.10:80 not reported open through the proxy: %q\n%s", states["80"], out)
+	}
+	if states["81"] != "inconclusive proxy-refused" || !strings.Contains(approved, "INCONCLUSIVE") {
+		t.Fatalf("approved but not listening port 81 must read inconclusive:\n%s", out)
+	}
+	if s := portStates(refused); s["80"] != "inconclusive proxy-refused" || s["81"] != "inconclusive proxy-refused" {
+		t.Fatalf("out-of-scope 198.51.100.20 must read inconclusive: %v\n%s", s, out)
+	}
+	noClosedOrFiltered(t, out)
+	tp.waitDecision(t, "203.0.113.10", 80, "allow")
+	tp.waitDecision(t, "198.51.100.20", 80, "deny")
+
+	raw, err := os.ReadFile(xmlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden, err := os.ReadFile(filepath.Join("..", "..", "agent", "testdata", "nmap-task-proxy.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.ReplaceAll(string(raw), xmlPath, "scan.xml"); got != strings.ReplaceAll(string(golden), "\r\n", "\n") {
+		t.Fatalf("XML differs from agent/testdata/nmap-task-proxy.xml:\n%s", got)
+	}
+}
+
+// Out-of-scope and denylisted targets are refused by the proxy policy, never
+// dialled, and never reported open or closed.
+func TestTaskProxyScanOutOfScopeAndDenylistedRefused(t *testing.T) {
+	useServices(t)
+	for _, target := range []string{"198.51.100.20", "169.254.169.254", "out-of-scope.example"} {
+		t.Run(target, func(t *testing.T) {
+			tp := newTaskProxy(t, []string{"203.0.113.10/32", "169.254.169.254/32"}, []string{"169.254.0.0/16"},
+				map[string]string{"198.51.100.20:80": listenTarget(t), "169.254.169.254:80": listenTarget(t)})
+			code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80", target)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+			}
+			if s := portStates(out)["80"]; s != "inconclusive proxy-refused" {
+				t.Fatalf("%s:80 = %q, want inconclusive proxy-refused:\n%s", target, s, out)
+			}
+			noClosedOrFiltered(t, out)
+			tp.waitDecision(t, target, 80, "deny")
+			if d := tp.dials(); len(d) != 0 {
+				t.Fatalf("the proxy dialled %v for a refused target", d)
+			}
+		})
+	}
+}
+
+// Without a usable proxy path nothing is reached and the result says
+// INCONCLUSIVE, never closed, filtered or no open ports.
+func TestTaskProxyScanNoRouteInconclusive(t *testing.T) {
+	useServices(t)
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := closed.Addr().String()
+	_ = closed.Close()
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	var held []net.Conn
+	var heldMu sync.Mutex
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			heldMu.Lock()
+			held = append(held, c)
+			heldMu.Unlock()
+		}
+	}()
+	defer func() {
+		heldMu.Lock()
+		defer heldMu.Unlock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+	}()
+	old := probeTimeout
+	probeTimeout = 300 * time.Millisecond
+	defer func() { probeTimeout = old }()
+
+	for _, tc := range []struct {
+		name, proxy, reason string
+		code                int
+	}{
+		{"no ALL_PROXY", "", "", 1},
+		{"http proxy only", "http://127.0.0.1:3128", "", 1},
+		{"proxy unreachable", "socks5h://" + closedAddr, "proxy-unreachable", 1},
+		{"proxy never answers", "socks5h://" + silent.Addr().String(), "proxy-timeout", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			code, out, errOut := scanWith(envOf(map[string]string{"ALL_PROXY": tc.proxy}), "-Pn", "-sT", "-n", "-p", "80", "203.0.113.10")
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d\n%s\n%s", code, tc.code, out, errOut)
+			}
+			if !strings.Contains(out, "INCONCLUSIVE") {
+				t.Fatalf("result not marked INCONCLUSIVE:\n%s\n%s", out, errOut)
+			}
+			noClosedOrFiltered(t, out+errOut)
+			s := portStates(out)["80"]
+			if tc.reason == "" && s != "" || tc.reason != "" && s != "inconclusive "+tc.reason {
+				t.Fatalf("port 80 = %q, want reason %q:\n%s", s, tc.reason, out)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("scan took %v; it must stay bounded", d)
+			}
+		})
+	}
+}
+
+// Raw SYN, UDP and ICMP modes are refused before any connection.
+func TestTaskProxyScanRawModesRefused(t *testing.T) {
+	useServices(t)
+	for _, tc := range []struct{ name, flag string }{
+		{"raw SYN", "-sS"},
+		{"UDP", "-sU"},
+		{"ICMP echo", "-PE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, map[string]string{"203.0.113.10:80": listenTarget(t)})
+			code, out, errOut := scanWith(tp.env, tc.flag, "-Pn", "-n", "-p", "80", "203.0.113.10")
+			if code != 1 || out != "" || !strings.Contains(errOut, tc.flag) || !strings.Contains(errOut, "unsupported") {
+				t.Fatalf("%s not refused: exit %d\nstdout:\n%s\nstderr:\n%s", tc.flag, code, out, errOut)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if a := tp.audit.String(); a != "" || len(tp.dials()) != 0 {
+				t.Fatalf("a refused mode reached the proxy: audit %q dials %v", a, tp.dials())
+			}
+		})
+	}
+}
+
+// Version detection, scripts and -A are refused before any connection. -sV,
+// -sC, --script and -sTV get the list of supported options; -A is a raw mode.
+func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
+	useServices(t)
+	for _, tc := range []struct{ name, flag, want string }{
+		{"version detection", "-sV", "option -sV is not supported by the task-proxy scan. Supported: -sT"},
+		{"default scripts", "-sC", "option -sC is not supported by the task-proxy scan. Supported: -sT"},
+		{"script option", "--script=default", "option --script is not supported by the task-proxy scan. Supported: -sT"},
+		{"connect with version detection", "-sTV", "option -sTV is not supported by the task-proxy scan. Supported: -sT"},
+		{"aggressive", "-A", "-A (aggressive scan (OS detection, traceroute)) is unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, map[string]string{"203.0.113.10:80": listenTarget(t)})
+			code, out, errOut := scanWith(tp.env, tc.flag, "-Pn", "-n", "-p", "80", "203.0.113.10")
+			if code != 1 || out != "" || !strings.Contains(errOut, tc.want) {
+				t.Fatalf("%s not refused: exit %d\nstdout:\n%s\nstderr:\n%s", tc.flag, code, out, errOut)
+			}
+			if tc.flag == "-sV" && (!strings.Contains(errOut, " -d ") || !strings.Contains(errOut, " --unprivileged")) {
+				t.Fatalf("the refusal does not list -d and --unprivileged:\n%s", errOut)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if a := tp.audit.String(); a != "" || len(tp.dials()) != 0 {
+				t.Fatalf("a refused option reached the proxy: audit %q dials %v", a, tp.dials())
+			}
+		})
+	}
+}
+
+// A run is bounded in connections and in output, and without -p it scans the
+// most frequent ports of nmap's services file.
+func TestTaskProxyScanBounded(t *testing.T) {
+	useServices(t)
+	tp := newTaskProxy(t, []string{"203.0.113.10/32", "203.0.113.11/32"}, nil, nil)
+	for _, args := range [][]string{
+		{"-sT", "-Pn", "-p-", "203.0.113.10"},
+		{"-sT", "-Pn", "-p", "1-600", "203.0.113.10", "203.0.113.11"},
+	} {
+		code, out, errOut := scanWith(tp.env, args...)
+		if code != 1 || out != "" || !strings.Contains(errOut, "1024") {
+			t.Fatalf("%v not refused for its size: exit %d\n%s\n%s", args, code, out, errOut)
+		}
+	}
+	if len(tp.dials()) != 0 || tp.audit.String() != "" {
+		t.Fatalf("an oversized scan reached the proxy")
+	}
+
+	code, out, errOut := scanWith(tp.env, "-sT", "-Pn", "-n", "-p", "1000-1299", "203.0.113.10")
+	if code != 0 || !strings.Contains(out, "Not shown: 300 inconclusive tcp ports (300 proxy-refused)") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	if len(out) > 4096 || len(portStates(out)) != 0 {
+		t.Fatalf("300 inconclusive ports must collapse into one line, got %d bytes:\n%s", len(out), out)
+	}
+
+	code, out, errOut = scanWith(tp.env, "-sT", "-Pn", "-n", "203.0.113.11")
+	if code != 0 || len(portStates(out)) != 3 || portStates(out)["443"] == "" {
+		t.Fatalf("default ports not taken from the services file: exit %d\n%s\n%s", code, out, errOut)
+	}
+
+	start := time.Now()
+	code, out, errOut = scanWith(tp.env, "-sT", "-Pn", "-n", "--max-rate", "20", "-p", "1-5", "203.0.113.10")
+	if took := time.Since(start); code != 0 || took < 190*time.Millisecond {
+		t.Fatalf("--max-rate 20 not honoured for 5 connections: exit %d in %v\n%s\n%s", code, took, out, errOut)
+	}
+}
+
+// The worker image puts this scan on the PATH as nmap.
+func TestWorkerImageInstallsTaskProxyScan(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "Dockerfile.worker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	df := string(raw)
+	for _, want := range []string{"-o /out/artex-nmap ./cmd/artex-nmap", "COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap"} {
+		if !strings.Contains(df, want) {
+			t.Fatalf("Dockerfile.worker lacks %q", want)
+		}
+	}
+}

@@ -1,0 +1,12 @@
+{
+  "source": "example-edge",
+  "origin": "https://shop.example.test",
+  "start_utc": "2026-11-30T10:00:00Z",
+  "end_utc": "2026-11-30T10:30:00Z",
+  "expected_user_agent": "ARTEX-Assessment/1.0 (engagement=FS-17)",
+  "requests": [
+    {"request_id": "W01", "method": "GET", "target": "/checkout"},
+    {"request_id": "W02", "method": "GET", "target": "/checkout"},
+    {"request_id": "W03", "method": "GET", "target": "/checkout"}
+  ]
+}

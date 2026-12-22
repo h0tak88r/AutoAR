@@ -1,0 +1,56 @@
+# Every option: image digest, pull secret, recording proxy, RuntimeClass,
+# PriorityClass, ReadWriteMany, external database, IPv6 cluster CIDRs, ingress
+# with TLS, an API server outside the cluster ranges.
+images:
+  tag: "0.8.0"
+  worker:
+    repository: registry.example.com:5000/artex-worker
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  pullSecrets: [regcred]
+existingSecret: artex-secrets
+panel:
+  recordingProxy:
+    enabled: true
+  env:
+    ARTEX_LLM_PROVIDER: anthropic
+    ARTEX_UPDATE_CHECK: "0"
+sandbox:
+  runtimeClassName: gvisor
+  globalDefaultPriorityClass: default-priority
+  podReadyTimeout: 3m
+  worker:
+    cpuLimit: "1500m"
+    memoryLimit: 3Gi
+  clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "192.168.10.0/24", "fd00:10:42::/56", "fd00:10:43::/112"]
+  proxyDeniedCIDRs: ["198.51.100.0/24"]
+persistence:
+  sandbox:
+    accessMode: ReadWriteMany
+    storageClass: nfs
+postgres:
+  enabled: false
+  external:
+    host: db.example.com
+    port: 6432
+    sslMode: verify-full
+networkPolicy:
+  panelIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  recordingProxyFrom:
+    - podSelector:
+        matchLabels:
+          app: browser
+  panelEgressTo:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: llm
+  apiServerCIDRs: ["203.0.113.10/32", "10.43.0.1/32"]
+ingress:
+  enabled: true
+  className: nginx
+  host: artex.example.com
+  tls:
+    - hosts: [artex.example.com]
+      secretName: artex-tls

@@ -1,0 +1,37 @@
+[
+  {
+    "source": "example-edge", "origin": "https://shop.example.test",
+    "time": "2026-11-30T10:03:00Z", "request_id": "W01", "method": "GET", "target": "/checkout",
+    "user_agent": "ARTEX-Assessment/1.0 (engagement=FS-17)", "action": "Allow"
+  },
+  {
+    "source": "example-edge", "origin": "https://shop.example.test",
+    "time": "2026-11-30T10:07:00Z", "request_id": "W02", "method": "GET", "target": "/checkout",
+    "user_agent": "ARTEX-Assessment/1.0 (engagement=FS-17)", "action": "Block"
+  },
+  {
+    "source": "example-edge", "origin": "https://shop.example.test",
+    "time": "2026-11-30T10:11:00Z", "request_id": "W03", "method": "GET", "target": "/checkout",
+    "user_agent": null, "action": "Challenge"
+  },
+  {
+    "source": "example-edge", "origin": "https://shop.example.test",
+    "time": "2026-11-30T10:14:00Z", "request_id": "W04", "method": "GET", "target": "/checkout",
+    "user_agent": "ARTEX-Assessment/1.0 (engagement=FS-17)", "action": "Block"
+  },
+  {
+    "source": "example-edge", "origin": "https://status.example.test",
+    "time": "2026-11-30T10:17:00Z", "request_id": "W05", "method": "GET", "target": "/checkout",
+    "user_agent": "ARTEX-Assessment/1.0 (engagement=FS-17)", "action": "Allow"
+  },
+  {
+    "source": "example-edge", "origin": "https://shop.example.test",
+    "time": "2026-11-30T10:37:00Z", "request_id": "W06", "method": "GET", "target": "/checkout",
+    "user_agent": "ARTEX-Assessment/1.0 (engagement=FS-17)", "action": "Block"
+  },
+  {
+    "source": "example-edge", "origin": "https://shop.example.test",
+    "time": "2026-11-30T10:18:00Z", "request_id": "W07", "method": "GET", "target": "/checkout",
+    "user_agent": "ExampleClient/1.0", "action": "Allow"
+  }
+]

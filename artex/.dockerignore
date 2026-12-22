@@ -1,0 +1,29 @@
+.git
+**/node_modules
+web/.next
+web/out
+server/webui/dist
+/artex
+/data
+keys
+backups
+# Backup archives also appear under custom --output-dir directories.
+**/artex-db-*.sql.gz
+**/artex-data-*.tar.gz
+.env
+config.json
+jwt.key
+*.db
+transcripts
+bench/kv
+bench/debug
+bench/__pycache__
+bench/.env
+bench/scheduler.py
+bench/entrypoint_v2.sh
+bench/seed_v2.sh
+# operator-pulled upstream wordlists (wordlists/fetch-seclists.sh scratch space):
+# never bake into the image, the checkout already git-ignores them
+wordlists/.cache
+wordlists/upstream
+wordlists/seclists
