@@ -59,11 +59,14 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 			}
 			in.CategoryID = &id
 		}
-		tid, herr := createHuntTask(ctx, actor, engineRole, in)
+		tid, note, herr := createHuntTask(ctx, actor, engineRole, in)
 		if herr != nil {
 			return mcpErr(herr)
 		}
 		text := fmt.Sprintf("hunt %s created and started: %s%s", tid, huntPagePrefix, huntTaskPath(tid))
+		if note != "" {
+			text += "\n" + note
+		}
 		if argInt(args, "budget_tool_calls", 0) > 0 {
 			text += "\nbudget_tool_calls has no effect on it; timeout_minutes limits a hunt"
 		}

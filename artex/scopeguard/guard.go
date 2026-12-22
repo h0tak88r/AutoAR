@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"sync"
 	"time"
@@ -84,6 +85,7 @@ func (o Owner) ID() string {
 type Recorder interface {
 	PinTask(ctx context.Context, local net.Addr, taskID, auth string, dial traffic.PinDial, gate traffic.RequestGate) (release func(), err error)
 	PinParts(ctx context.Context, local net.Addr, dial traffic.PinDial, gate traffic.PartGate) (release func(), err error)
+	CheckRequest(taskID, method string, u *url.URL, h http.Header, body []byte) string
 }
 
 // Refusal is one destination an agent process was not let through to.

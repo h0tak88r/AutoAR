@@ -104,7 +104,7 @@ func TestProgramImportMCP(t *testing.T) {
 		t.Errorf("h1 listing includes imported rows: %v", got)
 	}
 	// A real platform sync never removes imported scope.
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{{Platform: "h1", Handle: "other", Asset: "x.example", InScope: true}}); err != nil {
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{{Platform: "h1", Handle: "other", Asset: "x.example", InScope: true}}); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ := programScopeAssets(importedPlatform, "acme_private"); len(all) != 3 {
@@ -157,7 +157,7 @@ func TestProgramImportMCP(t *testing.T) {
 func TestScopeCheckReadsInventoryFirst(t *testing.T) {
 	mcpTestSetup(t)
 	// The operator's synced scope: a wildcard the public catalog does not list.
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "*.acme-private.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "acme", Asset: "forums.acme-private.example", AssetType: "URL", InScope: false},
 		{Platform: "h1", Handle: "acme", Asset: "com.acme.app", AssetType: "GOOGLE_PLAY_APP_ID", InScope: true},
@@ -194,7 +194,7 @@ func TestScopeCheckReadsInventoryFirst(t *testing.T) {
 		}
 	}
 	// A removed asset no longer answers.
-	if err := db.ReplaceProgramScopeInventory("h1", nil); err != nil {
+	if err := replaceProgramScopes("h1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if sc := triageScopeFor("api.acme-private.example"); sc.Status != "unknown" {
@@ -207,7 +207,7 @@ func TestScopeCheckReadsInventoryFirst(t *testing.T) {
 // Unrelated programs still don't veto each other.
 func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 	r, adminTok := mcpTestSetup(t)
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "saas", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "other", Asset: "shop.acme-games.example", AssetType: "URL", InScope: false},
@@ -224,7 +224,7 @@ func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 		// saas also covers it: in-scope there, so in (not acme's exclusion).
 		t.Errorf("wiki with a second covering program = %+v", sc)
 	}
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "other", Asset: "shop.acme-games.example", AssetType: "URL", InScope: false},
 	}); err != nil {
@@ -238,6 +238,13 @@ func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 		if sc := triageScopeFor(host); sc.Status+" "+sc.Program != want {
 			t.Errorf("%s = %+v, want %s", host, sc, want)
 		}
+	}
+	// What the platform removes is not in scope any more, whatever the copy says.
+	if err := db.ReplaceProgramScopeFor("h1", "acme", []db.ProgramScopeAsset{{Asset: "www.acme.example", AssetType: "URL", InScope: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if sc := triageScopeFor("api.acme-games.example"); sc.Status != "unknown" {
+		t.Errorf("a host the platform removed = %+v", sc)
 	}
 }
 

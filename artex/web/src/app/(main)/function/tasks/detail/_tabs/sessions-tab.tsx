@@ -1841,7 +1841,7 @@ export function SessionsTab({
                   className="hidden"
                   onChange={(e) => void pickFiles(e.target.files)}
                 />
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
+                <InputGroup className="min-h-9 has-disabled:bg-transparent has-disabled:opacity-100 dark:has-disabled:bg-input/30">
                   <MentionTextarea
                     inputGroup
                     rows={1}
@@ -1909,7 +1909,7 @@ export function SessionsTab({
               !active.inherited &&
               (active.status === "running" || active.status === "paused") ? (
               <div className="border-t p-3">
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
+                <InputGroup className="min-h-9 has-disabled:bg-transparent has-disabled:opacity-100 dark:has-disabled:bg-input/30">
                   <MentionTextarea
                     inputGroup
                     rows={1}

@@ -3,7 +3,6 @@ package server
 import (
 	"archive/zip"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -21,6 +20,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/server/typedkey"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -214,7 +214,7 @@ func (s *Server) configTool(name, desc string, schema map[string]any, run func(c
 				return actool.Errorf(name + " changes the engine's configuration: only an admin can do this, in their own chat"), nil
 			}
 		}
-		defer s.noteTypedKeys()
+		defer s.typing()()
 		return run(ctx, in)
 	})
 }
@@ -229,10 +229,19 @@ func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
 	if !isMember(r) || s.m == nil || s.m.PG() == nil {
 		return nil
 	}
-	secrets, err := s.m.PG().TaskSecrets(r.Context())
+	m, err := s.membersMask(r.Context(), taskID)
 	if err != nil {
-		log.Printf("[autoar] test account passwords could not be read, hiding the texts from a member: %v", err)
+		log.Printf("[autoar] hiding all texts from a member: %v", err)
 		return &textMasker{}
+	}
+	return m
+}
+
+// membersMask is secretMasker for a text that members read somewhere else.
+func (s *Server) membersMask(ctx context.Context, taskID string) (*textMasker, error) {
+	secrets, err := s.m.PG().TaskSecrets(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the passwords of test accounts could not be read: %w", err)
 	}
 	var forms []string
 	for _, c := range secrets {
@@ -247,34 +256,17 @@ func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
 	}
 	typed, err := s.typedKeys(false)
 	if err != nil {
-		log.Printf("[autoar] the keys in tools, skills and prompts could not be read, hiding the texts from a member: %v", err)
-		return &textMasker{}
+		return nil, fmt.Errorf("the keys in tools, skills and prompts could not be read: %w", err)
 	}
-	return newTextMasker(forms, typed...)
+	return newTextMasker(forms, typed), nil
 }
 
-// newTextMasker hides forms and the typed keys. It replaces the longest form first:
-// one password can begin with another.
-func newTextMasker(forms []string, typed ...typedKey) *textMasker {
-	if len(forms)+len(typed) == 0 {
+// newTextMasker hides forms and the typed keys.
+func newTextMasker(forms []string, typed *keyMask) *textMasker {
+	if len(forms) == 0 && typed == nil {
 		return nil
 	}
-	var weak []string
-	for _, k := range typed {
-		if k.Weak {
-			weak = append(weak, secretForms("", k.Value)...)
-		} else {
-			forms = append(forms, secretForms("", k.Value)...)
-		}
-	}
-	longest := func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }
-	slices.SortFunc(forms, longest)
-	slices.SortFunc(weak, longest)
-	var pairs []string
-	for _, form := range slices.Compact(forms) {
-		pairs = append(pairs, form, secretMask)
-	}
-	return &textMasker{replacer: strings.NewReplacer(pairs...), weak: weakKey(slices.Compact(weak))}
+	return &textMasker{replacer: hiding(forms), typed: typed}
 }
 
 // secretForms returns password as it appears in commands, requests and records:
@@ -284,25 +276,24 @@ func secretForms(username, password string) []string {
 	query := url.QueryEscape(password)
 	component := strings.ReplaceAll(query, "+", "%20")
 	browser := strings.NewReplacer("%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(component) // encodeURIComponent
-	out := []string{password, base64.StdEncoding.EncodeToString([]byte(username + ":" + password)),
-		query, component, browser, strings.ReplaceAll(query, "%2A", "*"), url.PathEscape(password)}
-	for _, f := range out[2:] {
-		out = append(out, percentEscape.ReplaceAllStringFunc(f, strings.ToLower))
+	out := append(inJSON(password), base64.StdEncoding.EncodeToString([]byte(username+":"+password)), base64.StdEncoding.EncodeToString([]byte(password+":")))
+	for _, f := range []string{query, component, browser, strings.ReplaceAll(query, "%2A", "*"), url.PathEscape(password)} {
+		out = append(out, f, percentEscape.ReplaceAllStringFunc(f, strings.ToLower))
 	}
-	level := []string{password}
-	for range 2 {
-		var next []string
-		for _, f := range level {
-			for _, html := range []bool{true, false} {
-				var b strings.Builder
-				enc := json.NewEncoder(&b)
-				enc.SetEscapeHTML(html)
-				if enc.Encode(f) == nil {
-					next = append(next, strings.Trim(b.String(), "\n")[1:b.Len()-2])
-				}
-			}
+	return out
+}
+
+// inJSON returns text as is, inside a JSON string, and inside a JSON string within one.
+func inJSON(text string) []string {
+	out := []string{text}
+	for i := range 3 {
+		for _, html := range []bool{true, false} {
+			var b strings.Builder
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(html)
+			_ = enc.Encode(out[i])
+			out = append(out, strings.Trim(b.String(), "\n")[1:b.Len()-2])
 		}
-		out, level = append(out, next...), next
 	}
 	return out
 }
@@ -313,7 +304,7 @@ var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
 // replacer hides every text, because the secrets are not known.
 type textMasker struct {
 	replacer *strings.Replacer
-	weak     *regexp.Regexp // weakKey
+	typed    *keyMask
 }
 
 func (m *textMasker) Replace(text string) string {
@@ -322,10 +313,8 @@ func (m *textMasker) Replace(text string) string {
 		return text
 	case m.replacer == nil:
 		return secretMask
-	case m.weak != nil:
-		text = m.weak.ReplaceAllString(text, "${1}"+secretMask)
 	}
-	return m.replacer.Replace(text)
+	return m.replacer.Replace(m.typed.Replace(text))
 }
 
 // json masks the strings of a JSON document. Numbers and field names stay, so it
@@ -346,23 +335,40 @@ func (m *textMasker) json(raw []byte) json.RawMessage {
 // target.
 var plainFields = []string{"status", "kind", "tool", "tool_name", "worker", "agent_name", "decision_source", "decided_by", "encoding", "direction"}
 
-func (m *textMasker) value(v any, field string) any {
+func (m *textMasker) value(v any, name string) any {
 	switch x := v.(type) {
 	case string:
-		if slices.Contains(plainFields, field) {
-			return x
+		if m == nil || m.replacer == nil {
+			return m.Replace(x)
 		}
-		return m.Replace(x)
+		return m.replacer.Replace(m.typed.value(name, x))
 	case []any:
 		for i := range x {
-			x[i] = m.value(x[i], "")
+			x[i] = m.value(x[i], name)
 		}
 	case map[string]any:
-		for k := range x {
-			x[k] = m.value(x[k], k)
+		m.encoded(x)
+		for field, e := range x {
+			if _, text := e.(string); !text || !slices.Contains(plainFields, field) {
+				x[field] = m.value(e, typedkey.NameOf(x, field, name))
+			}
 		}
 	}
 	return v
+}
+
+// encoded masks the bytes an object carries as base64: a binary body in a HAR, a
+// binary message of a WebSocket.
+func (m *textMasker) encoded(x map[string]any) {
+	if x["encoding"] != "base64" {
+		return
+	}
+	for _, field := range []string{"text", "payload"} {
+		s, _ := x[field].(string)
+		if raw, err := base64.StdEncoding.DecodeString(s); err == nil && s != "" {
+			x[field] = base64.StdEncoding.EncodeToString([]byte(m.Replace(string(raw))))
+		}
+	}
 }
 
 // maskBody returns a stored body with the secrets masked, and its new length.
@@ -411,14 +417,25 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 			h(w, r)
 			return
 		}
+		refuse := func(code int, reason string) {
+			w.Header().Del("Content-Disposition")
+			w.Header().Del("Content-Length")
+			writeErr(w, code, reason)
+		}
 		r.Header.Del("Range") // the parts of a masked answer are elsewhere
 		held := &heldResponse{ResponseWriter: w, code: http.StatusOK}
 		h(held, r)
+		var err error
+		if m.typed, err = s.typedKeys(false); err != nil { // again: an admin can have typed one since
+			m.replacer = nil
+		}
 		w.Header().Del("Accept-Ranges")
+		if m.replacer == nil {
+			refuse(503, "the passwords and keys to hide could not be read, try again")
+			return
+		}
 		if held.full {
-			w.Header().Del("Content-Disposition")
-			w.Header().Del("Content-Length")
-			writeErr(w, 413, "this is too large to check for passwords and keys, ask an admin")
+			refuse(413, "this is too large to check for passwords and keys, ask an admin")
 			return
 		}
 		body, kind := held.body.Bytes(), w.Header().Get("Content-Type")
@@ -426,11 +443,8 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 		case strings.HasPrefix(kind, "application/json"):
 			body = m.json(body)
 		case strings.HasPrefix(kind, "application/zip"):
-			var err error
 			if body, err = m.zip(body); err != nil {
-				w.Header().Del("Content-Disposition")
-				w.Header().Del("Content-Length")
-				writeErr(w, 500, err.Error())
+				refuse(500, err.Error())
 				return
 			}
 		default:

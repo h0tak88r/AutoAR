@@ -34,11 +34,11 @@ function toolInput(raw: string): string {
   return raw;
 }
 
-// truncate clips a string to maxLen characters.
+// truncate clips a string to one line of maxLen characters.
 function truncate(s: string, maxLen: number): string {
-  const first = s.split("\n")[0]; // single-line preview
-  if (first.length <= maxLen) return first;
-  return first.slice(0, maxLen) + "…";
+  const line = s.replace(/\s+/g, " ");
+  if (line.length <= maxLen) return line;
+  return line.slice(0, maxLen) + "…";
 }
 
 const PAGE_SIZES = [25, 50, 100];
@@ -125,7 +125,7 @@ export default function CommandsPage() {
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative max-w-sm flex-1">
+        <div className="relative min-w-52 max-w-sm flex-1">
           <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search tools / arguments...")}

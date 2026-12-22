@@ -344,6 +344,26 @@ func TestCreateTaskWorkers(t *testing.T) {
 	}
 }
 
+// The Dreamer is on for every hunt of AutoAR's engine. In ARTEX a person switches it on.
+func TestHuntsStartWithTheDreamer(t *testing.T) {
+	g := newGateServer(t)
+	for _, on := range []bool{false, true} {
+		if on {
+			g.s.autoar = testAutoARMode("")
+		}
+		task, err := g.m.CreateTaskWithOptions("dreamer", gateTestGoal, db.TaskCreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.cleanupTask(t, task.ID)
+		g.s.launchTask(task, gateTestGoal, false)
+		id, _ := strconv.ParseInt(task.ID, 10, 64)
+		if got, err := g.m.pg.DreamerSettings(context.Background(), id); err != nil || got.Enabled != on {
+			t.Errorf("AutoAR %v: the Dreamer is on = %v (%v)", on, got.Enabled, err)
+		}
+	}
+}
+
 // A task has its scope, rules and test accounts before its first agent starts,
 // and a refused entry leaves no task behind.
 func TestCreateTaskWithScope(t *testing.T) {

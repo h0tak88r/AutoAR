@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,7 +21,7 @@ import (
 
 func TestSecretFormsAreMasked(t *testing.T) {
 	const password = `S3 "pw&1'!*`
-	m := newTextMasker(secretForms("alice", password))
+	m := newTextMasker(secretForms("alice", password), nil)
 	for name, text := range map[string]string{
 		"raw":                password,
 		"form":               "pw=S3+%22pw%261%27%21*&x=1",
@@ -41,11 +42,35 @@ func TestSecretFormsAreMasked(t *testing.T) {
 	if got := string(m.json([]byte(`{"123456":123456,"status":"123456","x":["a123456"]}`))); got != `{"123456":123456,"status":"123456","x":["a[hidden]"]}` {
 		t.Errorf("json = %s", got)
 	}
-	if got := newTextMasker([]string{"hunter2", "hunter2-long"}).Replace("a hunter2-long b"); got != "a [hidden] b" {
+	if got := newTextMasker([]string{"hunter2", "hunter2-long"}, nil).Replace("a hunter2-long b"); got != "a [hidden] b" {
 		t.Errorf("one password begins with another: %q", got)
 	}
 	if got := (&textMasker{}).Replace("text"); got != secretMask {
 		t.Errorf("unknown secrets: %q", got)
+	}
+}
+
+// When the passwords cannot be read, a member reads no text at all.
+func TestUnreadPasswordsHideEveryText(t *testing.T) {
+	doc := `{"id":1,"list":["y"],"note":"x","status":"open"}`
+	if got := string((&textMasker{}).json([]byte(doc))); got != `{"id":1,"list":["[hidden]"],"note":"[hidden]","status":"open"}` {
+		t.Errorf("a member: %s", got)
+	}
+	if got := string((*textMasker)(nil).json([]byte(doc))); got != doc {
+		t.Errorf("an admin: %s", got)
+	}
+}
+
+// AutoAR stores what it reads as a member, so a text that is all hidden is no answer.
+func TestAnswersThatCannotBeCheckedAreNotSent(t *testing.T) {
+	g, _ := memberServer(t, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // the passwords cannot be read
+	w := httptest.NewRecorder()
+	g.s.masked(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"note": "x"}) })(w,
+		withPrincipal(httptest.NewRequest("GET", "/", nil).WithContext(ctx), Principal{Username: "bob", Method: AuthAutoAR, Role: roleMember}))
+	if w.Code != 503 || strings.Contains(w.Body.String(), "note") {
+		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
 

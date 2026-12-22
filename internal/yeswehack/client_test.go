@@ -1,0 +1,57 @@
+package yeswehack
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestProgramsAndScopes(t *testing.T) {
+	broken := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Authorization") != "Bearer good":
+			w.WriteHeader(http.StatusUnauthorized)
+		case r.URL.Path == "/programs" && r.URL.Query().Get("page") == "1":
+			fmt.Fprint(w, `{"items":[{"slug":"acme","title":"Acme","bounty":true,"public":true},{"slug":"off","disabled":true}],"pagination":{"nb_pages":2}}`)
+		case r.URL.Path == "/programs" && broken:
+			w.WriteHeader(http.StatusBadGateway)
+		case r.URL.Path == "/programs":
+			fmt.Fprint(w, `{"items":[{"slug":"vdp"}],"pagination":{"nb_pages":2}}`)
+		case r.URL.Path == "/programs/acme":
+			fmt.Fprint(w, `{"scopes":[{"scope":"www.example.com","scope_type":"web-application","asset_value":"HIGH"}],"rules":"Be kind"}`)
+		case r.URL.Path == "/programs/odd":
+			fmt.Fprint(w, `{"message":"hello"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	old := APIBase
+	APIBase = srv.URL
+	defer func() { APIBase = old }()
+
+	list, err := Programs("good")
+	if err != nil || len(list) != 2 || list[0].Slug != "acme" || !list[0].Bounty || list[1].Slug != "vdp" {
+		t.Fatalf("Programs = %+v, %v", list, err)
+	}
+	broken = true
+	if list, err = Programs("good"); err == nil || len(list) != 1 {
+		t.Fatalf("a failed page: %+v, %v; want the page before it and the failure", list, err)
+	}
+	scopes, body, err := Scopes("good", "acme")
+	if err != nil || len(scopes) != 1 || scopes[0] != (Scope{"www.example.com", "web-application", "HIGH"}) || len(body) == 0 {
+		t.Fatalf("Scopes = %+v, %v", scopes, err)
+	}
+	if _, _, err := Scopes("good", "odd"); err == nil {
+		t.Error("an answer without scopes is not a scope")
+	}
+	for token, status := range map[string]int{"bad": 401, "good": 404} {
+		var e *Error
+		if _, _, err := Scopes(token, "gone"); !errors.As(err, &e) || e.Status != status {
+			t.Errorf("%s token: %v, want status %d", token, err, status)
+		}
+	}
+}

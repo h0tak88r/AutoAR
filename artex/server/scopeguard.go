@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -279,8 +280,8 @@ func (s *Server) checkRaw(ctx context.Context, o scopeguard.Owner, p *sandbox.Eg
 	return guardPace(ctx, u.Hostname())
 }
 
-// checkRewritten is checkRaw for a request of WebFetch that a rewrite rule or a hook
-// changed on its way out.
+// checkRewritten is checkRaw for a request of WebFetch or of a hunt's HTTP tool that a
+// rewrite rule or a hook changed on its way out.
 func (s *Server) checkRewritten(never []netip.Prefix) traffic.OwnerCheck {
 	return func(ctx context.Context, owner, method string, u *url.URL, h http.Header, body []byte) error {
 		task, chat := egress.ParseOwner(owner)
@@ -457,11 +458,29 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 	}
 	if len(urlRules) > 0 {
 		p.BlockedURL = func(raw string) (string, bool) {
-			_, _, hit := db.MatchAssetInterceptRules(urlRules, nil, nil, []string{raw})
+			_, _, hit := db.MatchAssetInterceptRules(urlRules, nil, nil, []string{raw, plainURL(raw)})
 			return "out of scope for this program", hit
 		}
 	}
 	return p, nil
+}
+
+// plainURL is an address as the server reads it: without the usual port, escaped
+// letters, double slashes and dot segments.
+func plainURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	host := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(u.Host, ":80"), ":443"), ".")
+	at := path.Clean("/" + u.Path)
+	if strings.HasSuffix(u.Path, "/") && at != "/" {
+		at += "/"
+	}
+	if u.RawQuery != "" {
+		at += "?" + u.RawQuery
+	}
+	return u.Scheme + "://" + host + at
 }
 
 // ownAddrs are the addresses of this container, its gateway, the database, AutoAR and

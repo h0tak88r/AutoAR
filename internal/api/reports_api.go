@@ -94,33 +94,6 @@ func apiGenerateFindingReport(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"report_md": report, "source": provider, "evidence": evidence})
 }
 
-// apiSaveFindingReport (PATCH /api/findings/:id/report) stores edited markdown;
-// with bump=true the finding moves to drafted.
-func apiSaveFindingReport(c *gin.Context) {
-	_ = db.Init()
-	id, err := parseID64(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
-		return
-	}
-	var req struct {
-		ReportMD string `json:"report_md"`
-		Bump     bool   `json:"bump_status"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ReportMD) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "report_md is required"})
-		return
-	}
-	if err := db.UpdateFindingReport(id, req.ReportMD); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if req.Bump {
-		_ = db.UpdateFindingStatus(id, "drafted", "", "")
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "saved"})
-}
-
 // buildEvidencePack assembles everything the writer may use — finding fields,
 // the tracked CVE record and the scan row when the source references one.
 func buildEvidencePack(f *db.Finding) string {

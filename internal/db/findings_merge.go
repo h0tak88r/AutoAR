@@ -375,24 +375,13 @@ func DeleteStaleFalsePositives(before int64) ([]int64, error) {
 	return ids, err
 }
 
-// FindingFacets counts findings per AI label and per status (optionally for
-// one scan) for the filter chips.
+// FindingFacets counts findings for the tabs and the program filter of the
+// Findings page (optionally for one scan).
 type FindingFacets struct {
 	Total     int            `json:"total"`
-	AI        map[string]int `json:"ai"`
-	Stages    map[string]int `json:"stages"` // the four Findings labels, closed findings included
-	Status    map[string]int `json:"status"`
-	Platforms map[string]int `json:"platforms"`
-	Programs  []ProgramFacet `json:"programs"` // most findings first, at most 300
-	// Targets is the hunted domains with findings — each host folded to its
-	// root domain. Not filled here: the public-suffix helper lives in
-	// internal/utils, which imports this package, so the API layer attaches it
-	// (see attachTargetFacets).
-	Targets   []TargetFacet `json:"targets"`
-	NoProgram int           `json:"no_program"` // findings without a program
-	Reported  int           `json:"reported"`   // findings with a report link
-	RemindDue int           `json:"remind_due"` // findings whose reminder has come due
-	Closed    int           `json:"closed"`     // rejected / dup / wontfix (hidden when HideClosed)
+	Stages    map[string]int `json:"stages"`     // the four Findings labels, closed findings included
+	Programs  []ProgramFacet `json:"programs"`   // most findings first, at most 300
+	NoProgram int            `json:"no_program"` // findings without a program
 }
 
 // ProgramFacet is one program and how many findings it has.
@@ -402,13 +391,6 @@ type ProgramFacet struct {
 	Count    int    `json:"count"`
 }
 
-// TargetFacet is one target (the root domain of a finding's host) and how many
-// findings it has.
-type TargetFacet struct {
-	Target string `json:"target"`
-	Count  int    `json:"count"`
-}
-
 // NoProgram is the FindingFilter.Program value for "no program".
 const NoProgram = "__none__"
 
@@ -416,9 +398,8 @@ func GetFindingFacets(scanID string) (FindingFacets, error) {
 	return GetFindingFacetsOpts(scanID, false)
 }
 
-// GetFindingFacetsOpts is GetFindingFacets over the dashboard's view: with
-// hideClosed the counts leave out rejected / dup / wontfix findings (Closed
-// still reports how many there are, for the "show closed" toggle).
+// GetFindingFacetsOpts is GetFindingFacets that can leave rejected / dup /
+// wontfix findings out of the total and the programs.
 func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error) {
 	return GetFindingFacetsView(scanID, hideClosed, false)
 }
@@ -426,7 +407,7 @@ func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error)
 // GetFindingFacetsView is GetFindingFacetsOpts that can also leave out the
 // findings of private scans (a member's view).
 func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (FindingFacets, error) {
-	out := FindingFacets{AI: map[string]int{}, Status: map[string]int{}, Platforms: map[string]int{}, Programs: []ProgramFacet{}}
+	out := FindingFacets{Stages: map[string]int{}, Programs: []ProgramFacet{}}
 	c, _, err := findingDB()
 	if err != nil {
 		return out, err
@@ -438,47 +419,26 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 	if excludePrivate {
 		scope += " AND NOT (" + privateScanFindingsCond + ")"
 	}
-	if err := c.query(`SELECT COUNT(*) FROM findings f WHERE `+scope+` AND f.status IN (`+closedStatusList+`)`, func(r rowScanner) error {
-		var n int64
-		err := r.Scan(&n)
-		out.Closed = int(n)
-		return err
-	}, args...); err != nil {
-		return out, err
-	}
 	where := scope
 	if hideClosed {
 		where += ` AND f.status NOT IN (` + closedStatusList + `)`
 	}
-	v := "(" + findingEffectiveVerdict + ")"
-	sum := func(cond string) string {
-		return `CAST(COALESCE(SUM(CASE WHEN ` + cond + ` THEN 1 ELSE 0 END), 0) AS BIGINT)`
-	}
-	var total, rep, tp, likely, review, fp, unrev, errs int64
-	err = c.query(`SELECT COUNT(*), `+
-		sum(findingReportableCond)+`, `+
-		sum(v+` = 'true_positive'`)+`, `+sum(v+` = 'likely'`)+`, `+sum(v+` = 'needs_manual_review'`)+`, `+
-		sum(v+` = 'false_positive'`)+`, `+
-		sum(findingUnreviewedCond)+`, `+
-		sum(findingAIErrorCond)+
-		findingFrom+`WHERE `+where, func(r rowScanner) error {
-		return r.Scan(&total, &rep, &tp, &likely, &review, &fp, &unrev, &errs)
-	}, args...)
-	if err != nil {
+	if err := c.query(`SELECT COUNT(*) FROM findings f WHERE `+where, func(r rowScanner) error {
+		var n int64
+		err := r.Scan(&n)
+		out.Total = int(n)
+		return err
+	}, args...); err != nil {
 		return out, err
 	}
-	out.Total = int(total)
-	out.AI = map[string]int{"reportable": int(rep), "true_positive": int(tp), "likely": int(likely),
-		"needs_manual_review": int(review), "false_positive": int(fp), "unreviewed": int(unrev), "error": int(errs)}
 	// The four Findings labels: one SUM per stage. A label shows its closed
 	// findings too (see findingWhere), so they are counted whatever hideClosed says.
 	sExpr := "(" + findingStageExpr() + ")"
-	out.Stages = map[string]int{}
 	cols := make([]string, len(FindingStages))
 	dst := make([]any, len(FindingStages))
 	vals := make([]int64, len(FindingStages))
 	for i, k := range FindingStages {
-		cols[i] = sum(sExpr + ` = '` + k + `'`)
+		cols[i] = `CAST(COALESCE(SUM(CASE WHEN ` + sExpr + ` = '` + k + `' THEN 1 ELSE 0 END), 0) AS BIGINT)`
 		dst[i] = &vals[i]
 	}
 	if err := c.query(`SELECT `+strings.Join(cols, `, `)+findingFrom+`WHERE `+scope, func(r rowScanner) error {
@@ -489,20 +449,7 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 	for i, k := range FindingStages {
 		out.Stages[k] = int(vals[i])
 	}
-	err = c.query(`SELECT f.status, COUNT(*) FROM findings f WHERE `+where+` GROUP BY f.status`,
-		func(r rowScanner) error {
-			var st string
-			var n int64
-			if err := r.Scan(&st, &n); err != nil {
-				return err
-			}
-			out.Status[st] = int(n)
-			return nil
-		}, args...)
-	if err != nil {
-		return out, err
-	}
-	// Programs (and their platforms) for the program filter.
+	// Programs for the program filter.
 	err = c.query(`SELECT f.platform, f.program, COUNT(*) FROM findings f WHERE `+where+`
 		GROUP BY f.platform, f.program ORDER BY COUNT(*) DESC, f.program LIMIT 301`, func(r rowScanner) error {
 		var platform, program string
@@ -514,32 +461,11 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 			out.NoProgram += int(n)
 			return nil
 		}
-		out.Platforms[platform] += int(n)
 		if len(out.Programs) < 300 {
 			out.Programs = append(out.Programs, ProgramFacet{Platform: platform, Program: program, Count: int(n)})
 		}
 		return nil
 	}, args...)
-	if err != nil {
-		return out, err
-	}
-	err = c.query(`SELECT COUNT(*) FROM findings f WHERE `+where+` AND f.report_ref <> ''`, func(r rowScanner) error {
-		var n int64
-		err := r.Scan(&n)
-		out.Reported = int(n)
-		return err
-	}, args...)
-	if err != nil {
-		return out, err
-	}
-	// Reminders that have come due. Not a label — it cuts across all four — so
-	// the page shows it as its own reminder chip next to them.
-	err = c.query(`SELECT COUNT(*) FROM findings f WHERE `+where+` AND f.remind_at > 0 AND f.remind_at <= ?`, func(r rowScanner) error {
-		var n int64
-		err := r.Scan(&n)
-		out.RemindDue = int(n)
-		return err
-	}, append(append([]any{}, args...), time.Now().UTC().Unix())...)
 	return out, err
 }
 
@@ -571,43 +497,6 @@ func HostOf(s string) string {
 		s = h
 	}
 	return strings.ToLower(s)
-}
-
-// FindingHostCounts counts findings per host over the same scope as
-// GetFindingFacetsOpts. The API layer folds these into root domains for the
-// Targets facet.
-func FindingHostCounts(scanID string, hideClosed bool) (map[string]int, error) {
-	return FindingHostCountsView(scanID, hideClosed, false)
-}
-
-// FindingHostCountsView is FindingHostCounts that can leave out private scans.
-func FindingHostCountsView(scanID string, hideClosed, excludePrivate bool) (map[string]int, error) {
-	out := map[string]int{}
-	c, _, err := findingDB()
-	if err != nil {
-		return out, err
-	}
-	where, args := "1=1", []any{}
-	if scanID != "" {
-		where, args = "f.scan_id = ?", []any{scanID}
-	}
-	if hideClosed {
-		where += ` AND f.status NOT IN (` + closedStatusList + `)`
-	}
-	if excludePrivate {
-		where += " AND NOT (" + privateScanFindingsCond + ")"
-	}
-	err = c.query(`SELECT LOWER(f.host), COUNT(*) FROM findings f WHERE `+where+` AND f.host <> '' GROUP BY LOWER(f.host)`,
-		func(r rowScanner) error {
-			var h string
-			var n int64
-			if err := r.Scan(&h, &n); err != nil {
-				return err
-			}
-			out[h] = int(n)
-			return nil
-		}, args...)
-	return out, err
 }
 
 // ProgramOf maps a scope label ("hackerone acme", "bc foo (paused)") to the

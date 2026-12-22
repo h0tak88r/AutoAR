@@ -106,9 +106,9 @@ func (t *Traffic) identifyRequest(f *mproxy.Flow, owner string) bool {
 	return err == nil
 }
 
-// OwnerCheck decides on a request of WebFetch as a rule or a hook left it: WebFetch has
-// checked what it asked for, and neither guard watches its connection. owner is the one
-// of identifyRequest.
+// OwnerCheck decides on a request of WebFetch or of a hunt's HTTP tool as a rule or a hook
+// left it: the tool has checked what it asked for, and neither guard watches its
+// connection. owner is the one of identifyRequest.
 type OwnerCheck = func(ctx context.Context, owner, method string, u *url.URL, h http.Header, body []byte) error
 
 // SetOwnerCheck sets the check. Without one such a request goes out.

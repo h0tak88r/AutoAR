@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -18,8 +20,13 @@ func TestAutoarUpdates(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode("")}
+	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode(""), skillDir: t.TempDir()}
 	task, id := resumeTestTask(t, m)
+	// Members read the texts in AutoAR, so a key an admin typed into a skill is hidden in them.
+	if err := os.WriteFile(filepath.Join(s.skillDir, "SKILL.md"), []byte("Send the header X-Acme-Token: k1a2b3c4d5"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1`, settingTypedKeys) })
 	type answer struct {
 		Coverage  []db.CoverageUpdate   `json:"coverage"`
 		Next      int64                 `json:"coverage_next"`
@@ -47,7 +54,7 @@ func TestAutoarUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, o := range []string{db.OutcomeNeedsFollowUp, db.OutcomeNoIssueFound} {
-		if err := m.assets.RecordCoverage(id, db.CoverageEntry{Surface: "GET /api/orders/{id}", RiskArea: "IDOR", Outcome: o, Evidence: "fact 1", IntentID: intent}); err != nil {
+		if err := m.assets.RecordCoverage(id, db.CoverageEntry{Surface: "GET /api/orders/{id}", RiskArea: "IDOR", Outcome: o, Evidence: "sent k1a2b3c4d5", IntentID: intent}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -59,6 +66,7 @@ func TestAutoarUpdates(t *testing.T) {
 	}
 	got := get(start)
 	if len(got.Coverage) != 2 || got.Coverage[1].Outcome != db.OutcomeNoIssueFound || got.Coverage[1].RiskArea != "idor_bola" ||
+		got.Coverage[1].Evidence != "sent [hidden]" ||
 		fmt.Sprint(got.Coverage[0].Hosts) != fmt.Sprintf("[u%d.example.test]", intent) || got.Next != got.Coverage[1].ID {
 		t.Fatalf("%+v", got)
 	}
@@ -86,9 +94,9 @@ func TestAutoarUpdates(t *testing.T) {
 		return out
 	}
 	ask("Enter the first code")
-	ask("Enter the code sent to a@example.test")
+	ask("Is k1a2b3c4d5 right? Enter the code sent to a@example.test")
 	q := mine()
-	if len(q) != 1 || q[0].Question != "Enter the code sent to a@example.test" || q[0].IntentID != intent || q[0].ID == "" {
+	if len(q) != 1 || q[0].Question != "Is [hidden] right? Enter the code sent to a@example.test" || q[0].IntentID != intent || q[0].ID == "" {
 		t.Fatalf("questions: %+v", q)
 	}
 	if _, err := m.pg.Exec(`UPDATE exploration_nodes SET state='open' WHERE id=$1`, intent); err != nil {

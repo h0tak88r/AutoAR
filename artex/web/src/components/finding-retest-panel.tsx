@@ -32,6 +32,24 @@ function active(r: FindingRetest) {
   return r.status === "pending" || r.status === "running";
 }
 
+function statusText(r: FindingRetest) {
+  if (r.status === "completed" && r.verdict) return verdictLabels[r.verdict];
+  return r.waits_for?.length ? t("Waiting for your approval") : statusLabels[r.status];
+}
+
+/** What a running retest stands still for, with the way to the page that decides it. */
+export function RetestWaits({ waitsFor }: { waitsFor?: string[] }) {
+  if (!waitsFor?.length) return null;
+  return (
+    <p className="flex flex-wrap items-center gap-2 break-words text-sm">
+      {t("Waits for your approval of {what}", { what: waitsFor.join(", ") })}
+      <Button asChild variant="outline" size="sm">
+        <Link href="/system/intercept">{t("Open approvals")}</Link>
+      </Button>
+    </p>
+  );
+}
+
 export function FindingRetestPanel({
   findingId,
   findingName,
@@ -94,7 +112,7 @@ export function FindingRetestPanel({
           <Button asChild variant="outline" size="sm">
             <Link href={`/chat?c=${running.conversation_id}`} title={t("View the running retest session")}>
               <Spinner data-icon="inline-start" aria-hidden="true" />
-              {t("Retesting")}
+              {statusText(running)}
             </Link>
           </Button>
         ) : null}
@@ -134,9 +152,7 @@ export function FindingRetestPanel({
                   <Badge
                     variant={item.status === "completed" && item.verdict === "reproduced" ? "destructive" : "secondary"}
                   >
-                    {item.status === "completed" && item.verdict
-                      ? verdictLabels[item.verdict]
-                      : statusLabels[item.status]}
+                    {statusText(item)}
                   </Badge>
                   <span className="text-muted-foreground text-xs">
                     #{item.id} · {new Date(item.created_at).toLocaleString(intlLocale)}
@@ -149,6 +165,7 @@ export function FindingRetestPanel({
                     <span className="text-muted-foreground text-xs">{t("Conversation deleted")}</span>
                   )}
                 </div>
+                <RetestWaits waitsFor={item.waits_for} />
                 {item.status === "completed" && item.summary ? (
                   <p className="whitespace-pre-wrap break-words text-sm">{item.summary}</p>
                 ) : null}

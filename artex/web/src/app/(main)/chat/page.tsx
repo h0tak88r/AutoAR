@@ -264,7 +264,7 @@ function Composer({
   );
 }
 
-// LLMProfileRow shows the active LLM config below the composer and lets the user
+// LLMProfileRow shows the active LLM config below the composer and lets an admin
 // switch it via a Popover. `selected` is the profile id or null for default.
 function LLMProfileRow({
   profiles,
@@ -280,6 +280,8 @@ function LLMProfileRow({
   rightSlot?: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
+  const admin = isAdmin(useCurrentUser().role);
+  if (!admin) return rightSlot && <div className="flex shrink-0 items-center px-1 pt-0.5 pb-1">{rightSlot}</div>;
   const activeDefault = profiles.find((p) => p.is_default);
   const current = selected != null ? profiles.find((p) => Number(p.id) === selected) : null;
   const label = current

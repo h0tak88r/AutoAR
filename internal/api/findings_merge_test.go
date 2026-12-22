@@ -138,9 +138,9 @@ func TestFindingFiltersAndDelete(t *testing.T) {
 	if out["total"].(float64) != 1 {
 		t.Fatalf("ai=false_positive: %+v", out)
 	}
-	facets := out["facets"].(map[string]any)["ai"].(map[string]any)
-	if facets["false_positive"].(float64) != 1 || facets["true_positive"].(float64) != 1 || facets["unreviewed"].(float64) != 0 {
-		t.Fatalf("facets: %+v", facets)
+	stages := out["facets"].(map[string]any)["stages"].(map[string]any)
+	if stages["not_reportable"].(float64) != 1 || stages["reportable"].(float64) != 1 || stages["not_reviewed"].(float64) != 0 {
+		t.Fatalf("facets: %+v", stages)
 	}
 	if _, out = doJSON(r, http.MethodGet, "/api/findings?q=redirect", ""); out["total"].(float64) != 1 {
 		t.Fatalf("q=redirect: %+v", out)
@@ -188,6 +188,9 @@ func TestPatchFindingFields(t *testing.T) {
 	if w, _ := doJSON(r, http.MethodPatch, "/api/findings/"+idStr(f.ID), `{}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("empty patch should be 400, got %d", w.Code)
 	}
+	if w, _ := doJSON(r, http.MethodPatch, "/api/findings/"+idStr(f.ID), `{"severity":"purple"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("an unknown severity should be 400, got %d", w.Code)
+	}
 	if w, _ := doJSON(r, http.MethodPatch, "/api/findings/999999", `{"title":"x"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown id should be 404, got %d", w.Code)
 	}
@@ -233,8 +236,8 @@ func TestPatchFindingReportLink(t *testing.T) {
 	}
 }
 
-// closed=0 (the dashboard's default) leaves rejected / dup / wontfix out of
-// the list and the counts; the API without it still returns everything.
+// closed=0 leaves rejected / dup / wontfix out of the list and the counts; the
+// API without it returns everything.
 func TestListFindingsHidesClosed(t *testing.T) {
 	withTestSQLite(t)
 	for i, st := range []string{"discovered", "rejected", "rejected", "dup", "validated"} {
@@ -245,7 +248,7 @@ func TestListFindingsHidesClosed(t *testing.T) {
 	r := findingsRouter()
 	_, out := doJSON(r, http.MethodGet, "/api/findings?closed=0&facets=1", "")
 	fc := out["facets"].(map[string]any)
-	if out["total"].(float64) != 2 || fc["total"].(float64) != 2 || fc["closed"].(float64) != 3 {
+	if out["total"].(float64) != 2 || fc["total"].(float64) != 2 {
 		t.Fatalf("closed=0: total %v facets %v", out["total"], fc)
 	}
 	if _, out := doJSON(r, http.MethodGet, "/api/findings?closed=0&status=rejected", ""); out["total"].(float64) != 2 {

@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -63,6 +66,26 @@ func TestRunBrowserReportsNoOldRefusals(t *testing.T) {
 	}
 }
 
+// A hunt's browsers share that list. The host a person typed in one is no news for the
+// agent of another.
+func TestRunBrowserReportsNoTypedHost(t *testing.T) {
+	a, _ := openRunBrowser(t, 1)
+	mate, _ := openRunBrowser(t, 1)
+	other, _ := openRunBrowser(t, 2)
+	if err := a.navigate(context.Background(), "mona", "goto", " https://Typed.test./x"); err == nil {
+		t.Fatal("there is no tab to open it in")
+	}
+	now := time.Now()
+	refused := []scopeguard.Refusal{{Host: "typed.test", Time: now}, {Host: "typed.test", Time: now, Background: true},
+		{Host: "third.test", Time: now}, {Host: "typed.test", Time: now.Add(2 * time.Minute)}, {Host: "typed.test", Time: now.Add(-time.Hour)}}
+	if got := mate.notTyped(slices.Clone(refused)); !slices.Equal(got, refused[2:]) {
+		t.Errorf("the other agent of the hunt is told of %+v", got)
+	}
+	if got := other.notTyped(slices.Clone(refused)); len(got) != len(refused) {
+		t.Errorf("the agent of another hunt is told of %+v only", got)
+	}
+}
+
 type noMCP struct{}
 
 func (noMCP) Tools(context.Context) ([]actool.CoreTool, error) { return nil, nil }
@@ -85,15 +108,82 @@ func openRunBrowser(t *testing.T, task int64) (b *runBrowser, end func()) {
 	return b, func() { cancel(); _ = b.Close() }
 }
 
+func gone(b *runBrowser) bool { return runBrowserByID(b.id) == nil && b.view.parent.Err() != nil }
+
+// Nobody loses what they did in a browser: the agent may ask long after its last call,
+// the question gives them the whole time, and it outlasts a hand-back they forgot.
+func TestRunBrowserStaysForThePerson(t *testing.T) {
+	browserPlaces()
+	synctest.Test(t, func(t *testing.T) {
+		// asks lets the agent ask after a while, which ends its run. The browser stays for as
+		// long as given.
+		asks := func(b *runBrowser, end func(), after, stays time.Duration) {
+			t.Helper()
+			time.Sleep(after)
+			if !runBrowserAsks(b.holder) {
+				t.Fatal("the question says nothing about the browser")
+			}
+			end()
+			if time.Sleep(stays - time.Second); gone(b) {
+				t.Fatalf("it is closed before %s", stays)
+			}
+			if time.Sleep(2 * time.Second); !gone(b) {
+				t.Fatalf("it is still open after %s", stays)
+			}
+		}
+		b, end := openRunBrowser(t, 1)
+		asks(b, end, 14*time.Minute, 15*time.Minute)
+
+		b, end = openRunBrowser(t, 1)
+		time.Sleep(10 * time.Minute)
+		if err := b.view.SetOperator("mona", true); err != nil {
+			t.Fatal(err)
+		}
+		// Her hold ends after 15 minutes. The agent has another 15 to come back.
+		asks(b, end, 4*time.Minute, 26*time.Minute)
+	})
+}
+
+// Who watches sees that a hold has run out, and can take over.
+func TestRunBrowserShowsTheEndOfAHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newSharedBrowser(t.Context(), sharedBrowserConfig{OfRun: true})
+		go b.captchaLoop(&cdpConn{done: make(chan struct{})})
+		events, _ := b.Subscribe()
+		seen := func() (st SharedBrowserStatus) {
+			synctest.Wait()
+			for len(events) > 0 {
+				if err := json.Unmarshal(<-events, &struct{ Status *SharedBrowserStatus }{&st}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return st
+		}
+		time.Sleep(time.Second) // not in step with the loop
+		if err := b.SetOperator("mona", true); err != nil {
+			t.Fatal(err)
+		}
+		if st := seen(); !st.Operator || st.OperatorName != "mona" {
+			t.Fatalf("after the take-over: %+v", st)
+		}
+		time.Sleep(DefaultSharedBrowserLockTimeout)
+		if b.held() { // the list of browsers may find out first
+			t.Fatal("mona's hold does not end")
+		}
+		if time.Sleep(5 * time.Second); len(events) != 1 || seen().Operator {
+			t.Error("nobody is told that mona's hold is over")
+		}
+	})
+}
+
 func TestRunBrowserWaitsForAnAnswer(t *testing.T) {
 	limit, idle := browserWaitLimit, browserIdleLimit
 	t.Cleanup(func() { browserWaitLimit, browserIdleLimit = limit, idle })
 	browserWaitLimit = 50 * time.Millisecond
-	gone := func(b *runBrowser) bool { return runBrowserByID(b.id) == nil && b.view.parent.Err() != nil }
 	asks := func(task int64) *runBrowser {
 		b, end := openRunBrowser(t, task)
 		if !runBrowserAsks(b.holder) {
-			t.Fatal("the question is not about its page")
+			t.Fatal("the browser does not wait for the answer")
 		}
 		end()
 		if gone(b) || len(waitingBrowsers()) == 0 {

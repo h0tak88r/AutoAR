@@ -25,7 +25,7 @@
     tab: 'not_reviewed', // a label, '' = all of them, 'submissions' or 'collabs'
     ...NO_FILTER, sort: '-added', offset: 0, size: num(localStorage.getItem('fx.pageSize')) || 50,
     items: [], total: 0, facets: {}, picked: new Set(),
-    submissions: 0, collabs: 0, shared: {}, mate: '',
+    submissions: undefined, collabs: undefined, shared: {}, mate: '', // no number on a tab until it is known
     open: null, wanted: 0, writing: new Set(), turn: 0,
   };
   const drafts = new Map(); // "report 5", "comment 5": text not saved yet, kept when the panel closes
@@ -415,12 +415,16 @@
     let proof = synced ? '' : str(f.evidence);
     let request = '';
     let response = '';
+    const json = (o) => `\`\`\`\n${JSON.stringify(o, null, 2)}\n\`\`\``;
     try {
       const o = JSON.parse(proof);
-      request = str(o.request) || str(o.curl);
-      response = str(o.response);
-      proof = [o.description, o.worker_notes, o.note].map(str).filter(Boolean).join('\n\n');
-      if (!proof && !request && !response) proof = `\`\`\`\n${JSON.stringify(o, null, 2)}\n\`\`\``;
+      const { request: sent, curl, response: got, description, worker_notes, note, ...rest } = o;
+      request = str(sent) || str(curl);
+      response = str(got);
+      proof = [description, worker_notes, note].map(str).filter(Boolean).join('\n\n');
+      if (!proof && !request && !response) proof = json(o);
+      // An agent's other notes are proof too; a scan's are its template, tags and ids.
+      else if (!o.scan_id && Object.keys(rest).length) proof = [proof, json(rest)].filter(Boolean).join('\n\n');
     } catch { /* plain text */ }
     const notes = str(f.notes).replace(HUNT_LINK, '').replace(synced ? / · (?:Bounty|Reward): .*?(?= · |$)/ : '', '').trim();
     const at = notes.includes(str(f.matched_at)) ? '' : str(f.matched_at);
@@ -892,6 +896,7 @@
 
   window.loadFindingsPage = loadFindingsPage;
   window.FindingsPage = {
+    LABELS,
     openDetail,
     focusProgram: (platform, program) => show({ platform: platform || '', program: program || '' }),
     focusTarget: (target) => show({ target: target || '' }),

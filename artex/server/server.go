@@ -28,6 +28,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
+	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -37,6 +38,7 @@ import (
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/server/typedkey"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -73,11 +75,14 @@ type Server struct {
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
-	typed struct { // the keys admins typed into tools, skills and prompts (autoar_typed_keys.go)
+	shippedSkills string   // the skills in the image, skillDir has a copy
+	typed         struct { // the keys admins typed into tools, skills and prompts (autoar_typed_keys.go)
 		sync.Mutex
-		known bool // no text changed since keys was read
-		keys  []typedKey
-		texts map[[sha256.Size]byte][]typedKey // what each text has, so that only a new one is looked through
+		known   bool // no text changed since mask was made
+		mask    *keyMask
+		own     typedkey.Own
+		texts   map[[sha256.Size]byte][]typedkey.Key // what each text has, so that only a new one is looked through
+		storing atomic.Int32                         // texts that are being stored now
 	}
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
@@ -249,7 +254,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, shippedSkills: filepath.Join(config.BaseDir(), "skills"), jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -1046,7 +1051,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
 	s.handle(mux, "DELETE /api/tasks/{id}/timeout", perm.Authenticated, s.clearTaskTimeoutHandler)
-	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
+	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Admin, s.updateTaskLLMProfiles)
 	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
@@ -1171,7 +1176,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/conversations", perm.Authenticated, s.pgCreateConversation)
 	s.handle(mux, "POST /api/conversations/delete/batch", perm.Authenticated, s.pgDeleteConversationsBatch)
 	s.handle(mux, "PATCH /api/conversations/{id}", perm.Authenticated, s.unmasked(s.pgRenameConversation))
-	s.handle(mux, "PATCH /api/conversations/{id}/profile", perm.Authenticated, s.pgUpdateConversation)
+	s.handle(mux, "PATCH /api/conversations/{id}/profile", perm.Admin, s.pgUpdateConversation)
 	s.handle(mux, "DELETE /api/conversations/{id}", perm.Authenticated, s.pgDeleteConversation)
 	s.handle(mux, "GET /api/conversations/{id}/messages", perm.Authenticated, s.pgConversationMessages)
 	s.handle(mux, "POST /api/conversations/{id}/messages", perm.Authenticated, s.pgSendConversationMessage)

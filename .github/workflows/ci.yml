@@ -202,7 +202,7 @@ jobs:
           printf '%s\n' '#!/bin/sh' 't=/usr/local/bin/$(basename "$1")' 'install -m755 "$1" "$t"' 'shift' 'exec "$t" "$@"' > "$RUNNER_TEMP/as-root"
           chmod 755 "$RUNNER_TEMP/as-root"
           go test -p=1 -timeout 10m -v -exec "sudo -E env PATH=$PATH $RUNNER_TEMP/as-root" \
-            -run 'AsRoot$|^TestLookupsOfAHunt|^TestLoopbackStays|^TestExecDropShim|^TestOpenJepaDirRefuses|^TestArchiveRefuses' \
+            -run 'AsRoot$|^TestHuntsCannotTouch|^TestFoldersFromBefore|^TestPauseFindsProcesses|^TestLookupsOfAHunt|^TestLoopbackStays|^TestExecDropShimInherits|^TestOpenJepaDirRefuses|^TestArchiveRefuses' \
             ./agent ./jepa ./scopeguard ./server > "$RUNNER_TEMP/root.log" 2>&1 \
             || { grep -v '^ *=== ' "$RUNNER_TEMP/root.log" | tail -n 200; exit 1; }
           grep -E '^(ok|--- )' "$RUNNER_TEMP/root.log"
@@ -264,7 +264,7 @@ jobs:
         with:
           submodules: false
 
-      # The image is about 4 GB unpacked, next to its build layers.
+      # The image is about 5.3 GB unpacked, next to its build layers.
       - name: Free runner disk
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc || true
 

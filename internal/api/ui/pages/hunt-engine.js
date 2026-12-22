@@ -14,6 +14,7 @@
   const STATUS_TIMEOUT_MS = 15000;
   const LOAD_TIMEOUT_MS = 30000;
   const NAVIGATE_TIMEOUT_MS = 4000;
+  const UNFOLD_MS = 300; // a group of the menu is open by then (styles.css)
   // In short what docs/HUNT_ENGINE.md says under "Turn it on".
   const SETUP = `<ol><li>Create a database for it.</li>
     <li>Set <code>AUTOAR_HUNT_URL</code>, <code>AUTOAR_HUNT_SECRET</code> and <code>AUTOAR_HUNT_DATABASE_URL</code> in <code>.env</code>.</li>
@@ -91,7 +92,10 @@
 
   function highlight(path) {
     const on = path ? itemFor(`${path.split(/[?#]/)[0].replace(/\/*$/, '')}/`) : null;
-    if (on && !on.classList.contains('active')) unfold(on.parentElement.previousElementSibling);
+    if (on && !on.classList.contains('active')) {
+      unfold(on.parentElement.previousElementSibling);
+      setTimeout(() => on.scrollIntoView({ block: 'nearest' }), UNFOLD_MS);
+    }
     items().forEach((el) => {
       el.classList.toggle('active', el === on);
       if (el === on) el.setAttribute('aria-current', 'page');
@@ -237,6 +241,18 @@
     moved(at.pathname.slice(MOUNT.length) + at.search + at.hash, frameTitle || doc.title);
     const theme = document.documentElement.getAttribute('data-theme') || 'graphite';
     frame.contentWindow.postMessage({ type: 'autoar-theme', theme }, location.origin);
+    shareKeysAndClicks(frame.contentWindow);
+  }
+
+  // shareKeysAndClicks lets Ctrl+K open AutoAR's search from inside the frame too, and
+  // a click in the frame close an open menu of AutoAR.
+  function shareKeysAndClicks(win) {
+    win.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.key !== 'k') return;
+      e.preventDefault();
+      window.globalSearchOpen();
+    });
+    win.addEventListener('click', () => frame?.dispatchEvent(new MouseEvent('click', { bubbles: true })), true);
   }
 
   function onMessage(e) {

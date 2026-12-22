@@ -35,7 +35,7 @@ func TestMCPAPKReconArgs(t *testing.T) {
 }
 
 // apk_recon is reachable by a member token: a call through the full transport
-// reaches the handler (and errors on the bogus path) rather than being refused
+// reaches the handler (and errors on the bogus file) rather than being refused
 // with "not available to this MCP token".
 func TestMCPAPKReconMemberReachable(t *testing.T) {
 	r, _ := mcpTestSetup(t)
@@ -53,14 +53,14 @@ func TestMCPAPKReconMemberReachable(t *testing.T) {
 		t.Fatalf("apk_recon not in member tools/list")
 	}
 
-	// tools/call reaches the handler (allowlisted), then errors on the path.
+	// tools/call reaches the handler (allowlisted), then errors on the file.
 	_, out = mcpCall(t, r, tok, "tools/call",
-		map[string]any{"name": "apk_recon", "arguments": map[string]any{"path": "/no/such/file.apk"}}, 2)
+		map[string]any{"name": "apk_recon", "arguments": map[string]any{"base64": "AAAA"}}, 2)
 	b, _ := json.Marshal(out)
 	if strings.Contains(string(b), "not available to this MCP token") {
 		t.Fatalf("apk_recon was refused for a member: %s", b)
 	}
-	if !strings.Contains(string(b), "read apk") {
+	if !strings.Contains(string(b), "apk recon: ") {
 		t.Fatalf("expected a read error from the handler, got %s", b)
 	}
 }

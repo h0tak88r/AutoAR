@@ -236,14 +236,6 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.posts[k] = append(e.posts[k], body)
 		e.roles = append(e.roles, parts[3]+":"+r.Header.Get(huntengine.HeaderRole))
 		reply(200, map[string]any{"id": parts[2]})
-	case r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/dreamer/settings"):
-		if body["revision"] != "0" { // the engine takes it as text
-			reply(400, map[string]string{"error": "expected enabled and a settings revision"})
-			return
-		}
-		k := parts[2] + "/dreamer"
-		e.posts[k] = append(e.posts[k], body)
-		reply(200, map[string]any{"enabled": body["enabled"], "revision": "1"})
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		e.deleted = append(e.deleted, parts[2])
 		reply(200, map[string]any{"ok": true})
@@ -261,6 +253,8 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(404, map[string]string{"error": "task not found"})
+	case parts[1] == "exploration" && r.Header.Get(huntengine.HeaderRole) != huntengine.RoleMember:
+		reply(403, map[string]string{"error": "members read the copy, so only what they may read goes into it"})
 	case route == "GET /api/exploration/findings":
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -737,13 +731,7 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		t.Errorf("remembered task = %+v", rec)
 	}
 
-	if b := e.posts[id+"/dreamer"]; len(b) != 1 || b[0]["enabled"] != true {
-		t.Errorf("brainstorming = %v", b)
-	}
-
-	// A member can start a hunt too, as a member, on everything in scope. A hunt
-	// without brainstorming is still a hunt.
-	e.fail["/dreamer/settings"] = 500
+	// A member can start a hunt too, as a member, on everything in scope.
 	code, _, raw = huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"})
 	if task = e.created[len(e.created)-1]; code != 201 || task["started_by_role"] != "member" || task["_role"] != "member" ||
 		!strings.Contains(task["goal"].(string), "*.acme.example") || strings.Contains(task["goal"].(string), "careers") {
@@ -1116,6 +1104,14 @@ func huntProvision(t *testing.T) {
 	}
 }
 
+// huntSaveScanConnector saves a tool server for the hunts.
+func huntSaveScanConnector(t *testing.T) {
+	t.Helper()
+	if err := db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/mcp","auth_token":"conn-token","enabled":true}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (e *fakeEngine) profile(name string) map[string]any {
 	for _, p := range e.profiles {
 		if p["name"] == name {
@@ -1152,6 +1148,7 @@ func (e *fakeEngine) profileID(name string) int64 { return huntJSONInt(e.profile
 func TestHuntStartsOnlyWhenReady(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
+	huntSaveScanConnector(t)
 	huntReady.Store(false)
 	in := map[string]any{"platform": "h1", "handle": "acme"}
 	e.fail["POST /api/llm/profiles"] = 500
@@ -1164,10 +1161,8 @@ func TestHuntStartsOnlyWhenReady(t *testing.T) {
 			t.Fatal(code, raw)
 		}
 	}
-	for _, a := range e.agents {
-		if a["llm_profile_id"] == nil {
-			t.Errorf("%s has no model", a["key"])
-		}
+	if e.agent("planner") != e.profileID("AutoAR planner") || e.agent("goals") != e.profileID("AutoAR planner") || e.profile("AutoAR worker")["is_default"] != true {
+		t.Errorf("no models: %v %v", e.agents, e.profiles)
 	}
 	if e.settings["traffic_retention_days"] != 30.0 || len(e.created) != 2 || e.created[0]["llm_profile_ids"] != nil {
 		t.Errorf("settings %v, tasks %v", e.settings, e.created)
@@ -1204,24 +1199,23 @@ func TestHuntEngineSetup(t *testing.T) {
 			t.Errorf("%s = %v", name, p)
 		}
 	}
-	for key, prof := range map[string]string{"goals": "AutoAR planner", "planner": "AutoAR planner", "mainagent": "AutoAR worker",
-		"worker": "AutoAR worker", "auto": "AutoAR worker", "pentest": "AutoAR worker"} {
-		if e.agent(key) != e.profileID(prof) {
-			t.Errorf("%s runs on %v, want %s", key, e.agent(key), prof)
+	// The others have none of their own, as in the original: the default is the worker's,
+	// and a model chosen for one hunt or chat counts.
+	for key, want := range map[string]int64{"goals": e.profileID("AutoAR planner"), "planner": e.profileID("AutoAR planner"), "mainagent": 0,
+		"worker": 0, "auto": 0, "pentest": 0} {
+		if e.agent(key) != want {
+			t.Errorf("%s is bound to %v, want %v", key, e.agent(key), want)
 		}
 	}
 	if s := e.settings; s["noise_profile"] != "off" || s["traffic_retention_days"] != 30.0 || s["workers"] != 5.0 || s["global_proxy"] != "keep" {
 		t.Errorf("settings = %v", s)
 	}
-	own, conn := e.server("autoar"), e.server("hunt-scan")
-	if own == nil || own["url"] != "http://autoar:8000/mcp" || own["transport"] != "http" || e.mcpEnv[huntJSONInt(own["id"])]["Authorization"] != "Bearer "+cfg.EngineToken() {
-		t.Fatalf("autoar = %v", own)
-	}
-	if conn == nil || conn["transport"] != "sse" || e.mcpEnv[huntJSONInt(conn["id"])]["Authorization"] != "Bearer conn-token" || len(e.mcp) != 2 {
+	conn := e.server("hunt-scan")
+	if conn == nil || conn["transport"] != "sse" || e.mcpEnv[huntJSONInt(conn["id"])]["Authorization"] != "Bearer conn-token" || len(e.mcp) != 1 {
 		t.Fatalf("servers = %v", e.mcp)
 	}
-	// A connector is for every agent but "auto". AutoAR's own server is for none.
-	if n := fmt.Sprint(conn["id"]); !e.visible["2/"+n] || e.visible["5/"+n] || e.visible["2/"+fmt.Sprint(own["id"])] {
+	// A connector is for every agent but "auto".
+	if n := fmt.Sprint(conn["id"]); !e.visible["2/"+n] || e.visible["5/"+n] {
 		t.Errorf("visible = %v", e.visible)
 	}
 	saved, _ := db.GetSetting(huntSetupKey)
@@ -1266,7 +1260,7 @@ func TestHuntEngineSetup(t *testing.T) {
 	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR planner")
 	e.agents[0]["llm_profile_id"] = nil
 	e.settings["noise_profile"] = "quiet"
-	e.server("autoar")["enabled"] = false
+	e.server("hunt-scan")["enabled"] = false
 	for _, p := range e.profiles {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
 	}
@@ -1279,9 +1273,10 @@ func TestHuntEngineSetup(t *testing.T) {
 		huntProvision(t)
 	}
 	if e.profile("AutoAR planner")["model"] != "admin-model" || e.agent("worker") != e.profileID("AutoAR planner") || e.agent("goals") != 0 ||
-		e.settings["noise_profile"] != "quiet" || e.server("autoar")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
+		e.settings["noise_profile"] != "quiet" || e.server("hunt-scan")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
 		t.Errorf("an admin's change was overwritten: %v %v %v %v", e.profiles, e.agents, e.settings, e.mcp)
 	}
+	e.server("hunt-scan")["enabled"] = true
 
 	// A new secret replaces the old token everywhere it is still AutoAR's.
 	t.Setenv(huntengine.SecretEnv, "another-secret-another-secret-xx")
@@ -1291,9 +1286,6 @@ func TestHuntEngineSetup(t *testing.T) {
 		if k != cfg2.EngineToken() {
 			t.Errorf("profile %d still has the old token", id)
 		}
-	}
-	if e.mcpEnv[huntJSONInt(own["id"])]["Authorization"] != "Bearer "+cfg2.EngineToken() || e.server("autoar")["enabled"] != false {
-		t.Errorf("autoar server = %v", e.server("autoar"))
 	}
 
 	// The token never goes to an address an admin typed in.
@@ -1314,7 +1306,7 @@ func TestHuntEngineSetup(t *testing.T) {
 	// A new agent gets its model and the connectors; a connector deleted in AutoAR goes.
 	e.agents = append(e.agents, map[string]any{"id": "7", "key": "retester", "name": "R", "llm_profile_id": nil})
 	huntProvision(t)
-	if e.agent("retester") != e.profileID("AutoAR worker") || !e.visible["7/"+fmt.Sprint(conn["id"])] {
+	if e.agent("retester") != 0 || !e.visible["7/"+fmt.Sprint(conn["id"])] {
 		t.Errorf("new agent: %v %v", e.agents, e.visible)
 	}
 	_ = db.SetSetting(connectorSettingPrefix+"scan", "")
@@ -1329,7 +1321,7 @@ func TestHuntEngineSetup(t *testing.T) {
 		a["llm_profile_id"] = nil
 	}
 	huntProvision(t)
-	if len(e.profiles) != 3 || e.server("autoar") == nil || e.agent("planner") != e.profileID("AutoAR planner") {
+	if len(e.profiles) != 3 || e.agent("planner") != e.profileID("AutoAR planner") {
 		t.Errorf("new engine: %v %v", e.profiles, e.agents)
 	}
 }
@@ -1378,39 +1370,34 @@ func TestHuntLinksOpenAutoAR(t *testing.T) {
 	round("https://hunt.example.com")
 }
 
-// v7.0.0 gave the chat the planner's model and showed AutoAR's tools to every agent.
-// Both go back to what the original has, once: what an admin does afterwards stays.
+// v7.0.0 bound every agent to a model, the chat to the planner's, and gave them a server
+// with AutoAR's own tools. That goes back to what the original has, once: what an admin
+// does afterwards stays.
 func TestHuntEngineSetupAfterV700(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	huntProvision(t)
-	own, st := fmt.Sprint(e.server("autoar")["id"]), huntSetupState{}
 	e.agents[2]["llm_profile_id"] = e.profileID("AutoAR planner")
-	st, _ = loadHuntSetup()
-	st.Agents["mainagent"] = e.profileID("AutoAR planner")
-	for _, id := range []string{"1", "2", "3", "4", "6"} {
-		e.visible[id+"/"+own] = true
-	}
-	for _, a := range []string{"goals", "planner", "mainagent", "worker", "pentest"} {
-		st.Visible[a+"/"+own] = true
-	}
+	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR worker")
+	e.mcp = append(e.mcp, map[string]any{"id": 70.0, "name": "autoar", "transport": "http", "url": "http://autoar:8000/mcp", "enabled": true})
+	st, _ := loadHuntSetup()
+	st.Agents["mainagent"], st.Agents["worker"] = e.profileID("AutoAR planner"), e.profileID("AutoAR worker")
+	st.MCP["autoar"] = huntSetMCP{ID: 70, Address: huntEngineMCP{Transport: "http", URL: "http://autoar:8000/mcp"}.address(), Enabled: true}
 	if err := st.save(); err != nil {
 		t.Fatal(err)
 	}
 	huntProvision(t)
-	for k, shown := range e.visible {
-		if shown {
-			t.Errorf("AutoAR's own tools are still shown: %s", k)
-		}
+	if len(e.mcp) != 0 {
+		t.Errorf("AutoAR's own tools are still there: %v", e.mcp)
 	}
-	if e.agent("mainagent") != e.profileID("AutoAR worker") {
-		t.Errorf("the chat runs on %v", e.agent("mainagent"))
+	if e.agent("mainagent") != 0 || e.agent("worker") != 0 {
+		t.Errorf("still bound: chat %v, worker %v", e.agent("mainagent"), e.agent("worker"))
 	}
-	e.visible["4/"+own] = true // an admin wants them for the worker
 	e.agents[2]["llm_profile_id"] = e.profileID("AutoAR planner")
+	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR worker")
 	huntProvision(t)
-	if !e.visible["4/"+own] || e.agent("mainagent") != e.profileID("AutoAR planner") {
-		t.Errorf("an admin's choice was taken back: %v %v", e.visible, e.agents)
+	if e.agent("mainagent") != e.profileID("AutoAR planner") || e.agent("worker") != e.profileID("AutoAR worker") {
+		t.Errorf("an admin's choice was taken back: %v", e.agents)
 	}
 }
 
@@ -1491,7 +1478,7 @@ func TestHuntEngineSetupErrorHidesTokens(t *testing.T) {
 	}
 	delete(e.fail, "POST /api/mcp")
 	huntProvision(t)
-	if len(e.mcp) != 2 {
+	if len(e.mcp) != 1 {
 		t.Fatalf("servers after a retry = %v", e.mcp)
 	}
 }
@@ -1499,6 +1486,7 @@ func TestHuntEngineSetupErrorHidesTokens(t *testing.T) {
 func TestHuntEngineSetupAfterForgetting(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
+	huntSaveScanConnector(t)
 	huntProvision(t)
 	if err := db.SetSetting(huntSetupKey, ""); err != nil {
 		t.Fatal(err)
@@ -1538,7 +1526,6 @@ func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
 	e := newFakeEngine(t)
 	huntProvision(t)
 	e.profile("AutoAR planner")["model"] = "admin-model"
-	e.server("autoar")["enabled"] = false
 	saved, _ := db.GetSetting(huntSetupKey)
 	writes := e.writes
 
@@ -1560,7 +1547,8 @@ func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
 func TestHuntEngineSetupLeavesForeignServer(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.mcp = []map[string]any{{"id": 50.0, "name": "autoar", "transport": "http", "url": "https://other.example.com/mcp", "enabled": true}}
+	huntSaveScanConnector(t)
+	e.mcp = []map[string]any{{"id": 50.0, "name": "hunt-scan", "transport": "http", "url": "https://other.example.com/mcp", "enabled": true}}
 	huntProvision(t)
 	if len(e.mcp) != 1 || e.mcp[0]["url"] != "https://other.example.com/mcp" || len(e.mcpEnv) != 0 {
 		t.Fatalf("servers = %v", e.mcp)
@@ -1868,6 +1856,40 @@ func TestHuntFindingsStayApart(t *testing.T) {
 	}
 }
 
+// Only admins see the findings of a private scan. A hunt's finding in the same place
+// is not hidden behind one, also when the scan becomes private later.
+func TestHuntFindingIsNotHiddenBehindAPrivateScan(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	if err := db.CreateFinding(&db.Finding{Title: "IDOR on invoices", Host: "app.acme.example", MatchedAt: "https://app.acme.example/v1/invoices/2",
+		Severity: "low", ScanID: "scan-1"}); err != nil {
+		t.Fatal(err)
+	}
+	e.findings = []map[string]any{huntTestFinding(1, "verification_status", "verified")}
+	seen := func() (titles []string) {
+		huntSync(t)
+		list, _, err := db.ListFindings(db.FindingFilter{ExcludePrivate: true, Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range list {
+			titles = append(titles, f.Title)
+		}
+		return titles
+	}
+	if got := seen(); !slices.Equal(got, []string{"IDOR on invoices"}) {
+		t.Fatalf("members see %q, want the one of the scan", got)
+	}
+	if err := db.SetScanPrivate("scan-1", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := seen(); !slices.Equal(got, []string{"Invoices of others"}) {
+			t.Fatalf("members see %q, want the one of the hunt", got)
+		}
+	}
+}
+
 func TestHuntFindingsSyncPagesAndRecovers(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -1897,6 +1919,7 @@ func TestHuntBridgeRound(t *testing.T) {
 	var b huntBridge
 	b.round(time.Now()) // off: nothing happens
 	e := newFakeEngine(t)
+	huntSaveScanConnector(t)
 	e.fail["GET /api/health"] = 503
 	b.round(time.Now())
 	if e.writes != 0 || b.lastErr == "" {
@@ -2021,60 +2044,6 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	// A member's token works as a member.
 	if text, isErr := call(member, map[string]any{"action": "create", "program": "acme", "platform": "h1"}); isErr || e.created[made]["_role"] != "member" {
 		t.Errorf("member create: %s", text)
-	}
-}
-
-func TestMCPHuntRole(t *testing.T) {
-	r, admin := mcpTestSetup(t)
-	newFakeEngine(t)
-	cfg, _ := huntengine.Load()
-	tok := cfg.EngineToken()
-	call := func(name string, args map[string]any) (string, bool) {
-		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": name, "arguments": args}, 1)
-		return mcpRPCText(t, out)
-	}
-	_, out := mcpCall(t, r, tok, "tools/list", nil, 1)
-	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != len(mcpHuntTools) {
-		t.Fatalf("%d tools, want %d", len(tools), len(mcpHuntTools))
-	}
-	for _, name := range []string{"settings", "reveal_setting", "money", "money_overview", "test_accounts", "create_finding", "delete_findings",
-		"submissions", "send_finding_to_discord", "run_scan", "scan_control", "provision_accounts", "hunt_runs", "found_secrets", "admin",
-		"captured_traffic", "add_program", "record_coverage", ""} {
-		if text, isErr := call(name, map[string]any{"action": "list"}); !isErr || !strings.Contains(text, "not available in a hunt") {
-			t.Errorf("%q: %s", name, text)
-		}
-	}
-	for name, acts := range map[string][]string{"programs": {"add", "accounts", "set_intel", "add_decision", "refresh_sa", ""}, "coverage": {"skip", "resolve", " SKIP "},
-		"graph": {"add_asset", "add_asset_edge"}, "cves": {"mark"}} {
-		for _, a := range acts {
-			if text, isErr := call(name, map[string]any{"action": a}); !isErr || !strings.Contains(text, "a hunt can only use") {
-				t.Errorf("%s %q: %s", name, a, text)
-			}
-		}
-	}
-	if text, isErr := call("programs", map[string]any{"action": []any{"info"}}); !isErr {
-		t.Errorf("an action that is no text was accepted: %s", text)
-	}
-	if text, isErr := call("coverage", map[string]any{"action": "record", "rows": []any{map[string]any{"host": "app.acme.example", "class": "idor", "result": "clean"}}}); isErr {
-		t.Errorf("coverage record: %s", text)
-	}
-	if text, isErr := call("knowledge_pack", map[string]any{"class": "idor"}); isErr {
-		t.Errorf("knowledge_pack: %s", text)
-	}
-	if text, isErr := call("scope_check", map[string]any{"target": "app.acme.example", "host": "app.acme.example"}); isErr {
-		t.Errorf("scope_check: %s", text)
-	}
-	// It is not counted as the admin's own use, and is worthless once the engine is off.
-	if v, _ := db.GetSetting(mcpLastUsedKey); v != "" && mcpLastUsedWritten.Load() == 0 {
-		t.Error("the engine's calls count as the admin token's use")
-	}
-	t.Setenv(huntengine.URLEnv, "")
-	if code, _ := mcpCall(t, r, tok, "tools/list", nil, 1); code != http.StatusUnauthorized {
-		t.Errorf("engine off = %d", code)
-	}
-	if code, _ := mcpCall(t, r, admin, "ping", nil, 1); code != 200 {
-		t.Errorf("admin = %d", code)
 	}
 }
 

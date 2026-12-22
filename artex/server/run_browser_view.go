@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/scopeguard"
 )
 
 // The browsers of the runs in the page Browser. A person picks one; the picture, the
@@ -52,12 +54,13 @@ func (b *runBrowser) unregister() {
 }
 
 // runBrowserAsks notes that the run holder asks a person something, and reports whether
-// it is about a page: the run has just used its browser. Asking ends the run.
+// it has a browser open, which then waits for the answer. Asking ends the run. It may be
+// long since its last call: a person can have the browser, or have signed in there.
 func runBrowserAsks(holder string) bool {
 	runBrowsers.Lock()
 	defer runBrowsers.Unlock()
 	for _, b := range runBrowsers.open {
-		if b.holder == holder && b.waits.IsZero() && b.view.UsedRecentlyBy(holder) {
+		if b.holder == holder && b.waits.IsZero() && b.view.Running() {
 			b.asked = true
 			return true
 		}
@@ -149,26 +152,49 @@ func (b *runBrowser) show(tap cdpTransport) {
 // navigate is what a person does with the address bar and the tabs. The proxy refuses a
 // host outside the scope like one the agent opens; here the person reads why.
 func (b *runBrowser) navigate(ctx context.Context, who, action, target string) error {
-	host := ""
+	host, since := "", time.Now()
 	if target = normalizeBrowserURL(target); target != "" && target != "about:blank" {
 		u, err := url.Parse(target)
 		if err != nil || u.Scheme != "http" && u.Scheme != "https" {
 			return errors.New("only http and https addresses can be opened")
 		}
-		host = u.Hostname()
+		host = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		b.noteTyped(host, since)
 	}
-	since := time.Now()
 	if err := b.view.Navigate(ctx, who, action, target); err != nil {
 		return err
 	}
 	if g := scopeGuardFor.Load(); g != nil && action == "goto" {
 		for _, r := range g.Refusals(b.owner, since) {
-			if strings.EqualFold(r.Host, host) {
+			if r.Host == host {
 				return fmt.Errorf("%s was not opened: %s", r.Host, r.Reason)
 			}
 		}
 	}
 	return nil
+}
+
+// noteTyped remembers a host that a person typed for the other browsers of the hunt: the
+// guard keeps one list of refusals for all of them.
+func (b *runBrowser) noteTyped(host string, at time.Time) {
+	runBrowsers.Lock()
+	defer runBrowsers.Unlock()
+	for _, o := range runBrowsers.open {
+		if o != b && o.owner == b.owner {
+			o.typed[host] = at
+		}
+	}
+}
+
+// notTyped leaves out the refusals that an address typed in another browser led to: what
+// a person types is not told to an agent.
+func (b *runBrowser) notTyped(rs []scopeguard.Refusal) []scopeguard.Refusal {
+	runBrowsers.Lock()
+	defer runBrowsers.Unlock()
+	return slices.DeleteFunc(rs, func(r scopeguard.Refusal) bool {
+		after := r.Time.Sub(b.typed[r.Host])
+		return after >= 0 && after < time.Minute
+	})
 }
 
 // RunBrowserInfo is one line of the list of browsers.

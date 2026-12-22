@@ -66,6 +66,35 @@ func TestOddRequestsReachTheTarget(t *testing.T) {
 	}
 }
 
+// They reach it as they are, but not to delete a thing or for an address the
+// program excludes.
+func TestOddRequestsKeepToTheRules(t *testing.T) {
+	const deletes, excluded = "REFUSED by the hunt engine", "is excluded"
+	for _, c := range []struct{ send, want string }{
+		{"DELETE /items/5 HTTP/1.1\r\n\r\n", deletes},
+		{"DELETE /items/5 HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\n", deletes},
+		{"DELETE /items/5 HTTP/2.0\r\nHost: shop.test\r\n\r\n", deletes},
+		{"DELETE http://shop.test:9000/items/%zz HTTP/1.1\r\nX A: b\r\n\r\n", deletes},
+		{"GET /items/5/delete HTTP/1.1\r\nHost: shop.test\r\nExpect: x\r\n\r\n", deletes},
+		{"GET /items/5/delete\r\n", deletes},
+		{"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\nDELETE /items/5 HTTP/1.1\r\nHost: shop.test\r\n\r\n", deletes},
+		{"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\nGET /y HTTP/1.1\r\nHost: outside.test\r\n\r\n", "REFUSED: outside.test"},
+		{"GET http://shop.test/legal/terms HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\n", excluded},
+	} {
+		s, w := newSlot(t, true)
+		k := addSink(t, s, w, "")
+		conn := connect(t, s, "203.0.113.10:9000")
+		_, _ = io.WriteString(conn, c.send)
+		got, _ := io.ReadAll(conn)
+		if !strings.Contains(string(got), c.want) || !strings.HasPrefix(string(got), "HTTP/1.1 403") || k.String() != "" {
+			t.Errorf("%q: the target got %q, the client %q", c.send, k.String(), got)
+		}
+		if refused := len(s.refusalsSince(time.Time{})); (c.want == deletes) != (refused == 0) {
+			t.Errorf("%q: %d refusals of the scope", c.send, refused)
+		}
+	}
+}
+
 // Clients of these protocols speak first, begin with letters and wait.
 func TestQueueProtocolsPassAtOnce(t *testing.T) {
 	for _, send := range []string{"AMQP\x00\x00\x09\x01", "JRMI\x00\x02K", "l\x00\x00\x00\x01\x00\x00\x00",

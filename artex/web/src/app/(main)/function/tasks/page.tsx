@@ -808,7 +808,7 @@ export default function TasksPage() {
         <Card>
           <CardContent className="flex flex-col gap-4 px-0 pt-6">
             <div className="flex flex-wrap items-center gap-2 px-4 lg:px-6">
-              <div className="relative w-full sm:max-w-xs">
+              <div className="relative w-full sm:w-auto sm:min-w-52 sm:max-w-xs sm:flex-1">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   placeholder={t("Search description / goal / ID")}
@@ -924,19 +924,21 @@ export default function TasksPage() {
                   <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
                 </>
               )}
-              {canOpen("/system/settings", role) && <ConcurrencySettingsDialog />}
-              <CategoryManagementSheet
-                categories={categories}
-                tasks={tasks}
-                onChanged={refreshCategoriesAndTasks}
-                onTaskMoved={applyTaskCategoryMove}
-              />
-              <CreateTaskSheet
-                tasks={tasks}
-                categories={categories}
-                onCreated={refreshCategoriesAndTasks}
-                onCategoriesChanged={refreshCategoriesAndTasks}
-              />
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                {canOpen("/system/settings", role) && <ConcurrencySettingsDialog />}
+                <CategoryManagementSheet
+                  categories={categories}
+                  tasks={tasks}
+                  onChanged={refreshCategoriesAndTasks}
+                  onTaskMoved={applyTaskCategoryMove}
+                />
+                <CreateTaskSheet
+                  tasks={tasks}
+                  categories={categories}
+                  onCreated={refreshCategoriesAndTasks}
+                  onCategoriesChanged={refreshCategoriesAndTasks}
+                />
+              </div>
             </div>
 
             {tasks.length === 0 ? (
@@ -967,7 +969,8 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead>{t("Name")}</TableHead>
-                    <TableHead>{t("Description")}</TableHead>
+                    {/* Left out on narrower screens, where it pushed the status out of view. */}
+                    <TableHead className="hidden 2xl:table-cell">{t("Description")}</TableHead>
                     <TableHead>{t("Goal")}</TableHead>
                     <SortableTaskHead
                       field="status"
@@ -998,7 +1001,7 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead className="text-right">{t("Token")}</TableHead>
-                    <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+                    <TableHead className="right-0 z-10 bg-card text-right sm:sticky shadow-[-1px_0_0_0_hsl(var(--border))]">
                       {t("Actions")}
                     </TableHead>
                   </TableRow>
@@ -1238,7 +1241,7 @@ const TaskRow = React.memo(function TaskRow({
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
       </TableCell>
-      <TableCell className="max-w-40 text-muted-foreground">
+      <TableCell className="hidden max-w-40 text-muted-foreground 2xl:table-cell">
         <Link
           href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
           className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1324,7 +1327,7 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      <TableCell className="right-0 z-10 bg-card text-right sm:sticky shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
         <div className="flex items-center justify-end gap-0.5">
           <Button
             size="icon"

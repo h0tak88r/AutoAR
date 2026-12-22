@@ -120,6 +120,12 @@ func (f huntFinding) state() string {
 	return huntHash(strings.Join([]string{f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}, "\x00"))
 }
 
+// getHuntFinding reads what the engine has at path below its findings. It asks as a
+// member: every member reads the copy, so the engine hides what is not for them.
+func getHuntFinding(ctx context.Context, cl *huntengine.Client, path string, out any) error {
+	return cl.JSONAs(ctx, "autoar", huntengine.RoleMember, http.MethodGet, "/api/exploration/findings"+path, nil, out)
+}
+
 // syncHuntFindings copies new and changed findings. One finding that fails does
 // not stop the others.
 func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
@@ -137,7 +143,7 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 			Items []huntFinding `json:"items"`
 			Total int           `json:"total"`
 		}
-		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/exploration/findings?page=%d&limit=%d", page, huntFindingPage), nil, &out); err != nil {
+		if err := getHuntFinding(ctx, cl, fmt.Sprintf("?page=%d&limit=%d", page, huntFindingPage), &out); err != nil {
 			return err
 		}
 		// The closed ones first: the finding that took the place of one must not
@@ -388,7 +394,7 @@ func huntEntryRank(f *db.Finding) int {
 
 // huntHiddenBehind reports whether a finding that is only a comment on another one
 // needs an entry of its own: the hunt closed the other, or proved this one, or both
-// are from one hunt (v7.0.0 put those together).
+// are from one hunt (v7.0.0 put those together), or only admins see the other.
 func huntHiddenBehind(f huntFinding, id int64) (bool, error) {
 	if f.dismissed() {
 		return false, nil
@@ -400,7 +406,7 @@ func huntHiddenBehind(f huntFinding, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return ofHunt(of, f.TaskID) || of.Status != "fixed" && huntEntryRank(of) < f.rank(), nil
+	return ofHunt(of, f.TaskID) || db.IsScanPrivate(of.ScanID) || of.Status != "fixed" && huntEntryRank(of) < f.rank(), nil
 }
 
 // huntClosedStatus is the AutoAR status of a finding the engine closed after it
@@ -458,7 +464,7 @@ func loadHuntReport(ctx context.Context, cl *huntengine.Client, f *huntFinding) 
 	var one struct {
 		Report string `json:"report"`
 	}
-	if err := cl.JSON(ctx, http.MethodGet, "/api/exploration/findings/"+strconv.FormatInt(f.id(), 10), nil, &one); err != nil {
+	if err := getHuntFinding(ctx, cl, "/"+strconv.FormatInt(f.id(), 10), &one); err != nil {
 		return err
 	}
 	f.Report = one.Report
@@ -501,7 +507,7 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 	if f.TrafficCount == 0 {
 		return ev, nil
 	}
-	base := "/api/exploration/findings/" + strconv.FormatInt(f.id(), 10) + "/traffic"
+	base := "/" + strconv.FormatInt(f.id(), 10) + "/traffic"
 	var list struct {
 		Bindings []struct {
 			ID       string `json:"id"`
@@ -512,7 +518,7 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 			} `json:"snapshot"`
 		} `json:"bindings"`
 	}
-	if err := cl.JSON(ctx, http.MethodGet, base, nil, &list); err != nil {
+	if err := getHuntFinding(ctx, cl, base, &list); err != nil {
 		return ev, err
 	}
 	b := list.Bindings
@@ -552,7 +558,7 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 		Request  body `json:"request"`
 		Response body `json:"response"`
 	}
-	if err := cl.JSON(ctx, http.MethodGet, base+"/"+url.PathEscape(b[0].ID), nil, &one); err != nil {
+	if err := getHuntFinding(ctx, cl, base+"/"+url.PathEscape(b[0].ID), &one); err != nil {
 		at, terr := time.Parse(time.RFC3339, f.Created)
 		if ae := (*huntengine.APIError)(nil); errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusUnprocessableEntity) &&
 			terr == nil && time.Since(at) > huntEvidenceWait {
@@ -917,7 +923,8 @@ func ofHunt(f *db.Finding, task string) bool {
 // existingHuntFinding finds a finding AutoAR already has, not from this hunt, for the
 // same host, class, endpoint and kind of access. Another id or payload in the same
 // place is the same bug. A finding that got further than the one AutoAR has is a new
-// entry, and one the hunt closed is only added to another closed one.
+// entry, and one the hunt closed is only added to another closed one. A private scan's
+// finding does not count: members would not see what the hunt found.
 func existingHuntFinding(task string, rec *db.Finding, rank int) (int64, error) {
 	if rec.Host == "" || rec.TemplateID == "" || !strings.Contains(rec.MatchedAt, "://") || slices.Contains(huntWideClasses, rec.TemplateID) {
 		return 0, nil // without the exact address and class two different bugs look the same
@@ -945,7 +952,8 @@ func existingHuntFinding(task string, rec *db.Finding, rank int) (int64, error) 
 		if err != nil {
 			return 0, err
 		}
-		if ofHunt(full, task) || rank == huntRankClosed && !slices.Contains(db.ClosedFindingStatuses, full.Status) || rank > huntEntryRank(full) {
+		if ofHunt(full, task) || db.IsScanPrivate(full.ScanID) ||
+			rank == huntRankClosed && !slices.Contains(db.ClosedFindingStatuses, full.Status) || rank > huntEntryRank(full) {
 			continue
 		}
 		return f.ID, nil

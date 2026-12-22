@@ -84,8 +84,16 @@ func TestBuildScopePolicy(t *testing.T) {
 			t.Errorf("%s:%d: %v, want allowed=%v", c.host, c.port, err, c.want)
 		}
 	}
-	if _, hit := p.BlockedURL("https://shop.example.com/legal/a"); !hit {
-		t.Error("an excluded address was let through")
+	for _, u := range []string{"https://shop.example.com/legal/a", "https://shop.example.com:443/legal", "http://shop.example.com:80/legal/a?x=1",
+		"https://shop.example.com//legal/a", "https://shop.example.com/x/../legal/a", "https://shop.example.com/%6Cegal/a"} {
+		if _, hit := p.BlockedURL(u); !hit {
+			t.Errorf("the excluded address %s was let through", u)
+		}
+	}
+	for _, u := range []string{"https://shop.example.com/", "https://shop.example.com/a/legal", "https://shop.example.com/a?next=/legal"} {
+		if _, hit := p.BlockedURL(u); hit {
+			t.Errorf("%s was blocked", u)
+		}
 	}
 	if err := p.CheckURL(t.Context(), "https://shop.example.com/legal/a"); err == nil || !strings.Contains(err.Error(), "/legal/a is out of scope") {
 		t.Errorf("CheckURL of an excluded address: %v", err)
@@ -289,6 +297,27 @@ func TestRetestHasTheScopeOfItsHunt(t *testing.T) {
 		t.Fatal(err)
 	}
 	reach(map[string]bool{"shop.acme.test": false, "pay.acme.test": false})
+}
+
+// A chat reaches behind the guard only what a person approved, and the page that makes it
+// has no switch for the target gate. So it asks without one; a retest follows its hunt.
+func TestChatBehindTheGuardAsksForItsHosts(t *testing.T) {
+	g := newGateServer(t)
+	_, retest := g.retestOf(t)
+	retest.TargetGate = false
+	chat, err := g.m.pg.CreateConversationGated("pentest", "", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(chat.ID) })
+	if g.s.chatAsks(chat) {
+		t.Error("a chat asks although nothing holds it back")
+	}
+	agent.SetNetworkGuard(&agent.NetworkGuard{})
+	defer agent.SetNetworkGuard(nil)
+	if !g.s.chatAsks(chat) || g.s.chatAsks(retest) {
+		t.Errorf("behind the guard: chat %v, retest %v, want true and false", g.s.chatAsks(chat), g.s.chatAsks(retest))
+	}
 }
 
 // What Turbo approved for an agent opens nothing behind the guard, and neither does an

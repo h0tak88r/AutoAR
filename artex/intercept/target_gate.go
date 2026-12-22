@@ -167,17 +167,15 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 	}
 	guarded, seesURLs := i.guardDecides(toolName)
 	text := withoutCallbacks(toolName, input)
-	var lets func(host string, port int) bool
 	if guarded && scope.ConversationID > 0 {
-		hunt, err := i.targets.Hunt(db.TargetScopeRef{ConversationID: scope.ConversationID})
+		alone, err := i.guardedChat(db.TargetScopeRef{ConversationID: scope.ConversationID})
 		if err != nil {
 			return nil, TargetResult{Code: TargetGateUnavailable, Reason: "scope: " + err.Error()}
 		}
-		if hunt == 0 {
+		if alone {
 			// Little is approved beforehand here, and the guard refuses for good what
 			// nobody approved. So the command asks for the hosts it talks to.
 			guarded, seesURLs = false, false
-			lets = i.guardLets(scope.ConversationID)
 		}
 	}
 	if seesURLs {
@@ -188,7 +186,7 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		return nil, TargetResult{}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
-		workerCommand: workerCommandTool(toolName, input), guardLets: lets}
+		workerCommand: workerCommandTool(toolName, input)}
 	unpinned, res := c.run(declared.targets)
 	if guarded && res.Code != TargetRuleBlocked && res.Code != TargetGateUnavailable {
 		// Without recording the guard sees no path inside TLS: the block rules
@@ -221,9 +219,6 @@ type targetCheck struct {
 	// script handlers): only those may name the task's own egress proxy without
 	// an approval.
 	workerCommand bool
-	// guardLets is set for a call that asks for what the scope guard would refuse, and
-	// tells what it lets through.
-	guardLets func(host string, port int) bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget
 	// pins are the active pins of the scope, read once per run (pinsRead).
@@ -342,11 +337,16 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			ex.derived[key] = true
 		}
 	}
-	if c.guardLets != nil {
-		// The guard knows no exemption, so nobody would be asked for a host it refuses.
-		ex.derived, ex.stored = map[string]bool{}, nil
+	alone, err := i.guardedChat(c.ref)
+	if err != nil {
+		return c.block(TargetGateUnavailable, "gate_unavailable", first, "scope: "+err.Error())
+	}
+	if alone {
+		// The guard knows no stored exemption, so nobody would be asked for a host it refuses.
+		lets := i.guardLets(c.ref.ConversationID)
+		ex.stored = nil
 		for _, t := range targets {
-			if c.guardLets(t.Host, t.Port) {
+			if lets(t.Host, t.Port) {
 				ex.derived[db.TargetKey(t.Host, t.Port)] = true
 			}
 		}

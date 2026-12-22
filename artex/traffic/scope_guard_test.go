@@ -46,6 +46,7 @@ func TestRulesAndHooksStayWithinTheGuards(t *testing.T) {
 
 	// WebFetch opens no connection of the guard: its hunt is asked about what came out.
 	fetch := proxyClient(t, tr, egress.OwnerProxyURL(proxyURL, "7", 0))
+	tool := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "7", false)) // an HTTP tool with use_recording_proxy
 	tr.SetOwnerCheck(func(_ context.Context, owner, method string, u *url.URL, _ http.Header, _ []byte) error {
 		if owner != "task-7" || method != http.MethodGet || strings.HasPrefix(u.Path, "/excluded") {
 			return errors.New("REFUSED: " + owner + ": " + method + " " + u.Path)
@@ -77,7 +78,7 @@ func TestRulesAndHooksStayWithinTheGuards(t *testing.T) {
 		for who, by := range map[string]struct {
 			client *http.Client
 			target string
-		}{"a command": {client, "http://app.example"}, "WebFetch": {fetch, srv.URL}} {
+		}{"a command": {client, "http://app.example"}, "WebFetch": {fetch, srv.URL}, "an HTTP tool": {tool, srv.URL}} {
 			app.mu.Lock()
 			app.reached = nil
 			app.mu.Unlock()

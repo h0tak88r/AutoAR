@@ -58,9 +58,12 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     'hunt-state', 'hunt-models', 'view-hunt-engine', 'topbar-title']) els[id] = element();
   const groups = menuGroups();
   const menu = groups.flatMap((g) => g.items);
+  // An entry of a folded group has no place to scroll to.
+  const unfolded = (el) => [els['nav-group-hunt'], el.parentElement.previousElementSibling].every((head) => head.classList.contains('expanded'));
+  menu.forEach((el) => { el.scrollIntoView = () => { if (unfolded(el)) h.inSight.push(el.dataset.label); }; });
   const timers = new Map();
   let timerId = 0;
-  const h = { els, menu, groups, status, pushes: [], replaced: [], posts: [], loads: [], frame: null, statusCalls: 0 };
+  const h = { els, menu, groups, status, pushes: [], replaced: [], posts: [], loads: [], inSight: [], frame: null, statusCalls: 0 };
   const loc = { origin: ORIGIN };
   const setURL = (u) => { const x = new URL(u, ORIGIN); Object.assign(loc, { href: x.href, pathname: x.pathname, search: x.search, hash: x.hash }); };
   setURL(url);
@@ -73,6 +76,8 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     f.contentWindow = {
       location: { href: 'about:blank', replace: (u) => { h.loads.push(u); const x = new URL(u, ORIGIN); f.contentWindow.location = { ...f.contentWindow.location, href: x.href, pathname: x.pathname, search: x.search, hash: x.hash, replace: f.contentWindow.location.replace }; } },
       postMessage: (data, origin) => h.posts.push({ ...data, origin }),
+      listeners: {},
+      addEventListener: (t, fn) => { f.contentWindow.listeners[t] = fn; },
     };
     f.contentDocument = { title: 'ARTEX', querySelector: () => null };
     f.remove = () => { h.frame = null; };
@@ -95,7 +100,7 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     navigateTo: (view) => { window.state.view = view; window.HuntEnginePage.show(); },
   };
   const ctx = {
-    window, document, location: loc, history, URL, console,
+    window, document, location: loc, history, URL, console, MouseEvent: class { constructor(type, init) { Object.assign(this, { type }, init); } },
     setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimeout: (id) => timers.delete(id),
     setInterval: () => 1, clearInterval: () => {},
@@ -213,6 +218,18 @@ test('a group unfolds for its page, and the longest path names the entry', async
   assert.deepEqual(h.open(), ['Overview', 'Engagements', 'Evidence']);
 });
 
+test('the entry of a page that opens is scrolled into sight, once its group is open', async () => {
+  const h = await opened({ url: '/hunts/system/settings/' });
+  h.fire(300);
+  assert.deepEqual(h.inSight, ['System Settings']);
+  h.route('/system/settings/?tab=2', 'x');
+  h.fire(300);
+  assert.deepEqual(h.inSight, ['System Settings'], 'a person may scroll the menu away from it');
+  h.route('/function/tasks/detail/?id=3', 'x');
+  h.fire(300);
+  assert.deepEqual(h.inSight, ['System Settings', 'Hunts']);
+});
+
 test('a shared link opens that engine page', async () => {
   const h = await opened({ url: '/hunts/function/tasks/detail/?id=3' });
   assert.deepEqual(h.loads, ['/hunt/function/tasks/detail/?id=3']);
@@ -305,6 +322,28 @@ test('arriving from another view adds one entry, and back restores the page', as
   h.window.navigateTo('hunt-engine', { noHistory: true });
   assert.equal(h.posts.at(-1).path, '/chat/');
   assert.equal(h.pushes.length, 1);
+});
+
+test("keys and clicks in the frame reach AutoAR's search and menus", async () => {
+  const h = await opened();
+  const on = h.frame.contentWindow.listeners;
+  let searches = 0;
+  h.window.globalSearchOpen = () => { searches++; };
+  const clicks = [];
+  h.frame.dispatchEvent = (e) => clicks.push(e);
+  const press = (key, over = {}) => {
+    const e = { key, ctrlKey: true, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...over };
+    on.keydown(e);
+    return e;
+  };
+  assert.equal(press('k').defaultPrevented, true);
+  assert.equal(searches, 1);
+  press('k', { ctrlKey: false });
+  press('j');
+  press('k', { defaultPrevented: true }); // the live browser took it
+  assert.equal(searches, 1);
+  on.click();
+  assert.deepEqual(clicks.map((e) => [e.type, e.bubbles]), [['click', true]]);
 });
 
 test('messages from elsewhere and paths outside the engine are ignored', async () => {

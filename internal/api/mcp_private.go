@@ -7,11 +7,13 @@ package api
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // mcpFindingIDTools take finding ids in id/ids/finding_id/finding_ids.
@@ -22,6 +24,35 @@ var mcpFindingIDTools = map[string]bool{
 	"retest_finding":          true,
 	"send_finding_to_discord": true, "write_finding_report": true,
 	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
+	"programs": true, // accounts and add
+}
+
+// mcpFileTools read the file on AutoAR's own server that "path" names.
+var mcpFileTools = map[string]bool{"apk_recon": true, "binary_recon": true}
+
+// mcpMemberFile reports whether a member's tool may read path: a result file the
+// member also finds in the file browser. The environment and the database next to
+// those files hold every stored key.
+func mcpMemberFile(path string) bool {
+	root, err := filepath.Abs(utils.GetResultsDir())
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+	if err != nil {
+		return false
+	}
+	if path, err = filepath.Abs(path); err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	hidden, err := r2MemberHidden()
+	return err == nil && !hidden("new-results/"+filepath.ToSlash(rel))
 }
 
 // mcpMemberPrivateGuard refuses a member's call that names a private scan or
@@ -32,6 +63,9 @@ func mcpMemberPrivateGuard(name string, args map[string]any) map[string]any {
 	// not exist for them.
 	if s, _ := args["scan_id"].(string); s != "" && db.IsScanPrivate(strings.TrimSpace(s)) {
 		return mcpErr(fmt.Errorf("scan not found"))
+	}
+	if p, _ := args["path"].(string); mcpFileTools[name] && strings.TrimSpace(p) != "" && !mcpMemberFile(strings.TrimSpace(p)) {
+		return mcpErr(fmt.Errorf("path must be a result file of a scan; other files on the server are the admin's"))
 	}
 	if !mcpFindingIDTools[name] {
 		return nil

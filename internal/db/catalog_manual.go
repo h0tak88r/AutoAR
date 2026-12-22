@@ -10,11 +10,10 @@ import (
 // does not list the host in front of you. Without one of these a finding on
 // such a host shows no program at all.
 //
-// They live under their own catalog source because a sync REPLACES its source
-// wholesale (bbcatalog.replaceSource -> db.ReplaceCatalogSource). Filed under
-// "h1", a hand-added program would survive exactly until the next HackerOne
-// refresh and then disappear. Nothing syncs ManualCatalogSource, so these rows
-// are permanent until deleted by hand.
+// They live under their own catalog source because a sync removes what its
+// platform no longer lists. Filed under "h1", a hand-added program would survive
+// exactly until the next HackerOne refresh and then disappear. Nothing syncs
+// ManualCatalogSource, so these rows are permanent until deleted by hand.
 //
 // The platform rides along in the source: "manual:bc" is a hand-added Bugcrowd
 // program. api.catalogPlatform reads it back off that prefix, so the finding
@@ -57,6 +56,7 @@ type CatalogProgramRow struct {
 	URL     string `json:"url"`
 	Domains int    `json:"domains"`
 	InScope int    `json:"-"` // how many of Domains are in scope; only the lists fill it in
+	Changed int64  `json:"-"` // when the program was last written; only CatalogProgramsNamed fills it in
 }
 
 // CatalogProgramsNamed returns every catalog program whose handle is handle
@@ -71,17 +71,18 @@ func CatalogProgramsNamed(handle string) ([]CatalogProgramRow, error) {
 		return nil, err
 	}
 	var out []CatalogProgramRow
-	err = c.query(`SELECT p.id, p.source, p.handle, p.company, p.url,
+	err = c.query(`SELECT p.id, p.source, p.handle, p.company, p.url, p.updated_at,
 			(SELECT COUNT(*) FROM bbp_catalog_domains d WHERE d.program_id = p.id)
 		FROM bbp_catalog_programs p
 		WHERE lower(p.handle) = ?
 		ORDER BY p.id`, func(r rowScanner) error {
 		var row CatalogProgramRow
 		var n int64
-		if err := r.Scan(&row.ID, &row.Source, &row.Handle, &row.Company, &row.URL, &n); err != nil {
+		var changed any
+		if err := r.Scan(&row.ID, &row.Source, &row.Handle, &row.Company, &row.URL, &changed, &n); err != nil {
 			return err
 		}
-		row.Domains = int(n)
+		row.Domains, row.Changed = int(n), programAssetSQLTime(changed)
 		out = append(out, row)
 		return nil
 	}, h)
@@ -186,13 +187,15 @@ func catalogProgramAt(source, handle string) (*CatalogProgram, error) {
 		return nil, err
 	}
 	var out *CatalogProgram
-	err = c.query(`SELECT id, source, company, handle, url, rewards, safe_harbor
+	err = c.query(`SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, status
 		FROM bbp_catalog_programs WHERE source = ? AND lower(handle) = ?`,
 		func(r rowScanner) error {
 			var p CatalogProgram
-			if err := r.Scan(&p.ID, &p.Source, &p.Company, &p.Handle, &p.URL, &p.Rewards, &p.SafeHarbor); err != nil {
+			var bounty any
+			if err := r.Scan(&p.ID, &p.Source, &p.Company, &p.Handle, &p.URL, &p.Rewards, &p.SafeHarbor, &bounty, &p.Status); err != nil {
 				return err
 			}
+			p.OffersBounty = truthy(bounty)
 			out = &p
 			return nil
 		}, source, strings.ToLower(strings.TrimSpace(handle)))
@@ -297,16 +300,5 @@ func SetManualCatalogScope(platform string, p CatalogProgram, domains []CatalogD
 // DeleteManualCatalogProgram removes a hand-added program and its scope; a
 // program that is not there is not an error.
 func DeleteManualCatalogProgram(platform, handle string) error {
-	p, err := catalogProgramAt(ManualCatalogSourceFor(platform), handle)
-	if err != nil || p == nil {
-		return err
-	}
-	if err := ReplaceCatalogDomains(p.ID, nil); err != nil {
-		return err
-	}
-	c, _, err := findingDB()
-	if err != nil {
-		return err
-	}
-	return c.exec(`DELETE FROM bbp_catalog_programs WHERE id = ?`, p.ID)
+	return DeleteCatalogProgram(ManualCatalogSourceFor(platform), handle)
 }

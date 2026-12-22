@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { t } from "@/i18n";
+import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 
 import { type ProgramTaskAction, type ProgramTaskState, programTaskLimits } from "../_state/program-task.reducer";
@@ -177,6 +177,7 @@ function ScopePicker({ state, dispatch }: Props) {
           </li>
         )}
       </ul>
+      <ScopeRead platform={state.detail?.scope_from} at={state.detail?.scope_read_at} />
       {(outOfScope.length > 0 || notes.length > 0) && (
         <details className="min-w-0 text-xs">
           <summary className="cursor-pointer text-muted-foreground">
@@ -200,6 +201,26 @@ function ScopePicker({ state, dispatch }: Props) {
         </details>
       )}
     </div>
+  );
+}
+
+// ScopeRead says when AutoAR read the scope, as a warning after two days.
+function ScopeRead({ platform, at }: { platform?: string; at?: number }) {
+  if (!platform || !at) return null; // added by hand
+  const read = new Date(at * 1000);
+  const old = Date.now() - read.getTime() > 2 * 24 * 60 * 60 * 1000;
+  return (
+    <p className={old ? "text-amber-600 text-xs dark:text-amber-400" : "text-muted-foreground text-xs"}>
+      {read.toDateString() === new Date().toDateString()
+        ? t("Scope read from {platform} today, {time}", {
+            platform,
+            time: read.toLocaleTimeString(intlLocale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+          })
+        : t("Scope read from {platform} on {date}", {
+            platform,
+            date: read.toLocaleDateString(intlLocale, { dateStyle: "long" }),
+          })}
+    </p>
   );
 }
 

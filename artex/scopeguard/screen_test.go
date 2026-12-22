@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -231,6 +232,11 @@ func TestConnectInsideATunnel(t *testing.T) {
 
 func TestPlainWebSocket(t *testing.T) {
 	s, w := newSlot(t, true)
+	intercept.SetIdentify(func(_ context.Context, _ string, _ int64, h http.Header) error {
+		h.Set("X-Bug-Bounty", "me")
+		return nil
+	})
+	t.Cleanup(func() { intercept.SetIdentify(nil) })
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -245,13 +251,18 @@ func TestPlainWebSocket(t *testing.T) {
 			}
 			defer c.Close()
 			kind, b, _ := c.ReadMessage()
-			_ = c.WriteMessage(kind, append([]byte("echo "), b...))
+			h := r.Header
+			_ = c.WriteMessage(kind, fmt.Appendf(nil, "echo %s %s %s %q", b, h.Get("Cookie"), h.Get("X-Bug-Bounty"), h.Values("User-Agent")))
 		}))
 	}()
 	w.listen["203.0.113.10:8080"] = ln.Addr().String()
-	open := func(host string) (string, error) {
+	open := func(host, path string) (string, error) {
 		d := websocket.Dialer{NetDial: func(_, _ string) (net.Conn, error) { return connect(t, s, "203.0.113.10:8080"), nil }}
-		c, _, err := d.Dial("ws://"+host+":8080/ws", nil)
+		c, resp, err := d.Dial("ws://"+host+":8080"+path, http.Header{"Cookie": {"a=b"}, "User-Agent": {"curl"}})
+		if resp != nil && err != nil {
+			b, _ := io.ReadAll(resp.Body)
+			return string(b), err
+		}
 		if err != nil {
 			return "", err
 		}
@@ -260,11 +271,14 @@ func TestPlainWebSocket(t *testing.T) {
 		_, b, err := c.ReadMessage()
 		return string(b), err
 	}
-	if got, err := open("shop.test"); got != "echo hi" {
+	if got, err := open("shop.test", "/ws"); got != `echo hi a=b me ["curl"]` {
 		t.Errorf("in scope: %q, %v", got, err)
 	}
-	if got, err := open("outside.test"); err == nil {
+	if got, err := open("outside.test", "/ws"); err == nil {
 		t.Errorf("out of scope: %q", got)
+	}
+	if got, err := open("shop.test", "/items/5/delete"); err == nil || !strings.Contains(got, "REFUSED by the hunt engine") {
+		t.Errorf("a handshake that deletes: %q, %v", got, err)
 	}
 }
 

@@ -381,7 +381,7 @@ func fetchScopeIsolated(ctx context.Context, opts scopemod.Options) ([]scope.Pro
 	if err != nil {
 		return nil, err
 	}
-	out, tail, runErr := bbcatalog.RunChild(ctx, []string{"scope-fetch"}, in)
+	out, tail, runErr := bbcatalog.RunChild(ctx, []string{"scope-fetch"}, in, nil)
 	var res scopemod.FetchResult
 	if len(out) > 0 {
 		if jerr := json.Unmarshal(out, &res); jerr != nil && runErr == nil {

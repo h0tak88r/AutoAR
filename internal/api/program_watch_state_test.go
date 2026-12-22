@@ -273,7 +273,7 @@ func TestProgramWatchDiscordEscaping(t *testing.T) {
 			t.Errorf("message contains %q unescaped:\n%s", bad, msg)
 		}
 	}
-	if discordSafeURL("https://hackerone.com/finnair_bbp") == "" {
+	if discordSafeURL("https://hackerone.com/acme_bbp") == "" {
 		t.Error("plain program URLs must be kept")
 	}
 	for _, u := range []string{"javascript:alert(1)", "https://x.com/[a](b)", "https://x.com/@everyone", "ftp://x.com"} {
@@ -284,7 +284,7 @@ func TestProgramWatchDiscordEscaping(t *testing.T) {
 }
 
 func TestValidProgramHandle(t *testing.T) {
-	for _, ok := range []string{"finnair_bbp", "acme-x", "a.b", "12345", "4f1e-uuid"} {
+	for _, ok := range []string{"acme_bbp", "acme-x", "a.b", "12345", "4f1e-uuid"} {
 		if !validProgramHandle(ok) {
 			t.Errorf("%q should be valid", ok)
 		}

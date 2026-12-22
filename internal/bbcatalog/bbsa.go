@@ -2,12 +2,9 @@ package bbcatalog
 
 // bugbounty.sa catalog refresh, on its own.
 //
-// Sync() rebuilds every source and takes the better part of an hour on a full
-// account set; it also has to run in a child process because bbscope
-// log.Fatal()s. The bugbounty.sa source needs neither: it is one Notion
-// request with no bbscope anywhere near it, so it can be refreshed on demand,
-// in-process, from a button or an MCP call — without waiting for, or risking,
-// a full sync.
+// A sync of every source takes the better part of an hour. The bugbounty.sa
+// source is one Notion request, so it can be refreshed on demand, in-process,
+// from a button or an MCP call — without waiting for a full sync.
 //
 // It writes through the same guarded replaceSource the full sync uses, so the
 // shrink guard (never replace a source with nothing, or with under half its
@@ -16,8 +13,10 @@ package bbcatalog
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/bbsa"
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 )
 
@@ -58,11 +57,51 @@ func RefreshBBSA(ctx context.Context) (BBSAResult, error) {
 	}
 
 	res := SyncResult{Sources: map[string]int{}}
-	replaceSource(bbsa.CatalogSource, bbsa.CatalogPrograms(progs), &res)
+	storeBBSA(progs, &res)
 	out.Programs = res.Programs
 	out.Domains = res.Domains
 	out.Errors = res.Errors
 	logger.GetLogger().Infof("[CATALOG] %s refresh: %d programs, %d domains, %d mobile asset(s), %d unsupported entry(ies), %d row(s) skipped, %d error(s)",
 		bbsa.PlatformName, out.Programs, out.Domains, out.MobileAssets, out.Unsupported, out.SkippedRows, len(out.Errors))
 	return out, nil
+}
+
+// storeBBSA replaces the bugbounty.sa programs, in the catalog and in the
+// inventory, where a program that left the database has its assets marked removed.
+func storeBBSA(progs []bbsa.Program, res *SyncResult) {
+	list := bbsa.CatalogPrograms(progs)
+	if !replaceSource(bbsa.CatalogSource, list, res) {
+		return
+	}
+	gone, err := db.ProgramScopeReads(bbsa.CatalogSource)
+	if err != nil {
+		res.fail("%s: %v", bbsa.CatalogSource, err)
+		return
+	}
+	store := func(handle string, assets []db.ProgramScopeAsset) {
+		if err := db.ReplaceProgramScopeFor(bbsa.CatalogSource, handle, assets); err != nil {
+			res.fail("%s %s: %v", bbsa.CatalogSource, handle, err)
+		}
+	}
+	for i, p := range progs {
+		delete(gone, strings.ToLower(p.Handle))
+		var assets []db.ProgramScopeAsset
+		add := func(asset, typ string) {
+			assets = append(assets, db.ProgramScopeAsset{ProgramName: list[i].Program.Company, ProgramURL: p.URL,
+				Asset: asset, AssetType: typ, InScope: true})
+		}
+		for _, h := range p.Hosts {
+			add(h, "url")
+		}
+		for _, m := range p.MobileAssets {
+			add(m, bbsa.MobileAssetType(m))
+		}
+		for _, u := range p.Unrepresentable {
+			add(u, "other")
+		}
+		store(p.Handle, assets)
+	}
+	for handle := range gone {
+		store(handle, nil)
+	}
 }

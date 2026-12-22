@@ -41,6 +41,21 @@ test("the standard limits are a text to edit; what the program says can only be 
   assert.doesNotMatch(scope, /<textarea/);
 });
 
+test("the form says when the scope was read, as a warning after two days", () => {
+  const line = (scope_from, days) => {
+    const scope_read_at = days === undefined ? 0 : Math.floor(Date.now() / 1000) - days * 86400;
+    const html = show(ProgramScope, { type: "detailLoaded", detail: { ...detail, scope_from, scope_read_at } });
+    return html.match(/<p class="([^"]*)">(Scope read[^<]*)</)?.slice(1) ?? [];
+  };
+  assert.match(line("HackerOne", 0)[1], /^Scope read from HackerOne today, \d\d:\d\d$/);
+  assert.match(line("HackerOne", 0)[0], /muted/);
+  assert.match(line("BI.ZONE", 1.5)[1], /^Scope read from BI\.ZONE on \w+ \d+, \d{4}$/);
+  assert.match(line("BI.ZONE", 1.5)[0], /muted/);
+  assert.match(line("BI.ZONE", 65)[1], /^Scope read from BI\.ZONE on \w+ \d+, \d{4}$/);
+  assert.match(line("BI.ZONE", 65)[0], /amber/);
+  assert.deepEqual(line(""), []); // added by hand
+});
+
 test("the whole form goes to AutoAR with a program and to the engine without one", async () => {
   const { api } = await import("@/lib/api");
   const calls = [];

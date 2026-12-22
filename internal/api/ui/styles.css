@@ -2597,6 +2597,9 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   .r2-browser { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .topbar-actions { gap: 4px; }
+  /* The bell is not the last button of the bar: its panel hangs off the bar's edge, or a phone cuts it off. */
+  .notif-wrap { position: static; }
+  .notif-panel { right: 8px; max-width: calc(100% - 16px); }
   #global-search-btn kbd { display: none; }
 }
 
@@ -4162,6 +4165,8 @@ select.input {
   border-bottom: none;
 }
 
+.settings-item[hidden] { display: none; }
+
 .settings-label {
   flex: 1;
 }
@@ -4760,7 +4765,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .agent-composer .btn { height: 42px; padding: 0 18px; }
 
 @media (max-width: 900px) {
-  .agent-shell { grid-template-columns: 1fr; grid-template-rows: auto auto; height: auto; }
+  .agent-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; height: auto; }
   .agent-side { max-height: 220px; }
   .agent-chat { height: 72vh; }
 }
@@ -5233,7 +5238,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   .settings-nav .settings-tab { width: auto; }
   .settings-tab-sub { display: none; }
   .settings-shell .settings-item { flex-direction: column; gap: 10px; }
-  .settings-shell .settings-control { width: 100%; max-width: none; justify-content: flex-start; }
+  .settings-shell .settings-control { flex: none; width: 100%; max-width: none; justify-content: flex-start; }
 }
 
 /* ── Collapsible sections, search toolbar, advanced gate ───────────────────
@@ -5651,7 +5656,8 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .ai-prov-link { font-size: 11px; font-weight: 400; }
 .ai-prov-field { display: flex; gap: 4px; align-items: center; min-width: 0; }
 .ai-prov-field .btn, .ai-prov-top .btn, .ai-prov-actions .btn { padding: 4px 9px; }
-.ai-prov-input { height: 30px; padding: 4px 8px; font-size: 12px; min-width: 0; flex: 1; }
+/* !important as in .premium-input, whose padding leaves no room for the text here. */
+.ai-prov-input { height: 30px; padding: 4px 8px !important; font-size: 12px; min-width: 0; flex: 1; }
 .ai-prov-top .ai-prov-input { flex: 0 1 260px; }
 @media (max-width: 1100px) { .ai-prov-head { display: none; } .ai-prov-row { grid-template-columns: 1fr 1fr; } }
 

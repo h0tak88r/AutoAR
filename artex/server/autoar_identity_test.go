@@ -17,7 +17,6 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/mcphttp"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -538,8 +537,7 @@ func TestSpawnedTaskStarter(t *testing.T) {
 	}
 }
 
-func TestAutoARStartSetsTheGlobals(t *testing.T) {
-	t.Cleanup(func() { mcphttp.SetTrustedOrigin(nil) })
+func TestAutoARStartWithoutADatabase(t *testing.T) {
 	(*autoarMode)(nil).start(&Server{}) // upstream mode changes nothing
 	testAutoARMode("http://api:8000").start(&Server{})
 }

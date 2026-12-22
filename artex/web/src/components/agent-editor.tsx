@@ -357,7 +357,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
           <ReadErrorNotice error={agentQuery.error} onRetry={() => void agentQuery.refetch()} />
         </div>
       )}
-      <TabsList className="mx-4 mt-2 w-fit">
+      <TabsList className="no-scrollbar mx-4 mt-2 max-w-[calc(100%-2rem)] justify-start overflow-x-auto">
         <TabsTrigger value="prompt">{t("Config & Prompt")}</TabsTrigger>
         <TabsTrigger value="wrapup">{t("Wrap-up Prompt")}</TabsTrigger>
         {admin && <TabsTrigger value="mcp">MCP</TabsTrigger>}

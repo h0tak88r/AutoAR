@@ -182,8 +182,9 @@ type browserTap struct {
 
 	playwrightMu, chromiumMu sync.Mutex // one message at a time to each
 
-	ours map[string]bool // protocol sessions of the live view; only read and written by forward
-	view chan []byte     // its messages
+	ours   map[string]bool // protocol sessions of the live view; only read and written by forward
+	pauses bool            // Playwright lets each request go on by itself; like ours
+	view   chan []byte     // the live view's messages
 
 	left, ended         chan struct{} // the live view has gone; the browser has
 	leftOnce, endedOnce sync.Once
@@ -244,29 +245,35 @@ func passMessages(from io.Reader, to io.Writer, turn *sync.Mutex, goesOn func([]
 	}
 }
 
-// allow refuses what Playwright would do on a page while a person has the browser: it
-// belongs to a call that was under way. What only keeps its state goes on, or the tabs
-// the person opens would wait for it.
+// allow refuses what Playwright would do on a page or read from it while a person has the
+// browser: it belongs to a call that was under way, and what it reads is saved for the
+// agent. What only keeps its state goes on, or the tabs the person opens would wait for it.
 func (t *browserTap) allow(raw []byte) bool {
 	if !t.held() {
 		return true
 	}
 	var m cdpMessage
-	if json.Unmarshal(raw, &m) != nil || !actsOnPage(m.Method) {
+	if json.Unmarshal(raw, &m) != nil || !usesPage(m.Method) {
 		return true
 	}
-	reply, _ := json.Marshal(map[string]any{"id": m.ID, "sessionId": m.SessionID,
+	t.tell(map[string]any{"id": m.ID, "sessionId": m.SessionID,
 		"error": map[string]any{"code": -32000, "message": "a person has taken over the browser"}})
-	t.playwrightMu.Lock()
-	defer t.playwrightMu.Unlock()
-	_, _ = t.toPlaywright.Write(append(reply, 0))
 	return false
 }
 
-func actsOnPage(method string) bool {
+// tell sends Playwright a message of the tap's own.
+func (t *browserTap) tell(m any) {
+	raw, _ := json.Marshal(m)
+	t.playwrightMu.Lock()
+	defer t.playwrightMu.Unlock()
+	_, _ = t.toPlaywright.Write(append(raw, 0))
+}
+
+func usesPage(method string) bool {
 	switch method {
 	case "Page.navigate", "Page.reload", "Page.navigateToHistoryEntry", "Page.close", "Page.handleJavaScriptDialog",
-		"Target.createTarget", "Target.closeTarget", "DOM.setFileInputFiles":
+		"Target.createTarget", "Target.closeTarget", "DOM.setFileInputFiles",
+		"Runtime.callFunctionOn", "Page.captureScreenshot": // not Runtime.evaluate: Playwright would not try again
 		return true
 	}
 	return strings.HasPrefix(method, "Input.")
@@ -276,8 +283,11 @@ func actsOnPage(method string) bool {
 // its own. An answer to the live view can name a session it has just opened.
 func (t *browserTap) forward(raw []byte) bool {
 	var m cdpMessage
-	if json.Unmarshal(raw, &m) != nil || m.ID < tapIDs && !t.ours[m.SessionID] {
+	if json.Unmarshal(raw, &m) != nil {
 		return true
+	}
+	if m.ID < tapIDs && !t.ours[m.SessionID] {
+		return !t.keepsBack(m)
 	}
 	if m.ID >= tapIDs {
 		var r struct {
@@ -293,6 +303,35 @@ func (t *browserTap) forward(raw []byte) bool {
 	case <-t.ended:
 	}
 	return false
+}
+
+// keepsBack takes what the pages send and say while a person has the browser. It can be
+// what the person types, and Playwright keeps all of it for the agent; the original cuts
+// Playwright off for that time. Which pages are opened it still hears, without the body.
+func (t *browserTap) keepsBack(m cdpMessage) bool {
+	switch m.Method {
+	case "Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded":
+		return t.held()
+	case "Network.requestWillBeSent":
+	case "Fetch.requestPaused":
+		t.pauses = true
+	default:
+		return false
+	}
+	if !t.held() {
+		return false
+	}
+	var p, request map[string]json.RawMessage
+	if json.Unmarshal(m.Params, &p) != nil || json.Unmarshal(p["request"], &request) != nil ||
+		string(p["type"]) != `"Document"` && !t.pauses {
+		return true
+	}
+	delete(request, "postData")
+	delete(request, "postDataEntries")
+	p["request"], _ = json.Marshal(request)
+	m.Params, _ = json.Marshal(p)
+	t.tell(m)
+	return true
 }
 
 func (t *browserTap) ReadMessage() ([]byte, error) {

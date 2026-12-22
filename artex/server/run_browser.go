@@ -95,8 +95,9 @@ type runBrowser struct {
 	created           time.Time
 	view              *sharedBrowser
 	endView           context.CancelFunc
-	asked             bool      // its agent has asked a person something
-	waits             time.Time // since when it waits for the answer, its run being over
+	asked             bool                 // its agent has asked a person something
+	waits             time.Time            // since when it waits for the answer, its run being over
+	typed             map[string]time.Time // hosts that people typed in other browsers of the hunt
 
 	mu     sync.Mutex // one call at a time
 	proc   *browserProc
@@ -121,7 +122,7 @@ func newRunBrowser(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, hol
 	now := time.Now()
 	label = strings.Replace(label, "task ", "hunt ", 1) // the word of the pages, which alone show it
 	b := &runBrowser{m: m, owner: guardOwner(agent.RunInfoFrom(ctx)), id: rand.Text(), holder: holder, label: label, created: now,
-		noted: now, told: map[string]bool{}}
+		noted: now, told: map[string]bool{}, typed: map[string]time.Time{}}
 	b.owner.Browser = true
 	b.priv = priv.forOwner(b.owner)
 	b.ctx, b.cancel = context.WithCancel(ctx)
@@ -228,7 +229,7 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 			since = used // what a person opened is not the agent's
 		}
 		b.noted = time.Now()
-		if note := browserRefusals(g.Refusals(b.owner, since), b.told); note != "" {
+		if note := browserRefusals(b.notTyped(g.Refusals(b.owner, since)), b.told); note != "" {
 			res.Content = append(res.Content[:len(res.Content):len(res.Content)], actool.Text(note).Content...)
 		}
 	}
@@ -308,7 +309,8 @@ func (b *runBrowser) running(ctx context.Context) (*browserProc, error) {
 	return p, nil
 }
 
-// endWhenIdle ends p when neither the agent nor a person has used it for a while.
+// endWhenIdle ends p when neither the agent nor a person has used it for a while. A
+// question gives the person the whole time.
 func (b *runBrowser) endWhenIdle(p *browserProc) {
 	p.idle = time.AfterFunc(browserIdleLimit, func() {
 		b.mu.Lock()
@@ -316,7 +318,11 @@ func (b *runBrowser) endWhenIdle(p *browserProc) {
 		if b.proc != p {
 			return
 		}
-		if left := browserIdleLimit - time.Since(b.view.lastUse()); left > 0 {
+		last := b.view.lastUse()
+		if b.waits.After(last) {
+			last = b.waits
+		}
+		if left := browserIdleLimit - time.Since(last); left > 0 {
 			p.idle.Reset(left)
 			return
 		}

@@ -39,6 +39,18 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	mask, err := s.membersMask(r.Context(), "") // they read the coverage in AutoAR, and are told of a question
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	for i := range coverage {
+		c := &coverage[i]
+		c.Surface, c.Evidence, c.Reason = mask.Replace(c.Surface), mask.Replace(c.Evidence), mask.Replace(c.Reason)
+	}
+	for i := range questions {
+		questions[i].Question = mask.Replace(questions[i].Question)
+	}
 	writeJSON(w, 200, map[string]any{"coverage": coverage, "coverage_next": next,
 		"secrets": secrets, "secrets_next": secretsNext,
 		"more": more || len(coverage) == autoarUpdatesMax, "questions": questions})

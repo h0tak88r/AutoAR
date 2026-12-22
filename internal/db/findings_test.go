@@ -24,9 +24,9 @@ func findingsTestDB(t *testing.T) {
 
 func TestFindingLifecycle(t *testing.T) {
 	findingsTestDB(t)
-	f := &Finding{Title: "Zammad WS session leak", Host: "devel-teenused.telia.ee", Platform: "h1",
-		Program: "telia_eesti", Severity: "critical", CVSS: 9.8, Source: "zammad-verifier", Status: "submitted",
-		ReportRef: "https://hackerone.com/reports/4103286"}
+	f := &Finding{Title: "Session leak over a WebSocket", Host: "dev.example.com", Platform: "h1",
+		Program: "acme_bbp", Severity: "critical", CVSS: 9.8, Source: "verifier", Status: "submitted",
+		ReportRef: "https://hackerone.com/reports/1234567"}
 	if err := CreateFinding(f); err != nil {
 		t.Fatalf("CreateFinding: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestFindingReportRoundTrip(t *testing.T) {
 }
 
 // Every finding lands in exactly one lifecycle stage, in priority order, and
-// the facet counts partition the list. Mirrors the client's stageOf().
+// the facet counts partition the list. Mirrors the client's labelOf().
 func TestFindingStagePartition(t *testing.T) {
 	findingsTestDB(t)
 	now := time.Now().UTC().Unix()
@@ -171,10 +171,6 @@ func TestFindingStagePartition(t *testing.T) {
 	if sum != facets.Total || facets.Total != len(seeds) {
 		t.Errorf("stages sum %d, total %d, seeds %d — not a partition", sum, facets.Total, len(seeds))
 	}
-	// The reminder count is reported separately, cutting across the labels.
-	if facets.RemindDue != 1 {
-		t.Errorf("RemindDue = %d, want 1", facets.RemindDue)
-	}
 	for _, dead := range []string{"needs_review", "true_positive", "false_positive", "needs_impact", "due", "later", "bogus"} {
 		if _, _, err := ListFindings(FindingFilter{Stage: dead}); err == nil {
 			t.Errorf("stage filter %q must be rejected now", dead)
@@ -234,9 +230,8 @@ func hasFinding(rows []*Finding, id int64) bool {
 	return false
 }
 
-// Deleting by filter is the dashboard's "Delete all N matching" and the MCP
-// tool's filter form: it must hit exactly the rows the same filter lists, and
-// it must refuse a filter that would take the whole table.
+// Deleting by filter must hit exactly the rows the same filter lists, and it
+// must refuse a filter that would take the whole table.
 func TestDeleteFindingsByFilter(t *testing.T) {
 	findingsTestDB(t)
 	seed := func(title, status, module, severity string) int64 {

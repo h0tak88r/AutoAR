@@ -15,19 +15,18 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/hackerone"
 )
 
 // The card behind the accounts chip on a finding: WHICH OF YOUR ACCOUNTS can see this
 // program — i.e. the account to submit the report from.
 //
 // The chip used to render bbp_program_accounts alone, a blob only the bbcatalog
-// sync writes. That sync needs every platform's token valid at once and takes
-// ~20 minutes end to end, so on a box where it has never completed the blob is
-// empty and every finding showed a dead "?" account chip with no way to resolve it. Two
-// stored sources are read here, cheapest first, and a live per-account probe is
-// available on demand — one HTTP call per account against the program's own
-// endpoint, whose answer is written back to the same blob so the chip stays
-// filled afterwards.
+// sync writes, so until a platform's first sync every finding showed a dead "?"
+// account chip with no way to resolve it. Two stored sources are read here,
+// cheapest first, and a live per-account probe is available on demand — one HTTP
+// call per account against the program's own endpoint, whose answer is written
+// back to the same blob so the chip stays filled afterwards.
 
 // programAccountRow is one of the operator's accounts, as the card shows it.
 // Secrets never appear: only whether a token is stored.
@@ -72,11 +71,10 @@ type programAccountsOut struct {
 // programsCacheAccountsMap indexes the Programs page cache as
 // "<platform>|<handle>" -> the account labels that fetched it.
 //
-// That cache is the better record of who can see what: it is rebuilt every 2
-// hours from a per-account fetch, where bbp_program_accounts is only written by
-// the full catalog sync, which needs every platform token valid at once and may
-// never have completed. It is one large JSON blob, and the findings list
-// consults it for every row, so the index is memoized like its counterpart.
+// That cache is rebuilt every 2 hours from a per-account fetch; the other record
+// of who can see what, bbp_program_accounts, is the catalog sync's. It is one large
+// JSON blob, and the findings list consults it for every row, so the index is
+// memoized like its counterpart.
 var (
 	progCacheAcctMu sync.Mutex
 	progCacheAcct   map[string][]string
@@ -238,8 +236,8 @@ func canProbeProgramVisibility(platform string) bool {
 // means visible and 403/404 means not. Returns label -> "yes" | "no" | reason.
 //
 // Only h1 and ywh are implemented: both expose a per-program endpoint that
-// answers with one call. Bugcrowd and Intigriti would need a full program-list
-// walk per account, which is what the catalog sync is for.
+// answers with one call. Bugcrowd and Intigriti would need the whole program list
+// of every account, which is what the catalog sync reads.
 func probeProgramVisibility(platform, handle string) map[string]string {
 	accts := accounts.For(platform)
 	out := make(map[string]string, len(accts))
@@ -304,7 +302,7 @@ func probeOneAccount(platform, handle string, a accounts.Account) string {
 		if a.Token == "" {
 			return "no API token stored"
 		}
-		code := probeStatus(client, h1StructuredScopesURL(handle), map[string]string{
+		code := probeStatus(client, hackerone.ScopesURL(handle), map[string]string{
 			"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(a.Username+":"+a.Token)),
 		})
 		return probeVerdict(code)
@@ -352,7 +350,7 @@ func apiProgramAccounts(c *gin.Context) {
 	_ = db.Init()
 	platform, handle := strings.ToLower(strings.TrimSpace(c.Query("platform"))), strings.TrimSpace(c.Query("handle"))
 	if id := strings.TrimSpace(c.Query("finding_id")); id != "" && handle == "" {
-		p, h, err := findingProgramRef(id)
+		p, h, err := findingProgramRef(id, requestIsAdmin(c))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -378,7 +376,7 @@ func apiProgramAccountsCheck(c *gin.Context) {
 	_ = c.ShouldBindJSON(&body)
 	platform, handle := strings.ToLower(strings.TrimSpace(body.Platform)), strings.TrimSpace(body.Handle)
 	if body.FindingID != "" && handle == "" {
-		p, h, err := findingProgramRef(body.FindingID)
+		p, h, err := findingProgramRef(body.FindingID, requestIsAdmin(c))
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -422,14 +420,15 @@ func apiProgramAccountsCheck(c *gin.Context) {
 
 // findingProgramRef reads a finding's platform + program handle. The
 // scope_program stored with its judgement ("ywh acme") is the fallback for a
-// finding whose own program column was never filled.
-func findingProgramRef(idStr string) (platform, handle string, err error) {
+// finding whose own program column was never filled. A finding from a private
+// scan does not exist for a member.
+func findingProgramRef(idStr string, admin bool) (platform, handle string, err error) {
 	id, perr := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
 	if perr != nil || id <= 0 {
 		return "", "", fmt.Errorf("invalid finding id %q", idStr)
 	}
 	f, ferr := db.GetFinding(id)
-	if ferr != nil || f == nil {
+	if ferr != nil || f == nil || (!admin && f.ScanID != "" && db.IsScanPrivate(f.ScanID)) {
 		return "", "", fmt.Errorf("finding %s not found", idStr)
 	}
 	platform, handle = strings.ToLower(f.Platform), f.Program

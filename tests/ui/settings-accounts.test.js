@@ -103,6 +103,15 @@ function settingsTemplate() {
   return source.slice(start, end);
 }
 
+test('the row of a new member token is there only once there is one', async () => {
+  assert.match(source, /id="mcp-member-new" hidden>/);
+  const byId = { 'mcp-member-label': { value: 'Mia' }, 'mcp-member-new': { hidden: true }, 'mcp-member-token-out': { focus() {}, select() {} } };
+  const { page } = loadSettings({ getElementById: (id) => byId[id] || null, window: { apiPost: async () => ({ token: 'a-token' }), apiFetch: async () => ({}) } });
+  await page.createMCPMember();
+  assert.equal(byId['mcp-member-new'].hidden, false);
+  assert.equal(byId['mcp-member-token-out'].value, 'a-token');
+});
+
 test('the Settings page template opens and closes the same number of divs', () => {
   const tpl = settingsTemplate();
   const opens = (tpl.match(/<div[\s>]/g) || []).length;

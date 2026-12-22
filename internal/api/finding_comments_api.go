@@ -15,26 +15,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// attachCommentCounts fills CommentCount on each finding for the list badge, in
-// one batch query. Best-effort: a failure leaves the counts at 0.
-func attachCommentCounts(fs ...*db.Finding) {
-	ids := make([]int64, 0, len(fs))
-	for _, f := range fs {
-		if f != nil {
-			ids = append(ids, f.ID)
-		}
-	}
-	m, err := db.CountFindingComments(ids)
-	if err != nil {
-		return
-	}
-	for _, f := range fs {
-		if f != nil {
-			f.CommentCount = m[f.ID]
-		}
-	}
-}
-
 // GET /api/findings/:id/comments — the finding's thread, oldest first.
 func apiListFindingComments(c *gin.Context) {
 	f, ok := findingFromParam(c)

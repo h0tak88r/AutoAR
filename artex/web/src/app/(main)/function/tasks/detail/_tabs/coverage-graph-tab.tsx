@@ -246,6 +246,10 @@ function nodeStroke(d: G6NodeDatum): string {
   return "#64748b";
 }
 
+// The canvas has no CSS classes: it asks for the theme each time it draws.
+const byTheme = (light: string, dark: string) => () =>
+  document.documentElement.classList.contains("dark") ? dark : light;
+
 // ---------------------------------------------------------------------------
 // Drawers: asset nodes show details; fold nodes show the hidden list + "Show more".
 // ---------------------------------------------------------------------------
@@ -541,7 +545,6 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         container: containerRef.current,
         autoResize: true,
         autoFit: "view",
-        background: "#f0f2f7",
         node: {
           style: {
             size: (d: unknown) => nd(d).size,
@@ -555,15 +558,15 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             labelText: (d: unknown) => nd(d).lbl,
             labelFontSize: 10,
             labelPlacement: "bottom",
-            labelFill: "#475569",
+            labelFill: byTheme("#475569", "#cbd5e1"),
             labelBackground: true,
-            labelBackgroundFill: "rgba(255,255,255,0.75)",
+            labelBackgroundFill: byTheme("rgba(255,255,255,0.75)", "rgba(10,10,10,0.75)"),
             labelBackgroundRadius: 3,
             labelPadding: [1, 3],
           },
         },
         edge: {
-          style: { stroke: "#cbd5e1", lineWidth: 1, endArrow: false },
+          style: { stroke: byTheme("#cbd5e1", "#475569"), lineWidth: 1, endArrow: false },
         },
         layout: {
           type: "d3-force",
@@ -632,7 +635,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
 
   return (
     <div className="relative h-full w-full">
-      <div ref={containerRef} className="h-full w-full" />
+      <div ref={containerRef} className="h-full w-full bg-[#f0f2f7] dark:bg-neutral-950" />
 
       {/* Legend + stats + refresh (overlay) */}
       <div className="bg-card/95 pointer-events-auto absolute top-3 left-3 flex max-w-[340px] flex-col gap-2.5 rounded-lg border p-3 text-xs shadow-sm backdrop-blur">

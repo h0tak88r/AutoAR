@@ -19,8 +19,9 @@ const endWords = `archive|cancel|revoke|deactivate|disable|terminate|suspend|ban
 
 var (
 	// A name that says "delete": delete, deleteItem, delete-item, users.delete,
-	// itemDelete, bulk_delete. The weaker words count alone or with "all".
-	deleteNameRe = regexp.MustCompile(`^_?(?i:delete|remove|unlink|erase|destroy)|^_?(?i:del)$|(?:^|[-_.:])(?i:delete|remove|unlink|erase|destroy)$|[a-z0-9](?:Delete|Remove|Destroy|Erase)(?:$|[A-Z])` +
+	// itemDelete, bulk_delete, and user/delete with an encoded slash. The weaker words
+	// count alone or with "all".
+	deleteNameRe = regexp.MustCompile(`^_?(?i:delete|remove|unlink|erase|destroy)|^_?(?i:del)$|(?:^|[-_.:/\\])(?i:delete|remove|unlink|erase|destroy)$|[a-z0-9](?:Delete|Remove|Destroy|Erase)(?:$|[A-Z])` +
 		`|^(?i:(?:clear|wipe|flush|purge|truncate|drop|empty)(?:[-_]?all)?|factory[-_]?reset|reset[-_]?all)$|[-_.:](?i:clear|wipe|flush|purge|truncate|drop|empty)$`)
 	endNameRe  = regexp.MustCompile(`^_?(?i:` + endWords + `)(?:$|[-_.:])|^(?:` + endWords + `)[A-Z]|[-_.:](?i:` + endWords + `)$|[a-z0-9](?:Archive|Cancel|Revoke|Deactivate|Disable|Terminate|Suspend)$`)
 	graphDelRe = regexp.MustCompile(`^(?i:(?:bulk|batch)?_?(?:delete|remove|destroy|erase|unlink|purge|wipe|clear|empty))|[a-z0-9](?:Delete|Remove|Destroy)|(?i:_(?:delete|remove|destroy))(?:$|_)`)
@@ -41,6 +42,9 @@ var (
 	// Words in front of what an account has for itself, and not of a thing that has a name.
 	settingRe = regexp.MustCompile(`(?i)^(?:account|billing|payments?|security|auth|oauth2?|connect|settings|preferences|integrations|features|notifications|providers|permissions|options|apps|plugins|modules|services|extensions|addons)$`)
 
+	// The page a site with one script is asked for: ?r=user/delete, ?task=users.delete, ?mode=delete.
+	deletePageRe = regexp.MustCompile(`(?i)^(?:[\w-]+[/.])*(?:delete|remove|destroy|erase)$`)
+
 	overrideHeaders = []string{"X-Http-Method-Override", "X-Http-Method", "X-Method-Override", "X-Method"}
 	// Headers some front ends take the path from instead.
 	urlHeaders = []string{"X-Original-Url", "X-Rewrite-Url"}
@@ -60,6 +64,14 @@ func isOverrideKey(k string) bool {
 func isActionKey(k string) bool {
 	switch strings.ToLower(k) {
 	case "action", "_action", "do", "op", "operation", "cmd", "command", "act", "method":
+		return true
+	}
+	return false
+}
+
+func isPageKey(k string) bool {
+	switch strings.ToLower(k) {
+	case "r", "route", "task", "mode", "a":
 		return true
 	}
 	return false
@@ -112,6 +124,8 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 		case isActionKey(p.key):
 			hard = hard || deleteNameRe.MatchString(p.value)
 			soft = soft || endNameRe.MatchString(p.value)
+		case isPageKey(p.key):
+			hard = hard || deletePageRe.MatchString(p.value)
 		case saysGone(p):
 			soft = soft || !isRead(method)
 		case deleteKeyRe.MatchString(p.key) && (isOn(p.value) || p.value == "" && !isRead(method)): // POST /bucket?delete

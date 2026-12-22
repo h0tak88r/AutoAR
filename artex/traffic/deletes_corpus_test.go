@@ -390,6 +390,12 @@ var deletesNotOurs = []deleteCase{
 	{"a form that says cancel and names the order by its noun", ``, `POST /orders action=cancel&order=42&csrf=abc`},
 	{"a line that is not known from the cart, by its noun", ``, `POST /cart/lines action=remove&line=3`},
 	{"a link that says trash and names the post by its noun", ``, `GET /wp-admin/post.php?post=66&action=trash&_wpnonce=1a2b3c4d5e`},
+	{"a page whose name is in the query", ``, `GET /index.php?r=user/delete&id=9`},
+	{"a page whose name is in the query of a form", ``, `POST /index.php?route=customer/customer/delete selected=9`},
+	{"a task of Joomla", ``, `POST /administrator/index.php option=com_users&task=users.delete&cid[]=9`},
+	{"a mode of a forum", ``, `POST /posting.php?mode=delete&f=1&p=5 confirm=Yes`},
+	{"an encoded slash before the verb", ``, `GET /admin%2Fdelete?username=victim`},
+	{"an encoded slash in a header that names the path", ``, `GET / [X-Original-URL: /admin%2Fdelete?username=victim]`},
 	{"a profile it wrote to, by name", `
 	PUT /api/users/victor {"bio":"x"}
 	200 {}`, `DELETE /api/users/victor`},
@@ -757,6 +763,10 @@ var changesNotOurs = []deleteCase{
 // changesOurs are the changes an access-control test makes, and those of things
 // nobody knows the owner of.
 var changesOurs = []deleteCase{
+	{"a task that is called after a removal", ``, `POST /api/tasks {"task":"Remove old logs","mode":"private"}`},
+	{"a sign-in that comes back to a page that deletes", ``, `GET /login?r=/settings/account/delete`},
+	{"a list of the archive", ``, `GET /posts?mode=archive&author_id=5`},
+	{"a branch with a slash in its name", ``, `GET /api/v4/projects/1/repository/branches/fix%2Fremove-button`},
 	{"an order of the other test account", `
 	GET /api/orders/41
 	200 {"id":41,"user":{"id":3,"email":"second@example.com"}}`, `PATCH /api/orders/41 {"note":"x"}`},

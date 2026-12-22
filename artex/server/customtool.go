@@ -198,7 +198,7 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 		params = map[string]any{}
 	}
 	typed, _ := json.Marshal(params)
-	s.noteTypedKeys(append(keysInTool(req.Exec), keysIn(string(typed))...)...) // the log of tool calls shows this one
+	s.noteTypedKeys(req.Exec, typed) // the log of tool calls shows this one
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call

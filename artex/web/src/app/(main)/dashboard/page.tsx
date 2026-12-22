@@ -37,7 +37,7 @@ import { dashboardPageReducer, initialDashboardPageState } from "./_state/dashbo
 // ── chart constants ───────────────────────────────────────────────────────────
 
 const dailyTrendConfig = {
-  input: { label: t("Input"), color: "hsl(217 91% 60%)" },
+  input: { label: t("Input (uncached)"), color: "hsl(217 91% 60%)" },
   output: { label: t("Output"), color: "hsl(263 70% 60%)" },
   cacheRead: { label: t("Cache read"), color: "hsl(160 60% 45%)" },
 } satisfies ChartConfig;
@@ -125,7 +125,7 @@ export default function DashboardPage() {
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
   const { tasks, live, system, tokenView } = state;
   const { findings, stats, settings, pending, activity, convTokens } = live;
-  const { traffic, assetCounts, tools, llmProfiles, usageStats } = system;
+  const { traffic, trafficCount, assetCounts, tools, llmProfiles, usageStats } = system;
   const { version: tokenVersion, tab: tokenTab, days: tokenDays } = tokenView;
 
   // The task list is the most expensive dashboard source. Poll it independently
@@ -225,6 +225,7 @@ export default function DashboardPage() {
           type: "systemLoaded",
           system: {
             traffic: traf.exchanges ?? [],
+            trafficCount: traf.count ?? 0,
             assetCounts: counts ?? {},
             agents: agentList,
             mcpServers: mcpList,
@@ -453,7 +454,11 @@ export default function DashboardPage() {
     return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date: date.slice(5), ...v }));
   }, [usageStats, tokenDays, tokenTab, profileIdByName, defaultProfileId]);
 
-  const dailyTokenData = tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld;
+  // The parts of a bar add up, so they must not overlap: input includes what came from the cache.
+  const dailyTokenData = (tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld).map((d) => ({
+    ...d,
+    input: d.input - d.cacheRead,
+  }));
 
   // activity kind label
   function kindLabel(a: Activity): string {
@@ -546,7 +551,7 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <ActivityIcon className="size-3" /> {t("Traffic exchanges")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{trafficCount}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             {settings?.traffic_capture ? (
@@ -756,7 +761,7 @@ export default function DashboardPage() {
 
           {/* Right: daily bar chart */}
           <div className="flex min-h-0 flex-col">
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex gap-3 text-[9px] text-muted-foreground">
                 {(["input", "output", "cacheRead"] as const).map((k) => (
                   <span key={k} className="flex items-center gap-1">

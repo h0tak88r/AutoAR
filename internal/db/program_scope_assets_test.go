@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -48,6 +49,29 @@ func setupProgramScopeAssetTestDB(t *testing.T) {
 		SetDB(nil)
 		programAssetsReadyOn = nil
 	})
+}
+
+// replaceScopes stores the complete scope of every program of a platform; a
+// program that is not in assets loses its rows.
+func replaceScopes(platform string, assets []ProgramScopeAsset) error {
+	reads, err := ProgramScopeReads(platform)
+	if err != nil {
+		return err
+	}
+	of := map[string][]ProgramScopeAsset{}
+	for handle := range reads {
+		of[handle] = nil
+	}
+	for _, a := range assets {
+		handle := strings.ToLower(a.Handle)
+		of[handle] = append(of[handle], a)
+	}
+	for handle, list := range of {
+		if err := ReplaceProgramScopeFor(platform, handle, list); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func listProgramScopeAssetsForTest(t *testing.T, f ProgramScopeAssetFilter) ProgramScopeAssetPage {
@@ -158,7 +182,7 @@ func TestProgramScopeInventoryUpsertScopeFlipAndRemoval(t *testing.T) {
 		{Platform: "H1", Handle: "Acme", ProgramName: "Acme", Asset: "API.Example.com", AssetType: "URL", InScope: true, Accounts: []string{"ops"}},
 		{Platform: "h1", Handle: "acme", ProgramName: "Acme", Asset: "old.example.com", AssetType: "URL", InScope: true},
 	}
-	if err := ReplaceProgramScopeInventory("h1", initial); err != nil {
+	if err := replaceScopes("h1", initial); err != nil {
 		t.Fatal(err)
 	}
 	first := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Query: "api.example"})
@@ -171,7 +195,7 @@ func TestProgramScopeInventoryUpsertScopeFlipAndRemoval(t *testing.T) {
 	}
 
 	// Case-only asset changes and scope flips update the same logical row.
-	if err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{
+	if err := replaceScopes("h1", []ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", ProgramName: "Acme", Asset: "api.example.com", AssetType: "URL", InScope: false, Accounts: []string{"new-ops"}},
 	}); err != nil {
 		t.Fatal(err)
@@ -210,7 +234,7 @@ func TestProgramScopeInventoryUpsertScopeFlipAndRemoval(t *testing.T) {
 
 func TestProgramScopeInventoryMergesAccountLabels(t *testing.T) {
 	setupProgramScopeAssetTestDB(t)
-	err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{
+	err := replaceScopes("h1", []ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "com.acme.app", AssetType: "ANDROID", InScope: true, Accounts: []string{"Ops", "alice"}},
 		{Platform: "h1", Handle: "acme", Asset: "COM.ACME.APP", AssetType: "ANDROID", InScope: true, Accounts: []string{"ops", "Bob"}},
 		{Platform: "h1", Handle: "acme", Asset: "com.acme.app", AssetType: "ANDROID", InScope: false, Accounts: []string{"carol"}},
@@ -331,7 +355,7 @@ func TestProgramScopeInventoryCanonicalWebIdentitySurvivesAuthoritativeSyncPostg
 	// A complete live fetch may display the newest raw URL, but it must update
 	// the backfilled host row rather than insert a twin and mark that twin removed.
 	liveAsset := "https://API.Acme.com:8443/v2/raw"
-	if err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{{
+	if err := replaceScopes("h1", []ProgramScopeAsset{{
 		Platform: "h1", Handle: "acme", ProgramName: "Acme Corporation",
 		Asset: liveAsset, AssetType: "URL", InScope: true,
 	}}); err != nil {
@@ -364,7 +388,7 @@ func TestProgramScopeInventoryBackfillKeepsManualNamespacePostgres(t *testing.T)
 	if manual.Total != 1 || len(manual.Assets) != 1 || manual.Assets[0].Asset != "manual.acme.com" {
 		t.Fatalf("manual namespace was not retained during backfill: %+v", manual)
 	}
-	if err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{{
+	if err := replaceScopes("h1", []ProgramScopeAsset{{
 		Platform: "h1", Handle: "acme", ProgramName: "Live Acme",
 		Asset: "live.acme.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
@@ -387,7 +411,7 @@ func TestProgramScopeInventoryAuthoritativeUpsertPreservesCatalogNamePostgres(t 
 	if _, err := BackfillProgramScopeAssets(); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{{
+	if err := replaceScopes("h1", []ProgramScopeAsset{{
 		Platform: "h1", Handle: "acme", ProgramName: "Acme", // titleize(handle), not a real name
 		Asset: "https://app.acme.com/login", AssetType: "URL", InScope: true,
 	}}); err != nil {
@@ -400,13 +424,13 @@ func TestProgramScopeInventoryAuthoritativeUpsertPreservesCatalogNamePostgres(t 
 
 	// Empty and handle-placeholder names are still filled by an authoritative
 	// observation that carries a useful program name.
-	if err := ReplaceProgramScopeInventory("bc", []ProgramScopeAsset{{
+	if err := replaceScopes("bc", []ProgramScopeAsset{{
 		Platform: "bc", Handle: "beta", ProgramName: "beta",
 		Asset: "app.beta.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceProgramScopeInventory("bc", []ProgramScopeAsset{{
+	if err := replaceScopes("bc", []ProgramScopeAsset{{
 		Platform: "bc", Handle: "beta", ProgramName: "Beta Security",
 		Asset: "app.beta.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
@@ -451,13 +475,13 @@ func TestProgramScopeInventoryFiltersAndFacets(t *testing.T) {
 		{Platform: "h1", Handle: "acme", ProgramName: "Acme", Asset: "com.acme.android", AssetType: "ANDROID", InScope: false, Accounts: []string{"mobile"}},
 		{Platform: "h1", Handle: "old", ProgramName: "Old", Asset: "old.example.com", AssetType: "URL", InScope: true},
 	}
-	if err := ReplaceProgramScopeInventory("h1", h1); err != nil {
+	if err := replaceScopes("h1", h1); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceProgramScopeInventory("h1", h1[:2]); err != nil {
+	if err := replaceScopes("h1", h1[:2]); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceProgramScopeInventory("bc", []ProgramScopeAsset{
+	if err := replaceScopes("bc", []ProgramScopeAsset{
 		{Platform: "bc", Handle: "beta", ProgramName: "Beta", Asset: "beta.example.com", AssetType: "URL", InScope: true, Accounts: []string{"Ops"}},
 	}); err != nil {
 		t.Fatal(err)
@@ -508,7 +532,7 @@ func TestProgramScopeInventoryFiltersAndFacets(t *testing.T) {
 
 func TestProgramScopeInventoryAccountFacetsIgnoreSelectedAccountPostgres(t *testing.T) {
 	setupProgramScopeAssetTestDB(t)
-	if err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{
+	if err := replaceScopes("h1", []ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true, Accounts: []string{"Ops"}},
 		{Platform: "h1", Handle: "acme", Asset: "admin.acme.com", AssetType: "URL", InScope: true, Accounts: []string{"Mobile"}},
 	}); err != nil {
@@ -532,12 +556,12 @@ func TestProgramScopeInventoryAccountFacetsIgnoreSelectedAccountPostgres(t *test
 
 func TestProgramScopeInventoryPlatformFacetsIgnoreSelectedPlatformPostgres(t *testing.T) {
 	setupProgramScopeAssetTestDB(t)
-	if err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{{
+	if err := replaceScopes("h1", []ProgramScopeAsset{{
 		Platform: "h1", Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceProgramScopeInventory("ywh", []ProgramScopeAsset{{
+	if err := replaceScopes("ywh", []ProgramScopeAsset{{
 		Platform: "ywh", Handle: "beta", Asset: "app.beta.example", AssetType: "URL", InScope: true,
 	}}); err != nil {
 		t.Fatal(err)
@@ -557,7 +581,7 @@ func TestProgramScopeInventoryPlatformFacetsIgnoreSelectedPlatformPostgres(t *te
 
 func TestProgramScopeInventoryRejectsUnknownPresentPostgres(t *testing.T) {
 	setupProgramScopeAssetTestDB(t)
-	if err := ReplaceProgramScopeInventory("h1", []ProgramScopeAsset{{
+	if err := replaceScopes("h1", []ProgramScopeAsset{{
 		Platform: "h1", Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
 		t.Fatal(err)
@@ -633,15 +657,15 @@ func TestProgramScopeInventoryPostgres(t *testing.T) {
 	if backfilled.Total != 4 || len(backfilled.Facets.Accounts) != 2 {
 		t.Fatalf("PostgreSQL backfill page = %+v", backfilled)
 	}
-	if n, err := CountProgramScopeInventory("pgtest"); err != nil || n != 4 {
-		t.Fatalf("PostgreSQL current count after backfill = %d, %v", n, err)
+	if reads, err := ProgramScopeReads("pgtest"); err != nil || reads["acme"].Assets != 4 {
+		t.Fatalf("PostgreSQL current count after backfill = %+v, %v", reads, err)
 	}
 	blocked := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "pgtest", Query: "blocked.acme.com"})
 	if blocked.Total != 1 || blocked.Assets[0].InScope || blocked.Assets[0].ProgramName != "Acme PG" {
 		t.Fatalf("PostgreSQL OOS backfill = %+v", blocked)
 	}
 
-	if err := ReplaceProgramScopeInventory("pgtest", []ProgramScopeAsset{{
+	if err := replaceScopes("pgtest", []ProgramScopeAsset{{
 		Platform: "pgtest", Handle: "acme", ProgramName: "Acme PG", ProgramURL: "https://example.com/acme",
 		Asset: "com.acme.ios", AssetType: "APPLE_STORE_APP_ID", InScope: false, Accounts: []string{"ops"},
 	}}); err != nil {

@@ -72,10 +72,6 @@ type Finding struct {
 
 	AI *FindingAI `json:"ai,omitempty"` // nil = nobody judged it
 
-	// CommentCount is the number of thread comments, attached by the API layer
-	// for the list badge; 0 when none or not attached.
-	CommentCount int `json:"comment_count,omitempty"`
-
 	// Collab is the platform status, bounty and collaborators' split
 	// (finding_collab), attached by the API layer; nil = none set.
 	Collab *FindingCollab `json:"collab,omitempty"`
@@ -138,7 +134,7 @@ type FindingFilter struct {
 	Sort string // a column of findingSorts, "-" in front = descending; "" = newest activity first
 
 	// HideClosed leaves out rejected / duplicate / won't-fix findings unless
-	// Status or Stage asks for them (the dashboard's default view).
+	// Status or Stage asks for them.
 	HideClosed bool
 
 	// RemindDueBefore > 0 keeps only findings with a reminder at or before that

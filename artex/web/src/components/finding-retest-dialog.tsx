@@ -81,7 +81,7 @@ export function FindingRetestDialog({ findingId, findingName, onClose, onStarted
               placeholder={t("e.g. verify the original endpoint with the original test account; fix version is v2.")}
             />
             <FieldDescription>
-              {t("Add the fix version, test conditions, or limitations of this run.")}
+              {t("Add the test accounts to sign in with, the fix version, or limitations of this run.")}
             </FieldDescription>
           </Field>
         </FieldGroup>

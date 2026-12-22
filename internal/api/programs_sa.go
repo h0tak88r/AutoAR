@@ -101,7 +101,7 @@ func fetchSAPrograms(bbpOnly bool) ([]ProgramSummary, error) {
 		}
 		for _, m := range p.MobileAssets {
 			s.Assets = append(s.Assets, m)
-			s.AssetTypes = append(s.AssetTypes, saMobileAssetType(m))
+			s.AssetTypes = append(s.AssetTypes, bbsa.MobileAssetType(m))
 		}
 		for _, u := range p.Unrepresentable {
 			s.Assets = append(s.Assets, u)
@@ -135,17 +135,4 @@ func saProgramState(endsAt string) (state, submission string) {
 		return "closed", "closed"
 	}
 	return "open", "open"
-}
-
-// saMobileAssetType maps an "android:…"/"ios:…" asset to the platform asset
-// type the scope layer understands.
-func saMobileAssetType(asset string) string {
-	switch {
-	case strings.HasPrefix(asset, "android:"):
-		return "android"
-	case strings.HasPrefix(asset, "ios:"):
-		return "ios"
-	default:
-		return "other"
-	}
 }

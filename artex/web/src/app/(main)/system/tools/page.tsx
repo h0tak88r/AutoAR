@@ -488,7 +488,7 @@ export default function ToolsPage() {
                       : t("(no system tools yet, waiting for the backend seed)")}
                   </p>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {systemTools.map((t) => (
                       <ToolGridCard
                         key={t.key}
@@ -541,7 +541,7 @@ export default function ToolsPage() {
                         : t("(no tools)")}
                   </p>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {customTools.map((t) => (
                       <ToolGridCard
                         key={t.key}
@@ -600,7 +600,7 @@ export default function ToolsPage() {
 
 // ---- custom tool editor ----
 
-// Members read the tool: the server hides the keys in it.
+// Members read what the tool is for, not how it runs: that can hold keys.
 function CustomToolDialog({
   edit,
   latest,
@@ -786,9 +786,11 @@ function CustomToolDialog({
             {isNew ? t("Create custom tool") : admin ? t("Edit {key}", { key: tool?.key ?? "" }) : tool?.key}
           </SheetTitle>
           <SheetDescription>
-            {t(
-              "shell = a bash environment declaration (name + description only, telling the model bash is available); command/script/http need an execution spec.",
-            )}
+            {admin
+              ? t(
+                  "shell = a bash environment declaration (name + description only, telling the model bash is available); command/script/http need an execution spec.",
+                )
+              : t("Custom tools")}
           </SheetDescription>
         </SheetHeader>
 
@@ -840,7 +842,7 @@ function CustomToolDialog({
             )}
           </div>
 
-          {kind === "command" && (
+          {admin && kind === "command" && (
             <div className="grid gap-1.5">
               <Label className="text-xs">
                 {t("Command template (placeholder {param}, e.g. nmap -p {ports} {target})")}
@@ -848,13 +850,12 @@ function CustomToolDialog({
               <Textarea
                 className="font-mono text-xs"
                 rows={2}
-                readOnly={!admin}
                 value={ex.command}
                 onChange={(e) => dispatch({ type: "execFieldChanged", patch: { command: e.target.value } })}
               />
             </div>
           )}
-          {kind === "script" && (
+          {admin && kind === "script" && (
             <div className="grid gap-1.5">
               <Label className="text-xs">
                 {t('Python body (params arrive via stdin JSON / os.environ["TOOL_X"])')}
@@ -862,21 +863,19 @@ function CustomToolDialog({
               <Textarea
                 className="font-mono text-xs"
                 rows={10}
-                readOnly={!admin}
                 value={ex.code}
                 placeholder={"import json,sys\nargs=json.load(sys.stdin)\nprint(...)"}
                 onChange={(e) => dispatch({ type: "execFieldChanged", patch: { code: e.target.value } })}
               />
             </div>
           )}
-          {kind === "http" && (
+          {admin && kind === "http" && (
             <div className="grid gap-2">
               <div className="flex gap-2">
                 <div className="grid gap-1.5">
                   <Label className="text-xs">{t("Method")}</Label>
                   <Input
                     className="w-24"
-                    readOnly={!admin}
                     value={ex.method}
                     onChange={(e) => dispatch({ type: "execFieldChanged", patch: { method: e.target.value } })}
                   />
@@ -885,7 +884,6 @@ function CustomToolDialog({
                   <Label className="text-xs">{t("URL (may contain {param})")}</Label>
                   <Input
                     className="font-mono text-xs"
-                    readOnly={!admin}
                     value={ex.url}
                     onChange={(e) => dispatch({ type: "execFieldChanged", patch: { url: e.target.value } })}
                   />
@@ -896,7 +894,6 @@ function CustomToolDialog({
                 <Textarea
                   className="font-mono text-xs"
                   rows={2}
-                  readOnly={!admin}
                   value={ex.headers}
                   placeholder={'{"Authorization": "Bearer {token}"}'}
                   onChange={(e) => dispatch({ type: "execFieldChanged", patch: { headers: e.target.value } })}
@@ -907,7 +904,6 @@ function CustomToolDialog({
                 <Textarea
                   className="font-mono text-xs"
                   rows={2}
-                  readOnly={!admin}
                   value={ex.body}
                   onChange={(e) => dispatch({ type: "execFieldChanged", patch: { body: e.target.value } })}
                 />
@@ -917,7 +913,6 @@ function CustomToolDialog({
                   <Label className="text-xs">{t("Proxy URL (empty = direct)")}</Label>
                   <Input
                     className="font-mono text-xs w-56"
-                    readOnly={!admin}
                     value={ex.proxy}
                     onChange={(e) => dispatch({ type: "execFieldChanged", patch: { proxy: e.target.value } })}
                   />
@@ -926,7 +921,6 @@ function CustomToolDialog({
                   <Checkbox
                     aria-label={t("Use recording proxy")}
                     checked={ex.use_recording_proxy}
-                    disabled={!admin}
                     onCheckedChange={(v) => dispatch({ type: "execFieldChanged", patch: { use_recording_proxy: !!v } })}
                   />
                   {t("Use recording proxy")}
@@ -935,14 +929,13 @@ function CustomToolDialog({
             </div>
           )}
 
-          {kind !== "shell" && (
+          {admin && kind !== "shell" && (
             <div className="flex items-center gap-3">
               <div className="grid gap-1.5">
                 <Label className="text-xs">{t("Timeout (ms, empty = default)")}</Label>
                 <Input
                   type="number"
                   className="w-32"
-                  readOnly={!admin}
                   value={ex.timeout_ms}
                   onChange={(e) => dispatch({ type: "execFieldChanged", patch: { timeout_ms: e.target.value } })}
                 />
@@ -953,9 +946,11 @@ function CustomToolDialog({
           {kind !== "shell" && (
             <div className="grid gap-1.5">
               <Label className="text-xs">
-                {kind === "http"
-                  ? t("Parameter JSON Schema (required for http tools, must include properties)")
-                  : t("Parameter JSON Schema (empty = a thin {args} shell is generated automatically)")}
+                {!admin
+                  ? t("Params")
+                  : kind === "http"
+                    ? t("Parameter JSON Schema (required for http tools, must include properties)")
+                    : t("Parameter JSON Schema (empty = a thin {args} shell is generated automatically)")}
               </Label>
               <Textarea
                 className="font-mono text-xs"

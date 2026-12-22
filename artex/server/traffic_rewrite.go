@@ -203,7 +203,13 @@ func (s *Server) rewriteListRules(w http.ResponseWriter, r *http.Request) {
 	}
 	rules := make([]rewriteRuleDTO, 0, len(rows))
 	for _, row := range rows {
-		rules = append(rules, s.m.rewriteRuleDTO(row))
+		rule := s.m.rewriteRuleDTO(row)
+		for i := range rule.Actions {
+			if isMember(r) {
+				rule.Actions[i].Value = nil // it can be a key
+			}
+		}
+		rules = append(rules, rule)
 	}
 	writeJSON(w, 200, map[string]any{"rules": rules})
 }

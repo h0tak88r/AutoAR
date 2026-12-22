@@ -98,9 +98,8 @@ func apiFindingsImportScan(c *gin.Context) {
 }
 
 // POST /api/findings/bulk-delete {ids:[...]} or {filter:{...}} — delete an
-// explicit set of ids, or everything the current list filter matches (the
-// dashboard's "Delete all N matching"). The filter is the same one GET
-// /api/findings takes, so the count in the confirmation is the count deleted.
+// explicit set of ids (what the page sends), or everything a filter matches.
+// The filter is the same one GET /api/findings takes.
 func apiFindingsBulkDelete(c *gin.Context) {
 	var body struct {
 		IDs    []int64 `json:"ids"`

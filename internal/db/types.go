@@ -511,7 +511,7 @@ type JSEndpoint struct {
 // showing real values even when this refresh's enrichment came back empty.
 type PersistedProgramScope struct {
 	Platform              string // "h1" | "bc" | "it"
-	Handle                string // platform handle (e.g. "ryan-bbp")
+	Handle                string // platform handle (e.g. "acme-bbp")
 	ScopeTargets          int
 	LatestTarget          string
 	LatestTargetUpdatedAt string

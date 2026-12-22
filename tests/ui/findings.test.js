@@ -450,6 +450,7 @@ test('old links, notifications, programs and coverage still lead here', async ()
   assert.deepEqual(key.went, ['replace /findings', 'push /findings/5']);
   const subs = await page({ at: '/findings?view=submissions' });
   assert.match(subs.text('#fx-results'), /Submissions here/);
+  assert.equal(subs.text('[data-fx-tab="collabs"]'), 'Collabs'); // not "0" before it is known
   const gone = await page({ at: '/findings/99' });
   assert.equal(gone.toasts.at(-1), 'error | Finding not opened | finding not found');
   assert.deepEqual(gone.went, ['replace /findings']);
@@ -500,7 +501,9 @@ test('a finding without a report shows what was found, and never a platform reco
   const shows = async (f) => (await page({ at: '/findings/5', items: [finding(f)] })).text('#fx-report');
   assert.equal(await shows({}), 'ReportEditWrite report Nothing is written down yet.');
   assert.equal(await shows({ matched_at: 'https://a.example/x', notes: 'Seen by hand', evidence: 'The second account was read' }), 'ReportEditWrite report https://a.example/xSeen by handThe second account was read');
-  assert.equal(await shows({ evidence: '{"description":"What it is","request":"GET /a","response":"200 OK","matcher":"status"}' }), 'ReportEditWrite report What it isRequestGET /aResponse200 OK');
+  assert.equal(await shows({ evidence: '{"scan_id":"s1","description":"What it is","request":"GET /a","response":"200 OK","matcher":"status"}' }), 'ReportEditWrite report What it isRequestGET /aResponse200 OK');
+  // What an agent noted beside the request is proof too.
+  assert.match(await shows({ evidence: '{"note":"Two accounts","request":"GET /b","saw":"internal banner"}' }), /Two accounts.*"saw": "internal banner".*RequestGET \/b$/s);
   assert.equal(await shows({ evidence: '{"note":"By an agent","curl":"curl -s x"}' }), 'ReportEditWrite report By an agentRequestcurl -s x');
   assert.match(await shows({ evidence: '{"matched":true}' }), /"matched": true/);
   assert.equal(await shows({ module: 'platform-report', status: 'submitted', notes: 'Platform state: triaged · Bounty: 1500.00 USD · Program: Acme', evidence: '{"bounty_total":1500}' }), 'ReportEditWrite report Platform state: triaged · Program: Acme');

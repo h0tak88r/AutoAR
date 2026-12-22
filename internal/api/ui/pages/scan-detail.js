@@ -1337,7 +1337,6 @@
  const copyTsvBtn = root.querySelector('#recon-copy-selected-tsv');
  const exportJsonBtn = root.querySelector('#recon-export-all-json');
  const reportAiBtn = root.querySelector('#recon-report-selected-ai');
- // /api/findings/report-batch is refused for members.
  const exportCsvBtn = document.getElementById('scan-detail-export-csv-btn');
  if (copyTsvBtn) {
  copyTsvBtn.addEventListener('click', async () => {
@@ -1511,6 +1510,7 @@
  if (val && typeof val === 'object') {
  if (val.href && val.label) return `[${val.label}](${val.href})`;
  if (val.label) return val.label;
+ if (val.primary) return [val.primary, val.secondary].filter(Boolean).join(' '); // the two lines of one cell
  return JSON.stringify(val);
  }
  return val !== undefined && val !== null ? String(val) : '—';

@@ -201,9 +201,9 @@ func decodeRelayNumericID(gid string) (string, error) {
 // with any hacker API token it returns entries the anonymous view withholds:
 // reports on private/confidential programs, with the report title redacted but
 // the program handle+name, the action and the timestamp intact. Verified against
-// hunter "whocallme" — anonymous stops at 2026-06-23 while the same request with
-// Basic auth returns 2026-07-31 BountyAwarded on program "beside_bbp" (Beside),
-// matching what the profile page shows a logged-in viewer. This is the only
+// one hunter: anonymous stops at 2026-06-23 while the same request with Basic auth
+// returns 2026-07-31 BountyAwarded on a private program, matching what the
+// profile page shows a logged-in viewer. This is the only
 // source for private-program activity; the public GraphQL hacktivity index has
 // none of it.
 const hackerOneAPIHacktivity = "https://api.hackerone.com/v1/hackers/hacktivity"

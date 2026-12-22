@@ -852,6 +852,9 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 	for _, tool := range ts {
 		if !tool.System {
 			tool.Exec = maskToolExec(tool.Exec)
+			if isMember(r) {
+				tool.Exec = nil // how a custom tool runs is part of the settings
+			}
 		}
 	}
 	// Usage is best-effort decoration. Runtime tool resolution keeps using the plain
@@ -1928,6 +1931,10 @@ func (s *Server) fsReadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	if isMember(r) && !searchable(data) {
+		writeErr(w, 413, "this file cannot be checked for keys, ask an admin")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"content": string(data), "file": file})

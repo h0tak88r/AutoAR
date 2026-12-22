@@ -118,14 +118,44 @@ func TestBrowserTapKeepsTheTwoApart(t *testing.T) {
 	}
 	says(t, p, `{"method":"Page.loadEventFired","sessionId":"P"}`, p, `{"method":"Page.loadEventFired","sessionId":"P"}`)
 
-	// While a person has the browser Playwright does nothing on its pages.
+	// While a person has the browser Playwright does nothing on its pages and reads none.
 	f.held.Store(true)
 	says(t, p, `{"id":7,"method":"Input.insertText","params":{"text":"x"},"sessionId":"P"}`, p,
 		`{"error":{"code":-32000,"message":"a person has taken over the browser"},"id":7,"sessionId":"P"}`)
-	says(t, p, `{"id":8,"method":"Runtime.runIfWaitingForDebugger","sessionId":"P"}`, p, `{"id":8,"method":"Runtime.runIfWaitingForDebugger","sessionId":"P"}`)
+	says(t, p, `{"id":7,"method":"Runtime.callFunctionOn","sessionId":"P"}`, p,
+		`{"error":{"code":-32000,"message":"a person has taken over the browser"},"id":7,"sessionId":"P"}`)
+	for _, m := range []string{"Runtime.runIfWaitingForDebugger", "Runtime.evaluate"} { // it would not try again
+		says(t, p, `{"id":8,"method":"`+m+`","sessionId":"P"}`, p, `{"id":8,"method":"`+m+`","sessionId":"P"}`)
+	}
 	says(t, view, `{"id":1073741827,"method":"Input.insertText","sessionId":"V2"}`, view, `{"id":1073741827,"method":"Input.insertText","sessionId":"V2"}`)
 	f.held.Store(false)
 	says(t, p, `{"id":9,"method":"Input.insertText","sessionId":"P"}`, p, `{"id":9,"method":"Input.insertText","sessionId":"P"}`)
+
+	// What the pages send and say meanwhile it does not hear, only which ones are opened.
+	const (
+		said   = `{"method":"Log.entryAdded","sessionId":"P","params":{"entry":{"url":"secret"}}}`
+		sent   = `{"method":"Network.requestWillBeSent","sessionId":"P","params":{"request":{"postData":"secret","postDataEntries":[{"bytes":"c2VjcmV0"}],"url":"/find"},"type":"Fetch"}}`
+		opened = `{"method":"Network.requestWillBeSent","sessionId":"P","params":{"request":{"postData":"secret","url":"/login"},"type":"Document"}}`
+		paused = `{"method":"Fetch.requestPaused","sessionId":"P","params":{"request":{"postData":"secret","url":"/find"}}}`
+	)
+	bare := func(m string) string {
+		return strings.NewReplacer(`"postData":"secret",`, "", `"postDataEntries":[{"bytes":"c2VjcmV0"}],`, "").Replace(m)
+	}
+	for _, m := range []string{said, sent, opened} {
+		says(t, p, m, p, m)
+	}
+	f.held.Store(true)
+	for _, m := range []string{said, sent} {
+		if err := p.WriteMessage([]byte(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says(t, p, opened, p, bare(opened))
+	// A Playwright that lets the requests go on one by one has to hear of each.
+	says(t, p, paused, p, bare(paused))
+	says(t, p, sent, p, bare(sent))
+	f.held.Store(false)
+	says(t, p, sent, p, sent)
 
 	// A view that has gone does not hold up the browser.
 	view.Close()

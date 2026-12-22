@@ -155,40 +155,6 @@ func TestNormalizeTarget(t *testing.T) {
 	}
 }
 
-func TestFindingHostCounts(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "counts.db"))
-	findingsTargetSQLite(t)
-	for _, h := range []string{"a.example.com", "a.example.com", "b.example.com", "other.org"} {
-		if err := CreateFinding(&Finding{Title: "t " + h, Host: h, Status: "discovered"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// One of them is closed: hideClosed must leave it out.
-	closed := &Finding{Title: "closed", Host: "gone.example.com", Status: "discovered"}
-	if err := CreateFinding(closed); err != nil {
-		t.Fatal(err)
-	}
-	if err := UpdateFindingStatus(closed.ID, "rejected", "", ""); err != nil {
-		t.Fatal(err)
-	}
-
-	all, err := FindingHostCounts("", false)
-	if err != nil {
-		t.Fatalf("FindingHostCounts: %v", err)
-	}
-	if all["a.example.com"] != 2 || all["b.example.com"] != 1 || all["other.org"] != 1 || all["gone.example.com"] != 1 {
-		t.Errorf("counts = %v", all)
-	}
-	open, err := FindingHostCounts("", true)
-	if err != nil {
-		t.Fatalf("FindingHostCounts(hideClosed): %v", err)
-	}
-	if _, ok := open["gone.example.com"]; ok {
-		t.Errorf("hideClosed kept a rejected finding: %v", open)
-	}
-}
-
 func findingsTargetSQLite(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")

@@ -30,6 +30,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api, browserQuery, openSSE } from "@/lib/api";
 import { ApiError } from "@/lib/api-fetch";
+import { sendInOrder } from "@/lib/in-order";
 import { MOCK } from "@/lib/mock/enabled";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
@@ -171,8 +172,6 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
 
   const viewRef = React.useRef<HTMLDivElement>(null);
   const imgRef = React.useRef<HTMLImageElement>(null);
-  const queue = React.useRef<SharedBrowserInput[]>([]);
-  const flushTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Where the picture was at the press. Taking control moves it, and the release belongs to the same place.
   const pressed = React.useRef<DOMRect | null>(null);
   const lastMove = React.useRef(0);
@@ -259,26 +258,17 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
     [id, run],
   );
 
-  // Input is batched: one request per ~30ms instead of one per event.
-  const flush = React.useCallback(() => {
-    flushTimer.current = null;
-    const events = queue.current;
-    queue.current = [];
-    if (!events.length) return;
-    api
-      .browserInput(id, events)
-      .catch((e: unknown) =>
-        dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
-      );
-  }, [id]);
-  const send = React.useCallback(
-    (ev: SharedBrowserInput) => {
-      if (other) return; // you watch
-      queue.current.push(ev);
-      if (!flushTimer.current) flushTimer.current = setTimeout(flush, 30);
-    },
-    [flush, other],
+  const queue = React.useMemo(
+    () =>
+      sendInOrder(
+        (events: SharedBrowserInput[]) => api.browserInput(id, events),
+        (e) => dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
+      ),
+    [id],
   );
+  const send = (ev: SharedBrowserInput) => {
+    if (!other) queue(ev); // otherwise you watch
+  };
 
   // Pointer position as fractions of the frame; the server maps them to page pixels.
   const point = (e: { clientX: number; clientY: number }) => {

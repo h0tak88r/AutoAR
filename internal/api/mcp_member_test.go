@@ -3,10 +3,14 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -22,32 +26,6 @@ func TestMCPEveryToolClassified(t *testing.T) {
 		_, admin := mcpAdminOnlyTools[tl.Name]
 		if mcpMemberTools[tl.Name] == admin {
 			t.Errorf("tool %q must be in exactly one of mcpMemberTools / mcpAdminOnlyTools", tl.Name)
-		}
-		// The hunt engine's role gets its own decision for every tool.
-		_, hunt := mcpHuntTools[tl.Name]
-		_, refused := mcpHuntRefused[tl.Name]
-		if admin && (hunt || refused) {
-			t.Errorf("admin-only tool %q must not be listed for the hunt engine", tl.Name)
-		}
-		if !admin && hunt == refused {
-			t.Errorf("tool %q must be in exactly one of mcpHuntTools / mcpHuntRefused", tl.Name)
-		}
-		if acts := mcpAliases[tl.Name]; hunt && mcpHuntTools[tl.Name] != nil && acts != nil {
-			for _, a := range mcpHuntTools[tl.Name] {
-				if acts[a] == "" {
-					t.Errorf("the hunt engine's list names %s action %q, which does not exist", tl.Name, a)
-				}
-			}
-		}
-	}
-	for name := range mcpHuntTools {
-		if !advertised[name] {
-			t.Errorf("the hunt engine's list names %q, which is not an advertised tool", name)
-		}
-	}
-	for name := range mcpHuntRefused {
-		if !advertised[name] {
-			t.Errorf("mcpHuntRefused names %q, which is not an advertised tool", name)
 		}
 	}
 	for name := range mcpMemberTools {
@@ -177,5 +155,100 @@ func TestMCPMemberTokenAccess(t *testing.T) {
 func TestMCPMemberStoreNotReachableViaSettings(t *testing.T) {
 	if !mcpDeniedSettings[strings.ToLower(mcpMemberTokensKey)] {
 		t.Fatal("mcp_member_tokens must be in mcpDeniedSettings")
+	}
+}
+
+// A member's tools read the result files of shared scans on the server and no
+// other file: the environment and the database next to them hold every key.
+func TestMCPMemberReadsNoOtherFiles(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	t.Chdir(t.TempDir())
+	if err := db.CreateScan(&db.ScanRecord{ScanID: "p1", ScanType: "apkx", Target: "hidden.example.com", Status: "completed", StartedAt: time.Now(), LastUpdate: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetScanPrivate("p1", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	const mark = "a-stored-key-0001"
+	for _, p := range []string{"secrets.env", "new-results/s1/app.bin", "new-results/p1/app.bin"} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("KEY="+mark+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../../secrets.env", "new-results/s1/link.bin"); err != nil {
+		t.Fatal(err)
+	}
+	cwd, _ := os.Getwd()
+	read := func(token, path string) bool {
+		_, out := mcpCall(t, r, token, "tools/call", map[string]any{"name": "binary_recon", "arguments": map[string]any{"path": path}}, 1)
+		b, _ := json.Marshal(out)
+		return strings.Contains(string(b), mark)
+	}
+	for path, member := range map[string]bool{
+		"new-results/s1/app.bin":                     true,
+		filepath.Join(cwd, "new-results/s1/app.bin"): true,
+		"secrets.env":                                false,
+		filepath.Join(cwd, "secrets.env"):            false,
+		"new-results/../secrets.env":                 false,
+		"new-results/s1/link.bin":                    false,
+		"new-results/p1/app.bin":                     false,
+	} {
+		if got := read(tok, path); got != member {
+			t.Errorf("member reads %s: %v, want %v", path, got, member)
+		}
+		if !read(adminTok, path) {
+			t.Errorf("admin does not read %s", path)
+		}
+	}
+	_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "apk_recon", "arguments": map[string]any{"path": "secrets.env"}}, 2)
+	if b, _ := json.Marshal(out); !strings.Contains(string(b), "result file") {
+		t.Errorf("apk_recon opened a file outside the results: %s", b)
+	}
+}
+
+// The program and the host of a finding from a private scan do not reach a
+// member by way of its id.
+func TestMemberGetsNoProgramOfAPrivateFinding(t *testing.T) {
+	r, _ := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	if err := db.CreateScan(&db.ScanRecord{ScanID: "p2", ScanType: "domain_run", Target: "hidden.example.com", Status: "completed", StartedAt: time.Now(), LastUpdate: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetScanPrivate("p2", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	f := &db.Finding{Title: "XSS", Host: "hidden.example.com", Program: "hidden-program", Platform: "bc", ScanID: "p2", Severity: "high"}
+	if err := db.CreateFinding(f); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []map[string]any{
+		{"action": "accounts", "finding_id": float64(f.ID)},
+		{"action": "add", "handle": "mine", "platform": "bc", "finding_id": float64(f.ID)},
+	} {
+		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "programs", "arguments": args}, 1)
+		if b, _ := json.Marshal(out); !strings.Contains(string(b), "not found") {
+			t.Errorf("programs %v: %s", args["action"], b)
+		}
+	}
+	for role, want := range map[string]int{roleAdmin: http.StatusOK, "member": http.StatusBadRequest} {
+		g := gin.New()
+		g.Use(func(c *gin.Context) { c.Set("auth_sub", "u"); c.Set("auth_role", role) })
+		g.GET("/accounts", apiProgramAccounts)
+		g.POST("/accounts/check", apiProgramAccountsCheck)
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/accounts?finding_id=%d", f.ID), nil))
+		if w.Code != want || strings.Contains(w.Body.String(), "hidden-program") != (role == roleAdmin) {
+			t.Errorf("%s: GET accounts = %d %s", role, w.Code, w.Body)
+		}
+		w = httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/accounts/check", strings.NewReader(fmt.Sprintf(`{"finding_id":"%d"}`, f.ID))))
+		// A live check exists for HackerOne and YesWeHack only, so the admin's is refused after the lookup.
+		if seen := strings.Contains(w.Body.String(), "live check"); seen != (role == roleAdmin) {
+			t.Errorf("%s: POST check = %d %s", role, w.Code, w.Body)
+		}
 	}
 }

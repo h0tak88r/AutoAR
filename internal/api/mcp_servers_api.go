@@ -7,8 +7,9 @@ package api
 // references. The agent passthrough (mcp_list / mcp_call) is gated two ways: the
 // per-server `enabled` flag (nothing is reachable until an admin enables it) and
 // the caller's trust tier — mcp_list / mcp_call are in aiagent.memberBlockedTools,
-// so a plain member chat can't reach them; only admin and the shell-tier hunt
-// worker can. An enabled server may expose money / credentials / submit tools.
+// so a member's chat can't reach them, only an admin's can. An enabled server may
+// expose money / credentials / submit tools. Hunts do not use these servers:
+// theirs are the Hunt Connectors in Settings.
 //
 // Secrets: env / header values are stored verbatim, including {file:...} /
 // {env:...} references, and resolved only at connect time by the mcpclient

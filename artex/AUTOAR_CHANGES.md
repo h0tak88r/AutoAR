@@ -19,18 +19,20 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Sign-in** (`server/autoar_identity.go`): only requests signed by AutoAR are accepted. The password login answers 404.
 - **Roles** (`server/perm`, `server/autoar_members.go`): a third permission, `Admin`, covers configuration, stored secrets, and code or
   network access outside a task. Passwords of test accounts are masked in every answer to a member.
-- **Menu** (`web/src/components/layout`): all 23 pages of the original are entries of AutoAR's own menu; what is left at the top of a
-  page is the company, the search and the language.
-- **Typed keys** (`server/autoar_typed_keys.go`): a key an admin types into a tool, a skill or a prompt is shown to members as
-  `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
+- **Menu** (`web/src/app/(main)/layout.tsx`, `web/src/app/(main)/_components/sidebar`): all 23 pages of the original are entries of
+  AutoAR's own menu; what is left at the top of a page is the company, the search and the language.
+- **Typed keys** (`server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a prompt is shown to
+  members as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
-  are for; its address is the one private model address that is allowed. Summaries and approvals use the default model. The Dreamer
-  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). A task that starts gets the status `running` (`server/goals.go`):
-  ARTEX leaves it at `created`, and its Dreamer works only on running tasks. Arguments a model wrote as text get the type of the tool's
-  schema (`llmrec/arguments.go`).
+  are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
+  agent, the summaries and the approvals use the default one, or what an admin chose for that task or chat. The Dreamer
+  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`) and is on for every new task (`server/autoar_create.go`): ARTEX
+  leaves that to a switch on the task's page. A task that starts gets the status `running` (`server/goals.go`): ARTEX leaves it at
+  `created`, and its Dreamer works only on running tasks. Arguments a model wrote as text get the type of the tool's schema
+  (`llmrec/arguments.go`).
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials` and `identity` and
   stores them before the first agent starts. With `scope`, a host that only the goal names is not opened, and the first asset is
-  read from the goal alone. The form has one more field, the program, and a task template keeps it.
+  read from the goal alone. The form has one more field, the program, with the date its scope was read, and a task template keeps it.
 - **Copying to AutoAR** (`server/autoar_updates.go`, `db/autoar_updates.go`): `GET /api/autoar/updates` gives the coverage, the credentials agents
   wrote on assets, and the open questions. `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that
   answered a session last.
@@ -64,7 +66,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   scripts, styles, fonts and images from public hosts out of scope (`scopeguard/parts.go`, `traffic/page_part.go`).
   The page Browser lists these browsers and works on the one you pick; behind the guard the original's shared browser does not start.
   The engine relays the pipe between Playwright and Chromium and adds the live view to it (`server/run_browser_tap_unix.go`,
-  `server/run_browser_view.go`), so no port is open. One person holds a browser at a time.
+  `server/run_browser_view.go`), so no port is open. One person holds a browser at a time. Meanwhile Playwright hears which pages
+  open, not what they send or write on the console: it would keep that for the agent.
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
   made itself or a declared test account owns. The engine's own requests, such as an HTTP tool's or the probe of a new asset, do not come
   through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in deny rules have other patterns, and two are new

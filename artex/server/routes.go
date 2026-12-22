@@ -29,8 +29,11 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 	if p == perm.Authenticated && strings.HasPrefix(pattern, "GET ") && !masksItself[pattern] {
 		h = s.masked(h)
 	}
-	if typedRoutes.MatchString(pattern) {
-		h = s.typing(h)
+	if next := h; typedRoutes.MatchString(pattern) {
+		h = func(w http.ResponseWriter, r *http.Request) {
+			defer s.typing()()
+			next(w, r)
+		}
 	}
 	mux.HandleFunc(pattern, h)
 }

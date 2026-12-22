@@ -38,7 +38,7 @@ type wafResult struct {
 // scope check now returns "in" for it.
 func wafScopeIn(t *testing.T, host string) {
 	t.Helper()
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "wafprog", Asset: host, AssetType: "URL", InScope: true},
 	}); err != nil {
 		t.Fatalf("seed scope: %v", err)

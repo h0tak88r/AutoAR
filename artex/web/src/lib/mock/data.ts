@@ -4599,6 +4599,8 @@ export function huntProgramDetail(program: HuntProgram): HuntProgramDetail {
     url: `https://example.com/${program.handle}`,
     in_scope: names.slice(0, program.in_scope).map((name) => `${name}.${domain}`),
     out_of_scope: [`blog.${domain}`, `careers.${domain}`],
+    scope_from: "HackerOne",
+    scope_read_at: Math.floor(Date.now() / 1000) - (program.paused ? 9 * 86400 : 600),
     policy_notes: ["Submit one bug per report."],
     limits: [
       "Denial of service or load tests.",

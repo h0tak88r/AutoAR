@@ -168,7 +168,7 @@ type sharedBrowser struct {
 	operator      bool
 	operatorSince time.Time
 	person        string    // who the operator is; empty for the shared browser
-	lastHeld      time.Time // when a person last did something here
+	lastHeld      time.Time // when a person last had control
 	onTake        func()    // ends the agent's call that is under way
 	context       string    // a run's tabs are in a browser context of their own
 	lease         sbLease
@@ -210,6 +210,7 @@ func (b *sharedBrowser) operatorActiveLocked(now time.Time) bool {
 	}
 	if !b.operatorSince.IsZero() && now.Sub(b.operatorSince) >= b.operatorLockTimeout() {
 		b.operator = false
+		b.lastHeld = b.operatorSince.Add(b.operatorLockTimeout())
 		b.operatorSince = time.Time{}
 		b.pinned = false
 		return false
@@ -996,10 +997,13 @@ func (b *sharedBrowser) held() bool {
 	return b.operatorActiveLocked(b.now())
 }
 
-// lastUse is when a person last did something here.
+// lastUse is when a person last had control here: now, while one has it.
 func (b *sharedBrowser) lastUse() time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if now := b.now(); b.operatorActiveLocked(now) {
+		return now
+	}
 	return b.lastHeld
 }
 
@@ -1507,10 +1511,11 @@ func collectFrameURLs(raw json.RawMessage, out []string) []string {
 }
 
 // captchaLoop keeps the CAPTCHA banner and the tabs' titles of the live view current
-// while someone watches; agent calls scan on demand.
+// while someone watches; agent calls scan on demand. It also shows when a hold ran out.
 func (b *sharedBrowser) captchaLoop(conn *cdpConn) {
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
+	held := false
 	for {
 		select {
 		case <-conn.Done():
@@ -1519,8 +1524,12 @@ func (b *sharedBrowser) captchaLoop(conn *cdpConn) {
 			return
 		case <-t.C:
 			b.mu.Lock()
-			watching := len(b.subs) > 0
+			watching, before := len(b.subs) > 0, held
+			held = b.operatorActiveLocked(b.now())
 			b.mu.Unlock()
+			if before && !held {
+				b.broadcastStatus()
+			}
 			if watching {
 				ctx, cancel := context.WithTimeout(b.parent, 5*time.Second)
 				b.refreshTitles(ctx)

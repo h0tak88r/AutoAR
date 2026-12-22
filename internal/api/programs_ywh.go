@@ -1,19 +1,16 @@
 package api
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
 	"log"
-	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/accounts"
+	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/utils"
+	"github.com/h0tak88r/AutoAR/internal/yeswehack"
 	"github.com/tidwall/gjson"
 )
 
@@ -77,6 +74,17 @@ func isYWHUnauthorized(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "(401)")
 }
 
+// The catalog sync and a hunt's scope check sign in the same way.
+func init() {
+	bbcatalog.YWHLogin = func(a accounts.Account) (string, error) {
+		jwt, err := ywhReauth(a.Email, a.Password, a.TOTPSecret)
+		if err == nil {
+			ywhPersistToken(a, jwt)
+		}
+		return jwt, err
+	}
+}
+
 // ywhPersistToken saves a freshly-minted JWT back to a DB account so subsequent
 // fetches reuse it instead of logging in again.
 func ywhPersistToken(a accounts.Account, jwt string) {
@@ -87,68 +95,17 @@ func ywhPersistToken(a accounts.Account, jwt string) {
 	}
 }
 
-type ywhListItem struct {
-	Slug        string `json:"slug"`
-	Title       string `json:"title"`
-	Bounty      bool   `json:"bounty"`
-	Disabled    bool   `json:"disabled"`
-	Public      bool   `json:"public"`
-	Status      string `json:"status"`
-	ScopesCount int    `json:"scopes_count"`
-	LastUpdate  string `json:"last_update_at"`
-}
-
 func fetchYWHProgramsWithToken(token string, bbpOnly, includeScope bool) ([]ProgramSummary, error) {
 	if token == "" {
 		return nil, nil
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
-
 	// 1. Collect every matching program from the paginated list.
-	var items []ywhListItem
-	page, nbPages := 1, 1
-	for page <= nbPages {
-		req, err := http.NewRequest("GET", fmt.Sprintf("https://api.yeswehack.com/programs?page=%d", page), nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("YWH programs list: %w", err)
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("YesWeHack API: invalid or expired token (401)")
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("YesWeHack API returned %d", resp.StatusCode)
-		}
-
-		var payload struct {
-			Items      []ywhListItem `json:"items"`
-			Pagination struct {
-				NbPages int `json:"nb_pages"`
-			} `json:"pagination"`
-		}
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, fmt.Errorf("YesWeHack parse: %w", err)
-		}
-		if payload.Pagination.NbPages > 0 {
-			nbPages = payload.Pagination.NbPages
-		}
-		for _, it := range payload.Items {
-			if it.Slug == "" || it.Disabled {
-				continue
-			}
-			if bbpOnly && !it.Bounty {
-				continue
-			}
-			items = append(items, it)
-		}
-		page++
+	items, err := yeswehack.Programs(token)
+	if err != nil {
+		return nil, err
+	}
+	if bbpOnly {
+		items = slices.DeleteFunc(items, func(p yeswehack.Program) bool { return !p.Bounty })
 	}
 
 	// 2. Build summaries, fetching per-program scope concurrently (bounded) so the
@@ -181,7 +138,7 @@ func fetchYWHProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Prog
 			defer utils.RecoverPanic("programs:ywh-scope")
 			defer wg.Done()
 			defer func() { <-sem }()
-			if assets, types := fetchYWHProgramScope(client, token, slug); len(assets) > 0 {
+			if assets, types := fetchYWHProgramScope(token, slug); len(assets) > 0 {
 				out[i].Assets = assets
 				out[i].AssetTypes = types
 				// Keep the list's scopes_count when present so both watch loops
@@ -203,33 +160,12 @@ func fetchYWHProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Prog
 // mobile/app/source targets by that type, so we pass everything through here.
 // Errors are swallowed — a program with no fetched scope simply keeps its
 // list-level scopes_count.
-func fetchYWHProgramScope(client *http.Client, token, slug string) ([]string, []string) {
+func fetchYWHProgramScope(token, slug string) ([]string, []string) {
 	if !validProgramHandle(slug) {
 		return nil, nil
 	}
-	req, err := http.NewRequest("GET", "https://api.yeswehack.com/programs/"+url.PathEscape(slug), nil)
-	if err != nil {
-		return nil, nil
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil
-	}
-	body, _ := io.ReadAll(resp.Body)
-	var payload struct {
-		Scopes []struct {
-			Scope      string `json:"scope"`
-			ScopeType  string `json:"scope_type"`
-			AssetValue string `json:"asset_value"`
-		} `json:"scopes"`
-	}
-	if json.Unmarshal(body, &payload) != nil {
+	scopes, body, _ := yeswehack.Scopes(token, slug)
+	if body == nil {
 		return nil, nil
 	}
 	metrics, grids, bounty := parseYWHProgramMetrics(slug, body)
@@ -244,7 +180,7 @@ func fetchYWHProgramScope(client *http.Client, token, slug string) ([]string, []
 	}
 	var assets, types []string
 	var terms []db.ProgramAssetTerm
-	for _, sc := range payload.Scopes {
+	for _, sc := range scopes {
 		if t := strings.TrimSpace(sc.Scope); t != "" {
 			assets = append(assets, t)
 			types = append(types, sc.ScopeType)

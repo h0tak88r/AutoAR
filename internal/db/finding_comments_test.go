@@ -77,35 +77,3 @@ func TestFindingCommentsRoundTrip(t *testing.T) {
 		t.Fatalf("want no comments, got %d", len(empty))
 	}
 }
-
-func TestCountFindingComments(t *testing.T) {
-	findingsTestDB(t)
-
-	a := &Finding{Title: "A", Status: "discovered"}
-	b := &Finding{Title: "B", Status: "discovered"}
-	for _, f := range []*Finding{a, b} {
-		if err := CreateFinding(f); err != nil {
-			t.Fatalf("CreateFinding: %v", err)
-		}
-	}
-	for i := 0; i < 3; i++ {
-		if _, err := AddFindingComment(a.ID, "me", "note"); err != nil {
-			t.Fatalf("AddFindingComment: %v", err)
-		}
-	}
-
-	m, err := CountFindingComments([]int64{a.ID, b.ID})
-	if err != nil {
-		t.Fatalf("CountFindingComments: %v", err)
-	}
-	if m[a.ID] != 3 {
-		t.Fatalf("want 3 for a, got %d", m[a.ID])
-	}
-	if _, ok := m[b.ID]; ok {
-		t.Fatalf("b has no comments and must be absent from the map, got %d", m[b.ID])
-	}
-	// Empty input returns an empty (non-nil) map.
-	if got, err := CountFindingComments(nil); err != nil || got == nil || len(got) != 0 {
-		t.Fatalf("CountFindingComments(nil) = %v, %v", got, err)
-	}
-}

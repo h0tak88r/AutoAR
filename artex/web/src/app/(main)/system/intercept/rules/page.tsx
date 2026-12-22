@@ -898,7 +898,7 @@ export default function InterceptPage() {
 
             <Field label={t("Interception policy")}>
               <Select value={form.action} onValueChange={(v) => set({ action: v as InterceptAction })}>
-                <SelectTrigger>
+                <SelectTrigger className="max-w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

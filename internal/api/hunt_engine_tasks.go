@@ -97,14 +97,15 @@ var huntLimits = []string{
 }
 
 // createHuntTask checks the request against the program and creates the task.
-// user and role are the AutoAR user who starts it.
-func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (string, *huntError) {
+// user and role are the AutoAR user who starts it. It returns the task's id and
+// what the user should know about the scope the hunt goes by.
+func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (string, string, *huntError) {
 	cl, err := huntengine.NewClient()
 	if err != nil {
 		if errors.Is(err, huntengine.ErrOff) {
-			return "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
+			return "", "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
 		}
-		return "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment.")
+		return "", "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment.")
 	}
 	in.Name = clipRunes(strings.Join(strings.Fields(in.Name), " "), huntNameMax)
 	in.Description, in.Goal, in.Instructions = strings.TrimSpace(in.Description), strings.TrimSpace(in.Goal), strings.TrimSpace(in.Instructions)
@@ -119,48 +120,41 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	switch {
 	case strings.TrimSpace(in.Platform) == "" || strings.TrimSpace(in.Handle) == "":
-		return "", huntRefuse(http.StatusBadRequest, "Choose a program first.")
+		return "", "", huntRefuse(http.StatusBadRequest, "Choose a program first.")
 	case max(len(in.Description), len(in.Goal), len(in.Instructions)) > huntTextMax:
-		return "", huntRefuse(http.StatusBadRequest, "The description, the goal and the instructions can each have at most %d characters.", huntTextMax)
+		return "", "", huntRefuse(http.StatusBadRequest, "The description, the goal and the instructions can each have at most %d characters.", huntTextMax)
 	case len(strings.Join(in.Limits, "")) > huntTextMax:
-		return "", huntRefuse(http.StatusBadRequest, "The limits can have at most %d characters.", huntTextMax)
+		return "", "", huntRefuse(http.StatusBadRequest, "The limits can have at most %d characters.", huntTextMax)
 	case len(in.Targets) > huntTargetsMax:
-		return "", huntRefuse(http.StatusBadRequest, "Choose at most %d targets, or none for everything in scope.", huntTargetsMax)
+		return "", "", huntRefuse(http.StatusBadRequest, "Choose at most %d targets, or none for everything in scope.", huntTargetsMax)
 	case in.TimeoutSeconds < 0 || in.TimeoutSeconds > huntTimeoutMax*60:
-		return "", huntRefuse(http.StatusBadRequest, "The time limit must be between 0 (none) and %d minutes.", huntTimeoutMax)
+		return "", "", huntRefuse(http.StatusBadRequest, "The time limit must be between 0 (none) and %d minutes.", huntTimeoutMax)
 	case in.Workers < 0 || in.Workers > huntWorkersMax:
-		return "", huntRefuse(http.StatusBadRequest, "Workers must be between 1 and %d.", huntWorkersMax)
+		return "", "", huntRefuse(http.StatusBadRequest, "Workers must be between 1 and %d.", huntWorkersMax)
 	case len(in.TestAccountIDs) > 0 && role != roleAdmin:
-		return "", huntRefuse(http.StatusForbidden, "Only the admin can add test accounts to a hunt.")
+		return "", "", huntRefuse(http.StatusForbidden, "Only the admin can add test accounts to a hunt.")
 	case len(in.TestAccountIDs) > huntAccountsMax:
-		return "", huntRefuse(http.StatusBadRequest, "Choose at most %d test accounts.", huntAccountsMax)
+		return "", "", huntRefuse(http.StatusBadRequest, "Choose at most %d test accounts.", huntAccountsMax)
 	}
 
-	p, err := loadHuntProgram(in.Platform, in.Handle)
-	if errors.Is(err, errHuntNoProgram) {
-		return "", huntRefuse(http.StatusNotFound, "AutoAR does not know the program %s %s.", clipRunes(in.Platform, 40), clipRunes(in.Handle, 130))
-	}
-	if err != nil {
-		log.Printf("[hunt-engine] read scope of %s %s: %v", in.Platform, in.Handle, err)
-		return "", huntRefuse(http.StatusInternalServerError, "The program's scope could not be read, so nothing was started.")
-	}
-	if p.Inactive != "" {
-		return "", huntRefuse(http.StatusConflict, "%s is %s right now, so it cannot be hunted.", p.Name, p.Inactive)
+	p, note, herr := huntProgramNow(in.Platform, in.Handle)
+	if herr != nil {
+		return "", "", herr
 	}
 	targets, herr := p.checkTargets(in.Targets)
 	if herr != nil {
-		return "", herr
+		return "", "", herr
 	}
 	accounts, herr := p.testAccounts(in.TestAccountIDs)
 	if herr != nil {
-		return "", herr
+		return "", "", herr
 	}
 	if herr := p.checkTyped(in.InterceptRules, in.Credentials); herr != nil {
-		return "", herr
+		return "", "", herr
 	}
 	identity, missing := p.identity(in.Instructions)
 	if len(missing) > 0 {
-		return "", huntRefuse(http.StatusConflict, "%s wants every request to carry \"%s\", and AutoAR does not know what to fill in. Write the finished line in the instructions, or save your username with your platform account in Settings.",
+		return "", "", huntRefuse(http.StatusConflict, "%s wants every request to carry \"%s\", and AutoAR does not know what to fill in. Write the finished line in the instructions, or save your username with your platform account in Settings.",
 			p.Name, clipRunes(strings.Join(missing, "\", \""), 300))
 	}
 	targets, said, elsewhere := p.reachable(targets)
@@ -200,12 +194,12 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), huntCreateBudget)
 	defer cancel()
 	if err := huntMakeReady(ctx, cl); err != nil {
-		return "", huntEngineFailure("The hunt was not started, because the hunt engine could not be set up", err, true)
+		return "", "", huntEngineFailure("The hunt was not started, because the hunt engine could not be set up", err, true)
 	}
 	if herr := p.checkWithEngine(in.huntTaskOptions, func(path string, out any) error {
 		return cl.JSONAs(ctx, user, role, http.MethodGet, path, nil, out)
 	}); herr != nil {
-		return "", herr
+		return "", "", herr
 	}
 	var made struct {
 		ID string `json:"id"`
@@ -213,16 +207,10 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if err := cl.JSONAs(ctx, user, role, http.MethodPost, "/api/tasks", body, &made); err != nil {
 		// The engine's reason helps, unless it repeats a password it was sent.
 		repeats := slices.ContainsFunc(body.Credentials, func(c huntCredential) bool { return c.Password != "" && strings.Contains(err.Error(), c.Password) })
-		return "", huntEngineFailure("The hunt was not started", err, !repeats)
+		return "", "", huntEngineFailure("The hunt was not started", err, !repeats)
 	}
 	if n, err := strconv.ParseInt(made.ID, 10, 64); err != nil || n <= 0 {
-		return "", huntRefuse(http.StatusBadGateway, "The hunt was not started: the hunt engine's answer had no task number.")
-	}
-	// Brainstorming is off for a new task. The engine bounds it: one short model
-	// call every 5 minutes while there is new activity, at most 48 a day.
-	if err := cl.JSON(ctx, http.MethodPut, "/api/tasks/"+url.PathEscape(made.ID)+"/dreamer/settings",
-		map[string]any{"enabled": true, "revision": "0"}, nil); err != nil {
-		log.Printf("[hunt-engine] task %s runs without brainstorming: %v", made.ID, err)
+		return "", "", huntRefuse(http.StatusBadGateway, "The hunt was not started: the hunt engine's answer had no task number.")
 	}
 	id, _ := strconv.ParseInt(made.ID, 10, 64)
 	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: id, Platform: p.id.Platform, Handle: p.id.Handle, StartedBy: user}); err != nil {
@@ -233,7 +221,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	auditActor(user, "hunt.engine.create", made.ID, p.id.Platform+" "+p.id.Handle)
 	huntStatusReset()
-	return made.ID, nil
+	return made.ID, note, nil
 }
 
 // huntCredentials are the test accounts as the engine's agents get them.

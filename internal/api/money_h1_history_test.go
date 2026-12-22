@@ -43,7 +43,7 @@ const moneyH1EarningsPage1 = `{"data":[
 
 const moneyH1EarningsPage2 = `{"data":[
  {"id":"104","type":"earning-retest-completed","attributes":{"amount":50,"created_at":"2026-11-05T19:48:34.612Z"},
-  "relationships":{"team":{"data":{"id":"11","type":"team","attributes":{"handle":"wistia","name":"Wistia"}}}}}
+  "relationships":{"team":{"data":{"id":"11","type":"team","attributes":{"handle":"acme","name":"Acme"}}}}}
 ],"links":{}}`
 
 func TestMoneyH1ImportEarningsBuildsBountyHistory(t *testing.T) {
@@ -93,7 +93,7 @@ func TestMoneyH1ImportEarningsBuildsBountyHistory(t *testing.T) {
 		"h1:earning:101": {"IDOR in claims", "2026-10-28", 750},
 		"h1:earning:102": {"IDOR in claims", "2026-10-28", 750},
 		"h1:earning:103": {"Squarespace bounty", "2026-10-22", 362},
-		"h1:earning:104": {"Wistia retest", "2026-11-05", 50},
+		"h1:earning:104": {"Acme retest", "2026-11-05", 50},
 	}
 	for id, w := range want {
 		got, ok := byID[id]

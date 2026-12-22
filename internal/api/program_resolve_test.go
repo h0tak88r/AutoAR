@@ -176,7 +176,7 @@ func TestAttachProgramURLs(t *testing.T) {
 		{Source: "ywh", Handle: "edf", URL: "https://api.yeswehack.com/programs/edf"},
 		{Source: "h1", Handle: "evil", URL: "javascript:alert(1)"},
 		{Source: "it", Handle: "fortnox", URL: "https://app.intigriti.com/researcher/programs/fortnox/fortnox/detail"},
-		{Source: "bc", Handle: "epam-mbb-og", Company: "EPAM", URL: "https://bugcrowd.com/engagements/epam-mbb-og"},
+		{Source: "bc", Handle: "acme-mbb-og", Company: "ACME", URL: "https://bugcrowd.com/engagements/acme-mbb-og"},
 	} {
 		if _, err := db.UpsertCatalogProgram(p); err != nil {
 			t.Fatal(err)
@@ -186,7 +186,7 @@ func TestAttachProgramURLs(t *testing.T) {
 		{Platform: "h1", Program: "Alibaba"},
 		{Platform: "other", Program: "alibaba"},
 		{Platform: "ywh", Program: "edf"},
-		{Platform: "bc", Program: "epam"},     // short handle → the real epam-mbb-og engagement URL
+		{Platform: "bc", Program: "acme"},     // short handle → the real acme-mbb-og engagement URL
 		{Platform: "h1", Program: "evil"},     // a non-http catalog URL is never used
 		{Platform: "it", Program: "fortnox"},  // only the catalog knows Intigriti URLs
 		{Platform: "it", Program: "unlisted"}, // ... so no link
@@ -195,7 +195,7 @@ func TestAttachProgramURLs(t *testing.T) {
 		{},
 	}
 	// Which accounts can see each program (catalog-sync blob).
-	_ = db.SetSetting("bbp_program_accounts", `{"h1|alibaba":["0x88","Samii"],"bc|epam-mbb-og":["h0x88"]}`)
+	_ = db.SetSetting("bbp_program_accounts", `{"h1|alibaba":["0x88","Samii"],"bc|acme-mbb-og":["h0x88"]}`)
 	progAcctMu.Lock()
 	progAcctCache, progAcctAt = nil, time.Time{}
 	progAcctMu.Unlock()
@@ -204,7 +204,7 @@ func TestAttachProgramURLs(t *testing.T) {
 		t.Errorf("alibaba accounts = %q", got)
 	}
 	if got := strings.Join(rows[3].ProgramAccounts, ","); got != "h0x88" {
-		t.Errorf("epam (short handle) accounts = %q, want h0x88 via epam-mbb-og", got)
+		t.Errorf("acme (short handle) accounts = %q, want h0x88 via acme-mbb-og", got)
 	}
 	if len(rows[2].ProgramAccounts) != 0 {
 		t.Errorf("edf has no blob entry, want no accounts, got %v", rows[2].ProgramAccounts)
@@ -213,7 +213,7 @@ func TestAttachProgramURLs(t *testing.T) {
 		"https://hackerone.com/alibaba",
 		"https://security.alibaba.com/",
 		"https://yeswehack.com/programs/edf",
-		"https://bugcrowd.com/engagements/epam-mbb-og",
+		"https://bugcrowd.com/engagements/acme-mbb-og",
 		"https://hackerone.com/evil",
 		"https://app.intigriti.com/researcher/programs/fortnox/fortnox/detail",
 		"",

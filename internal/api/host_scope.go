@@ -38,7 +38,8 @@ func triageScopeFor(host string) triage.Scope {
 // out-of-scope entry wins; across programs an in-scope one does. An imported
 // program on a known platform is the same program as its synced copy
 // ("manual acme" from HackerOne is "h1 acme"): the import usually adds the
-// policy's exclusions, so the two are judged together.
+// policy's exclusions, so the two are judged together. What the platform has
+// removed since is not in scope any more, whatever the copy says.
 func inventoryScopeFor(host string) (triage.Scope, bool) {
 	rows, err := db.ProgramScopeAssetsCoveringHost(host)
 	if err != nil || len(rows) == 0 {
@@ -69,6 +70,11 @@ func inventoryScopeFor(host string) (triage.Scope, bool) {
 				platform = code
 			}
 		}
+		if platform != r.Platform && r.InScope {
+			if gone, err := db.RemovedProgramAssets(platform, r.Handle); err != nil || removedSince(gone, r) {
+				continue
+			}
+		}
 		k := strings.ToLower(platform + "|" + r.Handle)
 		v := byProgram[k]
 		if v == nil {
@@ -79,6 +85,9 @@ func inventoryScopeFor(host string) (triage.Scope, bool) {
 		if !r.InScope {
 			v.in = false
 		}
+	}
+	if len(order) == 0 {
+		return triage.Scope{Status: "unknown"}, true
 	}
 	var paused *verdict
 	for _, k := range order {

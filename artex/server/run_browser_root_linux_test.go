@@ -76,8 +76,8 @@ func newRealBrowsers(t *testing.T) *realBrowsers {
 			return
 		}
 		r.paths = append(r.paths, req.URL.Path)
-		fmt.Fprintf(w, `<title>Page %s</title><body style="margin:0"><input id=i style="position:absolute;left:0;top:0;width:600px;height:100px"
-oninput="fetch('/typed',{method:'POST',body:this.value})">
+		fmt.Fprintf(w, `<title>Page %s</title><body style="margin:0"><form method=post action=/sent>
+<input name=i style="position:absolute;left:0;top:0;width:600px;height:100px" oninput="fetch('/typed',{method:'POST',body:this.value})"></form>
 <a href="/linked" style="position:absolute;left:0;top:200px;width:600px;height:100px">further</a>`, req.URL.Path)
 		if req.URL.Path == "/check" {
 			io.WriteString(w, `<div class="g-recaptcha" style="position:absolute;left:0;top:400px;width:300px;height:80px"></div>`)
@@ -152,6 +152,24 @@ func (r *realBrowsers) use(b *runBrowser, tool, args string) string {
 		r.t.Fatalf("%s: %v", tool, err)
 	}
 	return res.Flatten()
+}
+
+// saved is what the browsers of b's hunt have written for its agents.
+func (r *realBrowsers) saved(b *runBrowser) string {
+	r.t.Helper()
+	run := b.owner
+	run.Browser = false
+	dir, err := makeBrowserFiles(b.priv, run)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var all strings.Builder
+	files, _ := filepath.Glob(filepath.Join(dir, "*"))
+	for _, f := range files {
+		raw, _ := os.ReadFile(f)
+		all.Write(raw)
+	}
+	return all.String()
 }
 
 func (r *realBrowsers) request(user, method, path, body string) *http.Request {
@@ -270,7 +288,10 @@ func typeText(text string) string {
 	return string(b)
 }
 
-const clickField = `{"events":[{"kind":"mouse","type":"mousePressed","x":0.05,"y":0.05,"button":"left"},{"kind":"mouse","type":"mouseReleased","x":0.05,"y":0.05,"button":"left"}]}`
+const (
+	clickField = `{"events":[{"kind":"mouse","type":"mousePressed","x":0.05,"y":0.05,"button":"left"},{"kind":"mouse","type":"mouseReleased","x":0.05,"y":0.05,"button":"left"}]}`
+	pressEnter = `{"events":[{"kind":"key","type":"keyDown","key":"Enter","text":"\r","keyCode":13},{"kind":"key","type":"keyUp","key":"Enter","keyCode":13}]}`
+)
 
 func TestRealBrowsersWatchTakeOverAndHandBack(t *testing.T) {
 	r := newRealBrowsers(t)
@@ -323,10 +344,10 @@ func TestRealBrowsersWatchTakeOverAndHandBack(t *testing.T) {
 	// A call of the agent is under way when mona takes over.
 	call := make(chan string, 1)
 	began := time.Now()
-	go func() { call <- r.use(a, "wait_for", `{"time":25}`) }()
+	go func() { call <- r.use(a, "wait_for", `{"time":5}`) }()
 	time.Sleep(time.Second)
 	r.must("mona", "POST", "/api/browser/control?id="+a.id, `{"action":"take"}`)
-	if out := <-call; out != operatorHasBrowser || time.Since(began) > 10*time.Second {
+	if out := <-call; out != operatorHasBrowser || time.Since(began) > 4*time.Second {
 		t.Errorf("the call that was under way: %q after %s", out, time.Since(began))
 	}
 	if out := r.use(a, "navigate", `{"url":"`+realSite+`/agent"}`); out != operatorHasBrowser {
@@ -346,14 +367,24 @@ func TestRealBrowsersWatchTakeOverAndHandBack(t *testing.T) {
 	r.must("mona", "POST", "/api/browser/input?id="+a.id, clickField)
 	r.must("mona", "POST", "/api/browser/input?id="+a.id, typeText("my secret 7"))
 	eventually(t, "the site has what mona typed", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.typed == "my secret 7" })
+	time.Sleep(time.Until(began.Add(7 * time.Second))) // Playwright's end of the call would save the page as it is now
+	r.must("mona", "POST", "/api/browser/input?id="+a.id, pressEnter)
+	eventually(t, "mona's form is sent", func() bool { return r.status("mona", a.id).Tabs[0].URL == realSite+"/sent" })
 	if out := r.use(b, "navigate", `{"url":"`+realSite+`/b2"}`); !strings.Contains(out, "Page /b2") {
 		t.Errorf("the other hunt's agent: %s", out)
 	}
 
+	mate, endMate := r.worker("Hunt A, another worker", a.owner.TaskID)
+	r.use(mate, "navigate", `{"url":"`+realSite+`/mate"}`)
 	code, out := r.ask("mona", "POST", "/api/browser/control?id="+a.id, `{"action":"goto","target":"http://`+outsideHost+`/x"}`)
 	if code != 409 || !strings.Contains(out, outsideHost+" was not opened") {
 		t.Errorf("a host outside the scope: %d %s", code, out)
 	}
+	time.Sleep(time.Second) // for the icon that Chromium asks for by itself
+	if out := r.use(mate, "snapshot", `{}`); !strings.Contains(out, "/mate") || strings.Contains(out, outsideHost) {
+		t.Errorf("another agent of the hunt reads what mona typed: %s", out)
+	}
+	endMate()
 	for _, u := range []string{"file:///etc/passwd", "chrome://version", "data:text/html,x", "javascript:alert(1)"} {
 		if code, out := r.ask("mona", "POST", "/api/browser/control?id="+a.id, `{"action":"goto","target":"`+u+`"}`); code != 409 || !strings.Contains(out, "only http and https") {
 			t.Errorf("%s: %d %s", u, code, out)
@@ -379,6 +410,18 @@ func TestRealBrowsersWatchTakeOverAndHandBack(t *testing.T) {
 	snapshot := r.use(a, "snapshot", `{}`)
 	if !strings.Contains(snapshot, "/signed-in") || !strings.Contains(snapshot, "/second") || strings.Contains(snapshot, outsideHost) {
 		t.Errorf("the agent after the hand-back: %s", snapshot)
+	}
+	// Playwright has kept nothing of what she typed, only which pages she opened.
+	if out := r.saved(a); !strings.Contains(out, "textbox") || strings.Contains(out, "secret") || strings.Contains(out, outsideHost) {
+		t.Errorf("the files for the agent: %s", out)
+	}
+	if out := r.use(a, "network_requests", `{"all":true,"static":true}`); !strings.Contains(out, "/sent") || strings.Contains(out, "/typed") {
+		t.Errorf("the requests that the agent sees: %s", out)
+	}
+	for i := range 30 {
+		if out := r.use(a, "network_request", fmt.Sprintf(`{"index":%d,"part":"request-body"}`, i+1)); strings.Contains(out, "secret") {
+			t.Errorf("the agent reads what mona typed: %s", out)
+		}
 	}
 	if out := r.use(a, "navigate", `{"url":"http://`+outsideHost+`/y"}`); !strings.Contains(out, outsideHost+" is out of scope") {
 		t.Errorf("the agent's own refusal: %s", out)

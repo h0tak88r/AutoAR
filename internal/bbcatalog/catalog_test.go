@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	bbscope "github.com/sw33tLie/bbscope/pkg/scope"
 )
 
 func TestHasBountyFiltersVDPs(t *testing.T) {
@@ -115,41 +114,6 @@ func TestReplaceAllowed(t *testing.T) {
 	t.Setenv("CATALOG_SYNC_FORCE", "true")
 	if !replaceAllowed(100, 10) || replaceAllowed(100, 0) {
 		t.Error("CATALOG_SYNC_FORCE overrides the ratio but never allows an empty replace")
-	}
-}
-
-func TestPlatformCatalogProgramsMergesAndKeepsHosts(t *testing.T) {
-	progs := platformCatalogPrograms([]bbscope.ProgramData{
-		{Url: "https://app.intigriti.com/researcher/programs/acme/acme-bbp/detail", InScope: []bbscope.ScopeElement{
-			{Target: "app.acme.com", Category: "Url"},
-			{Target: "*.api.acme.com", Category: "Wildcard"},
-		}},
-		{Url: "https://app.intigriti.com/researcher/programs/other/other-bbp/detail", InScope: []bbscope.ScopeElement{
-			{Target: "other.io", Category: "Url"},
-		}},
-		// The same program seen by a second account, with an exclusion.
-		{Url: "https://app.intigriti.com/researcher/programs/acme/acme-bbp/detail",
-			InScope:    []bbscope.ScopeElement{{Target: "app.acme.com", Category: "Url"}},
-			OutOfScope: []bbscope.ScopeElement{{Target: "status.acme.com", Category: "Url"}}},
-	})
-	if len(progs) != 2 {
-		t.Fatalf("programs = %+v, want 2 (merged by handle)", progs)
-	}
-	got := map[string]bool{}
-	for _, d := range progs[0].Domains {
-		got[d.Domain] = d.InScope
-	}
-	want := map[string]bool{"app.acme.com": true, "*.api.acme.com": true, "status.acme.com": false}
-	if progs[0].Program.Handle != "acme-bbp" || len(got) != len(want) {
-		t.Fatalf("acme-bbp = %+v", progs[0])
-	}
-	for d, in := range want {
-		if g, ok := got[d]; !ok || g != in {
-			t.Errorf("%s = %v,%v want %v", d, g, ok, in)
-		}
-	}
-	if _, widened := got["acme.com"]; widened {
-		t.Error("specific hosts must not be widened to the registrable root")
 	}
 }
 

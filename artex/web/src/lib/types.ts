@@ -818,6 +818,7 @@ export interface ActiveFindingRetest {
   finding_id: string;
   conversation_id: number;
   status: "pending" | "running";
+  waits_for?: string[]; // hosts and tools it asks a person to approve
 }
 
 export interface FindingRetest {
@@ -833,6 +834,7 @@ export interface FindingRetest {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  waits_for?: string[]; // hosts and tools it asks a person to approve, while it runs
 }
 
 export interface Conversation {
@@ -2141,6 +2143,8 @@ export interface HuntProgramDetail {
   url: string;
   in_scope: string[];
   out_of_scope: string[];
+  scope_from: string; // the platform the scope was read from; empty for a program added by hand
+  scope_read_at: number; // Unix seconds
   policy_notes: string[];
   limits: string[]; // the standard ones; a hunt can have others
 }

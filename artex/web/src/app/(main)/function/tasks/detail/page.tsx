@@ -390,6 +390,14 @@ function TaskDetailInner() {
     }
   }
 
+  // The row of tabs is wider than most screens: keep the open one in sight.
+  const tabsRef = React.useRef<HTMLDivElement>(null);
+  const hasTask = task !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tab and hasTask say when to look again.
+  React.useEffect(() => {
+    tabsRef.current?.querySelector("[data-state=active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab, hasTask]);
+
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
@@ -476,7 +484,7 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+          {admin && <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />}
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>
@@ -556,7 +564,7 @@ function TaskDetailInner() {
         <QuestionBanner taskId={id} openSession={tab === "sessions" ? session : ""} />
         <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
-        <div className="no-scrollbar min-w-0 overflow-x-auto">
+        <div ref={tabsRef} className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
             {TABS.map((tabItem) => (
               <TabsTrigger key={tabItem.value} value={tabItem.value}>

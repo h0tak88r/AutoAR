@@ -8,9 +8,8 @@ import (
 )
 
 // setChildAttrs makes the kernel SIGKILL a disposable child if the API
-// process dies first, so an orphaned bbscope fetch never keeps running (and,
-// on Postgres, never keeps holding the catalog-sync advisory lock) after a
-// restart.
+// process dies first, so an orphaned one never keeps running (and, on Postgres,
+// never keeps holding a source's sync lock) after a restart.
 func setChildAttrs(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 }

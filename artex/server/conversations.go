@@ -621,7 +621,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// The conversation's target_gate opt-in is read when the turn started; Turbo is
 	// read live from the database so toggling Turbo in the header takes effect
 	// immediately even for an in-flight turn or waiting approval.
-	gate := c.TargetGate
+	gate := s.chatAsks(c)
 	convID := c.ID
 	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{
 		ConversationID: c.ID,
@@ -648,6 +648,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		finishStatus, finishReason = "completed", ""
 	}
 	_ = pg.TouchConversation(c.ID)
+}
+
+// chatAsks reports whether the calls of a chat ask a person for the hosts they name.
+// Behind the scope guard one that belongs to no hunt does so whatever its switch says:
+// it reaches only what a person approved, and the Chat page has no such switch.
+func (s *Server) chatAsks(c *db.Conversation) bool {
+	return c.TargetGate || agent.NetworkGuarded() && s.huntOf(scopeguard.Owner{ConversationID: c.ID}) == 0
 }
 
 // triggerBehavior is an agent's cached P3 trigger post-processing policy (see the

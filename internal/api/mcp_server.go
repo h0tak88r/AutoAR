@@ -79,18 +79,18 @@ func boolProp(desc string) map[string]any {
 // declared a string because some model providers refuse a tool whose schema
 // has an untyped or multi-typed property; the handlers still accept an object
 // or array from a client that sends one (see mcpEvidenceArg).
-var mcpEvidenceProp = strProp("what was observed that proves it: the exact request, the response excerpt, the differential between two accounts. Plain text or JSON text. Kept on the finding (get_finding returns it, the dashboard shows it), capped at 60000 bytes. No personal data beyond what the PoC needs, and no live secrets — those go to found_secrets")
+var mcpEvidenceProp = strProp("what was observed that proves it: the exact request, the response excerpt, the differential between two accounts. Plain text or JSON text. Kept on the finding (get_finding returns it; the dashboard shows it until the finding has a report), capped at 60000 bytes. No personal data beyond what the PoC needs, and no live secrets — those go to found_secrets")
 
-// Captured traffic: the request/response that proves a finding, shown in the
-// dashboard as a replayable block. Sent alongside evidence; folded into the
-// same stored JSON.
-var mcpRequestProp = strProp("the raw HTTP request that proves the finding (request line, headers, body) — captured traffic, shown as a replayable Request pane on the finding")
-var mcpResponseProp = strProp("the raw HTTP response that proves it (status line, headers, body excerpt) — shown as a Response pane next to the request")
-var mcpCurlProp = strProp("a ready-to-run curl that reproduces the finding — shown as a copyable Reproduce block. Redact live secrets first")
+// Captured traffic: the request/response that proves a finding, what
+// retest_finding replays. Sent alongside evidence; folded into the same stored
+// JSON.
+var mcpRequestProp = strProp("the raw HTTP request that proves the finding (request line, headers, body) — kept on the finding with its evidence; retest_finding replays it when there is no curl")
+var mcpResponseProp = strProp("the raw HTTP response that proves it (status line, headers, body excerpt) — kept next to the request")
+var mcpCurlProp = strProp("a ready-to-run curl that reproduces the finding; retest_finding replays it. Redact live secrets first")
 
 var mcpTools = []mcpTool{
 	{Name: "list_findings",
-		Description: "List findings (the Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/..., what hunts found, and manual ones). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_label. Finer detail lives on its own axis: the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and the reminder (`remind=due`). `ai` on a finding is a stored judgement: the hunt's that found it, a person's (human_verdict), or an old AI review's.",
+		Description: "List findings (the Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/..., what hunts found, and manual ones). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_label. Finer detail lives on its own axis: the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix). `ai` on a finding is a stored judgement: the hunt's that found it, a person's (human_verdict), or an old AI review's.",
 		InputSchema: obj(map[string]any{
 			"stage":    strProp("label: not_reviewed | reportable | reported | not_reportable (the four partition the list)"),
 			"status":   strProp("filter by raw workflow status"),
@@ -105,7 +105,7 @@ var mcpTools = []mcpTool{
 			"program":  strProp("program handle (e.g. alibaba, or \"h1 alibaba\"), case-insensitive; __none__ = findings with no program. Each row's program / platform / program_match (in, out, paused, related, guess) says which program the host belongs to"),
 			"report":   strProp("1 = only findings with a report link, 0 = only findings without one"),
 			"hide_closed": map[string]any{"type": "boolean",
-				"description": "leave out rejected / dup / wontfix findings (the dashboard's default view); ignored when status is set"},
+				"description": "leave out rejected / dup / wontfix findings; ignored when status is set"},
 			"limit":  intProp("max rows (default 50, max 500)"),
 			"offset": intProp("skip this many rows (paging)"),
 		})},
@@ -177,7 +177,7 @@ var mcpTools = []mcpTool{
 		Description: "Post a finding, with its report when it has one, to the Discord findings channel.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
 	{Name: "set_finding_reminder",
-		Description: "Set or clear a revisit reminder on a finding (e.g. a CVE a program only accepts 30-90 days after publication). days>0 schedules it that many days out (capped at 365); days=0 clears it. When due, it posts to the findings Discord and the dashboard notification bell, then clears. A reminder is its own axis — it does not change the finding's label; list_findings remind=due selects the ones that have come due.",
+		Description: "Set or clear a revisit reminder on a finding (e.g. a CVE a program only accepts 30-90 days after publication). days>0 schedules it that many days out (capped at 365); days=0 clears it. When due, it posts to the findings Discord and the dashboard notification bell, then clears. A reminder is its own axis — it does not change the finding's label; a finding shows it as remind_at.",
 		InputSchema: obj(map[string]any{
 			"id":   intProp("finding id"),
 			"days": intProp("days from now (1-365); 0 clears the reminder"),
@@ -1167,7 +1167,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		platform, handle := mcpProgramRef(getStr("platform"), getStr("handle"), getStr("program"))
 		platform = strings.ToLower(platform)
 		if id := int64(getInt("finding_id", 0)); id > 0 && handle == "" {
-			p, h, err := findingProgramRef(fmt.Sprint(id))
+			p, h, err := findingProgramRef(fmt.Sprint(id), role == mcpRoleAdmin)
 			if err != nil {
 				return mcpErr(err)
 			}
@@ -1226,7 +1226,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		dry, _ := args["dry_run"].(bool)
 		dupes, _ := args["allow_duplicates"].(bool)
-		res := runBulkAdd(rows, defaults, dry, dupes)
+		res := runBulkAdd(rows, defaults, dry, dupes, role != mcpRoleAdmin)
 		if !dry && res.Created > 0 {
 			mcpAudit("bulk_add_findings", "", fmt.Sprintf("%d created, %d duplicate, %d failed", res.Created, res.Duplicates, res.Errors))
 		}
@@ -1715,17 +1715,6 @@ func mcpHandle(c *gin.Context) {
 		// Checked on the exact name sent, before dispatch: internal action
 		// names (reveal_setting, money_overview, ...) are not on the member
 		// allowlist, so they are refused as well.
-		if role == mcpRoleHunt {
-			err := mcpHuntActionRefusal(name, args)
-			if !mcpToolAllowed(role, name) {
-				err = fmt.Errorf("tool %q is not available in a hunt", name)
-			}
-			if err != nil {
-				auditActor("autoar-hunt", "mcp.hunt.denied", clipRunes(name, 80), "")
-				resp["result"] = mcpErr(err)
-				break
-			}
-		}
 		if !mcpToolAllowed(role, name) {
 			auditActor("mcp-member:"+mcpMemberLabel(memberID), "mcp.member.denied", name, "")
 			resp["result"] = mcpErr(fmt.Errorf("tool %q is not available to this MCP token (member access)", name))
@@ -1736,8 +1725,6 @@ func mcpHandle(c *gin.Context) {
 			actor := "mcp-admin"
 			if role == mcpRoleMember {
 				actor = "mcp-member:" + mcpMemberLabel(memberID)
-			} else if role == mcpRoleHunt {
-				actor = "autoar-hunt"
 			}
 			resp["result"] = fn(role, actor, mcpBaseURL(c), args)
 			break

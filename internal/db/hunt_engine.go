@@ -300,3 +300,22 @@ func allProgramAssets(platform, handle string, inScope int) ([]ProgramScopeAsset
 		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)), inScope)
 	return out, err
 }
+
+// RemovedProgramAssets are the assets a program had and its platform no longer
+// lists: asset key -> when that was noticed.
+func RemovedProgramAssets(platform, handle string) (map[string]int64, error) {
+	c, err := programScopeAssetsDB()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	err = c.query(`SELECT asset_key, updated_at FROM program_scope_assets WHERE platform = ? AND handle = ? AND present = 0`,
+		func(r rowScanner) error {
+			var key string
+			var at int64
+			err := r.Scan(&key, &at)
+			out[key] = at
+			return err
+		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
+	return out, err
+}

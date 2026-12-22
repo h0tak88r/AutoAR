@@ -1,6 +1,7 @@
 package scopeguard
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"net"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // plainConn is a connection on which a program speaks plain HTTP to t. Its
@@ -68,10 +71,20 @@ func (s *slot) servePlain(w http.ResponseWriter, r *http.Request) {
 	s.forward(w, r, c.t, c)
 }
 
-// webSocket opens a WebSocket over plain HTTP.
+// webSocket opens a WebSocket over plain HTTP. The recording proxy asks its gate
+// about no such handshake and sends one of its own in its place, so the rules are
+// asked here and the client's header lines are put back (handshake).
 func (s *slot) webSocket(w http.ResponseWriter, r *http.Request, c *plainConn) {
 	if err := s.checkRequest(r.URL); err != nil {
 		proxyRefusal(w, err.Error())
+		return
+	}
+	if why := s.deletes(r.Method, r.URL, r.Header); why != "" {
+		proxyRefusal(w, why)
+		return
+	}
+	if err := intercept.Identify(r.Context(), s.taskID(), s.owner.ConversationID, r.Header); err != nil {
+		paceRefusal(w, err)
 		return
 	}
 	if _, ok := r.Header["User-Agent"]; !ok {
@@ -96,7 +109,7 @@ func (s *slot) webSocket(w http.ResponseWriter, r *http.Request, c *plainConn) {
 		}
 	}
 	if s.recorder() != nil {
-		rc, err := s.recordTunnel(c.t, up)
+		rc, err := s.recordTunnel(c.t, &handshake{Conn: up, r: r.Clone(r.Context())})
 		if err != nil {
 			up.Close()
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -116,6 +129,42 @@ func (s *slot) webSocket(w http.ResponseWriter, r *http.Request, c *plainConn) {
 	}
 	n := s.relayRaw(&peeked{conn, buf.Reader}, up, c.t, false)
 	s.log(c.t.host, c.t.port, c.t.addrString(), "websocket", "allow", n)
+}
+
+// handshake is a connection to a host whose first request, the handshake of the
+// recording proxy, goes out as the client's r.
+type handshake struct {
+	net.Conn
+	r *http.Request
+}
+
+func (c *handshake) CloseWrite() error { return closeWrite(c.Conn) }
+
+func (c *handshake) Write(b []byte) (int, error) {
+	r := c.r
+	if r == nil {
+		return c.Conn.Write(b)
+	}
+	c.r = nil
+	own, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(b)))
+	if err != nil {
+		return 0, err
+	}
+	for k := range r.Header {
+		if strings.HasPrefix(k, "Sec-Websocket-") {
+			r.Header.Del(k) // what the proxy does not know it cannot take part in
+		}
+	}
+	r.Header.Set("Sec-Websocket-Key", own.Header.Get("Sec-Websocket-Key"))
+	r.Header.Set("Sec-Websocket-Version", own.Header.Get("Sec-Websocket-Version"))
+	var head bytes.Buffer
+	if err := r.Write(&head); err != nil {
+		return 0, err
+	}
+	if _, err := c.Conn.Write(head.Bytes()); err != nil {
+		return 0, err
+	}
+	return len(b), nil
 }
 
 // relayRaw is relay for a connection only the screen reads.

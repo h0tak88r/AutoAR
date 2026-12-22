@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/yeswehack"
 )
 
 // A program that has its site in scope and one page of it out of scope keeps the
@@ -202,17 +204,16 @@ func TestHuntKnownHostsThatMatter(t *testing.T) {
 	}
 }
 
-type ywhAnswer string
-
-func (a ywhAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(a))), Request: r}, nil
-}
-
 // The rules of a YesWeHack program come with its scope, and a hunt gets them.
 func TestHuntReadsTheRulesOfYesWeHack(t *testing.T) {
 	huntTestDB(t)
 	body := `{"scopes":[{"scope":"https://www.pages.example","scope_type":"web-application"}],"user_agent":"-BugBounty-pages-31337","rules":"## Rules\n\nDo not test the contact form."}`
-	fetchYWHProgramScope(&http.Client{Transport: ywhAnswer(body)}, "t", "pages")
+	ywh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }))
+	defer ywh.Close()
+	old := yeswehack.APIBase
+	yeswehack.APIBase = ywh.URL
+	t.Cleanup(func() { yeswehack.APIBase = old })
+	fetchYWHProgramScope("t", "pages")
 	if err := db.ReplaceProgramScopeFor("ywh", "pages", []db.ProgramScopeAsset{{Platform: "ywh", Handle: "pages", Asset: "https://www.pages.example", AssetType: "web-application", InScope: true}}); err != nil {
 		t.Fatal(err)
 	}

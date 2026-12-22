@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/mcphttp"
 )
 
 // AutoAR mode: ARTEX runs behind AutoAR, which signs in the users and signs
@@ -27,7 +26,7 @@ const (
 	// AutoARSecretEnv holds the secret AutoAR and this server share.
 	AutoARSecretEnv = "AUTOAR_HUNT_SECRET"
 	// AutoARURLEnv is AutoAR's own origin: the one private address the model
-	// and MCP guards let through.
+	// guard lets through.
 	AutoARURLEnv = "AUTOAR_URL"
 
 	autoarMinSecretLen = 32
@@ -82,12 +81,11 @@ func (a *autoarMode) start(s *Server) {
 	if a == nil {
 		return
 	}
-	mcphttp.SetTrustedOrigin(a.origin)
 	if s.ctx != nil { // tests start a bare Server
 		go reapOrphans(s.ctx) // agent commands run as children of this process
 	}
 	if a.origin == nil {
-		log.Printf("[autoar] %s is not set: models and tools served by AutoAR are refused when its address is private", AutoARURLEnv)
+		log.Printf("[autoar] %s is not set: models served by AutoAR are refused when its address is private", AutoARURLEnv)
 	}
 	if s.m == nil || s.m.pg == nil {
 		return

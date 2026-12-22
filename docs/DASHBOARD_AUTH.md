@@ -2,7 +2,7 @@
 
 When the AutoAR HTTP API is exposed on the public internet, you should enable authentication so only authorized users can access the dashboard and API.
 
-AutoAR uses a native Go-based authentication system with JWT (JSON Web Tokens) and DB-backed users with two roles: **admin** (full access) and **viewer** (read-only).
+AutoAR uses a native Go-based authentication system with JWT (JSON Web Tokens) and DB-backed users with two roles: **admin** (full access) and **member** (everything but settings, money and stored secrets).
 
 ## Enable Authentication
 
@@ -37,8 +37,8 @@ If no users exist and the env pair is **not** set, the dashboard runs without lo
 
 ### Roles
 
-- Only the exact role `admin` may change anything or open admin-only data (users, audit log, platform accounts and secret reveals, monitors, R2 browser, report templates, system metrics, scope debug, `/metrics`).
-- Every other role is **read-only**. A viewer can still sign out and change their own password (Settings ▸ Users is the only Settings tab a viewer sees).
+- Only the exact role `admin` may change settings and open admin-only data (users, audit log, backups, platform accounts, secret reveals, money).
+- Every other role is a **member**, also the old `viewer`: every other feature, admins' private scans left out. The README lists it under [Team access](../README.md#team-access-and-private-scans). Settings ▸ Users is the only Settings tab a member sees, to change their own password.
 - There is always at least one enabled admin: the first user is created as an admin whatever role was requested, and demoting, disabling or deleting the last enabled admin is refused.
 - Adding the first DB user while running on the `DASHBOARD_USER`/`DASHBOARD_PASSWORD` pair migrates that env admin into the users table first, so it isn't locked out.
 - Usernames: letters, digits, `.`, `_`, `@`, `-` (1–64). Passwords: 8–72 bytes.

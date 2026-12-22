@@ -2,69 +2,73 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"io/fs"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/server/typedkey"
 )
 
-// Members read the skills and prompts, and the recordings of what agents did with
-// them and with custom tools. A key an admin typed into one of these is hidden from
-// them like the password of a test account: secretMasker does both.
-
-// typedKey is such a key. A weak one can be an ordinary word, as in "password:
-// sunshine": it is hidden only where a key is expected (weakKey).
-type typedKey struct {
-	Value string
-	Weak  bool
-}
+// Members read the skills and prompts, and the recordings of what agents did with them
+// and with custom tools. A key an admin typed into one of these is hidden from them like
+// the password of a test account: secretMasker does both. What ARTEX ships stays as it is.
 
 const settingTypedKeys = "autoar_typed_keys"
 
 // typedRoutes are the routes that store or try what an admin types.
-var typedRoutes = regexp.MustCompile(`^(?:POST|PUT|PATCH) /api/(?:agents|triggers|tools|skills|intercept/judge)\b`)
+var typedRoutes = regexp.MustCompile(`^(?:POST|PUT|PATCH) /api/(?:agents|triggers|tools|skills|mcp|intercept/(?:judge|rules)|asset-intercept|target-gate|traffic/(?:rewrite-rules|hooks))\b`)
 
-// typing wraps a route of typedRoutes.
-func (s *Server) typing(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		h(w, r)
+// typing is called before a text of an admin is stored, and what it returns after that.
+// A member can read the text in between: then its keys are looked for at once.
+func (s *Server) typing() (stored func()) {
+	s.typed.storing.Add(1)
+	return func() {
 		s.noteTypedKeys()
+		s.typed.storing.Add(-1)
 	}
 }
 
-// noteTypedKeys learns the keys of a text an admin just changed, and others: keys
-// that were only tried. Without AutoAR there are no members.
-func (s *Server) noteTypedKeys(others ...typedKey) {
-	if s.autoar == nil || s.m.PG() == nil {
+// noteTypedKeys learns the keys of a text an admin just changed, and of tried: a tool
+// that is not saved. Without AutoAR there are no members.
+func (s *Server) noteTypedKeys(tried ...json.RawMessage) {
+	if s.autoar == nil || s.m == nil || s.m.PG() == nil {
 		return
 	}
-	if _, err := s.typedKeys(true, others...); err != nil {
+	if _, err := s.typedKeys(true, tried...); err != nil {
 		log.Printf("[autoar] the keys in tools, skills and prompts could not be read: %v", err)
 	}
 }
 
-// typedKeys returns the keys admins typed. It reads the texts once, and again when
-// one changed. The settings keep what it found: a recording outlives the tool or the
-// prompt it was made with.
-func (s *Server) typedKeys(changed bool, others ...typedKey) ([]typedKey, error) {
+// typedKeys returns what hides the keys admins typed, nil when there are none. It reads
+// the texts once, and again when one changed. The settings keep what it found: a recording
+// outlives the tool or the prompt it was made with.
+func (s *Server) typedKeys(changed bool, tried ...json.RawMessage) (*keyMask, error) {
 	s.typed.Lock()
 	defer s.typed.Unlock()
-	if s.typed.known && !changed {
-		return s.typed.keys, nil
+	if s.typed.known && !changed && s.typed.storing.Load() == 0 {
+		return s.typed.mask, nil
 	}
 	s.typed.known = false
+	if s.typed.texts == nil {
+		s.typed.own, s.typed.texts = typedkey.NewOwn(s.shippedTexts()), map[[sha256.Size]byte][]typedkey.Key{}
+	}
 	found, err := s.findTypedKeys()
 	if err != nil {
 		return nil, err
 	}
-	var keys []typedKey
+	for _, doc := range tried {
+		found = append(found, s.typed.own.InTool(doc)...)
+	}
+	var keys []typedkey.Key
 	raw, _, err := s.m.PG().GetSetting(settingTypedKeys)
 	if err == nil && raw != "" {
 		err = json.Unmarshal([]byte(raw), &keys)
@@ -72,10 +76,13 @@ func (s *Server) typedKeys(changed bool, others ...typedKey) ([]typedKey, error)
 	if err != nil {
 		return nil, err
 	}
-	kept := len(keys)
-	for _, k := range append(found, others...) {
-		if !slices.Contains(keys, k) {
-			keys = append(keys, k)
+	kept, have := len(keys), map[typedkey.Key]bool{}
+	for _, k := range keys {
+		have[k] = true
+	}
+	for _, k := range found {
+		if !have[k] {
+			have[k], keys = true, append(keys, k)
 		}
 	}
 	if len(keys) > kept {
@@ -87,13 +94,37 @@ func (s *Server) typedKeys(changed bool, others ...typedKey) ([]typedKey, error)
 			return nil, err
 		}
 	}
-	s.typed.keys, s.typed.known = keys, true
-	return keys, nil
+	s.typed.mask, s.typed.known = newKeyMask(keys, s.typed.own), true
+	return s.typed.mask, nil
 }
 
-// findTypedKeys looks through ARTEX's own texts too: a test makes sure that nothing
-// in them looks like a key.
-func (s *Server) findTypedKeys() ([]typedKey, error) {
+// shippedTexts are the prompts, tools and skills ARTEX comes with.
+func (s *Server) shippedTexts() []string {
+	texts := []string{agent.DefaultAssistantPrompt, agent.ReporterDefaultPrompt, agent.RetesterDefaultPrompt, intercept.DefaultJudgePrompt, reporterToolCallMessage}
+	for key, prompt := range agent.BuiltinPromptSeeds() {
+		texts = append(texts, prompt, agent.WrapupDefault(key), agent.TaskTimeoutWrapupDefault(key))
+	}
+	tool := func(description string, schema any) {
+		texts = append(texts, description)
+		var v any
+		b, _ := json.Marshal(schema)
+		_ = json.Unmarshal(b, &v)
+		typedkey.EachString(v, "", func(_, text string) { texts = append(texts, text) })
+	}
+	for _, seed := range agent.BuiltinToolSeeds() {
+		tool(seed.Desc, seed.Schema)
+	}
+	for _, t := range append(append(s.orchestrationTools(), s.platformTools()...), s.dnslogTool()) {
+		tool(t.Description(), t.InputSchema())
+	}
+	if s.shippedSkills != s.skillDir {
+		texts = append(texts, textsBelow(s.shippedSkills)...)
+	}
+	return texts
+}
+
+// findTypedKeys looks through all texts an admin can have typed.
+func (s *Server) findTypedKeys() ([]typedkey.Key, error) {
 	texts, err := s.m.PG().TypedTexts()
 	if err != nil {
 		return nil, err
@@ -101,219 +132,214 @@ func (s *Server) findTypedKeys() ([]typedKey, error) {
 	if s.m.interceptor != nil {
 		texts = append(texts, s.m.interceptor.GetJudgeConfig().Prompt)
 	}
-	_ = filepath.WalkDir(s.skillDir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			if b, err := os.ReadFile(path); err == nil && !bytes.Contains(b[:min(len(b), 512)], []byte{0}) {
-				texts = append(texts, string(b))
-			}
-		}
-		return nil
-	})
-	var found []typedKey
-	if s.typed.texts == nil {
-		s.typed.texts = map[[sha256.Size]byte][]typedKey{}
-	}
-	for _, text := range texts {
-		id := sha256.Sum256([]byte(text))
-		if _, read := s.typed.texts[id]; !read {
-			s.typed.texts[id] = keysIn(text)
-		}
-		found = append(found, s.typed.texts[id]...)
+	var found []typedkey.Key
+	for _, text := range append(texts, textsBelow(s.skillDir)...) {
+		found = append(found, s.keysInText(text)...)
 	}
 	tools, err := s.m.PG().ListTools()
 	if err != nil {
 		return nil, err
 	}
 	for _, t := range tools {
-		found = append(found, keysInTool(t.Exec)...)
+		found = append(append(found, s.keysInText(t.Description)...), append(s.typed.own.InTool(t.Schema), s.typed.own.InTool(t.Exec)...)...)
+	}
+	servers, err := s.m.PG().ListMCP()
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range servers {
+		var args []string
+		_ = json.Unmarshal(m.Args, &args)
+		found = append(append(found, s.keysInText(strings.Join(append(args, m.URL), " "))...), s.typed.own.InTool(m.Env)...)
+	}
+	rules, err := s.m.PG().TypedRules()
+	if err != nil {
+		return nil, err
+	}
+	for _, text := range rules {
+		for _, k := range s.keysInText(text) {
+			if k.Line == "" { // the patterns name passwords
+				found = append(found, k)
+			}
+		}
+	}
+	rewrites, err := s.m.PG().ListTrafficRewriteRules()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rewrites {
+		found = append(append(found, s.typed.own.InTool(r.Matchers)...), s.typed.own.InTool(r.Actions)...)
+	}
+	hooks, err := s.m.PG().ListTrafficTamperHooks()
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range hooks {
+		found = append(append(found, s.keysInText(h.Source)...), s.typed.own.InTool(h.Matchers)...)
 	}
 	return found, nil
 }
 
+// keysInText looks through each text only once.
+func (s *Server) keysInText(text string) []typedkey.Key {
+	id := sha256.Sum256([]byte(text))
+	keys, known := s.typed.texts[id]
+	if !known {
+		keys = s.typed.own.In(text)
+		s.typed.texts[id] = keys
+	}
+	return keys
+}
+
+// textsBelow returns the files below dir that can be searched for keys.
+func textsBelow(dir string) (texts []string) {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if info, err := d.Info(); err != nil || info.Size() > maxSearched {
+			return nil
+		}
+		if b, err := os.ReadFile(path); err == nil && searchable(b) {
+			texts = append(texts, string(b))
+		}
+		return nil
+	})
+	return texts
+}
+
+const maxSearched = 1 << 20
+
+// searchable reports whether file is a text of a size that is searched for keys. Members
+// do not read the others.
+func searchable(file []byte) bool {
+	return len(file) <= maxSearched && !bytes.Contains(file, []byte{0})
+}
+
+// keyMask hides typed keys.
+type keyMask struct {
+	own   typedkey.Own
+	lines *strings.Replacer // the lines keys were typed in
+	weak  *strings.Replacer // the keys of those lines, for the text behind nearKey
+	keys  *strings.Replacer // the others, and long ones
+}
+
+// nearKey is what a key is expected behind: the name of one, or a sign-in.
+var nearKey = regexp.MustCompile(`(?i)secret|token|pass|pwd|\bp[ws]\b|credential|key|auth|cookie|session|signature|log[ -]?in|sign[ -]?in|://[^\s/:@"'<>]*:|\s-[upa][ =]*["']?[^\s/:"']*:?`)
+
 const (
-	// quotes stand around a name and a value: also escaped ones, and Markdown's stars.
-	quotes = "[\\\\*\"'`]*"
-	// gives stands between a name and its value.
-	gives = quotes + `\]?[ \t]*(?:=>|:=|[=:])`
-	// bareValue is a value without quotes.
-	bareValue = "[^\\s\"'`\\\\<>(){}\\[\\],;|&]"
-	passName  = `[\w.-]*(?i:passw(?:or)?d|passphrase|pwd|[_-]pass)\d*`
-	keyName   = `[\w.-]*(?:(?i:secret|token|passw(?:or)?d|passphrase|pwd|credential|authorization|cookie|session(?:[_-]?id)?|signature|(?:api|access|private|secret|auth)[ _-]?key)` +
-		`|\b(?i:key|pass|auth)|[_-](?i:key|pass|auth)|[a-z](?:Key|Pass|Auth))(?i:s)?\d*`
-	// signIn is the start of a user and password: in an address, or curl's -u. That
-	// can also be another program's option for an address.
-	signIn = `://[^\s/:@"'<>]*:|(?:^|\s)(?:-u|--user|--proxy-user)[ =]*["']?[^\s/:"']*:|sshpass -p *["']?|` + signInCode
-	// signInCode is the same in code: auth=("bob", "x"), login("bob", "x").
-	signInCode = `(?i:auth(?:enticate|orize)?|log_?in\w*|sign_?in\w*|cred(?:ential)?s?)[ \t]*=?[ \t]*\([ \t]*\\*["']([^"'\\\n]*)\\*["'][ \t]*,[ \t]*\\*["']`
+	nearBy  = 20 // how far behind nearKey a weak key can start
+	maxWeak = 40 // how long one can be
 )
 
-var (
-	keyNameOnly = regexp.MustCompile(`^` + keyName + `$`)
-	// namedKey is a name that says it holds a key, and its value: api_key = "x",
-	// X-Token: x, --password x, "the token is x".
-	namedKey = regexp.MustCompile(`(` + keyName + `)(` + gives + `|` + quotes + `[ \t]+(?:is\b|\|)|` + quotes + `[ \t])[ \t]*` + quotes + `[ \t]*` + quotes +
-		`(?i:(?:bearer|basic|token|key)[ \t]+)?(` + bareValue + `{6,})`)
-	// anyValue is a password, whatever it is, and what stands in quotes behind the
-	// name of another key. In quotes there can be spaces.
-	anyValue = regexp.MustCompile(`(?:` + passName + `(?:` + gives + `|` + quotes + `[ \t]+is\b)|\b(?i:pass)` + gives + `|(?:--?pass(?:w(?:or)?d)?|sshpass -p)[ \t])[ \t*]*` +
-		`(?:\\*"([^"\\\n]{4,})|\\*'([^'\\\n]{4,})|(` + bareValue + `{4,}))` +
-		`|[\w.-]*(?i:secret|token|(?:api|access|private|auth)[_-]?key)\d*` + gives + `[ \t]*\\*(?:"([^"\\\n]{6,})|'([^'\\\n]{6,}))`)
-	// argument is a key behind its name in code: getenv("TOKEN", "x"),
-	// getByLabel('Password').fill('x'), {"name": "password", "value": "x"}.
-	argument = regexp.MustCompile(`(?i:passw(?:or)?d|passphrase|pwd|secret|token|authorization|cookie|(?:api|access|private|auth)[ _-]?key)[^"'\\\n]*\\*["'][ \t]*` +
-		`(?:,(?:[ \t]*\\*["']value\\*["'][ \t]*:)?|\)\.\w+\()[ \t]*\\*["'](?i:(?:bearer|basic|token)[ \t]+)?([^"'\\\n]{4,})\\*["'][ \t]*[)}]`)
-	codePassword    = regexp.MustCompile(signInCode + `([^"'\\\n]{4,})`)
-	addressPassword = regexp.MustCompile(`://([^\s/:@"'<>]*:([^\s/@"'<>]+))@`)
-	optionPassword  = regexp.MustCompile(`(?:^|\s)(?:-u|--user|--proxy-user)[ =]*["']?([^\s/:"']*:([^\s/"'][^\s"']*))`)
-	privateKey      = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----([^-]+)-----END`)
-	randomWord      = regexp.MustCompile(`[A-Za-z0-9_-]{20,}`)
-
-	authScheme = regexp.MustCompile(`(?i)^(?:bearer|basic|token|digest|key)[ \t]+`)
-	// noKey is what stands in the place of a key: a variable, a placeholder, a flag,
-	// an address, a word about keys, a password everybody tries.
-	noKey = regexp.MustCompile(`^(?:\$(?:[{(].*|[A-Za-z_]+)|%\w+%|\{.*\}|<.*>|--.*|[A-Z]+(?:_[A-Z]+)+|(?i:(?:abc|mock|fake|dummy|sample|example|your|xxx)[\w-]*|[\w-]*abc123` +
-		`|(?:[\w.]+[._])?(?:password|passwd|passphrase|pwd|pass)|none|null|nil|true|false|str(?:ing)?|undefined|required|optional|empty|missing|wrong|invalid|incorrect|reset|hashed|encrypted|stored` +
-		`|(?:admin|administrator|root|toor|guest|test|user|demo|default|changeme)\d*|12345\d*))$|\.\.\.|://`)
-	port = regexp.MustCompile(`^\d{2,5}(?:/|$)`)
-	// algorithm is what a text about keys names beside them.
-	algorithm  = regexp.MustCompile(`(?i)^(?:base(?:32|58|64)\w*|o?auth2[\w.-]*|(?:hmac-?)?sha-?\d+(?:-\d+)?|[hrep]s\d{3}k?|aes-?\d+(?:-\w+)*|rsa-?\d+|secp\d+[kr]\d|argon2\w*|pbkdf2\S*|\d{4}-\d\d-\d\d\S*)$`)
-	checksum   = regexp.MustCompile(`\bsha(?:1|256|384|512)[-:=][A-Za-z0-9+/=]+`)
-	uuidFormat = regexp.MustCompile(`(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
-)
-
-// weakKey finds one of values where a key is expected: behind the name of one or in
-// a sign-in.
-func weakKey(values []string) *regexp.Regexp {
-	if len(values) == 0 {
+func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
+	if len(keys) == 0 {
 		return nil
 	}
-	for i, v := range values {
-		values[i] = regexp.QuoteMeta(v)
-	}
-	return regexp.MustCompile(`(?i)((?:secret|token|pass|pwd|credential|key|auth|cookie|session|signature)[\w-]*[^\w\n]{1,8}` +
-		`(?:(?:is|value)[^\w\n]{1,5}|\w+\([^\w\n]{0,3})?(?:(?:bearer|basic|token)[ \t]+)?|` + signIn + `)(?:` + strings.Join(values, "|") + `)`)
-}
-
-// keysIn returns the keys in text: what a name calls one, and long random words.
-func keysIn(text string) []typedKey {
-	var out []typedKey
-	for _, m := range namedKey.FindAllStringSubmatchIndex(text, -1) {
-		name, between, to := text[m[2]:m[3]], text[m[4]:m[5]], m[7]
-		v := strings.TrimRight(text[m[6]:to], ".:")
-		if i := strings.Index(strings.TrimRight(v, "="), "="); i >= 0 { // Cookie: name=value
-			v = v[i+1:]
+	var strong, weak []string
+	shown := map[string]string{} // what a line up to and with a key becomes
+	keys = slices.Clone(keys)
+	slices.SortStableFunc(keys, func(a, b typedkey.Key) int { return cmp.Compare(len(a.Line), len(b.Line)) })
+	for _, k := range keys {
+		if forms := secretForms("", k.Value); k.Line == "" || len(k.Value) > maxWeak {
+			strong = append(strong, forms...)
+		} else {
+			weak = append(weak, forms...)
 		}
-		prose := strings.Trim(between, " \t\\*\"'`") == "" && !strings.HasPrefix(name, "-")
-		if len(v) < 6 || called(text, to) || noKey.MatchString(v) || !keyLike(v, prose) || strings.ContainsAny(v[:1], "/~.") && !random(v) {
+		if _, ok := shown[k.Line]; ok || len(k.Line) < 6 {
 			continue
 		}
-		out = append(out, typedKey{v, len(v) < 8})
-	}
-	for _, m := range anyValue.FindAllStringSubmatchIndex(text, -1) {
-		for g := 2; g < len(m); g += 2 {
-			if from, to := m[g], m[g+1]; from >= 0 && !noKey.MatchString(text[from:to]) && !called(text, to) {
-				out = append(out, typedKey{text[from:to], true})
+		head := strings.TrimSuffix(k.Line, k.Value)
+		for i := len(head); i > 0; i-- { // the keys before it in the line
+			if s, ok := shown[head[:i]]; ok {
+				head = s + head[i:]
+				break
 			}
 		}
+		shown[k.Line] = strings.ReplaceAll(head, k.Value, secretMask) + secretMask
 	}
-	for _, m := range argument.FindAllStringSubmatch(text, -1) {
-		if v := m[1]; !noKey.MatchString(v) && !keyNameOnly.MatchString(v) {
-			out = append(out, typedKey{v, len(v) < 8 || !keyLike(v, false)})
+	lines := map[string]string{}
+	for line, becomes := range shown {
+		masked := inJSON(becomes)
+		for i, form := range inJSON(line) {
+			lines[form] = masked[i]
 		}
 	}
-	logins := append(addressPassword.FindAllStringSubmatch(text, -1), optionPassword.FindAllStringSubmatch(text, -1)...)
-	for _, m := range codePassword.FindAllStringSubmatch(text, -1) {
-		logins = append(logins, []string{"", m[1] + ":" + m[2], m[2]})
-	}
-	for _, m := range logins {
-		if login, password := m[1], m[2]; !noKey.MatchString(password) && !port.MatchString(password) {
-			out = append(out, typedKey{password, len(password) < 8 || !keyLike(password, false)}, typedKey{base64.StdEncoding.EncodeToString([]byte(login)), false})
-		}
-	}
-	for _, m := range privateKey.FindAllStringSubmatch(text, -1) {
-		for _, line := range strings.Fields(strings.ReplaceAll(m[1], `\n`, "\n")) {
-			if len(line) >= 16 {
-				out = append(out, typedKey{line, false})
-			}
-		}
-	}
-	var words []typedKey
-	for _, w := range randomWord.FindAllString(checksum.ReplaceAllString(text, " "), -1) {
-		if random(w) && !uuidFormat.MatchString(w) {
-			words = append(words, typedKey{w, false})
-		}
-	}
-	if len(words) <= 50 { // more is data, such as a list of checksums: nobody types that many keys
-		out = append(out, words...)
-	}
-	return out
+	return &keyMask{own: own, lines: longestFirst(lines), weak: hiding(weak), keys: hiding(strong)}
 }
 
-// keysInTool returns the keys in how a custom tool runs.
-func keysInTool(exec json.RawMessage) []typedKey {
-	var spec struct {
-		Command, Code, URL, Body, Proxy string
-		Headers                         map[string]string
+// hiding returns what replaces secrets with secretMask.
+func hiding(secrets []string) *strings.Replacer {
+	becomes := map[string]string{}
+	for _, s := range secrets {
+		becomes[s] = secretMask
 	}
-	_ = json.Unmarshal(exec, &spec)
-	found := keysIn(strings.Join([]string{spec.Command, spec.Code, spec.URL, spec.Body, spec.Proxy}, "\n"))
-	for name, v := range spec.Headers {
-		found = append(found, keysIn(name+": "+v)...)
-		if v = authScheme.ReplaceAllString(v, ""); len(v) >= 6 && keyNameOnly.MatchString(name) && !noKey.MatchString(v) {
-			found = append(found, typedKey{v, false})
+	return longestFirst(becomes)
+}
+
+// longestFirst replaces the longest text first: one password can begin with another.
+func longestFirst(becomes map[string]string) *strings.Replacer {
+	texts := make([]string, 0, len(becomes))
+	for text := range becomes {
+		texts = append(texts, text)
+	}
+	slices.SortFunc(texts, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	var pairs []string
+	for _, text := range texts {
+		pairs = append(pairs, text, becomes[text])
+	}
+	return strings.NewReplacer(pairs...)
+}
+
+func (m *keyMask) Replace(text string) string {
+	if m == nil {
+		return text
+	}
+	return m.keepOwn(text, m.mask(text))
+}
+
+// value is Replace for a field of a JSON document: its name can say that it is a key.
+func (m *keyMask) value(name, text string) string {
+	if m == nil {
+		return text
+	}
+	masked, ok := strings.CutPrefix(m.mask(name+": "+text), name+": ")
+	if !ok {
+		masked = m.mask(text)
+	}
+	return m.keepOwn(text, masked)
+}
+
+func (m *keyMask) mask(text string) string {
+	text = m.lines.Replace(text)
+	if m.weak.Replace(text) == text { // as nearly always, and nearKey is slow
+		return m.keys.Replace(text)
+	}
+	var b strings.Builder
+	done := 0
+	for at := nearKey.FindAllStringIndex(text, -1); len(at) > 0; {
+		from, to := at[0][0], at[0][1]+nearBy+maxWeak
+		for at = at[1:]; len(at) > 0 && at[0][0] < to; at = at[1:] {
+			to = at[0][1] + nearBy + maxWeak
+		}
+		to = min(to, len(text))
+		b.WriteString(text[done:from])
+		_, _ = m.weak.WriteString(&b, text[from:to])
+		done = to
+	}
+	return m.keys.Replace(b.String() + text[done:])
+}
+
+// keepOwn returns masked with ARTEX's own lines as they are in text.
+func (m *keyMask) keepOwn(text, masked string) string {
+	if masked == text {
+		return text
+	}
+	was, is := strings.Split(text, "\n"), strings.Split(masked, "\n")
+	for i, line := range was {
+		if len(was) == len(is) && m.own.HasLine(line) {
+			is[i] = line
 		}
 	}
-	return found
-}
-
-// called reports whether the word that ends at i is a function or a list, not a value.
-func called(text string, i int) bool {
-	return i < len(text) && (text[i] == '(' || text[i] == '[')
-}
-
-// turns counts where the kind of character changes in w: with digits, and from a
-// small to a capital letter.
-func turns(w string) (digits, capitals int) {
-	kind := func(c byte) byte {
-		switch {
-		case c >= '0' && c <= '9':
-			return '0'
-		case c >= 'a' && c <= 'z':
-			return 'a'
-		case c >= 'A' && c <= 'Z':
-			return 'A'
-		}
-		return 0
-	}
-	for i := 1; i < len(w); i++ {
-		switch a, b := kind(w[i-1]), kind(w[i]); {
-		case a == b || a == 0 || b == 0:
-		case a == '0' || b == '0':
-			digits++
-		case a == 'a':
-			capitals++
-		}
-	}
-	return digits, capitals
-}
-
-// random reports whether w looks drawn by lot: letters and digits take turns as in
-// no name, path or date.
-func random(w string) bool {
-	digits, capitals := turns(w)
-	return digits >= 4 || digits >= 2 && (digits+2*capitals)*2 >= len(w)
-}
-
-// keyLike reports whether v can be a key where a name calls it one. In prose
-// ("the password reset2024 page") more is asked of it.
-func keyLike(v string, prose bool) bool {
-	digits, capitals := turns(v)
-	number := strings.ContainsAny(v, "0123456789")
-	switch {
-	case algorithm.MatchString(v) || strings.ToLower(v) == strings.ToUpper(v): // no letters
-		return false
-	case prose:
-		return number && (digits >= 2 || strings.ContainsAny(v, "!@#$%^*+=~?") || strings.ToLower(v) != v && strings.ToUpper(v) != v)
-	}
-	return number || capitals*5 >= len(v) && len(v) >= 12
+	return strings.Join(is, "\n")
 }

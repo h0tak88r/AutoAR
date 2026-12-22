@@ -63,6 +63,16 @@ func (i *Interceptor) guardLets(conversationID int64) func(host string, port int
 	return f(conversationID)
 }
 
+// guardedChat reports whether ref is a chat behind the scope guard that belongs to no
+// hunt. It asks for what the guard would refuse, and for nothing else.
+func (i *Interceptor) guardedChat(ref db.TargetScopeRef) (bool, error) {
+	if ref.ConversationID <= 0 || !i.scopeGuarded() {
+		return false, nil
+	}
+	hunt, err := i.targets.Hunt(ref)
+	return hunt == 0, err
+}
+
 // callbackRe is a callback address of AutoAR (server/autoar_callbacks.go).
 var callbackRe = regexp.MustCompile(`(?i)\bhttps?://([^/\s"'<>\\]+)/c/[a-z2-7]{24}\b`)
 

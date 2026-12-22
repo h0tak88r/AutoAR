@@ -510,6 +510,8 @@ func (s *sink) Request(f *mproxy.Flow) {
 				}
 			} else if owner, ok := s.owners.Load(cc.ClientConn.Id); ok {
 				s.t.checkOwner(f, owner.(string))
+			} else if task := s.t.taskIDForConn(cc.ClientConn); task != "" { // an HTTP tool
+				s.t.checkOwner(f, "task-"+task)
 			}
 		}
 	}

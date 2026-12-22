@@ -73,7 +73,7 @@ var secretSettingValues = map[string]string{
 	"web_search_proxy":        "socks5://u:wsproxy-plain-pass@ws.example:1080",
 	"global_proxy":            "http://u:gproxy-plain-pass@gp.example:3128",
 	"proxy_check_url":         "https://echo.example/ip?token=echo-plain-token",
-	"autoar_typed_keys":       `[{"Before":"","Value":"typed-plain-key"}]`,
+	"autoar_typed_keys":       `[{"Value":"typed-plain-key","Line":""}]`,
 }
 
 const llmProxyPlain = "http://u:llmproxy-plain-pass@llm-proxy.example:3128"

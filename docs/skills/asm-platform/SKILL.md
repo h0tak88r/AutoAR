@@ -43,8 +43,8 @@ arguments for that action/kind.
 
 - `run_scan` — launch (`type=discover|ports|nuclei|clientside|csp_gadget`, …).
 - `list_scans` / `scan_detail` / `scan_results` / `clientside_results`.
-- `scan_control` — `action=cancel|pause|resume|edit`. A member only controls
-  scans started over the MCP, never an admin token's.
+- `scan_control` — `action=cancel|pause|resume|edit`. A member controls every
+  scan that is not private.
 - `scope_check`, `scope_autopilot_status`.
 - `pocday_status` / `pocday_run` — the CVE PoC-day worklist.
 

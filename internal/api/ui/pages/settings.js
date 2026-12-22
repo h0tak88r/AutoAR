@@ -176,14 +176,14 @@
  <div class="settings-item">
  <div class="settings-label">
  <div class="settings-title">Member tokens</div>
- <div class="settings-hint">Limited MCP access for another agent or a teammate: findings, scans, programs, recon, CVEs and coverage only. A member token <strong>cannot</strong> list, read or change settings, API keys, platform accounts, test credentials, leaked secrets or money, and cannot bulk-delete findings. Each token is shown once, stored hashed, and can be revoked on its own.</div>
+ <div class="settings-hint">Limited MCP access for another agent or a teammate: findings, scans, programs, recon, CVEs and coverage only. A member token <strong>cannot</strong> list, read or change settings, API keys, platform accounts, test credentials, leaked secrets or money. It can delete findings, but none of a private scan. Each token is shown once, stored hashed, and can be revoked on its own.</div>
  </div>
  <div class="settings-control">
  <input type="text" id="mcp-member-label" data-no-dirty="1" maxlength="64" class="form-control premium-input" placeholder="label — who or what uses it">
  <button class="btn btn-primary" onclick="window.SettingsPage.createMCPMember()">Create</button>
  </div>
  </div>
- <div class="settings-item" id="mcp-member-new" style="display:none">
+ <div class="settings-item" id="mcp-member-new" hidden>
  <div class="settings-label">
  <div class="settings-title">New member token</div>
  <div class="settings-hint">Copy it now — it is never shown again.</div>
@@ -202,7 +202,7 @@
  <div class="settings-section" data-tab="connectors">
  <div class="settings-section-header">Hunt Connectors</div>
  <div class="settings-section-description">
- MCP servers the hunt agents may use, each with its token: your proxy (Caido, Burp), a browser, an SMS or mail service. Every hunt gets them. The agents already have AutoAR's own tools.
+ MCP servers the hunt agents may use, each with its token: your proxy (Caido, Burp), a browser, an SMS or mail service. Every hunt gets them.
  </div>
  <div class="settings-section-body">
  <div class="settings-item">
@@ -380,8 +380,8 @@
  <div class="settings-hint">Used by the Docker exposure scan to pull public images for layer scanning. Without it pulls are anonymous and Docker Hub's per-IP pull limit stops the scan early. Create a <strong>Public Repo Read-only</strong> personal access token at <a href="https://app.docker.com/settings/personal-access-tokens" target="_blank" rel="noopener">Docker account settings</a>. ${cfg.dockerhub_token_set ? '<span class="badge badge-done">token set</span>' : '<span class="badge badge-failed">not set</span>'}</div>
  </div>
  <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <input id="dockerhub-username-input" class="form-control premium-input" placeholder="Docker Hub username" value="${escValue(cfg.dockerhub_username || '')}" />
- <input id="dockerhub-token-input" type="password" autocomplete="off" class="form-control premium-input" placeholder="${cfg.dockerhub_token_set ? '••••••• (saved — enter a new token to replace it)' : 'dckr_pat_…'}" />
+ <input id="dockerhub-username-input" class="form-control premium-input" style="flex:none" placeholder="Docker Hub username" value="${escValue(cfg.dockerhub_username || '')}" />
+ <input id="dockerhub-token-input" type="password" autocomplete="off" class="form-control premium-input" style="flex:none" placeholder="${cfg.dockerhub_token_set ? '••••••• (saved — enter a new token to replace it)' : 'dckr_pat_…'}" />
  <div style="display:flex;gap:8px;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveDockerHub()">Save</button>
  </div>
@@ -2897,7 +2897,7 @@
  const r = await window.apiPost('/api/mcp/member-tokens', { label });
  const wrap = document.getElementById('mcp-member-new');
  const out = document.getElementById('mcp-member-token-out');
- if (wrap) wrap.style.display = '';
+ if (wrap) wrap.hidden = false;
  if (out) { out.value = r.token || ''; out.focus(); out.select(); }
  if (input) input.value = '';
  window.showToast('success', 'Member token created', 'Copy it now — it is shown only here');

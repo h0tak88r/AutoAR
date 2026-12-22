@@ -11,7 +11,7 @@ page says how to set it up.
 
 ## Turn it on (Docker Compose)
 
-You need about 4 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
+You need about 5.3 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
 while hunts run.
 
 1. Create its database. It must be separate from AutoAR's; the same Postgres server is fine (version 16 or newer).
@@ -69,8 +69,10 @@ hunts stay in the `artex` database.
 | Report writer | writes the report of each new finding | same | same |
 | Vulnerability Retest | the button Retest on a finding | same | same |
 
-An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models**, or the model of a single agent on the
-Agents page, as in the original. Any name that does not start with `claude-` runs DeepSeek V4.1 Flash.
+An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models**, the model of a single agent on the Agents page,
+or that of one hunt (**LLM config chain**) or one chat (**Change** below the message), as in the original. The last two are for
+the agents that have none of their own, which is all but the planner, the goals and the Dreamer. Any name that does not start
+with `claude-` runs DeepSeek V4.1 Flash.
 
 All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan (the
 token from `claude setup-token`, saved under **Claude Code** in **Settings ▸ AI Providers**), so only in hunts an admin
@@ -88,6 +90,13 @@ after you added credit, press **Test** there.
 
 Choose a program in **New hunt** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
 the instructions, and what the policy demands of every request. MCP `hunt_runs action=create` takes the same.
+
+**The scope is today's.** Before a hunt starts, AutoAR reads the program's scope again from HackerOne, Bugcrowd, Intigriti or
+YesWeHack, unless it did so in the last 30 minutes. If that fails or takes longer than 20 seconds, the hunt goes by the stored
+scope and the answer says how old that is. A stored scope older than 7 days is not used: the message names its date and the
+account to renew. A program the platform shows to none of your accounts cannot be hunted. A program of another platform goes by
+what is stored, one you added by hand by what you wrote. The form shows when the scope was read. A hunt keeps the scope it
+started with.
 
 The rest of ARTEX's form stays as it is: templates, files, linked hunts, companies, rules, accounts you type, mode and the
 advanced settings. Nothing you add there widens the program's scope: AutoAR refuses an allow rule, an account, a company or a
@@ -121,8 +130,8 @@ An address you type under **Notifications** yourself stays.
 ## Who can see what
 
 - **Members** use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals. They read
-  Agent, Skill, Tools, Interception Rules and Asset Interception without changing them; a key an admin typed there is shown
-  to them as `[hidden]`.
+  Agent, Skill, Tools, Interception Rules and Asset Interception without changing them. A key an admin typed there is shown
+  to them as `[hidden]` when the engine recognises it as one, as in `password: ...`; it cannot know every key.
 - **Admins only**: LLM, MCP, Notifications, Chat bot, Logs and System Settings, every stored secret, choosing test accounts
   for a hunt, and the Claude plan.
   Passwords of test accounts are masked for members everywhere.
@@ -144,6 +153,8 @@ only:
 - the hosts in `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` (comma-separated, each with its sub-domains), for what every hunt may
   use, such as `crt.sh`. There are none by default.
 
+A chat that belongs to no hunt starts without a host. Its agent asks you for each one it names, also in Turbo mode.
+
 It does not matter how a command connects. Private addresses, cloud metadata, AutoAR and the database stay closed, unless
 the scope lists the private network itself. A paused or finished hunt reaches nothing. UDP and ping do not work. The agent
 is told about a refusal in the output of its command; all of them are in `/app/data/egress-audit/<hunt>/egress.jsonl`. A
@@ -157,14 +168,16 @@ On a program they then keep the target gate on and Turbo off.
 that host show that the hunt made the object itself, or that a declared test account owns it. A change (another owner, role,
 password) is refused when the last answer names a stranger as the owner. In doubt it refuses, the target sees nothing, and
 the agent is told why. This needs traffic capture, so without it (**System Settings ▸ Traffic capture**) no hunt runs. It
-cannot see a deletion that looks like an ordinary change, a WebSocket message, or a body above 5 MB.
+cannot see a deletion that looks like an ordinary change, a WebSocket message, or a body above 5 MB. Of plain HTTP that is
+not valid it reads the first line only.
 
 **Pace.** All hunts together send 5 requests per second to one host, 10 at the same moment after a pause. The noise profile
 `quiet` (2) or `aggressive` (20) in System Settings changes that. A noise profile also writes scanning rules into the agents'
 prompts, so it is off unless you set one, as in ARTEX.
 
 **What the policy demands of every request.** AutoAR reads a header, a User-Agent and a limit of requests per second from
-the stored policy, and the engine puts them on every request. When the policy leaves a place for your user name, AutoAR
+the stored policy, and the engine puts them on every request; only plain HTTP that is not valid goes out as a command
+wrote it. When the policy leaves a place for your user name, AutoAR
 fills in the one of your platform account; without one the hunt does not start and says so. For Bugcrowd, Intigriti and
 private programs write the finished line, such as `X-Bug-Bounty: acme-hunter`, into the instructions.
 

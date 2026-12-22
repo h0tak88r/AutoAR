@@ -175,13 +175,16 @@ func (s *Server) callbackTool(ctx context.Context, action, id string, attr dnslo
 	if err != nil {
 		return actool.Errorf("DNSLog is unavailable: " + err.Error()), nil
 	}
+	if id = strings.ToLower(strings.TrimSpace(id)); (action == "poll" || action == "close") && len(id) != callbackIDLen {
+		return actool.Errorf("DNSLog allocation is unavailable or expired"), nil // as the original says it
+	}
 	var cb callback
 	switch action {
 	case "create":
 		attr = normalizeDNSLogAttribution(attr)
 		err = s.autoar.callAutoAR(ctx, http.MethodPost, "", map[string]string{"owner": owner, "note": callbackNote(attr)}, &cb)
 	case "poll":
-		err = s.autoar.callAutoAR(ctx, http.MethodGet, "/"+url.PathEscape(strings.ToLower(strings.TrimSpace(id)))+"?owner="+url.QueryEscape(owner), nil, &cb)
+		err = s.autoar.callAutoAR(ctx, http.MethodGet, "/"+url.PathEscape(id)+"?owner="+url.QueryEscape(owner), nil, &cb)
 	case "close": // the address stays open: a late hit still counts
 		return jsonResult(map[string]bool{"closed": true})
 	default:

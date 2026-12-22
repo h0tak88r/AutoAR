@@ -515,6 +515,16 @@ func (s *slot) taskID() string {
 	return strconv.FormatInt(id, 10)
 }
 
+// deletes asks the delete rule about a request that the recording proxy does not take
+// apart. It returns why the request may not be sent, or "".
+func (s *slot) deletes(method string, u *url.URL, h http.Header) string {
+	rec := s.recorder()
+	if rec == nil {
+		return ""
+	}
+	return rec.CheckRequest(s.taskID(), method, u, h, nil)
+}
+
 // recorded releases its pin when it closes.
 type recorded struct {
 	net.Conn

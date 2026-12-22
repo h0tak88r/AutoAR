@@ -9,11 +9,10 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// Scan visibility (owner directive, v5.59.0): every signed-in user reads every
-// scan, system-initiated ones included, except an admin's private scans, which
-// do not exist for a non-admin (404, like a missing scan). Changing a scan —
-// stop, pause, resume, rescan, edit, delete — stays with the member who
-// started it; an admin controls every scan.
+// Scan visibility (owner directive, v5.59.0 and v5.66.0): every signed-in user
+// reads and changes (stop, pause, resume, rescan, edit, delete) every scan,
+// system-initiated ones included, except an admin's private scans, which do not
+// exist for a non-admin (404, like a missing scan).
 
 // scanVisible reports whether the requesting user may read one scan record.
 // Admin: always. Otherwise any scan that is not private (fails closed).
@@ -25,7 +24,7 @@ func scanVisible(c *gin.Context, rec *db.ScanRecord) bool {
 }
 
 // scanControllable reports whether the requesting user may change one scan:
-// an admin any scan, a member only a non-private scan they started.
+// an admin any scan, a member every one that is not private.
 func scanControllable(c *gin.Context, rec *db.ScanRecord) bool {
 	if requestIsAdmin(c) {
 		return true
@@ -51,7 +50,7 @@ func memberDropPrivateScans(c *gin.Context, ids []string) ([]string, bool) {
 // scanGate wraps scan handlers with the visibility rule. It accepts both
 // /api/scans/:id and the legacy /scan/:scan_id routes. A read (GET/HEAD) needs
 // a visible scan; any other method needs a scan the caller controls. A
-// private or missing scan is 404; another user's scan is 403 for a change.
+// private or missing scan is 404.
 func scanGate(h gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")

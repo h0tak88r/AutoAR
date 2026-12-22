@@ -120,7 +120,7 @@ func findingsMergeContract(t *testing.T) {
 	}
 
 	facets, err := GetFindingFacets("")
-	if err != nil || facets.Total != 2 || facets.AI["reportable"] != 1 || facets.Status["validated"] != 1 {
+	if err != nil || facets.Total != 2 || facets.Stages["reportable"] != 1 || facets.Stages["not_reportable"] != 1 {
 		t.Fatalf("facets: %+v %v", facets, err)
 	}
 	if got, _ := GetFinding(promoted.ID); got.AI == nil || got.AI.ReportMD != "## draft" {
@@ -272,10 +272,6 @@ func findingWorkflowContract(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f, err := GetFindingFacets("")
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := map[string]int{
 		"reportable":          4, // 2 validated + drafted + approved (AI-reportable untouched one adds 1 below)
 		"true_positive":       7, // validated×2, drafted, submitted, resolved, approved, AI-TP untouched
@@ -284,12 +280,6 @@ func findingWorkflowContract(t *testing.T) {
 		"unreviewed":          1, // the untouched one
 	}
 	want["reportable"]++ // the untouched AI-reportable finding
-	for k, n := range want {
-		if f.AI[k] != n {
-			t.Errorf("%s = %d, want %d (facets %+v)", k, f.AI[k], n, f.AI)
-		}
-	}
-	// The filters agree with the counts.
 	for k, n := range want {
 		if _, total, err := ListFindings(FindingFilter{AI: k}); err != nil || total != n {
 			t.Errorf("filter %s: %d (%v), want %d", k, total, err, n)
@@ -505,7 +495,7 @@ func TestFindingProgramFiltersPostgres(t *testing.T) {
 	}
 }
 
-// Program / platform / report-link filters and their facets.
+// Program / platform / report-link filters, and the counts per program.
 func findingProgramFilterContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
@@ -557,7 +547,7 @@ func findingProgramFilterContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fc.NoProgram != 2 || fc.Reported != 2 || fc.Platforms["h1"] != 3 || fc.Platforms["bc"] != 1 || len(fc.Programs) != 2 ||
+	if fc.NoProgram != 2 || len(fc.Programs) != 2 ||
 		fc.Programs[0].Program != "alibaba" || fc.Programs[0].Count != 3 || fc.Programs[0].Platform != "h1" {
 		t.Fatalf("facets: %+v", fc)
 	}
@@ -599,7 +589,7 @@ func TestFindingHideClosedPostgres(t *testing.T) {
 	}
 }
 
-// Rejected / dup / wontfix findings drop out of the default view (list and
+// Rejected / dup / wontfix findings can be left out (of the list and the
 // counts) but stay stored; asking for the status shows them.
 func findingHideClosedContract(t *testing.T) {
 	t.Helper()
@@ -638,11 +628,11 @@ func findingHideClosedContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fc.Total != 4 || fc.Closed != 5 || fc.Status["rejected"] != 0 || fc.Status["discovered"] != 2 || fc.AI["false_positive"] != 0 {
+	if fc.Total != 4 || fc.NoProgram != 4 {
 		t.Fatalf("hidden facets: %+v", fc)
 	}
 	all, _ := GetFindingFacetsOpts("", false)
-	if all.Total != 9 || all.Closed != 5 || all.Status["rejected"] != 3 {
+	if all.Total != 9 || all.NoProgram != 9 {
 		t.Fatalf("all facets: %+v", all)
 	}
 }

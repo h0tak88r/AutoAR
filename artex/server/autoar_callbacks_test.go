@@ -188,6 +188,11 @@ func TestCallbackTool(t *testing.T) {
 	if _, text, bad := callDNSLog(t, s, hunt, map[string]string{"action": "close", "id": id}); bad {
 		t.Errorf("close: %s", text)
 	}
+	for _, action := range []string{"poll", "close"} {
+		if _, text, bad := callDNSLog(t, s, hunt, map[string]string{"action": action}); !bad || !strings.Contains(text, "DNSLog allocation is unavailable or expired") {
+			t.Errorf("%s without an id: %s", action, text)
+		}
+	}
 
 	// AutoAR says why it has no address. The sentence reaches the agent.
 	fake.refuse = "AutoAR's address localhost:8000 cannot be reached from the internet."

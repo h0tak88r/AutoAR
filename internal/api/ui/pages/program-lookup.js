@@ -127,7 +127,7 @@
  // error (401/network — refreshStatus() returns null), when the user leaves
  // the Program Lookup view, or after the child's max runtime.
  const POLL_MS = 3000;
- const POLL_MAX_MS = 50 * 60 * 1000; // catalog-sync child timeout is 45 min
+ const POLL_MAX_MS = 3 * 60 * 60 * 1000; // the time limits of all sources together
  let syncPoll = null;
 
  function resetSyncButton() {

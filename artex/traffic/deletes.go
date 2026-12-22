@@ -24,7 +24,8 @@ import (
 //
 // It reads a request, not the target's code. A deletion that looks like an
 // ordinary request (POST /api/items/5 {"active":false}), one in a WebSocket
-// message, or a parameter in a body above 5 MB is left to the agents' rules.
+// message, a parameter in a body above 5 MB, or what follows the first line of
+// plain HTTP that no parser accepts is left to the agents' rules.
 type deleteGuard struct {
 	mproxy.BaseAddon
 	t    *Traffic

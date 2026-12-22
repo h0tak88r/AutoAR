@@ -183,7 +183,12 @@ function SidePanel({
             <AlertDescription>{side.error || side.snapshot?.reason}</AlertDescription>
           </Alert>
         )}
-        <InputGroup className={inlineComposer ? "min-h-10" : "min-h-9"}>
+        <InputGroup
+          className={cn(
+            inlineComposer ? "min-h-10" : "min-h-9",
+            "has-disabled:bg-transparent has-disabled:opacity-100 dark:has-disabled:bg-input/30",
+          )}
+        >
           <InputGroupTextarea
             rows={1}
             className={cn("overflow-y-auto", inlineComposer ? "max-h-40 min-h-0" : "max-h-36 min-h-9")}

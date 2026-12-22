@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -50,6 +51,16 @@ func huntProgramIDOf(platform, handle string) huntProgramID {
 	return id
 }
 
+// own is the platform among the names, not a copy made by hand; "" for none.
+func (id huntProgramID) own() string {
+	for _, p := range id.platforms {
+		if !strings.HasPrefix(p, importedPlatform) {
+			return p
+		}
+	}
+	return ""
+}
+
 func (id huntProgramID) is(platform, handle string) bool {
 	return strings.EqualFold(handle, id.Handle) && huntHasFold(id.platforms, platform)
 }
@@ -88,10 +99,14 @@ type huntProgram struct {
 	Out      []db.ProgramScopeAsset
 	Notes    []string
 
-	pages     map[string]bool // hosts of which the program excludes a page only
-	wrong     map[string]bool // domains the catalog made of "api-*.acme.com"
-	policy    string          // the policy's text
-	userAgent string          // the platform's own field for it
+	source    string           // the platform the scope is from, "" when it was added by hand
+	readAt    time.Time        // when the scope was read there, zero when it never was
+	seenBy    []string         // the accounts that see the program there
+	pages     map[string]bool  // hosts of which the program excludes a page only
+	wrong     map[string]bool  // domains the catalog made of "api-*.acme.com"
+	gone      map[string]int64 // what the platform removed, and when
+	policy    string           // the policy's text
+	userAgent string           // the platform's own field for it
 }
 
 var errHuntNoProgram = errors.New("program not found")
@@ -113,6 +128,22 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		}
 	}
 	p.Inactive = id.inactive(state)
+	own, byHand := id.own(), huntHasFold(id.platforms, importedPlatform)
+	var err error
+	if p.gone, err = db.RemovedProgramAssets(own, id.Handle); err != nil {
+		return nil, err
+	}
+	fromPlatform := func(list []db.ProgramScopeAsset) {
+		for _, a := range list {
+			if a.Platform != own {
+				continue
+			}
+			p.source, p.seenBy = own, a.Accounts
+			if at := time.Unix(a.LastSeenAt, 0); p.readAt.IsZero() || at.Before(p.readAt) {
+				p.readAt = at
+			}
+		}
+	}
 
 	seenIn, seenOut := map[string]bool{}, map[string]bool{}
 	add := func(list *[]db.ProgramScopeAsset, seen map[string]bool, a db.ProgramScopeAsset) {
@@ -131,6 +162,7 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		}
 		out = append(out, list...)
 	}
+	fromPlatform(out)
 	p.pages = map[string]bool{}
 	for _, a := range out {
 		if _, path, _, _ := huntAssetHost(a.Asset); path != "" && huntAssetIsWeb(a) {
@@ -155,13 +187,18 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 			continue
 		}
 		listed = true
+		if r.Source == own {
+			p.source = own
+		}
+		byHand = byHand || strings.HasPrefix(r.Source, db.ManualCatalogSource)
 		p.Name, p.URL = firstNonEmptyStr(p.Name, r.Company), firstNonEmptyStr(p.URL, r.URL)
 		doms, err := db.CatalogDomainsOf(r.ID)
 		if err != nil {
 			return nil, err
 		}
 		for _, d := range doms {
-			a := db.ProgramScopeAsset{Platform: plat, Handle: r.Handle, Asset: d.Domain, AssetType: "url", TypeClass: db.ProgramAssetWeb, InScope: d.InScope}
+			a := db.ProgramScopeAsset{Platform: r.Source, Handle: r.Handle, Asset: d.Domain, AssetType: "url", TypeClass: db.ProgramAssetWeb,
+				InScope: d.InScope, LastSeenAt: r.Changed}
 			if d.InScope {
 				catalogIn = append(catalogIn, a)
 			} else if !p.pages[huntPageKey(r.Source, a)] {
@@ -176,6 +213,10 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 			return nil, err
 		}
 		in = append(in, list...)
+	}
+	fromPlatform(in)
+	if listed && !byHand {
+		p.source = own
 	}
 	p.wrong = map[string]bool{}
 	for _, a := range in {
@@ -196,7 +237,7 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 	// The public catalog only fills in for a program the inventory lacks.
 	if len(p.In) == 0 {
 		for _, a := range catalogIn {
-			if !seenOut[db.ProgramScopeAssetKey(a)] {
+			if !p.miscopied(a) && !seenOut[db.ProgramScopeAssetKey(a)] {
 				add(&p.In, seenIn, a)
 			}
 		}
@@ -209,11 +250,15 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 	return p, nil
 }
 
-// miscopied tells a row of the inventory that is the catalog's copy ("manual:h1") of
-// an entry the program has in full, and says something else than that entry. The
-// catalog knows hosts only: a page that is excluded became its whole host, and
-// "api-*.acme.com" once became "*.api-acme.com", which is somebody else's domain.
+// miscopied tells a row of a copy that says something else than the program does: an
+// asset the platform has removed since the copy was made, or an entry of the
+// catalog's copy ("manual:h1") that the program has in full. The catalog knows hosts
+// only: a page that is excluded became its whole host, and "api-*.acme.com" once
+// became "*.api-acme.com", which is somebody else's domain.
 func (p *huntProgram) miscopied(a db.ProgramScopeAsset) bool {
+	if removedSince(p.gone, a) {
+		return true
+	}
 	if !strings.Contains(a.Platform, ":") {
 		return false
 	}
@@ -222,6 +267,13 @@ func (p *huntProgram) miscopied(a db.ProgramScopeAsset) bool {
 	}
 	_, path, _, _ := huntAssetHost(a.Asset)
 	return path == "" && p.pages[huntPageKey(a.Platform, a)]
+}
+
+// removedSince tells an in-scope entry of a copy made by hand that its platform has
+// removed after the copy was made. gone is what the platform removed.
+func removedSince(gone map[string]int64, a db.ProgramScopeAsset) bool {
+	at, removed := gone[db.ProgramScopeAssetKey(a)]
+	return removed && a.InScope && strings.HasPrefix(a.Platform, importedPlatform) && a.LastSeenAt <= at
 }
 
 func huntPageKey(source string, a db.ProgramScopeAsset) string {
