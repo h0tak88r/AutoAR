@@ -79,6 +79,11 @@ started. In a member's hunt, without a token, and when the plan's limit is reach
 too. The worker model uses the keys on the same page, in this order: OpenRouter, CommandCode, OpenCode Zen, DeepSeek.
 A key that is missing or failing is skipped, so save at least one.
 
+A provider without credit, or one that refuses the key, is left alone for 30 minutes and then tried again; after a rate
+limit for as long as it asks. AutoAR tells you once, in the bell and on the monitoring channel, which provider it is, what
+the hunts go on with and what to do, and again when no model answers and the hunts wait. **Settings ▸ AI Providers** marks
+the provider until it answers. After you added credit, press **Test** there: the hunts then use it at once.
+
 An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models**. Any name that does not start with
 `claude-` runs DeepSeek V4.1 Flash. The hunt pages show the model that really answered.
 
@@ -240,7 +245,7 @@ A hunt ends or pauses by itself, and its activity says why. AutoAR also tells yo
 | The goals are reached, or the time limit is over | ends |
 | The planner has no more checks to add, or the last 40 checks brought nothing new | ends |
 | 1000 checks in one run | ends; resume it for another 1000 |
-| No model answers (an error, a usage limit) | waits 1, 5, 15, then 30 minutes between tries and goes on when one answers; pauses after 24 hours |
+| No model answers (an error, a usage limit) | waits 1, 5, 15, then 30 minutes between tries and goes on when one answers, or at once when you resume it; pauses after 24 hours |
 | The planner model refuses the hunt, or gives nothing usable three times | pauses |
 | Only checks and approvals that need you are left, or nothing moved for 24 hours | pauses |
 
@@ -307,6 +312,6 @@ untouched ones follow the new version.
 | `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |
 | `password authentication failed` or `permission denied to create database` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |
 | `agent isolation self-test failed` | The line names what an agent could reach. Often Postgres accepts connections without a password (`trust`): change it to `scram-sha-256` |
-| Hunts start, but nothing happens | No model answers: check the keys in **Settings ▸ AI Providers** |
+| Hunts start, but nothing happens | No model answers. The line above the hunts says why: correct it in **Settings ▸ AI Providers** and press **Test** |
 | `Callbacks are unavailable` in a hunt's activity | The rest of the line says why. Usually `AUTOAR_PUBLIC_URL` is missing, or holds a private address |
 | `abnormal exit (code=137)` under load | The engine ran out of memory: raise `AUTOAR_HUNT_MEMORY` or use fewer workers |

@@ -30,6 +30,8 @@ type rig struct {
 	hits     []string // provider ids, in call order
 	bodies   map[string]string
 	notices  []string
+	told     []string // keys of outages, "+" and the provider when it answers again
+	tooSoon  atomic.Bool
 	usage    chan brain.Usage
 }
 
@@ -83,6 +85,21 @@ func newRig(t *testing.T, handlers map[string]http.HandlerFunc) *rig {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.notices = append(r.notices, title+" | "+body)
+	}
+	r.Tell = func(key, title, body string) bool {
+		if r.tooSoon.Load() {
+			return false
+		}
+		r.Notify(title, body)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.told = append(r.told, key)
+		return true
+	}
+	r.Recovered = func(id string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.told = append(r.told, "+"+id)
 	}
 	brain.SetUsageSink(func(u brain.Usage) { r.usage <- u })
 	t.Cleanup(func() { brain.SetUsageSink(func(brain.Usage) {}) })
@@ -283,6 +300,7 @@ func TestWorkerMovesOnForEveryProviderFault(t *testing.T) {
 		"unknown model":   status(400, `{"error":{"message":"Model deepseek-x does not exist"}}`),
 		"error in 200":    status(200, `{"error":{"code":502,"message":"upstream down"}}`),
 		"no choices":      status(200, `{"choices":[]}`),
+		"stopped halfway": status(200, `{"choices":[{"message":{"content":"par"},"finish_reason":"aborted"}]}`),
 		"not JSON":        status(200, `<html>`),
 		"closed":          func(w http.ResponseWriter, _ *http.Request) { panic(http.ErrAbortHandler) },
 		"first-byte wait": func(w http.ResponseWriter, q *http.Request) { <-q.Context().Done() },
@@ -314,16 +332,28 @@ func TestPauseLengths(t *testing.T) {
 		body   string
 		retry  string
 		want   time.Duration
+		kind   string
 	}{
-		{401, "", "", pauseAccount}, {402, "", "", pauseAccount}, {403, "", "", pauseRefused}, {500, "", "", pauseTransient},
-		{429, `{"error":"slow down"}`, "", pauseTransient}, {429, `{"error":"slow down"}`, "90", 90 * time.Second},
-		{429, `{"error":"x"}`, "999999", maxPause}, {429, `{"error":"Insufficient balance"}`, "", pauseAccount},
+		{401, "", "", pauseAccount, BadKey}, {402, "", "", pauseAccount, NoCredit}, {500, "", "", pauseTransient, Down},
+		{403, `{"error":"Your input was flagged"}`, "", pauseRefused, Down}, {403, `{"error":"Key limit exceeded"}`, "", pauseRefused, BadKey},
+		{429, `{"error":"slow down"}`, "", pauseTransient, Limited}, {429, `{"error":"slow down"}`, "90", 90 * time.Second, Limited},
+		{429, `{"error":"slow down"}`, time.Now().Add(5 * time.Minute).UTC().Format(http.TimeFormat), 5 * time.Minute, Limited},
+		{429, `{"error":"x"}`, "999999", maxPause, Limited}, {503, "", "3", 3 * time.Second, Down},
+		// An empty account, whatever the status, is not a rate limit, and the other way round.
+		{429, `{"error":{"message":"You have insufficient credits"}}`, "60", pauseAccount, NoCredit},
+		{429, `{"error":"Rate limit reached. Ask for more at https://api.example.com/billing"}`, "7", 7 * time.Second, Limited},
+		{402, `{"error":"Insufficient credits for the calls in flight"}`, "5", 5 * time.Second, Limited},
+		{401, `{"type":"error","error":{"type":"CreditsError","message":"Insufficient balance. Manage your billing here: https://zen.example.com/billing"}}`, "", pauseAccount, NoCredit},
+		{401, `{"type":"error","error":{"type":"ModelError","message":"Model deepseek-x is not supported"}}`, "", pauseRefused, Down},
 	} {
 		h := http.Header{}
 		h.Set("Retry-After", c.retry)
 		f, ok := statusFailure(p, c.status, []byte(c.body), h).(*failure)
-		if !ok || f.pause != c.want {
-			t.Errorf("%d %s %s: %+v, want %s", c.status, c.body, c.retry, f, c.want)
+		if !ok || f.pause.Round(2*time.Second) != c.want.Round(2*time.Second) || f.kind != c.kind {
+			t.Errorf("%d %s %s: %+v, want %s %s", c.status, c.body, c.retry, f, c.kind, c.want)
+		}
+		if ok && (c.kind == NoCredit) != strings.Contains(f.reason, "insufficient balance") || ok && (c.kind == BadKey) != strings.Contains(f.reason, "key rejected") && c.status == 401 {
+			t.Errorf("%d %s: reason %q", c.status, c.body, f.reason)
 		}
 	}
 }
@@ -334,13 +364,13 @@ func TestLaterFailureKeepsTheLongerPause(t *testing.T) {
 	g := New()
 	now := time.Now()
 	g.now = func() time.Time { return now }
-	g.pauseFor("deepseek", "k", "rate limited", 10*time.Minute)
-	g.pauseFor("deepseek", "k", "connection failed", pauseTransient)
+	g.pauseFor("deepseek", "k", &failure{"rate limited", 10 * time.Minute, Limited})
+	g.pauseFor("deepseek", "k", passing("connection failed"))
 	now = now.Add(5 * time.Minute)
 	if p, ok := g.pausedNow("deepseek", "k"); !ok || p.reason != "rate limited" {
 		t.Errorf("after five of ten minutes: paused %v, %q", ok, p.reason)
 	}
-	g.pauseFor("deepseek", "new", "connection failed", pauseTransient) // a new key starts afresh
+	g.pauseFor("deepseek", "new", passing("connection failed")) // a new key starts afresh
 	if p, _ := g.pausedNow("deepseek", "new"); p.reason != "connection failed" {
 		t.Errorf("new key: %q", p.reason)
 	}
@@ -397,25 +427,91 @@ func TestRateLimitOfAMinuteIsWaitedOut(t *testing.T) {
 func TestShortCooldownIsWaitedOut(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply), "opencode": status(200, okReply)})
 	r.waitOut = time.Second
-	r.pauseFor("commandcode", "secret-commandcode", "HTTP 401", time.Hour)
-	r.pauseFor("opencode", "secret-opencode", "HTTP 500", 200*time.Millisecond)
+	r.pauseFor("commandcode", "secret-commandcode", &failure{"HTTP 401", time.Hour, BadKey})
+	r.pauseFor("opencode", "secret-opencode", &failure{"HTTP 500", 200 * time.Millisecond, Down})
 	if a := r.post(t, "member", workerReq); a.status != 200 || r.calls() != "opencode" {
 		t.Fatalf("answer = %+v, calls %s", a, r.calls())
 	}
-	r.pauseFor("opencode", "secret-opencode", "HTTP 429", time.Minute)
+	r.pauseFor("opencode", "secret-opencode", &failure{"HTTP 429", time.Minute, Limited})
 	if a := r.post(t, "member", workerReq); a.status != 503 {
 		t.Fatalf("a long cooldown is not waited for: %+v", a)
 	}
 }
 
-func TestBadRequestIsNotRetriedElsewhere(t *testing.T) {
+// Providers differ in what they refuse, so the next one is asked. When nobody
+// takes the request, the engine must read why: it shortens one that is too long.
+func TestRefusedRequestGoesToTheNextProvider(t *testing.T) {
+	tooLong := status(400, `{"error":{"message":"maximum context length is 131072 tokens"}}`)
 	r := newRig(t, map[string]http.HandlerFunc{
-		"commandcode": status(400, `{"error":{"message":"maximum context length is 1000000 tokens"}}`),
+		"openrouter":  status(422, `{"error":{"message":"Invalid schema for function 'scan'"}}`),
+		"commandcode": tooLong,
 		"opencode":    status(200, okReply),
 	})
+	for range 2 { // the refusal is about this request: the provider is asked again with the next
+		if a := r.post(t, "member", workerReq); a.status != 200 || a.header.Get(HeaderServedBy) != "opencode/deepseek-v4.1-flash" {
+			t.Fatalf("answer = %+v", a)
+		}
+	}
+	if r.calls() != "openrouter,commandcode,opencode,openrouter,commandcode,opencode" {
+		t.Fatalf("calls = %s", r.calls())
+	}
+	r = newRig(t, map[string]http.HandlerFunc{"commandcode": tooLong, "opencode": status(402, `{}`), "deepseek": tooLong})
 	a := r.post(t, "member", workerReq)
-	if a.status != 400 || !strings.Contains(a.body, "maximum context length") || r.calls() != "commandcode" {
+	if a.status != 400 || strings.Count(a.body, "maximum context length") != 2 || r.calls() != "commandcode,opencode,deepseek" {
 		t.Fatalf("answer = %+v, calls %s", a, r.calls())
+	}
+}
+
+// The context moves to a provider in thinking mode that wants the reasoning of
+// every earlier answer back; Claude's answers have none.
+func TestMissingReasoningIsFilledIn(t *testing.T) {
+	type message struct {
+		Role      string
+		Content   string
+		Reasoning *string    `json:"reasoning_content"`
+		ToolCalls []toolCall `json:"tool_calls"`
+		CallID    string     `json:"tool_call_id"`
+	}
+	read := func(raw string) []message {
+		var b struct{ Messages []message }
+		if err := json.Unmarshal([]byte(raw), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b.Messages
+	}
+	var r *rig
+	r = newRig(t, map[string]http.HandlerFunc{
+		"opencode": status(402, `{}`),
+		"deepseek": func(w http.ResponseWriter, q *http.Request) {
+			for _, m := range read(r.bodies["deepseek"]) {
+				if m.Role == "assistant" && (m.Reasoning == nil || *m.Reasoning == "") {
+					status(400, "{\"error\":{\"message\":\"The `reasoning_content` in the thinking mode must be passed back to the API.\"}}")(w, q)
+					return
+				}
+			}
+			status(200, okReply)(w, q)
+		},
+	})
+	body := `{"model":"deepseek-v4.1-flash","messages":[{"role":"system","content":"s <b>"},{"role":"user","content":"u"},` +
+		`{"role":"assistant","content":"plan","tool_calls":[{"id":"call_0123456789abcdef01234567","type":"function","function":{"name":"scan","arguments":"{\"host\":1}"}}]},` +
+		`{"role":"tool","tool_call_id":"call_0123456789abcdef01234567","content":"open"},{"role":"assistant","content":"more","reasoning_content":"I think"}]}`
+	for range 2 {
+		if a := r.post(t, "member", body); a.status != 200 {
+			t.Fatalf("answer = %+v", a)
+		}
+	}
+	if r.calls() != "opencode,deepseek,deepseek,deepseek" {
+		t.Fatalf("calls = %s, want it remembered", r.calls())
+	}
+	sent, was := read(r.bodies["deepseek"]), read(body)
+	if len(sent) != len(was) || *sent[4].Reasoning != "I think" || sent[2].Reasoning == nil || sent[0].Reasoning != nil || sent[3].Reasoning != nil {
+		t.Fatalf("sent = %s", r.bodies["deepseek"])
+	}
+	if sent[2].ToolCalls[0] != was[2].ToolCalls[0] || sent[3].CallID != was[3].CallID || sent[0].Content != "s <b>" {
+		t.Fatalf("the rest of the conversation changed: %s", r.bodies["deepseek"])
+	}
+	if strings.Contains(r.bodies["opencode"], "not kept") {
+		t.Fatal("a provider that did not ask for it got it too")
 	}
 }
 
@@ -457,9 +553,13 @@ func TestWorkerStreams(t *testing.T) {
 // would take a clean end for a complete answer.
 func TestStreamBrokenHalfwayIsCut(t *testing.T) {
 	first := `data: {"choices":[{"index":0,"delta":{"content":"par"}}]}`
+	call := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"scan","arguments":"{}"}}]}}]}`
 	for name, h := range map[string]http.HandlerFunc{
-		"early end":   sse(first),
-		"error event": sse(first, `data: {"error":{"message":"overloaded secret-commandcode"}}`),
+		"early end": sse(first),
+		// The engine would run the call, forget it with the answer and run it again.
+		"after a call":  sse(first, call, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"scan","arguments":"{\"ho"}}]}}]}`),
+		"model stopped": sse(first, call, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"insufficient_system_resource"}]}`, "data: [DONE]"),
+		"error event":   sse(first, `data: {"error":{"message":"overloaded secret-commandcode"}}`),
 		"silence": func(w http.ResponseWriter, q *http.Request) {
 			sse(first)(w, q)
 			<-q.Context().Done()
@@ -469,8 +569,8 @@ func TestStreamBrokenHalfwayIsCut(t *testing.T) {
 			r := newRig(t, map[string]http.HandlerFunc{"commandcode": h, "opencode": okStream})
 			r.idle = 200 * time.Millisecond
 			a := r.post(t, "member", workerStreamReq)
-			if a.err == nil || a.done || a.text != "par" || r.calls() != "commandcode" {
-				t.Fatalf("answer = %+v, calls %s; want a cut stream and no second provider", a, r.calls())
+			if a.err == nil || a.done || a.text != "par" || len(a.calls) != 0 || r.calls() != "commandcode" {
+				t.Fatalf("answer = %+v, calls %s; want a cut stream without tool calls and no second provider", a, r.calls())
 			}
 			if !strings.Contains(a.body, "failed during its answer") || strings.Contains(a.body, "secret-") {
 				t.Fatalf("body = %s", a.body)
@@ -979,8 +1079,8 @@ func TestPlanLimitIsRemembered(t *testing.T) {
 			if runs(t, dir) != 2 {
 				t.Fatal("the plan is not used again after the reset")
 			}
-			if got := len(r.noticeList()); (name == "no time") != (got == 1) {
-				t.Fatalf("%d notices, want one an hour at most", got)
+			if got := len(r.noticeList()); got != 1 {
+				t.Fatalf("%d notices, want one until the plan answers again", got)
 			}
 		})
 	}

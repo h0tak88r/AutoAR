@@ -72,6 +72,33 @@ func (e *Engine) modelRetryAt(taskID string) time.Time {
 	return o.until
 }
 
+// endModelWait lets the checks of a hunt start again. What is known about single
+// checks stays.
+func (e *Engine) endModelWait(taskID string) {
+	if v, ok := e.outages.Load(taskID); ok {
+		o := v.(*huntOutage)
+		o.mu.Lock()
+		o.since, o.until, o.step = time.Time{}, time.Time{}, 0
+		o.mu.Unlock()
+	}
+}
+
+// modelsBack lets a hunt that waits for a model go on now and not after the rest of
+// its wait. It reports whether the hunt waited for one.
+func (e *Engine) modelsBack(ctx context.Context, t *Task) bool {
+	if t.Store == nil || e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return false
+	}
+	if !e.modelHeld(t.ID) {
+		p, err := t.Store.PlanningProgress(ctx)
+		if err != nil || p.State != "retrying" || strings.Contains(p.Reason, "terminal=completed") {
+			return false // a planner that only stays silent does not wait for a model
+		}
+	}
+	e.ResumePlanning(t)
+	return true
+}
+
 func (e *Engine) modelAnswered(taskID string) {
 	if v, ok := e.outages.Load(taskID); ok {
 		o := v.(*huntOutage)

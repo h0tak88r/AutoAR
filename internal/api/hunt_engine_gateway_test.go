@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -105,6 +106,121 @@ func TestHuntModelNotificationOncePerHour(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].Kind != huntModelNotifKind {
 		t.Fatalf("notifications = %+v, %v", list, err)
 	}
+}
+
+// Nothing answers: the team hears of it once, also after a restart, and sees it on
+// the hunts page and in Settings. A provider that works again ends it and wakes the
+// hunts.
+func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
+	srv, token, ran := huntGateway(t, `echo '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your session limit"}'; exit 1`)
+	engine := newFakeEngine(t)
+	sent, old := make(chan string, 10), huntNotifyChannel
+	huntNotifyChannel = func(m string) { sent <- m }
+	t.Cleanup(func() { huntNotifyChannel = old })
+	call := func() {
+		t.Helper()
+		if code, body := huntCall(t, srv, "POST", "/chat/completions", "Bearer "+token, "admin", huntChat); code != 503 {
+			t.Fatalf("answer = %d %s", code, body)
+		}
+	}
+	told := func(want bool) {
+		t.Helper()
+		select {
+		case m := <-sent:
+			if !want || !strings.Contains(m, "The hunts wait: no AI model answers") || !strings.Contains(m, "Settings, AI Providers") {
+				t.Fatalf("told = %q, want one %v", m, want)
+			}
+		case <-time.After(map[bool]time.Duration{true: 5 * time.Second, false: 100 * time.Millisecond}[want]):
+			if want {
+				t.Fatal("nobody was told")
+			}
+		}
+	}
+	call()
+	told(true)
+	call()
+	registerHuntGatewayRoutes(gin.New()) // AutoAR starts again
+	gw := huntLLM.Load()
+	call()
+	if !gw.Tell("workers/out", "again", "again") {
+		t.Fatal("a known outage counts as told")
+	}
+	told(false)
+	list, _, err := db.ListNotifications(50)
+	if err != nil || len(list) != 1 || list[0].Kind != huntModelNotifKind || list[0].Link != "/settings" {
+		t.Fatalf("notifications = %+v, %v", list, err)
+	}
+
+	r := gin.New()
+	registerHuntGatewayRoutes(r)
+	r.GET("/api/ai/providers", apiAIProviders)
+	r.POST("/api/ai/test", apiAITest)
+	srv.Config.Handler = r
+	call()
+	gw = huntLLM.Load()
+	outage := func() *huntllm.Outage {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/ai/providers", nil))
+		var got struct{ Providers []aiProviderView }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range got.Providers {
+			if p.ID == brain.ClaudeCodeID {
+				return p.HuntOutage
+			}
+		}
+		t.Fatal("no Claude row")
+		return nil
+	}
+	if o := outage(); o == nil || o.Kind != huntllm.Limited || !strings.Contains(o.Reason, "usage limit") {
+		t.Fatalf("outage = %+v", o)
+	}
+	huntStatusReset()
+	if m := huntEngineStatus().Models; !strings.HasPrefix(m, "No AI model answers, so the hunts wait.") {
+		t.Fatalf("status = %q", m)
+	}
+
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ran), "claude"), []byte("#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"pong\"}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	test := httptest.NewRequest(http.MethodPost, "/api/ai/test", strings.NewReader(`{"provider":"claudecode"}`))
+	r.ServeHTTP(w, test.WithContext(brain.WithAdmin(test.Context())))
+	if !strings.Contains(w.Body.String(), `"ok":true`) || outage() != nil {
+		t.Fatalf("test = %s, outage %+v", w.Body, outage())
+	}
+	gw.Retry("deepseek")
+	huntStatusReset()
+	if m := huntEngineStatus().Models; m != "" {
+		t.Fatalf("status = %q", m)
+	}
+	woken := func() int {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return engine.hits["POST /api/autoar/models-back"]
+	}
+	for end := time.Now().Add(5 * time.Second); woken() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the hunts still wait")
+		}
+	}
+
+	// The next one is news, but not a few minutes later.
+	if gw.Tell("workers/out", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+		t.Fatal("told again at once")
+	}
+	told(false)
+	if err := db.SetSetting(huntOutagesKey, `{"workers/out":{"at":1,"over":true},"opencode/credit":{"at":1,"over":false}}`); err != nil {
+		t.Fatal(err)
+	}
+	huntModelBack("deepseek")
+	if !gw.Tell("opencode/credit", "x", "x") || !gw.Tell("workers/out", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+		t.Fatal("not told")
+	}
+	told(true)
+	told(false)
 }
 
 func TestHuntModelSettings(t *testing.T) {

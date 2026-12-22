@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,51 @@ func TestModelOutageHoldsTheHunt(t *testing.T) {
 	e.outage("1").ok = now.Add(48 * time.Hour)
 	if again, _, _ = e.modelFailed("1", 10, now.Add(49*time.Hour)); again {
 		t.Fatal("a check only it fails on is tried for ever")
+	}
+}
+
+// A model answers again: the hunts that wait for one go on at once and no other is
+// disturbed. A hunt that a person resumes goes on at once too.
+func TestModelsBackEndsTheWait(t *testing.T) {
+	e, held, _ := endTestHunt(t)
+	planning, _ := resumeTestTask(t, e.m)
+	silent, _ := resumeTestTask(t, e.m)
+	paused, _ := resumeTestTask(t, e.m)
+	e.modelFailed(held.ID, 1, time.Now())
+	e.modelFailed(paused.ID, 1, time.Now())
+	e.paused.Store(paused.ID, true)
+	plan := func(task *Task, reason string) {
+		t.Helper()
+		if _, err := e.m.pg.Exec(`INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at) VALUES($1,'retrying',$2,'f',5,now()+interval '30 minutes')`, task.ExpID, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan(planning, planStalled+"open_goals=1 ready=0 running=0; terminal=model_error")
+	plan(silent, planStalled+"open_goals=1 ready=0 running=0; terminal=completed")
+	state := func(task *Task) string {
+		p, err := task.Store.PlanningProgress(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.State
+	}
+
+	rec := httptest.NewRecorder()
+	(&Server{m: e.m, engine: e}).autoarModelsBack(rec, httptest.NewRequest("POST", "/api/autoar/models-back", nil))
+	if rec.Code != 200 || e.modelHeld(held.ID) || state(planning) != "" {
+		t.Fatalf("still waits: %s, held %v, planner %q", rec.Body, e.modelHeld(held.ID), state(planning))
+	}
+	if state(silent) != "retrying" || !e.modelHeld(paused.ID) {
+		t.Fatalf("disturbed: planner %q, paused hunt held %v", state(silent), e.modelHeld(paused.ID))
+	}
+	// Going on does not forget which check failed.
+	if _, seen := e.outage(held.ID).first[1]; !seen {
+		t.Fatal("a check only it fails on starts from nothing")
+	}
+	e.Resume(paused)
+	e.ResumePlanning(paused)
+	if e.modelHeld(paused.ID) {
+		t.Fatal("a resumed hunt still waits")
 	}
 }
 

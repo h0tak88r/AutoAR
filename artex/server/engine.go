@@ -489,6 +489,7 @@ func (e *Engine) ResumePlanning(t *Task) {
 		return
 	}
 	if t.Store != nil {
+		e.endModelWait(t.ID)
 		// A round still running can save its failure after this reset; it
 		// sees the counter change and clears the state again (plannerLoop).
 		t.planResets.Add(1)

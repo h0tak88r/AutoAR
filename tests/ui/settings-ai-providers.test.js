@@ -22,7 +22,8 @@ const providers = {
   ],
   providers: [
     { id: 'deepseek', name: 'DeepSeek', key_set: true, model: 'deepseek-chat', default_model: 'deepseek-chat', active: true, default_choice: true },
-    { id: 'openrouter', name: 'OpenRouter', key_set: true, model: 'm', default_model: 'm', fallback: true },
+    { id: 'openrouter', name: 'OpenRouter', key_set: true, model: 'm', default_model: 'm', fallback: true,
+      hunt_outage: { kind: 'credit', reason: 'HTTP 402: "empty" <b>', until: '2020-01-01T00:00:00Z' } },
     { id: 'claudecode', name: 'Claude Code (your plan, admin only)', key_set: false, model: 'opus', default_model: 'opus',
       key_url: 'https://code.claude.com/docs/en/authentication#generate-a-long-lived-token', admin_only: true },
   ],
@@ -58,6 +59,14 @@ test('Claude Code is never offered as the active provider or a fallback', async 
   const ids = html.match(/IDs: ([\s\S]*?)<\/span>/);
   assert.ok(ids, 'fallback ID hint rendered');
   assert.doesNotMatch(ids[1], /claudecode/);
+});
+
+test('a provider that hunts leave alone says why, until a test succeeds', async () => {
+  const html = await renderPanel();
+  const tags = html.match(/<span [^>]*id="ai-out-[^>]*>[^<]*<\/span>/g) || [];
+  assert.equal(tags.length, 1);
+  assert.match(tags[0], /id="ai-out-openrouter" title="HTTP 402: &quot;empty&quot; &lt;b&gt;\. Hunts try it again with the next call, or at once after a successful Test\.">no credit</);
+  assert.match(source, /if \(res && res\.ok\) \{\s*document\.getElementById\(`ai-out-\$\{id\}`\)\?\.remove\(\)/);
 });
 
 test('the Claude Code row takes a setup-token token and says it is admin only', async () => {

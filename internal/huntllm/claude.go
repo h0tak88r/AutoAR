@@ -37,12 +37,19 @@ func (g *Gateway) claudeBlocked(model string) string {
 	case err != nil:
 		return "the claude program is not installed"
 	}
+	_, off := g.claudePaused(model)
+	return off.reason
+}
+
+// claudePaused returns the pause of the plan, or of this model on it, and its id;
+// "" is none.
+func (g *Gateway) claudePaused(model string) (string, pause) {
 	for _, id := range []string{brain.ClaudeCodeID, brain.ClaudeCodeID + "/" + model} {
 		if off, yes := g.pausedNow(id, g.claudeKey()); yes {
-			return off.reason
+			return id, off
 		}
 	}
-	return ""
+	return "", pause{}
 }
 
 // claude answers with the admin's plan. It returns ("", nil) when the answer was
@@ -122,11 +129,11 @@ func (g *Gateway) claudeFailed(model string, err error) string {
 			}
 		}
 		why := what + " until " + g.now().Add(d).UTC().Format("2 Jan 15:04 UTC")
-		g.pauseFor(id, g.claudeKey(), why, d)
+		g.pauseFor(id, g.claudeKey(), &failure{why, d, Limited})
 		return why
 	case ce.Auth:
 		why := "the Claude token was not accepted"
-		g.pauseFor(brain.ClaudeCodeID, g.claudeKey(), why, pauseToken)
+		g.pauseFor(brain.ClaudeCodeID, g.claudeKey(), &failure{why, pauseToken, BadKey})
 		return why
 	case ce.Refused:
 		return "Claude declined the request"
