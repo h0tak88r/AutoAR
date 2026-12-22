@@ -363,7 +363,6 @@ func runTriageJob(j triageJob) (sum triage.Summary) {
 	sum.Ingested, sum.NewFindings = len(findings), created
 	// Race-pass hits go to the agent once this job (and its AI review, whose
 	// verdict the agent reads) is done.
-	defer raceAutoValidateFn(j.ScanID)
 	// AI is only set by callers that checked a provider is configured.
 	if !j.AI || len(findings) == 0 {
 		log.Printf("[findings] %s (%s): ingested=%d new=%d (no AI review)", j.ScanID, j.Reason, sum.Ingested, sum.NewFindings)

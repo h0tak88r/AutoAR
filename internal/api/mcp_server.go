@@ -300,11 +300,10 @@ var mcpTools = []mcpTool{
 			"notes":      strProp("free note"),
 		})},
 	{Name: "review_findings",
-		Description: "Have the AI look at findings, sync platform reports, or list submissions. action=ai: the quick model review of ONE finding now (id; uses one unit of the daily budget). action=agent: the tool-backed agent validation of one or many (ids, max 25). action=sync: pull submitted reports from all configured H1/YWH accounts and import them as findings (no args needed). action=submissions: list tracked platform submissions (optional platform, status filters; members do not see bounty amounts).",
+		Description: "Have the AI look at findings, sync platform reports, or list submissions. action=ai: the quick model review of ONE finding now (id; uses one unit of the daily budget). action=sync: pull submitted reports from all configured H1/YWH accounts and import them as findings (no args needed). action=submissions: list tracked platform submissions (optional platform, status filters; members do not see bounty amounts).",
 		InputSchema: obj(map[string]any{
-			"action":   strProp("ai | agent | sync | submissions"),
+			"action":   strProp("ai | sync | submissions"),
 			"id":       intProp("finding id (action=ai)"),
-			"ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids (action=agent, max 25)"},
 			"platform": strProp("h1 | bc | ywh filter (action=submissions)"),
 			"status":   strProp("status filter (action=submissions)"),
 		}, "action")},
@@ -601,7 +600,7 @@ var mcpAliases = map[string]map[string]string{
 		"takeover": "takeover_fingerprints", "keyhack": "keyhack_search",
 	},
 	"review_findings": {
-		"ai": "ai_review_finding", "agent": "validate_findings", "sync": "sync_platform_reports",
+		"ai": "ai_review_finding", "sync": "sync_platform_reports",
 		"submissions": "list_submissions",
 	},
 	"money": {
@@ -697,7 +696,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		attachValidations(rows...)
 		attachProgramURLs(rows...)
 		return mcpText(fmt.Sprintf("%d finding(s) (total %d):\n%s", len(rows), total, mcpJSON(rows)))
 
@@ -706,7 +704,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		attachValidations(f)
 		attachProgramURLs(f)
 		return mcpText(mcpJSON(f))
 	case "retest_finding":
@@ -731,28 +728,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(map[string]any{"config": loadAutopilotConfig(), "runs": runs}))
 	case "rescan_digest_status":
 		return mcpText(mcpJSON(rescanDigestStatus()))
-	case "validate_findings":
-		var ids []int64
-		if raw, ok := args["ids"].([]any); ok {
-			for _, x := range raw {
-				if n, ok := x.(float64); ok && n > 0 {
-					ids = append(ids, int64(n))
-				}
-			}
-		}
-		if len(ids) == 0 || len(ids) > findingValidateMaxBatch {
-			return mcpErr(fmt.Errorf("ids: 1-%d finding ids", findingValidateMaxBatch))
-		}
-		if !brain.Available() {
-			return mcpErr(fmt.Errorf("no AI provider key configured"))
-		}
-		queued := 0
-		for _, id := range ids {
-			if f, err := db.GetFinding(id); err == nil && f != nil && enqueueFindingValidation(id) {
-				queued++
-			}
-		}
-		return mcpText(fmt.Sprintf("%d finding(s) queued for agent validation — results land on each finding (get_finding → validation)", queued))
 
 	case "create_finding":
 		f := &db.Finding{Title: getStr("title"), Platform: getStr("platform"), Severity: strings.ToLower(getStr("severity")),

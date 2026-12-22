@@ -53,7 +53,6 @@ func apiListFindings(c *gin.Context) {
 	if rows == nil {
 		rows = []*db.Finding{}
 	}
-	attachValidations(rows...)
 	attachProgramURLs(rows...)
 	attachCommentCounts(rows...)
 	attachCollabs(rows...)

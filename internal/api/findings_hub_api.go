@@ -35,11 +35,9 @@ func findingFromParam(c *gin.Context) (*db.Finding, bool) {
 	return f, true
 }
 
-// GET /api/findings/:id — one finding with evidence, the AI draft and the
-// agent validation.
+// GET /api/findings/:id — one finding with evidence and the AI draft.
 func apiGetFinding(c *gin.Context) {
 	if f, ok := findingFromParam(c); ok {
-		attachValidations(f)
 		attachProgramURLs(f)
 		attachCollabs(f)
 		c.JSON(http.StatusOK, gin.H{"finding": f})

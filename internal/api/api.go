@@ -715,7 +715,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)
 		apiGroup.POST("/credentials/h1-session/delete", requireAdmin(), apiDeleteH1Session)
 		apiGroup.POST("/findings/import-scan", apiFindingsImportScan)
-		apiGroup.POST("/findings/agent-validate", apiFindingsAgentValidate)
 		apiGroup.POST("/findings/bulk-delete", apiFindingsBulkDelete)
 		apiGroup.POST("/findings/bulk-add", apiFindingsBulkAdd)
 		// ── Money Management ──────────────────────────────────────────
@@ -923,7 +922,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
-		// AI finding validation & reporting
 		// AI triage of scan findings + Discord reporting (internal/triage).
 		registerTriageRoutes(apiGroup)
 
@@ -933,7 +931,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/ai/test", requireAdmin(), apiAITest)
 		apiGroup.GET("/ai/usage", requireAdmin(), apiAIUsage)
 
-		apiGroup.POST("/findings/validate", apiValidateFinding)
 		apiGroup.POST("/findings/report", apiReportFinding)
 		apiGroup.POST("/findings/report-batch", apiReportFindingsBatch)
 		// KeyHack templates

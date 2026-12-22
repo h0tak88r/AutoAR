@@ -243,9 +243,6 @@ func StartAPI() error {
 		// (disable: FINGERPRINT_BACKFILL=off).
 		api.StartFingerprintBackfill()
 
-		// Agent validations queued before a restart resume after boot.
-		api.StartFindingValidations()
-
 		// Findings without a program get one from the catalog (host, then
 		// its root domain), after boot and daily.
 		api.StartFindingProgramBackfill()

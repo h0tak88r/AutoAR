@@ -47,7 +47,7 @@ func TestValidateRunsToolLoop(t *testing.T) {
 		}
 		return brain.Reply{Text: `{"final":"{\"verdict\":\"likely\",\"confidence\":70,\"summary\":\"marker reflected\"}"}`}, nil
 	}
-	v, log, err := Validate("validate-test-1", "Validate finding #1.")
+	v, log, err := ValidateCtx(context.Background(), "validate-test-1", "Validate finding #1.")
 	if err != nil || v.Verdict != "likely" || v.Confidence != 70 || len(log) != 1 || log[0].Tool != "platform" {
 		t.Fatalf("v=%+v log=%+v err=%v", v, log, err)
 	}

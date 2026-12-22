@@ -72,10 +72,6 @@ type Finding struct {
 
 	AI *FindingAI `json:"ai,omitempty"` // nil = never reviewed by the AI
 
-	// Validation is the AI agent's tool-backed check (finding_validations),
-	// attached by the API layer; nil = never sent to the agent.
-	Validation *FindingValidation `json:"validation,omitempty"`
-
 	// CommentCount is the number of thread comments, attached by the API layer
 	// for the list badge; 0 when none or not attached.
 	CommentCount int `json:"comment_count,omitempty"`

@@ -144,7 +144,7 @@ func resolveScanTemplate(rec *db.ScanRecord) *scanTemplateInfo {
 		info.Note = "the template file is no longer on disk"
 	default:
 		// A bundled template referenced by id rather than path.
-		if _, p := templateByID(bundled, ref, ""); p != "" {
+		if p := templatePathByID(bundled, ref); p != "" {
 			if f, ok := readTemplateFile(p); ok {
 				info.Files = append(info.Files, f)
 			}

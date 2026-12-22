@@ -24,7 +24,6 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/pocday/:cve/approve"},
 		{"PUT", "/api/pocday/settings"},
 		{"POST", "/api/findings/sync-reports"},
-		{"POST", "/api/findings/agent-validate"},
 		{"POST", "/api/findings/bulk-delete"},
 		{"DELETE", "/api/findings/:id/comments/:cid"},
 		{"POST", "/api/tasks/:id/delete"},

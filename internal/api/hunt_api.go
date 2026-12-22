@@ -352,7 +352,6 @@ func apiHuntRunFindings(c *gin.Context) {
 		}
 		rows = append(rows, f)
 	}
-	attachValidations(rows...)
 	attachProgramURLs(rows...)
 	attachCommentCounts(rows...)
 	attachCollabs(rows...)
