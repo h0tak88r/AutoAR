@@ -35,7 +35,7 @@ Call the tools with ExecuteExtraTool, tool_name `mcp__browser__browser_<name>`. 
 
 ## Proving XSS
 Payload: `<img src=x onerror=alert(document.domain)>`, or whatever fits the place where it lands. Send a harmless marker first and look where it comes back.
-- Reflected: navigate to the URL with the payload. DOM: the same with the payload in `#`, the query or whatever source the script reads (location, name, referrer, postMessage).
+- Reflected: navigate to the URL with the payload. DOM: the same with the payload in `#`, the query or whatever source the script reads (location, name, referrer, postMessage). When only the part after `#` changes, the page does not load again and nothing runs: open `about:blank` in between.
 - Stored: save it as account A, in a place only your accounts see, then open the page that shows it as account B, or signed out. Remove it afterwards.
 - Then console_messages. **Proof: the `[alert]` line with the origin of the target, from a payload the page itself delivered.** An alert you started with evaluate, a payload that only stands in the HTML, or an origin of `null` or another host proves nothing.
 - Impact, once, with your own accounts: what the script reaches there. evaluate `() => document.cookie` shows whether the session cookie is readable. If not, show one action or private value of B that the payload itself reads with fetch on the same origin.

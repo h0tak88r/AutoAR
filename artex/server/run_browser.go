@@ -26,7 +26,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// The browser of one agent run, behind the scope guard: Playwright MCP with a
+// The browser of one agent run, for hunts and behind the scope guard: Playwright MCP with a
 // browser that belongs to the run alone. It starts with the first call, so a run
 // that opens no page costs no process, and ends with the run, after a call that
 // does not come back, or when it is not used for a while.
@@ -86,7 +86,7 @@ func nameSetOf(names ...string) map[string]bool {
 
 // usesRunBrowser reports whether m is the browser server and each run gets its own.
 func usesRunBrowser(m *db.MCPServer) bool {
-	return isSharedBrowserMCP(m) && !sandboxBlocksStdioMCP(m) && agent.NetworkGuarded()
+	return isSharedBrowserMCP(m) && !sandboxBlocksStdioMCP(m) && (agent.NetworkGuarded() || agent.HuntingRulesOn())
 }
 
 // browserPlaces holds one token per running browser.
@@ -236,7 +236,11 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 	}
 	late := callCtx.Err() != nil && ctx.Err() == nil
 	done()
-	if late {
+	if gone := !late && ctx.Err() == nil && (err != nil || res.IsError) && !p.answers(ctx); gone {
+		b.lost = "ended unexpectedly"
+		b.stop()
+		res, err = actool.Errorf("The browser ended unexpectedly, for example because the page used too much memory. The next call starts a new, empty one."), nil
+	} else if late {
 		b.lost = "did not answer and was closed"
 		b.stop()
 		res = actool.Errorf(fmt.Sprintf("The page did not answer within %.0f seconds, so its browser was closed. The next call starts a new, empty one. Do not open or run the same thing again.", browserCallLimit.Seconds()))
@@ -445,6 +449,14 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 		return nil, errors.New("the browser server offers no tool this engine knows")
 	}
 	return p, nil
+}
+
+// answers reports whether the browser server is still there.
+func (p *browserProc) answers(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := p.cl.Tools(ctx)
+	return err == nil
 }
 
 func hasBrowserFlag(args []string, flag string) bool {

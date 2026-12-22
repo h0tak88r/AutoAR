@@ -59,6 +59,12 @@ upstream v0.7.2.
   in a group of its own, and firewall rules in the container (`scopeguard/`, needs `NET_ADMIN`) send its TCP connections and
   DNS queries to the engine and reject the rest. The engine lets through the approved scope only (`server/scopeguard.go`),
   checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
-  tools and asset probes. A chat reaches only hosts approved in it. The shared browser is not used. No hunt starts without
+  tools and asset probes. A chat reaches only hosts approved in it. No hunt starts without
   the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too.
+- **Browser:** each run of a hunt gets a Playwright MCP and Chromium of its own instead of the shared browser
+  (`server/run_browser.go`). They start with the first call, in a second slot of the run's scope guard and a group of their
+  own, by which all their processes are found and ended. Tools that run code beside the page or touch files are withheld. A
+  page may load scripts, styles, fonts and images from public hosts out of scope (`scopeguard/parts.go`,
+  `traffic/page_part.go`), nothing else. The tools stay locked until an agent loads `skills/browser`; AutoAR switches the
+  server on and shows the skill to workers, the pentest agent and the retester once (`server/autoar_hunt_tools.go`).
 - **Updates:** the check for new ARTEX releases is always off.
