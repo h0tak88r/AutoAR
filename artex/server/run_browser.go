@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +26,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// The browser of one agent run, behind the scope guard: Playwright MCP with a
+// The browser of one agent run, for hunts and behind the scope guard: Playwright MCP with a
 // browser that belongs to the run alone. It starts with the first call, so a run
 // that opens no page costs no process, and ends with the run, after a call that
 // does not come back, or when it is not used for a while.
@@ -36,6 +37,8 @@ const (
 	defaultMaxBrowsers = 6
 	// browserMaxResult is what one call may cost the agent's context, in bytes.
 	browserMaxResult = 16000
+	// browserMaxView is the part of it for the page as it looks after an action.
+	browserMaxView = 6000
 	// browserTagBase is added to a counter for the supplementary group that marks
 	// the processes of one browser. No account has a group that high.
 	browserTagBase = 1 << 30
@@ -45,7 +48,7 @@ const (
 )
 
 var (
-	browserCallLimit  = 90 * time.Second
+	browserCallLimit  = 60 * time.Second
 	browserStartLimit = 45 * time.Second
 	browserWaitLimit  = 60 * time.Second // for a free place
 	browserIdleLimit  = 5 * time.Minute
@@ -66,6 +69,13 @@ var runBrowserTools = nameSetOf(
 // read, and words for a person who approves each click.
 var runBrowserDropped = []string{"filename", "element", "boxes", "modifiers", "doubleClick", "button"}
 
+// browserShowsPage are the tools whose answer ends with the page as it is now.
+// Playwright MCP itself writes that to a file, which the agent cannot read.
+var browserShowsPage = nameSetOf(
+	"browser_navigate", "browser_navigate_back", "browser_click", "browser_type", "browser_press_key",
+	"browser_select_option", "browser_handle_dialog", "browser_wait_for",
+)
+
 func nameSetOf(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -76,7 +86,7 @@ func nameSetOf(names ...string) map[string]bool {
 
 // usesRunBrowser reports whether m is the browser server and each run gets its own.
 func usesRunBrowser(m *db.MCPServer) bool {
-	return isSharedBrowserMCP(m) && !sandboxBlocksStdioMCP(m) && agent.NetworkGuarded()
+	return isSharedBrowserMCP(m) && !sandboxBlocksStdioMCP(m) && (agent.NetworkGuarded() || agent.HuntingRulesOn())
 }
 
 // browserPlaces holds one token per running browser.
@@ -188,6 +198,9 @@ func slimBrowserSchema(schema map[string]any) map[string]any {
 	return out
 }
 
+// browserConsoleFile is Playwright MCP's note on a file the agent cannot read.
+var browserConsoleFile = regexp.MustCompile(`(?m)(^### Events\n)?^- New console entries: .*\n?`)
+
 type runBrowserTool struct {
 	actool.CoreTool
 	b *runBrowser
@@ -214,9 +227,20 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 	p.idle.Stop()
 	callCtx, done := context.WithTimeout(ctx, browserCallLimit)
 	res, err := p.tools[name].Call(callCtx, in, tc)
+	prefix := mcp.ToolName(b.m.Name, "")
+	if snapshot := p.tools[prefix+"browser_snapshot"]; snapshot != nil && err == nil && !res.IsError && browserShowsPage[strings.TrimPrefix(name, prefix)] {
+		// It has nothing to show while a dialog is open; the answer says so already.
+		if page, err := snapshot.Call(callCtx, json.RawMessage("{}"), tc); err == nil && !page.IsError {
+			res.Content = actool.Text(joinView(resultText(res), resultText(page))).Content
+		}
+	}
 	late := callCtx.Err() != nil && ctx.Err() == nil
 	done()
-	if late {
+	if gone := !late && ctx.Err() == nil && (err != nil || res.IsError) && !p.answers(ctx); gone {
+		b.lost = "ended unexpectedly"
+		b.stop()
+		res, err = actool.Errorf("The browser ended unexpectedly, for example because the page used too much memory. The next call starts a new, empty one."), nil
+	} else if late {
 		b.lost = "did not answer and was closed"
 		b.stop()
 		res = actool.Errorf(fmt.Sprintf("The page did not answer within %.0f seconds, so its browser was closed. The next call starts a new, empty one. Do not open or run the same thing again.", browserCallLimit.Seconds()))
@@ -227,14 +251,33 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 	return res, err
 }
 
-// fit shortens a long answer and adds what the scope guard refused meanwhile.
-func (b *runBrowser) fit(before string, in []llm.ContentBlock) []llm.ContentBlock {
+func resultText(r actool.Result) string {
 	var text strings.Builder
-	text.WriteString(before)
-	for _, c := range in {
+	for _, c := range r.Content {
 		text.WriteString(c.Text)
 	}
-	out := text.String()
+	return text.String()
+}
+
+// joinView puts the page as it is now behind an action's own result.
+func joinView(result, view string) string {
+	for _, section := range []string{"### Open tabs", "### Page"} {
+		if i := strings.Index(result, section); i >= 0 {
+			result = result[:i] // the view has the same section, only newer
+		}
+	}
+	if result = strings.TrimSpace(result); result != "" {
+		result += "\n"
+	}
+	if len(view) > browserMaxView {
+		view = strings.ToValidUTF8(view[:browserMaxView], "") + "\n[The page goes on. Find an element with browser_find, or read a part with browser_snapshot and a target.]"
+	}
+	return result + view
+}
+
+// fit shortens a long answer and adds what the scope guard refused meanwhile.
+func (b *runBrowser) fit(before string, in []llm.ContentBlock) []llm.ContentBlock {
+	out := before + browserConsoleFile.ReplaceAllString(resultText(actool.Result{Content: in}), "")
 	if len(out) > browserMaxResult {
 		out = strings.ToValidUTF8(out[:browserMaxResult], "") + fmt.Sprintf("\n[%d more bytes are left out. Read one part with browser_find, with browser_snapshot and a target or depth, or with browser_evaluate.]", len(out)-browserMaxResult)
 	}
@@ -245,6 +288,13 @@ func (b *runBrowser) fit(before string, in []llm.ContentBlock) []llm.ContentBloc
 	}
 	return actool.Text(out).Content
 }
+
+// browserOwnHosts are hosts Chromium asks for itself, for its form filling and
+// updates. They are refused like others, and are no news of the page.
+var browserOwnHosts = nameSetOf(
+	"content-autofill.googleapis.com", "redirector.gvt1.com", "update.googleapis.com", "clients2.google.com",
+	"clients2.googleusercontent.com", "optimizationguide-pa.googleapis.com", "accounts.google.com", "connectivitycheck.gstatic.com",
+)
 
 // browserRefusals is the note on refused hosts. One that a page asked by itself
 // is named once per run: most sites call the same trackers on every page.
@@ -257,7 +307,7 @@ func browserRefusals(rs []scopeguard.Refusal, told map[string]bool) string {
 		}
 	}
 	for _, r := range rs {
-		if r.Background && !told[r.Host] && len(told) < 200 {
+		if r.Background && !browserOwnHosts[r.Host] && !told[r.Host] && len(told) < 200 {
 			told[r.Host] = true
 			asked = append(asked, r.Host)
 		}
@@ -358,6 +408,7 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 		"webmcp":       false, // tools a page offers are the target's words
 		"outputDir":    filepath.Join(home, "out"),
 		"codegen":      "none",
+		"snapshot":     map[string]any{"mode": "none"},
 		"timeouts":     map[string]any{"navigation": 30000},
 	})
 	if err = errors.Join(os.WriteFile(script, []byte(browserInit), 0o640), os.WriteFile(config, conf, 0o640)); err != nil {
@@ -398,6 +449,14 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 		return nil, errors.New("the browser server offers no tool this engine knows")
 	}
 	return p, nil
+}
+
+// answers reports whether the browser server is still there.
+func (p *browserProc) answers(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := p.cl.Tools(ctx)
+	return err == nil
 }
 
 func hasBrowserFlag(args []string, flag string) bool {

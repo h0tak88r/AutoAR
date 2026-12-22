@@ -114,6 +114,22 @@ All agents together send at most 5 requests per second to one host. An admin can
 What this changes for the tools: UDP and ping do not work, and every request must name an allowed host, so a test with a
 foreign `Host` header has to use AutoAR's `raw_http`. Connections other than HTTP count towards the limit once each.
 
+**The browser.** The agents that test (`worker`, `pentest`, `retester`) have a headless Chromium for pages that need
+JavaScript, sign-in forms and the proof that an XSS runs. They load the skill `browser` first; an agent that does not
+pays about 150 tokens per request for it. AutoAR switches it on once. To switch it off, disable the MCP server `browser`
+and hide the skill in the engine's settings; that choice stays.
+
+- Every run has its own browser, which starts with the first page, holds two accounts apart, and ends with the run, after
+  a call that takes longer than 60 seconds, or after 5 minutes without one. Its requests appear in the hunt's traffic.
+- One browser needs about 300 MB, three about 850 MB. At most 6 run at once: `AUTOAR_HUNT_MAX_BROWSERS` in `.env`
+  changes that.
+- A page in scope may load scripts, styles, fonts and images from any other public host, as it does for a visitor. Only
+  over https on port 443, by GET, at most 20 MB each, at the same pace, without cookies or sign-in headers. This holds for the
+  browser only, not for commands. These requests are not in the hunt's traffic or Coverage, only in the `egress.jsonl` above, as
+  `page-part`.
+- Opening, framing, posting to and fetching from a host out of scope stay refused, also after a redirect.
+- WebSockets that ask for a subprotocol (GraphQL subscriptions, for example) do not connect. Downloads and screenshots are off.
+
 The engine sets the guard up with firewall rules inside its own container, which needs the capability `NET_ADMIN` and
 Linux 5.2 or newer; the rules do not touch the host. If that fails, hunts are refused with the reason.
 `AUTOAR_HUNT_SCOPE_GUARD=off` in `.env` runs them unprotected.
@@ -175,6 +191,7 @@ untouched ones follow the new version.
 | The menu still shows Hunt Runs | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
 | `cannot start task: the scope guard ... could not be set up` | Take the `cap_add` list of the current `docker-compose.yml` and recreate the container. The message says what is missing |
 | A host you own is refused as out of scope | Add it to the program's scope, approve it on the hunt's Approvals page, or list it in `AUTOAR_HUNT_ALLOW_HOSTS` |
+| `all 6 browsers are in use by other workers` | Use fewer workers, or raise `AUTOAR_HUNT_MAX_BROWSERS` and the memory limit |
 | `AUTOAR_HUNT_SECRET is missing or shorter than 32 characters` | Set it in `.env` and recreate both containers |
 | `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |
 | `password authentication failed` or `permission denied to create database` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |

@@ -35,17 +35,17 @@ Call the tools with ExecuteExtraTool, tool_name `mcp__browser__browser_<name>`. 
 
 ## Proving XSS
 Payload: `<img src=x onerror=alert(document.domain)>`, or whatever fits the place where it lands. Send a harmless marker first and look where it comes back.
-- Reflected: navigate to the URL with the payload. DOM: the same with the payload in `#`, the query or whatever source the script reads (location, name, referrer, postMessage).
+- Reflected: navigate to the URL with the payload. DOM: the same with the payload in `#`, the query or whatever source the script reads (location, name, referrer, postMessage). When only the part after `#` changes, the page does not load again and nothing runs: open `about:blank` in between.
 - Stored: save it as account A, in a place only your accounts see, then open the page that shows it as account B, or signed out. Remove it afterwards.
 - Then console_messages. **Proof: the `[alert]` line with the origin of the target, from a payload the page itself delivered.** An alert you started with evaluate, a payload that only stands in the HTML, or an origin of `null` or another host proves nothing.
 - Impact, once, with your own accounts: what the script reaches there. evaluate `() => document.cookie` shows whether the session cookie is readable. If not, show one action or private value of B that the payload itself reads with fetch on the same origin.
 - Nothing ran: read the console for a CSP message and network_requests for the page. A policy that blocks it means no finding, unless you get around it.
 
 ## Attacker pages: clickjacking, postMessage, CORS
-Write the page to a file and serve it on this machine, on a port of your own: `python3 -m http.server 9143 --bind 127.0.0.1 --directory <dir> &`. Then navigate to `http://127.0.0.1:9143/x.html`. That origin is foreign to the target, as an attacker's is. Stop the server when you are done.
-- Clickjacking: put the target page in an `<iframe>`, signed in as your account. Proof: the frame shows the signed-in page (snapshot) and a click in it does something that matters, read back afterwards. Session cookies with SameSite=Lax or Strict are not sent into the frame: then there is no bug.
-- postMessage: open the target in a frame or with `window.open`, send the message, and show what it did in the target's origin (an `[alert]` line, changed data), or show the private data the target posted to your page.
-- CORS: fetch with `credentials: "include"` from your page, and show private data of your account in the answer.
+Open `about:blank` and write the page with evaluate: `() => { document.body.innerHTML = '<iframe src="https://app.example.com/settings" width=900 height=600></iframe>' }`. Its origin is foreign to the target, as an attacker's is, and shows as `null`. A web server of your own on 127.0.0.1 would wait for an approval, so do not start one.
+- Clickjacking: frame the target page while signed in as your account. Proof: the frame shows the signed-in page (snapshot) and a click in it does something that matters, read back afterwards. Session cookies with SameSite=Lax or Strict are not sent into the frame: then there is no bug.
+- postMessage: frame the target or `window.open` it, send the message, and show what it did in the target's origin (an `[alert]` line, changed data), or show the private data the target posted to your page. A check of the sender's origin that refuses `null` needs its own bypass.
+- CORS: fetch with `credentials: "include"` from that page, and show private data of your account in the answer. For another Origin than `null` compare the headers with curl first.
 
 ## For the finding
 - Give the full URL or request with the payload, the exact console line, which account stored it and which one saw it. The requests of the browser are in the captured traffic like those of curl: bind the one that delivered the payload.
