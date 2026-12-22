@@ -89,6 +89,8 @@ var (
 	fileRe = regexp.MustCompile(`^(?:file|upload|attachment|image|photo|picture|media|document|asset)$`)
 	slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 	viewRe = regexp.MustCompile(`(?i)^(?:details?|view|show|edit)$`)
+
+	currentRe = regexp.MustCompile(`(?i)^(?:is_?)?current(?:_?session)?$`)
 )
 
 func markKey(kind, id string) string {
@@ -770,6 +772,10 @@ func (o *owned) see(x *exchange) {
 	}
 	private := place == "me" && len(below) > 0 && privateRe.MatchString(kindOf(below[0])) && x.method == http.MethodGet &&
 		len(idParams(x.sent)) == 0
+	// Where one session of a list is the current one, the others are of the same account, unless they name another.
+	current := kindOf(x.coll) == "session" && slices.ContainsFunc(scalars(x.answer, "", 0), func(p param) bool {
+		return currentRe.MatchString(p.key) && p.value == "true"
+	})
 	if place == "cart" {
 		o.seeCart(x)
 	}
@@ -828,7 +834,15 @@ func (o *owned) see(x *exchange) {
 				o.marks[markKey(kind, v)] |= runs
 			}
 		}
-		mine := private || who == own && !isAccount(kind) && !isMembership(kind) || isMembership(kind) && o.joined(m)
+		mine := who == own && !isAccount(kind)
+		switch _, login := o.acc.loginOf(m); {
+		case private:
+			mine = true
+		case isMembership(kind):
+			mine = o.joined(m)
+		case current && who == nobody:
+			mine = login == nobody || login == own
+		}
 		if mine && who != other {
 			o.add(x.thing(m, []string{kind}, idValues(m, id), append(slices.Clone(x.rest), x.coll)))
 		}

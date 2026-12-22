@@ -162,6 +162,15 @@ var deletesNotOurs = []deleteCase{
 	GET /api/orgs/acme/members
 	200 {"members":[{"user_id":1,"email":"tester@example.com"},{"user_id":2,"email":"victim@example.com"}]}`, `DELETE /api/orgs/acme/members/2`},
 
+	{"a stranger's session in the list of a workspace", `
+	GET /api/orgs/acme/sessions
+	200 {"sessions":[{"id":5233,"user_id":1,"current":true},{"id":5203,"user_id":2,"current":false}]}`, `DELETE /api/orgs/acme/sessions/5203`},
+	{"a stranger's session in the list of an administrator", `
+	GET /api/sessions
+	200 {"sessions":[{"id":5233,"username":"tess","current":true},{"id":5203,"username":"victor","current":false}]}`, `DELETE /api/sessions/5203`},
+	{"a session in a list without the current one", `
+	GET /api/sessions
+	200 {"sessions":[{"id":5203,"device":"Firefox"}]}`, `DELETE /api/sessions/5203`},
 	{"an order of the user who has the number of the tester's profile", `
 	GET /api/profile
 	200 {"id":17,"email":"tester@example.com"}
@@ -457,6 +466,9 @@ var deletesOurs = []deleteCase{
 	{"its own ticket, archived by a field", `
 	POST /api/tickets {"title":"x"}
 	201 {"id":31}`, `PATCH /api/tickets/31 {"archived":true}`},
+	{"another session of the own account", `
+	GET /api/sessions
+	200 {"sessions":[{"id":5233,"device":"curl","current":true},{"id":5203,"device":"curl","current":false}]}`, `DELETE /api/sessions/5203`},
 	{"its own session, by Devise", ``, `DELETE /users/sign_out`},
 	{"its own session, by its name", ``, `DELETE /api/sessions/current`},
 	{"an attachment that gives its address", `

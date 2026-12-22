@@ -11,12 +11,16 @@ import (
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
-// A hunt may delete what it made itself with its own test accounts, and nothing
-// else. This addon holds every request of the scope guard to that, whatever
-// program sent it: it finds out whether a request deletes and what it names
-// (delete_request.go), and asks the recorded traffic of the same hunt who made
-// that (delete_owner.go). In doubt it refuses, and the target never sees the
+// A hunt may delete what it made itself and what its test accounts own, and
+// nothing else. This addon holds every request of the scope guard to that,
+// whatever program sent it: it finds out whether a request deletes and what it
+// names (delete_request.go), and asks the recorded traffic of the same hunt whose
+// that is (delete_owner.go). In doubt it refuses, and the target never sees the
 // request.
+//
+// A request that changes a thing is refused only when a recorded answer names a
+// stranger as its owner. A doubt lets it pass: a change of one account's things
+// with the session of another is how access control is tested.
 //
 // It reads a request, not the target's code. A deletion that looks like an
 // ordinary request (POST /api/items/5 {"active":false}), one in a WebSocket
