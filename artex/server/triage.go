@@ -63,8 +63,12 @@ func (s *Server) triageHTTPClient(baseURL string) *http.Client {
 	}
 	tr.Proxy = nil // a proxy fetches the target itself and would bypass the dial guard
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: g.blockDial}).DialContext
+	var rt http.RoundTripper = tr
+	if s.autoar != nil {
+		rt = autoarTransport{mode: s.autoar, base: tr}
+	}
 	return &http.Client{
-		Transport: tr,
+		Transport: rt,
 		Timeout:   agent.TriageHTTPTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return fmt.Errorf("triage: redirects are not followed")

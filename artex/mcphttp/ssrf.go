@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -77,9 +79,35 @@ func dialAllowed(ip net.IP, allowLocal bool) bool {
 	return !isBlockedDialIP(ip)
 }
 
+// trustedOrigin is the originKey of the one endpoint that may be on loopback.
+var trustedOrigin atomic.Pointer[string]
+
+// SetTrustedOrigin names the origin whose MCP servers may be on loopback, like
+// ARTEX_MCP_ALLOW_LOCAL does for all of them; nil names none. Private LAN
+// addresses need neither.
+func SetTrustedOrigin(u *url.URL) {
+	key := originKey(u)
+	trustedOrigin.Store(&key)
+}
+
+// dialControl returns the dial guard for the MCP server at base. Its client
+// never leaves base's origin (redirectPolicy, readSSEEndpoint).
+func dialControl(base *url.URL) func(network, address string, c syscall.RawConn) error {
+	key := originKey(base)
+	trusted := trustedOrigin.Load()
+	if key != "" && trusted != nil && key == *trusted {
+		return func(_, address string, _ syscall.RawConn) error { return checkDial(address, true) }
+	}
+	return blockInternalDial
+}
+
 // blockInternalDial is a Dialer.Control hook: it sees the address actually
 // dialled, so it also covers DNS rebinding and same-origin redirects.
 func blockInternalDial(_, address string, _ syscall.RawConn) error {
+	return checkDial(address, allowLocalTargets())
+}
+
+func checkDial(address string, allowLocal bool) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -88,7 +116,7 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	if ip == nil {
 		return fmt.Errorf("cannot parse mcp target address %q", host)
 	}
-	if !dialAllowed(ip, allowLocalTargets()) {
+	if !dialAllowed(ip, allowLocal) {
 		return fmt.Errorf("mcp: refusing to dial loopback/link-local address %s (set %s=1 for a local MCP server)", ip, AllowLocalTargetsEnv)
 	}
 	return nil
@@ -97,7 +125,7 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 // mcpTransport is shared by the Streamable HTTP and legacy SSE clients. The
 // proxy is cleared deliberately: with a proxy the dial hook would see the
 // proxy's address, not the MCP endpoint, and could not enforce the guard.
-func mcpTransport(insecure bool) *http.Transport {
+func mcpTransport(base *url.URL, insecure bool) *http.Transport {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		t = &http.Transport{}
@@ -105,7 +133,7 @@ func mcpTransport(insecure bool) *http.Transport {
 		t = t.Clone()
 	}
 	t.Proxy = nil
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: dialControl(base)}).DialContext
 	if insecure {
 		tc := &tls.Config{}
 		if t.TLSClientConfig != nil {

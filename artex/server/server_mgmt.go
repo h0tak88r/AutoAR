@@ -852,6 +852,9 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 	for _, tool := range ts {
 		if !tool.System {
 			tool.Exec = maskToolExec(tool.Exec)
+			if isMember(r) {
+				tool.Exec = nil // how a custom tool runs is part of the settings
+			}
 		}
 	}
 	// Usage is best-effort decoration. Runtime tool resolution keeps using the plain
@@ -2687,6 +2690,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 	}
 	hostPort := net.JoinHostPort(normHost, strconv.Itoa(port))
 	allowPrivate := g.privateEndpoints[hostPort]
+	if g.s != nil && role != "proxy" && role != "redirect" && g.s.autoar.trusts(u) {
+		allowPrivate = true // AutoAR's own model gateway, never a redirect to it
+	}
 
 	if kind == intercept.TargetIP {
 		addr, err := netip.ParseAddr(normHost)
@@ -2858,6 +2864,10 @@ func (t *guardedModelTransport) RoundTrip(req *http.Request) (*http.Response, er
 		if _, err := t.guard.validateURL(req.Context(), req.URL.String(), "endpoint"); err != nil {
 			return refuse(err)
 		}
+	}
+	// Not through a proxy: it would read the headers too.
+	if t.guard.s != nil && t.proxy == "" {
+		req = t.guard.s.autoar.modelRequest(req)
 	}
 	return t.base.RoundTrip(req)
 }

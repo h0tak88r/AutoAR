@@ -17,11 +17,14 @@ const (
 	// AuthLegacyToken is a token from a release before session rows. It has
 	// no session id, so logout cannot revoke it (legacyTokenOK).
 	AuthLegacyToken AuthMethod = "legacy_token"
+	// AuthAutoAR is a request AutoAR signed (autoar_identity.go).
+	AuthAutoAR AuthMethod = "autoar"
 )
 
 // Principal is the authenticated caller of a request. principalForToken
-// builds it from the verified bearer token and its session row only: no
-// header, query parameter or body field can set or change it. requireAuth
+// builds it from the verified bearer token and its session row only, or
+// autoarMode.principal from AutoAR's signed headers: no other header, query
+// parameter or body field can set or change it. requireAuth
 // (or requirePerm, for an authenticated route under a path requireAuth
 // exempts) resolves it once per request and puts it in the request context;
 // handlers read it with requestPrincipal. It is built for each request and
@@ -33,6 +36,7 @@ type Principal struct {
 	// sent to a client: GET /api/me leaves it out.
 	SessionID string
 	Method    AuthMethod
+	Role      string    // AuthAutoAR only: roleAdmin, roleMember or roleService
 	IssuedAt  time.Time // the token's iat
 	ExpiresAt time.Time // the token's exp
 }
@@ -69,7 +73,13 @@ var (
 // requestPrincipal. The error is errNoToken or errInvalidSession when r has
 // no valid session, and the store error when the session row could not be
 // read.
+//
+// With AutoAR's secret set, its signed headers are the only way in and a
+// bearer token is ignored.
 func (s *Server) authenticate(r *http.Request) (Principal, error) {
+	if s.autoar != nil {
+		return s.autoar.principal(r, time.Now())
+	}
 	tok := extractToken(r)
 	if tok == "" {
 		return Principal{}, errNoToken
@@ -97,6 +107,7 @@ type meResponse struct {
 	ID         int64      `json:"id"`
 	Username   string     `json:"username"`
 	AuthMethod AuthMethod `json:"auth_method"`
+	Role       string     `json:"role,omitempty"`
 	IssuedAt   time.Time  `json:"issued_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 }
@@ -118,6 +129,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		ID:         p.UserID,
 		Username:   p.Username,
 		AuthMethod: p.Method,
+		Role:       p.Role,
 		IssuedAt:   p.IssuedAt.UTC(),
 		ExpiresAt:  p.ExpiresAt.UTC(),
 	})

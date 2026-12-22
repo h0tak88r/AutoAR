@@ -157,5 +157,10 @@ func (s *Server) pgGetLLMRecord(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
+	if m := s.secretMasker(r, rec.TaskID); m != nil {
+		for _, text := range []*string{&rec.RequestBody, &rec.ResponseBody, &rec.RawRequest, &rec.RawResponse, &rec.Error} {
+			*text = m.Replace(*text)
+		}
+	}
 	writeJSON(w, 200, rec)
 }

@@ -271,6 +271,16 @@ func (s *Server) sessionOK(token string) bool {
 	return err == nil
 }
 
+// streamSession returns the check a stream repeats while it is open: the
+// session of r's token, or with AutoAR in front the age of the stream.
+func (s *Server) streamSession(r *http.Request) func() bool {
+	if s.autoar != nil {
+		return streamDeadline(autoarStreamMax)
+	}
+	tok := extractToken(r)
+	return func() bool { return s.sessionOK(tok) }
+}
+
 // principalForToken returns the principal of token when it is a live session:
 // a valid token for the password version this process has loaded, whose
 // session row is active and belongs to the user the token names (sub), or a
@@ -803,6 +813,10 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 // frontend ships the user to /setup to set a password (login/page.tsx); wrapping a
 // database outage in a 200 pushes the user toward overwriting the existing password.
 func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
+	if s.autoar != nil {
+		writeJSON(w, 200, map[string]any{"initialized": true})
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return

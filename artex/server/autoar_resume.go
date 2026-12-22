@@ -1,0 +1,107 @@
+package server
+
+import (
+	"context"
+	"log"
+	"strconv"
+	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+)
+
+// In AutoAR mode a restart is routine (every deploy), so running tasks come
+// back a little later and one after the other instead of all in the first
+// second, and a task that keeps restarting without getting anywhere is paused.
+const (
+	autoResumeLimit  = 3
+	autoResumeWindow = 6 * time.Hour
+
+	autoResumePauseReason = "Paused: the server restarted 3 times within 6 hours while this task ran and it made no progress in between. Resume it when you want it to go on."
+)
+
+// Changed by tests.
+var (
+	autoResumeDelay  = 20 * time.Second
+	autoResumeSpread = 2 * time.Second
+)
+
+// resumeTasksLater starts the tasks that ran when the server stopped.
+func (s *Server) resumeTasksLater(tasks []*Task) {
+	for _, t := range tasks {
+		s.pendingResume.Store(t.ID, true)
+	}
+	s.resumeWG.Add(1)
+	go func() {
+		defer s.resumeWG.Done()
+		wait := autoResumeDelay
+		for _, t := range tasks {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			wait = autoResumeSpread
+			s.autoResume(t)
+		}
+	}()
+}
+
+// autoResume starts one task unless something else happened to it meanwhile.
+func (s *Server) autoResume(t *Task) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	// Gone when a resume, a rerun or the queue started the task already.
+	if _, pending := s.pendingResume.LoadAndDelete(t.ID); !pending || s.ctx.Err() != nil {
+		return
+	}
+	current, ok := s.m.Task(t.ID)
+	lifecycle := t.lifecycleSnapshot()
+	if !ok || current != t || s.engine.IsDeleting(t.ID) || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
+		return
+	}
+	// Without a model the task cannot make progress, so this start does not count.
+	if s.engine.ReadyFor(t) {
+		allowed, err := s.recordAutoResume(t.ID)
+		if err != nil {
+			log.Printf("[autoar] task %s: count the automatic resumes: %v", t.ID, err)
+		} else if !allowed {
+			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
+			if err := s.m.applyTaskPause(t.ID, autoResumePauseReason); err != nil {
+				log.Printf("[autoar] task %s: keep paused after repeated restarts: %v", t.ID, err)
+				return
+			}
+			s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: autoResumePauseReason})
+			go s.reconcileConcurrency()
+			return
+		}
+	}
+	mode := s.resumeAdmissionMode(t)
+	if mode != "bootstrap" && !hasWork(t) {
+		mode = "bootstrap" // stopped while its goals were being worked out
+	}
+	log.Printf("[autoar] task %s resumes after the restart", t.ID)
+	s.startAdmittedTask(t, mode)
+}
+
+func (s *Server) recordAutoResume(taskID string) (bool, error) {
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	return s.m.pg.RecordAutoResume(ctx, id, autoResumeLimit, autoResumeWindow)
+}
+
+// hasWork reports whether the task has a goal or an intent. A read error counts
+// as yes: working out the goals twice is worse than a planner round too many.
+func hasWork(t *Task) bool {
+	for _, kind := range []string{db.KindGoal, db.KindIntent} {
+		nodes, err := t.Store.ListByKind(kind, 1)
+		if err != nil || len(nodes) > 0 {
+			return true
+		}
+	}
+	return false
+}

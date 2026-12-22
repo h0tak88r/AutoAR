@@ -66,7 +66,12 @@ type Task struct {
 	LLMFailoverReason string  `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs     []int64 `json:"source_task_ids,omitempty"`
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
-	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
+	// StartedBy and StartedByRole name the AutoAR user the task runs for. Set
+	// before the task is published, never changed.
+	StartedBy     string `json:"started_by,omitempty"`
+	StartedByRole string `json:"started_by_role,omitempty"`
+	PauseReason   string `json:"pause_reason,omitempty"` // why the engine paused the task itself; "" when a person did
+	Status        string `json:"status"`                 // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
@@ -121,6 +126,7 @@ type taskLifecycleState struct {
 	Queued        bool
 	QueuedAt      int64
 	QueueMode     string
+	PauseReason   string
 	CompletedAt   int64
 	FirstRunAt    int64
 	DeadlineAt    int64
@@ -148,6 +154,7 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		Queued:        t.Queued,
 		QueuedAt:      t.QueuedAt,
 		QueueMode:     t.QueueMode,
+		PauseReason:   t.PauseReason,
 		CompletedAt:   t.CompletedAt,
 		FirstRunAt:    t.FirstRunAt,
 		DeadlineAt:    t.DeadlineAt,
@@ -172,6 +179,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.Queued = state.Queued
 	t.QueuedAt = state.QueuedAt
 	t.QueueMode = state.QueueMode
+	t.PauseReason = state.PauseReason
 	t.CompletedAt = state.CompletedAt
 	t.FirstRunAt = state.FirstRunAt
 	t.DeadlineAt = state.DeadlineAt
@@ -1228,6 +1236,9 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		TaskMode:            pt.TaskMode,
 		CoverageProfile:     pt.CoverageProfile,
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
+		StartedBy:           pt.StartedBy,
+		StartedByRole:       pt.StartedByRole,
+		PauseReason:         pt.PauseReason,
 		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
@@ -1586,6 +1597,7 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Paused = paused
+			state.PauseReason = ""
 		})
 	}
 	m.mu.Unlock()
@@ -1647,6 +1659,9 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE deadline_at
 	    END,
 	    paused_at=NULL,
+	    pause_reason='',
+	    -- A person resumed the task: it gets a fresh count of restarts.
+	    auto_resumes=CASE WHEN paused THEN '{}' ELSE auto_resumes END,
 	    -- A revive (terminal -> non-terminal) starts a new run: drop the previous
 	    -- run's end reason (e.g. budget) so it never marks the new one.
 	    end_reason=CASE
@@ -1668,6 +1683,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
 			state.Paused = false
+			state.PauseReason = ""
 			state.Queued = queued
 			state.QueueMode = committedMode
 			state.QueuedAt = 0
@@ -1699,6 +1715,12 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 // bootstrap task still performs goal decomposition, but the next enqueue receives
 // a new queued_at timestamp and therefore moves to the FIFO tail.
 func (m *Manager) ApplyTaskPause(id string) error {
+	return m.applyTaskPause(id, "")
+}
+
+// applyTaskPause is ApplyTaskPause with the reason the task page shows when the
+// engine, not a person, paused the task.
+func (m *Manager) applyTaskPause(id, reason string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1707,10 +1729,10 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
+		SET paused=true, queued=false, queued_at=NULL, paused_at=now(), pause_reason=$2
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
 		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
+		RETURNING COALESCE(queue_mode,'')`, n, reason).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for pause", id)
 	}
@@ -1721,6 +1743,7 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Paused = true
+			state.PauseReason = reason
 			state.Queued = false
 			state.QueuedAt = 0
 			state.QueueMode = mode

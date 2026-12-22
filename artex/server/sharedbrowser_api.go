@@ -154,7 +154,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
-	tok := extractToken(r) // checked again on every keep-alive
+	live := s.streamSession(r) // checked again on every keep-alive
 	if s.browser == nil {
 		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
 		return
@@ -179,7 +179,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !live() {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

@@ -219,6 +219,12 @@ func run() int {
 		slog.Error("[config] invalid ARTEX_TRUSTED_PROXIES", "err", err)
 		return 1
 	}
+	// AUTOAR_HUNT_SECRET hands sign-in to AutoAR (server/autoar_identity.go).
+	autoar, err := server.AutoARFromEnv(os.Getenv)
+	if err != nil {
+		slog.Error("[config] invalid AutoAR settings", "err", err)
+		return 1
+	}
 	trustedAddrs := make([]string, 0, len(trusted))
 	for _, p := range trusted {
 		trustedAddrs = append(trustedAddrs, p.String())
@@ -328,7 +334,7 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, autoar, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
