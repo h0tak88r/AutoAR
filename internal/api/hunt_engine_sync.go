@@ -37,6 +37,10 @@ const (
 
 	huntLeadPrefix     = "Lead: " // starts the engine's note on a finding whose proof is not complete
 	huntReviewProvider = "autoar-hunt"
+
+	// huntEvidenceWait is how long a finding waits for a captured request the
+	// engine cannot read, before it is copied without it.
+	huntEvidenceWait = time.Hour
 )
 
 type huntFinding struct {
@@ -236,6 +240,9 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 				return err
 			}
 			rec := huntFindingRecord(f, ev, hide)
+			if ev.Lost { // what AutoAR copied earlier says more
+				rec.Notes, rec.Evidence = cur.Notes, cur.Evidence
+			}
 			rec.FKey = cur.FKey
 			rec.Status = huntClosedStatus(f)
 			rec.Evidence = firstNonEmptyStr(rec.Evidence, cur.Evidence)
@@ -358,6 +365,7 @@ type huntEvidence struct {
 	Request  string
 	Response string
 	Curl     string // the request as a command, with $ATTACKER_TOKEN for the session
+	Lost     bool   // the engine cannot read it any more
 }
 
 func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding) (huntEvidence, error) {
@@ -408,6 +416,13 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 		Response body `json:"response"`
 	}
 	if err := cl.JSON(ctx, http.MethodGet, base+"/"+url.PathEscape(b[0].ID), nil, &one); err != nil {
+		at, terr := time.Parse(time.RFC3339, f.Created)
+		if ae := (*huntengine.APIError)(nil); errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusUnprocessableEntity) &&
+			terr == nil && time.Since(at) > huntEvidenceWait {
+			log.Printf("[hunt-engine] finding %d: going on without its captured request: %v", f.id(), err)
+			ev.URL, ev.Lost = b[0].Snapshot.URL, true
+			return ev, nil
+		}
 		return ev, err
 	}
 	snap := one.Binding.Snapshot

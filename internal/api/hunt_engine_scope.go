@@ -350,7 +350,31 @@ func huntAssetIsWeb(a db.ProgramScopeAsset) bool {
 
 // verdict is scope_check for one program: "in", "out" or "unknown". Only this
 // program's own entries count, and an exclusion always wins.
-func (p *huntProgram) verdict(target string) string {
+func (p *huntProgram) verdict(target string) string { return p.judge(target, true) }
+
+// allowed returns the program's own in-scope entries that no exclusion covers.
+func (p *huntProgram) allowed() []string {
+	// Reading the inventory for each of 3,000 hosts took 37 seconds. The
+	// exclusions are already here; only one with a wildcard in the middle
+	// ("api-*.example.com") is matched there.
+	ask := slices.ContainsFunc(p.Out, func(a db.ProgramScopeAsset) bool {
+		_, _, _, mid := huntAssetHost(a.Asset)
+		return mid && huntAssetIsWeb(a)
+	})
+	var out []string
+	for _, a := range p.In {
+		if p.judge(a.Asset, ask) != "out" {
+			out = append(out, strings.TrimSpace(a.Asset))
+		}
+	}
+	return out
+}
+
+var huntCoveringAssets = db.ProgramScopeAssetsCoveringHost // tests count the calls
+
+// judge is verdict. Without inventory it only tells "out", and not for an
+// exclusion with a wildcard in the middle.
+func (p *huntProgram) judge(target string, inventory bool) string {
 	raw := strings.ToLower(strings.TrimSpace(target))
 	if raw == "" {
 		return "unknown"
@@ -398,10 +422,13 @@ func (p *huntProgram) verdict(target string) string {
 			return "out"
 		}
 	}
+	if !inventory {
+		return "unknown"
+	}
 	var rows []db.ProgramScopeAsset
 	if !wild {
 		var err error
-		if rows, err = db.ProgramScopeAssetsCoveringHost(host); err != nil {
+		if rows, err = huntCoveringAssets(host); err != nil {
 			return "unknown"
 		}
 	}

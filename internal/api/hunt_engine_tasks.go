@@ -241,10 +241,8 @@ func (p *huntProgram) checkTargets(given []string) ([]string, *huntError) {
 	if len(out) > 0 {
 		return out, nil
 	}
-	for _, a := range p.In {
-		if p.verdict(a.Asset) != "out" {
-			out = appendUniqueStr(out, strings.TrimSpace(a.Asset))
-		}
+	for _, a := range p.allowed() {
+		out = appendUniqueStr(out, a)
 	}
 	if len(out) == 0 {
 		return nil, huntRefuse(http.StatusBadRequest, "AutoAR has no in-scope assets for %s, so there is nothing to hunt.", p.Name)
