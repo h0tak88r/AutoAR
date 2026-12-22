@@ -1,0 +1,117 @@
+package server
+
+import (
+	"fmt"
+	"log"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
+)
+
+// deleteRefusals keeps what the recording proxy refused to delete, for the agent
+// whose command sent it: a program often prints the status 403 and no more, which
+// would read as the target's own answer.
+type deleteRefusals struct {
+	mu     sync.Mutex
+	byTask map[string][]deleteRefusal
+}
+
+type deleteRefusal struct {
+	at   time.Time
+	text string
+}
+
+const maxDeleteRefusals = 50 // per task
+
+// add reports whether text is new for the task.
+func (d *deleteRefusals) add(taskID, text string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.byTask == nil {
+		d.byTask = map[string][]deleteRefusal{}
+	}
+	rs := d.byTask[taskID]
+	for i := range rs {
+		if rs[i].text == text {
+			rs[i].at = time.Now()
+			return false
+		}
+	}
+	if len(rs) >= maxDeleteRefusals {
+		rs = rs[1:]
+	}
+	d.byTask[taskID] = append(rs, deleteRefusal{time.Now(), text})
+	return true
+}
+
+func (d *deleteRefusals) note(taskID int64, since time.Time) string {
+	if d == nil || taskID <= 0 {
+		return ""
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var b strings.Builder
+	n := 0
+	for _, r := range d.byTask[strconv.FormatInt(taskID, 10)] {
+		if r.at.Before(since) {
+			continue
+		}
+		if n++; n > 10 {
+			b.WriteString("- and more\n")
+			break
+		}
+		fmt.Fprintf(&b, "- %s\n", r.text)
+	}
+	if n == 0 {
+		return ""
+	}
+	return "\n[Delete check] The engine refused these requests with a 403 of its own, the target never saw them:\n" + b.String() +
+		"A hunt deletes only what it made itself. Create one with a test account, take the id from the answer, then delete that id."
+}
+
+// watchDeletes connects the check of deleting requests in the recording proxy to
+// the test accounts of a task and to its records.
+func (s *Server) watchDeletes() *deleteRefusals {
+	tr := s.m.Traffic()
+	if tr == nil {
+		s.m.interceptor.SetRequestsWatched(nil)
+		return nil
+	}
+	d := &deleteRefusals{}
+	tr.SetDeleteHooks(traffic.DeleteHooks{
+		Logins: func(taskID string) []string {
+			id, err := strconv.ParseInt(taskID, 10, 64)
+			if err != nil {
+				return nil
+			}
+			creds, err := s.m.PG().TaskCredentials(id)
+			if err != nil {
+				log.Printf("[scope] read the test accounts of task %s: %v", taskID, err)
+				return nil
+			}
+			var out []string
+			for _, c := range creds {
+				// What an agent added can be an account it found, not one of the hunt's.
+				if c.Source == "user" {
+					out = append(out, c.Username)
+				}
+			}
+			return out
+		},
+		Refused: func(taskID, text string) {
+			if !d.add(taskID, text) {
+				return
+			}
+			log.Printf("[scope] task %s: refused to delete: %s", taskID, text)
+			if t, ok := s.m.Task(taskID); ok && t.Store != nil {
+				_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: "Not deleted, nothing was sent. " + text})
+			}
+		},
+	})
+	s.m.interceptor.SetRequestsWatched(s.m.TrafficEnabled)
+	return d
+}

@@ -307,6 +307,8 @@ type Traffic struct {
 	// replaced by SetTamperHooks. Nil when ARTEX_TAMPER_HOOKS_ENABLED is off or
 	// no hooks are enabled.
 	tamperHooks atomic.Pointer[HookSet]
+	// deleteHooks connect the check of deleting requests (deletes.go).
+	deleteHooks atomic.Pointer[DeleteHooks]
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
@@ -440,6 +442,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
+	p.AddAddon(&deleteGuard{t: t}) // after the sink: it sees what the rewrite rules leave
 	p.AddAddon(&lastAnswer{})
 	t.proxy = p
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it

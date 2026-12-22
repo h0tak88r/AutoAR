@@ -324,6 +324,62 @@ func huntAssetIP(s string) (netip.Prefix, bool) {
 	return netip.Prefix{}, false
 }
 
+// huntAssetRange reads an asset or target as the addresses from lo to hi: one
+// address, a network, or a range such as "203.0.113.10-203.0.113.50" or
+// "203.0.113.10-50".
+func huntAssetRange(s string) (lo, hi netip.Addr, ok bool) {
+	if p, ok := huntAssetIP(s); ok {
+		return p.Addr(), huntLastAddr(p), true
+	}
+	from, to, cut := strings.Cut(strings.NewReplacer("–", "-", "—", "-").Replace(s), "-")
+	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+	lo, err := netip.ParseAddr(from)
+	if !cut || err != nil {
+		return lo, hi, false
+	}
+	if lo.Is4() && !strings.Contains(to, ".") {
+		to = from[:strings.LastIndex(from, ".")+1] + to
+	}
+	hi, err = netip.ParseAddr(to)
+	lo, hi = lo.Unmap(), hi.Unmap()
+	if err != nil || lo.Zone()+hi.Zone() != "" || lo.BitLen() != hi.BitLen() || hi.Less(lo) {
+		return lo, hi, false
+	}
+	return lo, hi, true
+}
+
+// huntLastAddr is the last address of p.
+func huntLastAddr(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().AsSlice()
+	for i := p.Bits(); i < len(b)*8; i++ {
+		b[i/8] |= 1 << (7 - i%8)
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a
+}
+
+// huntRangeNets is the smallest list of networks that covers lo to hi and nothing
+// else: at most 62 for IPv4 and 254 for IPv6.
+func huntRangeNets(lo, hi netip.Addr) []netip.Prefix {
+	var out []netip.Prefix
+	for {
+		p := netip.PrefixFrom(lo, lo.BitLen())
+		for p.Bits() > 0 {
+			up := netip.PrefixFrom(lo, p.Bits()-1)
+			if up.Masked().Addr() != lo || hi.Less(huntLastAddr(up)) {
+				break
+			}
+			p = up
+		}
+		out = append(out, p)
+		last := huntLastAddr(p)
+		if !last.Less(hi) {
+			return out
+		}
+		lo = last.Next()
+	}
+}
+
 // huntAssetHost splits an asset into its host part and path. mid is true when a
 // wildcard sits anywhere but in front ("api-*.example.com").
 func huntAssetHost(asset string) (host, path string, wild, mid bool) {
@@ -384,10 +440,14 @@ func (p *huntProgram) judge(target string, inventory bool) string {
 			return "out"
 		}
 	}
-	if ip, ok := huntAssetIP(raw); ok {
+	if lo, hi, ok := huntAssetRange(raw); ok {
 		covers := func(list []db.ProgramScopeAsset, whole bool) bool {
 			for _, a := range list {
-				if n, ok := huntAssetIP(a.Asset); ok && ((n.Contains(ip.Addr()) && n.Bits() <= ip.Bits()) || (!whole && n.Overlaps(ip))) {
+				from, to, ok := huntAssetRange(a.Asset)
+				if !ok || from.BitLen() != lo.BitLen() {
+					continue
+				}
+				if whole && !lo.Less(from) && !to.Less(hi) || !whole && !hi.Less(from) && !to.Less(lo) {
 					return true
 				}
 			}
@@ -532,13 +592,15 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 	}
 	for _, a := range p.In {
 		const note = "in scope (AutoAR)"
-		if ip, ok := huntAssetIP(a.Asset); ok {
-			if ip.IsSingleIP() {
-				rule("allow", "exact_ip", ip.Addr().String(), note)
-				grants = append(grants, huntGrant{"ip", ip.Addr().String(), note})
-			} else {
-				rule("allow", "cidr", ip.String(), note)
-				grants = append(grants, huntGrant{"cidr", ip.String(), note})
+		if lo, hi, ok := huntAssetRange(a.Asset); ok {
+			for _, ip := range huntRangeNets(lo, hi) {
+				if ip.IsSingleIP() {
+					rule("allow", "exact_ip", ip.Addr().String(), note)
+					grants = append(grants, huntGrant{"ip", ip.Addr().String(), note})
+				} else {
+					rule("allow", "cidr", ip.String(), note)
+					grants = append(grants, huntGrant{"cidr", ip.String(), note})
+				}
 			}
 			continue
 		}
@@ -598,11 +660,13 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 
 	for _, a := range p.Out {
 		const note = "out of scope (AutoAR)"
-		if ip, ok := huntAssetIP(a.Asset); ok {
-			if ip.IsSingleIP() {
-				rule("block", "exact_ip", ip.Addr().String(), note)
-			} else {
-				rule("block", "cidr", ip.String(), note)
+		if lo, hi, ok := huntAssetRange(a.Asset); ok {
+			for _, ip := range huntRangeNets(lo, hi) {
+				if ip.IsSingleIP() {
+					rule("block", "exact_ip", ip.Addr().String(), note)
+				} else {
+					rule("block", "cidr", ip.String(), note)
+				}
 			}
 			continue
 		}

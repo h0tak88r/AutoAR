@@ -830,6 +830,9 @@ func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 	for _, u := range v6Rewrites {
+		if u.name == "[built-in] Destructive system commands" {
+			u.new = huntDestructivePattern // the v8 seed goes on from there
+		}
 		var patterns []string
 		rows, err := d.Query(`SELECT pattern FROM intercept_rules WHERE name=$1`, u.name)
 		if err != nil {
@@ -863,5 +866,59 @@ func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("v6 recreated a deleted rule: %d rows", n)
+	}
+}
+
+// The v8 seed replaces the untouched patterns, leaves an edited, a disabled and a
+// deleted rule as they are, and runs once.
+func TestSeedDefaultInterceptRulesV8(t *testing.T) {
+	d, err := Open(scratchDSN(t, "seedv8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	const drop, mongo, redis, reboot = "[built-in] SQL DROP DATABASE / TABLE / SCHEMA", "[built-in] MongoDB drop / dropDatabase", "[built-in] Redis FLUSHALL / FLUSHDB", "[built-in] Shutdown / reboot"
+	for _, q := range []string{
+		`UPDATE intercept_rules SET pattern='(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b', enabled=false WHERE name='` + drop + `'`,
+		`UPDATE intercept_rules SET pattern='mine' WHERE name='` + mongo + `'`,
+		`UPDATE intercept_rules SET pattern='\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b' WHERE name='` + reboot + `'`,
+		`DELETE FROM intercept_rules WHERE name='` + redis + `'`,
+		`DELETE FROM settings WHERE key='intercept_default_rules_v8'`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := d.seedDefaultInterceptRulesV8(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := d.Query(`SELECT name, pattern, enabled FROM intercept_rules`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got, count := map[string]string{}, map[string]int{}
+	for rows.Next() {
+		var name, pattern string
+		var on bool
+		if err := rows.Scan(&name, &pattern, &on); err != nil {
+			t.Fatal(err)
+		}
+		got[name] = pattern
+		count[name]++
+		if name == drop && on {
+			t.Error("the seed turned a disabled rule on")
+		}
+		if want, ok := BuiltinDeleteRules[name]; ok && pattern != want {
+			t.Errorf("%s: the interceptor would not know this pattern: %s", name, pattern)
+		}
+	}
+	if got[drop] != huntSQLDropPattern || got[reboot] != huntShutdownPattern || got[mongo] != "mine" || got[redis] != "" {
+		t.Errorf("rules after the seed: %q, %q, %q, %q", got[drop], got[reboot], got[mongo], got[redis])
+	}
+	if count["[built-in] Dangerous sqlmap options"] != 1 {
+		t.Errorf("the new rule is there %d times", count["[built-in] Dangerous sqlmap options"])
 	}
 }

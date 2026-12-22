@@ -393,6 +393,10 @@ type Interceptor struct {
 	// toolProxy reports whether one tool's own configuration routes its traffic
 	// through a proxy (nil = no). Injected by the server layer.
 	toolProxy func(string) bool
+	// requestsWatched: see SetRequestsWatched.
+	requestsWatched func() bool
+	// networkGuarded: see SetNetworkGuarded.
+	networkGuarded func() bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string
@@ -977,7 +981,7 @@ func (m *matchState) argvAllowPrefix() ([]string, bool) {
 // possibleArgvDecision; a later rule that matches still decides when it
 // denies, since a deny is stricter than that ask.
 func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
-	rules, err := i.rules()
+	rules, err := i.rulesFor(toolName)
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
@@ -1082,7 +1086,7 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	if !i.IsToolEnabled(toolName) {
 		return Decision{}, false
 	}
-	rules, err := i.rules()
+	rules, err := i.rulesFor(toolName)
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
@@ -1288,6 +1292,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		}
 	}
 
+	releaseForWait(ctx)
 	// timeout stays nil without a rule timeout: the wait then lasts until the
 	// user decides or the worker stops.
 	var timeout <-chan time.Time

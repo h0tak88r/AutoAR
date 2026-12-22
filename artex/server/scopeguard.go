@@ -116,6 +116,8 @@ func (s *Server) startScopeGuard() {
 	if g == nil {
 		agent.SetNetworkGuard(nil)
 		egress.SetFallback(egress.Profile{})
+		s.m.interceptor.SetNetworkGuarded(nil)
+		s.m.interceptor.SetRequestsWatched(nil)
 		return
 	}
 	// Bounty programs expect a limit. The setting can change it, not remove it, for
@@ -127,7 +129,7 @@ func (s *Server) startScopeGuard() {
 		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")
 	}
 	removeLeftBrowserDirs() // the guard's start has ended their processes
-	never := scopeguard.Never(s.ownAddrs()...)
+	never, asked := scopeguard.Never(s.ownAddrs()...), &scopeAsks{}
 	g.SetHooks(scopeguard.Hooks{
 		Policy: func(o scopeguard.Owner) (*sandbox.EgressPolicy, error) { return s.scopePolicy(o, never) },
 		Recorder: func() scopeguard.Recorder {
@@ -146,8 +148,13 @@ func (s *Server) startScopeGuard() {
 		AuditPath: func(o scopeguard.Owner) string {
 			return filepath.Join(s.m.dir, "egress-audit", o.ID(), "egress.jsonl")
 		},
-		Refused: s.scopeRefused,
+		Refused: func(o scopeguard.Owner, r scopeguard.Refusal) {
+			s.scopeRefused(o, r)
+			s.askForHost(asked, o, r)
+		},
 	})
+	s.m.interceptor.SetNetworkGuarded(func() bool { return true })
+	deletes := s.watchDeletes()
 	agent.SetNetworkGuard(&agent.NetworkGuard{
 		ShellEnv: func(ctx context.Context) []string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
@@ -179,7 +186,8 @@ func (s *Server) startScopeGuard() {
 			return p
 		},
 		Refused: func(ctx context.Context, since time.Time) string {
-			return refusalNote(g.Refusals(guardOwner(agent.RunInfoFrom(ctx)), since))
+			o := guardOwner(agent.RunInfoFrom(ctx))
+			return asked.note(o, g.Refusals(o, since)) + deletes.note(o.TaskID, since)
 		},
 	})
 }

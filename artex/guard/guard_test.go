@@ -192,23 +192,23 @@ func TestBuiltinRecursiveDeleteRuleDecodesShellWords(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	const ruleMsg = "Recursive force delete is forbidden"
+	const ruleMsg = "Recursive delete is allowed below your own work folder"
 	denied := []string{
-		`rm -rf ./x`,
-		`r\m -rf ./x`,
-		`r''m -rf ./x`,
-		`"r"m -rf ./x`,
-		`/bin/r\m -rf ./x`,
-		`$'r\x6d' -rf ./x`,
-		`rm -r''f ./x`,
-		`rm $'-rf' ./x`,
-		`rm -r$'f' ./x`,
-		`rm -R -$'f' ./x`,
-		`command r\m --recursive ./x`,
-		"r\\\nm -rf ./x",
-		"rm -r \\\n -f ./x",
-		"cd ./w\nr\\m -rf ./x",
-		"true\nrm -rf ./x",
+		`rm -rf /srv/x`,
+		`r\m -rf /srv/x`,
+		`r''m -rf /srv/x`,
+		`"r"m -rf /srv/x`,
+		`/bin/r\m -rf /srv/x`,
+		`$'r\x6d' -rf /srv/x`,
+		`rm -r''f /srv/x`,
+		`rm $'-rf' /srv/x`,
+		`rm -r$'f' /srv/x`,
+		`rm -R -$'f' /srv/x`,
+		`command r\m --recursive /srv/x`,
+		"r\\\nm -rf /srv/x",
+		"rm -r \\\n -f /srv/x",
+		"cd ./w\nr\\m -rf /srv/x",
+		"true\nrm -rf /srv/x",
 	}
 	for name, g := range map[string]*Guard{
 		"worker guard":      NewWithInterceptor(intercept.New(d)),

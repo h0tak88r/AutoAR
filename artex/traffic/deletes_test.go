@@ -1,0 +1,263 @@
+package traffic
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// deletingApp answers like an application with an API, and notes what it was
+// asked to delete.
+type deletingApp struct {
+	mu      sync.Mutex
+	reached []string
+}
+
+func (a *deletingApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	a.mu.Lock()
+	a.reached = append(a.reached, r.Method+" "+r.URL.RequestURI())
+	a.mu.Unlock()
+	answer := func(status int, text string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, text)
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/v2/orgs/acme/invitations":
+		answer(201, `{"invitation":{"id":5,"email":"new@example.com","invited_by":{"id":2}}}`)
+	case "POST /api/v2/orgs/acme/api-keys":
+		answer(200, `{"id":4,"name":"ci","secret":"x"}`)
+	case "POST /api/files":
+		answer(200, `{"data":{"file":{"uuid":"0b7c1d52-6f0e-4b51-9c55-3f5b1f0b8a11"}}}`)
+	case "POST /api/items/77/publish":
+		answer(200, `{"id":77}`)
+	case "POST /api/items":
+		answer(200, `{"id":31,"created_at":"2020-01-02T03:04:05Z"}`)
+	case "POST /api/orders/search":
+		answer(200, `{"id":900}`)
+	case "POST /notes":
+		w.Header().Set("Location", "/notes/66")
+		w.WriteHeader(302)
+	case "PUT /api/buckets/mine":
+		answer(201, `{}`)
+	case "GET /api/projects":
+		answer(200, `{"projects":[{"id":11,"owner":{"email":"tester@example.com"}},{"id":12,"owner":{"email":"victim@example.com"}}]}`)
+	case "GET /api/me/addresses":
+		answer(200, `[{"id":21,"country":{"id":49}}]`)
+	case "GET /api/users":
+		answer(200, `{"users":[{"id":1,"email":"tester@example.com"},{"id":2,"email":"victim@example.com"}]}`)
+	case "POST /graphql":
+		if strings.Contains(string(body), "createTag") {
+			answer(200, `{"data":{"createTag":{"tag":{"id":"8"}}}}`)
+			return
+		}
+		answer(200, `{"data":{"tags":[{"id":"9"}]}}`)
+	default:
+		answer(200, `{}`)
+	}
+}
+
+func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
+	app := &deletingApp{}
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	secure := httptest.NewTLSServer(app)
+	defer secure.Close()
+	tr, _, proxyURL := startProxy(t)
+	var refused []string
+	var mu sync.Mutex
+	tr.SetDeleteHooks(DeleteHooks{
+		Logins: func(task string) []string { return []string{"Tester@example.com"} },
+		Refused: func(task, text string) {
+			mu.Lock()
+			defer mu.Unlock()
+			refused = append(refused, task+": "+text)
+		},
+	})
+	client := func(task string) *http.Client {
+		c := proxyClient(t, tr, proxyURL)
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		c.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
+				if strings.HasSuffix(to, ":443") {
+					return open(ctx, network, strings.TrimPrefix(secure.URL, "https://"))
+				}
+				return open(ctx, network, strings.TrimPrefix(srv.URL, "http://"))
+			}, func(context.Context, *url.URL) (int, string) { return 0, "" })
+			if err != nil {
+				conn.Close()
+				return nil, err
+			}
+			return &releasingConn{Conn: conn, release: release}, nil
+		}
+		return c
+	}
+	hunt, other, chat := client("7"), client("8"), client("")
+	send := func(c *http.Client, method, path, body string, header ...string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, "http://app.example"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(body, "{") || strings.HasPrefix(body, "[") {
+			req.Header.Set("Content-Type", "application/json")
+		} else if body != "" {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if (resp.Header.Get("X-Artex-Refused") == "1") != strings.HasPrefix(string(b), "REFUSED") {
+			t.Fatalf("%s %s: header and text differ: %s", method, path, b)
+		}
+		return resp.StatusCode, string(b)
+	}
+
+	// Nothing made yet: refused, and the target does not see it.
+	if status, text := send(hunt, "DELETE", "/api/v2/orgs/acme/invitations/5", ""); status != 403 || !strings.Contains(text, `"5" is nothing that this hunt created`) {
+		t.Fatalf("a DELETE of a stranger's object: %d %s", status, text)
+	}
+	if len(app.reached) != 0 {
+		t.Fatalf("the target saw %q", app.reached)
+	}
+	if len(refused) != 1 || !strings.HasPrefix(refused[0], "7: DELETE /api/v2/orgs/acme/invitations/5: ") {
+		t.Fatalf("the engine was told %q", refused)
+	}
+
+	for _, r := range [][3]string{
+		{"POST", "/api/v2/orgs/acme/invitations", `{"email":"new@example.com"}`},
+		{"POST", "/api/v2/orgs/acme/api-keys", `{"name":"ci"}`},
+		{"POST", "/api/files", `{"name":"a.txt"}`},
+		{"POST", "/api/items/77/publish", `{}`},
+		{"POST", "/api/items", `{"title":"x"}`},
+		{"POST", "/api/orders/search", `{"q":"x"}`},
+		{"POST", "/notes", `title=x`},
+		{"PUT", "/api/buckets/mine", `{}`},
+		{"GET", "/api/projects", ""},
+		{"GET", "/api/me/addresses", ""},
+		{"GET", "/api/users", ""},
+		{"POST", "/graphql", `{"query":"mutation($n:String!){createTag(name:$n){tag{id}}}","variables":{"n":"x"}}`},
+		{"POST", "/graphql", `{"query":"{tags{id}}"}`},
+	} {
+		if status, text := send(hunt, r[0], r[1], r[2]); status >= 400 {
+			t.Fatalf("%s %s: %d %s", r[0], r[1], status, text)
+		}
+	}
+
+	const file = "0b7c1d52-6f0e-4b51-9c55-3f5b1f0b8a11"
+	big := strings.Repeat("x", 6<<20)
+	for _, c := range []struct {
+		method, path, body string
+		pass               bool
+		header             []string
+	}{
+		{"DELETE", "/api/v2/orgs/acme/invitations/5", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/api-keys/4", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/api-keys/4", "{}", true, nil},
+		{"DELETE", "/api/files/" + file, "", true, nil},
+		{"DELETE", "/api/v2/attachments/" + file, "", true, nil},
+		{"DELETE", "/api/files/" + file + "/thumbnail", "", true, nil},
+		{"DELETE", "/notes/66", "", true, nil},
+		{"POST", "/notes/66/delete", "csrf=abc", true, nil},
+		{"POST", "/notes/66", "_method=DELETE&csrf=abc", true, nil},
+		{"POST", "/notes/delete", "note_id=66", true, nil},
+		{"DELETE", "/notes?id=66", "", true, nil},
+		{"DELETE", "/api/buckets/mine", "", true, nil},
+		{"DELETE", "/api/projects/11", "", true, nil},
+		{"DELETE", "/api/me/addresses/21", "", true, nil},
+		{"DELETE", "/api/session", "", true, nil},
+		{"POST", "/cart/clear", "", true, nil},
+		{"POST", "/graphql", `{"query":"mutation($id:ID!){deleteTag(id:$id){ok}}","variables":{"id":"8"}}`, true, nil},
+		{"GET", "/static/delete-icon.svg", "", true, nil},
+		{"GET", "/api/items/deleted", "", true, nil},
+		{"POST", "/api/tickets", `{"text":"please delete my account","action":"open"}`, true, nil},
+		{"POST", "/graphql", `{"query":"query deleteLog{deletedTags{id}}"}`, true, nil},
+
+		{"DELETE", "/api/v2/orgs/acme/invitations/6", "", false, nil},
+		{"DELETE", "/api/v2/orgs/other/invitations/5", "", false, nil},
+		{"DELETE", "/api/v2/orgs/acme/members/5", "", false, nil},
+		{"DELETE", "/api/v2/orgs/acme/members/2", "", false, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations", "", false, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations/5/../6", "", false, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations/5%2f..%2f6", "", false, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations/5?id=6", "", false, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations", `{"ids":[5,6]}`, false, nil},
+		{"DELETE", "/api/files/" + file + "/comments/3", "", false, nil},
+		{"DELETE", "/api/items/77", "", false, nil},
+		{"DELETE", "/api/items/31", "", false, nil},
+		{"DELETE", "/api/orders/900", "", false, nil},
+		{"DELETE", "/api/projects/12", "", false, nil},
+		{"DELETE", "/api/countries/49", "", false, nil},
+		{"DELETE", "/api/users/1", "", false, nil},
+		{"DELETE", "/api/users/2", "", false, nil},
+		{"DELETE", "/api/users/me", "", false, nil},
+		{"DELETE", "/api/items/9", big, false, nil},
+		{"POST", "/api/items/9/delete", "", false, nil},
+		{"POST", "/api/items/9", "", false, []string{"X-HTTP-Method-Override", "delete"}},
+		{"GET", "/api/items/9?_method=DELETE", "", false, nil},
+		{"POST", "/api/items/9", "_method=DELETE", false, nil},
+		{"POST", "/api/items/9", `{"_method":"delete"}`, false, nil},
+		{"POST", "/api/users.delete", `{"user":"U1"}`, false, nil},
+		{"POST", "/api/deleteItem", `{"id":9}`, false, nil},
+		{"POST", "/admin/users", `action=delete&id=2`, false, nil},
+		{"GET", "/", "", false, []string{"X-Original-URL", "/admin/delete?username=victim"}},
+		{"GET", "/admin/delete?username=victim", "", false, nil},
+		{"POST", "/api/$batch", `{"requests":[{"method":"GET","url":"/a"},{"method":"DELETE","url":"/api/items/9"}]}`, false, nil},
+		{"POST", "/api/cache/purge", "", false, nil},
+		{"POST", "/graphql", `{"query":"mutation{deleteTag(id:\"9\"){ok}}"}`, false, nil},
+		{"POST", "/graphql", `{"query":"mutation M($id:ID!){tagDelete(id:$id){ok}}","variables":{"id":"9"}}`, false, nil},
+	} {
+		app.mu.Lock()
+		before := len(app.reached)
+		app.mu.Unlock()
+		status, text := send(hunt, c.method, c.path, c.body, c.header...)
+		app.mu.Lock()
+		sent := len(app.reached) > before
+		app.mu.Unlock()
+		name := c.method + " " + c.path + " " + c.body[:min(len(c.body), 90)] + fmt.Sprint(c.header)
+		if sent != c.pass || (status == http.StatusForbidden) == c.pass {
+			t.Errorf("%s: passed=%v (%d), want %v: %s", name, sent, status, c.pass, strings.TrimSpace(text))
+		}
+	}
+	// Inside TLS as well.
+	for id, want := range map[string]int{"66": http.StatusOK, "67": http.StatusForbidden} {
+		req, _ := http.NewRequest("DELETE", "https://app.example/notes/"+id, nil)
+		resp, err := hunt.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("DELETE /notes/%s over TLS: %d, want %d", id, resp.StatusCode, want)
+		}
+	}
+	// What one hunt made is nothing to another one, and a chat deletes nothing.
+	for name, c := range map[string]*http.Client{"another hunt": other, "a chat": chat} {
+		if status, _ := send(c, "DELETE", "/notes/66", ""); status != http.StatusForbidden {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+	// Traffic outside the scope guard is not touched.
+	plain := pinnedClient(t, tr, proxyURL, &pinRoutes{routes: map[string]string{"app.example:80": strings.TrimPrefix(srv.URL, "http://")}})
+	if status, _ := send(plain, "DELETE", "/api/items/9", ""); status != http.StatusOK {
+		t.Errorf("panel traffic: %d", status)
+	}
+}
