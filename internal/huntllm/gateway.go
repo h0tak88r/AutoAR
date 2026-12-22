@@ -23,6 +23,11 @@ const (
 	HeaderAgent    = "X-Autoar-Agent"
 	HeaderRole     = "X-Autoar-Started-By-Role"
 	HeaderServedBy = "X-Autoar-Served-By"
+	// HeaderPlanCalls comes with the calls of agents that plan on their own (not
+	// with a person's chat): how many Claude has answered for this hunt so far.
+	HeaderPlanCalls = "X-Autoar-Plan-Calls"
+	// HeaderPlanLimit names the limit when it is the reason that Claude was not asked.
+	HeaderPlanLimit = "X-Autoar-Plan-Limit"
 )
 
 const maxBody = 25 << 20
@@ -194,7 +199,14 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = out.rc.SetWriteDeadline(time.Time{}) }()
 
 	why := ""
-	if isClaude(req.model) && r.Header.Get(HeaderRole) == "admin" {
+	calls, _ := strconv.Atoi(r.Header.Get(HeaderPlanCalls))
+	limit := PlanMaxCalls()
+	switch {
+	case !isClaude(req.model) || r.Header.Get(HeaderRole) != "admin":
+	case limit > 0 && calls >= limit:
+		why = fmt.Sprintf("this hunt has used its %d planning calls on the Claude plan", limit)
+		w.Header().Set(HeaderPlanLimit, strconv.Itoa(limit))
+	default:
 		stop := func() {}
 		if req.stream {
 			stop = out.keepAlive(g.keepAlive)

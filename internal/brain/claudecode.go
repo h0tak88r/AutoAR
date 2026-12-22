@@ -93,6 +93,7 @@ type cliCall struct {
 	model, system, stdin, feature string
 	schema                        string
 	format                        []string
+	env                           []string // added to the CLI's environment
 	timeout                       time.Duration
 }
 
@@ -198,6 +199,7 @@ func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, [
 		"CLAUDE_CODE_DISABLE_ATTACHMENTS=1",
 		"TERM=dumb",
 	}
+	cmd.Env = append(cmd.Env, call.env...)
 	cmd.Stdin = strings.NewReader(call.stdin)
 	var stdout, stderr limitedBuffer
 	stdout.max, stderr.max = claudeCodeMaxOutput, 64<<10

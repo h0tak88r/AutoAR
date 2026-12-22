@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -26,7 +27,8 @@ type aiProviderView struct {
 	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
 }
 
-// huntModelView is one model of the hunt engine in the same panel.
+// huntModelView is one model of the hunt engine in the same panel, or the limit
+// on planning calls, which is shown the same way.
 type huntModelView struct {
 	Field        string `json:"field"` // its name in POST /api/settings
 	Model        string `json:"model"`
@@ -67,6 +69,7 @@ func apiAIProviders(c *gin.Context) {
 			{"hunt_planner_model", planner, huntllm.DefaultPlannerModel},
 			{"hunt_brainstorm_model", brainstorm, huntllm.DefaultBrainstormModel},
 			{"hunt_worker_model", worker, huntllm.DefaultWorkerModel},
+			{"hunt_planner_max_calls", strconv.Itoa(huntllm.PlanMaxCalls()), strconv.Itoa(huntllm.DefaultPlanMaxCalls)},
 		},
 		"active":          active.ID,
 		"available":       active.Configured(),
