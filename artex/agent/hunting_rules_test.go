@@ -31,6 +31,11 @@ func TestHuntingRulesInEveryHuntPrompt(t *testing.T) {
 			t.Errorf("%s does not hold the hunting rules exactly once", name)
 		}
 	}
+	for name, text := range prompts() {
+		if got := strings.Contains(text, workerRecordRules); got != (name == "worker") {
+			t.Errorf("%s: asked to record coverage = %v", name, got)
+		}
+	}
 	for _, want := range []string{"in scope", "ask the operator", "program's policy wins", "denial of service", "brute force",
 		"mass account", "social engineering", "5 to 10 requests", "minimum needed", "live request", `"could"`, "two of the operator's own accounts",
 		"rate limiting", "DNS-only SSRF", "enumeration", "missing headers", "cookie flags", "open redirects", "self-XSS", "logout CSRF",

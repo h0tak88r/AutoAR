@@ -1,0 +1,97 @@
+package db
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// What AutoAR copies out of the engine once a minute.
+
+// CoverageUpdate is one record_coverage call, in the order they were made.
+type CoverageUpdate struct {
+	ID       int64     `json:"id"`
+	TaskID   int64     `json:"task_id"`
+	Surface  string    `json:"surface"`
+	RiskArea string    `json:"risk_area"`
+	Actor    string    `json:"actor"`
+	Outcome  string    `json:"outcome"`
+	Evidence string    `json:"evidence"`
+	Reason   string    `json:"reason"`
+	Hosts    []string  `json:"hosts"` // hosts of the assets the intent was about
+	At       time.Time `json:"at"`
+}
+
+// CoverageUpdates returns up to limit calls after the one with id after, and the
+// id to continue from. An id this database never reached belongs to another
+// database (a restored or a new one), so reading starts over.
+func (d *DB) CoverageUpdates(ctx context.Context, after int64, limit int) ([]CoverageUpdate, int64, error) {
+	var last int64
+	if err := d.QueryRowContext(ctx, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM coverage_ledger_history_id_seq`).Scan(&last); err != nil {
+		return nil, 0, err
+	}
+	if after > last || after < 0 {
+		after = 0
+	}
+	// The last seconds are left for the next call: ids are given out before the
+	// rows are visible, so a newer one can be there before an older one.
+	rows, err := d.QueryContext(ctx, `
+SELECT h.id, h.task_id, h.surface, h.risk_area, COALESCE(h.actor,''), h.outcome, h.evidence, h.reason, h.recorded_at,
+  COALESCE((SELECT string_agg(DISTINCT COALESCE(NULLIF(a.domain,''), a.ip), ' ') FROM exploration_anchors x JOIN assets a ON a.id=x.asset_id
+        WHERE x.node_id=h.intent_id), '')
+FROM coverage_ledger_history h
+WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []CoverageUpdate{}
+	for rows.Next() {
+		var u CoverageUpdate
+		var hosts string
+		if err := rows.Scan(&u.ID, &u.TaskID, &u.Surface, &u.RiskArea, &u.Actor, &u.Outcome, &u.Evidence, &u.Reason, &u.At, &hosts); err != nil {
+			return nil, 0, err
+		}
+		u.Hosts = strings.Fields(hosts)
+		out, after = append(out, u), u.ID
+	}
+	return out, after, rows.Err()
+}
+
+// OperatorQuestion is an intent that stands still until a person answers it.
+type OperatorQuestion struct {
+	ID       string    `json:"id"` // new for every question
+	TaskID   int64     `json:"task_id"`
+	Task     string    `json:"task"`
+	IntentID int64     `json:"intent_id"`
+	Question string    `json:"question"`
+	At       time.Time `json:"at"`
+}
+
+// OperatorQuestions lists the open questions of the tasks that are not finished.
+// prefix is what the text of such a question starts with.
+func (d *DB) OperatorQuestions(ctx context.Context, prefix string) ([]OperatorQuestion, error) {
+	rows, err := d.QueryContext(ctx, `
+SELECT q.id, t.id, t.name, n.id, q.summary, q.created_at
+FROM exploration_nodes n
+JOIN tasks t ON t.exploration_id=n.exploration_id AND t.deleted_at IS NULL AND t.status NOT IN ('done','failed')
+JOIN LATERAL (SELECT a.id, a.summary, a.created_at FROM activity a
+  WHERE a.exploration_id=n.exploration_id AND a.node_id=n.id AND starts_with(a.summary, $1) ORDER BY a.id DESC LIMIT 1) q ON true
+WHERE n.kind='intent' AND n.state='paused' ORDER BY q.id LIMIT 200`, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []OperatorQuestion{}
+	for rows.Next() {
+		var q OperatorQuestion
+		var id int64
+		if err := rows.Scan(&id, &q.TaskID, &q.Task, &q.IntentID, &q.Question, &q.At); err != nil {
+			return nil, err
+		}
+		q.ID = fmt.Sprintf("%d-%d", q.TaskID, id)
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
