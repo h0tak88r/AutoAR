@@ -26,6 +26,7 @@ func apiGlobalSearch(c *gin.Context) {
 		return
 	}
 	limit := 20
+	hidePrivate := !requestIsAdmin(c)
 
 	var mu sync.Mutex
 	var results []globalSearchResult
@@ -41,7 +42,7 @@ func apiGlobalSearch(c *gin.Context) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		findings, _, _ := db.ListFindings(db.FindingFilter{Q: q, Limit: 10})
+		findings, _, _ := db.ListFindings(db.FindingFilter{Q: q, Limit: 10, ExcludePrivate: hidePrivate})
 		var out []globalSearchResult
 		for _, f := range findings {
 			out = append(out, globalSearchResult{

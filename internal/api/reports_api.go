@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -171,9 +172,9 @@ func triageReportForHost(host string) string {
 }
 
 func parseID64(s string) (int64, error) {
-	var id int64
-	_, err := fmt.Sscanf(strings.TrimSpace(s), "%d", &id)
-	return id, err
+	// As strict as memberPrivateTarget: what that does not take for an id, this
+	// must not either, or "5x" opens the private finding 5.
+	return strconv.ParseInt(s, 10, 64)
 }
 
 // brainComplete is a thin seam so tests can stub the provider call.
