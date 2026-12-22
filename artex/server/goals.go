@@ -381,7 +381,11 @@ func (s *Server) reconcileConcurrency() {
 		if !s.engine.beginTaskOperation(task.ID) {
 			continue
 		}
-		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false); err != nil {
+		status := lifecycle.Status
+		if status == "created" {
+			status = "running" // as in admitTaskWhen
+		}
+		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, status, false, mode, false); err != nil {
 			s.engine.decInflight(task.ID)
 			continue
 		}

@@ -442,6 +442,9 @@ func (s *Server) restoreTaskRuntimes() {
 			later = append(later, t)
 			continue
 		}
+		if lifecycle.Paused && s.resumeAdmissionMode(t) == "bootstrap" {
+			continue // its loops would take the missing goals for met ones; the resume starts it
+		}
 		s.engine.Run(s.ctx, t)
 	}
 	if len(later) > 0 {
@@ -1486,9 +1489,9 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
-	// A task waiting for its start after a restart keeps waiting for it.
+	// A task waiting for its start after a restart, or for its goals, keeps waiting for it.
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		if _, pending := s.pendingResume.Load(t.ID); !pending {
+		if _, pending := s.pendingResume.Load(t.ID); !pending && s.resumeAdmissionMode(t) != "bootstrap" {
 			s.engine.Run(s.ctx, t)
 		}
 	}
