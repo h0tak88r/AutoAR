@@ -114,7 +114,7 @@ func guardOwner(ri agent.RunInfo) scopeguard.Owner {
 
 // startScopeGuard connects the guard to the stores and the agents.
 func (s *Server) startScopeGuard() {
-	s.engine.scopeGuardProblem = s.scopeGuardProblem
+	s.engine.guardProblem = s.guardProblem
 	g := s.scopeGuard
 	scopeGuardFor.Store(g)
 	if g == nil {
@@ -206,6 +206,9 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	unreadable := func(err error) (*sandbox.EgressPolicy, error) {
 		log.Printf("[scope] read the scope of %s: %v", o.ID(), err)
 		return nil, errors.New("the scope cannot be read right now")
+	}
+	if s.captureMissing() {
+		return nil, errors.New("traffic capture is off") // also what a chat left running
 	}
 	var info agent.SandboxRunInfo
 	var rules taskRules

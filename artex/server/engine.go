@@ -99,7 +99,7 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 type Engine struct {
 	statefulGuardOnce sync.Once
 	statefulGuard     *intercept.StatefulTargetGuard
-	scopeGuardProblem string // see Server.scopeGuardProblem
+	guardProblem      func() string // Server.guardProblem; nil: no guard
 	sandboxClient     SandboxClient
 	sandboxMode       string
 	sandboxDataDir    string
@@ -956,11 +956,11 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
-	if e.scopeGuardProblem != "" {
-		log.Printf("[scope] refusing to start task %s: %s", t.ID, e.scopeGuardProblem)
-		e.paused.Store(t.ID, true)
-		if t.Store != nil {
-			_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: "Not started: " + e.scopeGuardProblem})
+	if problem := e.scopeProblem(); problem != "" {
+		log.Printf("[scope] refusing to start task %s: %s", t.ID, problem)
+		// A hunt that is paused already needs no second reason: opening its page comes here too.
+		if _, was := e.paused.Swap(t.ID, true); !was && t.Store != nil {
+			_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: "Not started: " + problem})
 		}
 		return
 	}

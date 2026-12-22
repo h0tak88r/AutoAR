@@ -70,6 +70,9 @@ func (s *Server) autoResume(t *Task, boot time.Time) {
 	} else if n > 0 {
 		log.Printf("[autoar] task %s: %d intent(s) of the stopped server are open again", t.ID, n)
 	}
+	if s.captureMissing() {
+		s.pauseUnrecorded()
+	}
 	if lifecycle := t.lifecycleSnapshot(); lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
 		return
 	}

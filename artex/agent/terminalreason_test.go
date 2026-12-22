@@ -142,7 +142,7 @@ func TestAbortCausesAreWellFormed(t *testing.T) {
 		AbortPausedByUser, AbortPausedByOrchestrator, AbortSandboxUnavailable, AbortTaskDeleted, AbortPausedOnReload,
 		AbortGoalMet, AbortSettleDrainTimeout, AbortKilledByPlanner, AbortWorkPausedByUser,
 		AbortWorkCancelledByUser, AbortWorkClaimLost, AbortWorkFinished, AbortPausedRaceGuard,
-		AbortChatStoppedByUser, AbortChatPausedWithTask, AbortChatTurnFinished,
+		AbortChatStoppedByUser, AbortChatPausedWithTask, AbortCaptureOff, AbortChatTurnFinished,
 		AbortShutdown, AbortRunHardTimeout,
 	}
 	seen := map[string]bool{}

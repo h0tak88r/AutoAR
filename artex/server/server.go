@@ -770,7 +770,7 @@ func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 
 // picked a valid profile still got rejected with "LLM not configured" when no global
 // config was active.
 func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
-	if s.scopeGuardProblem != "" {
+	if s.guardProblem() != "" {
 		return nil // its commands would run unguarded
 	}
 	ca := s.chatAgentRef()
@@ -807,8 +807,8 @@ func (s *Server) globalEngineLLM() globalEngineLLM {
 // knows whether to add a config, activate one, or pick one for this conversation
 // — rather than a flat "not configured" that hides which of those it is.
 func (s *Server) chatUnavailableReason() string {
-	if s.scopeGuardProblem != "" {
-		return "cannot start chat: " + s.scopeGuardProblem
+	if problem := s.guardProblem(); problem != "" {
+		return "cannot start chat: " + problem
 	}
 	if s.m.pg != nil {
 		if profiles, err := s.m.pg.ListProfiles(); err == nil && len(profiles) == 0 {
@@ -4623,6 +4623,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		s.stopUnrecorded()
 		changed = true
 	}
 	if req.ProxyCheckURL != nil {
@@ -4930,8 +4931,8 @@ var (
 // one it answers with the rule handler and returns mode "rule" and the reply.
 // It fails with errTaskChatDeleting or errTaskChatBusy.
 func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, err error) {
-	if s.scopeGuardProblem != "" {
-		return "", "", errors.New("cannot start chat: " + s.scopeGuardProblem)
+	if problem := s.guardProblem(); problem != "" {
+		return "", "", errors.New("cannot start chat: " + problem)
 	}
 	agentMessage := turn.AgentMessage
 	if agentMessage == "" {
