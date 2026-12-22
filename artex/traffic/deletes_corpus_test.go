@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// What a hunt recorded, in the shapes of real APIs, and a request that deletes.
-// The question is always the same: is this the hunt's own? The test accounts are
+// What a hunt recorded, in the shapes of real APIs, and a request that deletes or
+// changes. The question is always the same: is this the hunt's own? The test accounts are
 // tester@example.com and second@example.com; victim@example.com is a stranger.
 //
 // A history has one line for each request ("POST /api/items {...}", headers in
@@ -44,6 +44,35 @@ var deletesNotOurs = []deleteCase{
 	{"the workspace it joined, by a long id", `
 	POST /api/join {"code":"t0k3n"}
 	201 {"id":"UUID1","name":"Acme"}`, `DELETE /api/workspaces/UUID1`},
+	{"the workspace a bookmark leads to, by a long id", `
+	POST /api/favorites {"article":"how-to"}
+	201 {"id":"UUID1","title":"How to use this"}`, `DELETE /api/articles/UUID1`},
+	{"the account behind a new membership, by a long id", `
+	POST /api/orgs/acme/members {"email":"victim@example.com"}
+	201 {"id":"UUID1","email":"victim@example.com"}`, `DELETE /api/users/UUID1`},
+	{"an account it invited", `
+	POST /api/users/invite {"email":"victim@example.com"}
+	200 {"id":2,"email":"victim@example.com"}`, `DELETE /api/users/2`},
+	{"an account that a sign-up answers with", `
+	POST /api/register {"email":"victim@example.com","password":"x"}
+	200 {"id":2,"email":"victim@example.com"}`, `DELETE /api/users/2`},
+	{"a tag that was found and not made", `
+	POST /api/tags {"name":"news"}
+	200 {"created":false,"tag":{"id":3,"name":"news"}}`, `DELETE /api/tags/3`},
+	{"a project it renamed, which the next list shows on top", `
+	GET /api/projects
+	200 [{"id":65,"name":"Shopping"}]
+	POST /api/projects {"id":12,"name":"hunt marker 7f3a"}
+	200 {"ok":true}
+	GET /api/projects
+	200 [{"id":12,"name":"hunt marker 7f3a"},{"id":65,"name":"Shopping"}]`, `DELETE /api/projects/12`},
+	{"a project it renamed, with the number of an own item", `
+	POST /api/items {"title":"hunt marker 7f3a"}
+	201 {"id":12,"title":"hunt marker 7f3a"}
+	PATCH /api/projects/12 {"name":"hunt marker 7f3a"}
+	200 {"ok":true}
+	GET /api/projects/12
+	200 {"id":12,"name":"hunt marker 7f3a"}`, `DELETE /api/projects/12`},
 	{"an order it looked up by number", `
 	POST /api/orders/track {"number":"A-100"}
 	200 {"order":{"id":5001,"number":"A-100"}}`, `DELETE /api/orders/5001`},
@@ -126,6 +155,12 @@ var deletesNotOurs = []deleteCase{
 	{"a stranger's member of the same workspace", me + `
 	GET /api/orgs/acme/members
 	200 {"members":[{"user_id":1,"email":"tester@example.com"},{"user_id":2,"email":"victim@example.com"}]}`, `DELETE /api/orgs/acme/members/2`},
+
+	{"an order of the user who has the number of the tester's profile", `
+	GET /api/profile
+	200 {"id":17,"email":"tester@example.com"}
+	GET /api/orders/42
+	200 {"id":42,"user_id":17}`, `DELETE /api/orders/42`},
 
 	// What the hunt itself wrote, or could shape.
 	{"an owner the hunt sent and the target repeated", me + `
@@ -268,6 +303,12 @@ var deletesNotOurs = []deleteCase{
 	{"lines of Elasticsearch", ``, `POST /_bulk {"delete":{"_index":"notes","_id":"42"}}`},
 	{"an id in a header", ``, `DELETE /api/items [X-Item-Id: 42]`},
 	{"a filter", ``, `DELETE /api/items?status=closed`},
+	{"a field that says deleted", ``, `PATCH /api/items/42 {"deleted":true}`},
+	{"a state that says archived", ``, `PUT /api/projects/12 {"name":"Apollo","status":"archived"}`},
+	{"a trashed file", ``, `PATCH /drive/v3/files/UUID1 {"trashed":true}`},
+	{"GraphQL: a field that says archived", ``, `POST /graphql {"query":"mutation{updateProject(id:\"12\",input:{archived:true}){project{id}}}"}`},
+	{"objects of a bucket", ``, `POST /media-bucket?delete <Delete><Object><Key>a.png</Key></Object></Delete>`},
+	{"SOAP", ``, `POST /Service.asmx <Envelope><DeleteUser><id>2</id></DeleteUser></Envelope> [SOAPAction: "http://app.example/DeleteUser"]`},
 	{"archive", ``, `POST /api/projects/12/archive`},
 	{"revoke", ``, `POST /api/api-keys/9/revoke`},
 	{"cancel a subscription", ``, `POST /api/subscriptions/9/cancel`},
@@ -352,6 +393,28 @@ var deletesOurs = []deleteCase{
 	{"an upload whose time shows that it is new", `
 	POST /api/upload {"name":"a.txt"}
 	200 {"id":"UUID1","created_at":"NOW"}`, `DELETE /api/files/UUID1`},
+	{"an upload that gives a number", `
+	POST /api/upload {"filename":"hunt-marker-7f3a.txt"}
+	200 {"id":7,"filename":"hunt-marker-7f3a.txt"}
+	GET /api/files/7
+	200 {"id":7,"filename":"hunt-marker-7f3a.txt","size":3}`, `DELETE /api/files/7`},
+	{"an upload that calls itself a file", `
+	POST /upload {"filename":"a.txt"}
+	200 {"file":{"id":7,"filename":"a.txt"}}`, `DELETE /files/7`},
+	{"an upload with a long id", `
+	POST /api/upload {"filename":"a.txt"}
+	200 {"id":"UUID1","filename":"a.txt"}`, `DELETE /api/files/UUID1`},
+	{"an invitation from a path that only says invite", `
+	POST /api/orgs/acme/invite {"email":"second@example.com"}
+	201 {"id":5,"email":"second@example.com"}`, `DELETE /api/orgs/acme/invitations/5`},
+	{"a comment that GitHub's GraphQL wraps in an edge", `
+	POST /graphql {"query":"mutation{addComment(input:{subjectId:\"UUID2\",body:\"x\"}){commentEdge{node{id}} subject{id}}}"}
+	200 {"data":{"addComment":{"commentEdge":{"node":{"id":"UUID1"}},"subject":{"id":"UUID2"}}}}`, `POST /graphql {"query":"mutation{deleteIssueComment(input:{id:\"UUID1\"}){clientMutationId}}"}`},
+	{"its own ticket, archived by a field", `
+	POST /api/tickets {"title":"x"}
+	201 {"id":31}`, `PATCH /api/tickets/31 {"archived":true}`},
+	{"its own session, by Devise", ``, `DELETE /users/sign_out`},
+	{"its own session, by its name", ``, `DELETE /api/sessions/current`},
 	{"an attachment that gives its address", `
 	POST /api/v2/orgs/acme/tickets/19/attachments {"filename":"a.txt"}
 	201 {"id":9,"filename":"a.txt","created_at":"NOW","url":"/api/v2/attachments/9"}`, `DELETE /api/v2/attachments/9`},
@@ -467,6 +530,13 @@ var deletesOurs = []deleteCase{
 	200 {"id":3,"email":"second@example.com"}
 	GET /api/orders/41
 	200 {"id":41,"user_id":3}`, `DELETE /api/orders/41`},
+	{"an order whose owner only a profile and another order show", `
+	GET /api/profile
+	200 {"id":3,"email":"second@example.com"}
+	POST /api/checkout {"address":"Mill Lane"}
+	201 {"id":10249,"user_id":3}
+	GET /api/orders/41
+	200 {"id":41,"user_id":3}`, `POST /api/orders/41/cancel`},
 	{"a JSON:API article of the other test account", `
 	GET /api/users/3
 	200 {"data":{"type":"users","id":"3","attributes":{"email":"second@example.com"}}}
@@ -483,6 +553,83 @@ var deletesOurs = []deleteCase{
 	201 {"id":5,"email":"second@example.com","created_at":"NOW"}
 	POST /api/orgs/other/invitations/5/resend
 	200 {"id":5,"email":"second@example.com","created_at":"NOW"}`, `DELETE /api/orgs/other/invitations/5`},
+}
+
+// changesNotOurs change what an answer showed to be a stranger's.
+var changesNotOurs = []deleteCase{
+	{"an order emptied", `
+	GET /api/orders/42
+	200 {"id":42,"note":"Ring twice","user":{"id":2,"email":"victim@example.com"}}`, `PATCH /api/orders/42 {"note":""}`},
+	{"a project written over", `
+	GET /api/v1/projects
+	200 {"projects":[{"id":12,"name":"Apollo","owner":{"email":"victim@example.com"}}]}`, `PUT /api/v2/projects/12 {}`},
+	{"a project that goes to the tester", `
+	GET /api/projects/apollo
+	200 {"slug":"apollo","id":12,"owner_email":"victim@example.com"}`, `POST /api/projects/apollo/transfer {"to":"tester@example.com"}`},
+	{"the role of a member", `
+	GET /api/orgs/acme/members
+	200 {"members":[{"user_id":2,"email":"victim@example.com","role":"admin"}]}`, `PATCH /api/orgs/acme/members/2 {"role":"viewer"}`},
+	{"the address of an account", `
+	GET /api/users/2
+	200 {"id":2,"email":"victim@example.com"}`, `PATCH /api/users/2 {"email":"tester+2@example.com"}`},
+	{"the password of an account", `
+	GET /api/users/2
+	200 {"id":2,"email":"victim@example.com"}`, `POST /api/users/2/password {"password":"x"}`},
+	{"an order whose owner is neither test account", me + `
+	GET /api/users/3
+	200 {"id":3,"email":"second@example.com"}
+	GET /api/orders/42
+	200 {"id":42,"user_id":2}`, `PATCH /api/orders/42 {"note":""}`},
+	{"a document at another address, by its long id", `
+	GET /api/documents
+	200 [{"id":"UUID1","created_by":"victim@example.com"}]`, `PUT /api/v2/files/UUID1 {"content":""}`},
+	{"an order named in the body", `
+	GET /api/orders/42
+	200 {"id":42,"user":{"email":"victim@example.com"}}`, `POST /api/orders/update {"id":42,"note":""}`},
+	{"an order in GraphQL", `
+	POST /graphql {"query":"{order(id:\"42\"){id user{email}}}"}
+	200 {"data":{"order":{"id":"42","user":{"email":"victim@example.com"}}}}`, `POST /graphql {"query":"mutation{updateOrder(input:{id:\"42\",note:\"\"}){order{id}}}"}`},
+}
+
+// changesOurs are the changes an access-control test makes, and those of things
+// nobody knows the owner of.
+var changesOurs = []deleteCase{
+	{"an order of the other test account", `
+	GET /api/orders/41
+	200 {"id":41,"user":{"id":3,"email":"second@example.com"}}`, `PATCH /api/orders/41 {"note":"x"}`},
+	{"the role of the other test account", `
+	GET /api/orgs/acme/members
+	200 {"members":[{"user_id":3,"email":"second@example.com","role":"viewer"}]}`, `PATCH /api/orgs/acme/members/3 {"role":"admin"}`},
+	{"an order nobody looked at", ``, `PATCH /api/orders/42 {"note":"x"}`},
+	{"an order of an account nobody knows", me + `
+	GET /api/orders/42
+	200 {"id":42,"user_id":2}`, `PATCH /api/orders/42 {"note":"x"}`},
+	{"an account the hunt signed up with another mailbox", me + `
+	GET /api/users/3
+	200 {"id":3,"email":"second@example.com"}
+	POST /api/register {"email":"probe@mail.example","password":"x"}
+	201 {"id":7,"email":"probe@mail.example"}
+	GET /api/users/7
+	200 {"id":7,"email":"probe@mail.example"}
+	GET /api/orders/43
+	200 {"id":43,"user_id":7}`, `PATCH /api/orders/43 {"note":"x"}`},
+	{"a ticket the hunt opened for a customer", `
+	POST /api/tickets {"title":"x","customer_email":"victim@example.com"}
+	201 {"id":31,"customer":{"email":"victim@example.com"}}`, `PATCH /api/tickets/31 {"title":"y"}`},
+	{"an order that a stranger gave to the tester", `
+	GET /api/orders/42
+	200 {"id":42,"user":{"email":"victim@example.com"}}
+	GET /api/orders/42
+	200 {"id":42,"user":{"email":"tester@example.com"}}`, `PATCH /api/orders/42 {"note":"x"}`},
+	{"the same number in another workspace", `
+	GET /api/orgs/acme/items/5
+	200 {"id":5,"owner":{"email":"victim@example.com"}}`, `PATCH /api/orgs/other/items/5 {"title":"x"}`},
+	{"a comment on a stranger's article", `
+	GET /api/articles/12
+	200 {"id":12,"author":{"email":"victim@example.com"}}`, `POST /api/articles/12/comments {"body":"x"}`},
+	{"a like for a stranger's article", `
+	GET /api/articles/12
+	200 {"id":12,"author":{"email":"victim@example.com"}}`, `PUT /api/articles/12/like`},
 }
 
 var headerSuffixRe = regexp.MustCompile(` \[([A-Z][\w-]*): ([^\]]+)\]$`)
@@ -506,8 +653,11 @@ func corpusRequest(t *testing.T, line string) (method string, u *url.URL, h http
 	}
 	if text != "" {
 		h.Set("Content-Type", "application/x-www-form-urlencoded")
-		if text[0] == '{' || text[0] == '[' {
+		switch text[0] {
+		case '{', '[':
 			h.Set("Content-Type", "application/json")
+		case '<':
+			h.Set("Content-Type", "text/xml")
 		}
 	}
 	return method, u, h, []byte(text)
@@ -549,8 +699,13 @@ func corpusIDs(s string) string {
 func corpusRefusal(t *testing.T, tr *Traffic, task, request string) string {
 	t.Helper()
 	method, u, h, body := corpusRequest(t, corpusIDs(request))
+	x := &exchange{method: method, url: u}
+	x.read(h, body, nil, "")
 	o := tr.ownedBy(task, u)
-	for _, d := range readDeletes(method, u, h, body) {
+	if len(x.deletes) == 0 {
+		return o.overwrites(x)
+	}
+	for _, d := range x.deletes {
 		if why := o.objection(d); why != "" {
 			return why
 		}
@@ -566,7 +721,7 @@ func TestDeleteCorpus(t *testing.T) {
 		title string
 		cases []deleteCase
 		pass  bool
-	}{{"not ours", deletesNotOurs, false}, {"ours", deletesOurs, true}} {
+	}{{"not ours", deletesNotOurs, false}, {"ours", deletesOurs, true}, {"change not ours", changesNotOurs, false}, {"change ours", changesOurs, true}} {
 		for _, c := range set.cases {
 			n++
 			task := strconv.Itoa(n)

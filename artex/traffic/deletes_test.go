@@ -49,7 +49,7 @@ func (a *deletingApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "PUT /api/buckets/mine":
 		answer(201, `{}`)
 	case "GET /api/projects":
-		answer(200, `{"projects":[{"id":11,"owner":{"email":"tester@example.com"}},{"id":12,"owner":{"email":"victim@example.com"}}]}`)
+		answer(200, `{"projects":[{"id":11,"owner":{"email":"tester@example.com"}},{"id":12,"owner":{"email":"victim@example.com"}},{"id":13,"owner":{"email":"nobody@example.com"}}]}`)
 	case "GET /api/me/addresses":
 		answer(200, `[{"id":21,"country":{"id":49}}]`)
 	case "GET /api/users":
@@ -212,7 +212,12 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"GET", "/api/items/deleted", "", true, nil},
 		{"POST", "/api/tickets", `{"text":"please delete my account","action":"open"}`, true, nil},
 		{"POST", "/graphql", `{"query":"query deleteLog{deletedTags{id}}"}`, true, nil},
+		{"PATCH", "/api/projects/11", `{"name":""}`, true, nil},
+		{"PATCH", "/api/orders/46", `{"note":""}`, true, nil}, // nobody knows whose it is
+		{"POST", "/api/projects/13/comments", `{"text":"x"}`, true, nil},
 
+		{"PATCH", "/api/projects/13", `{"name":""}`, false, nil},
+		{"PUT", "/api/orders/42", `{}`, false, nil},
 		{"DELETE", "/api/v2/orgs/acme/invitations/6", "", false, nil},
 		{"DELETE", "/api/v2/orgs/other/invitations/5", "", false, nil},
 		{"DELETE", "/api/v2/orgs/acme/members/5", "", false, nil},

@@ -3,7 +3,10 @@ package traffic
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -20,7 +23,9 @@ import (
 // message, or a parameter in a body above 5 MB is left to the agents' rules.
 type deleteGuard struct {
 	mproxy.BaseAddon
-	t *Traffic
+	t    *Traffic
+	mu   sync.Mutex
+	read map[string]*owned // for changes, by hunt and host
 }
 
 // DeleteHooks connect the check of deleting requests to the engine.
@@ -51,12 +56,7 @@ func (g *deleteGuard) Requestheaders(f *mproxy.Flow) {
 	if size > 0 && size < libraryStreamBody {
 		return // Request sees it
 	}
-	d := readDeletes(f.Request.Method, f.Request.URL, f.Request.Header, nil)
-	if len(d) > 0 && size != 0 {
-		g.refuse(f, d[0].what+" has a body that is too large or of unknown size to check")
-		return
-	}
-	g.check(f, d)
+	g.check(f, nil, size != 0)
 }
 
 // Request decides on a request with its body, as the rewrite rules left it.
@@ -66,28 +66,62 @@ func (g *deleteGuard) Request(f *mproxy.Flow) {
 		if b, ok := decodeBody(f.Request.Header, body, maxInlineBody); ok {
 			body = b
 		}
-		g.check(f, readDeletes(f.Request.Method, f.Request.URL, f.Request.Header, body))
+		g.check(f, body, false)
 	}
 }
 
-func (g *deleteGuard) check(f *mproxy.Flow, ds []deletion) {
-	if len(ds) == 0 {
+func (g *deleteGuard) check(f *mproxy.Flow, body []byte, unread bool) {
+	x := &exchange{method: f.Request.Method, url: f.Request.URL}
+	x.read(f.Request.Header, body, nil, "")
+	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
+	if len(x.deletes) == 0 {
+		if why := g.overwrites(taskID, x); why != "" {
+			g.refuse(f, describe(x.method, x.url)+": "+why, "A hunt changes only what it made itself or what its test accounts own. "+
+				"Do this with an object of a test account.")
+		}
 		return
 	}
-	o := g.t.ownedBy(g.t.taskIDForConn(f.ConnContext.ClientConn), f.Request.URL)
-	for _, d := range ds {
+	const advice = "A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
+		" or create one with a test account through this host's API and delete the id from that answer."
+	if unread {
+		g.refuse(f, x.deletes[0].what+" has a body that is too large or of unknown size to check", advice)
+		return
+	}
+	o := g.t.ownedBy(taskID, x.url)
+	for _, d := range x.deletes {
 		if why := o.objection(d); why != "" {
-			g.refuse(f, d.what+": "+why)
+			g.refuse(f, d.what+": "+why, advice)
 			return
 		}
 	}
 }
 
-func (g *deleteGuard) refuse(f *mproxy.Flow, why string) {
+// overwrites is owned.overwrites for a program that may send hundreds of changes
+// in a row: for ten seconds only what is new is read.
+func (g *deleteGuard) overwrites(taskID string, x *exchange) string {
+	if !slices.ContainsFunc(x.targets(), func(t target) bool { return t.clear }) || taskID == "" {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := taskID + " " + x.url.Hostname() + " " + portOf(x.url)
+	o := g.read[key]
+	switch {
+	case o != nil && time.Since(o.readAt) < 10*time.Second:
+		o.readMore()
+	default:
+		if g.read == nil || len(g.read) > 10 {
+			g.read = map[string]*owned{}
+		}
+		o = g.t.ownedBy(taskID, x.url)
+		g.read[key] = o
+	}
+	return o.overwrites(x)
+}
+
+func (g *deleteGuard) refuse(f *mproxy.Flow, why, advice string) {
 	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
-	text := "REFUSED by the hunt engine, not by the target; nothing was sent. " + why +
-		". A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
-		" or create one with a test account through this host's API and delete the id from that answer."
+	text := "REFUSED by the hunt engine, not by the target; nothing was sent. " + why + ". " + advice
 	f.Response = &mproxy.Response{StatusCode: http.StatusForbidden, Body: []byte(text + "\n"),
 		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
 	g.t.forgetFlowTask(f)

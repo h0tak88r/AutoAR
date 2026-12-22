@@ -17,26 +17,29 @@ const (
 	other                // somebody else
 )
 
-// accounts are the hunt's test accounts on one host, and whose the ids and user
-// names are that the answers of the host give to accounts.
+// accounts are the test accounts of a hunt on one host, and what the answers of
+// the host say about whose an account id is.
 type accounts struct {
-	logins map[string]bool  // true once an answer showed the account with its id
-	boxes  map[string]bool  // their mailboxes, without a +tag
-	ids    map[string]owner // "user 7", "customer 7", "user tess": what the first answer says counts
-	forms  map[string]bool  // what the ids of the test accounts look like
+	logins map[string]owner  // own: test accounts; unknown: other addresses the hunt signed in with
+	boxes  map[string]bool   // the mailboxes of the test accounts, without a +tag
+	found  map[string]string // the id an answer gave to a login: "user 7" or "profile 7"
+	ids    map[string]owner  // "user 7", "customer 7", "user tess": what the first answer says counts
+	makers map[string]bool   // users an answer named as the owner of what the hunt had just made
 }
 
 func newAccounts(logins []string) accounts {
-	a := accounts{logins: map[string]bool{}, boxes: map[string]bool{}, ids: map[string]owner{}, forms: map[string]bool{}}
+	a := accounts{logins: map[string]owner{}, boxes: map[string]bool{}, found: map[string]string{}, ids: map[string]owner{}, makers: map[string]bool{}}
 	for _, l := range logins {
-		if l = strings.ToLower(strings.TrimSpace(l)); l != "" {
-			a.logins[l] = false
+		if l = loginName(l); l != "" {
+			a.logins[l] = own
 			box, _ := mailbox(l)
 			a.boxes[box] = true
 		}
 	}
 	return a
 }
+
+func loginName(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // mailbox splits tester+hunt@example.com into tester@example.com and hunt.
 func mailbox(login string) (box, tag string) {
@@ -50,14 +53,13 @@ func mailbox(login string) (box, tag string) {
 // login says whose an address or a user name is. A hunt signs up further accounts
 // as tester+hunt@example.com, which are its own as well.
 func (a accounts) login(s string) owner {
-	s = strings.ToLower(strings.TrimSpace(s))
+	s = loginName(s)
+	if w, ok := a.logins[s]; ok || s == "" {
+		return w
+	}
 	box, tag := mailbox(s)
-	_, given := a.logins[s]
-	_, tagged := a.logins[box]
 	switch {
-	case s == "":
-		return nobody
-	case given, tagged && tag != "":
+	case tag != "" && a.logins[box] == own:
 		return own
 	case !strings.Contains(s, "@"), a.boxes[box]:
 		return unknown
@@ -65,42 +67,48 @@ func (a accounts) login(s string) owner {
 	return other
 }
 
-// loginOf is login for an object that is an account.
-func (a accounts) loginOf(m map[string]any) owner {
-	out := nobody
+// loginOf is login for an object that is an account. name is the login unless
+// nobody knows it.
+func (a accounts) loginOf(m map[string]any) (name string, w owner) {
 	for _, k := range []string{"email", "login", "username"} {
-		switch w := a.login(scalarString(m[k])); w {
-		case own, other:
-			return w
-		case unknown:
-			out = w
+		if s := loginName(scalarString(m[k])); s != "" {
+			v := a.login(s)
+			if _, known := a.logins[s]; known || v != unknown {
+				return s, v
+			}
+			w = unknown
 		}
 	}
-	return out
+	return "", w
 }
 
-// id says whose an account id is. When the ids of all test accounts are known,
-// another one of the same form is somebody else's.
+// id says whose an account id is. A number in the own profile is a user's when
+// something new names the same one as its owner. When the ids of all accounts of
+// the hunt are known, another one of the same form is somebody else's.
 func (a accounts) id(kind, id string) owner {
 	if w, ok := a.ids[kind+" "+id]; ok {
 		return w
 	}
-	if kind == "user" && len(a.logins) > 0 && a.forms[formOf(id)] {
-		for _, found := range a.logins {
-			if !found {
-				return unknown
-			}
-		}
-		return other
+	if kind != "user" || formOf(id) == "" || len(a.logins) == 0 {
+		return unknown
 	}
-	return unknown
+	if a.makers[id] && a.ids["profile "+id] == own {
+		return own
+	}
+	for l := range a.logins {
+		kind, v, _ := strings.Cut(a.found[l], " ")
+		if formOf(v) != formOf(id) || kind == "profile" && !a.makers[v] {
+			return unknown
+		}
+	}
+	return other
 }
 
 func formOf(id string) string {
 	switch {
 	case uuidRe.MatchString(id):
 		return "uuid"
-	case strings.Trim(id, "0123456789") == "":
+	case id != "" && strings.Trim(id, "0123456789") == "":
 		return "number"
 	}
 	return ""
@@ -135,7 +143,7 @@ func (a accounts) of(kind string, v any) owner {
 		}
 		return a.id(kind, s)
 	}
-	if w := a.loginOf(m); w == own || w == other {
+	if name, w := a.loginOf(m); name != "" {
 		return w
 	}
 	out := nobody
@@ -172,7 +180,22 @@ func (a accounts) ownerOf(m map[string]any) owner {
 	return out
 }
 
-// learn reads from an answer whose the account ids in it are.
+// whose is ownerOf, and for an account whose account it is.
+func (a accounts) whose(kind string, m map[string]any) owner {
+	w := a.ownerOf(m)
+	if w != nobody || !isAccount(kind) && !isMembership(kind) {
+		return w
+	}
+	if name, w := a.loginOf(m); name != "" {
+		return w
+	}
+	if isMembership(kind) {
+		return unknown
+	}
+	return a.id(kind, primaryID(m, kind))
+}
+
+// learn reads whose the account ids are from one exchange.
 func (a accounts) learn(x *exchange) {
 	set := func(kind, id string, w owner) {
 		if id == "" || w == own && x.writes() && x.sends(id) {
@@ -180,11 +203,9 @@ func (a accounts) learn(x *exchange) {
 		}
 		if _, ok := a.ids[kind+" "+id]; !ok {
 			a.ids[kind+" "+id] = w
-			if w == own && kind == "user" {
-				a.forms[formOf(id)] = true
-			}
 		}
 	}
+	place, _ := ownPlace(x.path)
 	if x.writes() { // whoever writes an account's address learns nothing from reading it
 		for i := 1; i < len(x.path); i++ {
 			if kind := kindOf(x.path[i-1]); isAccount(kind) && slices.ContainsFunc(x.sent, func(p param) bool { return a.login(p.value) == own }) {
@@ -192,14 +213,19 @@ func (a accounts) learn(x *exchange) {
 			}
 		}
 	}
+	signs := x.method == http.MethodPost && signInRe.MatchString(x.last)
 	signedIn := ""
-	if x.method == http.MethodPost && signInRe.MatchString(x.last) && !x.no {
+	if (signs || x.writes() && place == "me") && !x.no && x.status < 400 {
 		for _, p := range x.sent {
-			l := strings.ToLower(strings.TrimSpace(p.value))
-			if box, tag := mailbox(l); tag != "" && a.boxes[box] {
-				a.logins[l] = a.logins[l]
+			l := loginName(p.value)
+			box, tag := mailbox(l)
+			switch w := a.login(l); {
+			case signs && tag != "" && a.boxes[box]:
+				a.logins[l] = own
+			case w == other && (signs || strings.HasSuffix(plainKey(p.key), "email")):
+				a.logins[l] = unknown
 			}
-			if a.login(l) == own {
+			if signs && a.login(l) == own {
 				signedIn = l
 			}
 		}
@@ -207,29 +233,35 @@ func (a accounts) learn(x *exchange) {
 	if x.answer == nil || x.no || x.status >= 300 {
 		return
 	}
-	place, _ := ownPlace(x.path)
+	if x.method == http.MethodPost && x.status == http.StatusCreated {
+		m, _ := mainObject(x.answer, kindOf(x.coll))
+		for k, v := range m {
+			if kind, ok := ownerKey(k); ok && kind == "user" && !x.sends(scalarString(v)) {
+				a.makers[scalarString(v)] = true
+			}
+		}
+	}
 	x.objects(func(m map[string]any, kind string, main bool) {
 		if k, ok := ownerKey(kind); ok {
 			kind = k
 		}
-		w := a.loginOf(m)
+		name, w := a.loginOf(m)
 		switch {
-		case !isAccount(kind) && !isMembership(kind), w == nobody, w == unknown:
+		case !isAccount(kind) && !isMembership(kind), name == "":
 			return
 		case w == own && !main && signedIn == "", w == other && place == "me":
 			return
 		}
-		for _, k := range []string{"user_id", "userId"} {
-			set("user", scalarString(m[k]), w)
-		}
+		user := scalarString(m["user_id"]) + scalarString(m["userId"])
+		set("user", user, w)
 		for _, k := range []string{"id", "_id", "uuid", "guid", "username", "login"} {
 			set(kind, scalarString(m[k]), w)
 		}
-		for _, k := range []string{"email", "login", "username"} {
-			l := strings.ToLower(scalarString(m[k]))
-			if _, ok := a.logins[l]; ok && (kind == "user" || scalarString(m["user_id"])+scalarString(m["userId"]) != "") {
-				a.logins[l] = true
-			}
+		switch {
+		case user != "":
+			a.found[name] = "user " + user
+		case kind == "user", kind == "profile" && a.found[name] == "":
+			a.found[name] = kind + " " + primaryID(m, kind)
 		}
 	})
 	if signedIn == "" {
@@ -242,7 +274,7 @@ func (a accounts) learn(x *exchange) {
 		for _, id := range []string{scalarString(o["user_id"]), scalarString(o["userId"]), scalarString(o["userID"]), scalarString(o["uid"]), primaryID(u, "user")} {
 			if id != "" && !x.sends(id) {
 				set("user", id, own)
-				a.logins[signedIn] = true
+				a.found[signedIn] = "user " + id
 			}
 		}
 	}

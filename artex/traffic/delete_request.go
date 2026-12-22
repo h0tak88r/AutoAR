@@ -32,6 +32,9 @@ var (
 
 	// A form button named delete, {"delete":[8,9]}, {"id":5,"_destroy":"1"}.
 	deleteKeyRe = regexp.MustCompile(`^_?(?i:delete|destroy|remove|erase)$`)
+	// A field, or the value of a state, that says the thing is gone: {"trashed":true}.
+	goneRe  = regexp.MustCompile(`(?i)^(?:is[-_]?)?(?:soft[-_]?)?(?:deleted|removed|archived|trashed|cancell?ed|revoked|deactivated|disabled|suspended|banned)(?:[-_]?(?:at|on))?$`)
+	stateRe = regexp.MustCompile(`(?i)^(?:status|state)$`)
 	// Parameters that reach further than the ids beside them.
 	moreKeyRe   = regexp.MustCompile(`(?i)^(?:select|delete|remove|apply)?[-_]?all(?:[-_](?:items|pages|records|rows|users))?$`)
 	exceptKeyRe = regexp.MustCompile(`(?i)^(?:exclud|except)|^(?:not|neq?|nin|gte?|lte?)$|^[$_](?:not|neq?|not_?in|nin|gte?|lte?|i?like|regex)$`)
@@ -75,16 +78,14 @@ func isRead(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 }
 
-// readDeletes returns what a request deletes or ends, nothing for one that does
-// not. body is nil when there is none.
-func readDeletes(method string, u *url.URL, header http.Header, body []byte) []deletion {
-	query := pairs(u.RawQuery)
-	form, doc := readBody(header.Get("Content-Type"), body)
-	params := slices.Concat(query, form)
+// findDeletes returns what a request deletes or ends, nothing for one that does not.
+func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
+	method, u, doc := x.method, x.url, x.doc
+	top := slices.Concat(pairs(u.RawQuery), x.form)
+	params := slices.Clone(top)
 	if doc != nil {
 		params = append(params, jsonParams(body)...)
 	}
-	top := slices.Concat(query, form)
 	m, _ := doc.(map[string]any)
 	if m["jsonrpc"] == nil {
 		for k, v := range m {
@@ -98,6 +99,10 @@ func readDeletes(method string, u *url.URL, header http.Header, body []byte) []d
 	for _, h := range overrideHeaders {
 		hard = hard || slices.ContainsFunc(header.Values(h), isDelete)
 	}
+	for _, h := range []string{"SOAPAction", "X-Amz-Target"} { // "http://app.example/DeleteUser"
+		v := strings.Trim(header.Get(h), `"`)
+		hard = hard || deleteNameRe.MatchString(v[strings.LastIndexAny(v, "/.#:")+1:])
+	}
 	var marked []param // what a parameter called delete names
 	for _, p := range top {
 		switch {
@@ -106,7 +111,9 @@ func readDeletes(method string, u *url.URL, header http.Header, body []byte) []d
 		case isActionKey(p.key):
 			hard = hard || deleteNameRe.MatchString(p.value)
 			soft = soft || endNameRe.MatchString(p.value)
-		case deleteKeyRe.MatchString(p.key) && isOn(p.value):
+		case saysGone(p):
+			soft = soft || !isRead(method)
+		case deleteKeyRe.MatchString(p.key) && (isOn(p.value) || p.value == "" && !isRead(method)): // POST /bucket?delete
 			hard = true
 			if looksLikeID(p.value) && p.value != "1" {
 				marked = append(marked, param{"id", p.value})
@@ -160,7 +167,11 @@ func readDeletes(method string, u *url.URL, header http.Header, body []byte) []d
 	}
 	out = append(out, nested(doc, "", 0)...)
 	out = append(out, rpcDeletes(u, doc)...)
-	return append(out, graphDeletes(u, readGraph(doc, form, query))...)
+	return append(out, graphDeletes(u, x.graph)...)
+}
+
+func saysGone(p param) bool {
+	return goneRe.MatchString(p.key) && isOn(p.value) || stateRe.MatchString(p.key) && goneRe.MatchString(p.value)
 }
 
 // names reports whether the request says which thing it ends. "Cancel my
@@ -252,6 +263,8 @@ func readBody(contentType string, body []byte) (form []param, doc any) {
 			}
 			if v, _ := io.ReadAll(io.LimitReader(p, 4096)); p.FileName() == "" {
 				form = append(form, param{p.FormName(), string(v)})
+			} else {
+				form = append(form, param{"filename", p.FileName()})
 			}
 		}
 		return form, nil
@@ -460,7 +473,7 @@ func rpcDeletes(u *url.URL, doc any) []deletion {
 	return out
 }
 
-// graphDeletes finds mutations whose name says "delete".
+// graphDeletes finds mutations whose name or whose arguments say "delete".
 func graphDeletes(u *url.URL, g *graphDoc) []deletion {
 	if g == nil {
 		return nil
@@ -468,9 +481,15 @@ func graphDeletes(u *url.URL, g *graphDoc) []deletion {
 	var out []deletion
 	for _, c := range g.calls {
 		d := deletion{what: "GraphQL " + clipName(c.name) + " at " + u.EscapedPath(), path: []string{c.name}, ids: idParams(c.args)}
-		d.soft = !graphDelRe.MatchString(c.name)
-		if d.soft && !(endNameRe.MatchString(c.name) && len(d.ids) > 0) {
-			continue
+		if d.soft = !graphDelRe.MatchString(c.name); d.soft {
+			if gone := slices.ContainsFunc(c.args, saysGone); gone {
+				d.path[0] = changeRe.ReplaceAllString(c.name, "$1")
+			} else if !endNameRe.MatchString(c.name) {
+				continue
+			}
+			if len(d.ids) == 0 {
+				continue
+			}
 		}
 		if slices.ContainsFunc(c.args, func(p param) bool {
 			return moreKeyRe.MatchString(p.key) && isOn(p.value) || exceptKeyRe.MatchString(p.key)

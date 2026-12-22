@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,6 +19,7 @@ var (
 	notIDRe   = regexp.MustCompile(`(?i)^(?:v\d+(?:\.\d+)?|[2m]fa|oauth2?|web3|s3|mp[34])$`)
 	fileExtRe = regexp.MustCompile(`\.(?:json|xml)$`)
 	bornRe    = regexp.MustCompile(`^(?:created|createdat|createdon|createddate|createdtime|createtime|datecreated|creationdate|creationtime|insertedat|uploadedat)$`)
+	signOutRe = regexp.MustCompile(`(?i)^(?:log|sign)[-_]?out$`)
 	joinedRe  = regexp.MustCompile(`^(?:joinedat|joinedon|joined|joindate|addedat|addedon|acceptedat|membersince|since)$`)
 )
 
@@ -36,8 +38,27 @@ var separators = strings.NewReplacer("-", "", "_", "", ".", "", " ", "")
 
 func plainKey(s string) string { return separators.Replace(strings.ToLower(s)) }
 
+// kinds keeps what kindOf said: a hunt has the same few words again and again.
+var kinds struct {
+	sync.Mutex
+	of map[string]string
+}
+
 // kindOf is the name of a collection in one spelling: "API-Keys" is apikey.
 func kindOf(s string) string {
+	kinds.Lock()
+	defer kinds.Unlock()
+	k, ok := kinds.of[s]
+	if !ok {
+		if k = spell(s); len(kinds.of) > 5000 || kinds.of == nil {
+			kinds.of = map[string]string{}
+		}
+		kinds.of[s] = k
+	}
+	return k
+}
+
+func spell(s string) string {
 	s = plainKey(stripVerb(fileExtRe.ReplaceAllString(s, "")))
 	switch {
 	case strings.HasSuffix(s, "ies") && len(s) > 4:
@@ -94,7 +115,7 @@ func ownPlace(path []string) (place string, below []string) {
 		switch w {
 		case "cart", "basket":
 			place = "cart"
-		case "session", "logout":
+		case "session":
 			place = "session"
 		case "user", "account", "profile":
 			if len(below) == 0 || !looksLikeID(below[0]) {
@@ -103,6 +124,8 @@ func ownPlace(path []string) (place string, below []string) {
 		default:
 			if isSelf(w) {
 				place = "me"
+			} else if signOutRe.MatchString(w) {
+				place = "session"
 			}
 		}
 		if place == "me" && len(below) > 0 { // /me/cart
@@ -113,7 +136,7 @@ func ownPlace(path []string) (place string, below []string) {
 		if place != "" {
 			return place, below
 		}
-		if looksLikeID(s) || isAccount(kindOf(s)) && len(below) > 0 && !isSelf(below[0]) {
+		if looksLikeID(s) || isAccount(kindOf(s)) && len(below) > 0 && !isSelf(below[0]) && !signOutRe.MatchString(below[0]) {
 			return "", nil // somebody's: /users/victor/cart
 		}
 	}
@@ -191,7 +214,9 @@ type exchange struct {
 	url      *url.URL
 	path     []string // without the words that say what is done
 	last     string   // the last word of the path as it was sent
-	odd      bool     // the path can be read in more than one way
+	coll     string   // the collection it is about, and the path in front of that
+	rest     []string
+	odd      bool // the path can be read in more than one way
 	tenants  []string
 	form     []param
 	doc      any
@@ -204,6 +229,7 @@ type exchange struct {
 	no       bool // the answer says that nothing was done
 }
 
+// read fills in the rest from what was sent and what came back.
 func (x *exchange) read(header http.Header, body []byte, answer any, location string) {
 	x.answer = answer
 	x.form, x.doc = readBody(header.Get("Content-Type"), body)
@@ -221,7 +247,8 @@ func (x *exchange) read(header http.Header, body []byte, answer any, location st
 			x.sent = append(x.sent, c.args...)
 		}
 	}
-	x.deletes = readDeletes(x.method, x.url, header, body)
+	x.deletes = x.findDeletes(header, body)
+	x.coll, x.rest = x.collection()
 	if l, err := x.url.Parse(location); err == nil && location != "" && strings.EqualFold(l.Hostname(), x.url.Hostname()) {
 		x.location = l
 	}
@@ -245,8 +272,12 @@ func (x *exchange) saysNo() bool {
 	m, _ := x.answer.(map[string]any)
 	for k, v := range m {
 		switch strings.ToLower(k) {
-		case "success", "ok":
+		case "success", "ok", "created", "isnew", "is_new":
 			if v == false {
+				return true
+			}
+		case "exists", "existing", "duplicate", "alreadyexists", "already_exists":
+			if v == true {
 				return true
 			}
 		case "error", "errors":
@@ -268,13 +299,14 @@ func (x *exchange) saysNo() bool {
 }
 
 // collection is what the path of a request to one object or a list calls it, and
-// the path in front of that. m is the object at the top of the answer.
-func (x *exchange) collection(m map[string]any) (coll string, rest []string) {
+// the path in front of that.
+func (x *exchange) collection() (coll string, rest []string) {
 	n := len(x.path)
 	if n == 0 {
 		return "", nil
 	}
-	if last := x.path[n-1]; n > 1 && (looksLikeID(last) || m != nil && slices.Contains(idValues(m, ""), last)) {
+	top, _ := x.answer.(map[string]any)
+	if last := x.path[n-1]; n > 1 && (looksLikeID(last) || top != nil && slices.Contains(idValues(top, ""), last)) {
 		n--
 	}
 	return x.path[n-1], x.path[:n-1]
@@ -286,8 +318,6 @@ func (x *exchange) objects(fn func(m map[string]any, kind string, main bool)) {
 	if x.graph != nil && x.graph.renames {
 		return
 	}
-	top, _ := x.answer.(map[string]any)
-	coll, _ := x.collection(top)
 	var walk func(v any, kind string, main, list bool, depth int)
 	walk = func(v any, kind string, main, list bool, depth int) {
 		if depth > maxDepth+2 {
@@ -320,7 +350,7 @@ func (x *exchange) objects(fn func(m map[string]any, kind string, main bool)) {
 			}
 		}
 	}
-	walk(x.answer, coll, !x.no, false, 0)
+	walk(x.answer, x.coll, !x.no, false, 0)
 }
 
 // elements are the objects of an answer that is a list, or the answer itself.
@@ -369,7 +399,7 @@ func mainObject(v any, kind string) (obj map[string]any, name string) {
 			o, _ := c.(map[string]any)
 			switch {
 			case o == nil:
-			case strings.HasSuffix(kindOf(k), kind):
+			case strings.HasSuffix(kindOf(strings.TrimSuffix(k, "Edge")), kind):
 				next, found = k, 100
 			case found < 100 && isWrapper(k):
 				next, found = k, 99
@@ -382,7 +412,7 @@ func mainObject(v any, kind string) (obj map[string]any, name string) {
 			return nil, ""
 		}
 		if v = m[next]; !isWrapper(next) {
-			name = next
+			name = strings.TrimSuffix(next, "Edge")
 		}
 	}
 	return nil, ""
