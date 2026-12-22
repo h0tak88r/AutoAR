@@ -771,8 +771,8 @@ func TestSyncTellsWhatLeft(t *testing.T) {
 			before(t, "it", h, hosts(h+".example.com"), "main")
 			f.Set("it|"+h, hosts(h+".example.com"), main)
 		}
-		// One the catalog does not have, so without a link.
-		if err := db.ReplaceProgramScopeFor("it", "bare", []db.ProgramScopeAsset{{Asset: "bare.example.com", AssetType: "url", InScope: true}}); err != nil {
+		// One the catalog does not have: the watch has noted it just now, no sync ever read it.
+		if err := db.ReplaceProgramScopeFor("it", "noted", []db.ProgramScopeAsset{{Asset: "noted.example.com", AssetType: "url", InScope: true}}); err != nil {
 			t.Fatal(err)
 		}
 		f.Set("it|new", hosts("new.example.com"), main) // the watch tells about this one
@@ -789,10 +789,10 @@ func TestSyncTellsWhatLeft(t *testing.T) {
 		}
 		if got := pass(); len(got) != 1 || got[0] != "**Bug bounty programs that changed**\n"+
 			"Intigriti: Goes is gone, or none of your accounts sees it any more. <https://app.intigriti.com/researcher/programs/acmecorp/goes>\n"+
-			"Intigriti: Stops went from active to paused. <https://app.intigriti.com/researcher/programs/acmecorp/stops>\n"+
-			"Intigriti: bare is gone, or none of your accounts sees it any more." {
+			"Intigriti: Stops went from active to paused. <https://app.intigriti.com/researcher/programs/acmecorp/stops>" {
 			t.Errorf("sent %q", got)
 		}
+		wantScope(t, "it", "noted")
 		if got := pass(); len(got) > 0 {
 			t.Errorf("nothing changed, and it sent %q", got)
 		}

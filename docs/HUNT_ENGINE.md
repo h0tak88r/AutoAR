@@ -79,6 +79,8 @@ token from `claude setup-token`, saved under **Claude Code** in **Settings ▸ A
 started. In a member's hunt, without a token, when the plan's limit is reached, and after 500 planning calls of one hunt
 (`HUNT_PLANNER_MAX_CALLS`, `0` is no limit) the worker model does that part too. The worker model uses the keys on the
 same page, in this order: OpenRouter, CommandCode, OpenCode Zen, DeepSeek. A key that is missing or failing is skipped.
+With a `claude-*` model for the workers, for example `claude-sonnet-5-6`, an admin's hunt runs on the plan alone, and
+DeepSeek answers only while the plan is at its limit.
 An OpenCode Go plan has the same model; tick **Use my OpenCode Go plan** there and it is asked first. It is off because
 OpenCode [describes the plan](https://opencode.ai/docs/console/go) as made for coding agents, and a hunt is not one.
 

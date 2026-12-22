@@ -196,10 +196,10 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   transform: rotate(180deg);
 }
 
-/* Keep logo icon centered when collapsed */
+/* Logo and arrow side by side in the narrow strip */
 .sidebar.collapsed .sidebar-logo {
-  justify-content: center;
-  padding: 16px 0;
+  gap: 0;
+  padding: 16px 0 16px 3px;
 }
 
 /* Persist scrollbar width so layout doesn't shift */
@@ -213,17 +213,11 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   padding: 12px 0;
 }
 
-/* Tooltip-on-hover for collapsed nav items */
-.sidebar.collapsed .nav-item {
-  position: relative;
-}
-
+/* Tooltip-on-hover for collapsed nav items; fixed, because the sidebar cuts off what leaves it */
 .sidebar.collapsed .nav-item::after {
   content: attr(data-label);
-  position: absolute;
+  position: fixed;
   left: 70px;
-  top: 50%;
-  transform: translateY(-50%);
   background: var(--bg-card);
   border: 1px solid var(--border);
   color: var(--text-primary);
@@ -4570,7 +4564,7 @@ select.input {
 .tri-x:focus-visible { outline: 2px solid var(--accent-cyan); }
 .tri-dbadges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .tri-dbody { flex: 1; overflow: auto; padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 20px; }
-.tri-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 0; }
+.tri-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0; }
 .tri-meta > div { min-width: 0; padding: 10px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; }
 .tri-meta dt { margin: 0 0 3px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
 .tri-meta dd { margin: 0; font-size: 12.5px; color: var(--text-primary); word-break: break-all; }

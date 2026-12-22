@@ -49,14 +49,14 @@ func (r *SyncResult) add(o SyncResult) {
 const (
 	newsLines = 10 // of one message
 	// A program last read longer ago than this changed some time in a gap, which is
-	// no news.
+	// no news. Nor is one that is not in the catalog: no sync has read it before.
 	newsWithin = 48 * time.Hour
 )
 
 // changed notes what happened to a program that was last read at that time.
 func (r *SyncResult) changed(code string, p db.CatalogProgram, read db.ProgramScopeRead, what string) {
 	logger.GetLogger().Infof("[CATALOG-SYNC] %s: %s %s", code, p.Handle, what)
-	if time.Since(time.Unix(read.ReadAt, 0)) >= newsWithin {
+	if p.ID == 0 || time.Since(time.Unix(read.ReadAt, 0)) >= newsWithin {
 		return
 	}
 	line := fmt.Sprintf("%s: %s %s", platforms[code].name, utils.DiscordEscapeTrunc(p.Company, 80), what)

@@ -851,7 +851,7 @@ export default function FindingsPage() {
   // The flat view and the asset view's right side are the same table + pagination, differing only in filter conditions.
   const flatListCard = (
     <Card className="gap-0 py-0">
-      <CardContent className="px-0">
+      <CardContent className="@container px-0">
         {flat.loading && !flat.loaded ? (
           <div className="flex min-h-36 items-center justify-center">
             <Spinner />
@@ -1246,7 +1246,7 @@ export default function FindingsPage() {
                     </div>
                   </CardHeader>
                   {groupOpen && (
-                    <CardContent className="px-0">
+                    <CardContent className="@container px-0">
                       {state.loading && !state.loaded ? (
                         <div className="flex min-h-36 items-center justify-center">
                           <Spinner />

@@ -69,8 +69,8 @@ func (g *Gateway) Outages() map[string]Outage {
 			add(p.ID, p.ID, p.Key())
 		}
 	}
-	planner, brainstorm, _ := Models()
-	for _, id := range []string{brain.ClaudeCodeID + "/" + brainstorm, brain.ClaudeCodeID + "/" + planner, brain.ClaudeCodeID} {
+	planner, brainstorm, worker := Models()
+	for _, id := range []string{brain.ClaudeCodeID + "/" + brainstorm, brain.ClaudeCodeID + "/" + planner, brain.ClaudeCodeID + "/" + worker, brain.ClaudeCodeID} {
 		add(brain.ClaudeCodeID, id, g.claudeKey())
 	}
 	return out

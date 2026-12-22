@@ -115,14 +115,14 @@
  const html = detections.slice(0, 3).map((d) => {
  const matched = byMatch(d.providerQuery);
  if (!matched.length) {
- return `<div class="card" style="margin:10px 0 0 0"><div class="card-header"><div class="card-title">${sevBadge(d.sev)} <span style="margin-left:8px">${escapeHTML(d.name)}</span></div></div><div class="card-body"><div style="margin-bottom:10px;color:var(--text-muted)">Matched pattern: <span style="font-family:ui-monospace,monospace">${escapeHTML(d.match)}</span></div><div class="empty-subtitle">No command template found in Keyhacks DB for this provider.</div></div></div>`;
+ return `<div class="card" style="margin:10px 0 0 0"><div class="card-header"><div class="card-title">${sevBadge(d.sev)} <span style="margin-left:8px">${escapeHTML(d.name)}</span></div></div><div class="card-body" style="padding:12px 20px"><div style="margin-bottom:10px;font-size:13px;color:var(--text-muted)">Matched pattern: <span style="font-family:var(--font-mono)">${escapeHTML(d.match)}</span></div><div class="empty-subtitle">No command template found in Keyhacks DB for this provider.</div></div></div>`;
  }
  const cmdsHtml = matched.map((t) => {
  const cmd = commandTemplateForToken(t, token);
  if (!cmd) return '';
  return `<div class="keyhack-cmd-section" style="margin-top:10px"><div class="keyhack-cmd-label">Validation command (${escapeHTML(t.Method || 'GET').toUpperCase()})</div><div class="keyhack-cmd-box"><pre class="keyhack-pre">${escapeHTML(cmd)}</pre><button class="keyhack-copy-btn" title="Copy to clipboard" data-cmd="${escAttr(cmd)}">${window.uiIcon('copy', 14)}</button></div></div>`;
  }).filter(Boolean).join('');
- return `<div class="card" style="margin:10px 0 0 0"><div class="card-header"><div class="card-title">${sevBadge(d.sev)} <span style="margin-left:8px">${escapeHTML(d.name)}</span></div></div><div class="card-body"><div style="margin-bottom:10px;color:var(--text-muted)">Matched pattern: <span style="font-family:ui-monospace,monospace">${escapeHTML(d.match)}</span></div>${cmdsHtml}</div></div>`;
+ return `<div class="card" style="margin:10px 0 0 0"><div class="card-header"><div class="card-title">${sevBadge(d.sev)} <span style="margin-left:8px">${escapeHTML(d.name)}</span></div></div><div class="card-body" style="padding:12px 20px"><div style="margin-bottom:10px;font-size:13px;color:var(--text-muted)">Matched pattern: <span style="font-family:var(--font-mono)">${escapeHTML(d.match)}</span></div>${cmdsHtml}</div></div>`;
  }).join('');
 
  out.innerHTML = html;
@@ -146,8 +146,8 @@
  const total = templates.length;
  let html = `
  <div class="card" style="margin-bottom:14px">
- <div class="card-header"><div class="card-title">API Key Inspector — DB-Based (${total} templates)</div></div>
- <div class="card-body">
+ <div class="card-header"><div class="card-title">API Key Inspector (${total} templates)</div></div>
+ <div class="card-body" style="padding:12px 20px">
  <div style="display:flex;gap:10px;flex-wrap:wrap">
  <input class="search-input" id="keyhacks-key-input" placeholder="Paste key/token for detection..." autocomplete="off" style="flex:1;min-width:260px" />
  <button class="btn btn-primary" id="keyhacks-inspect-btn">Inspect</button>

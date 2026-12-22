@@ -37,6 +37,14 @@ func workerChain() []step {
 	return append([]step{{"opencode-go", "deepseek-v4.1-flash"}}, paidPerCall...)
 }
 
+// chainModel is the model of the chain, by the name the settings have for it.
+func chainModel() string {
+	if _, _, worker := Models(); !isClaude(worker) {
+		return worker
+	}
+	return DefaultWorkerModel
+}
+
 const (
 	pauseAccount   = 30 * time.Minute // 401, 402: someone has to fix the account
 	pauseRefused   = 5 * time.Minute  // 403, 404, a model it does not have
@@ -135,12 +143,19 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 		}
 	}
 	why := strings.Join(reasons, "; ")
+	if refused == nil && req.declined {
+		// Only this request finds no model: the hunt has nothing to wait for.
+		refused = &callError{status: http.StatusUnprocessableEntity}
+		refusals = []string{"the model declined this request"}
+	}
 	if refused != nil {
 		g.tellLost(lost, "")
 		// The engine has to change the request, for example shorten it.
 		return tried, &callError{status: refused.status, msg: strings.Join(refusals, "; "), detail: why}
 	}
-	g.tellAllOut(lost)
+	if !req.claudeWorks {
+		g.tellAllOut(lost)
+	}
 	return tried, &callError{status: http.StatusServiceUnavailable, retryAfter: retry, msg: noModel, detail: "no worker model is available. " + why}
 }
 

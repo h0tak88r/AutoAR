@@ -229,7 +229,9 @@ export function FindingsTable({
           <TableHead className="w-36">{t("Report")}</TableHead>
           <TableHead className="w-32">{t("Hunt")}</TableHead>
           <TableHead className="w-24">{t("Time")}</TableHead>
-          <TableHead className="w-48">{t("Actions")}</TableHead>
+          <TableHead className="right-0 z-10 w-58 bg-card shadow-[-1px_0_0_0_var(--border)] @5xl:sticky">
+            {t("Actions")}
+          </TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -242,7 +244,7 @@ export function FindingsTable({
           return (
             <React.Fragment key={rowKey}>
               <TableRow
-                className="cursor-pointer"
+                className="group cursor-pointer"
                 role="button"
                 tabIndex={0}
                 aria-expanded={open}
@@ -375,7 +377,10 @@ export function FindingsTable({
                 <TableCell className="text-xs text-muted-foreground tabular-nums">
                   {formatShortDateTime(f.ts, { seconds: false })}
                 </TableCell>
-                <TableCell onClick={(e) => e.stopPropagation()}>
+                <TableCell
+                  className="right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border)] group-hover:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))] @5xl:sticky"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   <div className="flex items-center gap-1">
                     {retest ? (
                       <Button asChild size="sm" variant="ghost">
@@ -448,7 +453,8 @@ export function FindingsTable({
                   {/* whitespace-normal overrides TableCell's default nowrap, otherwise the expanded area's text
                       is forced onto one line and overflows the cell. */}
                   <TableCell colSpan={COLUMN_COUNT} className="bg-muted/30 whitespace-normal">
-                    <div className="flex flex-col gap-2 px-2 py-1">
+                    {/* As wide as what is in sight of the table, so a report is read without scrolling sideways. */}
+                    <div className="sticky left-2 flex w-[calc(100cqw-1rem)] flex-col gap-2 px-2 py-1">
                       {/* Inline edit: name/category/severity, editable and savable (standalone finding rows only). */}
                       {f.finding_id && edit && (
                         <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
