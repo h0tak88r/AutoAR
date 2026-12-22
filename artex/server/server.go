@@ -1122,7 +1122,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/conversations", perm.Authenticated, s.masked(s.pgListConversations))
 	s.handle(mux, "POST /api/conversations", perm.Authenticated, s.pgCreateConversation)
 	s.handle(mux, "POST /api/conversations/delete/batch", perm.Authenticated, s.pgDeleteConversationsBatch)
-	s.handle(mux, "PATCH /api/conversations/{id}", perm.Authenticated, s.pgRenameConversation)
+	s.handle(mux, "PATCH /api/conversations/{id}", perm.Authenticated, s.unmasked(s.pgRenameConversation))
 	s.handle(mux, "PATCH /api/conversations/{id}/profile", perm.Authenticated, s.pgUpdateConversation)
 	s.handle(mux, "DELETE /api/conversations/{id}", perm.Authenticated, s.pgDeleteConversation)
 	s.handle(mux, "GET /api/conversations/{id}/messages", perm.Authenticated, s.pgConversationMessages)

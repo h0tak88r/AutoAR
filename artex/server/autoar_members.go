@@ -68,8 +68,10 @@ func (s *Server) mayApprove(r *http.Request, id int64) error {
 }
 
 // unmasked refuses a member's change that contains the mask: the page showed it in
-// the place of a password, and saving it would destroy the password.
+// the place of a password, and saving it would destroy the password. The answer to
+// an accepted change is masked: most return the whole record.
 func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
+	h = s.masked(h)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if isMember(r) && r.Body != nil {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, decodeMaxBytes))
