@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -25,7 +26,7 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 			"password": str("the exact password that was set — required"),
 			"note":     str("optional context, e.g. which registration flow created it"),
 		}, "domain", "username", "password"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				Domain   string `json:"domain"`
 				Username string `json:"username"`
@@ -54,6 +55,7 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("save_task_credential failed: " + err.Error()), nil
 			}
+			intercept.SavedAccount(ctx, c.Username)
 			return jsonResult(map[string]any{
 				"id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
 			})

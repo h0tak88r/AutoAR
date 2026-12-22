@@ -25,7 +25,7 @@ func (e *Engine) withHuntAccounts(ctx context.Context, taskID, text string) cont
 	if len(named) == 0 { // it can mean any of them
 		named = logins
 	}
-	return intercept.WithStatefulAccounts(ctx, named)
+	return intercept.WithStatefulAccounts(ctx, named, func(text string) []string { return accountsIn(e.huntLogins(taskID), text) })
 }
 
 // freeAccountsFirst puts those of the waiting intents first whose test accounts no
@@ -72,7 +72,7 @@ func (e *Engine) huntLogins(taskID string) []string {
 	}
 	var logins []string
 	for _, c := range creds {
-		if l := strings.ToLower(strings.TrimPrefix(c.Username, "session:")); !slices.Contains(logins, l) {
+		if l := intercept.AccountOf(c.Username); !slices.Contains(logins, l) {
 			logins = append(logins, l)
 		}
 	}

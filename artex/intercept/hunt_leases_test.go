@@ -154,7 +154,7 @@ func TestHuntTurnsArePerAccount(t *testing.T) {
 	g := NewStatefulTargetGuard()
 	g.RecordBaseline("1", "shop.acme.test")
 	run := func(intent int64, accounts ...string) context.Context {
-		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts)
+		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts, nil)
 	}
 	input := json.RawMessage(`{"command":"curl -X POST http://shop.acme.test/api/orders -d a=1"}`)
 	change := func(ctx context.Context) error {
@@ -185,5 +185,94 @@ func TestHuntTurnsArePerAccount(t *testing.T) {
 	}
 	if err := change(maya); err == nil {
 		t.Error("the run that waited does not hold the account")
+	}
+}
+
+// A run that works with accounts nobody has named yet holds the whole host: it takes
+// turns with the runs of every account there. The account it saves or signs in to is
+// its own from then on.
+func TestHuntTurnsOfAnAccountMadeDuringTheRun(t *testing.T) {
+	huntMode(t)
+	g := NewStatefulTargetGuard()
+	now := time.Unix(1_800_000_000, 0)
+	g.SetClock(func() time.Time { return now })
+	g.RecordBaseline("1", "shop.acme.test")
+	known := func(text string) []string {
+		if strings.Contains(text, "tomas@acme.test") {
+			return []string{"tomas@acme.test"}
+		}
+		return nil
+	}
+	run := func(intent int64, accounts ...string) context.Context {
+		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts, known)
+	}
+	bash := func(ctx context.Context, command string) error {
+		short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		input, _ := json.Marshal(map[string]string{"command": command})
+		err := CheckStatefulTool(short, "Bash", input, "", "")
+		if err == nil {
+			RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+		}
+		return err
+	}
+	const change = `curl -X POST https://shop.acme.test/api/me -d name=x`
+	first, maya, tomas := run(1), run(2, "maya@acme.test"), run(3, "tomas@acme.test")
+
+	if err := bash(first, change); err != nil {
+		t.Fatal(err)
+	}
+	if err := bash(maya, change); err == nil || !strings.Contains(err.Error(), "shop.acme.test is held by intent #1") {
+		t.Errorf("an account of a host that another run holds: %v", err)
+	}
+	now = now.Add(huntLeaseIdle)
+	if err := bash(maya, change); err != nil {
+		t.Fatal(err)
+	}
+	if err := bash(first, change); err == nil || !strings.Contains(err.Error(), "as maya@acme.test is held by intent #2") {
+		t.Errorf("a host with an account that another run holds: %v", err)
+	}
+	g.ReleaseIntent("1", 2)
+
+	SavedAccount(first, "session:Maya@acme.test")
+	now = now.Add(huntLeaseIdle)
+	if err := bash(first, change); err != nil {
+		t.Fatal(err)
+	}
+	if err := bash(maya, change); err == nil {
+		t.Error("two runs change the account that one of them has just saved")
+	}
+	if err := bash(tomas, change); err != nil {
+		t.Errorf("another account had to wait: %v", err)
+	}
+
+	// Asking is free, but from now on the first run works as tomas too.
+	if err := bash(first, "curl -s https://shop.acme.test/search -d q=tomas@acme.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := bash(first, change); err != nil {
+		t.Errorf("a search signed the run in: %v", err)
+	}
+	if err := bash(first, "curl -s https://shop.acme.test/api/login -d 'user=x'\ncurl -s https://shop.acme.test/api/login -d login=\\\ntomas@acme.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := bash(first, change); err == nil || !strings.Contains(err.Error(), "as tomas@acme.test is held by intent #3") {
+		t.Errorf("a run changes an account it signed in to while another run holds it: %v", err)
+	}
+}
+
+// A call that waited for its turn while its run ended gets none: nobody would give
+// it back.
+func TestHuntNoTurnAfterTheRun(t *testing.T) {
+	huntMode(t)
+	g := NewStatefulTargetGuard()
+	g.RecordBaseline("1", "shop.acme.test")
+	ctx, cancel := context.WithCancel(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", 7))
+	cancel()
+	if err := CheckStatefulTool(ctx, "Bash", json.RawMessage(`{"command":"curl -X POST http://shop.acme.test/x -d a=1"}`), "", ""); err == nil || !strings.Contains(err.Error(), "ended") {
+		t.Errorf("err = %v", err)
+	}
+	if st := g.LeaseStatuses("1", ""); len(st) != 0 {
+		t.Errorf("leases = %+v", st)
 	}
 }
