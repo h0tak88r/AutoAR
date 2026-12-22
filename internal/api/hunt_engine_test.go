@@ -1345,7 +1345,7 @@ func TestHuntLinksOpenAutoAR(t *testing.T) {
 		t.Helper()
 		now = now.Add(huntTick)
 		b.round(now)
-		if got := e.settings[huntLinksSetting]; got != want || b.lastErr != "" || e.settings["noise_profile"] != "balanced" {
+		if got := e.settings[huntLinksSetting]; got != want || b.lastErr != "" || e.settings["noise_profile"] != "off" {
 			t.Fatalf("links start with %q, want %q (%s)", got, want, b.lastErr)
 		}
 	}
