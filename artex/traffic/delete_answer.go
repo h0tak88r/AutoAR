@@ -80,7 +80,7 @@ func spell(s string) string {
 
 func isAccount(kind string) bool {
 	switch kind {
-	case "user", "profile", "customer":
+	case "user", "profile", "customer", "client":
 		return true
 	}
 	return false
@@ -137,7 +137,7 @@ func ownPlace(path []string) (place string, below []string) {
 		if place != "" {
 			return place, below
 		}
-		if looksLikeID(s) || isAccount(kindOf(s)) && len(below) > 0 && !isSelf(below[0]) && !signOutRe.MatchString(below[0]) {
+		if looksLikeID(s) || (isAccount(kindOf(s)) || isMembership(kindOf(s))) && len(below) > 0 && !isSelf(below[0]) && !signOutRe.MatchString(below[0]) {
 			return "", nil // somebody's: /users/victor/cart
 		}
 	}
@@ -196,11 +196,12 @@ func primaryID(m map[string]any, kind string) string {
 	return ""
 }
 
-// idValues are the ids of an object, and the names that serve as one.
+// idValues are the ids of an object, and the names that serve as one: not the
+// name "42" of an object with the id 41.
 func idValues(m map[string]any, id string) []string {
 	out := []string{id}
-	for _, k := range []string{"id", "_id", "uuid", "guid", "slug", "key", "code", "token", "username", "name"} {
-		if s := scalarString(m[k]); s != "" && !slices.Contains(out, s) {
+	for i, k := range []string{"id", "_id", "uuid", "guid", "slug", "key", "code", "token", "username", "name"} {
+		if s := scalarString(m[k]); s != "" && !slices.Contains(out, s) && (i < 4 || formOf(s) == "" || formOf(s) != formOf(id)) {
 			out = append(out, s)
 		}
 	}
@@ -425,7 +426,7 @@ type age int
 
 const (
 	ageUnknown age = iota
-	ageNew         // made just before the answer
+	ageNew         // made in the two minutes before the answer
 	ageOld
 )
 
@@ -442,7 +443,7 @@ func (x *exchange) age(m map[string]any) age {
 		case !ok:
 		case zoned && d > 15*time.Minute, d > 39*time.Hour:
 			return ageOld
-		case zoned && d > -15*time.Minute:
+		case zoned && d.Abs() < 2*time.Minute:
 			out = ageNew
 		}
 	}

@@ -59,6 +59,24 @@ var deletesNotOurs = []deleteCase{
 	{"a tag that was found and not made", `
 	POST /api/tags {"name":"news"}
 	200 {"created":false,"tag":{"id":3,"name":"news"}}`, `DELETE /api/tags/3`},
+	{"a tag that may have been there, as its name is a plain word", `
+	POST /api/tags {"name":"news"}
+	200 {"id":3,"name":"news"}`, `DELETE /api/tags/3`},
+	{"the message with the number of the conversation it wrote to", `
+	POST /api/messages {"to":"victor","text":"hi"}
+	201 {"id":88,"participants":["tess","victor"],"messages":[{"id":901,"text":"hi"}]}`, `DELETE /api/messages/88`},
+	{"an item with the number it gave its own one as a name", `
+	POST /api/items {"name":"42"}
+	201 {"id":41,"name":"42"}`, `DELETE /api/items/42`},
+	{"another release, called like a version", `
+	PUT /api/releases/v3 {"notes":"x"}
+	201 {"id":9}`, `DELETE /api/releases/v1`},
+	{"an asset of another release, called like a version", `
+	POST /api/releases/v3/assets {"filename":"a.txt"}
+	201 {"id":5,"release_id":"v3"}`, `DELETE /api/releases/v1/assets/5`},
+	{"a file with the same name and another ending", `
+	PUT /media/hunt-7f3a.json hunt marker
+	201`, `DELETE /media/hunt-7f3a.xml`},
 	{"a project it renamed, which the next list shows on top", `
 	GET /api/projects
 	200 [{"id":65,"name":"Shopping"}]
@@ -82,6 +100,44 @@ var deletesNotOurs = []deleteCase{
 	{"a user a search found", `
 	POST /api/search/users {"q":"vic"}
 	200 {"user":{"id":2,"name":"Victor"}}`, `DELETE /api/users/2`},
+	{"what somebody made a minute ago and a search found", `
+	POST /api/search {"q":"Apollo"}
+	200 [{"id":"UUID1","title":"Apollo","created_at":"NOW"}]`, `DELETE /api/posts/UUID1`},
+	{"the newest posts, asked for by POST", `
+	POST /api/feed {"page":1}
+	200 {"posts":[{"id":"UUID1","created_at":"NOW","author":{"email":"victim@example.com"}},{"id":"UUID2","created_at":"NOW"}]}`, `DELETE /api/posts/UUID1`},
+	{"the newest post, asked for by POST", `
+	POST /api/feed {"page":1}
+	200 {"posts":[{"id":"UUID1","created_at":"NOW"}]}`, `DELETE /api/posts/UUID1`},
+	{"the newest orders, asked for by POST", `
+	POST /api/orders {"status":"open"}
+	200 [{"id":4711,"created_at":"NOW"},{"id":4712,"created_at":"NOW"}]`, `DELETE /api/orders/4711`},
+	{"a new workspace it joined with a code", `
+	POST /api/workspaces/join {"code":"K7QX"}
+	200 {"id":"UUID1","name":"Acme","created_at":"NOW"}`, `DELETE /api/workspaces/UUID1`},
+	{"a new workspace it joined in GraphQL", `
+	POST /graphql {"query":"mutation{joinWorkspace(code:\"K7QX\"){workspace{id createdAt}}}"}
+	200 {"data":{"joinWorkspace":{"workspace":{"id":"UUID1","createdAt":"NOW"}}}}`, `POST /graphql {"query":"mutation{deleteWorkspace(id:\"UUID1\"){ok}}"}`},
+	{"somebody's new order, written over", `
+	POST /api/orders {"id":42,"note":"x"}
+	200 {"id":42,"note":"x","created_at":"NOW"}`, `DELETE /api/orders/42`},
+	{"somebody's new thread that a POST returned", `
+	GET /api/threads
+	200 [{"id":"UUID1","created_at":"NOW"}]
+	POST /api/threads {"with":"victor"}
+	200 {"id":"UUID1","created_at":"NOW"}`, `DELETE /api/threads/UUID1`},
+	{"somebody's new order with the next number, written over by PUT", `
+	PUT /api/orders/43 {"note":"x"}
+	200 {"id":43,"note":"x","created_at":"NOW"}`, `DELETE /api/orders/43`},
+	{"the next order, in an API that says 201 to every PUT", `
+	PUT /api/orders/43 {"note":"x"}
+	201 {"id":43,"note":"x"}`, `DELETE /api/orders/43`},
+	{"the next order, in an API that says 201 to every POST", `
+	POST /api/orders {"id":43,"note":"x"}
+	201 {"id":43,"note":"x","created_at":"NOW"}`, `DELETE /api/orders/43`},
+	{"the workspace a new membership leads to", `
+	POST /api/memberships {"code":"K7QX"}
+	201 -> /api/workspaces/9`, `DELETE /api/workspaces/9`},
 	{"a name that was taken", `
 	POST /api/projects {"name":"Apollo"}
 	200 {"success":false,"error":"This name is taken","project":{"id":12,"name":"Apollo"}}`, `DELETE /api/projects/12`},
@@ -269,6 +325,15 @@ var deletesNotOurs = []deleteCase{
 	201 {"id":5}
 	DELETE /api/notes/5
 	204`, `DELETE /api/notes/5`},
+	{"a number that is free again, which two answers gave", `
+	POST /api/invitations {"email":"second@example.com"}
+	201 {"id":5,"email":"second@example.com","created_at":"NOW"}
+	POST /api/invitations/5/resend
+	200 {"id":5,"email":"second@example.com","created_at":"NOW"}
+	GET /api/invitations
+	200 [{"id":5,"email":"second@example.com","created_at":"NOW"}]
+	DELETE /api/invitations/5
+	204`, `DELETE /api/invitations/5`},
 	{"a number that somebody else got after the deletion", `
 	POST /api/notes {"text":"x"}
 	201 {"id":5}
@@ -349,8 +414,24 @@ var deletesNotOurs = []deleteCase{
 	200`, `DELETE /api/domains/shop1.example.com`},
 	{"objects of a bucket", ``, `POST /media-bucket?delete <Delete><Object><Key>a.png</Key></Object></Delete>`},
 	{"SOAP", ``, `POST /Service.asmx <Envelope><DeleteUser><id>2</id></DeleteUser></Envelope> [SOAPAction: "http://app.example/DeleteUser"]`},
+	{"archive a project by its name", ``, `POST /api/project/apollo/archive`},
+	{"archive, as Jira writes it", ``, `POST /rest/api/3/project/APOLLO/archive`},
+	{"cancel the plan of a company", ``, `POST /api/company/acme/subscription/cancel`},
+	{"the cart of a client", ``, `DELETE /api/clients/victor/cart`},
 	{"archive", ``, `POST /api/projects/12/archive`},
 	{"revoke", ``, `POST /api/api-keys/9/revoke`},
+	{"the plan of a customer", ``, `DELETE /api/customers/2/subscription`},
+	{"the ban of a user", ``, `DELETE /api/admin/users/2/block`},
+	{"the plan of a workspace", ``, `DELETE /api/orgs/acme/subscription`},
+	{"one of two ids in a list", `
+	POST /api/items {"title":"x"}
+	201 {"id":41}`, `POST /api/items/bulk-delete {"ids":[41,42]}`},
+	{"the same number in another part of a composite id", `
+	POST /api/items {"title":"x"}
+	201 {"id":"acme:5"}`, `DELETE /api/items/other:5`},
+	{"a composite id in the path, where only one part is its own", `
+	POST /api/orders {"item":3}
+	201 {"id":42}`, `DELETE /api/orders/42/invoices/7`},
 	{"cancel a subscription", ``, `POST /api/subscriptions/9/cancel`},
 	{"remove a member", ``, `POST /api/orgs/acme/members/2/remove`},
 	{"empty the trash", ``, `POST /api/trash/empty`},
@@ -446,6 +527,18 @@ var deletesOurs = []deleteCase{
 	{"an order that a form names by its noun", `
 	POST /orders item=3
 	302 -> /orders/42`, `POST /orders action=cancel&order=42&csrf=abc`},
+	{"a tag with a name nobody else has", `
+	POST /api/tags {"name":"hunt-7f3a"}
+	200 {"id":3,"name":"hunt-7f3a"}`, `DELETE /api/tags/3`},
+	{"a release called like a version", `
+	PUT /api/releases/v3 {"notes":"x"}
+	201 {"id":9}`, `DELETE /api/releases/v3`},
+	{"the same thing in the next version of the API", `
+	POST /shop/api/v1/items {"title":"x"}
+	201 {"id":41}`, `DELETE /shop/api/v2/items/41`},
+	{"a message in the conversation the answer shows", `
+	POST /api/messages {"to":"second","text":"hunt marker 7f3a"}
+	201 {"id":88,"messages":[{"id":901,"text":"hunt marker 7f3a"}]}`, `DELETE /api/messages/901`},
 	{"an upload that gives a number", `
 	POST /api/upload {"filename":"hunt-marker-7f3a.txt"}
 	200 {"id":7,"filename":"hunt-marker-7f3a.txt"}
@@ -502,6 +595,9 @@ var deletesOurs = []deleteCase{
 	POST /api/tickets {"title":"x"}
 	201 {"id":31}`, `PATCH /api/tickets/31 {"remove":["urgent"]}`},
 	{"its own second factor, switched off", ``, `POST /api/2fa/disable {"code":"123456"}`},
+	{"its own plan, below billing", ``, `POST /api/v1/billing/subscription/cancel`},
+	{"its own plan, below the account", ``, `POST /api/account/plan/cancel`},
+	{"its own messages, switched off", ``, `POST /api/user/settings/newsletter/disable`},
 	{"its own plan, cancelled", ``, `POST /api/subscription/cancel`},
 	{"its own OAuth token, revoked", ``, `POST /oauth/revoke token=abc&client_id=web`},
 	{"an address", `
@@ -551,6 +647,12 @@ var deletesOurs = []deleteCase{
 	{"its own project, archived", `
 	POST /api/projects {"name":"x"}
 	201 {"project":{"id":12}}`, `POST /api/projects/12/archive`},
+	{"a composite id", `
+	POST /api/items {"title":"x"}
+	201 {"id":"acme:5"}`, `DELETE /api/items/acme:5`},
+	{"the invoice of its own order", `
+	POST /api/orders/42/invoices {"note":"x"}
+	201 {"id":7,"order_id":42}`, `DELETE /api/orders/42/invoices/7`},
 	{"several at once", `
 	POST /api/items {"title":"x"}
 	201 {"id":31}

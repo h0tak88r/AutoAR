@@ -83,12 +83,15 @@ var (
 	// Fields that name a new thing and do not refer to one.
 	namingRe = regexp.MustCompile(`^(?:name|title|subject|label|slug|key|code|handle|filename)$`)
 	// What a test account does to somebody's object and takes back: DELETE /articles/how-to/like.
-	toggleRe  = regexp.MustCompile(`(?i)^(?:like|favou?rite|star|follow|bookmark|watch|vote|upvote|reaction|subscription|block|mute)$`)
+	toggleRe  = regexp.MustCompile(`(?i)^(?:like|favou?rite|star|follow|bookmark|watch|vote|upvote|reaction)$`)
 	pictureRe = regexp.MustCompile(`(?i)^(?:avatar|photo|picture|image|cover|banner)$`)
 	// What an upload may be called afterwards.
 	fileRe = regexp.MustCompile(`^(?:file|upload|attachment|image|photo|picture|media|document|asset)$`)
 	slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 	viewRe = regexp.MustCompile(`(?i)^(?:details?|view|show|edit)$`)
+	// The tag "news" is one for everybody: a POST may have found it.
+	sharedRe = regexp.MustCompile(`^(?:hashtag|tag|topic|label|keyword|category|skill|interest)$`)
+	wordRe   = regexp.MustCompile(`^\pL+$`)
 
 	currentRe = regexp.MustCompile(`(?i)^(?:is_?)?current(?:_?session)?$`)
 )
@@ -199,7 +202,19 @@ func (th *thing) knows(p param) bool {
 }
 
 func address(path []string) string {
-	return fileExtRe.ReplaceAllString(strings.Join(slices.DeleteFunc(slices.Clone(path), versionRe.MatchString), "/"), "")
+	var out []string
+	for i, s := range path {
+		if !isVersion(path, i) {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, "/")
+}
+
+// isVersion reports a segment like api or v1, which is no part of a name. The v1
+// of /releases/v1 is one.
+func isVersion(path []string, i int) bool {
+	return versionRe.MatchString(path[i]) && (i == 0 || !isPlural(path[i-1]))
 }
 
 // addressOf is the address of an object in one spelling; a long id needs no more.
@@ -255,7 +270,7 @@ func (o *owned) leads(rest, tenants []string, th *thing, long bool) bool {
 			prev = kindOf(rest[i-1])
 		}
 		id := looksLikeID(s)
-		if versionRe.MatchString(s) || long && !id || th.known[prev+" "+s] || !id && (th.known[s] || th.known[kindOf(s)]) {
+		if isVersion(rest, i) || long && !id || th.known[prev+" "+s] || !id && (th.known[s] || th.known[kindOf(s)]) {
 			continue
 		}
 		if i == 0 || o.marks[markKey(prev, s)]&runs == 0 && (len(o.things[s]) == 0 || o.find(s, rest[i-1], rest[:i-1], tenants) == nil) {
@@ -409,18 +424,12 @@ func (o *owned) changed(x *exchange) {
 		if d.soft || d.bad != "" || !done {
 			continue
 		}
-		th, part := o.byPath(d.path, d.tenants)
-		var gone []*thing
-		if th != nil && !part {
-			gone = append(gone, th)
+		in, part := o.byPath(d.path, d.tenants)
+		for th := in; th != nil && !part; th, part = o.byPath(d.path, d.tenants) { // several answers may have shown it
+			o.drop(th, deleted)
 		}
-		for _, p := range d.ids {
-			if th == nil {
-				gone = append(gone, o.byParam(p, d, nil))
-			}
-		}
-		for _, th := range gone {
-			if th != nil {
+		for i := 0; i < len(d.ids) && in == nil; i++ {
+			for th := o.byParam(d.ids[i], d, nil); th != nil; th = o.byParam(d.ids[i], d, nil) {
 				o.drop(th, deleted)
 			}
 		}
@@ -544,10 +553,10 @@ func (o *owned) made(x *exchange) (out []*thing) {
 			if kind == "" {
 				kind = "invitation" // mutation{invite(...)}
 			}
-			if x.graph.renames || graphDelRe.MatchString(c.name) || data[c.as] == nil {
+			list := elements(data[c.as])
+			if x.graph.renames || graphDelRe.MatchString(c.name) || asksRe.MatchString(c.name) || data[c.as] == nil || !x.sendsSeveral(len(list)) {
 				continue
 			}
-			list := elements(data[c.as])
 			for _, v := range list {
 				if th := o.fromAnswer(x, v, kind, nil, kind != c.name && len(list) == 1); th != nil {
 					out = append(out, th)
@@ -560,24 +569,27 @@ func (o *owned) made(x *exchange) (out []*thing) {
 		coll, path = scalarString(m["method"]), x.path
 	}
 	switch x.method {
-	case http.MethodPut: // PUT /buckets/hunt-1
+	case http.MethodPut: // PUT /buckets/hunt-1, but not /orders/43: the target gives out the numbers
 		n := len(path)
-		there := n > 0 && o.marks[markKey(kindOf(path[n-1]), coll)]&shown != 0
-		if n > 0 && (x.status == http.StatusCreated && !there || top != nil && x.age(top) == ageNew) || o.stores(x, coll) {
+		named := n > 0 && formOf(coll) != "number" && o.marks[markKey(kindOf(path[n-1]), coll)]&shown == 0
+		if named && (x.status == http.StatusCreated || x.age(top) == ageNew) || o.stores(x, coll) {
 			th := x.thing(top, path[max(n-1, 0):], []string{coll}, path)
 			th.made, th.born = true, bornAt(top)
 			o.at[address(x.path)] = th
 			out = append(out, th)
 		}
 	case http.MethodPost:
-		asks := asksRe.MatchString(x.last) || slices.ContainsFunc(path, func(s string) bool { return strings.EqualFold(s, "search") })
-		if th := o.fromLocation(x, coll); th != nil && !asks {
+		if asksRe.MatchString(x.last) || slices.ContainsFunc(path, func(s string) bool { return strings.EqualFold(s, "search") }) {
+			return nil
+		}
+		if th := o.fromLocation(x, coll); th != nil {
 			out = append(out, th)
 		}
-		list := elements(x.answer)
-		for _, v := range list {
-			if th := o.fromAnswer(x, v, coll, path, !asks && len(list) == 1); th != nil {
-				out = append(out, th)
+		if list := elements(x.answer); x.sendsSeveral(len(list)) {
+			for _, v := range list {
+				if th := o.fromAnswer(x, v, coll, path, len(list) == 1); th != nil {
+					out = append(out, th)
+				}
 			}
 		}
 	}
@@ -601,6 +613,16 @@ WHERE e.task_id=? AND lower(e.host)=? AND e.rowid<? AND e.status=200 AND e.metho
 	return err == nil && !seen
 }
 
+// sendsSeveral reports a request that has n things in it: a list of new things
+// answers a list, and not a filter.
+func (x *exchange) sendsSeveral(n int) bool {
+	count := map[string]int{}
+	return n < 2 || slices.ContainsFunc(x.sent, func(p param) bool {
+		count[p.key]++
+		return count[p.key] == n
+	})
+}
+
 // fromAnswer returns the new object an answer describes, nil in doubt. creates
 // says that the request asks for a new one in coll.
 func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creates bool) *thing {
@@ -621,14 +643,28 @@ func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creat
 			return nil
 		}
 	}
+	for k, v := range obj { // {"id":88,"messages":[{"id":901,...}]}: what was made is inside
+		if list, _ := v.([]any); len(list) > 0 && kindOf(k) == kind {
+			list = slices.DeleteFunc(slices.Clone(list), func(v any) bool { m, _ := v.(map[string]any); return !hasText(m, x.texts()) })
+			if len(list) != 1 {
+				return nil
+			}
+			return o.fromAnswer(x, list[0], coll, path, creates)
+		}
+	}
 	fits := creates && kind != "" && (strings.HasSuffix(kindOf(name), kind) || kind == "upload" && fileRe.MatchString(kindOf(name)))
 	age := x.age(obj)
 	if age == ageUnknown && kindOf(name) == "user" && x.status != http.StatusCreated {
 		return nil // a sign-up that answers with the account that has the address already
 	}
 	ids := slices.DeleteFunc(idValues(obj, id), func(s string) bool { return s != id && slices.Contains(path, s) })
-	if age == ageOld || age == ageUnknown && (!fits || x.refersTo(id) || o.marks[markKey(kind, id)]&shown != 0 || len(ids) < len(idValues(obj, id))) {
-		return nil // it was there before, or may have been
+	switch { // it was there before, or may have been
+	case age == ageOld, o.marks[markKey(kind, id)]&shown != 0, x.refersTo(id) && (age == ageUnknown || x.status != http.StatusCreated || formOf(id) == "number"):
+		return nil
+	case age == ageUnknown && (!fits || len(ids) < len(idValues(obj, id))):
+		return nil
+	case age == ageUnknown && x.graph == nil && x.status != http.StatusCreated && sharedRe.MatchString(kind) && wordRe.MatchString(scalarString(obj["name"])):
+		return nil
 	}
 	kinds := []string{name}
 	if fits {
@@ -701,7 +737,7 @@ func (o *owned) fromLocation(x *exchange, coll string) *thing {
 	to := withoutViews(segs)
 	for i := 0; i+1 < len(to) && !odd; i++ {
 		id, kind := to[i+1], kindOf(to[i])
-		if kind != kindOf(coll) && !(x.status == http.StatusCreated && i+2 == len(to)) || i+3 < len(to) {
+		if other := kind != kindOf(coll); other && (x.status != http.StatusCreated || i+2 < len(to) || isMembership(kindOf(coll))) || i+3 < len(to) {
 			continue
 		}
 		if !looksLikeID(id) && !x.titled(id) || x.refersTo(id) || o.marks[markKey(kind, id)]&shown != 0 {

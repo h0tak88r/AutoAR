@@ -38,13 +38,14 @@ var (
 	// Parameters that reach further than the ids beside them.
 	moreKeyRe   = regexp.MustCompile(`(?i)^(?:select|delete|remove|apply)?[-_]?all(?:[-_](?:items|pages|records|rows|users))?$`)
 	exceptKeyRe = regexp.MustCompile(`(?i)^(?:exclud|except)|^(?:not|neq?|nin|gte?|lte?)$|^[$_](?:not|neq?|not_?in|nin|gte?|lte?|i?like|regex)$`)
-	// Collections whose names are settings, not things that somebody owns.
-	settingRe = regexp.MustCompile(`(?i)^(?:settings|preferences|integrations|features|notifications|providers|permissions|options|apps|plugins|modules|services|extensions|addons)$`)
+	// Words in front of what an account has for itself, and not of a thing that has a name.
+	settingRe = regexp.MustCompile(`(?i)^(?:account|billing|payments?|security|auth|oauth2?|connect|settings|preferences|integrations|features|notifications|providers|permissions|options|apps|plugins|modules|services|extensions|addons)$`)
 
 	overrideHeaders = []string{"X-Http-Method-Override", "X-Http-Method", "X-Method-Override", "X-Method"}
 	// Headers some front ends take the path from instead.
 	urlHeaders = []string{"X-Original-Url", "X-Rewrite-Url"}
 
+	scriptRe     = regexp.MustCompile(`(?i)\.(?:php|aspx?|jsp|do|cgi)$`)
 	staticFileRe = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|html?|md|txt|pdf)$`)
 )
 
@@ -187,8 +188,15 @@ func saysGone(p param) bool {
 // subscription" without a name is the sender's own business.
 func (d deletion) names() bool {
 	for i, s := range d.path {
-		if looksLikeID(s) || i > 0 && isPlural(d.path[i-1]) && !settingRe.MatchString(d.path[i-1]) && !isSelf(s) && !strings.EqualFold(s, "current") {
+		if looksLikeID(s) {
 			return true
+		}
+		if i == 0 || isSelf(s) || strings.EqualFold(s, "current") || scriptRe.MatchString(s) {
+			continue
+		}
+		prev := strings.ToLower(d.path[i-1])
+		if !versionRe.MatchString(prev) && !settingRe.MatchString(prev) && !isSelf(prev) && !isAccount(prev) {
+			return true // /orgs/acme/subscription, /project/apollo
 		}
 	}
 	if place, below := ownPlace(d.path); place == "me" && len(below) == 0 {
