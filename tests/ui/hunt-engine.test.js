@@ -177,6 +177,17 @@ test('a shared link opens that engine page', async () => {
   assert.equal('sandbox' in h.frame.attrs, false, 'a sandbox would block the shared login and downloads');
 });
 
+// As the engine writes them into notifications and the answers of its chat bot.
+test('links in messages open their page', async () => {
+  for (const [link, item] of [['/function/tasks/detail?id=3', 'Hunts'], ['/function/findings/detail?id=5', 'Hunt findings'],
+    ['/system/intercept/approvals', 'Approvals']]) {
+    const h = await opened({ url: `/hunts${link}` });
+    assert.deepEqual(h.loads, [`/hunt${link}`]);
+    assert.equal(h.address(), `/hunts${link}`);
+    assert.equal(h.item(item).classList.contains('active'), true, link);
+  }
+});
+
 test('/hunts alone and old links open the hunts list', async () => {
   for (const url of ['/hunts', '/hunts/', '/hunt-runs', '/ui/hunt/?run=run_1', '/leaked-keys?id=2']) {
     const h = await opened({ url });

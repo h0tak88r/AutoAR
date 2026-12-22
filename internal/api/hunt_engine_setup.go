@@ -492,12 +492,31 @@ func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupSta
 	return nil
 }
 
+// huntLinksSetting is the address the engine puts before the links in its
+// notifications and in the answers of its chat bot.
+const huntLinksSetting = "notify_public_base_url"
+
+// huntLinkBase is that address: AutoAR's own Hunt pages, or "" while AutoAR does
+// not know where it is reached. The engine refuses anything but a web address, and
+// every other setting of the same call with it.
+func huntLinkBase() string {
+	base := publicOrigin()
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
+		return ""
+	}
+	return base + huntPagePrefix
+}
+
 func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
 	want := map[string]any{"traffic_capture": true, "agent_traffic_binding": true, "workers": huntWorkersWanted,
 		// 5 requests a second per host, enforced by the engine's traffic proxy.
 		"noise_profile": "balanced",
 		// Findings keep their own copy of the requests that prove them.
 		"traffic_retention_days": 30}
+	if base := huntLinkBase(); base != "" {
+		want[huntLinksSetting] = base
+	}
 	var cur map[string]any
 	if err := cl.JSON(ctx, http.MethodGet, "/api/settings", nil, &cur); err != nil {
 		return err
@@ -505,6 +524,9 @@ func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 	patch := map[string]any{}
 	for k, w := range want {
 		last, known := st.Settings[k]
+		if k == huntLinksSetting && !known {
+			last, known = "", true // empty until somebody sets it: anything else is an admin's
+		}
 		switch {
 		case known && fmt.Sprint(cur[k]) != fmt.Sprint(last): // an admin's choice
 		case fmt.Sprint(cur[k]) != fmt.Sprint(w):
@@ -853,7 +875,7 @@ func huntShowMCP(ctx context.Context, cl *huntengine.Client, st *huntSetupState,
 func huntSetupFingerprint(cfg huntengine.Config) string {
 	m := huntModels()
 	servers, _ := huntWantedServers(cfg)
-	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback}
+	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback, huntLinkBase()}
 	for _, s := range servers {
 		parts = append(parts, s.name, s.transport, s.url, s.command, s.argsJSON(), s.secretHash(), strconv.FormatBool(s.enabled), strconv.FormatBool(s.sensitive))
 	}
