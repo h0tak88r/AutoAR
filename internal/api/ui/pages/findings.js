@@ -847,13 +847,15 @@
 
   // ── Ways in ─────────────────────────────────────────────────────────────
   // The address decides what is open: /findings/<id> one finding, /findings the
-  // list. Links written earlier say ?id=<id or scan key> or ?view=submissions.
+  // list. Links written earlier say ?id=<id or scan key> or ?view=submissions,
+  // or start with /ui; they are turned into these two.
   async function loadFindingsPage() {
     wire();
     const q = new URLSearchParams(location.search);
     if (q.get('view') === 'submissions') state.tab = 'submissions';
     let id = idInPath() || num(q.get('id'));
-    if (location.search) history.replaceState(null, '', id ? `/findings/${id}` : '/findings');
+    const address = id ? `/findings/${id}` : '/findings';
+    if (location.pathname + location.search !== address) history.replaceState(null, '', address);
     if (!id) dropPanel();
     else if (!isOpen(id)) openDetail(id);
     load();

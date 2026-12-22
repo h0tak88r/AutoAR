@@ -376,7 +376,9 @@ test('a click opens a finding with an address of its own; Escape, the backdrop a
 });
 
 test('old links, notifications, programs and coverage still lead here', async () => {
-  assert.deepEqual((await page({ at: '/findings?id=5' })).went, ['replace /findings/5']);
+  for (const at of ['/findings?id=5', '/ui/findings/5', '/findings/5/']) assert.deepEqual((await page({ at })).went, ['replace /findings/5'], at);
+  assert.deepEqual((await page({ at: '/triage' })).went, ['replace /findings']);
+  for (const at of ['/findings', '/findings/5']) assert.deepEqual((await page({ at })).went, [], at);
   const key = await page({ at: '/findings?id=abc%20def', answers: { 'GET /api/findings?limit=1&fkey=abc%20def': { findings: [finding()] } } });
   assert.deepEqual(key.went, ['replace /findings', 'push /findings/5']);
   const subs = await page({ at: '/findings?view=submissions' });
@@ -598,11 +600,19 @@ test('the page has the few things that were asked for and none of the old ones',
   assert.equal(p.window.triageScan, undefined);
 });
 
-test('the address of one finding belongs to Findings and survives the router', () => {
-  const ctx = vm.createContext({ window: { addEventListener() {} }, document: {}, location: {}, history: {}, console });
-  vm.runInContext(read('pages/router-core.js'), ctx);
-  assert.equal(ctx.window.viewForPath('/findings/12'), 'findings');
-  assert.equal(ctx.window.viewForPath('/ui/findings/12'), 'findings');
-  assert.equal(ctx.window.viewForPath('/findings'), 'findings');
-  assert.match(read('pages/router-navigation.js'), /view === 'findings' && opts\.fromAddress/);
+test('a link to one finding survives the start, and the menu leads back to the list', () => {
+  // What navigateTo does to the address: at the start (view from the address) or on a click later.
+  const goes = (at, running, view) => {
+    const went = [];
+    const window = { state: { _dashboardStarted: running }, addEventListener() {}, viewTitle: () => '', refreshCurrentView() {}, startPolling() {} };
+    const ctx = vm.createContext({ window, console, location: { pathname: at }, history: { pushState: (s, _, url) => went.push(url) },
+      document: { getElementById: () => new El('div'), querySelectorAll: () => [] } });
+    for (const f of ['router-core.js', 'router-navigation.js']) vm.runInContext(read(`pages/${f}`), ctx);
+    window.RouterNavigationPage.navigateTo(view || window.viewForPath(at));
+    return [window.state.view, ...went];
+  };
+  for (const at of ['/findings', '/findings/12', '/ui/findings/12']) assert.deepEqual(goes(at, false), ['findings'], at);
+  assert.deepEqual(goes('/findings/12', true, 'findings'), ['findings', '/findings']);
+  assert.deepEqual(goes('/tasks', true, 'findings'), ['findings', '/findings']);
+  assert.deepEqual(goes('/scans/s1', false, 'findings'), ['findings', '/findings'], 'a click while the start still loads a scan');
 });
