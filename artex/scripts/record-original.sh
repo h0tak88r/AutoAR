@@ -3,6 +3,7 @@
 # after a new ARTEX was merged, with ARTEX_PG_DSN naming a Postgres a test may use:
 #   scripts/record-original.sh [the ref with ARTEX's own code, else vendor/artex]
 set -eu
+: "${ARTEX_PG_DSN:?must name a Postgres a test may use}"
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
