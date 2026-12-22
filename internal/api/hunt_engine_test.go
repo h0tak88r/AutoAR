@@ -412,6 +412,39 @@ func TestHuntProgramVerdict(t *testing.T) {
 	}
 }
 
+// "Everything in scope" must not read the inventory once for each host, and must
+// still leave out what the program excludes.
+func TestHuntEverythingInScope(t *testing.T) {
+	huntTestDB(t)
+	no := false
+	in := importProgramInput{Name: "Many", Handle: "many", Platform: "HackerOne", Scope: []importScopeInput{
+		{Asset: "h7.many.example", InScope: &no}, {Asset: "*.old.many.example", InScope: &no}}}
+	for i := range 300 {
+		in.Scope = append(in.Scope, importScopeInput{Asset: fmt.Sprintf("h%d.many.example", i)})
+	}
+	in.Scope = append(in.Scope, importScopeInput{Asset: "a.old.many.example"}, importScopeInput{Asset: "api-x.many.example"})
+	check := func(want, reads int) {
+		t.Helper()
+		if res, err := importPrograms([]importProgramInput{in}, "test"); err != nil || res[0].Error != "" {
+			t.Fatal(res, err)
+		}
+		p, err := loadHuntProgram("h1", "many")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		huntCoveringAssets = func(h string) ([]db.ProgramScopeAsset, error) { n++; return db.ProgramScopeAssetsCoveringHost(h) }
+		defer func() { huntCoveringAssets = db.ProgramScopeAssetsCoveringHost }()
+		out, herr := p.checkTargets(nil)
+		if herr != nil || len(out) != want || slices.Contains(out, "h7.many.example") || slices.Contains(out, "a.old.many.example") || n > reads {
+			t.Fatalf("%d targets, want %d; %d reads of the inventory, want at most %d; %v", len(out), want, n, reads, herr)
+		}
+	}
+	check(300, 0)
+	in.Scope = append(in.Scope, importScopeInput{Asset: "api-*.many.example", InScope: &no})
+	check(299, 302)
+}
+
 func TestHuntEngineScopeRules(t *testing.T) {
 	web := func(in bool, list ...string) (out []db.ProgramScopeAsset) {
 		for _, a := range list {
