@@ -57,9 +57,9 @@ func sandbox(cmd *exec.Cmd, ws string) error {
 }
 
 // readWorkspaceFile reads a file with the sandbox's rights, not AutoAR's.
-func readWorkspaceFile(ws, path string) string {
+func readWorkspaceFile(ctx context.Context, ws, path string) string {
 	path = safePath(ws, path)
-	ctx, cancel := context.WithTimeout(context.Background(), fileTimeout)
+	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 	// head, not cat: a symlink to /dev/zero must not stream forever.
 	cmd := exec.CommandContext(ctx, "head", "-c", fmt.Sprint(fileReadCap+1), "--", path)
@@ -78,9 +78,9 @@ func readWorkspaceFile(ws, path string) string {
 }
 
 // writeWorkspaceFile writes a file with the sandbox's rights, not AutoAR's.
-func writeWorkspaceFile(ws, path, content string) string {
+func writeWorkspaceFile(ctx context.Context, ws, path, content string) string {
 	path = safePath(ws, path)
-	ctx, cancel := context.WithTimeout(context.Background(), fileTimeout)
+	ctx, cancel := context.WithTimeout(ctx, fileTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", `mkdir -p -- "$(dirname -- "$1")" && cat > "$1"`, "sh", path)
 	if err := sandbox(cmd, ws); err != nil {
