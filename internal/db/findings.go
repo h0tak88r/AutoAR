@@ -138,6 +138,8 @@ type FindingFilter struct {
 	Q    string
 	FKey string // exact scan key (Discord deep links carry it)
 
+	Sort string // a column of findingSorts, "-" in front = descending; "" = newest activity first
+
 	// HideClosed leaves out rejected / duplicate / won't-fix findings unless
 	// Status or Stage asks for them (the dashboard's default view).
 	HideClosed bool
@@ -460,7 +462,7 @@ func GetFinding(id int64) (*Finding, error) {
 	return out, nil
 }
 
-// ListFindings returns filtered rows (newest activity first) plus the total.
+// ListFindings returns filtered rows (newest activity first, or by f.Sort) plus the total.
 func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	c, _, err := findingDB()
 	if err != nil {
@@ -477,6 +479,12 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	// Without a sort the ORDER BY is rendered from the same expression as the index DDL, so
+	// the two cannot drift apart and silently lose the index. See findings_recency.go.
+	orderBy, err := findingOrderBy(f.Sort)
+	if err != nil {
+		return nil, 0, err
+	}
 	total := 0
 	if err := c.query(`SELECT COUNT(*)`+findingFrom+`WHERE `+wsql, func(r rowScanner) error {
 		return r.Scan(&total)
@@ -484,10 +492,8 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 		return nil, 0, err
 	}
 	var out []*Finding
-	// The ORDER BY is rendered from the same expression as the index DDL, so the
-	// two cannot drift apart and silently lose the index. See findings_recency.go.
 	err = c.query(`SELECT `+findingCols+`, `+findingAICols+findingFrom+`WHERE `+wsql+
-		FindingRecencyOrderBy()+` LIMIT ? OFFSET ?`,
+		orderBy+` LIMIT ? OFFSET ?`,
 		func(r rowScanner) error {
 			rec, err := scanFinding(r, false)
 			if err != nil {
@@ -600,7 +606,7 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 		add("f.remind_at > 0")
 	}
 	if f.Severity != "" {
-		add(`LOWER(COALESCE(NULLIF(NULLIF(t.ai_severity, ''), 'unknown'), f.severity)) = ?`, strings.ToLower(f.Severity))
+		add(findingSeverityExpr+` = ?`, strings.ToLower(f.Severity))
 	}
 	for i, clause := range searchClauses {
 		add(clause, searchArgs[i]...)

@@ -28,7 +28,7 @@ func apiListFindings(c *gin.Context) {
 	q := func(k string) string { return strings.TrimSpace(c.Query(k)) }
 	f := db.FindingFilter{Status: q("status"), Platform: q("platform"), AI: q("ai"), Stage: q("stage"), Severity: q("severity"),
 		Module: q("module"), ScanID: q("scan_id"), Target: q("target"), Q: q("q"), FKey: q("fkey"), Program: q("program"), Report: q("report"),
-		HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
+		Sort: q("sort"), HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
 	if q("remind") == "due" {
 		f.RemindDueBefore = time.Now().UTC().Unix()
 	}
@@ -44,7 +44,8 @@ func apiListFindings(c *gin.Context) {
 	rows, total, err := db.ListFindings(f)
 	if err != nil {
 		code := http.StatusInternalServerError
-		if strings.HasPrefix(err.Error(), "unknown AI filter") || strings.HasPrefix(err.Error(), "unknown stage filter") {
+		if strings.HasPrefix(err.Error(), "unknown AI filter") || strings.HasPrefix(err.Error(), "unknown stage filter") ||
+			strings.HasPrefix(err.Error(), "unknown sort") {
 			code = http.StatusBadRequest
 		}
 		c.JSON(code, gin.H{"error": err.Error()})
