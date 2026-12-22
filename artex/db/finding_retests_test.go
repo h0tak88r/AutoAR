@@ -224,6 +224,9 @@ func TestRetestValidationAndRollback(t *testing.T) {
 	if err != nil || json.Unmarshal(full.Snapshot, &snap) != nil || len(snap["finding"]) == 0 {
 		t.Fatal("invalid snapshot", err)
 	}
+	if strings.Contains(string(snap["finding"]), "checks_seen") {
+		t.Fatal("the retester reads a column ARTEX does not have")
+	}
 	if r.Notes != "snapshot" {
 		t.Fatal("notes lost")
 	}
