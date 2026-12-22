@@ -574,6 +574,19 @@ func checkArguments(t toolDef, raw json.RawMessage) (string, error) {
 	if _, ok := val.(map[string]any); !ok {
 		return "", fmt.Errorf("the arguments of %s must be a JSON object", t.Name)
 	}
+	var params map[string]any
+	if json.Unmarshal(t.Parameters, &params) == nil {
+		if fitted, changed := fitArgument(params, val); changed {
+			val = fitted
+			var b bytes.Buffer
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(val); err != nil {
+				return "", fmt.Errorf("the arguments of %s are not valid JSON", t.Name)
+			}
+			raw = b.Bytes()
+		}
+	}
 	if schema := compileSchema(t.Parameters); schema != nil {
 		if err := schema.Validate(val); err != nil {
 			msg := err.Error()

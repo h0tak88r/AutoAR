@@ -815,7 +815,7 @@ func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 		"not a list":    claudeAnswers("", `{"name":"scan"}`),
 		"broken string": claudeAnswers("", `"[{\"name\":\"scan\",\"arguments\":{\"host\":\"a\"}]"`),
 		"unknown tool":  claudeAnswers("", `[{"name":"rm","arguments":{}}]`),
-		"wrong type":    claudeAnswers("", `[{"name":"scan","arguments":{"host":5}}]`),
+		"wrong type":    claudeAnswers("", `[{"name":"scan","arguments":{"host":["a"]}}]`),
 		"missing":       claudeAnswers("", `[{"name":"scan","arguments":{}}]`),
 		"extra field":   claudeAnswers("", `[{"name":"scan","arguments":{"host":"a","x":1}}]`),
 		"not accepted":  outOfTurns(claudeUses("", brain.StructuredOutput, `{"tool_calls":[{"arguments":{}}]}`)),
@@ -1158,5 +1158,29 @@ func TestHangingClaudeFallsBack(t *testing.T) {
 	a := r.post(t, "admin", claudeReq(`"stream":true,`))
 	if a.status != 200 || a.text != "hello" || time.Since(start) > 5*time.Second || !strings.Contains(fmt.Sprint(r.noticeList()), "did not answer in time") {
 		t.Fatalf("answer = %+v after %s, %v", a, time.Since(start), r.noticeList())
+	}
+}
+
+func TestArgumentsGetTheTypeOfTheirSchema(t *testing.T) {
+	bash := toolDef{Name: "Bash", Parameters: json.RawMessage(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},
+		"timeout_ms":{"type":"integer","maximum":600000},"background":{"type":"boolean"},"hosts":{"type":"array","items":{"type":"string"}},
+		"facts":{"type":"array","items":{"type":"object","properties":{"intent_id":{"type":"integer"}}}}}}`)}
+	for in, want := range map[string]string{
+		`{"command":"a && b","timeout_ms":"20000","background":"true"}`:      `{"background":true,"command":"a && b","timeout_ms":20000}`,
+		`{"command":"id","timeout_ms":null,"hosts":"[\"a.example\"]"}`:       `{"command":"id","hosts":["a.example"]}`,
+		`{"command":"id","facts":{"intent_id":"3"}}`:                         `{"command":"id","facts":[{"intent_id":3}]}`,
+		`"{\"command\":\"id\",\"timeout_ms\":\"5\"}"`:                        `{"command":"id","timeout_ms":5}`,
+		`{ "command":"id", "timeout_ms":12345678 , "background":"perhaps" }`: "",
+		`{"command":"id","timeout_ms":"900000"}`:                             "", // out of range stays refused
+		`{"timeout_ms":"5"}`:                                                 "",
+		`{"command":null}`:                                                   "",
+	} {
+		got, err := checkArguments(bash, json.RawMessage(in))
+		if (err != nil) != (want == "") || err == nil && got != want {
+			t.Errorf("%s: %s, %v", in, got, err)
+		}
+	}
+	if got, err := checkArguments(toolDef{Name: "Free"}, json.RawMessage(`{"n": "5"}`)); err != nil || got != `{"n":"5"}` {
+		t.Errorf("no schema: %s, %v", got, err)
 	}
 }

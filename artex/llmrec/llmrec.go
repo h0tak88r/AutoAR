@@ -226,7 +226,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		}
 		defer func() { finish(ctx.Err()) }()
 
-		for ev, err := range r.inner.Stream(ctx, req) {
+		for ev, err := range fitStream(r.inner.Stream(ctx, req), req.Tools) {
 			if err != nil {
 				streamErr = err
 				finish(streamErr)
@@ -315,6 +315,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	endCall := beginCall(session, taskID, worker, r.model)
 	defer endCall("") // also when the provider panics
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
+	fitMessage(msg, req.Tools)
 	endCall(answer.get())
 	status := "ok"
 	if err != nil {
