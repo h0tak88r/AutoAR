@@ -637,7 +637,9 @@ func runBash(ctx context.Context, dir, command string) string {
 	read := make(chan struct{})
 	go func() {
 		defer close(read)
-		_, _ = io.Copy(&out, r)
+		// The rest is read too, and dropped: a full pipe would stop the command.
+		_, _ = io.CopyN(&out, r, outputCap+1)
+		_, _ = io.Copy(io.Discard, r)
 	}()
 	err = cmd.Wait()
 	// Jobs the shell left in the background still write to the pipe: their
