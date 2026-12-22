@@ -217,6 +217,60 @@ func TestAnnouncementsErrors(t *testing.T) {
 	}
 }
 
+// A firewall page answers 403 for every program. That is not Bugcrowd saying
+// there is nothing to read: the run stops, and what comes later is no news.
+func TestAnnouncementsFirewallPage(t *testing.T) {
+	f := newFakeAnnouncements(t)
+	f.engs = nil
+	blocked := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if blocked {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "<html><title>Attention Required!</title></html>")
+			return
+		}
+		fmt.Fprintf(w, `{"data":[{"id":"a-%s","attributes":{"title":"Old","body":"x","published_at":"2026-01-01T00:00:00Z"}}]}`, strings.Split(r.URL.Path, "/")[3])
+	}))
+	defer srv.Close()
+	oldBases, oldPace := bugcrowd.APIBases, bugcrowd.APIPace
+	bugcrowd.APIBases = []string{srv.URL}
+	bugcrowd.APIPace = 0
+	defer func() { bugcrowd.APIBases, bugcrowd.APIPace = oldBases, oldPace }()
+	for i := 0; i < 10; i++ {
+		f.engs = append(f.engs, bugcrowd.Engagement{ID: fmt.Sprint("e", i), Code: fmt.Sprint("p", i)})
+	}
+	announcementsBCRead = func(tok string, e bugcrowd.Engagement) ([]bugcrowd.Announcement, error) {
+		f.read = append(f.read, e.Code)
+		return bugcrowd.EngagementAnnouncements(tok, e)
+	}
+	if st := f.run(t, 0); len(f.read) != 1 || !strings.Contains(st.Error, "firewall") {
+		t.Errorf("behind a firewall page: read %v, %+v", f.read, st)
+	}
+	blocked = false
+	if st := f.run(t, 30*time.Minute); st.Error != "" || st.Checked != 10 || announcementTotal(t) != 10 || len(f.bell)+len(f.discord) != 0 {
+		t.Errorf("after it: %+v, bell %+v", st, f.bell)
+	}
+}
+
+// A program that refused its announcements for a while brings its old ones
+// silently once it answers.
+func TestAnnouncementsRefusedProgramOpensUp(t *testing.T) {
+	f := newFakeAnnouncements(t)
+	for i := 0; i < 8; i++ {
+		f.post("beta", fmt.Sprint("b", i), fmt.Sprint("Old ", i), f.now.Add(-time.Duration(100+i)*time.Hour))
+	}
+	rows := f.rows["beta"]
+	f.rows["beta"], f.errs["beta"] = nil, &bugcrowd.APIError{Status: 403, Code: "forbidden", Detail: "no access"}
+	f.run(t, 0)
+	delete(f.errs, "beta")
+	f.rows["beta"] = rows
+	f.post("beta", "b9", "News", f.now.Add(24*time.Hour))
+	if f.run(t, 25*time.Hour); len(f.bell) != 1 || !strings.Contains(f.bell[0].Title, "News") || announcementTotal(t) != 9 {
+		t.Errorf("bell %+v, %d rows; want only the new one told", f.bell, announcementTotal(t))
+	}
+}
+
 func TestAnnouncementsSessionFeedLimits(t *testing.T) {
 	f := newFakeAnnouncements(t)
 	at := f.now.Add(-time.Hour)
