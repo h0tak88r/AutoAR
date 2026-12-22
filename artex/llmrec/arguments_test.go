@@ -57,6 +57,11 @@ func TestFitArguments(t *testing.T) {
 			t.Errorf("%s: not valid any more", got)
 		}
 	}
+	// The harness reads the same map while the next call of an answer arrives: writing to it
+	// ends the whole engine ("concurrent map read and map write").
+	if _, ok := fitSchema["required"].([]string); !ok {
+		t.Error("the schema of the tool was written to")
+	}
 	if got := string(fitArguments(nil, []byte(`{"a":"1"}`))); got != `{"a":"1"}` {
 		t.Errorf("no schema: %s", got)
 	}

@@ -102,7 +102,8 @@ What comes back, within a minute:
 - **Findings.** Each finding is copied with its report, request and response, and stays **New** until ARTEX has checked its
   proof or a person confirmed it there. Then it is **Reportable** and you get one notification. What the hunt rejects,
   closes as a duplicate or finds fixed becomes **Not reportable**, with the reason. A label you set in AutoAR stays. A bug
-  AutoAR already has gets a comment instead of a second entry.
+  AutoAR already has from a scan, a person or another hunt gets a comment instead of a second entry, if its class and address
+  leave no doubt. Two findings of one hunt always stay two: the agents compare them before they write one down.
 - **Coverage.** What the workers recorded as tested, with their evidence.
 - **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
   how many and where, without the values. Members do not see them. Read them with MCP `found_secrets` and an admin token.
@@ -186,7 +187,7 @@ A hunt ends when its goals are reached or its time limit is over, as in ARTEX. A
 
 - after 1000 checks it pauses. Resume it for another 1000;
 - while no model answers it waits, 30 minutes at most between two tries, and goes on when one does. After 24 hours it pauses;
-- hunts that were running go on by themselves after a restart or an update.
+- hunts that were running go on by themselves after a restart or an update, and so do reports that were being written.
 
 The engine deletes every hour: captured traffic older than 30 days (System Settings, 0 keeps it for ever) and the oldest
 above 10 GB of bodies; log lines older than 30 days; and of a hunt that ended 30 days ago its working transcripts and files
