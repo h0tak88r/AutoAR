@@ -8,10 +8,11 @@
 package aiagent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -621,11 +622,42 @@ func runBash(ctx context.Context, dir, command string) string {
 		return "error: " + err.Error()
 	}
 	killTree(cmd)
-	// A child left in the background keeps the output open after sh exits.
-	cmd.WaitDelay = bashWaitDelay
-	out, err := cmd.CombinedOutput()
-	res := string(out)
-	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	defer r.Close()
+	cmd.Stdout, cmd.Stderr = w, w
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	var out bytes.Buffer
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		_, _ = io.Copy(&out, r)
+	}()
+	err = cmd.Wait()
+	// Jobs the shell left in the background still write to the pipe: their
+	// output counts too, until ctx ends.
+	select {
+	case <-read:
+	case <-ctx.Done():
+		_ = cmd.Cancel()
+		select {
+		case <-read:
+		case <-time.After(bashWaitDelay): // a process that left the group
+			r.Close()
+			<-read
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
+	res := out.String()
+	if err != nil {
 		res += "\n[exit: " + err.Error() + "]"
 	}
 	return clip(res, outputCap)

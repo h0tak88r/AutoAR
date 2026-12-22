@@ -118,6 +118,25 @@ func TestCancelEndsTheRunningCommand(t *testing.T) {
 	Cleanup("cancel-test")
 }
 
+// Output of jobs left in the background is still collected, and Stop ends them
+// even when the shell itself is long gone.
+func TestBashBackgroundJobs(t *testing.T) {
+	out := runBash(context.Background(), t.TempDir(), "(sleep 1; echo late) & echo early")
+	if !strings.Contains(out, "early") || !strings.Contains(out, "late") {
+		t.Errorf("output = %q", out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	out = runBash(ctx, t.TempDir(), "sleep 60 & echo started")
+	if d := time.Since(start); d > 4*time.Second || !strings.Contains(out, "started") || !strings.Contains(out, "[exit:") {
+		t.Errorf("after %s: %q", d, out)
+	}
+	if out := runBash(context.Background(), t.TempDir(), "echo no; exit 3"); !strings.Contains(out, "no") || !strings.Contains(out, "exit status 3") {
+		t.Errorf("failed command = %q", out)
+	}
+}
+
 func TestPlatformWatchSeesFullOutput(t *testing.T) {
 	agentTestDB(t)
 	long := strings.Repeat("x", 5000)
