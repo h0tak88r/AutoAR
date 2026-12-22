@@ -94,6 +94,9 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	status := s.resolvedTaskStatus(t)
+	halted := status == "paused" || isTerminalStatus(status)
+
 	out := []workingAgent{}
 	for _, n := range running {
 		if n.Inherited {
@@ -144,6 +147,9 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		if last != nil && last.Kind == "result" && !a.Thinking {
 			busy = false // it said it is done
 		}
+		if halted && role != "mainagent" && !a.Thinking {
+			busy = false // its round was cut off; only the main agent still answers
+		}
 		if !busy {
 			continue
 		}
@@ -151,7 +157,7 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		out = append(out, a)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return agentBefore(out[i], out[j]) })
-	writeJSON(w, 200, map[string]any{"agents": out, "status": s.resolvedTaskStatus(t)})
+	writeJSON(w, 200, map[string]any{"agents": out, "status": status})
 }
 
 // agentBefore orders the agents by role, and those of one role by the number in their key.
