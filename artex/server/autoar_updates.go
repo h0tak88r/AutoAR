@@ -48,6 +48,18 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 		"more": len(coverage) == autoarUpdatesMax || len(secrets) == autoarUpdatesMax, "questions": questions})
 }
 
+// autoarModelsBack wakes the hunts that wait for a model. AutoAR calls it when one
+// answers again after an outage.
+func (s *Server) autoarModelsBack(w http.ResponseWriter, r *http.Request) {
+	woken := 0
+	for _, t := range s.m.List() {
+		if s.engine.modelsBack(r.Context(), t) {
+			woken++
+		}
+	}
+	writeJSON(w, 200, map[string]any{"woken": woken})
+}
+
 // openQuestions lists what agents asked a person and nobody answered, of one
 // task or, with 0, of all.
 func openQuestions(ctx context.Context, pg *db.DB, taskID int64) ([]db.OperatorQuestion, error) {
