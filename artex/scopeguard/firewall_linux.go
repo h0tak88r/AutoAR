@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -100,6 +101,58 @@ func clip(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// killLeftovers ends agent processes that outlived an engine that crashed: their
+// slots are about to be given to other hunts.
+func killLeftovers(uid uint32) error {
+	for range 20 {
+		found := 0
+		dirs, err := os.ReadDir("/proc")
+		if err != nil {
+			return err
+		}
+		for _, d := range dirs {
+			pid, err := strconv.Atoi(d.Name())
+			if err != nil {
+				continue
+			}
+			status, err := os.ReadFile("/proc/" + d.Name() + "/status")
+			if err != nil {
+				continue // it has ended
+			}
+			if u, g, dead := processIDs(string(status)); !dead && u == int(uid) && g >= firstSlot && g <= lastSlot {
+				found++
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		if found == 0 {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("commands of an earlier run could not be stopped; restart the container")
+}
+
+// processIDs reads the real uid and gid from a /proc/<pid>/status file. dead is
+// a process that only waits for its parent.
+func processIDs(status string) (uid, gid int, dead bool) {
+	uid, gid = -1, -1
+	for line := range strings.Lines(status) {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		switch f[0] {
+		case "State:":
+			dead = f[1] == "Z" || f[1] == "X"
+		case "Uid:":
+			uid, _ = strconv.Atoi(f[1])
+		case "Gid:":
+			gid, _ = strconv.Atoi(f[1])
+		}
+	}
+	return uid, gid, dead
 }
 
 // probeArg starts the binary as the self-test's stand-in for an agent process.

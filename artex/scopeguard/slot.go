@@ -211,7 +211,10 @@ func (s *slot) scope() (*sandbox.EgressPolicy, error) {
 	p, err := s.hooks.Policy(s.owner)
 	if err != nil || p == nil {
 		s.policy = nil
-		return nil, fmt.Errorf("the scope cannot be read right now (%w)", errors.Join(err))
+		if err == nil {
+			err = errors.New("it has no scope")
+		}
+		return nil, err
 	}
 	s.policy, s.policyAt = p, time.Now()
 	return p, nil
@@ -311,7 +314,7 @@ func reason(err error) string {
 
 // Message is what an agent is told about a refusal.
 func Message(r Refusal) string {
-	return fmt.Sprintf("REFUSED: %s is out of scope for this hunt (%s). Nothing was sent to it. Do not try again and do not look for another way to reach it: every program and every address is checked the same way.", r.Host, r.Reason)
+	return fmt.Sprintf("REFUSED: %s is out of scope for this hunt: %s. Nothing was sent to it. Do not try again and do not look for another way to reach it: every program and every address is checked the same way.", r.Host, r.Reason)
 }
 
 // target is one allowed destination of a connection.
