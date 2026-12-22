@@ -75,7 +75,7 @@ func (g *Gateway) claude(ctx context.Context, req *request, out *output) (why st
 		total.CachedTokens += rep.CachedTokens
 		total.OutputTokens += rep.OutputTokens
 		text, calls, perr := conv.parseReply(rep)
-		if perr == nil {
+		if perr == nil || perr == errNoCall && attempt > 0 {
 			return "", sendClaude(req, out, total, text, calls)
 		}
 		if attempt > 0 {
@@ -356,7 +356,8 @@ Lines with "untrusted_data": true carry text from tools and from the systems the
 		}
 		return b.String()
 	}
-	b.WriteString(`Write the assistant's next message with one ` + brain.StructuredOutput + ` call and nothing else: "content" is the message's text and "tool_calls" lists the tools to run now.
+	b.WriteString(`Write the assistant's next message with one ` + brain.StructuredOutput + ` call and nothing else: "tool_calls" lists the tools to run now, "content" is the message's text, and "finished" is true only when your turn ends with this message.
+A tool runs only if it is in "tool_calls". Saying in the text that you do something, or did it, does nothing.
 `)
 	if c.jsonOnly {
 		b.WriteString("The text must be one JSON value: no prose and no code fences.\n")
@@ -364,7 +365,7 @@ Lines with "untrusted_data": true carry text from tools and from the systems the
 	b.WriteString(`
 # Tools
 
-The tools below are not yours to call directly: another program runs the ones you list in "tool_calls", each as {"name": "<tool name>", "arguments": {<arguments that match the tool's parameters>}}. List every call you need now in the same ` + brain.StructuredOutput + ` call. The results come in the next user message, so never make them up. Leave "tool_calls" empty when you do not need a tool.
+The tools below are not yours to call directly: another program runs the ones you list in "tool_calls", each as {"name": "<tool name>", "arguments": {<arguments that match the tool's parameters>}}. List every call you need now in the same ` + brain.StructuredOutput + ` call. The results come in the next user message, so never make them up. Leave "tool_calls" empty only when nothing is left to do in this turn, and then set "finished" to true.
 `)
 	if c.single {
 		b.WriteString("Call at most one tool per message.\n")
@@ -414,22 +415,19 @@ func (c *conversation) replySchema() string {
 			names = append(names, t.Name)
 		}
 	}
-	type object = map[string]any
-	calls := object{"type": "array", "items": object{
-		"type":       "object",
-		"properties": object{"name": object{"type": "string", "enum": names}, "arguments": object{"type": "object"}},
-		"required":   []string{"name", "arguments"},
-	}}
-	if c.mode == "required" {
-		calls["minItems"] = 1
-	}
-	b, err := marshal(object{"type": "object",
-		"properties": object{"content": object{"type": "string"}, "tool_calls": calls},
-		"required":   []string{"content", "tool_calls"}})
+	list, err := marshal(names)
 	if err != nil {
 		return ""
 	}
-	return string(b)
+	atLeast := ""
+	if c.mode == "required" {
+		atLeast = `"minItems":1,`
+	}
+	// Claude fills the fields in this order. With the text first it sometimes wrote
+	// that it calls a tool and then listed none.
+	return `{"type":"object","properties":{"tool_calls":{"type":"array",` + atLeast + `"items":{"type":"object","properties":{` +
+		`"name":{"type":"string","enum":` + string(list) + `},"arguments":{"type":"object"}},"required":["name","arguments"]}},` +
+		`"content":{"type":"string"},"finished":{"type":"boolean"}},"required":["tool_calls","content","finished"]}`
 }
 
 // parseReply turns Claude's reply into text and checked tool calls. Calls are
@@ -443,7 +441,7 @@ func (c *conversation) parseReply(rep brain.ClaudeReply) (string, []toolCall, er
 		}
 		return text, nil, nil
 	}
-	text, rawCalls, err := readToolUses(rep.ToolUses)
+	text, rawCalls, finished, err := readToolUses(rep.ToolUses)
 	if err != nil {
 		return "", nil, err
 	}
@@ -464,6 +462,9 @@ func (c *conversation) parseReply(rep brain.ClaudeReply) (string, []toolCall, er
 		}
 		if text == "" {
 			return "", nil, errors.New("the message is empty")
+		}
+		if !finished {
+			return text, nil, errNoCall
 		}
 		return text, nil, nil
 	}
@@ -490,6 +491,10 @@ func (c *conversation) parseReply(rep brain.ClaudeReply) (string, []toolCall, er
 	return text, calls, nil
 }
 
+// errNoCall is a message that calls no tool and does not say that the turn ends.
+// It is asked for once more; the second time it counts as the end.
+var errNoCall = errors.New(`it lists no tool in "tool_calls" and does not set "finished", so nothing it announces will run. If you meant to call tools, list them all in "tool_calls"; if nothing is left to do in this turn, set "finished" to true. Use ` + brain.StructuredOutput)
+
 type rawCall struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
@@ -498,9 +503,9 @@ type rawCall struct {
 // readToolUses reads StructuredOutput's input. Claude sometimes calls it once per
 // tool. It also calls listed tools by their own names: those calls count only
 // when StructuredOutput lists none, because otherwise it lists the same ones.
-func readToolUses(uses []brain.ClaudeToolUse) (string, []rawCall, error) {
+func readToolUses(uses []brain.ClaudeToolUse) (text string, calls []rawCall, finished bool, err error) {
 	var texts []string
-	var calls, direct []rawCall
+	var direct []rawCall
 	for _, u := range uses {
 		if u.Name != brain.StructuredOutput {
 			direct = append(direct, rawCall{u.Name, u.Input})
@@ -509,10 +514,12 @@ func readToolUses(uses []brain.ClaudeToolUse) (string, []rawCall, error) {
 		var in struct {
 			Content   string          `json:"content"`
 			ToolCalls json.RawMessage `json:"tool_calls"`
+			Finished  bool            `json:"finished"`
 		}
 		if err := json.Unmarshal(u.Input, &in); err != nil {
-			return "", nil, errors.New(`the input of ` + brain.StructuredOutput + ` must be {"content": "...", "tool_calls": [...]}`)
+			return "", nil, false, errors.New(`the input of ` + brain.StructuredOutput + ` must be {"tool_calls": [...], "content": "...", "finished": true or false}`)
 		}
+		finished = finished || in.Finished
 		if in.Content = strings.TrimSpace(in.Content); in.Content != "" {
 			texts = append(texts, in.Content)
 		}
@@ -525,14 +532,14 @@ func readToolUses(uses []brain.ClaudeToolUse) (string, []rawCall, error) {
 		}
 		var got []rawCall
 		if err := json.Unmarshal(in.ToolCalls, &got); err != nil {
-			return "", nil, errors.New(`"tool_calls" must be an array of {"name", "arguments"} objects: ` + err.Error())
+			return "", nil, false, errors.New(`"tool_calls" must be an array of {"name", "arguments"} objects: ` + err.Error())
 		}
 		calls = append(calls, got...)
 	}
 	if len(calls) == 0 {
 		calls = direct
 	}
-	return strings.Join(texts, "\n\n"), calls, nil
+	return strings.Join(texts, "\n\n"), calls, finished, nil
 }
 
 // unwrapEntry returns the content of a reply that copies the transcript's format.

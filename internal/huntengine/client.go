@@ -35,7 +35,7 @@ func NewClient() (*Client, error) {
 	}
 	return &Client{cfg: cfg, HTTP: &http.Client{
 		Transport: direct,
-		Timeout:   60 * time.Second,
+		Timeout:   2 * time.Minute, // longer than any caller waits for one answer
 		// The engine never redirects its API; following one could carry the
 		// signed headers to another host.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
