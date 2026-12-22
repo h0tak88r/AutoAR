@@ -87,9 +87,11 @@ type claudeCodeResult struct {
 }
 
 // cliCall is one run of the claude CLI. format holds the input and output
-// format flags; stdin must match them.
+// format flags; stdin must match them. With a schema, Claude answers through the
+// CLI's StructuredOutput tool, or with text when it leaves that tool out.
 type cliCall struct {
 	model, system, stdin, feature string
+	schema                        string
 	format                        []string
 	timeout                       time.Duration
 }
@@ -174,6 +176,9 @@ func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, [
 		"--tools", "", "--disallowedTools", "mcp__*", "--strict-mcp-config",
 		"--no-session-persistence", "--max-turns", "1",
 		"--system-prompt-file", sysFile)
+	if call.schema != "" {
+		args = append(args, "--json-schema", call.schema)
+	}
 
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = home
@@ -201,6 +206,16 @@ func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, [
 	start := time.Now()
 	runErr := cmd.Run()
 	res, parseErr := parseClaudeCodeResult(stdout.Bytes())
+	if parseErr == nil && call.schema != "" && res.Subtype == "error_max_turns" {
+		// Claude did not call StructuredOutput, or the CLI did not accept the
+		// call, and the one turn is used up. What it wrote is still its answer.
+		res.IsError, res.Subtype = false, "success"
+		if text, uses := cliSaid(stdout.Bytes()); text != "" || len(uses) == 0 {
+			res.Result = text
+		} else {
+			res.Result = "{}" // the answer is in the calls
+		}
+	}
 
 	u := Usage{Time: start, Provider: p.ID, Model: cliAnsweredModel(stdout.Bytes()), Feature: call.feature,
 		LatencyMS: time.Since(start).Milliseconds()}

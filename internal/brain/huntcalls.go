@@ -81,6 +81,9 @@ func (p Provider) ReadUsage(raw []byte, u *Usage) { p.usageFields(raw, u) }
 // RecordUsage reports a call made with OpenChat to the usage log.
 func RecordUsage(u Usage) { emitUsage(u) }
 
+// StructuredOutput is the tool Claude answers with when a call has a schema.
+const StructuredOutput = "StructuredOutput"
+
 // ClaudeCall is one completion for the claude CLI. Blocks are the text blocks of
 // a single user message: the plan's prompt cache matches whole blocks, so a
 // conversation that only gains blocks at the end is read from the cache.
@@ -88,13 +91,22 @@ type ClaudeCall struct {
 	Model   string
 	System  string
 	Blocks  []string
+	Schema  string // JSON schema of StructuredOutput's input, "" for a plain text reply
 	Timeout time.Duration
 	Feature string
 }
 
+// ClaudeToolUse is a tool call Claude made itself, as the API returned it.
+type ClaudeToolUse struct {
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
 // ClaudeReply is what the CLI answered. Model is the model that really did.
+// With a schema, Text is only what Claude wrote next to its ToolUses.
 type ClaudeReply struct {
 	Text         string
+	ToolUses     []ClaudeToolUse
 	Model        string
 	StopReason   string
 	PromptTokens int
@@ -150,7 +162,7 @@ func RunClaudeCode(ctx context.Context, call ClaudeCall) (ClaudeReply, error) {
 	}
 	p := claudeCodeProvider
 	res, out, err := p.runCLI(ctx, cliCall{model: call.Model, system: call.System, stdin: in.String(),
-		feature: call.Feature, timeout: call.Timeout,
+		schema: call.Schema, feature: call.Feature, timeout: call.Timeout,
 		// Content blocks need stream-json input, which needs the same output
 		// format, which needs --verbose.
 		format: []string{"--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}})
@@ -166,7 +178,42 @@ func RunClaudeCode(ctx context.Context, call ClaudeCall) (ClaudeReply, error) {
 	if m := cliAnsweredModel(out); m != "" {
 		r.Model = m
 	}
+	if call.Schema != "" {
+		r.Text, r.ToolUses = cliSaid(out)
+	}
 	return r, nil
+}
+
+// cliSaid returns the text and the tool calls of the model's own messages.
+func cliSaid(out []byte) (text string, uses []ClaudeToolUse) {
+	var texts []string
+	cliEvents(out, func(kind string, line []byte) {
+		if kind != "assistant" {
+			return
+		}
+		var e struct {
+			Message struct {
+				Model   string `json:"model"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+					ClaudeToolUse
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &e) != nil || !strings.HasPrefix(e.Message.Model, "claude") {
+			return
+		}
+		for _, c := range e.Message.Content {
+			switch c.Type {
+			case "text":
+				texts = append(texts, c.Text)
+			case "tool_use":
+				uses = append(uses, c.ClaudeToolUse)
+			}
+		}
+	})
+	return strings.TrimSpace(strings.Join(texts, "")), uses
 }
 
 // cliEvents calls fn with every JSON line of the CLI's stream-json output.

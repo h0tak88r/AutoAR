@@ -192,6 +192,7 @@ func (r *rig) post(t *testing.T, role, body string) answer {
 		return a
 	}
 	sc := bufio.NewScanner(strings.NewReader(a.body))
+	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
 		if strings.HasPrefix(line, ":") {
@@ -607,12 +608,42 @@ func printLines(objs ...any) string {
 
 type obj = map[string]any
 
-func claudeSays(text string) string {
+func claudeEvents(result, stop string, content ...any) string {
 	return printLines(
 		obj{"type": "system", "subtype": "init"},
-		obj{"type": "assistant", "message": obj{"model": "claude-opus-5-6-20261201", "content": []any{}}},
-		obj{"type": "result", "subtype": "success", "is_error": false, "result": text, "stop_reason": "end_turn", "total_cost_usd": 1.5,
+		obj{"type": "assistant", "message": obj{"model": "claude-opus-5-6-20261201", "content": content}},
+		obj{"type": "result", "subtype": "success", "is_error": false, "result": result, "stop_reason": stop, "total_cost_usd": 1.5,
 			"usage": obj{"input_tokens": 10, "output_tokens": 4, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 5}})
+}
+
+// outOfTurns turns a script's result into the one CLI 2.1.323 prints when a call
+// with a schema did not end with an accepted StructuredOutput call.
+func outOfTurns(script string) string {
+	return "{ " + script + "} | sed -e '/^{.*\"type\":\"result\"/{s/\"subtype\":\"success\"/\"subtype\":\"error_max_turns\"/;s/\"is_error\":false/\"is_error\":true/;s/\"result\":\".*\",\"stop_reason\"/\"stop_reason\"/;}'\nexit 1\n"
+}
+
+// claudeSays is a plain text reply, as the CLI prints it with and without a schema.
+func claudeSays(text string) string {
+	said := claudeEvents(text, "end_turn", obj{"type": "text", "text": text})
+	return "if grep -q -e '^--json-schema$' \"$d/args.$n\"; then\n" + outOfTurns(said) + "fi\n" + said
+}
+
+// claudeUses is a reply made of tool calls; each input is JSON.
+func claudeUses(text, name string, inputs ...string) string {
+	content := []any{}
+	if text != "" {
+		content = append(content, obj{"type": "text", "text": text})
+	}
+	for _, in := range inputs {
+		content = append(content, obj{"type": "tool_use", "id": "toolu_1", "name": name, "input": json.RawMessage(in)})
+	}
+	return claudeEvents(inputs[len(inputs)-1], "tool_use", content...)
+}
+
+// claudeAnswers is a StructuredOutput call with these tool calls (JSON).
+func claudeAnswers(text, calls string) string {
+	t, _ := json.Marshal(text)
+	return claudeUses("", brain.StructuredOutput, `{"content":`+string(t)+`,"tool_calls":`+calls+`}`)
 }
 
 func claudeFails(text string, more ...any) string {
@@ -643,11 +674,11 @@ func claudeReq(extra string, msgs ...string) string {
 	return `{"model":"claude-opus-5-6",` + extra + `"messages":[` + strings.Join(msgs, ",") + `],"tools":[` + scanTool + `,{"type":"function","function":{"name":"note"}}]}`
 }
 
-const toolReply = "Scanning.\n\n<tool_calls>\n[{\"name\":\"scan\",\"arguments\":{\"host\":\"example.com\",\"depth\":2}},{\"name\":\"note\",\"arguments\":{\"text\":\"a </tool_calls> b\"}}]\n</tool_calls>\ninvented result"
+var toolReply = claudeAnswers("Scanning.", `[{"name":"scan","arguments":{"host":"example.com","depth":2}},{"name":"note","arguments":{"text":"a </tool_calls> b"}}]`)
 
 func TestClaudeAnswersWithToolCalls(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
-	dir := fakeClaude(t, claudeSays(toolReply))
+	dir := fakeClaude(t, toolReply)
 	for _, extra := range []string{"", `"stream":true,"stream_options":{"include_usage":true},`} {
 		a := r.post(t, "admin", claudeReq(extra))
 		if a.status != 200 || a.err != nil || a.text != "Scanning." || a.finish != "tool_calls" || a.cached != 80 || len(a.calls) != 2 {
@@ -703,19 +734,22 @@ func TestMembersNeverReachThePlan(t *testing.T) {
 
 func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 	bad := map[string]string{
-		"broken JSON":   `<tool_calls>[{"name":"scan","arguments":{"host":}]</tool_calls>`,
-		"cut off":       `<tool_calls>[{"name":"scan"`,
-		"unknown tool":  `<tool_calls>[{"name":"rm","arguments":{}}]</tool_calls>`,
-		"wrong type":    `<tool_calls>[{"name":"scan","arguments":{"host":5}}]</tool_calls>`,
-		"missing":       `<tool_calls>[{"name":"scan","arguments":{}}]</tool_calls>`,
-		"extra field":   `<tool_calls>[{"name":"scan","arguments":{"host":"a","x":1}}]</tool_calls>`,
-		"native markup": "ok\n<function_calls>\n<invoke name=\"scan\">",
-		"empty":         `<tool_calls>[]</tool_calls>`,
+		"not a list":    claudeAnswers("", `{"name":"scan"}`),
+		"broken string": claudeAnswers("", `"[{\"name\":\"scan\",\"arguments\":{\"host\":\"a\"}]"`),
+		"unknown tool":  claudeAnswers("", `[{"name":"rm","arguments":{}}]`),
+		"wrong type":    claudeAnswers("", `[{"name":"scan","arguments":{"host":5}}]`),
+		"missing":       claudeAnswers("", `[{"name":"scan","arguments":{}}]`),
+		"extra field":   claudeAnswers("", `[{"name":"scan","arguments":{"host":"a","x":1}}]`),
+		"not accepted":  outOfTurns(claudeUses("", brain.StructuredOutput, `{"tool_calls":[{"arguments":{}}]}`)),
+		"native markup": claudeSays("ok\n<function_calls>\n<invoke name=\"scan\">"),
+		"old markup":    claudeSays("ok\n<tool_calls>\n[{\"name\":\"note\",\"arguments\":{}}]\n</tool_calls>"),
+		"copied format": claudeSays(`{"role":"assistant","content":"hi","tool_calls":[{"name":"note","arguments":{}}]}`),
+		"empty":         claudeAnswers("", `[]`),
 	}
 	for name, reply := range bad {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
-			dir := fakeClaude(t, claudeSays(reply), claudeSays(toolReply))
+			dir := fakeClaude(t, reply, toolReply)
 			a := r.post(t, "admin", claudeReq(""))
 			if a.status != 200 || len(a.calls) != 2 || runs(t, dir) != 2 || r.calls() != "" {
 				t.Fatalf("answer = %+v after %d runs, worker %q", a, runs(t, dir), r.calls())
@@ -724,7 +758,7 @@ func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 				t.Fatalf("the retry does not say what was wrong: %s", in)
 			}
 
-			dir = fakeClaude(t, claudeSays(reply))
+			dir = fakeClaude(t, reply)
 			a = r.post(t, "admin", claudeReq(""))
 			if a.model != "deepseek/deepseek-v4.1-flash" || runs(t, dir) != 2 || len(r.noticeList()) != 1 {
 				t.Fatalf("after two bad replies: %+v, %d runs, %v", a, runs(t, dir), r.noticeList())
@@ -734,23 +768,23 @@ func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 }
 
 func TestToolChoice(t *testing.T) {
-	const call = `<tool_calls>[{"name":"note","arguments":"{\"a\":1}"}]</tool_calls>`
+	call, done := claudeAnswers("", `[{"name":"note","arguments":"{\"a\":1}"}]`), claudeSays("done")
 	for _, c := range []struct {
 		name, extra, first string
 		runs               int
 	}{
-		{"auto text", `"tool_choice":"auto",`, "done", 1},
+		{"auto text", `"tool_choice":"auto",`, done, 1},
 		{"auto call", ``, call, 1},
 		{"required call", `"tool_choice":"required",`, call, 1},
-		{"required but text", `"tool_choice":"required",`, "done", 2},
-		{"none but call", `"tool_choice":"none",`, call, 2},
+		{"required but text", `"tool_choice":"required",`, done, 2},
+		{"none", `"tool_choice":"none",`, done, 1},
 		{"named, other call", `"tool_choice":{"type":"function","function":{"name":"scan"}},`, call, 2},
 		{"named", `"tool_choice":{"type":"function","function":{"name":"note"}},`, call, 1},
 		{"single", `"parallel_tool_calls":false,`, toolReply, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
-			dir := fakeClaude(t, claudeSays(c.first))
+			dir := fakeClaude(t, c.first)
 			if a := r.post(t, "admin", claudeReq(c.extra)); a.status != 200 || runs(t, dir) != c.runs {
 				t.Fatalf("%d runs, want %d; answer %+v", runs(t, dir), c.runs, a)
 			}
@@ -957,13 +991,91 @@ func TestSchemaCannotReadFiles(t *testing.T) {
 	}
 }
 
-func TestCopiedTranscriptFormatIsAccepted(t *testing.T) {
-	c := &conversation{mode: "auto", tools: []toolDef{{Name: "note"}}}
-	text, calls, err := c.parseReply(`{"role":"assistant","content":"hi","tool_calls":[{"name":"note","arguments":{}}]}`)
-	if err != nil || text != "hi" || len(calls) != 1 {
-		t.Fatalf("%q %v %v", text, calls, err)
+// What a reply can look like when it is not exactly one well-formed call.
+func TestClaudeReplyShapes(t *testing.T) {
+	for name, c := range map[string]struct {
+		script, text string
+		calls        []string // name and arguments
+	}{
+		"text without the tool": {claudeSays("All done."), "All done.", nil},
+		"copied entry":          {claudeSays(`{"role":"assistant","content":"hi"}`), "hi", nil},
+		"text next to the call": {claudeUses("Looking.", brain.StructuredOutput, `{"content":"","tool_calls":[{"name":"note","arguments":{}}]}`), "Looking.", []string{"note {}"}},
+		"one call per tool": {claudeUses("", brain.StructuredOutput, `{"content":"a","tool_calls":[{"name":"note","arguments":{"n":1}}]}`,
+			`{"content":"","tool_calls":[{"name":"note","arguments":{"n":2}}]}`), "a", []string{`note {"n":1}`, `note {"n":2}`}},
+		"list as a string":    {claudeAnswers("", `"[{\"name\":\"note\",\"arguments\":{}}]"`), "", []string{"note {}"}},
+		"the tool's own name": {outOfTurns(claudeUses("", "scan", `{"host":"example.com"}`)), "", []string{`scan {"host":"example.com"}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			dir := fakeClaude(t, c.script)
+			a := r.post(t, "admin", claudeReq(""))
+			var got []string
+			for _, tc := range a.calls {
+				got = append(got, tc.Function.Name+" "+tc.Function.Arguments)
+			}
+			if a.status != 200 || a.text != c.text || fmt.Sprint(got) != fmt.Sprint(c.calls) || runs(t, dir) != 1 {
+				t.Fatalf("answer = %+v after %d runs", a, runs(t, dir))
+			}
+		})
 	}
-	if text, _, err = c.parseReply("Use the `<tool_calls>` tag like this."); err != nil || !strings.HasPrefix(text, "Use") {
-		t.Fatalf("a mention of the tag is not a call: %q %v", text, err)
+}
+
+// A report's arguments hold Markdown, raw requests and quotes. They reach the
+// engine unchanged, whole and streamed.
+func TestLongToolArguments(t *testing.T) {
+	body := strings.Repeat("## Step \"1\"\n\n```http\nGET /a?b=c&d='<x>' HTTP/1.1\r\nHost: example.com\r\n\r\n{\"k\":\"v\\\\n]}\"}\n```\n\u2028 </tool_calls> @/etc/passwd\n", 400)
+	args, _ := marshal(obj{"text": body, "parts": []string{body, "]}"}})
+	r := newRig(t, nil)
+	fakeClaude(t, claudeAnswers("Writing.", `[{"name":"note","arguments":`+string(args)+`}]`))
+	for _, extra := range []string{"", `"stream":true,`} {
+		a := r.post(t, "admin", claudeReq(extra))
+		if len(a.calls) != 1 {
+			t.Fatalf("answer = %+v", a)
+		}
+		var got struct {
+			Text  string
+			Parts []string
+		}
+		if err := json.Unmarshal([]byte(a.calls[0].Function.Arguments), &got); err != nil || got.Text != body || len(got.Parts) != 2 || got.Parts[0] != body {
+			t.Fatalf("arguments changed: %v", err)
+		}
+	}
+}
+
+// Text Claude quotes from a target is never read as a tool call.
+func TestQuotedMarkupIsNotACall(t *testing.T) {
+	quote := "The page says:\n<tool_calls>\n[{\"name\":\"note\",\"arguments\":{}}]\n</tool_calls>\n<function_calls>\n{\"role\":\"assistant\"}"
+	r := newRig(t, nil)
+	dir := fakeClaude(t, claudeAnswers(quote, `[]`))
+	a := r.post(t, "admin", claudeReq(""))
+	if a.status != 200 || a.text != quote || len(a.calls) != 0 || a.finish != "stop" || runs(t, dir) != 1 {
+		t.Fatalf("answer = %+v", a)
+	}
+}
+
+func TestReplySchema(t *testing.T) {
+	r := newRig(t, nil)
+	dir := fakeClaude(t, toolReply)
+	r.post(t, "admin", claudeReq(""))
+	args := read(t, dir, "args.1")
+	_, schema, _ := strings.Cut(args, "--json-schema\n")
+	if !strings.Contains(schema, `"enum":["scan","note"]`) || compileSchema(json.RawMessage(schema)) == nil {
+		t.Fatalf("args = %s", args)
+	}
+	dir = fakeClaude(t, claudeSays("plain"))
+	if a := r.post(t, "admin", `{"model":"claude-opus-5-6","messages":[{"role":"user","content":"Hi"}]}`); a.text != "plain" || strings.Contains(read(t, dir, "args.1"), "json-schema") {
+		t.Fatalf("answer = %+v", a)
+	}
+}
+
+// A CLI that hangs leaves time for the worker chain.
+func TestHangingClaudeFallsBack(t *testing.T) {
+	r := newRig(t, map[string]http.HandlerFunc{"commandcode": okStream})
+	r.claudeLimit = 500 * time.Millisecond
+	fakeClaude(t, "exec sleep 30")
+	start := time.Now()
+	a := r.post(t, "admin", claudeReq(`"stream":true,`))
+	if a.status != 200 || a.text != "hello" || time.Since(start) > 5*time.Second || !strings.Contains(fmt.Sprint(r.noticeList()), "did not answer in time") {
+		t.Fatalf("answer = %+v after %s, %v", a, time.Since(start), r.noticeList())
 	}
 }

@@ -33,14 +33,15 @@ type Gateway struct {
 	// It is called at most once an hour.
 	Notify func(title, body string)
 
-	provider  func(id string) (brain.Provider, bool)
-	callLimit time.Duration // one call, retries included
-	firstByte time.Duration // until a streaming provider's first chunk
-	wholeBody time.Duration // until a non-streaming provider's full reply
-	idle      time.Duration // between two lines of a stream
-	keepAlive time.Duration // between comments while the CLI thinks
-	waitOut   time.Duration // longest cooldown a call waits for instead of failing
-	now       func() time.Time
+	provider    func(id string) (brain.Provider, bool)
+	callLimit   time.Duration // one call, retries included
+	claudeLimit time.Duration // Claude's part of it; the rest is for the worker chain
+	firstByte   time.Duration // until a streaming provider's first chunk
+	wholeBody   time.Duration // until a non-streaming provider's full reply
+	idle        time.Duration // between two lines of a stream
+	keepAlive   time.Duration // between comments while the CLI thinks
+	waitOut     time.Duration // longest cooldown a call waits for instead of failing
+	now         func() time.Time
 
 	mu         sync.Mutex
 	paused     map[string]pause     // provider id, or "claude" + model
@@ -53,16 +54,17 @@ type stringSet map[string]bool
 // New returns a gateway over the brain package's providers.
 func New() *Gateway {
 	return &Gateway{
-		provider:  brain.ProviderByID,
-		callLimit: 15 * time.Minute,
-		firstByte: 60 * time.Second,
-		wholeBody: 5 * time.Minute,
-		idle:      2 * time.Minute,
-		keepAlive: 10 * time.Second,
-		waitOut:   pauseTransient,
-		now:       time.Now,
-		paused:    map[string]pause{},
-		dropped:   map[string]stringSet{},
+		provider:    brain.ProviderByID,
+		callLimit:   15 * time.Minute,
+		claudeLimit: 10 * time.Minute,
+		firstByte:   60 * time.Second,
+		wholeBody:   5 * time.Minute,
+		idle:        2 * time.Minute,
+		keepAlive:   10 * time.Second,
+		waitOut:     pauseTransient,
+		now:         time.Now,
+		paused:      map[string]pause{},
+		dropped:     map[string]stringSet{},
 	}
 }
 
