@@ -2,15 +2,18 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/harness"
 )
 
 // Nobody watches a hunt, so AutoAR gives it one hard ceiling, and it waits by itself
@@ -63,6 +66,33 @@ func (e *Engine) modelRetryAt(taskID string) time.Time {
 	return o.until
 }
 
+// endModelWait lets the checks of a hunt start again. What is known about single
+// checks stays.
+func (e *Engine) endModelWait(taskID string) {
+	if v, ok := e.outages.Load(taskID); ok {
+		o := v.(*huntOutage)
+		o.mu.Lock()
+		o.since, o.until, o.step = time.Time{}, time.Time{}, 0
+		o.mu.Unlock()
+	}
+}
+
+// modelsBack lets a hunt that waits for a model go on now and not after the rest of
+// its wait. It reports whether the hunt waited for one.
+func (e *Engine) modelsBack(ctx context.Context, t *Task) bool {
+	if t.Store == nil || e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return false
+	}
+	if !e.modelHeld(t.ID) {
+		p, err := t.Store.PlanningProgress(ctx)
+		if err != nil || p.State != "retrying" {
+			return false
+		}
+	}
+	e.ResumePlanning(t)
+	return true
+}
+
 func (e *Engine) modelAnswered(taskID string) {
 	if v, ok := e.outages.Load(taskID); ok {
 		o := v.(*huntOutage)
@@ -112,6 +142,11 @@ func (e *Engine) holdForModel(t *Task, intentID int64, token string, cause error
 		log.Printf("[autoar] task %s intent #%d: put back after a model failure: %v", t.ID, intentID, err)
 		return true
 	}
+	e.noteModelWait(t, down, wait, cause)
+	return true
+}
+
+func (e *Engine) noteModelWait(t *Task, down bool, wait time.Duration, cause error) {
 	switch {
 	case down:
 		e.pauseHunt(t, "Paused: no model has answered for 24 hours. Last error: "+huntError(cause)+" Resume the hunt when the models work again; it goes on where it stopped.")
@@ -119,26 +154,59 @@ func (e *Engine) holdForModel(t *Task, intentID int64, token string, cause error
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", IsError: true,
 			Summary: fmt.Sprintf("No model answers. The hunt waits and tries again in %d min. Last error: %s", int(wait.Minutes()), huntError(cause))})
 	}
-	return true
+}
+
+// holdGoals waits like holdForModel when no model answers the first call of a hunt,
+// which works out its goals. True means try again; false, that the hunt was stopped
+// meanwhile or that waiting does not help. createGoals' own errors wrap no other.
+func (e *Engine) holdGoals(ctx context.Context, t *Task, cause error) bool {
+	if !e.unattended || errors.Unwrap(cause) == nil || errors.Is(cause, agent.ErrGoalDecompositionContract) ||
+		!retryableWorkerModelError(harness.ReasonModelError, cause) || !isRetryableStreamError(cause) {
+		return false
+	}
+	again, down, wait := e.modelFailed(t.ID, 0, time.Now())
+	e.noteModelWait(t, down, wait, cause)
+	for e.modelHeld(t.ID) {
+		if sleepCtx(ctx, time.Second) {
+			break
+		}
+	}
+	return again && ctx.Err() == nil
+}
+
+var providerMessage = regexp.MustCompile(`"message"\s*:\s*("(?:[^"\\]|\\.)*")`)
+
+// plainError is the sentence a model provider answered with, without the JSON and
+// the steps around it. A text without such an answer stays as it is.
+func plainError(text string) string {
+	var plain string
+	if m := providerMessage.FindStringSubmatch(text); m != nil && json.Unmarshal([]byte(m[1]), &plain) == nil && plain != "" {
+		return plain
+	}
+	return text
 }
 
 func huntError(err error) string {
 	if err == nil {
 		return "none."
 	}
-	return strings.TrimRight(preview(err.Error(), 240), ". ") + "."
+	return strings.TrimRight(preview(plainError(err.Error()), 240), ". ") + "."
 }
 
-func (e *Engine) pauseHunt(t *Task, reason string) {
+func (e *Engine) pauseHunt(t *Task, reason string) { e.pauseHuntNoted(t, reason, nil) }
+
+func (e *Engine) pauseHuntNoted(t *Task, reason string, meta json.RawMessage) {
 	if err := e.m.applyTaskPause(t.ID, reason); err != nil {
 		log.Printf("[autoar] task %s: pause: %v", t.ID, err)
 		return
 	}
 	e.Pause(t.ID, agent.AbortPausedByOrchestrator)
-	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason})
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason, Metadata: meta})
 }
 
-// huntOver settles a hunt that used up its checks. It is asked before every planning round.
+// huntOver pauses a hunt that used up its checks. It is asked before every planning
+// round. Paused and not ended: only a paused hunt can be resumed. The note starts the
+// next allowance.
 func (e *Engine) huntOver(ctx context.Context, t *Task) bool {
 	n, err := t.Store.ChecksOfRun(ctx)
 	if err != nil {
@@ -148,9 +216,7 @@ func (e *Engine) huntOver(ctx context.Context, t *Task) bool {
 	if n < huntMaxChecks {
 		return false
 	}
-	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Metadata: db.EndNote,
-		Summary: fmt.Sprintf("Stopped after %d checks, the most one run of a hunt makes. Resume it for another %d.", n, huntMaxChecks)})
-	e.settleTask(ctx, t, false)
+	e.pauseHuntNoted(t, fmt.Sprintf("Paused: %d checks are the most one run of a hunt makes. Resume it for another %d.", huntMaxChecks, huntMaxChecks), db.EndNote)
 	return true
 }
 

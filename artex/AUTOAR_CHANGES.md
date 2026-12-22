@@ -137,3 +137,4 @@ upstream v0.7.2.
   tool names and prompts keep "task".
 - **Connectors:** `POST /api/mcp/test` (admin) tries an MCP server with the address rules of the hunts and never repeats the
   token (`server/autoar_connector.go`). `GET /api/exploration/agents` carries `model_retry_at` while no model answers.
+  AutoAR calls `POST /api/autoar/models-back` when one answers again, and the waiting hunts go on; so does resuming a hunt.

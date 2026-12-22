@@ -61,7 +61,7 @@ var keyLike = regexp.MustCompile(`(?i)\b(?:sk|ahe)[-_][A-Za-z0-9*._-]{6,}|\*{3,}
 // ReplyError turns a provider's error reply into a short error without secrets.
 // billing reports that the account has no credit, whatever the status code.
 func (p Provider) ReplyError(status int, raw []byte) (err error, billing bool) {
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized && !isBillingRefusal(string(raw)) {
 		raw = []byte(" ") // the text only ever quotes the key
 	}
 	err = statusError(status, raw)

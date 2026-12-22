@@ -258,6 +258,9 @@ func huntTell(n db.Notification) {
 	if err := db.CreateNotification(n); err != nil {
 		log.Printf("[hunt-engine] notification failed: %v", err)
 	}
+	if n.Kind == huntModelNotifKind { // members can read the channel
+		n.Body = "An admin sees more in Settings, AI Providers."
+	}
 	msg := "**" + n.Title + "**\n" + n.Body
 	if base := strings.TrimRight(os.Getenv("AUTOAR_PUBLIC_URL"), "/"); base != "" {
 		msg += "\n" + base + n.Link

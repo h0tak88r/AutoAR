@@ -99,6 +99,11 @@
     const pending = enabled ? Number(s?.pending_approvals) || 0 : 0;
     setBadge('hunt-approvals-badge', pending);
     setBadge('hunt-head-badge', pending);
+    const models = $('hunt-models');
+    if (models) {
+      models.textContent = (enabled && s?.models) || '';
+      models.hidden = !models.textContent;
+    }
     // A pinned Hunt Runs copy follows the original.
     if (enabled !== menuEnabled && window.SidebarCustomize) window.SidebarCustomize.renderPinned();
     menuEnabled = enabled;

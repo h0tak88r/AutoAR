@@ -1,7 +1,9 @@
 package server
 
 import (
+	"cmp"
 	"log"
+	"slices"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -48,7 +50,9 @@ func (s *Server) stopUnrecorded() {
 		return
 	}
 	s.concMu.Lock()
-	s.pauseUnrecorded()
+	if s.captureMissing() { // still, after the wait for the lock
+		s.pauseUnrecorded()
+	}
 	s.concMu.Unlock()
 	s.chatMu.Lock()
 	for _, cancel := range s.chatCancel {
@@ -76,17 +80,32 @@ func (s *Server) pauseUnrecorded() {
 }
 
 // resumeRecorded starts the hunts again that pauseUnrecorded paused, once traffic
-// capture is on.
+// capture is on: first those that ran, then the others in the order they waited. It
+// holds concMu to its end: a hunt that a person pauses meanwhile stays paused.
 func (s *Server) resumeRecorded() {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
 	if s.autoar == nil || s.guardProblem() != "" {
 		return
 	}
+	var paused []*Task
 	for _, t := range s.m.List() {
-		if l := t.lifecycleSnapshot(); !l.Paused || l.PauseReason != captureOffPause {
+		if l := t.lifecycleSnapshot(); l.Paused && l.PauseReason == captureOffPause {
+			paused = append(paused, t)
+		}
+	}
+	slices.SortFunc(paused, func(a, b *Task) int {
+		return cmp.Or(cmp.Compare(a.lifecycleSnapshot().QueuedAt, b.lifecycleSnapshot().QueuedAt),
+			cmp.Compare(len(a.ID), len(b.ID)), cmp.Compare(a.ID, b.ID))
+	})
+	for _, t := range paused {
+		if t.localPauseIncomplete && s.engine.pause(t.ID, abortCaptureOff) == nil {
+			t.localPauseIncomplete = false
+		}
+		if _, err := s.admitTaskLocked(t, "resume", true, false); err != nil {
+			log.Printf("[scope] task %s: resume it now that traffic capture is on: %v", t.ID, err)
 			continue
 		}
-		if _, err := s.applyTaskControl(t, "resume"); err != nil {
-			log.Printf("[scope] task %s: resume it now that traffic capture is on: %v", t.ID, err)
-		}
+		s.engine.ResumePlanning(t)
 	}
 }

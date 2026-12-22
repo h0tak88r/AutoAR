@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -143,7 +144,11 @@ func (s *Server) runClaimedTaskArchiveJob(job *pgdb.TaskArchive) (runErr error) 
 	case pgdb.Restoring:
 		return s.restoreTaskArchive(job)
 	case pgdb.Deleting:
-		return s.deleteTaskArchive(job)
+		if err := s.deleteTaskArchive(job); err != nil {
+			return err
+		}
+		removeRunHome(scopeguard.Owner{TaskID: job.TaskID}) // it had waited for a restore
+		return nil
 	default:
 		return fmt.Errorf("unknown claimed archive state %q", job.State)
 	}

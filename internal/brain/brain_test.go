@@ -307,6 +307,12 @@ func TestBillingRefusalIsNotCalledRateLimiting(t *testing.T) {
 	if e := statusError(http.StatusPaymentRequired, []byte(`{}`)); !strings.Contains(e.Error(), "insufficient balance") || !errors.Is(e, errNotBilled) {
 		t.Fatalf("402: %v", e)
 	}
+	for text, empty := range map[string]bool{"You have no credits.": true, "No credits left on this account": true, "no credit": true,
+		"The model requires moderation. Your input was flagged. No credits were charged.": false} {
+		if isBillingRefusal(text) != empty {
+			t.Errorf("%q: empty account %v, want %v", text, !empty, empty)
+		}
+	}
 }
 
 // fallbackServers points deepseek at a server answering status/body and

@@ -19,6 +19,8 @@ func TestSweepAutoARTrimsOldHunts(t *testing.T) {
 		t.Skip(err)
 	}
 	t.Cleanup(func() { m.Close() })
+	runHomes = filepath.Join(m.dir, runHomesDir)
+	t.Cleanup(func() { runHomes = "" })
 	s := &Server{m: m, ctx: ctx}
 	now := time.Now()
 	// Only what this test creates ended in the window.
@@ -66,9 +68,11 @@ func TestSweepAutoARTrimsOldHunts(t *testing.T) {
 		write(10, "transcripts", exp+"-planner.jsonl")
 		write(10, "transcripts", exp+"-main.jsonl")
 		write(10, "egress-audit", task.ID, "egress.jsonl")
+		write(10, runHomesDir, task.ID, ".cache", "tool")
 		return hunt{task.ID, exp, task}
 	}
 	old, oldFound, recent := add(31*24*time.Hour, ""), add(31*24*time.Hour, "see i1/proof.har"), add(time.Hour, "")
+	oldHome := add(31*24*time.Hour, "the proof is ~/.cache/tool")
 	if _, err := m.pg.Exec(`INSERT INTO server_logs(created_at,text) VALUES(now()-interval '31 days','trim-old'),(now(),'trim-new')`); err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +104,15 @@ func TestSweepAutoARTrimsOldHunts(t *testing.T) {
 	check("old", old, false, false, false, 2000)
 	check("old with a finding", oldFound, false, true, false, len(long))
 	check("recent", recent, true, true, true, len(long))
+	for _, home := range []struct {
+		name string
+		hunt
+		want bool
+	}{{"old", old, false}, {"old with a finding", oldFound, false}, {"old with its proof at home", oldHome, true}, {"recent", recent, true}} {
+		if exists(runHomesDir, home.id, ".cache", "tool") != home.want {
+			t.Errorf("%s: its home exists=%v, want %v", home.name, !home.want, home.want)
+		}
+	}
 	// Resumed after the list of old hunts was read.
 	resumed := add(31*24*time.Hour, "")
 	id, _ := strconv.ParseInt(resumed.id, 10, 64)

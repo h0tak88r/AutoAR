@@ -31,7 +31,7 @@ var workerChain = []step{
 
 const (
 	pauseAccount   = 30 * time.Minute // 401, 402: someone has to fix the account
-	pauseRefused   = 5 * time.Minute  // 403, 404
+	pauseRefused   = 5 * time.Minute  // 403, 404, a model it does not have
 	pauseTransient = 20 * time.Second // 429, 5xx, timeouts, connection errors
 	maxPause       = 10 * time.Minute // cap on a provider's Retry-After
 
@@ -48,9 +48,13 @@ var (
 type failure struct {
 	reason string
 	pause  time.Duration
+	kind   string // one of the kinds of Outage
 }
 
 func (f *failure) Error() string { return f.reason }
+
+// passing is a failure that is over in a moment.
+func passing(reason string) *failure { return &failure{reason, pauseTransient, Down} }
 
 // worker answers with the first provider of the chain that can. When all of them
 // are only cooling down from a passing fault, it waits once for the first to be
@@ -72,7 +76,9 @@ func (g *Gateway) worker(ctx context.Context, req *request, out *output) error {
 
 // chain goes through the providers once. tried is false when it had none to ask.
 func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried bool, err error) {
-	var reasons []string
+	var reasons, refusals []string
+	var refused *callError
+	var lost []stopped
 	var retry time.Duration
 	for _, s := range workerChain {
 		p, ok := g.provider(s.provider)
@@ -84,27 +90,54 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 			continue
 		}
 		var wait time.Duration
-		if off, yes := g.pausedNow(p.ID, p.Key()); yes {
+		key := p.Key() // the one this call uses: another can be saved meanwhile
+		off, yes := g.pausedNow(p.ID, key)
+		if yes {
 			wait = off.until.Sub(g.now())
 			reasons = append(reasons, fmt.Sprintf("%s: skipped for %s after %s", p.Name, max(wait, time.Second).Round(time.Second), off.reason))
 		} else {
 			tried = true
 			err := g.try(ctx, p, s.model, req, out)
 			var f *failure
+			var ce *callError
+			if errors.As(err, &ce) && ce.status < 500 {
+				// The next provider may take what this one refuses: they differ in their
+				// limits and in how strictly they read a tool's schema.
+				if refused == nil {
+					refused = ce
+				}
+				refusals = append(refusals, ce.msg)
+				reasons = append(reasons, ce.detail)
+				continue
+			}
 			if !errors.As(err, &f) {
-				return tried, err // answered, cancelled, or not the provider's fault
+				if err == nil {
+					g.answered(key, p.ID, Workers)
+					g.tellLost(lost, p.Name)
+				}
+				return tried, err // answered, cancelled, or cut off halfway
 			}
 			wait = f.pause
-			g.pauseFor(p.ID, p.Key(), f.reason, f.pause)
+			off = g.pauseFor(p.ID, key, f)
 			reasons = append(reasons, p.Name+": "+f.reason)
 		}
+		lost = append(lost, stopped{p.ID, p.Name, off})
 		if retry == 0 || wait < retry {
 			retry = wait
 		}
 	}
-	return tried, &callError{status: http.StatusServiceUnavailable, retryAfter: retry,
-		msg: "no worker model is available. " + strings.Join(reasons, "; ")}
+	why := strings.Join(reasons, "; ")
+	if refused != nil {
+		g.tellLost(lost, "")
+		// The engine has to change the request, for example shorten it.
+		return tried, &callError{status: refused.status, msg: strings.Join(refusals, "; "), detail: why}
+	}
+	g.tellAllOut(lost)
+	return tried, &callError{status: http.StatusServiceUnavailable, retryAfter: retry, msg: noModel, detail: "no worker model is available. " + why}
 }
+
+// noModel is all the engine hears about an outage.
+const noModel = "No AI model is available right now. An admin sees why in Settings, AI Providers."
 
 // try sends the request to one provider. It returns nil when the answer was
 // sent, a *failure when the next provider should be tried, a *callError when
@@ -156,13 +189,13 @@ func (g *Gateway) send(ctx context.Context, p brain.Provider, model string, req 
 			return ctx.Err()
 		}
 		if cause := context.Cause(callCtx); errors.Is(cause, errFirstByte) || errors.Is(cause, errIdle) {
-			return &failure{cause.Error(), pauseTransient}
+			return passing(cause.Error())
 		}
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return &failure{"connection failed: " + clip(p.Scrub(err.Error()), 200), pauseTransient}
+		return passing("connection failed: " + clip(p.Scrub(err.Error()), 200))
 	}
 
 	resp, err := p.OpenChat(callCtx, body, req.stream)
@@ -189,21 +222,23 @@ func (g *Gateway) send(ctx context.Context, p brain.Provider, model string, req 
 		return "", netFailure(err)
 	}
 	if len(raw) > maxReply {
-		return "", &failure{"the reply is too large", pauseTransient}
+		return "", passing("the reply is too large")
 	}
 	p.ReadUsage(raw, &u)
 	c, err := readChunk(raw)
 	switch {
 	case err != nil:
-		return "", &failure{"unreadable reply", pauseTransient}
+		return "", passing("unreadable reply")
 	case c.failed():
 		return "", bodyFailure(p, c, raw)
+	case c.broken:
+		return "", passing(brokenOff)
 	case c.choices == 0:
-		return "", &failure{"empty reply", pauseTransient}
+		return "", passing("empty reply")
 	}
 	reply, err := c.withModel(model)
 	if err != nil {
-		return "", &failure{"unreadable reply", pauseTransient}
+		return "", passing("unreadable reply")
 	}
 	out.reply(p.ID+"/"+model, reply)
 	return "", nil
@@ -211,7 +246,9 @@ func (g *Gateway) send(ctx context.Context, p brain.Provider, model string, req 
 
 // forwardStream copies the provider's SSE stream to the engine, event by event.
 // Until the first real chunk arrives a failure moves on to the next provider;
-// after it, a failure cuts the engine's stream.
+// after it, a failure cuts the engine's stream. Tool calls are held back until the
+// answer is complete: the engine runs one as soon as it has read it, but keeps
+// nothing of an answer that was cut, so its agent would send the same request again.
 func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Response, timer *time.Timer,
 	cancel context.CancelCauseFunc, netFailure func(error) error, out *output, u *brain.Usage) error {
 	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "application/json") {
@@ -222,9 +259,10 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 		if c, err := readChunk(raw); err == nil && c.failed() {
 			return bodyFailure(p, c, raw)
 		}
-		return &failure{"the reply is not a stream", pauseTransient}
+		return passing("the reply is not a stream")
 	}
 	sent, finished := false, false
+	var held [][]byte
 	broken := func(err error) error {
 		if !sent {
 			return err
@@ -233,8 +271,8 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 		if !errors.As(err, &f) {
 			return err
 		}
-		g.pauseFor(p.ID, p.Key(), f.reason, f.pause)
-		return &callError{status: http.StatusBadGateway, msg: p.Name + " failed during its answer: " + f.reason}
+		g.pauseFor(p.ID, p.Key(), f)
+		return &callError{status: http.StatusBadGateway, msg: "the model's answer broke off", detail: p.Name + " failed during its answer: " + f.reason}
 	}
 	var idle *time.Timer
 	defer func() {
@@ -262,7 +300,10 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 		switch {
 		case isData && string(data) == "[DONE]":
 			if !sent {
-				return &failure{"empty reply", pauseTransient}
+				return passing("empty reply")
+			}
+			if werr := out.events(held); werr != nil {
+				return clientGone{werr}
 			}
 			return out.event(data)
 		case isData && len(data) > 0:
@@ -271,7 +312,7 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 				if err == io.EOF {
 					break // cut off in the middle of a line
 				}
-				return broken(&failure{"unreadable reply", pauseTransient})
+				return broken(passing("unreadable reply"))
 			}
 			if c.failed() {
 				return broken(bodyFailure(p, c, data))
@@ -279,10 +320,13 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 			if c.usage {
 				p.ReadUsage(data, u)
 			}
+			if c.broken {
+				return broken(passing(brokenOff))
+			}
 			finished = finished || c.finished
 			chunk, cerr := c.withModel(model)
 			if cerr != nil {
-				return broken(&failure{"unreadable reply", pauseTransient})
+				return broken(passing("unreadable reply"))
 			}
 			if !sent {
 				if !timer.Stop() {
@@ -292,9 +336,18 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 				out.answer(p.ID + "/" + model)
 				sent = true
 			}
-			if werr := out.event(chunk); werr != nil {
+			held = append(held, chunk)
+			if !finished && (c.toolCalls || len(held) > 1) {
+				err := out.comment()
+				if err != nil {
+					return clientGone{err}
+				}
+				break
+			}
+			if werr := out.events(held); werr != nil {
 				return clientGone{werr}
 			}
+			held = nil
 		case sent && len(line) > 0 && line[0] == ':':
 			if werr := out.comment(); werr != nil {
 				return clientGone{werr}
@@ -302,27 +355,32 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 		}
 		if err == io.EOF {
 			if !sent {
-				return &failure{"empty reply", pauseTransient}
+				return passing("empty reply")
 			}
 			if !finished {
-				return broken(&failure{"the connection closed early", pauseTransient})
+				return broken(passing("the connection closed early"))
 			}
 			return out.event([]byte("[DONE]"))
 		}
 	}
 }
 
+// brokenOff words a finish reason that says the answer is not whole.
+const brokenOff = "the model was stopped halfway"
+
 // clientGone means the engine's side of the connection broke.
 type clientGone struct{ error }
 
 // chunk is a chat-completions reply or one streamed piece of it.
 type chunk struct {
-	fields   map[string]json.RawMessage
-	choices  int
-	finished bool
-	usage    bool
-	code     int  // HTTP-like status inside an error object
-	isError  bool // the provider answered 200 with an error object
+	fields    map[string]json.RawMessage
+	choices   int
+	finished  bool
+	broken    bool // it finished because the provider gave up halfway
+	toolCalls bool
+	usage     bool
+	code      int  // HTTP-like status inside an error object
+	isError   bool // the provider answered 200 with an error object
 }
 
 func readChunk(raw []byte) (*chunk, error) {
@@ -332,6 +390,9 @@ func readChunk(raw []byte) (*chunk, error) {
 	}
 	var choices []struct {
 		FinishReason *string `json:"finish_reason"`
+		Delta        struct {
+			ToolCalls []json.RawMessage `json:"tool_calls"`
+		} `json:"delta"`
 	}
 	if v := c.fields["choices"]; len(v) > 0 {
 		if err := json.Unmarshal(v, &choices); err != nil {
@@ -340,7 +401,15 @@ func readChunk(raw []byte) (*chunk, error) {
 	}
 	c.choices = len(choices)
 	for _, ch := range choices {
-		c.finished = c.finished || (ch.FinishReason != nil && *ch.FinishReason != "")
+		c.toolCalls = c.toolCalls || len(ch.Delta.ToolCalls) > 0
+		if ch.FinishReason == nil || *ch.FinishReason == "" {
+			continue
+		}
+		c.finished = true
+		switch *ch.FinishReason {
+		case "insufficient_system_resource", "aborted", "error": // the first two are DeepSeek's, the last OpenRouter's
+			c.broken = true
+		}
 	}
 	present := func(k string) bool { v := c.fields[k]; return len(v) > 0 && string(v) != "null" }
 	c.usage = present("usage")
@@ -381,7 +450,7 @@ func bodyFailure(p brain.Provider, c *chunk, raw []byte) error {
 	err := statusFailure(p, status, raw, nil)
 	var ce *callError
 	if errors.As(err, &ce) {
-		return &failure{ce.msg, pauseTransient}
+		return passing(ce.msg)
 	}
 	return err
 }
@@ -389,27 +458,61 @@ func bodyFailure(p brain.Provider, c *chunk, raw []byte) error {
 // unknownModelRE spots a missing model reported as a plain 400.
 var unknownModelRE = regexp.MustCompile(`(?i)\bmodel\b.{0,80}(?:not (?:found|exist|supported|available|valid)|does not exist|unknown|unsupported)|(?:unknown|invalid|unsupported) model|no endpoints? found`)
 
+var (
+	// emptyRE is what only an empty account says. The brain package also takes words
+	// like "billing" for it, which a rate limit's text can hold in a link.
+	emptyRE = regexp.MustCompile(`(?i)insufficient[ _]?(?:balance|quota|credit|funds)|(?:out of|no|not enough) credits?\b|spending limit|payment method`)
+	// keyRE tells a 403 about the key from one about the request.
+	keyRE = regexp.MustCompile(`(?i)\b(?:key|plan|subscription|permission|credential)s?\b`)
+)
+
 // statusFailure decides what an HTTP error means: move on to the next provider,
-// or end the call because the request itself is wrong.
+// or give the request back because it is wrong itself.
 func statusFailure(p brain.Provider, status int, raw []byte, h http.Header) error {
-	err, billing := p.ReplyError(status, raw)
-	switch {
-	case billing || status == http.StatusUnauthorized:
-		return &failure{err.Error(), pauseAccount}
-	case status == http.StatusForbidden || status == http.StatusNotFound:
-		return &failure{err.Error(), pauseRefused}
-	case status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || status >= 500:
-		pause := pauseTransient
-		if s, perr := strconv.Atoi(h.Get("Retry-After")); perr == nil && s > 0 {
-			pause = min(time.Duration(min(s, 86400))*time.Second, maxPause)
-		}
-		return &failure{err.Error(), pause}
-	case unknownModelRE.MatchString(err.Error()):
-		return &failure{err.Error(), pauseRefused}
-	case status < 400: // a redirect the client did not follow
-		return &failure{err.Error(), pauseRefused}
+	if status == http.StatusUnauthorized && unknownModelRE.Match(raw) {
+		status = http.StatusNotFound // OpenCode Zen answers 401 for a model it does not have
 	}
-	return &callError{status: status, msg: p.Name + ": " + err.Error()}
+	err, billing := p.ReplyError(status, raw)
+	why, wait := err.Error(), retryAfter(h)
+	// A provider that says when to come back is not out of credit, unless it says so.
+	empty := billing && (wait == 0 || status != http.StatusPaymentRequired && emptyRE.Match(raw))
+	if billing && !empty {
+		why = fmt.Sprintf("HTTP %d (rate limited by the provider)", status)
+	}
+	if wait == 0 {
+		wait = pauseTransient
+	}
+	switch {
+	case empty:
+		return &failure{why, pauseAccount, NoCredit}
+	case status == http.StatusUnauthorized:
+		return &failure{why, pauseAccount, BadKey}
+	case status == http.StatusForbidden && keyRE.MatchString(brain.ErrorText(raw)):
+		return &failure{why, pauseRefused, BadKey}
+	case status == http.StatusForbidden || status == http.StatusNotFound:
+		return &failure{why, pauseRefused, Down}
+	case billing || status == http.StatusTooManyRequests:
+		return &failure{why, wait, Limited}
+	case status == http.StatusRequestTimeout || status >= 500:
+		return &failure{why, wait, Down}
+	case unknownModelRE.MatchString(why):
+		return &failure{why, pauseRefused, Down}
+	case status < 400: // a redirect the client did not follow
+		return &failure{why, pauseRefused, Down}
+	}
+	return &callError{status: status, msg: why, detail: p.Name + ": " + why}
+}
+
+// retryAfter reads the header, a number of seconds or a date. Zero: none.
+func retryAfter(h http.Header) time.Duration {
+	v := h.Get("Retry-After")
+	d := time.Duration(0)
+	if s, err := strconv.ParseFloat(v, 64); err == nil {
+		d = time.Duration(min(s, maxPause.Seconds()) * float64(time.Second))
+	} else if at, err := http.ParseTime(v); err == nil {
+		d = time.Until(at)
+	}
+	return min(max(d, 0), maxPause)
 }
 
 // optionalFields can be left out of a request without changing its meaning.
@@ -426,15 +529,24 @@ func (g *Gateway) fieldsRejectedBy(id string) stringSet {
 	return out
 }
 
-// rejectedField names the optional field a 400 or 422 complains about, if the
-// request has it. The gateway remembers it for the provider's next calls, except
-// for the output cap: that one depends on the value.
+// reasoningField is set in every earlier answer when a provider asks for it. One
+// in thinking mode wants its reasoning back with the answers of the conversation,
+// but those of Claude and of models that did not think have none.
+const reasoningField = "reasoning_content"
+
+// rejectedField names the field a 400 or 422 complains about, if the request can
+// be sent without it (reasoningField: with it). The gateway remembers it for the
+// provider's next calls, except for the output cap: that one depends on the value.
 func (g *Gateway) rejectedField(id string, status int, raw []byte, req *request, drop stringSet) string {
 	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
 		return ""
 	}
-	for _, f := range optionalFields {
-		if _, has := req.fields[f]; !has || drop[f] || !fieldNamed(raw, f) {
+	for _, f := range append([]string{reasoningField}, optionalFields...) {
+		_, has := req.fields[f]
+		if f == reasoningField {
+			_, has = withReasoning(req.fields["messages"])
+		}
+		if !has || drop[f] || !fieldNamed(raw, f) {
 			continue
 		}
 		if !strings.HasPrefix(f, "max_") {
@@ -448,6 +560,28 @@ func (g *Gateway) rejectedField(id string, status int, raw []byte, req *request,
 		return f
 	}
 	return ""
+}
+
+// withReasoning adds a stand-in for the reasoning to the answers without one, and
+// reports whether there were any.
+func withReasoning(messages json.RawMessage) (json.RawMessage, bool) {
+	var list []map[string]json.RawMessage
+	if json.Unmarshal(messages, &list) != nil {
+		return messages, false
+	}
+	added := false
+	for _, m := range list {
+		var have string
+		_ = json.Unmarshal(m[reasoningField], &have)
+		if string(m["role"]) == `"assistant"` && have == "" {
+			m[reasoningField], added = json.RawMessage(`"(not kept)"`), true
+		}
+	}
+	if !added {
+		return messages, false
+	}
+	out, err := marshal(list)
+	return out, err == nil
 }
 
 // fieldNamed reports whether raw names field as a word of its own; "user" and

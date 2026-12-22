@@ -533,6 +533,7 @@ func (e *Engine) ResumePlanning(t *Task) {
 		return
 	}
 	if t.Store != nil {
+		e.endModelWait(t.ID)
 		// A round still running can save its failure after this reset; it
 		// sees the counter change and clears the state again (plannerLoop).
 		t.planResets.Add(1)
@@ -2137,7 +2138,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "target_unhealthy", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "target_unhealthy", "capture_off", "task_deleted":
 		return true
 	default:
 		return false

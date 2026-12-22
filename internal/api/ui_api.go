@@ -578,6 +578,9 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	if body.ClaudeCodeToken != "" {
 		saveSingleCred(brain.ClaudeCodeTokenEnv, body.ClaudeCodeToken)
 	}
+	if body.OpenRouterKey+body.CommandCodeKey+body.OpenCodeKey+body.DeepSeekKey != "" {
+		go huntsGoOn() // those that wait for a model try the new key at once
+	}
 	if body.AIFallback != nil {
 		saveEnvSetting(brain.FallbackEnv, aiFallback)
 	}

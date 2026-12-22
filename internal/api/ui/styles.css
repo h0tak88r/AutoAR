@@ -639,7 +639,18 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 /* Hunt engine pages: the frame fills everything below the top bar. */
 .content:has(> #view-hunt-engine.active) { padding: 0; overflow: hidden; }
 #view-hunt-engine { position: relative; height: 100%; }
-#view-hunt-engine iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg-base); }
+#view-hunt-engine.active { display: flex; flex-direction: column; }
+#view-hunt-engine iframe { display: block; flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg-base); }
+.hunt-models {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-amber-dim);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.hunt-models[hidden] { display: none; }
 .hunt-state {
   position: absolute;
   inset: 0;
