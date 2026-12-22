@@ -104,12 +104,17 @@ type huntSetMCP struct {
 
 var huntSetupMu sync.Mutex
 
-func loadHuntSetup() huntSetupState {
+// loadHuntSetup returns the remembered setup. A failed read is an error, not an
+// empty setup: with that, AutoAR would take over what an admin changed.
+func loadHuntSetup() (huntSetupState, error) {
 	var st huntSetupState
-	raw, _ := db.GetSetting(huntSetupKey)
+	raw, err := db.GetSetting(huntSetupKey)
+	if err != nil {
+		return st, fmt.Errorf("read the remembered setup: %w", err)
+	}
 	_ = json.Unmarshal([]byte(raw), &st)
 	st.fill()
-	return st
+	return st, nil
 }
 
 func (st *huntSetupState) fill() {
@@ -150,7 +155,11 @@ func huntHash(s string) string {
 // brainstorming: it uses the task's own profile, which every other agent
 // overrides with the one it is bound to. 0 once the engine has such an agent.
 func huntBrainstormPin() int64 {
-	st := loadHuntSetup()
+	st, err := loadHuntSetup()
+	if err != nil {
+		log.Printf("[hunt-engine] brainstorming model: %v", err)
+		return 0
+	}
 	for _, k := range []string{"dreamer", "hypothesis"} {
 		if _, ok := st.Agents[k]; ok {
 			return 0
@@ -187,7 +196,10 @@ func (s huntEngineMCP) address() string {
 func provisionHuntEngine(ctx context.Context, cl *huntengine.Client) error {
 	huntSetupMu.Lock()
 	defer huntSetupMu.Unlock()
-	st := loadHuntSetup()
+	st, err := loadHuntSetup()
+	if err != nil {
+		return err
+	}
 	var profiles struct {
 		Profiles []map[string]any `json:"profiles"`
 	}
