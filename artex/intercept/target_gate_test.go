@@ -38,6 +38,10 @@ func (s *fakeStore) read(method string) error {
 	return s.fail[method]
 }
 
+func (s *fakeStore) Hunt(scope db.TargetScopeRef) (int64, error) {
+	return scope.TaskID, s.read("Hunt")
+}
+
 func (s *fakeStore) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
 	return s.rules, s.read("BlockRules")
 }

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,39 @@ func TestPlannerProgressPersistentProviderErrorIsBounded(t *testing.T) {
 	}
 	if provider.calls != rounds*callsPerRound {
 		t.Fatalf("provider calls=%d, want %d rounds x %d", provider.calls, rounds, callsPerRound)
+	}
+}
+
+// A person reads the sentence of the provider, not its JSON: in the notes of the
+// planner and in the reason shown beside its state.
+func TestPlannerNoteOfAProviderFailureIsASentence(t *testing.T) {
+	provider := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
+		return llm.Message{}, "", errors.New(`openai: status 503: {"error":{"code":"503","message":"no worker model is available"}}`)
+	}}
+	p, s, id := progressFixture(t, provider)
+	var notes []string
+	_, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, func(a db.Activity) {
+		if a.IsError {
+			notes = append(notes, a.Summary+"\n"+a.Detail)
+		}
+	})
+	if err == nil {
+		t.Fatal("a provider error was reported as a successful round")
+	}
+	state, err := s.PlanningProgress(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Reason != "no worker model is available" {
+		t.Errorf("reason of the state: %q", state.Reason)
+	}
+	if len(notes) == 0 {
+		t.Fatal("no note of the failure")
+	}
+	for _, note := range notes {
+		if !strings.Contains(note, "no worker model is available") || strings.Contains(note, `"code"`) || strings.Contains(note, `\"code`) {
+			t.Errorf("note: %s", note)
+		}
 	}
 }
 

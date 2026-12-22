@@ -60,8 +60,7 @@ func (s *Server) startTaskEngine(t *Task) {
 			Worker:  "planner",
 			Kind:    "result",
 			IsError: true,
-			Summary: "Goal decomposition failed: " + err.Error(),
-			Detail:  err.Error(),
+			Summary: "Goal decomposition failed: " + agent.PlainError(err.Error()),
 		})
 		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
 			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)

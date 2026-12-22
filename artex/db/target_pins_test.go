@@ -1016,7 +1016,7 @@ func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 			}
 		})
 	}
-	// A finding without a task: the gate is off.
+	// A finding without a task has no scope: the retest asks for every target.
 	fid, err := d.AddFinding(0, 0, "retest-gate", "orphan finding", "high", "summary", "evidence", "worker", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1025,8 +1025,8 @@ func TestRetestConversationCopiesFlagNotPins(t *testing.T) {
 		_, _ = d.Exec(`DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM finding_retests WHERE finding_id=$1)`, fid)
 		_, _ = d.DeleteFinding(fid)
 	})
-	if _, conv, _, err := d.CreateFindingRetest(t.Context(), fid, ""); err != nil || conv == nil || conv.TargetGate {
-		t.Fatalf("retest of a finding without a task: conv=%+v err=%v; want the gate off", conv, err)
+	if _, conv, _, err := d.CreateFindingRetest(t.Context(), fid, ""); err != nil || conv == nil || !conv.TargetGate {
+		t.Fatalf("retest of a finding without a task: conv=%+v err=%v; want the gate on", conv, err)
 	}
 }
 

@@ -15,7 +15,7 @@ func TestHuntingRulesInEveryHuntPrompt(t *testing.T) {
 			"worker":    workerSystem("", "", "/data", "/data/tasks/1/run"),
 			"mainagent": mainAgentSystem("goal", "/data", ""),
 		}
-		for _, key := range []string{"finding_retester", "auto", "pentest"} {
+		for _, key := range []string{"retester", "auto", "pentest"} {
 			out[key] = chatSystem(key, "/data", "/data/sessions/1")
 		}
 		return out
@@ -36,7 +36,7 @@ func TestHuntingRulesInEveryHuntPrompt(t *testing.T) {
 			t.Errorf("%s: asked to record coverage = %v", name, got)
 		}
 	}
-	for name, own := range map[string]string{"goals": goalsHuntRules, "planner": plannerHuntRules, "worker": workerHuntRules} {
+	for name, own := range map[string]string{"goals": goalsHuntRules, "planner": plannerHuntRules, "worker": workerHuntRules, "retester": retesterHuntRules} {
 		for prompt, text := range prompts() {
 			want := 0
 			if prompt == name {
@@ -53,6 +53,9 @@ func TestHuntingRulesInEveryHuntPrompt(t *testing.T) {
 	}
 	if n := len(workerHuntRules); n > 2600 {
 		t.Errorf("the worker's block has %d bytes", n)
+	}
+	if n := len(retesterHuntRules); n > 1300 {
+		t.Errorf("the retester's block has %d bytes", n)
 	}
 	for _, want := range []string{"in scope", "ask the operator", "program's policy wins", "denial of service", "brute force",
 		"mass account", "social engineering", "password spraying", "persistence", "lateral movement", "CAPTCHA", "never count ids", "5 to 10 requests", "minimum needed", "live request", `"could"`, "two of the operator's own accounts",

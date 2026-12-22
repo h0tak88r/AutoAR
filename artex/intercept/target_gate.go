@@ -35,8 +35,11 @@ const literalResolver = "literal"
 
 // targetStore is what the gate reads and writes. The database implements it.
 type targetStore interface {
+	// Hunt is the task whose rules, grants and pins apply to the scope: the task itself,
+	// for a retest the one that found the bug, and 0 for any other conversation.
+	Hunt(scope db.TargetScopeRef) (int64, error)
 	// BlockRules returns the asset block rules that apply to the scope: the
-	// global ones and, for a task, its own. Allow rules play no role in the gate.
+	// global ones and those of its hunt. Allow rules play no role in the gate.
 	BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
 	// TaskAllowRules identifies proxy-only allows that cannot replace a pin.
 	// Any enabled one keeps mandatory-sandbox calls on the normal gate path.
@@ -57,12 +60,23 @@ type targetStore interface {
 
 type dbTargetStore struct{ d *db.DB }
 
+func (s dbTargetStore) Hunt(scope db.TargetScopeRef) (int64, error) {
+	if scope.ConversationID == 0 {
+		return scope.TaskID, nil
+	}
+	return s.d.RetestSourceTask(scope.ConversationID)
+}
+
 func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
 	rules, err := s.d.ListAssetInterceptRules()
-	if err != nil || scope.TaskID == 0 {
+	if err != nil {
+		return nil, err
+	}
+	id, err := s.Hunt(scope)
+	if err != nil || id == 0 {
 		return rules, err
 	}
-	block, _, err := s.d.Assets().TaskInterceptRulesSplit(scope.TaskID)
+	block, _, err := s.d.Assets().TaskInterceptRulesSplit(id)
 	if err != nil {
 		return nil, err
 	}
@@ -70,12 +84,16 @@ func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptR
 }
 
 func (s dbTargetStore) TaskAllowRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
-	_, allow, err := s.d.Assets().TaskInterceptRulesSplit(scope.TaskID)
+	id, err := s.Hunt(scope)
+	if err != nil {
+		return nil, err
+	}
+	_, allow, err := s.d.Assets().TaskInterceptRulesSplit(id)
 	return allow, err
 }
 
 func (s dbTargetStore) ScopePins(scope db.TargetScopeRef) ([]*db.TargetPin, error) {
-	pins, err := s.d.ListTargetPins(scope)
+	pins, err := s.d.ScopeTargetPins(scope)
 	if err != nil {
 		return nil, err
 	}
@@ -98,10 +116,11 @@ func pinsFor(pins []*db.TargetPin, host string, port int) []*db.TargetPin {
 }
 
 func (s dbTargetStore) EgressGrants(scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
-	if scope.TaskID == 0 {
-		return nil, nil // a conversation scope has no task egress grants
+	id, err := s.Hunt(scope)
+	if err != nil {
+		return nil, err
 	}
-	return s.d.TaskEgressGrants(scope.TaskID)
+	return s.d.TaskEgressGrants(id) // none for 0
 }
 
 func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
@@ -147,10 +166,22 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		}
 	}
 	guarded, seesURLs := i.guardDecides(toolName)
+	text := input
+	if guarded && scope.ConversationID > 0 {
+		hunt, err := i.targets.Hunt(db.TargetScopeRef{ConversationID: scope.ConversationID})
+		if err != nil {
+			return nil, TargetResult{Code: TargetGateUnavailable, Reason: "scope: " + err.Error()}
+		}
+		if hunt == 0 {
+			// Nothing is approved beforehand here, and the guard refuses for good what
+			// nobody approved. So the command asks for the hosts it talks to.
+			guarded, seesURLs, text = false, false, addressed(toolName, input)
+		}
+	}
 	if seesURLs {
 		return nil, TargetResult{}
 	}
-	declared := extractDeclared(toolName, input)
+	declared := extractDeclared(toolName, text)
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}

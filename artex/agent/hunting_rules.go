@@ -1,6 +1,10 @@
 package agent
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/Autumn-27/artex/db"
+)
 
 // huntingRules are the limits of a bug bounty hunt. They follow every built-in
 // and edited prompt of the agents that plan, run or check a hunt, so they also
@@ -69,6 +73,15 @@ How to run a check (where the text above differs, this wins):
 9. For a class you are not sure how to test or prove, load the skill bounty-checks once.
 10. Load the skill browser when a script must be shown to run (XSS, postMessage), or when a page or a sign-in does not work without JavaScript. Without a script that ran in a browser, XSS is a fact, not a finding. Use curl for all the rest.`
 
+// retesterHuntRules is how to retest a finding with the accounts of its hunt. Most
+// findings are access control bugs.
+const retesterHuntRules = `
+
+How to retest (where the text above differs, this wins):
+1. Accounts: your first message holds the hunt's test accounts. Use the "session:<login>" entries. When one is missing or stopped working, sign in as that login with its password, through the API or the page, and save it: save_task_credential with username "session:<login>" (never the login itself, that would overwrite its password), password = the token or cookie, note = the header to send it in. A missing session is not a verdict.
+2. An access control bug takes four requests: the owner reads the object (if it is gone, make a new one as the owner); the other test account sends the request of the finding; the owner reads the object again; as control, the other account reads an object of its own, so that a refusal is not a dead session. Reproduced: the second request returned or changed the owner's data. Fixed: it was refused and the other three worked.
+3. Change only what the test accounts own, one thing at a time, and put the old value back.`
+
 var huntingRulesOn atomic.Bool
 
 // SetHuntingRules turns the hunting rules in the prompts on or off. The server
@@ -79,6 +92,14 @@ func SetHuntingRules(on bool) { huntingRulesOn.Store(on) }
 func HuntingRulesOn() bool { return huntingRulesOn.Load() }
 
 func huntingRulesBlock() string { return huntRulesFor("") }
+
+// chatRulesBlock is the rules for one chat agent; only the retester has a block.
+func chatRulesBlock(agentKey string) string {
+	if agentKey != db.FindingRetestAgentKey {
+		agentKey = ""
+	}
+	return huntRulesFor(agentKey)
+}
 
 // plannerUnusedTools names the file editing and search tools a planner has no use
 // for: it dispatches work and keeps no files. Their descriptions cost 1,300 tokens a call.
@@ -101,6 +122,8 @@ func huntRulesFor(role string) string {
 		return huntingRules + plannerHuntRules
 	case "worker":
 		return huntingRules + workerHuntRules
+	case db.FindingRetestAgentKey:
+		return huntingRules + retesterHuntRules
 	}
 	return huntingRules
 }

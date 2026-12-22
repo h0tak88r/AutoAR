@@ -47,6 +47,13 @@ upstream v0.7.2.
   migration `0042`) starts the report writer again: a lead becomes proven or is closed, and a proven finding keeps its
   report unless the new proof shows more harm. A report and
   its verdict are stored in one step, and a retest that reproduces a rejected or fixed finding opens it again.
+- **Retests:** upstream runs a retest as a chat of its own, without scope, accounts or records. Here it works under the hunt
+  that found the bug (`db.RetestSourceTask`): the hosts approved in it, its rules, exclusions and pace, its test accounts and
+  sign-ins (`server/autoar_retest.go`), and its recorded traffic, which also decides what it may delete. When that hunt is
+  gone, it asks for each host. The finding page names what a running retest waits for; when it ends or the engine restarts,
+  its open requests are closed (`CloseRetestRequests`).
+- **Provider failures:** notes and reasons show the sentence of the provider, not its JSON (`agent/plain_error.go`). The
+  whole answer stays in the ledger of model calls.
 - **Proof and duplicates:** a proof is refused when another request of the same session explains it
   (`server/autoar_proof_order.go`). Of two findings about one bug the one that proves more is reported and the other
   one closed (`server/autoar_duplicates.go`); a closed one is judged again when the other one is rejected or stays a lead.
@@ -65,7 +72,7 @@ upstream v0.7.2.
 - **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR
   limits that number, and the task gets a note when the worker model takes over.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents
-  (`agent/hunting_rules.go`); goals, planner and worker also get a block of their own there. Upstream's text allowed a
+  (`agent/hunting_rules.go`); goals, planner, worker and retester also get a block of their own there. Upstream's text allowed a
   worker to prove an access bug on up to three objects of strangers: it now names one object of the second test account
   (`agent/worker.go`, `agent/promptcatalog.go`).
 - **Brainstorming:** when AutoAR runs the engine, the "dreamer" pass proposes attack ideas instead of notes on the log
@@ -91,7 +98,7 @@ upstream v0.7.2.
   in a group of its own, and firewall rules in the container (`scopeguard/`, needs `NET_ADMIN`) send its TCP connections and
   DNS queries to the engine and reject the rest. The engine lets through the approved scope only (`server/scopeguard.go`),
   checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
-  tools and asset probes. A chat reaches only hosts approved in it. No hunt starts without
+  tools and asset probes. A chat reaches only hosts approved in it, a retest also what its hunt reaches. No hunt starts without
   the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too. Bytes that are neither
   proper HTTP nor TLS are searched for host names (`scopeguard/screen.go`). While the noise
   profile is off, `egress.SetFallback` keeps the limit. A burst passes without jitter, for race tests (`egress/pace.go`). In

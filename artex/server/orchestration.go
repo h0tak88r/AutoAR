@@ -199,6 +199,7 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 	reg["set_constraints"] = wrTool("set_constraints", sc.Description(), sc.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetConstraintsTool)
 	})
+	s.addRetestAccounts(reg)
 	return reg
 }
 
@@ -1165,17 +1166,20 @@ func (s *Server) seedWorkerReadToolsUnbind() {
 // still get them — fresh DBs already have them via WorkerTools()/the pentest
 // catalog seed. A user who deliberately unbinds them is not overridden.
 func (s *Server) seedTaskCredentialBindings() {
-	const flag = "task_credential_bindings_v1"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	for _, agentKey := range []string{"worker", "pentest"} {
-		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"save_task_credential", "list_task_credentials"}); err != nil {
-			log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
-			return // flag not set; retried on next startup
+	bind := func(flag string, agentKeys ...string) {
+		if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+			return
 		}
+		for _, agentKey := range agentKeys {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"save_task_credential", "list_task_credentials"}); err != nil {
+				log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
+				return // flag not set; retried on next startup
+			}
+		}
+		_ = s.m.pg.SetSetting(flag, "true")
 	}
-	_ = s.m.pg.SetSetting(flag, "true")
+	bind("task_credential_bindings_v1", "worker", "pentest")
+	bind("task_credential_retester_v1", db.FindingRetestAgentKey) // addRetestAccounts
 }
 
 // healListTaskCredentialsSchema repairs the list_task_credentials row seeded by

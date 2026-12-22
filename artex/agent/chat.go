@@ -105,7 +105,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	if bountyReporter(agentKey) {
 		return body + untrustedContentTail(body)
 	}
-	body += huntingRulesBlock() + untrustedContentTail(body)
+	body += chatRulesBlock(agentKey) + untrustedContentTail(body)
 	if isOrchestrationChatAgent(agentKey) {
 		return body
 	}

@@ -340,7 +340,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.secretMasker(r, ""), items)), "cursor": cursor, "running": running, "hasMore": false})
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.chatMasker(r, c.ID), items)), "cursor": cursor, "running": running, "hasMore": false})
 		return
 	}
 
@@ -357,7 +357,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.secretMasker(r, ""), items)), "cursor": cursor, "running": running, "hasMore": hasMore})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.chatMasker(r, c.ID), items)), "cursor": cursor, "running": running, "hasMore": hasMore})
 }
 
 // convMessageLimit clamps a page size. Missing or invalid values use def; the
@@ -389,7 +389,7 @@ func (s *Server) pgConversationMsgDetail(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"detail": s.secretMasker(r, "").Replace(detail)})
+	writeJSON(w, 200, map[string]any{"detail": s.chatMasker(r, c.ID).Replace(detail)})
 }
 
 // pgStopConversation aborts the in-flight run for one conversation (manual stop —
@@ -558,6 +558,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 			return
 		}
+		if r != nil {
+			// After the turn nobody waits for what it asked a person to approve.
+			defer func() {
+				if err := s.m.pg.CloseRetestRequests(c.ID); err != nil {
+					log.Printf("[conv %d] close the approval requests of an ended retest: %v", c.ID, err)
+				}
+			}()
+		}
 		if r != nil && r.Status == "pending" {
 			defer func() {
 				if ctx.Err() != nil {
@@ -583,6 +591,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 			ctx = sandboxCtx
 			defer cleanup()
+			msg += s.retestAccounts(ctx)
 		}
 	}
 	if ctx.Err() != nil {
@@ -625,7 +634,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,
-				Summary: "(error: " + err.Error() + ")", Detail: err.Error()})
+				Summary: "(error: " + agent.PlainError(err.Error()) + ")"})
 		}
 	} else {
 		finishStatus, finishReason = "completed", ""

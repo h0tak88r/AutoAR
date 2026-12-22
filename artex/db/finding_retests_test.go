@@ -163,6 +163,46 @@ func TestRetestDeletionAndRestart(t *testing.T) {
 	_ = d.DeleteConversation(c2.ID)
 }
 
+// A restart ends every retest, so nobody waits for an approval one of them asked
+// for: its requests are closed. A plain chat goes on after a restart and keeps its own.
+func TestRestartClosesTheRequestsOfRetests(t *testing.T) {
+	d, fid := retestDB(t)
+	r, retest, _, err := d.CreateFindingRetest(t.Context(), fid, "restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.StartFindingRetest(t.Context(), r.ID); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	chat, err := d.CreateConversation("assistant", "plain chat", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteConversation(retest.ID); _ = d.DeleteConversation(chat.ID) })
+	var ids []int64
+	for _, c := range []*Conversation{retest, chat} {
+		target, _ := openTargetRequest(t, d, TargetScopeRef{ConversationID: c.ID}, "shop.example.com", 443, "203.0.113.7")
+		tool, err := d.CreateInterceptPending(0, c.ID, "", c.AgentKey, "Bash", nil, "a tool rule asks",
+			&InterceptAudit{InitialAction: "ask", ExecutionStatus: "not_started", Correlation: "exact"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, target, tool)
+	}
+	if err := d.RecoverFindingRetests(); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"denied", "denied", "pending", "pending"} {
+		row, err := d.GetInterceptDetail(ids[i])
+		if err != nil || row == nil || row.Status != want {
+			t.Fatalf("request %d: %+v %v, want %s", i, row, err, want)
+		}
+		if want == "denied" && (row.DecidedBy != "system" || row.Audit.EffectiveAction != "deny" || row.Audit.ExecutionStatus != "not_executed" || !strings.Contains(row.Audit.DecisionReason, "retest")) {
+			t.Errorf("request %d: decided by %q, audit %+v", i, row.DecidedBy, row.Audit)
+		}
+	}
+}
+
 func TestRetestValidationAndRollback(t *testing.T) {
 	d, fid := retestDB(t)
 	ctx, cancel := context.WithCancel(t.Context())

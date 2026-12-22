@@ -261,7 +261,7 @@ func (s *Server) seedFindingRetester() error {
 }
 
 func (s *Server) finishRetest(id int64, status, reason string) {
-	if err := s.m.pg.FinishFindingRetest(id, status, plainError(reason)); err != nil {
+	if err := s.m.pg.FinishFindingRetest(id, status, agent.PlainError(reason)); err != nil {
 		// Surface failure to the conversation runner rather than inventing a result.
 		log.Printf("[retest %d] finish: %v", id, err)
 	}

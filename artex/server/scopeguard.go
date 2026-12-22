@@ -155,6 +155,7 @@ func (s *Server) startScopeGuard() {
 			return (&net.Dialer{}).DialContext(ctx, network, addr)
 		},
 		Pace: guardPace,
+		Hunt: s.huntOf,
 		AuditPath: func(o scopeguard.Owner) string {
 			return filepath.Join(s.m.dir, "egress-audit", o.ID(), "egress.jsonl")
 		},
@@ -199,9 +200,22 @@ func (s *Server) startScopeGuard() {
 		},
 		Refused: func(ctx context.Context, since time.Time) string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
-			return asked.note(o, g.Refusals(o, since)) + deletes.note(o.TaskID, since)
+			return asked.note(o, g.Refusals(o, since)) + deletes.note(s.huntOf(o), since)
 		},
 	})
+}
+
+// huntOf is the hunt whose records and test accounts o works with: its own, or for a
+// retest those of the hunt that found the bug. 0 for any other chat.
+func (s *Server) huntOf(o scopeguard.Owner) int64 {
+	if o.ConversationID <= 0 {
+		return o.TaskID
+	}
+	id, err := s.m.PG().RetestSourceTask(o.ConversationID)
+	if err != nil {
+		log.Printf("[scope] the hunt chat %d belongs to: %v", o.ConversationID, err)
+	}
+	return id
 }
 
 // guardPaceLimit is how long a request may wait for its turn. Beyond it the
@@ -264,7 +278,7 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	if err != nil {
 		return unreadable(err)
 	}
-	pins, err := pg.ListTargetPins(ref)
+	pins, err := pg.ScopeTargetPins(ref)
 	if err != nil {
 		return unreadable(err)
 	}

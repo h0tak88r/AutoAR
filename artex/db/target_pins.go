@@ -140,6 +140,21 @@ func (d *DB) ListTargetPins(scope TargetScopeRef) ([]*TargetPin, error) {
 WHERE `+targetPinScope+` ORDER BY id DESC`, scope.TaskID, scope.ConversationID)
 }
 
+// ScopeTargetPins is ListTargetPins of all that scope may use: its own pins, and
+// for a retest also those of the hunt that found the bug. The retest's come first.
+func (d *DB) ScopeTargetPins(scope TargetScopeRef) ([]*TargetPin, error) {
+	pins, err := d.ListTargetPins(scope)
+	if err != nil || scope.ConversationID == 0 {
+		return pins, err
+	}
+	id, err := d.RetestSourceTask(scope.ConversationID)
+	if err != nil || id == 0 {
+		return pins, err
+	}
+	hunt, err := d.ListTargetPins(TargetScopeRef{TaskID: id})
+	return append(pins, hunt...), err
+}
+
 // RevokeTargetPin revokes one active pin of scope on behalf of the operator and
 // returns the pin as it is afterwards (nil when scope has no such pin). Revoking
 // a pin that is no longer active changes nothing.

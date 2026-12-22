@@ -86,6 +86,31 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 		})
 }
 
+// SaveTaskCredentialTool and ListTaskCredentialsTool are for a retest, which works
+// with the accounts of the task that found the bug.
+func (t *ToolSet) SaveTaskCredentialTool() actool.CoreTool  { return t.saveTaskCredential() }
+func (t *ToolSet) ListTaskCredentialsTool() actool.CoreTool { return t.listTaskCredentials() }
+
+// addTaskCredentials puts the test accounts of the task into out, with how to use them.
+func (t *ToolSet) addTaskCredentials(out map[string]any) {
+	if creds := t.taskCredentialOverview(); creds != nil {
+		out["task_credentials"] = creds
+		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+	}
+}
+
+// TaskCredentialsMessage is the test accounts of the task as a worker's first message
+// holds them, "" when there are none.
+func (t *ToolSet) TaskCredentialsMessage() string {
+	fields := map[string]any{}
+	t.addTaskCredentials(fields)
+	if len(fields) == 0 {
+		return ""
+	}
+	env := newDataEnvelope()
+	return env.intro() + renderOverviewSections(fields, env)
+}
+
 // taskCredentialOverview renders the credentials block injected into the worker's
 // graph overview. Empty user-side passwords surface as an explicit instruction
 // (the agent generates and records one) rather than a half-entry.
