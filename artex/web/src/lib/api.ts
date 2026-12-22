@@ -199,7 +199,10 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // autoar calls AutoAR's own API (path without /api) and returns its JSON.
 async function autoar<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) return mockHandle<T>(init?.method ?? "GET", `/autoar${path}`, init?.body ?? null);
-  return (await sendJSON(autoarFetch, path, init)).json();
+  const r = await sendJSON(autoarFetch, path, init);
+  // As http() does for /tasks: the form may have switched the hunt's target gate off.
+  if (path === "/hunt/engine/tasks") window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+  return r.json();
 }
 
 // sseUrl builds the URL of an SSE stream; path starts with /api/. Streams are
