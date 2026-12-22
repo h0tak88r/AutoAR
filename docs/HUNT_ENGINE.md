@@ -92,6 +92,30 @@ socket, no AutoAR settings and no provider keys. At every start the engine check
 its environment or its database, and refuses to start if it can. Scope and the hunting rules come from the program in
 AutoAR.
 
+**The scope guard** makes the scope a wall, not a rule. Every connection and DNS lookup of an agent's command goes through
+the engine, which lets it reach only:
+
+- hosts, wildcards and addresses the program lists as in scope, minus everything it excludes. `*.example.com` does not
+  include `example.com`, and `example.com` does not include `www.example.com`;
+- a host you approved for this hunt on its Approvals page. For a pattern such as `api-*.example.com` you approve each host;
+- the public callback servers of interactsh. `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` replaces that list (comma-separated, each
+  with its sub-domains). Add hosts here that every hunt may use, for example `crt.sh` or `pypi.org`.
+
+It does not matter how a command connects: without the proxy, by address, over IPv6, after a redirect, or from a process
+left behind. A paused or finished hunt reaches nothing. Private addresses, cloud metadata, AutoAR and the database stay
+closed, unless the scope lists the private network itself. A refusal is shown to the agent, in the hunt's activity and in
+`/app/data/egress-audit/<hunt>/egress.jsonl`.
+
+All agents together send at most 5 requests per second to one host. An admin can choose 2 or 20 instead: the noise profile
+`quiet` or `aggressive` in the engine's settings.
+
+What this changes for the tools: UDP and ping do not work, and every request must name an allowed host, so a test with a
+foreign `Host` header has to use AutoAR's `raw_http`. Connections other than HTTP count towards the limit once each.
+
+The engine sets the guard up with firewall rules inside its own container, which needs the capability `NET_ADMIN` and
+Linux 5.2 or newer; the rules do not touch the host. If that fails, hunts are refused with the reason.
+`AUTOAR_HUNT_SCOPE_GUARD=off` in `.env` runs them unprotected.
+
 ## What comes back to AutoAR
 
 Every minute AutoAR copies from the engine: findings into Findings, what the workers tested into Coverage, and keys a
@@ -147,6 +171,8 @@ untouched ones follow the new version.
 | What you see | What to do |
 |---|---|
 | The menu still shows Hunt Runs | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
+| `cannot start task: the scope guard ... could not be set up` | Take the `cap_add` list of the current `docker-compose.yml` and recreate the container. The message says what is missing |
+| A host you own is refused as out of scope | Add it to the program's scope, approve it on the hunt's Approvals page, or list it in `AUTOAR_HUNT_ALLOW_HOSTS` |
 | `AUTOAR_HUNT_SECRET is missing or shorter than 32 characters` | Set it in `.env` and recreate both containers |
 | `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |
 | `password authentication failed` or `permission denied to create database` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |

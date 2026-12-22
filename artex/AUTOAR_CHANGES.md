@@ -3,7 +3,8 @@
 This is a modified copy of [ARTEX](https://github.com/Autumn-27/artex) v0.7.2, changed on 2026-12-22 to run as the
 hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`).
 
-The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the server works like upstream v0.7.2.
+The server changes apply only when `AUTOAR_HUNT_SECRET` is set, except the scope guard. Without both the server works like
+upstream v0.7.2.
 
 - **Sign-in:** only requests signed by AutoAR are accepted (`server/autoar_identity.go`). The password login, setup,
   change-password and logout routes answer 404. The secret needs at least 32 characters.
@@ -54,4 +55,10 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
   AutoAR both, and the questions agents asked a person.
 - **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
   has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).
+- **Scope guard:** with `ARTEX_SANDBOX=off` upstream checks only the text of a tool call. Here every process of a hunt runs
+  in a group of its own, and firewall rules in the container (`scopeguard/`, needs `NET_ADMIN`) send its TCP connections and
+  DNS queries to the engine and reject the rest. The engine lets through the approved scope only (`server/scopeguard.go`),
+  checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
+  tools and asset probes. A chat reaches only hosts approved in it. The shared browser is not used. No hunt starts without
+  the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too.
 - **Updates:** the check for new ARTEX releases is always off.

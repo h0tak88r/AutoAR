@@ -47,6 +47,10 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
     ARTEX_REVISION="${ARTEX_REVISION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
+# The nmap of commands behind the scope guard (guardBinDir in server/scopeguard.go).
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
+    go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
 
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
@@ -167,8 +171,9 @@ ARG TARGETARCH
 # ping loses its file capability: compose drops NET_RAW from the container, and a
 # program whose file capability is outside that set cannot start at all. ping works
 # without it through Docker's unprivileged ICMP sockets.
+# nftables: the engine installs the scope guard's firewall rules at start.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim-tiny git jq unzip xz-utils file \
+      ca-certificates nftables ripgrep curl wget vim-tiny git jq unzip xz-utils file \
       dnsutils iputils-ping netcat-openbsd whois nmap iproute2 \
       openssh-client openssl sqlite3 xxd \
     && cp /bin/ping /tmp/ping && mv /tmp/ping /bin/ping \
@@ -310,6 +315,7 @@ RUN groupadd --gid 10001 artex-exec \
        --shell /usr/sbin/nologin artex-exec
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
+COPY --from=build /out/artex-nmap /app/guard-bin/nmap
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.

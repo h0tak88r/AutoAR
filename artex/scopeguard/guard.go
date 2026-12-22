@@ -111,6 +111,9 @@ func Start(cfg Config) (*Guard, error) {
 	if err := installFirewall(cfg); err != nil {
 		return nil, err
 	}
+	if err := killLeftovers(cfg.UID); err != nil {
+		return nil, err
+	}
 	g := &Guard{cfg: cfg, slots: map[Owner]*slot{}, next: firstSlot}
 	if err := g.verify(); err != nil {
 		return nil, fmt.Errorf("the firewall rules do not hold: %w", err)

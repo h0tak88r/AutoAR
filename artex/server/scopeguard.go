@@ -195,6 +195,10 @@ func guardPace(ctx context.Context, host string) error {
 // hosts a person approved one by one, less every block rule. An allow rule opens
 // nothing by itself: it marks what may be approved.
 func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox.EgressPolicy, error) {
+	unreadable := func(err error) (*sandbox.EgressPolicy, error) {
+		log.Printf("[scope] read the scope of %s: %v", o.ID(), err)
+		return nil, errors.New("the scope cannot be read right now")
+	}
 	var info agent.SandboxRunInfo
 	var rules taskRules
 	ref := db.TargetScopeRef{ConversationID: o.ConversationID}
@@ -204,17 +208,20 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	case o.TaskID > 0:
 		ref = db.TargetScopeRef{TaskID: o.TaskID}
 		id := strconv.FormatInt(o.TaskID, 10)
-		if _, ok := s.m.Task(id); !ok || s.engine.IsDeleting(id) {
+		t, ok := s.m.Task(id)
+		switch {
+		case !ok || s.engine.IsDeleting(id):
 			return nil, errors.New("this hunt no longer exists")
-		}
-		if s.engine.IsPaused(id) {
+		case s.engine.IsPaused(id):
 			return nil, errors.New("this hunt is paused")
+		case db.IsTerminal(t.lifecycleSnapshot().Status):
+			return nil, errors.New("this hunt has ended")
 		}
 	case o.ConversationID > 0:
 		// A retest of a finding works in the scope of the hunt that found it.
 		var err error
 		if taskID, err = pg.RetestSourceTask(o.ConversationID); err != nil {
-			return nil, err
+			return unreadable(err)
 		}
 	default:
 		return nil, errors.New("no hunt or chat")
@@ -231,11 +238,11 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 		}
 	}
 	if err != nil {
-		return nil, err
+		return unreadable(err)
 	}
 	pins, err := pg.ListTargetPins(ref)
 	if err != nil {
-		return nil, err
+		return unreadable(err)
 	}
 	return buildScopePolicy(o.ID(), info, rules, pins, scopeAllowHosts(), never)
 }
@@ -379,7 +386,7 @@ func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
 	}
 	if t, ok := s.m.Task(strconv.FormatInt(o.TaskID, 10)); ok && t.Store != nil {
 		_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true,
-			Summary: "Out of scope: a command tried to reach " + r.Host + ". Nothing was sent (" + r.Reason + ")."})
+			Summary: "Out of scope: a command tried to reach " + r.Host + ", nothing was sent. Reason: " + r.Reason})
 	}
 }
 
@@ -400,7 +407,7 @@ func refusalNote(rs []scopeguard.Refusal) string {
 			break
 		}
 		seen[r.Host] = true
-		fmt.Fprintf(&b, "- %s is out of scope (%s)\n", r.Host, r.Reason)
+		fmt.Fprintf(&b, "- %s is out of scope: %s\n", r.Host, r.Reason)
 	}
 	b.WriteString("This is final. Do not try these hosts again, by any program or address. Go on with what is in scope.")
 	return b.String()
