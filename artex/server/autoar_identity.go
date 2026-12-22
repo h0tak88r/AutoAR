@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/mcphttp"
 )
 
@@ -77,6 +78,7 @@ func (a *autoarMode) start(s *Server) {
 		return
 	}
 	agent.SetHuntingRules(true)
+	intercept.SetHuntLeases(true)
 	mcphttp.SetTrustedOrigin(a.origin)
 	if a.origin == nil {
 		log.Printf("[autoar] %s is not set: models and tools served by AutoAR are refused when its address is private", AutoARURLEnv)

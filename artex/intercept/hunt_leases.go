@@ -1,0 +1,121 @@
+package intercept
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// A bug bounty target is a live product with many users, not a lab machine with
+// one state. The mutation lease still keeps two workers from changing the same
+// test accounts at once, but when AutoAR runs the engine
+//   - requests that only sign in or only ask (GraphQL queries, searches) are free,
+//   - a holder that has changed nothing for a while makes room for the next one,
+//   - a blocked call waits here for its turn instead of failing at once, which
+//     cost the worker several model calls.
+
+const (
+	huntLeaseIdle = 60 * time.Second // after the holder's last change
+	huntLeaseWait = 90 * time.Second // how long a call waits for its turn
+	huntLeasePoll = 250 * time.Millisecond
+)
+
+var huntLeases atomic.Bool
+
+// SetHuntLeases turns these rules on or off. The server turns them on when AutoAR
+// runs it.
+func SetHuntLeases(on bool) { huntLeases.Store(on) }
+
+// HuntLeases reports whether they are on.
+func HuntLeases() bool { return huntLeases.Load() }
+
+// blocks reports whether the lease still keeps others off the host.
+func (l mutationLease) blocks(now time.Time, ttl time.Duration) bool {
+	if nonNegDuration(now.Sub(l.lastBeat)) >= ttl {
+		return false
+	}
+	return !huntLeases.Load() || nonNegDuration(now.Sub(l.lastChange)) < huntLeaseIdle
+}
+
+// changed notes that the holder of the leases on hosts has just changed something.
+func (g *StatefulTargetGuard) changed(taskID string, hosts []string, intentID int64) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, h := range hosts {
+		key := canonicalGuardKey(taskID, h)
+		if l, ok := g.leases[key]; ok && l.intentID == intentID {
+			l.lastChange = g.clockNow()
+			g.leases[key] = l
+		}
+	}
+}
+
+// awaitLeases waits for its turn on hosts and returns like AcquireMutationLeasesStatus.
+func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, hosts []string) (bool, string, LeaseStatus) {
+	end := time.Now().Add(huntLeaseWait)
+	tick := time.NewTicker(huntLeasePoll)
+	defer tick.Stop()
+	for {
+		ok, host, st := g.AcquireMutationLeasesStatus(a.TaskID, hosts, a.IntentID)
+		if ok || time.Now().After(end) {
+			return ok, host, st
+		}
+		select {
+		case <-ctx.Done():
+			return ok, host, st
+		case <-tick.C:
+		}
+	}
+}
+
+var (
+	// Where one request of a command or script starts.
+	requestStartRe = regexp.MustCompile(`\b(?:curl|wget|fetch)\b|\.(?:get|post|put|patch|delete|head)\s*\(|\bhttp\.Post`)
+	// The end of the path of a request that signs in or searches.
+	askingPathRe = regexp.MustCompile(`(?i)/(?:log[-_]?in|sign[-_]?in|authenticate|auth|sessions?|(?:oauth2?|connect|auth)/(?:access[-_]?)?token|(?:auth|token|sessions?|oauth2?)/refresh|refresh[-_]?token|_?search)/?(?:["'\s?#;)\\]|$)`)
+	graphQLRe    = regexp.MustCompile(`(?i)/graphql/?(?:["'\s?#;)\\]|$)`)
+	// Headers and bodies name other addresses, which are not the request's own.
+	requestValueRe = regexp.MustCompile(`(?:^|\s)(?:-H|--header|-e|--referer|-d|--data[\w-]*|--json|-F|--form[\w-]*)[\s=]*(?:\\"[^"]*"|"[^"]*"|'[^']*'|\S+)`)
+	otherChangeRe  = regexp.MustCompile(`(?i)\b(?:PUT|PATCH|DELETE)\b|\.(?:put|patch|delete)\s*\(`)
+)
+
+// onlyAsks reports whether every changing request in text only signs in or only
+// asks for data. What it cannot tell apart counts as a change.
+func onlyAsks(text string) bool {
+	starts := requestStartRe.FindAllStringIndex(text, -1)
+	if len(starts) == 0 || changesSomething(text[:starts[0][0]]) {
+		return false
+	}
+	for i, s := range starts {
+		end := len(text)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		if req := text[s[0]:end]; changesSomething(req) && !asks(req) {
+			return false
+		}
+	}
+	return true
+}
+
+func asks(req string) bool {
+	if otherChangeRe.MatchString(req) {
+		return false
+	}
+	target := requestValueRe.ReplaceAllString(req, " ")
+	return askingPathRe.MatchString(target) || graphQLRe.MatchString(target) && !strings.Contains(strings.ToLower(req), "mutation")
+}
+
+// changesSomething reports whether a command or script has a request with a
+// changing method or a body.
+func changesSomething(text string) bool {
+	return mutatingMethodFlagRe.MatchString(text) ||
+		mutatingBodyFlagRe.MatchString(text) ||
+		curlAttachedBodyRe.MatchString(text) ||
+		mutatingScriptCallRe.MatchString(text)
+}

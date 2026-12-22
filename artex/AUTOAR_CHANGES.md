@@ -24,4 +24,6 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
   limits that number, and the task gets a note when the worker model takes over.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents
   (`agent/hunting_rules.go`).
+- **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
+  has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).
 - **Updates:** the check for new ARTEX releases is always off.
