@@ -355,6 +355,43 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	}
 }
 
+// Only a link to a finding is about a finding: hunts and keys have numbers too.
+func TestMemberNotificationLinkToAFinding(t *testing.T) {
+	setupUsersTestDB(t)
+	priv := &db.Finding{Title: "p", Host: "p.example.com", ScanID: "scan-p"}
+	if err := db.CreateFinding(priv); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetScanPrivate("scan-p", "adm", true)
+	id := strconv.FormatInt(priv.ID, 10)
+	for link, shown := range map[string]bool{
+		"/hunts/function/tasks/detail/?id=" + id + "&tab=sessions&session=intent:9": true,
+		"/hunts/function/findings/detail/?id=" + id:                                 true,
+		"https://hackerone.com/acme?id=" + id:                                       true,
+		"/findings?view=submissions":                                                true,
+		"/findings?id=" + id + "0":                                                  true,
+		"/findings?id=" + id:                                                        false,
+		"/ui/findings/?tab=notes&id=" + id:                                          false,
+		"/triage?id=" + id:                                                          false,
+		"https://autoar.example.com/findings?id=" + id:                              false,
+	} {
+		if err := db.CreateNotification(db.Notification{Kind: "agent", Title: "a notice", Link: link}); err != nil {
+			t.Fatal(err)
+		}
+		if text := memberNotificationsText(t); strings.HasPrefix(text, "1 unread") != shown {
+			t.Errorf("%s: shown should be %v: %s", link, shown, text)
+		}
+		if err := db.PruneNotifications(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func memberNotificationsText(t *testing.T) string {
+	t.Helper()
+	return mcpCallToolRole(mcpRoleMember, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
+}
+
 func TestMemberAutopilotRunsHidePrivate(t *testing.T) {
 	runs := []*db.AutopilotRun{{ScanID: "scan-open"}, {ScanID: "scan-priv", Insight: "secret read"}, {ScanID: ""}, nil}
 	setupUsersTestDB(t)

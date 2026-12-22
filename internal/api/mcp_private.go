@@ -215,7 +215,9 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 // platform credentials and the keys targets leaked are the admin's.
 var mcpMemberNotificationKinds = map[string]bool{"money_statement": true, "money_budget": true, "credentials": true, leakedKeyNotifKind: true}
 
-var notifFindingLinkRE = regexp.MustCompile(`[?&]id=(\d+)`)
+// notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts,
+// keys and other pages have an id of their own.
+var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)/?\?(?:[^#]*&)?id=(\d+)`)
 
 // mcpMemberNotifications filters a member's notification list: no money or
 // credential notices, no reminders about findings from private scans. The
