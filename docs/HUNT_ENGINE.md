@@ -245,7 +245,7 @@ A hunt ends or pauses by itself, and its activity says why. AutoAR also tells yo
 |---|---|
 | The goals are reached, or the time limit is over | ends |
 | The planner has no more checks to add, or the last 40 checks brought nothing new | ends |
-| 1000 checks in one run | ends; resume it for another 1000 |
+| 1000 checks in one run | pauses; resume it for another 1000 |
 | No model answers (an error, a usage limit) | waits 1, 5, 15, then 30 minutes between tries and goes on when one answers, or at once when you resume it; pauses after 24 hours |
 | The planner model refuses the hunt, or gives nothing usable three times | pauses |
 | Only checks and approvals that need you are left, or nothing moved for 24 hours | pauses |

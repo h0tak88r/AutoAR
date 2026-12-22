@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,40 @@ func TestHuntEndsWhenChecksBringNothingNew(t *testing.T) {
 	}
 	if e.huntOver(context.Background(), task) {
 		t.Fatal("ended again at once")
+	}
+}
+
+// The most checks of one run: the hunt says so where people look, and goes on for as
+// many again when a person resumes it.
+func TestHuntCanBeResumedAfterTheMostChecks(t *testing.T) {
+	e, task, id := endTestHunt(t)
+	s := newAdmissionTestServer(e.m, nil)
+	e = s.engine
+	if err := e.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	addChecks(t, e, task, huntMaxChecks-1)
+	addFact(t, e, task)
+	if e.huntOver(context.Background(), task) {
+		t.Fatal("stopped before the limit")
+	}
+	insertNode(t, e.m, id, "intent", "open", "")
+	if !e.huntOver(context.Background(), task) {
+		t.Fatal("goes on after the limit")
+	}
+	want := "Paused: 1000 checks are the most one run of a hunt makes. Resume it for another 1000."
+	if lc := task.lifecycleSnapshot(); !lc.Paused || lc.PauseReason != want || lastNote(t, e, task) != want {
+		t.Fatalf("paused %v, status %q, reason %q, note %q", lc.Paused, lc.Status, lc.PauseReason, lastNote(t, e, task))
+	}
+	qs, err := e.m.pg.OperatorQuestions(context.Background(), operatorQuestionLead, 0)
+	if err != nil || !slices.ContainsFunc(qs, func(q db.OperatorQuestion) bool { return q.TaskID == id && q.Question == want }) {
+		t.Fatalf("AutoAR is not told: %+v %v", qs, err)
+	}
+	if out, err := s.applyTaskControl(task, "resume"); err != nil || out.Paused {
+		t.Fatalf("resume: %+v %v", out, err)
+	}
+	if e.huntOver(context.Background(), task) {
+		t.Fatal("stopped again at once")
 	}
 }
 

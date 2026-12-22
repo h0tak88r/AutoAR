@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -165,13 +166,15 @@ func huntError(err error) string {
 	return strings.TrimRight(preview(err.Error(), 240), ". ") + "."
 }
 
-func (e *Engine) pauseHunt(t *Task, reason string) {
+func (e *Engine) pauseHunt(t *Task, reason string) { e.pauseHuntNoted(t, reason, nil) }
+
+func (e *Engine) pauseHuntNoted(t *Task, reason string, meta json.RawMessage) {
 	if err := e.m.applyTaskPause(t.ID, reason); err != nil {
 		log.Printf("[autoar] task %s: pause: %v", t.ID, err)
 		return
 	}
 	e.Pause(t.ID, agent.AbortPausedByOrchestrator)
-	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason})
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason, Metadata: meta})
 }
 
 // finishHunt ends the hunt and stops what still runs in it.
@@ -185,7 +188,7 @@ func (e *Engine) finishHunt(t *Task, reason string) {
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason, Metadata: db.EndNote})
 }
 
-// huntOver ends a hunt that ran into a limit. It is asked before every planning round.
+// huntOver ends or pauses a hunt that ran into a limit. It is asked before every planning round.
 func (e *Engine) huntOver(ctx context.Context, t *Task) bool {
 	run, err := t.Store.HuntRun(ctx)
 	if err != nil {
@@ -196,9 +199,8 @@ func (e *Engine) huntOver(ctx context.Context, t *Task) bool {
 	case run.Idle >= huntIdleChecks:
 		e.finishHunt(t, fmt.Sprintf("Finished: the last %d checks brought nothing new. Add a goal or a hint to go on in another direction.", run.Idle))
 	case run.Checks >= huntMaxChecks:
-		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Metadata: db.EndNote,
-			Summary: fmt.Sprintf("Stopped after %d checks, the most one run of a hunt makes. Resume it for another %d.", run.Checks, huntMaxChecks)})
-		e.settleTask(ctx, t, false)
+		// Paused and not ended: only a paused hunt can be resumed. The note starts the next allowance.
+		e.pauseHuntNoted(t, fmt.Sprintf("Paused: %d checks are the most one run of a hunt makes. Resume it for another %d.", huntMaxChecks, huntMaxChecks), db.EndNote)
 	default:
 		return false
 	}
