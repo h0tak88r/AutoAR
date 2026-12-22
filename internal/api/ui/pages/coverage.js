@@ -85,6 +85,7 @@
     maps: {}, mapErr: {}, mapAt: {}, more: new Set(),
     cards: {}, cardErr: {}, // whole cards by id, loaded when a row is opened
     live: true, timer: null, seq: 0, focusKey: '', drag: null,
+    hunts: false, // this server has a hunt engine
   };
 
   const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
@@ -630,6 +631,7 @@
           <span class="eg-crumb">Coverage Map <span aria-hidden="true">/</span> ${esc(r.name || r.program || r.key)}</span>
           <span class="eg-spacer"></span>
           <button type="button" class="btn btn-primary btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this engagement over MCP and continues from the steps">${icon('copy', 13)} Copy for an agent</button>
+          ${state.hunts && r.program && r.platform ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="new-hunt" data-key="${esc(r.key)}" title="Start a hunt on this program">New hunt</button>` : ''}
           <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(ref)}">Copy link</button>
           <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove this engagement: its Tasks card and the tests the agents recorded on it" aria-label="Remove">${icon('trash', 13)}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-eg="close" aria-label="Close">${icon('close', 14)}</button>
@@ -729,7 +731,11 @@
 
   async function loadRows(quiet) {
     const seq = ++state.seq;
-    if (!quiet) { state.loading = true; render(); }
+    if (!quiet) {
+      state.loading = true;
+      render();
+      if (window.HuntEnginePage) window.HuntEnginePage.loadStatus().then((st) => { if (st && !!st.enabled !== state.hunts) { state.hunts = !!st.enabled; render(); } });
+    }
     try {
       const d = await window.apiFetch('/api/engagements');
       if (seq !== state.seq) return;
@@ -991,6 +997,7 @@
         case 'open': openPeek(a.dataset.key); break;
         case 'close': closePeek(); break;
         case 'hunt': window.HuntEnginePage.open(`/function/tasks/detail/?id=${a.dataset.id}`); break;
+        case 'new-hunt': window.HuntEnginePage.open(`/function/tasks/?${new URLSearchParams({ platform: r.platform, handle: r.program })}`); break;
         case 'view': applyView(a.dataset.v); render(); break;
         case 'save-view': await saveView(); break;
         case 'del-view': {

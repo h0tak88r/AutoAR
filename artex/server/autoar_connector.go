@@ -60,7 +60,7 @@ func connectorProblem(err error, m *db.MCPServer) string {
 		case errors.Is(err, context.DeadlineExceeded):
 			return "The command started, but did not answer as an MCP server within 8 seconds."
 		}
-		return "The command ended without answering as an MCP server."
+		return "The command does not exist in the hunt engine's container, or ended without answering as an MCP server."
 	}
 	text := err.Error()
 	if status := mcpHTTPStatus.FindStringSubmatch(text); status != nil {
@@ -84,8 +84,8 @@ func connectorProblem(err error, m *db.MCPServer) string {
 		return "Hunts may not connect to this address: it is a loopback, link-local or cloud metadata address."
 	case strings.Contains(text, "refusing a redirect"):
 		return "The server redirects to another address. Enter that one."
-	case errors.As(err, &dns) && dns.IsNotFound:
-		return "This host name does not exist."
+	case errors.As(err, &dns):
+		return "This host name was not found."
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "Nothing listens at this address (connection refused)."
 	case errors.As(err, &cert):

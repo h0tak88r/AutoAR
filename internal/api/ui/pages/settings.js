@@ -240,9 +240,9 @@
    </div>
  </div>
  </div>
- <div class="settings-item">
+ <div class="settings-item" style="display:block">
  <div class="settings-label"><div class="settings-title">Configured Connectors</div></div>
- <div class="settings-value" id="conn-list" style="width:100%">Loading…</div>
+ <div id="conn-list" style="width:100%;font-size:13px">Loading…</div>
  </div>
  </div>
  </div>` : ''}
@@ -3059,19 +3059,21 @@
        const state = kind.unused ? 'Not used by hunts. Add its MCP server instead.'
          : c.sensitive ? (r.sensitive_allowed ? 'Every call needs an approval' : 'Off: AUTOAR_HUNT_ALLOW_SENSITIVE=1 is not set') : 'Used by hunts';
        const id = escValue(c.id);
-       return '<tr><td>' + escValue(c.label || c.id) + '</td><td>' + escValue(kind.label) +
-         '</td><td style="font-size:11px;color:var(--text-muted);overflow-wrap:anywhere" title="' + escValue(c.endpoint || '') + '">' + escValue(c.endpoint ? c.endpoint.substring(0, 40) : '—') +
-         '</td><td>' + (c.auth_token ? '<span style="color:var(--accent-emerald);font-size:11px">configured</span>' : '<span style="color:var(--text-muted);font-size:11px">none</span>') +
-         '</td><td style="font-size:11px">' + escValue(state) + '<div role="status" data-conn-result="' + id + '"></div>' +
-         '</td><td style="text-align:right;white-space:nowrap">' +
+       const about = [kind.label, c.auth_token ? 'token saved' : 'no token', state].map(escValue).join(' · ');
+       return '<div data-conn style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--border)">' +
+         '<div style="flex:1 1 260px;min-width:0"><div style="font-weight:600">' + escValue(c.label || c.id) + '</div>' +
+         '<div style="color:var(--text-muted);font-size:12px;overflow-wrap:anywhere">' + escValue(c.endpoint || '') + '</div>' +
+         '<div style="color:var(--text-muted);font-size:12px">' + about + '</div>' +
+         '<div role="status" data-conn-result style="font-size:12px"></div></div>' +
+         '<div style="display:flex;gap:6px">' +
          (kind.unused ? '' : '<button class="btn btn-ghost btn-sm" data-conn-test="' + id + '">Test</button><button class="btn btn-ghost btn-sm" data-conn-edit="' + id + '">Edit</button>') +
-         '<button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + id + '">Delete</button></td></tr>';
+         '<button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + id + '">Delete</button></div></div>';
      }).join('');
-     list.innerHTML = '<div style="overflow-x:auto"><table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Type</th><th>Endpoint</th><th>Auth</th><th>In hunts</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+     list.innerHTML = rows;
      list.querySelectorAll('[data-conn-del]').forEach(b => b.addEventListener('click', () => deleteConnector(b.getAttribute('data-conn-del'))));
      list.querySelectorAll('[data-conn-edit]').forEach(b => b.addEventListener('click', () => editConnector(b.getAttribute('data-conn-edit'))));
      list.querySelectorAll('[data-conn-test]').forEach(b => b.addEventListener('click', () =>
-       testConnector({ id: b.getAttribute('data-conn-test') }, b, b.closest('tr').querySelector('[data-conn-result]'))));
+       testConnector({ id: b.getAttribute('data-conn-test') }, b, b.closest('[data-conn]').querySelector('[data-conn-result]'))));
    } catch (e) {
      const list = document.getElementById('conn-list');
      if (list) list.textContent = 'failed to load: ' + e.message;

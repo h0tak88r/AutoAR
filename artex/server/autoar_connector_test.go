@@ -91,7 +91,7 @@ func TestConnectorTest(t *testing.T) {
 		"a web page":   {server(mcp.URL+"/web", token), "not as an MCP server"},
 		"closed":       {server(closed.URL, token), "connection refused"},
 		"https":        {server(strings.Replace(mcp.URL, "http:", "https:", 1)+"/mcp", token), "speaks http"},
-		"unknown name": {server("http://no-such-host.invalid/mcp", token), "host name does not exist"},
+		"unknown name": {server("http://no-such-host.invalid/mcp", token), "host name was not found"},
 		"no command":   {map[string]any{"transport": "stdio", "command": "no-such-command-1", "env": map[string]string{"AUTH_TOKEN": token}}, "does not exist"},
 	} {
 		if code, got := test("admin", c.body); code != 200 || !strings.Contains(got, c.want) {
