@@ -165,6 +165,7 @@
     // Another page can open the list for one target, and an import for one scan.
     const scope = state.target || (state.scanId && `Scan ${state.scanId}`);
     byId('fx-scope').hidden = !scope;
+    byId('fx-scope').title = `Remove the filter: ${scope}`;
     byId('fx-scope').innerHTML = scope ? `<span>${esc(scope)}</span>${icon('close', 12)}` : '';
     byId('fx-pager').hidden = !isList() || !state.total;
     paint(byId('fx-pager'), pagerHTML());
