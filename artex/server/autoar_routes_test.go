@@ -336,6 +336,7 @@ var routeClasses = map[perm.Perm][]string{
 		"GET /api/traffic/blob",
 		"GET /api/traffic/exchange",
 		"GET /api/traffic/export/har",
+		"GET /api/traffic/extension",
 		"GET /api/traffic/hooks",
 		"GET /api/traffic/hooks/{id}/versions",
 		"DELETE /api/traffic/hosts",

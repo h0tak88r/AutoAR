@@ -2648,7 +2648,7 @@
  'scan.launch': 'launched scan', 'scan.delete': 'deleted scan', 'scan.bulk_delete': 'bulk-deleted scans',
  'settings.update': 'updated settings', 'user.create': 'created user', 'user.update': 'updated user',
  'user.delete': 'deleted user', 'auth.login': 'signed in', 'auth.login_failed': 'failed sign-in', 'auth.logout': 'signed out',
- 'auth.change_password': 'changed password', 'auth.change_password_failed': 'failed password change',
+ 'auth.token': 'made a token for another program', 'auth.change_password': 'changed password', 'auth.change_password_failed': 'failed password change',
  'account.upsert': 'saved platform account', 'account.toggle': 'toggled platform account', 'account.delete': 'deleted platform account',
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',

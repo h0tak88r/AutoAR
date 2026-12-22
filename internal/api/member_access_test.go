@@ -41,6 +41,7 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/programs/intel"},
 		{"POST", "/api/scope/program-summaries"},
 		{"GET", "/api/settings"},
+		{"POST", "/api/auth/token"},
 		{"POST", "/api/auth/change-password"},
 		{"POST", "/api/ai/agent/chat"},
 	}

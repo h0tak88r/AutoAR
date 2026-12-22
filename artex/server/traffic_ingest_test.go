@@ -1,9 +1,14 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,6 +47,45 @@ func ingestServer(t *testing.T) (*Server, func(method, path, body string) *httpt
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
 		return w
+	}
+}
+
+// The zip is the extension as it is in the repository, complete enough for Chrome.
+func TestTrafficExtensionZip(t *testing.T) {
+	w := httptest.NewRecorder()
+	(&Server{}).trafficExtension(w, httptest.NewRequest("GET", "/api/traffic/extension", nil))
+	z, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range z.File {
+		want, err := os.ReadFile(filepath.Join("../extension", f.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := fs.ReadFile(z, f.Name); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s differs from the repository: %v", f.Name, err)
+		}
+	}
+	raw, err := fs.ReadFile(z, "manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Background struct {
+			Worker string `json:"service_worker"`
+		} `json:"background"`
+		Action struct {
+			Popup string `json:"default_popup"`
+		} `json:"action"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{m.Background.Worker, m.Action.Popup, "popup.js"} {
+		if _, err := fs.Stat(z, name); err != nil {
+			t.Errorf("the zip has no %q: %v", name, err)
+		}
 	}
 }
 

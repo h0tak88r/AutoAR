@@ -1211,6 +1211,19 @@ export const api = {
     URL.revokeObjectURL(objectUrl);
     return { exported, matched, truncated, truncatedReason };
   },
+  // The browser extension that records a tab into Traffic, and the token it signs in with.
+  downloadTrafficExtension: async () => {
+    if (MOCK) return;
+    const r = await apiFetch("/traffic/extension");
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "artex-extension.zip";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+  signInToken: () => autoar<{ token: string }>("/auth/token", { method: "POST" }),
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),

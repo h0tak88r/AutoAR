@@ -571,6 +571,7 @@ func SetupAPI() *gin.Engine {
 	r.POST("/api/auth/logout", auth, apiLocalAuthLogout)
 	// Self-service (any authenticated user, viewers included).
 	r.GET("/api/auth/me", auth, apiAuthMe)
+	r.POST("/api/auth/token", auth, apiAuthToken)
 	r.POST("/api/auth/change-password", auth, apiAuthChangePassword)
 
 	// ── Dashboard data API (protected when DASHBOARD_USER/PASSWORD is set) ───

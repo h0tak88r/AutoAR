@@ -18,7 +18,6 @@ transcripts
 # Not needed to build the image.
 docs
 deploy
-extension
 *.md
 !LICENSE
 Dockerfile*

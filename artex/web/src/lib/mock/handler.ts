@@ -1135,6 +1135,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return D.huntProgramDetail(program);
   }
   if (path === "/autoar/hunt/engine/test-accounts") return { accounts: D.huntTestAccounts };
+  if (path === "/autoar/auth/token") return { token: "mock-demo" };
   if (path === "/autoar/hunt/engine/tasks" && m === "POST") {
     const created = route("POST", "/tasks", ["tasks"], new URLSearchParams(), {
       name: b.name,
