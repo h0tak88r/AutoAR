@@ -39,12 +39,11 @@ func TestFinishedScansAreQueuedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = db.UpdateScanStatus("old", "completed")
+	_ = db.UpdateScanStatus("old", "timed_out")
 	_ = db.UpdateScanStatus("rp", "completed")
 	queueFinishedScans()
-	queueFinishedScans()
 	if p := scanImports.pending; len(p) != 2 || p[0].ScanID != "rp" || !p[0].Finished || !p[1].Finished {
-		t.Fatalf("pending %+v (each once, the race pass first, the running scan not at all)", p)
+		t.Fatalf("pending %+v (the race pass first, the running scan not at all)", p)
 	}
 
 	// Import scan on one that waits already changes that entry.
@@ -52,8 +51,13 @@ func TestFinishedScansAreQueuedOnce(t *testing.T) {
 	if p := scanImports.pending; len(p) != 2 || p[0].IncludeInfo || !p[1].IncludeInfo || !p[1].Finished {
 		t.Fatalf("pending %+v", p)
 	}
-	if j, ok := scanImports.next(); !ok || j.ScanID != "rp" || len(scanImports.pending) != 1 {
-		t.Fatalf("next = %+v, %v", j, ok)
+	for _, want := range []string{"rp", "old"} {
+		if j, ok := scanImports.next(); !ok || j.ScanID != want {
+			t.Fatalf("next = %+v, %v, want %s", j, ok, want)
+		}
+	}
+	if queueFinishedScans(); len(scanImports.pending) != 0 {
+		t.Fatalf("the next look queues them again: %+v", scanImports.pending)
 	}
 }
 
