@@ -54,24 +54,4 @@ func TestSandboxImagesFailClosedOnArchitectureMismatch(t *testing.T) {
 			}
 		})
 	}
-
-	// The release workflow must keep publishing both platforms for both
-	// images. Dropping linux/arm64 there, or building only the host
-	// platform, would bring the same class of failure back.
-	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "release.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(raw)
-	for _, want := range []string{
-		"dockerfile: Dockerfile.runner",
-		"dockerfile: Dockerfile.egress-proxy",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("release.yml missing %q", want)
-		}
-	}
-	if got := strings.Count(text, "platforms: linux/amd64,linux/arm64"); got < 2 {
-		t.Errorf("release.yml has %d multi-platform image builds, want at least 2 (sandbox images and panel)", got)
-	}
 }

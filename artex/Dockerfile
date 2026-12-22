@@ -47,10 +47,11 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
     ARTEX_REVISION="${ARTEX_REVISION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
-# The nmap of commands behind the scope guard (guardBinDir in server/scopeguard.go).
+# The nmap of commands behind the scope guard (guardBinDir in server/scopeguard.go), and
+# the program of the skill android-surface, which ARTEX keeps in its worker image.
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
-    go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
+    go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/artex-nmap ./cmd/artex-android-surface
 
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
@@ -316,6 +317,7 @@ RUN groupadd --gid 10001 artex-exec \
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
 COPY --from=build /out/artex-nmap /app/guard-bin/nmap
+COPY --from=build /out/artex-android-surface /usr/local/bin/
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.

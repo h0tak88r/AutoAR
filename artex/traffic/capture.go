@@ -606,6 +606,7 @@ func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, taskID string
 		verifyTargetTLS:     isFingerprint,
 		reportTLSFailure:    fingerprint.reportTLSFailure,
 		reportOriginFailure: fingerprint.reportOriginFailure,
+		bashCallToken:       guard.bashCall,
 		admit:               guard.admit,
 		part:                guard.part,
 	}
