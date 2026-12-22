@@ -3,24 +3,33 @@ package traffic
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
-// A hunt may delete what it made itself with its own test accounts, and nothing
-// else. This addon holds every request of the scope guard to that, whatever
-// program sent it: it finds out whether a request deletes and what it names
-// (delete_request.go), and asks the recorded traffic of the same hunt who made
-// that (delete_owner.go). In doubt it refuses, and the target never sees the
+// A hunt may delete what it made itself and what its test accounts own, and
+// nothing else. This addon holds every request of the scope guard to that,
+// whatever program sent it: it finds out whether a request deletes and what it
+// names (delete_request.go), and asks the recorded traffic of the same hunt whose
+// that is (delete_owner.go). In doubt it refuses, and the target never sees the
 // request.
+//
+// A request that changes a thing is refused only when a recorded answer names a
+// stranger as its owner. A doubt lets it pass: a change of one account's things
+// with the session of another is how access control is tested.
 //
 // It reads a request, not the target's code. A deletion that looks like an
 // ordinary request (POST /api/items/5 {"active":false}), one in a WebSocket
 // message, or a parameter in a body above 5 MB is left to the agents' rules.
 type deleteGuard struct {
 	mproxy.BaseAddon
-	t *Traffic
+	t    *Traffic
+	mu   sync.Mutex
+	read map[string]*owned // by hunt and host
 }
 
 // DeleteHooks connect the check of deleting requests to the engine.
@@ -51,12 +60,7 @@ func (g *deleteGuard) Requestheaders(f *mproxy.Flow) {
 	if size > 0 && size < libraryStreamBody {
 		return // Request sees it
 	}
-	d := readDeletes(f.Request.Method, f.Request.URL, f.Request.Header, nil)
-	if len(d) > 0 && size != 0 {
-		g.refuse(f, d[0].what+" has a body that is too large or of unknown size to check")
-		return
-	}
-	g.check(f, d)
+	g.check(f, nil, size != 0)
 }
 
 // Request decides on a request with its body, as the rewrite rules left it.
@@ -66,28 +70,65 @@ func (g *deleteGuard) Request(f *mproxy.Flow) {
 		if b, ok := decodeBody(f.Request.Header, body, maxInlineBody); ok {
 			body = b
 		}
-		g.check(f, readDeletes(f.Request.Method, f.Request.URL, f.Request.Header, body))
+		g.check(f, body, false)
 	}
 }
 
-func (g *deleteGuard) check(f *mproxy.Flow, ds []deletion) {
-	if len(ds) == 0 {
-		return
-	}
-	o := &owned{t: g.t, taskID: g.t.taskIDForConn(f.ConnContext.ClientConn), host: f.Request.URL.Hostname()}
-	for _, d := range ds {
-		if why := o.objection(d); why != "" {
-			g.refuse(f, d.what+": "+why)
+func (g *deleteGuard) check(f *mproxy.Flow, body []byte, unread bool) {
+	x := &exchange{method: f.Request.Method, url: f.Request.URL}
+	x.read(f.Request.Header, body, nil, "")
+	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
+	if len(x.deletes) == 0 {
+		if taskID == "" || !slices.ContainsFunc(x.targets(), func(t target) bool { return t.clear }) {
 			return
 		}
+		if why := g.ask(taskID, x, func(o *owned) string { return o.overwrites(x) }); why != "" {
+			g.refuse(f, describe(x.method, x.url)+": "+why, "A hunt changes only what it made itself or what its test accounts own. "+
+				"Do this with an object of a test account.")
+		}
+		return
+	}
+	const advice = "A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
+		" or create one with a test account through this host's API and delete the id from that answer."
+	if unread {
+		g.refuse(f, x.deletes[0].what+" has a body that is too large or of unknown size to check", advice)
+		return
+	}
+	why := g.ask(taskID, x, func(o *owned) string {
+		for _, d := range x.deletes {
+			if why := o.objection(d); why != "" {
+				return d.what + ": " + why
+			}
+		}
+		return ""
+	})
+	if why != "" {
+		g.refuse(f, why, advice)
 	}
 }
 
-func (g *deleteGuard) refuse(f *mproxy.Flow, why string) {
+// ask gives fn what the recorded traffic of the hunt says about the host. For ten
+// seconds only what is new is read, so the requests of a race test still leave
+// together. A deletion is decided on a complete reading as soon as there is
+// something new: what is known later can change what an earlier answer means.
+func (g *deleteGuard) ask(taskID string, x *exchange, fn func(*owned) string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := taskID + " " + x.url.Hostname() + " " + portOf(x.url)
+	o := g.read[key]
+	if o == nil || time.Since(o.readAt) > 10*time.Second || o.readMore() && len(x.deletes) > 0 {
+		if g.read == nil || len(g.read) > 10 {
+			g.read = map[string]*owned{}
+		}
+		o = g.t.ownedBy(taskID, x.url)
+		g.read[key] = o
+	}
+	return fn(o)
+}
+
+func (g *deleteGuard) refuse(f *mproxy.Flow, why, advice string) {
 	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
-	text := "REFUSED by the hunt engine, not by the target; nothing was sent. " + why +
-		". A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
-		" or create one with a test account through this host's API and delete the id from that answer."
+	text := "REFUSED by the hunt engine, not by the target; nothing was sent. " + why + ". " + advice
 	f.Response = &mproxy.Response{StatusCode: http.StatusForbidden, Body: []byte(text + "\n"),
 		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
 	g.t.forgetFlowTask(f)
@@ -96,12 +137,14 @@ func (g *deleteGuard) refuse(f *mproxy.Flow, why string) {
 	}
 }
 
-// deletion is one thing a request asks the target to delete.
+// deletion is one thing a request asks the target to delete or to end.
 type deletion struct {
-	what string   // for the refusal: method and path
-	path []string // the path without the words that say "delete"
-	bad  bool     // the path can be read in more than one way
-	ids  []param  // what the query and the body name
+	what    string   // for the refusal: method and path
+	path    []string // the path without the words that say "delete"
+	ids     []param  // what the query and the body name
+	tenants []string // the workspaces its headers name
+	bad     string   // why nobody can say what it deletes
+	soft    bool     // it ends the thing, which stays there: archive, cancel, revoke
 }
 
 // param is one value the query or the body gives; key is its innermost name.

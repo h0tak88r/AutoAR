@@ -123,13 +123,26 @@ retest asks for each host and has no test accounts. A retest that reproduces a l
 again from what the retest saw.
 
 **Deleting.** With the scope guard and the traffic recording on, the engine's proxy also reads each request for a deletion:
-the method DELETE, a method override in a header or parameter, a path or action such as `/delete`, a batch, and a GraphQL
-mutation named delete or remove. It passes one only for an object the same hunt created on that host (the id came back in
-the answer to a POST, or in its redirect) or one that a declared test account owns (a recorded answer names its login or its
-user id as owner). Anything else gets a 403 from the engine, the target sees nothing, and the agent is told why. In doubt it refuses,
-for example after a batch creation, on another host name, or for the test account itself. It cannot see a deletion that
-looks like an ordinary change, a GraphQL or WebSocket message without such a name, or a parameter in a body above 5 MB: only
-the agents' rules cover those. With the recording or the guard off, the older rules on the text of a command apply again.
+the method DELETE, a method override in a header or parameter, a path, action, field or GraphQL mutation that says delete,
+cancel, revoke or archive, and each part of a batch. It passes one only for an object that, as far as the recorded answers of
+that host show,
+
+- the same hunt created: the id came back in the answer to its request, in the redirect, or in the next list beside a text
+  the hunt wrote, and no answer had shown it before;
+- a declared test account owns: an answer names its login or its user id as the owner, and no answer names somebody else. To
+  be a member, an assignee or a commenter is not enough; or
+- is the sender's own by its address, such as `/cart`, `/session`, a like or `/subscription/cancel`.
+
+Anything else gets a 403 from the engine, the target sees nothing, and the agent is told why. In doubt it refuses, for
+example "select all", a second host name, or the test account itself. Reading the object with its owner's session first
+often settles the doubt.
+
+A change (PUT, PATCH, another owner, role, password or email address) is refused only when the last answer that showed the
+object names a stranger as its owner. An owner nobody knows does not stop it, so tests between two test accounts go on.
+
+The proxy cannot see a deletion that looks like an ordinary change, an import that replaces what is there, a mass update
+that names nothing, a WebSocket message, or a parameter in a body above 5 MB: only the agents' rules cover those. With the
+recording or the guard off, the older rules on the text of a command apply again.
 
 All agents of all hunts together send 5 requests per second to one host. After two seconds without a request to that host, 10
 may go out at the same moment, which race condition tests need; the next ones wait for their turn again. An admin can choose

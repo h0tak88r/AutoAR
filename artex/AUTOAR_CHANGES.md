@@ -125,10 +125,12 @@ upstream v0.7.2.
 - **Text checks behind the guard:** a Bash or shell call is no longer read for target hosts, since the guard decides on the
   connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request, which a
   hunt does not wait for and a retest does (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
-- **Deletions:** the recording proxy decides on each request that deletes (`traffic/deletes.go`); a hunt deletes what it made
-  itself and what an answer it recorded names as owned by a declared test account, by login or by user id
-  (`traffic/delete_owner.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording
-  is off, and to tools other than commands.
+- **Deletions:** the recording proxy decides on each request that deletes or ends something (`traffic/deletes.go`); a hunt
+  deletes what it made itself and what a declared test account owns, as far as its recorded answers show it
+  (`traffic/delete_owner.go`), and does not change what an answer shows to be a stranger's. The cases it was tried with are in
+  `traffic/deletes_corpus_test.go`. An account the operator declared stays declared when an agent saves it again
+  (`db/task_credentials.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the
+  guard or the recording is off, and to tools other than commands.
 - **Built-in rules:** seed v8 replaces the patterns of ten deny rules that matched words, and adds two (`db/autoar_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.
 - **Wording:** every page, note and error a person reads says "hunt" where upstream says "task". Code, addresses, API fields,
