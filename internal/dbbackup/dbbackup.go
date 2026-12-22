@@ -166,7 +166,7 @@ func (s *Service) root() string {
 }
 
 // huntFailed wraps a failure that concerns only the hunt engine's database.
-func huntFailed(err error) error { return fmt.Errorf("the hunt engine's database: %w", err) }
+func huntFailed(err error) error { return fmt.Errorf("Hunt's database: %w", err) }
 
 func (s *Service) now() time.Time {
 	if s.Now != nil {
@@ -189,7 +189,7 @@ func (s *Service) BackupNow(ctx context.Context) (Manifest, error) {
 	m.Hunt = h
 	switch {
 	case herr == nil && err != nil && h != nil:
-		return m, fmt.Errorf("%w (the hunt engine's database was backed up: %s)", err, h.Key)
+		return m, fmt.Errorf("%w (Hunt's database was backed up: %s)", err, h.Key)
 	case herr != nil && err == nil:
 		return m, fmt.Errorf("AutoAR's database was backed up (%s), but not %w", m.Key, huntFailed(herr))
 	case herr != nil:
@@ -441,7 +441,7 @@ func (s *Service) Restore(ctx context.Context, key string) error {
 			return huntFailed(s.HuntErr)
 		}
 		if s.Hunt == nil {
-			return fmt.Errorf("%q is a backup of the hunt engine's database: set %s to restore it", key, HuntDSNEnv)
+			return fmt.Errorf("%q is a backup of Hunt's database: set %s to restore it", key, HuntDSNEnv)
 		}
 		return s.Hunt.Restore(ctx, key)
 	}

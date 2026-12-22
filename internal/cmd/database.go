@@ -61,7 +61,7 @@ database is uploaded too, as its own file.`,
 		fmt.Printf("Uploaded to bucket %q: %s (%s, %d scans, %d findings)\n",
 			cfg.Bucket, m.Key, humanBytes(m.SizeBytes), m.Counts.Scans, m.Counts.Findings)
 		if m.Hunt != nil {
-			fmt.Printf("Hunt engine database: %s (%s)\n", m.Hunt.Key, humanBytes(m.Hunt.SizeBytes))
+			fmt.Printf("Hunt database: %s (%s)\n", m.Hunt.Key, humanBytes(m.Hunt.SizeBytes))
 		}
 		if n, err := svc.Retain(ctx, cfg.Keep); err != nil {
 			fmt.Printf("warning: retention failed: %v\n", err)
@@ -90,7 +90,7 @@ var dbBackupsCmd = &cobra.Command{
 		}
 		for _, m := range ms {
 			if m.Kind == dbbackup.KindHunt {
-				fmt.Printf("%s  %8s  hunt engine database  v%s  %s\n",
+				fmt.Printf("%s  %8s  hunt database  v%s  %s\n",
 					m.CreatedAt.Format("2006-01-02 15:04Z"), humanBytes(m.SizeBytes), m.Version, m.Key)
 				continue
 			}
