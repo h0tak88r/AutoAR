@@ -46,7 +46,78 @@ func (b *runBrowser) register() {
 func (b *runBrowser) unregister() {
 	runBrowsers.Lock()
 	defer runBrowsers.Unlock()
-	delete(runBrowsers.open, b.id)
+	if runBrowsers.open[b.id] == b {
+		delete(runBrowsers.open, b.id)
+	}
+}
+
+// runBrowserAsks notes that the run holder asks a person something, and reports whether
+// it is about a page: the run has just used its browser. Asking ends the run.
+func runBrowserAsks(holder string) bool {
+	runBrowsers.Lock()
+	defer runBrowsers.Unlock()
+	for _, b := range runBrowsers.open {
+		if b.holder == holder && b.waits.IsZero() && b.view.UsedRecentlyBy(holder) {
+			b.asked = true
+			return true
+		}
+	}
+	return false
+}
+
+// wait reports whether the browser stays open for a person, now that its run is over.
+func (b *runBrowser) wait() bool {
+	runBrowsers.Lock()
+	defer runBrowsers.Unlock()
+	if b.asked && b.waits.IsZero() {
+		b.waits = time.Now()
+		b.view.AgentDone(b.holder)
+	}
+	return b.asked
+}
+
+// waitingBrowsers are the ones that wait for an answer, the longest first.
+func waitingBrowsers() []*runBrowser {
+	runBrowsers.Lock()
+	defer runBrowsers.Unlock()
+	var out []*runBrowser
+	for _, b := range runBrowsers.open {
+		if !b.waits.IsZero() {
+			out = append(out, b)
+		}
+	}
+	slices.SortFunc(out, func(a, b *runBrowser) int { return a.waits.Compare(b.waits) })
+	return out
+}
+
+// dropWaitingBrowsers ends those of a hunt that is paused, over or deleted.
+func dropWaitingBrowsers(taskID string) {
+	for _, b := range waitingBrowsers() {
+		if strconv.FormatInt(b.owner.TaskID, 10) == taskID {
+			b.drop()
+		}
+	}
+}
+
+// goOn has b go on with the browser that waits for the answer its run now has, if there
+// is one. Who watches it goes on watching.
+func (b *runBrowser) goOn() bool {
+	for _, old := range waitingBrowsers() {
+		if old.holder != b.holder {
+			continue
+		}
+		old.mu.Lock()
+		p := old.proc
+		if p != nil {
+			p.idle.Stop()
+			b.id, b.created, b.view, b.endView, b.proc = old.id, old.created, old.view, old.endView, p
+			old.proc, old.endView = nil, func() {}
+			b.endWhenIdle(p)
+		}
+		old.mu.Unlock()
+		return p != nil
+	}
+	return false
 }
 
 // show connects the live view to the Chromium that Playwright has just started.

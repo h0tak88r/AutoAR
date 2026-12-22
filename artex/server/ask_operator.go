@@ -80,6 +80,9 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 				}
 				s.browser.NoteAsk(holder)
 			}
+			if holder, _ := browserRunHolder(ri, "worker"); runBrowserAsks(holder) {
+				text += fmt.Sprintf(" — its browser stays open for %.0f minutes: on the page Browser, Take over, then Hand back when done", browserIdleLimit.Minutes())
+			}
 			act := askOperatorActivity(text, att, targetDerivedHosts(q, goalTargets(t.Goal)))
 			node := ri.IntentID
 			act.NodeID = &node

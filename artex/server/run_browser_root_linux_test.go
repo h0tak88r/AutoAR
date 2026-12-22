@@ -120,7 +120,13 @@ func (r *realBrowsers) run(name string) (b *runBrowser, end func()) {
 	r.t.Helper()
 	task := r.newTask(r.t, db.TaskCreateOptions{Name: name})
 	id, _ := strconv.ParseInt(task.ID, 10, 64)
-	ri := agent.RunInfo{TaskID: id, IntentID: id * 10}
+	return r.worker(name, id)
+}
+
+// worker is another run of the same work when the hunt has had one.
+func (r *realBrowsers) worker(name string, task int64) (b *runBrowser, end func()) {
+	r.t.Helper()
+	ri := agent.RunInfo{TaskID: task, IntentID: task * 10}
 	ctx, cancel := context.WithCancel(agent.WithRunInfo(context.Background(), ri))
 	holder, label := browserRunHolder(ri, "worker")
 	row := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "playwright-mcp", Args: encodeJSON([]string{"--headless", "--browser", "chromium"})}
@@ -481,4 +487,39 @@ func TestRealBrowserOpenedAgainIsInViewAgain(t *testing.T) {
 		defer a.view.mu.Unlock()
 		return a.view.castSess == "" && len(a.view.subs) == 0
 	})
+}
+
+// An agent that asks a person to sign in finds the page as the person left it.
+func TestRealBrowserWaitsForTheAnswer(t *testing.T) {
+	r := newRealBrowsers(t)
+	a, end := r.run("Hunt A")
+	r.use(a, "navigate", `{"url":"`+realSite+`/sign-in"}`)
+	eventually(t, "the live view", a.view.Running)
+	if !runBrowserAsks(a.holder) {
+		t.Fatal("the question is not about the open page")
+	}
+	w := r.watch("mona", a.id)
+	end()
+	eventually(t, "the run is over", func() bool { return len(waitingBrowsers()) == 1 })
+	r.must("mona", "POST", "/api/browser/input?id="+a.id, clickField)
+	r.must("mona", "POST", "/api/browser/input?id="+a.id, typeText("7 7"))
+	eventually(t, "what mona typed", func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.typed == "7 7" })
+	r.must("mona", "POST", "/api/browser/control?id="+a.id, `{"action":"release"}`)
+	if out := r.use(a, "snapshot", `{}`); !strings.Contains(out, "this run is over") {
+		t.Errorf("the run that is over: %s", out)
+	}
+
+	again, end := r.worker("Hunt A", a.owner.TaskID)
+	if out := r.use(again, "snapshot", `{}`); !strings.Contains(out, "/sign-in") || !strings.Contains(out, "7 7") {
+		t.Errorf("the page after the answer: %s", out)
+	}
+	_ = a.Close()
+	eventually(t, "mona sees the agent at work", func() bool { _, st := w.seen(); return st.Running && st.Agent == again.label && !st.Operator })
+	end()
+	select {
+	case <-w.ended:
+	case <-time.After(15 * time.Second):
+		t.Error("the browser goes on after the second run")
+	}
+	eventually(t, "nothing is open", func() bool { return len(browserPlaces()) == 0 && runBrowserByID(a.id) == nil })
 }

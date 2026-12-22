@@ -284,6 +284,7 @@ func (e *Engine) SetKillSwitchConfig(dataDir string, priv ExecPrivilege) {
 }
 
 func (e *Engine) killLocalTask(taskID string) error {
+	dropWaitingBrowsers(taskID)
 	taskDir := ""
 	if e.killDataDir != "" && taskID != "" {
 		taskDir = filepath.Join(e.killDataDir, "tasks", taskID)

@@ -95,6 +95,8 @@ type runBrowser struct {
 	created           time.Time
 	view              *sharedBrowser
 	endView           context.CancelFunc
+	asked             bool      // its agent has asked a person something
+	waits             time.Time // since when it waits for the answer, its run being over
 
 	mu     sync.Mutex // one call at a time
 	proc   *browserProc
@@ -122,9 +124,11 @@ func newRunBrowser(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, hol
 	b.owner.Browser = true
 	b.priv = priv.forOwner(b.owner)
 	b.ctx, b.cancel = context.WithCancel(ctx)
-	var viewCtx context.Context
-	viewCtx, b.endView = context.WithCancel(context.WithoutCancel(ctx))
-	b.view = newSharedBrowser(viewCtx, sharedBrowserConfig{OfRun: true})
+	if !b.goOn() {
+		var viewCtx context.Context
+		viewCtx, b.endView = context.WithCancel(context.WithoutCancel(ctx))
+		b.view = newSharedBrowser(viewCtx, sharedBrowserConfig{OfRun: true})
+	}
 	b.register()
 	context.AfterFunc(b.ctx, func() { _ = b.Close() })
 	return b
@@ -275,6 +279,14 @@ func (b *runBrowser) running(ctx context.Context) (*browserProc, error) {
 		return b.proc, nil
 	}
 	places := browserPlaces()
+	if len(places) == cap(places) {
+		for _, old := range waitingBrowsers() {
+			if !old.view.held() {
+				old.drop()
+				break
+			}
+		}
+	}
 	wait := time.NewTimer(browserWaitLimit)
 	defer wait.Stop()
 	select {
@@ -290,6 +302,13 @@ func (b *runBrowser) running(ctx context.Context) (*browserProc, error) {
 		log.Printf("[browser] start for %s: %v", b.owner.ID(), err)
 		return nil, err
 	}
+	b.proc = p
+	b.endWhenIdle(p)
+	return p, nil
+}
+
+// endWhenIdle ends p when neither the agent nor a person has used it for a while.
+func (b *runBrowser) endWhenIdle(p *browserProc) {
 	p.idle = time.AfterFunc(browserIdleLimit, func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -302,9 +321,10 @@ func (b *runBrowser) running(ctx context.Context) (*browserProc, error) {
 		}
 		b.lost = fmt.Sprintf("was closed after %.0f minutes without a call", browserIdleLimit.Minutes())
 		b.stop()
+		if b.closed {
+			b.end()
+		}
 	})
-	b.proc = p
-	return p, nil
 }
 
 func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
@@ -453,16 +473,31 @@ func (b *runBrowser) stop() {
 	}
 }
 
-// Close ends the browser with its run.
+// Close ends the browser with its run. When the agent has asked a person something
+// about it, it stays open until the agent is back with the answer or nobody uses it.
 func (b *runBrowser) Close() error {
 	b.cancel() // a call that still runs returns
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closed = true
+	if b.proc == nil || !b.wait() {
+		b.end()
+	}
+	return nil
+}
+
+// drop ends a browser that waits.
+func (b *runBrowser) drop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.end()
+}
+
+// end ends the browser and its live view. The caller holds b.mu.
+func (b *runBrowser) end() {
 	b.stop()
 	b.unregister()
 	b.endView()
-	return nil
 }
 
 var _ io.Closer = (*runBrowser)(nil)
