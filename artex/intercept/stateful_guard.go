@@ -93,6 +93,7 @@ type mutationLease struct {
 	acquiredAt time.Time
 	lastBeat   time.Time
 	lastChange time.Time // last changing call; see hunt_leases.go
+	calls      []string  // the changing calls that run now, by changeKey
 }
 
 // StatefulTargetGuard enforces two per-(task, host) safety invariants on
@@ -251,7 +252,7 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" || intentID <= 0 {
 		return true, LeaseStatus{}
 	}
-	ok, _, st := g.acquire(ctx, taskID, []string{host}, intentID)
+	ok, _, st := g.acquire(ctx, taskID, []string{host}, intentID, "")
 	return ok, st
 }
 
@@ -261,12 +262,13 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 // and its LeaseStatus are returned. Already-held leases for intentID are left
 // intact.
 func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts []string, intentID int64) (bool, string, LeaseStatus) {
-	return g.acquire(context.Background(), taskID, hosts, intentID)
+	return g.acquire(context.Background(), taskID, hosts, intentID, "")
 }
 
-// acquire is AcquireMutationLeasesStatus for a run. One that has ended (ctx) gets
-// none: nobody would give them back.
-func (g *StatefulTargetGuard) acquire(ctx context.Context, taskID string, hosts []string, intentID int64) (bool, string, LeaseStatus) {
+// acquire is AcquireMutationLeasesStatus for the changing call named call, which
+// keeps the leases until callEnded; "" is for no call. A run that has ended (ctx)
+// gets none: nobody would give them back.
+func (g *StatefulTargetGuard) acquire(ctx context.Context, taskID string, hosts []string, intentID int64, call string) (bool, string, LeaseStatus) {
 	if g == nil || taskID == "" || intentID <= 0 || len(hosts) == 0 {
 		return true, "", LeaseStatus{}
 	}
@@ -297,6 +299,10 @@ func (g *StatefulTargetGuard) acquire(ctx context.Context, taskID string, hosts 
 	if ctx.Err() != nil {
 		return false, chosts[0], LeaseStatus{Host: chosts[0], TTLSeconds: int64(ttl / time.Second)}
 	}
+	var calls []string
+	if call != "" {
+		calls = []string{call}
+	}
 
 	var last LeaseStatus
 	for _, chost := range chosts {
@@ -304,6 +310,7 @@ func (g *StatefulTargetGuard) acquire(ctx context.Context, taskID string, hosts 
 		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 			if entry.intentID == intentID {
 				entry.lastBeat, entry.lastChange = now, now
+				entry.calls = append(entry.calls, calls...)
 				g.leases[key] = entry
 				last = buildLeaseStatus(chost, entry, now, ttl)
 				continue
@@ -325,6 +332,7 @@ func (g *StatefulTargetGuard) acquire(ctx context.Context, taskID string, hosts 
 			acquiredAt: now,
 			lastBeat:   now,
 			lastChange: now,
+			calls:      calls,
 		}
 		g.leases[key] = entry
 		last = buildLeaseStatus(chost, entry, now, ttl)
@@ -656,10 +664,10 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	hosts = lanes(hosts, actor.accounts.list())
-	acquired, conflictHost, st := g.acquire(ctx, actor.TaskID, hosts, actor.IntentID)
+	hosts, call := lanes(hosts, actor.accounts.list()), changeKey(toolName, input, renderedText)
+	acquired, conflictHost, st := g.acquire(ctx, actor.TaskID, hosts, actor.IntentID, call)
 	if !acquired && huntLeases.Load() {
-		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts, huntLeaseWait)
+		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts, call, huntLeaseWait)
 	}
 	if !acquired {
 		if st.HolderIntentID == 0 {
@@ -688,7 +696,7 @@ func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.Raw
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
 	if mutating {
-		g.changed(actor.TaskID, lanes(hosts, actor.accounts.list()), actor.IntentID) // the change ended now
+		g.callEnded(actor, changeKey(toolName, input, renderedText), true)
 	}
 	if mutating || len(hosts) == 0 {
 		return

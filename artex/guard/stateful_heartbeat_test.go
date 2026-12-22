@@ -86,3 +86,28 @@ func TestGuardPreToolUseEnforcesStatefulCheckWithoutInterceptor(t *testing.T) {
 		})
 	}
 }
+
+// A failed call gives the turn back at once, as far as it ran on after its last change.
+func TestGuardEndsTheTurnOfAFailedCall(t *testing.T) {
+	intercept.SetHuntLeases(true)
+	t.Cleanup(func() { intercept.SetHuntLeases(false) })
+	now := time.Date(2026, 11, 27, 22, 0, 0, 0, time.UTC)
+	sg := intercept.NewStatefulTargetGuard()
+	sg.SetClock(func() time.Time { return now })
+	sg.RecordBaseline("task-g", "api.lab.local")
+	g := New()
+	ctx := intercept.WithStatefulActor(intercept.WithStatefulGuard(t.Context(), sg), "task-g", 10)
+	ev := hook.Event{ToolName: "Bash", Input: json.RawMessage(`{"command":"curl -X POST https://api.lab.local/x -d a=1"}`)}
+	if res := g.preToolUse(ctx, ev); res.Decision == "block" {
+		t.Fatal(res.Message)
+	}
+	now = now.Add(time.Minute)
+	if ok, _ := sg.AcquireMutationLease("task-g", "api.lab.local", 20); ok {
+		t.Fatal("a running call lost its turn")
+	}
+	ev.IsError = true
+	g.postToolUse(ctx, ev)
+	if ok, by := sg.AcquireMutationLease("task-g", "api.lab.local", 20); !ok {
+		t.Errorf("a failed call keeps the turn of #%d", by)
+	}
+}

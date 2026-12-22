@@ -19,7 +19,8 @@ import (
 //     the account that made it, so workers with different accounts do not wait for
 //     each other,
 //   - requests that only sign in or only ask (GraphQL queries, searches) are free,
-//   - a holder that has changed nothing for a while makes room for the next one,
+//   - a holder that has changed nothing for a while makes room for the next one; a
+//     changing call that still runs keeps the turn, up to the lease's time limit,
 //   - a blocked call waits here for its turn instead of failing at once, which
 //     cost the worker several model calls.
 
@@ -43,7 +44,8 @@ func (l mutationLease) blocks(now time.Time, ttl time.Duration) bool {
 	if nonNegDuration(now.Sub(l.lastBeat)) >= ttl {
 		return false
 	}
-	return !huntLeases.Load() || nonNegDuration(now.Sub(l.lastChange)) < huntLeaseIdle
+	idle := nonNegDuration(now.Sub(l.lastChange))
+	return !huntLeases.Load() || idle < huntLeaseIdle || len(l.calls) > 0 && idle < ttl
 }
 
 // blocker returns the lease of another run that keeps intentID off lane. The lease of
@@ -156,7 +158,7 @@ func lanes(hosts, accounts []string) []string {
 // waitForLanes is WaitForMutationLease for a run that works with test accounts.
 func (g *StatefulTargetGuard) waitForLanes(ctx context.Context, a StatefulActor, host string, maxWait time.Duration) WaitLeaseResult {
 	began := time.Now()
-	ok, _, st := g.awaitLeases(ctx, a, lanes([]string{host}, a.accounts.list()), maxWait)
+	ok, _, st := g.awaitLeases(ctx, a, lanes([]string{host}, a.accounts.list()), "", maxWait)
 	return WaitLeaseResult{
 		Acquired:                ok,
 		Host:                    host,
@@ -168,19 +170,35 @@ func (g *StatefulTargetGuard) waitForLanes(ctx context.Context, a StatefulActor,
 	}
 }
 
-// changed notes that the holder of the leases named hosts has just changed something.
-func (g *StatefulTargetGuard) changed(taskID string, hosts []string, intentID int64) {
-	if g == nil {
-		return
-	}
+// changeKey names a tool call: its end has nothing else in common with its start.
+func changeKey(toolName string, input json.RawMessage, rendered string) string {
+	return toolName + "\x00" + string(input) + "\x00" + rendered
+}
+
+// callEnded ends the changing call named call on every lease that a holds for it.
+// changed is whether the time without a change starts now.
+func (g *StatefulTargetGuard) callEnded(a StatefulActor, call string, changed bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, h := range hosts {
-		key := canonicalGuardKey(taskID, h)
-		if l, ok := g.leases[key]; ok && l.intentID == intentID {
-			l.lastChange = g.clockNow()
-			g.leases[key] = l
+	for k, l := range g.leases {
+		i := slices.Index(l.calls, call)
+		if i < 0 || l.intentID != a.IntentID || !strings.HasPrefix(k, a.TaskID+"\x00") {
+			continue
 		}
+		l.calls = slices.Delete(slices.Clone(l.calls), i, i+1)
+		if changed {
+			l.lastChange = g.clockNow()
+		}
+		g.leases[k] = l
+	}
+}
+
+// EndStatefulCall ends a call that CheckStatefulTool let through and that failed, was
+// cancelled or was refused after that. It does nothing for a call that has ended.
+func EndStatefulCall(ctx context.Context, toolName string, input json.RawMessage, renderedText string) {
+	g := StatefulGuardFromContext(ctx)
+	if a, ok := StatefulActorFromContext(ctx); ok && g != nil {
+		g.callEnded(a, changeKey(toolName, input, renderedText), false)
 	}
 }
 
@@ -206,12 +224,12 @@ func (g *StatefulTargetGuard) targetsOf(taskID string, hosts []string) []string 
 }
 
 // awaitLeases waits for its turn on hosts and returns like acquire.
-func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, hosts []string, wait time.Duration) (bool, string, LeaseStatus) {
+func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, hosts []string, call string, wait time.Duration) (bool, string, LeaseStatus) {
 	end := time.Now().Add(wait)
 	tick := time.NewTicker(huntLeasePoll)
 	defer tick.Stop()
 	for {
-		ok, host, st := g.acquire(ctx, a.TaskID, hosts, a.IntentID)
+		ok, host, st := g.acquire(ctx, a.TaskID, hosts, a.IntentID, call)
 		if ok || time.Now().After(end) {
 			return ok, host, st
 		}

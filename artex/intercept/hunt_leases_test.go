@@ -71,8 +71,12 @@ func TestHuntLeaseEndsAfterTheLastChange(t *testing.T) {
 	}
 	step := func(d time.Duration) { now = now.Add(d); g.Heartbeat("1", 7) }
 	step(huntLeaseIdle - 5*time.Second)
-	g.changed("1", []string{"H."}, 7) // the end of a long call
-	g.changed("1", []string{"h"}, 8)  // not the holder
+	if ok, _, _ := g.acquire(t.Context(), "1", []string{"H."}, 7, "call"); !ok {
+		t.Fatal("no lease for its holder")
+	}
+	step(huntLeaseIdle - 5*time.Second)
+	g.callEnded(StatefulActor{TaskID: "1", IntentID: 7}, "call", true)
+	g.callEnded(StatefulActor{TaskID: "1", IntentID: 8}, "call", true) // not the holder
 	step(huntLeaseIdle - 5*time.Second)
 	if ok, by := g.AcquireMutationLease("1", "h", 8); ok || by != 7 {
 		t.Fatalf("taken over too soon after a change: %v %d", ok, by)
@@ -258,6 +262,48 @@ func TestHuntTurnsOfAnAccountMadeDuringTheRun(t *testing.T) {
 	}
 	if err := bash(first, change); err == nil || !strings.Contains(err.Error(), "as tomas@acme.test is held by intent #3") {
 		t.Errorf("a run changes an account it signed in to while another run holds it: %v", err)
+	}
+}
+
+// A changing call keeps the turn as long as it runs, up to the time limit of the
+// lease, and no longer, however it ends.
+func TestHuntTurnLastsAsLongAsTheCall(t *testing.T) {
+	huntMode(t)
+	loop := json.RawMessage(`{"command":"for i in $(seq 200); do curl -s -X POST http://shop.acme.test/api/cart -d q=$i; sleep 1; done"}`)
+	clear := json.RawMessage(`{"command":"curl -X POST http://shop.acme.test/api/cart/clear -d a=1"}`)
+	for name, c := range map[string]struct {
+		end  func(ctx context.Context, g *StatefulTargetGuard)
+		runs time.Duration
+		free bool
+	}{
+		"it still runs":           {nil, huntLeaseIdle + time.Second, false},
+		"it hangs":                {nil, DefaultStatefulLeaseTTL, true},
+		"it ended just now":       {func(ctx context.Context, _ *StatefulTargetGuard) { RecordStatefulReadOnly(ctx, "Bash", loop, "", "") }, time.Minute, false},
+		"it failed or was denied": {func(ctx context.Context, _ *StatefulTargetGuard) { EndStatefulCall(ctx, "Bash", loop, "") }, time.Minute, true},
+		"another call failed":     {func(ctx context.Context, _ *StatefulTargetGuard) { EndStatefulCall(ctx, "Bash", clear, "") }, time.Minute, false},
+		"its run ended":           {func(_ context.Context, g *StatefulTargetGuard) { g.ReleaseIntent("1", 7) }, time.Second, true},
+	} {
+		g := NewStatefulTargetGuard()
+		now := time.Unix(1_800_000_000, 0)
+		g.SetClock(func() time.Time { return now })
+		g.RecordBaseline("1", "shop.acme.test")
+		run := func(intent int64) context.Context {
+			return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), []string{"maya"}, nil)
+		}
+		worker := run(7)
+		if err := CheckStatefulTool(worker, "Bash", loop, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(c.runs)
+		g.Heartbeat("1", 7)
+		if c.end != nil {
+			c.end(worker, g)
+		}
+		short, cancel := context.WithTimeout(run(8), 20*time.Millisecond)
+		if err := CheckStatefulTool(short, "Bash", clear, "", ""); (err == nil) != c.free {
+			t.Errorf("%s: %v, want free=%v", name, err, c.free)
+		}
+		cancel()
 	}
 }
 

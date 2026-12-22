@@ -405,6 +405,7 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
+	intercept.EndStatefulCall(ctx, ev.ToolName, ev.Input, "")
 	if ev.ToolName != "Bash" {
 		return hook.Result{}
 	}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -64,7 +65,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			emit(r)
 		}
 	}
-	toolNames := map[string]string{} // tool_use id -> name, to label results
+	toolNames := map[string]string{}           // tool_use id -> name, to label results
+	toolInputs := map[string]json.RawMessage{} // tool_use id -> input, until its result
 
 	var tbuf strings.Builder
 	var tkind string
@@ -114,6 +116,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			intercept.TouchStatefulHeartbeat(ctx)
 			flush()
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
+			toolInputs[ev.ToolUse.ID] = ev.ToolUse.Input
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
@@ -127,6 +130,10 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				continue
 			}
 			intercept.TouchStatefulHeartbeat(ctx)
+			if ev.ToolResult.IsError { // refused after the hooks let it through: no other hook runs then
+				intercept.EndStatefulCall(ctx, toolNames[ev.ToolResult.ToolUseID], toolInputs[ev.ToolResult.ToolUseID], "")
+			}
+			delete(toolInputs, ev.ToolResult.ToolUseID)
 			flush()
 			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
