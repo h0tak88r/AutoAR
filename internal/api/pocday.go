@@ -150,7 +150,9 @@ func pocdayQueueSnapshot() (current string, queued []string) {
 }
 
 func pocdayWorker() {
-	// Only a panic out of the loop needs this (see fvWorker).
+	// Only a panic out of the loop needs this: on a normal exit the flag is
+	// already off, and clearing it again could disown a worker an enqueue
+	// started in between (two workers would then run at once).
 	exited := false
 	defer func() {
 		if !exited {

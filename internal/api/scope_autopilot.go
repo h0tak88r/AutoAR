@@ -276,7 +276,7 @@ func apEnqueue(ev autopilotEvent) {
 }
 
 func apWorker() {
-	// Only a panic out of the loop needs this (see fvWorker).
+	// Only a panic out of the loop needs this (see pocdayWorker).
 	exited := false
 	defer func() {
 		if !exited {
