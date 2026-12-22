@@ -658,7 +658,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
 	// HTTP tools do, instead of the recording proxy that has no destination check.
 	m.enrich.SetSandboxPolicy(func(ctx context.Context) *sandbox.EgressPolicy {
-		if !agent.SandboxRequired() {
+		if !agent.EgressEnforced() {
 			return nil
 		}
 		return agent.SandboxEgressPolicy(ctx)

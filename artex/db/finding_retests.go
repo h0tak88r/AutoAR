@@ -297,3 +297,15 @@ func (d *DB) RecoverFindingRetests() error {
 	_, err := d.Exec(`UPDATE finding_retests SET status='stopped', error='Server restarted; the retest was interrupted, please start it again', finished_at=now() WHERE status IN ('pending','running')`)
 	return err
 }
+
+// RetestSourceTask is the task whose finding the conversation retests, or 0 for
+// any other conversation.
+func (d *DB) RetestSourceTask(conversationID int64) (int64, error) {
+	var id int64
+	err := d.QueryRow(`SELECT COALESCE(f.task_id,0) FROM finding_retests r JOIN findings f ON f.id=r.finding_id
+WHERE r.conversation_id=$1 ORDER BY r.id DESC LIMIT 1`, conversationID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
+}

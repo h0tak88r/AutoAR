@@ -27,6 +27,8 @@ const (
 	envExecUID  = "ARTEX_EXEC_UID"
 	envExecGID  = "ARTEX_EXEC_GID"
 	envExecHome = "ARTEX_EXEC_HOME"
+	// envExecNetGID is the group of the run under the scope guard (ExecPrivilege.NetGID).
+	envExecNetGID = "ARTEX_EXEC_NET_GID"
 )
 
 // execHomeDir is the executor's home under the data directory. The server's HOME
@@ -48,7 +50,8 @@ func applyExecCredential(c *exec.Cmd, p ExecPrivilege) {
 	if c.SysProcAttr == nil {
 		c.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	c.SysProcAttr.Credential = &syscall.Credential{Uid: p.UID, Gid: p.GID, Groups: []uint32{p.GID}}
+	gid, groups := p.groups()
+	c.SysProcAttr.Credential = &syscall.Credential{Uid: p.UID, Gid: gid, Groups: groups}
 	if home := execHomeEnv(); home != nil {
 		if c.Env == nil {
 			c.Env = os.Environ()
@@ -749,13 +752,20 @@ func runBashShim(argv []string) {
 	if err != nil {
 		shimFail(err)
 	}
-	if err := enterExecutor(uid, gid); err != nil {
+	groups := []int{gid}
+	if v := os.Getenv(envExecNetGID); v != "" {
+		if gid, err = strconv.Atoi(v); err != nil || gid <= 0 {
+			shimFail(fmt.Errorf("bad %s", envExecNetGID))
+		}
+		groups = []int{gid, groups[0]}
+	}
+	if err := enterExecutor(uid, gid, groups); err != nil {
 		shimFail(err)
 	}
 	shimExec(os.Getenv(envExecBash), argv)
 }
 
-// enterExecutor drops to uid and gid. When this call performs the switch (not in a
+// enterExecutor drops to uid, gid and the supplementary groups. When this call performs the switch (not in a
 // nested shell already running as the executor, whose environment the agent may
 // have set), the environment is first rebuilt from the allowlist (execenv_unix.go)
 // and HOME and XDG_CACHE_HOME move to the executor's home.
@@ -764,7 +774,7 @@ func runBashShim(argv []string) {
 // so the same thread goes on to exec the target and the flag is inherited by it and
 // everything it forks. Custom tools take SysProcAttr.Credential in the server and do
 // not pass through this shim, so the flag is a known gap there.
-func enterExecutor(uid, gid int) error {
+func enterExecutor(uid, gid int, groups []int) error {
 	if err := setNoNewPrivsFn(); err != nil {
 		return fmt.Errorf("no_new_privs must be set before the executor identity is applied: %w", err)
 	}
@@ -779,17 +789,24 @@ func enterExecutor(uid, gid int) error {
 			}
 		}
 	}
-	return dropTo(uid, gid)
+	return dropTo(uid, gid, groups)
 }
 
-// runDropShim handles: <uid> <gid> -- <command> <args...>.
+// runDropShim handles: <uid> <gid>[,<group>] -- <command> <args...>.
 func runDropShim(args []string) {
 	runtime.LockOSThread() // same reason as runBashShim: the flag is per thread
 	if len(args) < 3 || args[2] != "--" {
 		shimFail(errors.New("drop shim needs <uid> <gid> -- <command> [args]"))
 	}
 	uid, errU := strconv.Atoi(args[0])
-	gid, errG := strconv.Atoi(args[1])
+	var groups []int
+	var errG error
+	for s := range strings.SplitSeq(args[1], ",") {
+		g, err := strconv.Atoi(s)
+		errG = errors.Join(errG, err)
+		groups = append(groups, g)
+	}
+	gid := groups[0]
 	if errU != nil || errG != nil || len(args) < 4 {
 		shimFail(errors.New("drop shim: malformed identity or command"))
 	}
@@ -802,7 +819,7 @@ func runDropShim(args []string) {
 		}
 		target = resolved
 	}
-	if err := enterExecutor(uid, gid); err != nil {
+	if err := enterExecutor(uid, gid, groups); err != nil {
 		shimFail(err)
 	}
 	shimExec(target, args[3:])
@@ -820,14 +837,14 @@ func execIDsFromEnv() (int, int, error) {
 // dropTo switches the calling process to uid and gid, for good: the supplementary
 // groups, gid and uid all change, and the result is checked. A process already
 // running as the executor (a nested bash) passes straight through.
-func dropTo(uid, gid int) error {
+func dropTo(uid, gid int, groups []int) error {
 	if os.Getuid() == uid && os.Getgid() == gid {
 		return nil
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("cannot switch to uid %d: the process is not root", uid)
 	}
-	if err := syscall.Setgroups([]int{gid}); err != nil {
+	if err := syscall.Setgroups(groups); err != nil {
 		return fmt.Errorf("setgroups: %w", err)
 	}
 	if err := syscall.Setgid(gid); err != nil {

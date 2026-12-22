@@ -17,8 +17,11 @@ const noiseProfileHeader = "[Noise profile: "
 // noiseProfileBlock returns the low-and-slow guidance for the current noise
 // profile (the noise_profile setting, else ARTEX_NOISE_PROFILE), or "" when the
 // profile is off. It is read at each prompt build, so a changed setting shows in
-// the next prompt. The text is code-owned and carries no target data.
-func noiseProfileBlock() string { return renderNoiseProfile(egress.CurrentProfile()) }
+// the next prompt. The rules of the scope guard follow it when that is on. The
+// text is code-owned and carries no target data.
+func noiseProfileBlock() string {
+	return renderNoiseProfile(egress.CurrentProfile()) + networkGuardBlock()
+}
 
 // renderNoiseProfile renders the block for one profile. It is pure: tests cover
 // every profile without touching the environment.

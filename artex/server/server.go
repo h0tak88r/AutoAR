@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -67,10 +68,12 @@ type Server struct {
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
-	execPriv      ExecPrivilege // identity agent processes run under; zero keeps the server's own
-	isolation     IsolationStatus
-	sandboxMode   string
-	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
+	scopeGuard        *scopeguard.Guard // keeps agent processes in scope; nil when it is off or not up
+	scopeGuardProblem string            // why no hunt may start: the guard is on and not up
+	execPriv          ExecPrivilege     // identity agent processes run under; zero keeps the server's own
+	isolation         IsolationStatus
+	sandboxMode       string
+	sandboxClient     SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
@@ -240,6 +243,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	s.startScopeGuard()
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,

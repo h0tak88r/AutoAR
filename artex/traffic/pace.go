@@ -51,8 +51,30 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
 	}
+	if s.t != nil {
+		if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
+			guardRequest(f, gate)
+			return
+		}
+	}
 	if _, marked := s.paced.Load(id); marked {
 		pace(f)
+	}
+}
+
+// guardRequest asks the gate of a scope guard connection. The guard decided on
+// the CONNECT itself before it opened the connection.
+func guardRequest(f *mproxy.Flow, gate RequestGate) {
+	if f.Request.Method == http.MethodConnect {
+		return
+	}
+	ctx := context.Background()
+	if raw := f.Request.Raw(); raw != nil {
+		ctx = raw.Context()
+	}
+	if status, text := gate(ctx, f.Request.URL); status != 0 {
+		f.Response = &mproxy.Response{StatusCode: status, Body: []byte(text + "\n"),
+			Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
 	}
 }
 

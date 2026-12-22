@@ -58,8 +58,12 @@ func LogSandboxOffBanner() {
 }
 
 // checkSandboxReady verifies artex-runner is reachable and connected to Docker
-// before starting a task in ARTEX_SANDBOX=required mode.
+// before starting a task in ARTEX_SANDBOX=required mode, and that the scope guard
+// is up where it is needed.
 func (s *Server) checkSandboxReady(ctx context.Context) error {
+	if s.scopeGuardProblem != "" {
+		return errors.New("cannot start task: " + s.scopeGuardProblem)
+	}
 	if s.sandboxMode != sandbox.ModeRequired {
 		return nil
 	}
@@ -150,20 +154,31 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	return info
 }
 
+// taskRules are the rules of a task, the global block rules included.
+type taskRules struct{ allow, block []db.AssetInterceptRule }
+
 // taskSandboxRunInfoChecked is taskSandboxRunInfo plus the read errors it met.
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
 func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	info, _, err := readTaskScope(pg, dataDir, taskID, true)
+	return info, err
+}
+
+// readTaskScope reads the scope of a task and its block and allow rules. With
+// openAllowed an allow rule opens its host like an approved scope row does.
+func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.SandboxRunInfo, taskRules, error) {
+	var rules taskRules
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
 	}
 	if pg == nil {
-		return info, errors.New("no database")
+		return info, rules, errors.New("no database")
 	}
 	tid, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || tid <= 0 {
-		return info, fmt.Errorf("invalid task id %q", taskID)
+		return info, rules, fmt.Errorf("invalid task id %q", taskID)
 	}
 	var errs []error
 	seenDom := map[string]bool{}
@@ -268,8 +283,9 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	// Read both actions in one query so a concurrent edit cannot split the
 	// task's allow and block decisions across two different snapshots.
 	if block, allow, err := pg.Assets().TaskInterceptRulesSplit(tid); err == nil {
+		rules.allow, rules.block = allow, block
 		for _, r := range allow {
-			if !r.Enabled {
+			if !r.Enabled || !openAllowed {
 				continue
 			}
 			switch r.Kind {
@@ -288,8 +304,9 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	// Global asset rules are blocks by definition. Task-level block rules must
 	// reach the same egress policy as the target gate; otherwise worker sockets
 	// can bypass an operator's deny rule (#802).
-	if rules, err := pg.ListAssetInterceptRules(); err == nil {
-		for _, r := range rules {
+	if global, err := pg.ListAssetInterceptRules(); err == nil {
+		rules.block = append(rules.block[:len(rules.block):len(rules.block)], global...)
+		for _, r := range global {
 			addDeny(r)
 		}
 	} else {
@@ -302,7 +319,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
 	}
-	if ignoredDenyKinds > 0 {
+	if ignoredDenyKinds > 0 && openAllowed {
 		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
 	}
 	sort.Slice(info.DenyRules, func(i, j int) bool {
@@ -311,7 +328,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		}
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
-	return info, errors.Join(errs...)
+	return info, rules, errors.Join(errs...)
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task

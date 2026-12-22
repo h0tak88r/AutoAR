@@ -100,9 +100,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					continue // neither directly visible nor referenced by a visible skill
 				}
 				// The browser MCP drives the shared browser the operator can watch and
-				// take over, instead of a private headless one (sharedbrowser.go).
+				// take over, instead of a private headless one (sharedbrowser.go). The
+				// scope guard needs a browser per run: a shared one has no scope of its own.
 				dial, shared := m, false
-				if browser != nil && isSharedBrowserMCP(m) {
+				if browser != nil && isSharedBrowserMCP(m) && !agent.NetworkGuarded() {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue
@@ -422,7 +423,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 						attached = true
 					}
 				} else {
-					out = append(out, actool.ShellSessionTools()...)
+					for _, t := range actool.ShellSessionTools() {
+						out = append(out, agent.WithRefusals(t))
+					}
 					attached = true
 				}
 				if attached {

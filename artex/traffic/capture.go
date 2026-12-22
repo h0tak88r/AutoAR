@@ -80,6 +80,9 @@ type upstreamRoute struct {
 	// taskID is the sandbox task a chained connection records for; "" for
 	// panel traffic and for markers without attribution.
 	taskID string
+	// admit, set for a connection of the scope guard (PinTask), decides on every
+	// request the connection carries. None of them is tunneled unread.
+	admit RequestGate
 }
 
 // connKey is the form of a client address shared by the proxy's view of a
@@ -227,6 +230,18 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 	return ok && r.(*upstreamRoute).chained
 }
 
+// requestGate returns the gate of a scope guard connection, or nil.
+func (t *Traffic) requestGate(c *mproxy.ClientConn) RequestGate {
+	if c == nil {
+		return nil
+	}
+	r, ok := t.routes.Load(c.Id)
+	if !ok {
+		return nil
+	}
+	return r.(*upstreamRoute).admit
+}
+
 // rememberFlowTask captures the task id of a chained connection while its route
 // is still registered: a client can disconnect after the response is buffered
 // and connClosed then deletes the route, before the exchange is recorded.
@@ -301,6 +316,28 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 // release ends the pin and closes the tunnels it still has on the leg; the
 // caller runs it before it closes the connection.
 func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, dial PinDial) (release func(), err error) {
+	return t.pin(ctx, local, dial, &upstreamRoute{})
+}
+
+// RequestGate decides on one request: status 0 sends it, any other status is
+// the answer the client gets instead, with text as its body.
+type RequestGate = func(ctx context.Context, u *url.URL) (status int, text string)
+
+// PinTask is PinUpstream for a connection the scope guard opened for a process
+// of an agent: its exchanges are recorded for taskID, and gate decides on every
+// request it carries, since the host a request names can differ from the one
+// the connection was opened for. The gate also keeps the rate.
+func (t *Traffic) PinTask(ctx context.Context, local net.Addr, taskID string, dial PinDial, gate RequestGate) (release func(), err error) {
+	if gate == nil {
+		return nil, errors.New("pin task: no request check")
+	}
+	if !validCaptureTaskID(taskID) {
+		taskID = ""
+	}
+	return t.pin(ctx, local, dial, &upstreamRoute{chained: true, taskID: taskID, admit: gate})
+}
+
+func (t *Traffic) pin(ctx context.Context, local net.Addr, dial PinDial, route *upstreamRoute) (release func(), err error) {
 	if local == nil || dial == nil {
 		return nil, errors.New("pin upstream: no connection or no dialer")
 	}
@@ -309,7 +346,7 @@ func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, dial PinDial)
 		return nil, err
 	}
 	ticket := rand.Text()
-	route := &upstreamRoute{leg: &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr}}
+	route.leg = &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr}
 	key := connKey(local.String())
 	pinCtx, cancel := context.WithCancel(context.Background())
 	t.pinTickets.Store(ticket, &upstreamPin{dial: dial, ctx: pinCtx})
@@ -444,6 +481,11 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+// OpenUpstream opens addr the way the recording proxy leaves this host.
+func (t *Traffic) OpenUpstream(ctx context.Context, network, addr string) (net.Conn, error) {
+	return t.openUpstream(ctx, network, addr)
 }
 
 // openUpstream opens addr the way the recording proxy leaves this host:

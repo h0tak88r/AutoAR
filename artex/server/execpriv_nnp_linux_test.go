@@ -44,7 +44,7 @@ func TestEnterExecutorFailsClosedWithoutNoNewPrivs(t *testing.T) {
 	old := setNoNewPrivsFn
 	setNoNewPrivsFn = func() error { return errors.New("prctl refused") }
 	t.Cleanup(func() { setNoNewPrivsFn = old })
-	err := enterExecutor(DefaultExecUID, DefaultExecGID)
+	err := enterExecutor(DefaultExecUID, DefaultExecGID, []int{DefaultExecGID})
 	if err == nil || !strings.Contains(err.Error(), "no_new_privs") {
 		t.Fatalf("enterExecutor = %v, want a no_new_privs failure", err)
 	}
