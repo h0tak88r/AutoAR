@@ -749,6 +749,7 @@ func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 		"missing":       claudeAnswers("", `[{"name":"scan","arguments":{}}]`),
 		"extra field":   claudeAnswers("", `[{"name":"scan","arguments":{"host":"a","x":1}}]`),
 		"not accepted":  outOfTurns(claudeUses("", brain.StructuredOutput, `{"tool_calls":[{"arguments":{}}]}`)),
+		"native call":   outOfTurns(claudeUses("", "scan", `{"arguments":{"host":"example.com"}}`)),
 		"native markup": claudeSays("ok\n<function_calls>\n<invoke name=\"scan\">"),
 		"old markup":    claudeSays("ok\n<tool_calls>\n[{\"name\":\"note\",\"arguments\":{}}]\n</tool_calls>"),
 		"copied format": claudeSays(`{"role":"assistant","content":"hi","tool_calls":[{"name":"note","arguments":{}}]}`),
@@ -1010,8 +1011,10 @@ func TestClaudeReplyShapes(t *testing.T) {
 		"text next to the call": {claudeUses("Looking.", brain.StructuredOutput, `{"content":"","tool_calls":[{"name":"note","arguments":{}}]}`), "Looking.", []string{"note {}"}},
 		"one call per tool": {claudeUses("", brain.StructuredOutput, `{"content":"a","tool_calls":[{"name":"note","arguments":{"n":1}}]}`,
 			`{"content":"","tool_calls":[{"name":"note","arguments":{"n":2}}]}`), "a", []string{`note {"n":1}`, `note {"n":2}`}},
-		"list as a string":    {claudeAnswers("", `"[{\"name\":\"note\",\"arguments\":{}}]"`), "", []string{"note {}"}},
-		"the tool's own name": {outOfTurns(claudeUses("", "scan", `{"host":"example.com"}`)), "", []string{`scan {"host":"example.com"}`}},
+		"list as a string": {claudeAnswers("", `"[{\"name\":\"note\",\"arguments\":{}}]"`), "", []string{"note {}"}},
+		"own name only":    {outOfTurns(claudeUses("", "scan", `{"host":"example.com"}`)), "", []string{`scan {"host":"example.com"}`}},
+		"own name as well": {claudeEvents("{}", "tool_use", obj{"type": "tool_use", "name": "note", "input": obj{"arguments": "{}"}},
+			obj{"type": "tool_use", "name": brain.StructuredOutput, "input": json.RawMessage(`{"content":"","tool_calls":[{"name":"note","arguments":{}}]}`)}), "", []string{"note {}"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, nil)
