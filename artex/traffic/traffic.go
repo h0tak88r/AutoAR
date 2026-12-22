@@ -251,6 +251,8 @@ type Traffic struct {
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
 	fts bool
+	// routeLogs is what each hunt sent to which route so far (autoar_routes.go).
+	routeLogs routeLogs
 	// ftsq writes the full-text index off the request path (fts_queue.go). Nil
 	// when fts is off, and on a zero value, where recording indexes inline.
 	ftsq *ftsQueue

@@ -23,7 +23,7 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 		"record_coverage",
 		"Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
 		recordCoverageSchema(),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.coverageDisabled {
 				return actool.Errorf("record_coverage is disabled: the coverage feature is off for this task"), nil
 			}
@@ -37,6 +37,10 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			e := raw.CoverageEntry
 			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
 			e.Worker, e.IntentID = t.worker, t.ownerNode
+			e.Methods, e.Missing, e.Accounts = "", "", 0
+			if err := oneRoute(e.Surface); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			exhaustClaim := isRouteDiscoveryRiskArea(e.RiskArea) && (e.Outcome == db.OutcomeNoIssueFound || e.Outcome == db.OutcomeRuledOut)
 			if raw.DiscoveryArtifact != nil || exhaustClaim {
 				if raw.DiscoveryArtifact == nil {
@@ -52,8 +56,12 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 					return actool.Errorf(ferr.Error()), nil
 				}
 			}
+			e, short := judgeCoverage(e, t.huntRoutes(ctx))
 			if err := t.as.RecordCoverage(t.taskID, e); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if short != "" {
+				return actool.Text("recorded as needs_follow_up, not as clean: " + short + " Send what is missing if your intent and the rules allow it, then record this again."), nil
 			}
 			gaps := db.BuildCoverageLedger([]db.CoverageEntry{e}, nil, db.CoverageCompleteness{}).Gaps
 			if len(gaps) > 0 {
@@ -122,7 +130,9 @@ func (t *ToolSet) coverageLedgerBlock(wrapup bool, env dataEnvelope) string {
 	if t.coverageDisabled || t.as == nil || t.taskID <= 0 {
 		return ""
 	}
-	frontierBlock := t.coverageFrontierBlock(wrapup, env)
+	routes := t.huntRoutes(context.Background())
+	t.recheckCoverage(routes)
+	frontierBlock := t.routesBlock(routes, env) + t.coverageFrontierBlock(wrapup, env)
 	if !wrapup { // a normal round shows nothing without entries: skip the full load
 		if n, err := t.as.CoverageEntryCount(t.taskID); err != nil || n == 0 {
 			return frontierBlock
