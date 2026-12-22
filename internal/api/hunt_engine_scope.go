@@ -119,15 +119,33 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		seen[k] = true
 		*list = append(*list, a)
 	}
+	var out []db.ProgramScopeAsset
 	for _, plat := range id.platforms {
-		out, err := db.ListProgramOutOfScopeAssets(plat, id.Handle)
+		list, err := db.ListProgramOutOfScopeAssets(plat, id.Handle)
 		if err != nil {
 			return nil, err
 		}
-		for _, a := range out {
-			add(&p.Out, seenOut, a)
-			p.Name, p.URL = firstNonEmptyStr(p.Name, a.ProgramName), firstNonEmptyStr(p.URL, a.ProgramURL)
+		out = append(out, list...)
+	}
+	// The catalog knows hosts only: a page that a program excludes is there as its
+	// whole host, and so it is in the inventory's copy of the catalog ("manual:h1").
+	pageKey := func(source string, a db.ProgramScopeAsset) string {
+		own, _, _ := strings.Cut(strings.ToLower(source), ":")
+		a.InScope = true
+		return own + " " + db.ProgramScopeAssetKey(a)
+	}
+	pageOf := map[string]bool{}
+	for _, a := range out {
+		if _, path, _, _ := huntAssetHost(a.Asset); path != "" && huntAssetIsWeb(a) {
+			pageOf[pageKey(a.Platform, a)] = true
 		}
+	}
+	for _, a := range out {
+		if strings.Contains(a.Platform, ":") && pageOf[pageKey(a.Platform, a)] {
+			continue
+		}
+		add(&p.Out, seenOut, a)
+		p.Name, p.URL = firstNonEmptyStr(p.Name, a.ProgramName), firstNonEmptyStr(p.URL, a.ProgramURL)
 	}
 	rows, err := db.CatalogProgramsNamed(id.Handle)
 	if err != nil {
@@ -149,7 +167,7 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 			a := db.ProgramScopeAsset{Platform: plat, Handle: r.Handle, Asset: d.Domain, AssetType: "url", TypeClass: db.ProgramAssetWeb, InScope: d.InScope}
 			if d.InScope {
 				catalogIn = append(catalogIn, a)
-			} else {
+			} else if !pageOf[pageKey(r.Source, a)] {
 				add(&p.Out, seenOut, a)
 			}
 		}

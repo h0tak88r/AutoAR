@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -198,7 +199,8 @@ func programAssetKey(asset string) string {
 // normalization as scanner/scope.CatalogEntries, so a live URL/path and its
 // backfilled catalog host share one row. Every non-web class keeps its raw
 // (trimmed, lowercased) identity: source repositories, mobile packages and
-// other asset types must never be reinterpreted as URLs.
+// other asset types must never be reinterpreted as URLs. An excluded page keeps
+// its path ("www.acme.com/contact"): it excludes that page, not the site around it.
 func ProgramScopeAssetKey(a ProgramScopeAsset) string {
 	raw := programAssetKey(a.Asset)
 	if NormalizeProgramAssetType(a.AssetType) != ProgramAssetWeb || midLabelWildcard(a.Asset) {
@@ -213,7 +215,27 @@ func ProgramScopeAssetKey(a ProgramScopeAsset) string {
 		// safely equate them with a host-form catalog entry.
 		return raw
 	}
+	if !a.InScope {
+		return entries[0].Domain + scopeAssetPath(a.Asset)
+	}
 	return entries[0].Domain
+}
+
+// scopeAssetPath is the page a scope address names, "" for a whole host.
+func scopeAssetPath(asset string) string {
+	s := strings.ToLower(strings.TrimSpace(asset))
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	i := strings.IndexAny(s, "/?#")
+	if i < 0 {
+		return ""
+	}
+	path := strings.TrimRight(s[i:], "/*")
+	if path != "" && path[0] != '/' {
+		path = "/" + path
+	}
+	return path
 }
 
 func programAssetIdentity(a ProgramScopeAsset) string {
@@ -783,6 +805,20 @@ func BackfillProgramScopeAssets() (int, error) {
 		name, url string
 	}
 	metadata := map[string]programMetadata{}
+	// The catalog knows hosts only: a page a program excludes is there as its whole
+	// host. The inventory has the page, so that host is not copied into it.
+	pageOf := map[string]bool{}
+	if err := c.query(`SELECT platform, handle, asset_key FROM program_scope_assets WHERE in_scope = 0 AND type_class = 'web' AND asset_key LIKE '%/%'`, func(r rowScanner) error {
+		var platform, handle, key string
+		if err := r.Scan(&platform, &handle, &key); err != nil {
+			return err
+		}
+		host, _, _ := strings.Cut(key, "/")
+		pageOf[platform+"|"+handle+"|"+host] = true
+		return nil
+	}); err != nil {
+		return 0, err
+	}
 	if err := c.query(`SELECT program_key, assets, updated_at FROM program_asset_snapshots`, func(r rowScanner) error {
 		var key, raw string
 		var updated int64
@@ -827,6 +863,10 @@ func BackfillProgramScopeAssets() (int, error) {
 		// sync mark these operator-maintained assets removed.
 		metadata[platform+"|"+strings.ToLower(strings.TrimSpace(handle))] = programMetadata{name: company, url: programURL}
 		if !domain.Valid || strings.TrimSpace(domain.String) == "" {
+			return nil
+		}
+		own, _, _ := strings.Cut(platform, ":") // "manual:h1" is the catalog's copy of "manual"
+		if !truthy(inScope) && pageOf[own+"|"+strings.ToLower(strings.TrimSpace(handle))+"|"+strings.ToLower(strings.TrimSpace(domain.String))] {
 			return nil
 		}
 		rawType := "URL"
@@ -947,14 +987,15 @@ func midLabelPatternRE(key string) *regexp.Regexp {
 
 // ProgramScopeAssetsCoveringHost returns the present web inventory rows that
 // cover host: the exact host or a "*.parent" wildcard (a wildcard does not
-// cover its own apex, as in the catalog). Out-of-scope rows are included.
+// cover its own apex, as in the catalog). Out-of-scope rows are included, with
+// those that exclude only a page of the host.
 func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 	h := NormalizeCatalogHost(host)
 	if h == "" {
 		return nil, nil
 	}
 	labels := strings.Split(h, ".")
-	keys := []any{h}
+	keys := []string{h}
 	for i := 1; i+2 <= len(labels); i++ {
 		keys = append(keys, "*."+strings.Join(labels[i:], "."))
 	}
@@ -962,17 +1003,26 @@ func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 	if err != nil {
 		return nil, err
 	}
+	var args []any
+	for _, k := range keys {
+		args = append(args, k)
+	}
+	for _, k := range keys {
+		args = append(args, k+"/%")
+	}
 	var out []ProgramScopeAsset
-	err = c.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
-		WHERE present = 1 AND type_class = 'web' AND asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)
+	err = c.query(`SELECT `+programScopeAssetCols+`, asset_key FROM program_scope_assets
+		WHERE present = 1 AND type_class = 'web' AND (asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)
+		OR (in_scope = 0 AND (asset_key LIKE ?`+strings.Repeat(" OR asset_key LIKE ?", len(keys)-1)+`)))
 		ORDER BY platform, handle LIMIT 200`,
 		func(r rowScanner) error {
-			a, err := scanProgramScopeAsset(r)
-			if err == nil {
+			var key string
+			a, err := scanProgramScopeAssetWith(r, &key)
+			if err == nil && slices.ContainsFunc(keys, func(k string) bool { return key == k || strings.HasPrefix(key, k+"/") }) {
 				out = append(out, a)
 			}
 			return err
-		}, keys...)
+		}, args...)
 	if err != nil {
 		return out, err
 	}

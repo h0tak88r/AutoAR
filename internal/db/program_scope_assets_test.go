@@ -67,7 +67,17 @@ func TestProgramScopeAssetKeyCanonicalizesOnlyWebAssets(t *testing.T) {
 	}{
 		{
 			name:  "URL with scheme port and path uses catalog host key",
-			asset: ProgramScopeAsset{Asset: "HTTPS://API.Acme.com:8443/v1/status", AssetType: "URL"},
+			asset: ProgramScopeAsset{Asset: "HTTPS://API.Acme.com:8443/v1/status", AssetType: "URL", InScope: true},
+			want:  "api.acme.com",
+		},
+		{
+			name:  "excluded page keeps its path",
+			asset: ProgramScopeAsset{Asset: "HTTPS://API.Acme.com:8443/v1/status/*", AssetType: "URL"},
+			want:  "api.acme.com/v1/status",
+		},
+		{
+			name:  "excluded host with a slash is the host",
+			asset: ProgramScopeAsset{Asset: "https://api.acme.com/*", AssetType: "URL"},
 			want:  "api.acme.com",
 		},
 		{

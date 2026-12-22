@@ -469,13 +469,12 @@ func platformProgramScopeAssets(platform string, buffered []bbscope.ProgramData,
 					continue
 				}
 				observed := program
-				observed.Asset, observed.AssetType = asset, strings.TrimSpace(element.Category)
+				observed.Asset, observed.AssetType, observed.InScope = asset, strings.TrimSpace(element.Category), inScope
 				observed.TypeClass = db.NormalizeProgramAssetType(observed.AssetType)
 				key := strings.ToLower(handle) + "\x00" + db.ProgramScopeAssetKey(observed)
 				cur, ok := byKey[key]
 				if !ok {
 					cur = observed
-					cur.InScope = inScope
 					byKey[key] = cur
 					continue
 				}
