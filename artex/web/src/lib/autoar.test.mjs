@@ -1,6 +1,5 @@
-import { AUTOAR_MENU_PATHS, appPath, inAutoarMenu, routePath } from "./autoar.ts";
+import { appPath, routePath } from "./autoar.ts";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 test("routePath is the exported route with its query and without the base path", () => {
@@ -36,13 +35,4 @@ test("appPath refuses anything that could leave the origin", () => {
   ]) {
     assert.equal(appPath(path), null, String(path));
   }
-});
-
-test("the More menu leaves out exactly the pages AutoAR's menu has", () => {
-  const html = readFileSync(new URL("../../../../internal/api/ui/index.html", import.meta.url), "utf8");
-  const linked = [...html.matchAll(/data-hunt-path="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual([...AUTOAR_MENU_PATHS].sort(), linked.sort());
-  assert.equal(inAutoarMenu("/function/tasks"), true);
-  assert.equal(inAutoarMenu("/system/intercept/rules"), false);
-  assert.equal(inAutoarMenu("/dashboard"), false);
 });

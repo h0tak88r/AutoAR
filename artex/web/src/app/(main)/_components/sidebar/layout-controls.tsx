@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { LOCALES, type Locale, locale, setLocale, t } from "@/i18n";
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { type FontKey, fontOptions } from "@/lib/fonts/registry";
 import type { ContentLayout, NavbarStyle, SidebarCollapsible, SidebarVariant } from "@/lib/preferences/layout";
@@ -23,6 +23,8 @@ import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
 import { saveTheme, THEME_OPTIONS, type Theme } from "@/lib/preferences/theme";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
+
+import { LanguageSelect } from "./language-select";
 
 // The preferences panel. It has no button of its own: the sidebar profile menu
 // opens it and the profile button is its anchor (children).
@@ -139,20 +141,7 @@ export function LayoutControls({
               <Label htmlFor={`${id}-language`} className="font-medium text-xs">
                 {t("Language")}
               </Label>
-              <Select value={locale} onValueChange={(v: string) => v && setLocale(v as Locale)}>
-                <SelectTrigger id={`${id}-language`} size="sm" className="w-full text-xs">
-                  <SelectValue placeholder={t("Language")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {LOCALES.map((l) => (
-                      <SelectItem key={l.code} className="text-xs" value={l.code}>
-                        {l.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              <LanguageSelect id={`${id}-language`} />
             </div>
 
             <div className="space-y-1">
