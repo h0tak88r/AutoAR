@@ -92,6 +92,40 @@ func TestStopHuntRunNobodyExecutes(t *testing.T) {
 	}
 }
 
+// Start on a paused run runs it, and a person's start ends the wait for an
+// automatic one.
+func TestStartHuntRunByHand(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	s := huntStub{started: make(chan string, 9), hold: make(chan struct{})}
+	useHuntStub(t, s)
+	r := huntBoardRouter()
+	run := deadHuntRun(t)
+	if _, _, err := db.RecoverInterruptedRuns(true); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/hunt/runs/" + run.ID + "/start"
+	if w := req(t, r, http.MethodPost, path, env.member, nil); w.Code != http.StatusOK {
+		t.Fatalf("start = %d %s", w.Code, w.Body.String())
+	}
+	<-s.started
+	if w := req(t, r, http.MethodPost, path, env.member, nil); w.Code != http.StatusConflict {
+		t.Errorf("second start = %d, want 409", w.Code)
+	}
+	resumeHuntRuns([]*db.HuntRun{run}) // must not start it again
+	close(s.hold)
+	if got := waitHuntStatus(t, run.ID, db.RunDone); got.StatusReason != "" {
+		t.Errorf("reason left behind: %q", got.StatusReason)
+	}
+	if len(s.started) != 0 {
+		t.Error("the run was started twice")
+	}
+	if out := mcpJSON(mcpHuntRuns(mcpRoleMember, "u", "", map[string]any{"action": "start", "id": run.ID})); !strings.Contains(out, run.ID) {
+		t.Errorf("mcp start = %s", out)
+	}
+	<-s.started
+	waitHuntStatus(t, run.ID, db.RunDone)
+}
+
 func TestHuntRunsResumeOneAtATime(t *testing.T) {
 	newMemberPagesEnv(t)
 	t.Setenv(huntengine.URLEnv, "")

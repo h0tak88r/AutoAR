@@ -139,7 +139,7 @@ func huntRunModels(nodes []*db.HuntNode) map[string]int {
 
 // startHuntRun launches a run because a person asked for it.
 func startHuntRun(id string) error {
-	if err := startHuntRun(id); err != nil {
+	if err := huntSvc.Start(id); err != nil {
 		return err
 	}
 	return db.ResetAutoResumes(id)
