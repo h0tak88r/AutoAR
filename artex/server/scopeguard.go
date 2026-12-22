@@ -322,15 +322,16 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 		}
 	}
 	// The rules a DenyRule cannot express. Those without a path (".host" and
-	// "://host", as AutoAR writes them) are about hosts and are matched on the
-	// host alone: an excluded host in a query string excludes nothing.
+	// "://host", as AutoAR writes them, also with "/" or ":" at the end) are about
+	// hosts and are matched on the host alone: an excluded host in a query string
+	// excludes nothing.
 	var hostRules, urlRules, ipRules []db.AssetInterceptRule
 	for _, r := range rules.block {
 		switch {
 		case !r.Enabled:
 		case r.Kind == "fuzzy_ip":
 			ipRules = append(ipRules, r)
-		case r.Kind == "fuzzy_url" && !strings.Contains(strings.Replace(r.Pattern, "://", "", 1), "/"):
+		case r.Kind == "fuzzy_url" && !strings.Contains(strings.TrimSuffix(strings.Replace(r.Pattern, "://", "", 1), "/"), "/"):
 			hostRules = append(hostRules, r)
 		case r.Kind == "exact_url" || r.Kind == "fuzzy_url":
 			urlRules = append(urlRules, r)

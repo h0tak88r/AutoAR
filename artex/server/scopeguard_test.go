@@ -216,3 +216,29 @@ func TestGuardedBrowserAcceptsRecorderCertificate(t *testing.T) {
 		t.Error("without the recording proxy the browser sees the site's own certificate and must check it")
 	}
 }
+
+// With example.com.br in scope too, AutoAR ends the rules for example.com with what
+// follows the host. They are still about the host: also without a request to look at.
+func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
+	rule := func(action, kind, pattern string) db.AssetInterceptRule {
+		return db.AssetInterceptRule{Enabled: true, Action: action, Kind: kind, Pattern: pattern}
+	}
+	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeDomains: []string{"example.com", "example.com.br"}},
+		taskRules{allow: []db.AssetInterceptRule{rule("allow", "domain_suffix", "example.com"), rule("allow", "exact_domain", "example.com.br")},
+			block: []db.AssetInterceptRule{rule("block", "fuzzy_url", "://example.com/"), rule("block", "fuzzy_url", "://example.com:")}}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"example.com": false, "www.example.com": true, "example.com.br": true} {
+		for _, port := range []int{0, 22, 443} {
+			if err := p.CheckName(t.Context(), host, port); (err == nil) != want {
+				t.Errorf("%s:%d: %v, want allowed=%v", host, port, err, want)
+			}
+		}
+	}
+	if p.BlockedURL != nil {
+		if _, hit := p.BlockedURL("https://www.example.com/go?u=https://example.com/"); hit {
+			t.Error("an excluded host in a query string blocked the request")
+		}
+	}
+}
