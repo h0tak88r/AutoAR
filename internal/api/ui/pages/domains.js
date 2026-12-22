@@ -8,7 +8,7 @@
 
  if (!domains.length) {
  if (countEl) countEl.textContent = '';
- container.innerHTML = window.emptyState('', 'No domains tracked', 'Launch a scan to start tracking domains — or add one from the Targets page.', { label: 'Launch a scan', onclick: "window.navigateTo('scans')" });
+ container.innerHTML = window.emptyState('', 'No domains tracked', 'Launch a scan to start tracking domains — or add one from the Platforms page.', { label: 'Launch a scan', onclick: "window.navigateTo('scans')" });
  return;
  }
 

@@ -52,19 +52,26 @@ func (g *Gateway) claudePaused(model string) (string, pause) {
 	return "", pause{}
 }
 
-// claude answers with the admin's plan. It returns ("", nil) when the answer was
-// sent, a reason when the worker chain should answer instead, and an error when
+// declined is claude's reason when the model does not want to answer the request.
+const declined = "Claude declined the request"
+
+// claude answers with this model on the admin's plan. It returns ("", nil) when the
+// answer was sent, a reason when another model should answer instead, and an error when
 // the call is over.
-func (g *Gateway) claude(ctx context.Context, req *request, out *output) (why string, err error) {
-	if why := g.claudeBlocked(req.model); why != "" {
+func (g *Gateway) claude(ctx context.Context, model string, req *request, out *output) (why string, err error) {
+	if why := g.claudeBlocked(model); why != "" {
 		return why, nil
 	}
 	conv, err := readConversation(req.fields)
 	if err != nil {
 		return "", &callError{status: 400, msg: err.Error()}
 	}
-	call := brain.ClaudeCall{Model: req.model, System: conv.systemPrompt(), Blocks: conv.blocks, Schema: conv.replySchema(), Feature: req.feature}
-	deadline := time.Now().Add(g.claudeLimit)
+	call := brain.ClaudeCall{Model: model, System: conv.systemPrompt(), Blocks: conv.blocks, Schema: conv.replySchema(), Feature: req.feature}
+	limit := g.claudeLimit
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end)*2/3) // the rest is for the next model
+	}
+	deadline := time.Now().Add(limit)
 	var total brain.ClaudeReply
 	// A first reply that only talks is good enough when the second try fails.
 	talk, usable := "", false
@@ -83,7 +90,7 @@ func (g *Gateway) claude(ctx context.Context, req *request, out *output) (why st
 			return "", ctx.Err()
 		}
 		if err != nil {
-			return giveUp(g.claudeFailed(req.model, err))
+			return giveUp(g.claudeFailed(model, err))
 		}
 		total.Model, total.StopReason = rep.Model, rep.StopReason
 		total.PromptTokens += rep.PromptTokens
@@ -136,7 +143,7 @@ func (g *Gateway) claudeFailed(model string, err error) string {
 		g.pauseFor(brain.ClaudeCodeID, g.claudeKey(), &failure{why, pauseToken, BadKey})
 		return why
 	case ce.Refused:
-		return "Claude declined the request"
+		return declined
 	}
 	return "it failed (" + clip(ce.Error(), 200) + ")"
 }

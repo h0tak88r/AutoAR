@@ -753,6 +753,11 @@ func TestModelsListsWhatIsUsable(t *testing.T) {
 	if got := list("member"); got != "deepseek-v4.1-flash" {
 		t.Fatalf("member: %s", got)
 	}
+	t.Setenv(WorkerModelEnv, "claude-sonnet-5-6")
+	if got := list("admin"); got != "claude-opus-5-6,claude-mythos-5-2,claude-sonnet-5-6" {
+		t.Fatalf("admin, workers on Claude: %s", got)
+	}
+	t.Setenv(WorkerModelEnv, "")
 	r.post(t, "member", workerReq)
 	if got := list("member"); got != "" {
 		t.Fatalf("with every provider paused: %s", got)
@@ -972,6 +977,122 @@ func TestPlanningCallsAreLimited(t *testing.T) {
 	if l := r.noticeList(); len(l) != 1 || !strings.Contains(l[0], "has used its 500 planning calls") {
 		t.Errorf("notices = %v", l)
 	}
+}
+
+// With a Claude model for the workers the plan carries an admin's hunt alone: that model
+// takes over from the planner, and the providers are asked only when the plan is out.
+func TestWorkersOnClaude(t *testing.T) {
+	const worker = "claude-sonnet-5-6"
+	asked := func(t *testing.T, dir string) string {
+		t.Helper()
+		var models []string
+		for n := range runs(t, dir) {
+			_, rest, _ := strings.Cut(read(t, dir, fmt.Sprintf("args.%d", n+1)), "--model\n")
+			model, _, _ := strings.Cut(rest, "\n")
+			models = append(models, model)
+		}
+		return strings.Join(models, ",")
+	}
+	call := func(t *testing.T, r *rig, model, planCalls string) (status int, served string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", r.url+"/chat/completions", strings.NewReader(strings.Replace(claudeReq(""), "claude-opus-5-6", model, 1)))
+		req.Header.Set(HeaderRole, "admin")
+		req.Header.Set(HeaderAgent, "planner")
+		req.Header.Set(HeaderPlanCalls, planCalls)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		served, _, _ = strings.Cut(res.Header.Get(HeaderServedBy), "/")
+		return res.StatusCode, served
+	}
+	limit := func(what string) string { return claudeFails("You've hit your " + what + "limit · resets 3pm (UTC)") }
+
+	t.Run("after the planning calls", func(t *testing.T) {
+		r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
+		t.Setenv(WorkerModelEnv, worker)
+		dir := fakeClaude(t, toolReply)
+		for range 2 {
+			if code, served := call(t, r, DefaultPlannerModel, "500"); code != 200 || served != brain.ClaudeCodeID {
+				t.Fatalf("%d from %s", code, served)
+			}
+		}
+		if code, served := call(t, r, worker, "500"); code != 200 || served != brain.ClaudeCodeID {
+			t.Fatalf("a worker's call: %d from %s", code, served)
+		}
+		if got := asked(t, dir); got != worker+","+worker+","+worker {
+			t.Fatalf("asked %s", got)
+		}
+		if n := r.noticeList(); len(n) != 1 || !strings.Contains(n[0], "has used its 500 planning calls") || !strings.Contains(n[0], worker+" answers in its place") {
+			t.Fatalf("notices = %q", n)
+		}
+	})
+	t.Run("the planner's model is at its limit", func(t *testing.T) {
+		r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
+		t.Setenv(WorkerModelEnv, worker)
+		dir := fakeClaude(t, limit("Opus "), toolReply)
+		for range 2 {
+			if code, served := call(t, r, DefaultPlannerModel, "1"); code != 200 || served != brain.ClaudeCodeID {
+				t.Fatalf("%d from %s", code, served)
+			}
+		}
+		if got := asked(t, dir); got != DefaultPlannerModel+","+worker+","+worker {
+			t.Fatalf("asked %s", got)
+		}
+	})
+	t.Run("the plan is at its limit", func(t *testing.T) {
+		r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
+		t.Setenv(WorkerModelEnv, worker)
+		dir := fakeClaude(t, limit("session "))
+		for _, model := range []string{worker, DefaultPlannerModel} {
+			if code, served := call(t, r, model, "1"); code != 200 || served != "commandcode" {
+				t.Fatalf("%s: %d from %s", model, code, served)
+			}
+		}
+		if got := asked(t, dir); got != worker {
+			t.Fatalf("asked %s", got)
+		}
+		if n := r.noticeList(); len(n) != 1 || !strings.Contains(n[0], "workers are running on "+DefaultWorkerModel) || !strings.Contains(n[0], DefaultWorkerModel+" answers in its place") {
+			t.Fatalf("notices = %q", n)
+		}
+	})
+	// The providers have no credit in all of these. Only the plan's limit makes hunts wait.
+	for name, c := range map[string]struct {
+		script string
+		status int
+		waits  bool
+	}{
+		"declined":        {claudeFails("API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy"), 422, false},
+		"one bad answer":  {"echo boom >&2; exit 3", 503, false},
+		"the plan is out": {limit("session "), 503, true},
+	} {
+		t.Run(name+", without another provider", func(t *testing.T) {
+			r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(402, noCredit)})
+			t.Setenv(WorkerModelEnv, worker)
+			dir := fakeClaude(t, c.script)
+			if code, _ := call(t, r, worker, ""); code != c.status {
+				t.Fatalf("status %d", code)
+			}
+			if got := strings.Contains(r.toldList(), Workers+"/"); got != c.waits || (r.Trouble(true) != "") != c.waits {
+				t.Fatalf("told %s, trouble %q", r.toldList(), r.Trouble(true))
+			}
+			// What the model declined is not taken to another Claude model.
+			if name == "declined" {
+				if code, _ := call(t, r, DefaultPlannerModel, "1"); code != 422 || asked(t, dir) != worker+","+DefaultPlannerModel {
+					t.Fatalf("status %d, asked %s", code, asked(t, dir))
+				}
+			}
+		})
+	}
+	t.Run("a member's hunt", func(t *testing.T) {
+		r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
+		t.Setenv(WorkerModelEnv, worker)
+		dir := fakeClaude(t, toolReply)
+		if a := r.post(t, "member", strings.Replace(claudeReq(""), "claude-opus-5-6", worker, 1)); a.status != 200 || a.model != "deepseek/deepseek-v4.1-flash" || runs(t, dir) != 0 {
+			t.Fatalf("answer = %+v, %d runs", a, runs(t, dir))
+		}
+	})
 }
 
 func TestClaudeRetriesBadToolCallOnce(t *testing.T) {

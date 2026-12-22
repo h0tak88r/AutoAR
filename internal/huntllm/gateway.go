@@ -126,6 +126,10 @@ type request struct {
 	usage   bool // the client asked for a usage chunk
 	feature string
 	session string // the same for every call of one conversation
+
+	// What is known of Claude, which was asked first: it declined this request, and it
+	// can take the next one.
+	declined, claudeWorks bool
 }
 
 func parseRequest(raw []byte) (*request, error) {
@@ -226,24 +230,31 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	_ = out.rc.SetWriteDeadline(time.Now().Add(g.callLimit + time.Minute))
 	defer func() { _ = out.rc.SetWriteDeadline(time.Time{}) }()
 
-	why := ""
-	calls, _ := strconv.Atoi(r.Header.Get(HeaderPlanCalls))
-	limit := PlanMaxCalls()
-	switch {
-	case !isClaude(req.model) || r.Header.Get(HeaderRole) != "admin":
-	case limit > 0 && calls >= limit:
+	why := "" // why Claude did not answer
+	models, limit := planModels(r.Header, req.model)
+	if limit > 0 {
 		why = fmt.Sprintf("this hunt has used its %d planning calls on the Claude plan", limit)
 		w.Header().Set(HeaderPlanLimit, strconv.Itoa(limit))
-	default:
-		stop := func() {}
-		if req.stream {
-			stop = out.keepAlive(g.keepAlive)
+	}
+	if len(models) > 0 && req.stream {
+		defer out.keepAlive(g.keepAlive)()
+	}
+	for _, model := range models {
+		reason, cerr := g.claude(ctx, model, req, out)
+		if err = cerr; err != nil {
+			break
 		}
-		defer stop()
-		why, err = g.claude(ctx, req, out)
-		if err == nil && why == "" {
-			g.answered(g.claudeKey(), brain.ClaudeCodeID, brain.ClaudeCodeID+"/"+req.model)
+		if reason == "" {
+			g.answered(g.claudeKey(), brain.ClaudeCodeID, brain.ClaudeCodeID+"/"+model)
+			if why != "" {
+				g.notifyFallback(req, why, model)
+			}
 			return
+		}
+		why = cmp.Or(why, reason)
+		req.claudeWorks = g.claudeBlocked(model) == ""
+		if req.declined = reason == declined; req.declined {
+			break // it is not taken to the next Claude model
 		}
 	}
 	if err == nil {
@@ -252,7 +263,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		if why != "" {
-			g.notifyFallback(req, why)
+			g.notifyFallback(req, why, chainModel())
 		}
 	case r.Context().Err() != nil:
 		out.abort() // the client is gone
@@ -267,13 +278,33 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// notifyFallback reports that the plan did not answer: once when that lasts, like
-// a usage limit, else at most once an hour.
-func (g *Gateway) notifyFallback(req *request, why string) {
-	log.Printf("[hunt-llm] %s: %s answered by the worker model: %s", req.feature, req.model, why)
-	const title = "Hunt planner is running on the worker model"
+// planModels returns the Claude models that may answer a call for model, in order: that
+// one, then the workers' in its place. limit is the hunt's limit on planning calls when
+// that is used up.
+func planModels(h http.Header, model string) (models []string, limit int) {
+	if !isClaude(model) || h.Get(HeaderRole) != "admin" {
+		return nil, 0
+	}
 	_, _, worker := Models()
-	body := fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", req.model, why, worker)
+	calls, _ := strconv.Atoi(h.Get(HeaderPlanCalls))
+	if limit = PlanMaxCalls(); limit == 0 || calls < limit || model == worker {
+		models, limit = []string{model}, 0
+	}
+	if isClaude(worker) && model != worker {
+		models = append(models, worker)
+	}
+	return models, limit
+}
+
+// notifyFallback reports that the plan did not answer and what did: once when that
+// lasts, like a usage limit, else at most once an hour.
+func (g *Gateway) notifyFallback(req *request, why, by string) {
+	log.Printf("[hunt-llm] %s: %s answered by %s: %s", req.feature, req.model, by, why)
+	title := "Hunt planner is running on the worker model"
+	if _, _, worker := Models(); req.model == worker {
+		title = "Hunt workers are running on " + by
+	}
+	body := fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", req.model, why, by)
 	switch id, off := g.claudePaused(req.model); {
 	case id != "" && off.reason == why:
 		what := off.kind
@@ -319,7 +350,7 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 		list = append(list, entry{id, "model", owner})
 	}
 	if role := r.Header.Get(HeaderRole); role == "" || role == "admin" {
-		for _, m := range []string{planner, brainstorm} {
+		for _, m := range []string{planner, brainstorm, worker} {
 			if isClaude(m) && g.claudeBlocked(m) == "" {
 				add(m, brain.ClaudeCodeID)
 			}

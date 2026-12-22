@@ -40,9 +40,9 @@ var claudeCodeProvider = Provider{
 	cli:          true,
 }
 
-// claudeCodeSlots caps concurrent CLI processes; each is a full Claude Code
-// runtime, and the admin's plan limits are shared with their own sessions.
-var claudeCodeSlots = make(chan struct{}, 2)
+// claudeCodeSlots caps concurrent CLI processes, each a full Claude Code runtime of
+// some hundred MB. A hunt whose workers run on Claude asks for about six at once.
+var claudeCodeSlots = make(chan struct{}, 8)
 
 type adminCtxKey struct{}
 

@@ -1240,6 +1240,8 @@
  })();
 
  // Hunts of this program, and a new one with it already chosen.
+ // The states read as they do on the hunt's own page.
+ const HUNT_STATE = { created: 'Created', queued: 'Queued', running: 'Running', paused: 'Paused', done: 'Completed', failed: 'Failed', timeout: 'Timed out' };
  (async () => {
  const sec = overlay.querySelector('#pd-hunts');
  const hunts = window.HuntEnginePage;
@@ -1252,7 +1254,7 @@
  list = prog.hunts || [];
  } catch (_) { return; } // a program without a scope cannot be hunted
  sec.innerHTML = `<h3>Hunts${list.length ? ` (${list.length})` : ''}</h3>
- ${list.map((h) => `<div style="font-size:12px;padding:3px 0;"><button type="button" class="tri-link" data-act="hunt" data-path="${esc(h.path)}">${esc(h.name || `Hunt ${h.id}`)}</button> <span class="fx-muted">${esc(h.status || '')}</span></div>`).join('')}
+ ${list.map((h) => `<div style="font-size:12px;padding:3px 0;"><button type="button" class="tri-link" data-act="hunt" data-path="${esc(h.path)}">${esc(h.name || `Hunt ${h.id}`)}</button> <span class="fx-muted">${esc(HUNT_STATE[h.status] || h.status || '')}</span></div>`).join('')}
  <button type="button" class="btn btn-secondary" data-act="hunt" data-path="${esc('/function/tasks/?' + new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' }))}" style="margin-top:8px;">New hunt</button>`;
  sec.hidden = false;
  })();
