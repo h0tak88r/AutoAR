@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -37,18 +38,20 @@ func apiGlobalSearch(c *gin.Context) {
 
 	var wg sync.WaitGroup
 	ql := strings.ToLower(q)
+	// Findings of an admin's private scans stay the admins', as in the Findings list.
+	excludePrivate := !requestIsAdmin(c)
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		findings, _, _ := db.ListFindings(db.FindingFilter{Q: q, Limit: 10})
+		findings, _, _ := db.ListFindings(db.FindingFilter{Q: q, Limit: 10, ExcludePrivate: excludePrivate})
 		var out []globalSearchResult
 		for _, f := range findings {
 			out = append(out, globalSearchResult{
 				Kind:  "finding",
 				Title: coalesce(f.Title, f.Host, "Finding"),
 				Sub:   coalesce(f.Severity, "") + " · " + coalesce(f.Program, "no program"),
-				Link:  "/ui/findings",
+				Link:  "/findings/" + strconv.FormatInt(f.ID, 10),
 				Score: matchScore(ql, f.Title, f.Host, f.Program),
 			})
 		}

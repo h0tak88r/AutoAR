@@ -87,7 +87,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
   assert.deepEqual(start(first.store).open(), ['hunt-group-engagements', 'hunt-group-evidence']);
 });
 
-test('the search finds the pages of Hunt that the person may open', async () => {
+test('the search finds the pages of Hunt that the person may open, and opens the finding itself', async () => {
   const src = fs.readFileSync(path.join(root, 'internal/api/ui/pages/global-search.js'), 'utf8');
   const input = { value: '', focus() {}, addEventListener(t, fn) { this[t] = fn; } };
   const list = { innerHTML: '', querySelectorAll: () => list.links ??= Array.from(list.innerHTML.matchAll(/<a class="gs-item" href="([^"]+)"/g), ([, href]) => ({
@@ -95,8 +95,9 @@ test('the search finds the pages of Hunt that the person may open', async () => 
   const opened = [];
   const window = {
     esc: String,
-    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/ui/findings' }] }),
+    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/findings/7' }, { kind: 'domain', title: 'example.com', link: '/ui/domains?domain=example.com' }] }),
     navigateTo: (view) => opened.push(view),
+    FindingsPage: { openDetail: (id) => opened.push(`finding ${id}`) },
     HuntEnginePage: { open: (p) => opened.push(p), pages: () => [
       { url: '/hunts/system/intercept/rules/', title: 'Interception Rules', group: 'Guardrails' },
       { url: '/hunts/function/traffic/', title: 'Traffic', group: 'Evidence' }] },
@@ -112,10 +113,10 @@ test('the search finds the pages of Hunt that the person may open', async () => 
     await new Promise((r) => setImmediate(r));
     return list.querySelectorAll().map((a) => a.getAttribute());
   };
-  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/ui/findings']);
+  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/ui/domains?domain=example.com']);
   list.links.forEach((a) => a.click({ preventDefault() {} }));
-  assert.deepEqual(opened, ['/system/intercept/rules/', 'findings']);
-  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/ui/findings']);
+  assert.deepEqual(opened, ['/system/intercept/rules/', 'findings', 'finding 7', 'domains']);
+  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/ui/domains?domain=example.com']);
   window.apiFetch = async () => { throw new Error('offline'); };
   assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);
   await find('nothing');

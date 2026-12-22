@@ -85,6 +85,12 @@
         close();
         const link = el.getAttribute('href');
         if (link.startsWith('/hunts/')) { window.HuntEnginePage.open(link.slice('/hunts'.length)); return; }
+        const finding = /^\/findings\/(\d+)$/.exec(link);
+        if (finding) {
+          window.navigateTo('findings');
+          setTimeout(() => window.FindingsPage.openDetail(finding[1]), 120);
+          return;
+        }
         const view = link.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
         window.navigateTo(view);
       });
