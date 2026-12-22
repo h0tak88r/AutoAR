@@ -611,6 +611,9 @@ func (s *Server) useBountyReporter() {
 // report, or one older than their evidence: a run that a model error, a full
 // quota or a restart ended is not repeated by its trigger.
 func (s *Server) retryReports(now time.Time) {
+	if s.guardProblem() != "" {
+		return // the run would only fail and double the wait
+	}
 	s.queueMu.Lock()
 	busy := s.triggerActive[reportRetryAgent] > 0 || len(s.triggerQ[reportRetryAgent]) > 0
 	s.queueMu.Unlock()

@@ -199,3 +199,22 @@ func findingTask(t *testing.T, s *Server, f *db.RecordedFinding) string {
 	}
 	return fmt.Sprint(*x.TaskID)
 }
+
+// While no agent may run, a report run would only fail and double the wait for the
+// next one: hours after traffic capture is on again there was still no report.
+func TestReportsWaitForTheGuard(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	s.autoar = testAutoARMode("")
+	s.scopeGuardProblem = captureOffProblem
+	for now := time.Now().Add(reportRetryAfter + time.Second); now.Before(time.Now().Add(5 * time.Hour)); now = now.Add(time.Minute) {
+		s.retryReports(now)
+	}
+	if n := len(s.autoar.reports.next); n > 0 {
+		t.Fatalf("finding %d waits %s for its report after the guard is up again", f.FindingID, s.autoar.reports.next[f.FindingID].wait)
+	}
+	s.scopeGuardProblem = ""
+	s.retryReports(time.Now().Add(5 * time.Hour))
+	if len(s.autoar.reports.next) != 1 {
+		t.Fatal("no report run once the guard is up")
+	}
+}
