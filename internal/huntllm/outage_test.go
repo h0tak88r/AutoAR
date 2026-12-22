@@ -68,7 +68,8 @@ func TestEmptyAccountIsLeftAloneAndTriedAgain(t *testing.T) {
 		t.Fatalf("forgotten before it answered: %+v", o)
 	}
 	call(3, "commandcode,opencode,opencode,opencode")
-	if n := r.noticeList(); len(n) != 1 || !strings.HasPrefix(n[0], "Command Code has no credit left | Hunts go on with OpenCode Zen. Add credit") {
+	if n := r.noticeList(); len(n) != 1 || n[0] != "An AI provider stopped working for the hunts | Command Code has no credit left. "+
+		"Hunts go on with OpenCode Zen. Add credit, then press Test in Settings, AI Providers." {
 		t.Fatalf("notices = %q", n)
 	}
 
@@ -107,7 +108,8 @@ func TestRefusedKeyIsTold(t *testing.T) {
 	r.post(t, "member", workerReq)
 	r.post(t, "admin", workerReq)
 	n := r.noticeList()
-	if len(n) != 1 || n[0] != "OpenRouter refuses AutoAR's key | Hunts go on with DeepSeek (official). Save a working key in Settings, AI Providers." {
+	if len(n) != 1 || n[0] != "An AI provider stopped working for the hunts | OpenRouter refuses AutoAR's key. "+
+		"Hunts go on with DeepSeek (official). Save a working key in Settings, AI Providers." {
 		t.Fatalf("notices = %q", n)
 	}
 	if o := r.Outages(); len(o) != 1 || o["openrouter"].Kind != BadKey || strings.Contains(o["openrouter"].Reason, "secret") {
@@ -117,8 +119,8 @@ func TestRefusedKeyIsTold(t *testing.T) {
 	if o := r.Outages(); len(o) != 0 {
 		t.Fatalf("a new key is not refused yet: %+v", o)
 	}
-	if r.Trouble() != "" {
-		t.Fatalf("trouble = %q although the hunts go on", r.Trouble())
+	if r.Trouble(true) != "" {
+		t.Fatalf("trouble = %q although the hunts go on", r.Trouble(true))
 	}
 }
 
@@ -144,26 +146,56 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 	}
 	n := r.noticeList()
 	if len(n) != 1 || n[0] != "The hunts wait: no AI model answers | OpenRouter refuses AutoAR's key; Command Code has no credit left; DeepSeek (official) has no credit left. "+
-		"Add credit or save a working key in Settings, AI Providers, and press Test there. The hunts go on by themselves once a model answers." {
+		"Add credit or save a working key, then press Test in Settings, AI Providers. The hunts go on by themselves once a model answers." {
 		t.Fatalf("notices = %q", n)
 	}
-	if got := r.Trouble(); !strings.HasPrefix(got, "No AI model answers, so the hunts wait. OpenRouter refuses") {
-		t.Fatalf("trouble = %q", got)
+	// A member reads neither providers nor where the admin has to look.
+	const wait = "No AI model answers, so the hunts wait."
+	if admin, member := r.Trouble(true), r.Trouble(false); admin != wait+" Settings, AI Providers says why." || member != wait {
+		t.Fatalf("trouble = %q, for a member %q", admin, member)
 	}
-	r.answered("deepseek", Workers) // the answer to a call from before the outage
-	if r.Trouble() == "" || r.toldList() != "workers/out" {
-		t.Fatalf("told = %s, trouble %q", r.toldList(), r.Trouble())
+	r.answered("secret-deepseek", "deepseek", Workers) // the answer to a call from before the outage
+	if r.Trouble(true) == "" || r.toldList() != "workers/out" {
+		t.Fatalf("told = %s, trouble %q", r.toldList(), r.Trouble(true))
 	}
 	paid.Store(true)
 	r.Retry("deepseek")
-	if r.Trouble() != "" {
-		t.Fatalf("trouble = %q after a successful test", r.Trouble())
+	if r.Trouble(true) != "" {
+		t.Fatalf("trouble = %q after a successful test", r.Trouble(true))
 	}
 	if a := r.post(t, "member", workerReq); a.status != 200 {
 		t.Fatalf("answer = %+v", a)
 	}
 	if got := r.toldList(); !strings.HasPrefix(got, "workers/out +deepseek +workers") {
 		t.Fatalf("told = %s", got)
+	}
+}
+
+// Nobody has to press Test: a new key ends the outage with its first answer, although
+// the old one is still paused.
+func TestNewKeyEndsTheOutage(t *testing.T) {
+	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(401, `{}`), "deepseek": status(402, `{}`)})
+	r.post(t, "member", workerReq)
+	r.answered("another", "deepseek", Workers)
+	if r.Trouble(true) != "" || len(r.Outages()) != 1 || r.toldList() != "workers/out +deepseek +workers" {
+		t.Fatalf("told = %s, trouble %q, outages %+v", r.toldList(), r.Trouble(true), r.Outages())
+	}
+}
+
+// A call can take minutes: what a person repaired meanwhile is no news.
+func TestRepairedDuringTheCallIsNotTold(t *testing.T) {
+	var last atomic.Int32
+	last.Store(200)
+	var r *rig
+	r = newRig(t, map[string]http.HandlerFunc{"commandcode": status(402, `{}`), "deepseek": func(w http.ResponseWriter, q *http.Request) {
+		r.Retry("commandcode")
+		status(int(last.Load()), okReply)(w, q)
+	}})
+	r.post(t, "member", workerReq)
+	last.Store(402)
+	r.post(t, "member", workerReq)
+	if n := r.noticeList(); len(n) != 0 || r.Trouble(true) != "" {
+		t.Fatalf("notices = %q, trouble %q", n, r.Trouble(true))
 	}
 }
 
@@ -196,6 +228,13 @@ func TestPassingOutageIsToldWhenItLasts(t *testing.T) {
 	if n := r.noticeList()[0]; !strings.HasPrefix(n, "The hunts wait: no AI model answers | Command Code does not answer (HTTP 500: {}); OpenCode Zen has no credit left.") {
 		t.Fatalf("notice = %q", n)
 	}
+	// Two short faults with nothing asked between them are not a long one.
+	up.Store(true)
+	outage(1)
+	up.Store(false)
+	outage(1)
+	forward(2 * time.Hour)
+	outage(1, 1, 1, 2)
 }
 
 func TestPlanLimitIsToldOnceUntilClaudeAnswers(t *testing.T) {
@@ -215,8 +254,11 @@ func TestPlanLimitIsToldOnceUntilClaudeAnswers(t *testing.T) {
 		if got := strings.NewReplacer("+commandcode ", "", "+workers ", "", " +claudecode/"+DefaultPlannerModel, "").Replace(r.toldList()); got != want {
 			t.Fatalf("round %d: told %q, want %q", i, got, want)
 		}
-		if got := r.Trouble(); (i == 2) != (got == "") || i != 2 && !strings.Contains(got, "usage limit is reached until") {
+		if got := r.Trouble(true); (i == 2) != (got == "") || i != 2 && !strings.HasPrefix(got, "The worker model plans the hunts: the Claude plan's usage limit is reached until ") {
 			t.Fatalf("round %d: trouble = %q", i, got)
+		}
+		if got := r.Trouble(false); got != "" {
+			t.Fatalf("round %d: a member reads %q", i, got)
 		}
 		if o := r.Outages()[brain.ClaudeCodeID]; (i == 2) != (o.Kind == "") || i != 2 && o.Kind != Limited {
 			t.Fatalf("round %d: outage = %+v", i, o)

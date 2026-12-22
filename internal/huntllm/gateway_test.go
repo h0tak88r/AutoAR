@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -336,6 +337,9 @@ func TestPauseLengths(t *testing.T) {
 	}{
 		{401, "", "", pauseAccount, BadKey}, {402, "", "", pauseAccount, NoCredit}, {500, "", "", pauseTransient, Down},
 		{403, `{"error":"Your input was flagged"}`, "", pauseRefused, Down}, {403, `{"error":"Key limit exceeded"}`, "", pauseRefused, BadKey},
+		// Not about the key: the prompt that was flagged, and a web server's own page.
+		{403, `{"error":{"message":"Your input was flagged","metadata":{"flagged_input":"find the api key"}}}`, "", pauseRefused, Down},
+		{403, `<html>You don't have permission to access this resource.</html>`, "", pauseRefused, Down},
 		{429, `{"error":"slow down"}`, "", pauseTransient, Limited}, {429, `{"error":"slow down"}`, "90", 90 * time.Second, Limited},
 		{429, `{"error":"slow down"}`, time.Now().Add(5 * time.Minute).UTC().Format(http.TimeFormat), 5 * time.Minute, Limited},
 		{429, `{"error":"x"}`, "999999", maxPause, Limited}, {503, "", "3", 3 * time.Second, Down},
@@ -381,20 +385,24 @@ func TestAllProvidersFail(t *testing.T) {
 		"commandcode": status(401, `{"error":{"message":"bad key secr****code"}}`),
 		"deepseek":    status(500, `{"error":{"message":"boom with secret-deepseek and sk-abcdef123456"}}`),
 	})
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
 	for i := range 2 {
 		a := r.post(t, "member", workerStreamReq)
-		if a.status != 503 || a.header.Get("Retry-After") == "" {
+		if a.status != 503 || a.header.Get("Retry-After") == "" || !strings.Contains(a.body, `"message":"`+noModel+`"`) {
 			t.Fatalf("answer %d = %+v", i, a)
 		}
-		for _, want := range []string{"OpenRouter: no API key saved", "Command Code", "HTTP 401", "OpenCode Zen: no API key saved", "DeepSeek", "HTTP 500"} {
-			if !strings.Contains(a.body, want) {
-				t.Errorf("reason %q missing in %s", want, a.body)
-			}
+	}
+	log.SetOutput(os.Stderr)
+	for _, want := range []string{"OpenRouter: no API key saved", "Command Code", "HTTP 401", "OpenCode Zen: no API key saved", "DeepSeek", "HTTP 500"} {
+		if strings.Count(logged.String(), want) != 2 {
+			t.Errorf("reason %q missing in %s", want, logged.String())
 		}
-		for _, leak := range []string{"secret-", "secr*", "abcdef"} {
-			if strings.Contains(a.body, leak) {
-				t.Errorf("answer leaks %q: %s", leak, a.body)
-			}
+	}
+	for _, leak := range []string{"secret-", "secr*", "abcdef"} {
+		if strings.Contains(logged.String(), leak) {
+			t.Errorf("the log leaks %q: %s", leak, logged.String())
 		}
 	}
 	if r.calls() != "commandcode,deepseek" {
@@ -457,8 +465,11 @@ func TestRefusedRequestGoesToTheNextProvider(t *testing.T) {
 	}
 	r = newRig(t, map[string]http.HandlerFunc{"commandcode": tooLong, "opencode": status(402, `{}`), "deepseek": tooLong})
 	a := r.post(t, "member", workerReq)
-	if a.status != 400 || strings.Count(a.body, "maximum context length") != 2 || r.calls() != "commandcode,opencode,deepseek" {
+	if a.status != 400 || strings.Count(a.body, "maximum context length") != 2 || strings.Contains(a.body, "DeepSeek") || r.calls() != "commandcode,opencode,deepseek" {
 		t.Fatalf("answer = %+v, calls %s", a, r.calls())
+	}
+	if n := r.noticeList(); len(n) != 1 || !strings.HasSuffix(n[0], " | OpenCode Zen has no credit left. Add credit, then press Test in Settings, AI Providers.") {
+		t.Fatalf("notices = %q", n)
 	}
 }
 
@@ -572,7 +583,7 @@ func TestStreamBrokenHalfwayIsCut(t *testing.T) {
 			if a.err == nil || a.done || a.text != "par" || len(a.calls) != 0 || r.calls() != "commandcode" {
 				t.Fatalf("answer = %+v, calls %s; want a cut stream without tool calls and no second provider", a, r.calls())
 			}
-			if !strings.Contains(a.body, "failed during its answer") || strings.Contains(a.body, "secret-") {
+			if !strings.Contains(a.body, "the model's answer broke off") || strings.Contains(a.body, "secret-") || strings.Contains(a.body, "Command Code") {
 				t.Fatalf("body = %s", a.body)
 			}
 			if u := r.nextUsage(t); u.OK {
@@ -1140,8 +1151,7 @@ func TestStreamStaysOpenWhileClaudeThinks(t *testing.T) {
 	r2.keepAlive = 50 * time.Millisecond
 	fakeClaude(t, "sleep 0.3\n"+claudeFails("overloaded"))
 	a = r2.post(t, "admin", claudeReq(`"stream":true,`))
-	if a.err == nil || a.done || !strings.Contains(a.body, "no worker model is available") ||
-		!strings.Contains(a.body, "claude-opus-5-6 did not answer: ") || len(r2.noticeList()) != 0 {
+	if a.err == nil || a.done || !strings.Contains(a.body, noModel) || strings.Contains(a.body, "claude") || len(r2.noticeList()) != 0 {
 		t.Fatalf("answer = %+v, %v", a, r2.noticeList())
 	}
 }

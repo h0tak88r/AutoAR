@@ -321,6 +321,7 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	for _, n := range []db.Notification{
 		{Kind: "money_statement", Title: "QNB statement due"}, {Kind: "money_budget", Title: "Monthly budget exceeded"},
 		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/leaked-keys?id=1"},
+		{Kind: "hunt_model", Title: "An AI provider stopped working for the hunts"},
 		{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"},
 	} {
 		if err := db.CreateNotification(n); err != nil {
@@ -347,8 +348,8 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	if _, unread := feed(env.member); unread != 0 {
 		t.Errorf("%d unread for the member after reading all", unread)
 	}
-	if titles, unread := feed(env.admin); len(titles) != 5 || unread != 4 {
-		t.Errorf("the admin sees %q, %d unread, want 5 and 4", titles, unread)
+	if titles, unread := feed(env.admin); len(titles) != 6 || unread != 5 {
+		t.Errorf("the admin sees %q, %d unread, want 6 and 5", titles, unread)
 	}
 	req(t, r, http.MethodPost, "/api/notifications/read", env.admin, map[string]bool{"all": true})
 	if _, unread := feed(env.admin); unread != 0 {

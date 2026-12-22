@@ -2,6 +2,7 @@ package huntllm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,9 @@ type Gateway struct {
 	// Notify tells AutoAR's users that a Claude agent runs on the worker model for a
 	// passing reason. It is called at most once an hour.
 	Notify func(title, body string)
-	// Tell reports an outage once; key is "<provider id or Workers>/<what>". When it
-	// returns false, the next call that meets the outage reports it again.
+	// Tell reports an outage once; key is "<provider id or Workers>/<what>". Only the
+	// body names a provider. When Tell returns false, the next call that meets the outage
+	// reports it again.
 	// Recovered is called when that provider answers again.
 	Tell      func(key, title, body string) bool
 	Recovered func(id string)
@@ -60,7 +62,7 @@ type Gateway struct {
 	told       stringSet // keys of Tell, until the provider answers
 	well       stringSet // providers that answered last time
 	outSince   time.Time // since when no worker model answers
-	allOut     string    // why, once that is an outage
+	allOut     bool      // that is an outage by now
 }
 
 type stringSet map[string]bool
@@ -180,15 +182,16 @@ func marshal(v any) ([]byte, error) {
 	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
-// callError ends a call with an HTTP status. Its text goes to the engine and
-// must not contain secrets.
+// callError ends a call with an HTTP status. msg goes to the engine, which shows it
+// to everybody who can open the hunt: no provider, no account, no plan. detail has
+// them, for AutoAR's log. Neither holds secrets.
 type callError struct {
-	status     int
-	msg        string
-	retryAfter time.Duration
+	status      int
+	msg, detail string
+	retryAfter  time.Duration
 }
 
-func (e *callError) Error() string { return e.msg }
+func (e *callError) Error() string { return cmp.Or(e.detail, e.msg) }
 
 // ChatCompletions serves POST /chat/completions. The caller has checked the
 // engine's token.
@@ -233,7 +236,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		defer stop()
 		why, err = g.claude(ctx, req, out)
 		if err == nil && why == "" {
-			g.answered(brain.ClaudeCodeID, brain.ClaudeCodeID+"/"+req.model)
+			g.answered(g.claudeKey(), brain.ClaudeCodeID, brain.ClaudeCodeID+"/"+req.model)
 			return
 		}
 	}
@@ -250,13 +253,10 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	case ctx.Err() != nil:
 		out.fail(&callError{status: http.StatusGatewayTimeout, msg: fmt.Sprintf("no model answered within %s", g.callLimit)})
 	default:
-		var ce *callError
-		if why != "" && errors.As(err, &ce) {
-			both := *ce
-			both.msg = req.model + " did not answer: " + why + ". " + ce.msg
-			err = &both
+		if why != "" {
+			why = req.model + " did not answer: " + why + ". "
 		}
-		log.Printf("[hunt-llm] task %q, %s: %v", clip(r.Header.Get(HeaderTask), 40), req.feature, err)
+		log.Printf("[hunt-llm] task %q, %s: %s%v", clip(r.Header.Get(HeaderTask), 40), req.feature, why, err)
 		out.fail(err)
 	}
 }
@@ -266,7 +266,8 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) notifyFallback(req *request, why string) {
 	log.Printf("[hunt-llm] %s: %s answered by the worker model: %s", req.feature, req.model, why)
 	const title = "Hunt planner is running on the worker model"
-	body := fallbackText(req.model, why)
+	_, _, worker := Models()
+	body := fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", req.model, why, worker)
 	switch id, off := g.claudePaused(req.model); {
 	case id != "" && off.reason == why:
 		what := off.kind

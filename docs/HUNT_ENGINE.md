@@ -80,9 +80,10 @@ too. The worker model uses the keys on the same page, in this order: OpenRouter,
 A key that is missing or failing is skipped, so save at least one.
 
 A provider without credit, or one that refuses the key, is left alone for 30 minutes and then tried again; after a rate
-limit for as long as it asks. AutoAR tells you once, in the bell and on the monitoring channel, which provider it is, what
-the hunts go on with and what to do, and again when no model answers and the hunts wait. **Settings ▸ AI Providers** marks
-the provider until it answers. After you added credit, press **Test** there: the hunts then use it at once.
+limit for as long as it asks. The bell tells an admin once which provider it is, what the hunts go on with and what to do,
+and again when no model answers and the hunts wait. The monitoring channel hears of it too, without the provider.
+**Settings ▸ AI Providers** marks the provider until it answers. A new key is used at once; after you added credit, press
+**Test** there.
 
 An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models**. Any name that does not start with
 `claude-` runs DeepSeek V4.1 Flash. The hunt pages show the model that really answered.
@@ -312,6 +313,6 @@ untouched ones follow the new version.
 | `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |
 | `password authentication failed` or `permission denied to create database` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |
 | `agent isolation self-test failed` | The line names what an agent could reach. Often Postgres accepts connections without a password (`trust`): change it to `scram-sha-256` |
-| Hunts start, but nothing happens | No model answers. The line above the hunts says why: correct it in **Settings ▸ AI Providers** and press **Test** |
+| Hunts start, but nothing happens | No model answers, and a line above the hunts says so. **Settings ▸ AI Providers** says why: correct it there and press **Test** |
 | `Callbacks are unavailable` in a hunt's activity | The rest of the line says why. Usually `AUTOAR_PUBLIC_URL` is missing, or holds a private address |
 | `abnormal exit (code=137)` under load | The engine ran out of memory: raise `AUTOAR_HUNT_MEMORY` or use fewer workers |

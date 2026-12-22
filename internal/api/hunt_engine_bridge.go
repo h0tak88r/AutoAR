@@ -133,7 +133,7 @@ type huntStatus struct {
 	PendingApprovals int               `json:"pending_approvals"`
 	Agents           []huntStatusAgent `json:"agents"`
 	OldRuns          int               `json:"old_runs"`
-	Models           string            `json:"models"` // what the hunts do without: no AI model, or the Claude plan
+	Models           string            `json:"models"` // what the hunts do without, in the words for the caller's role
 }
 
 const (
@@ -156,7 +156,11 @@ func huntStatusReset() {
 
 func apiHuntEngineStatus(c *gin.Context) {
 	notePublicOrigin(c)
-	c.JSON(http.StatusOK, huntEngineStatus())
+	st := huntEngineStatus()
+	if gw := huntLLM.Load(); gw != nil && st.Enabled {
+		st.Models = gw.Trouble(huntRoleOf(c) == huntengine.RoleAdmin)
+	}
+	c.JSON(http.StatusOK, st)
 }
 
 // huntEngineStatus asks the engine at most once per huntStatusTTL; callers that
@@ -182,9 +186,6 @@ func huntEngineStatus() huntStatus {
 		st.Error = "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment."
 	default:
 		st.Enabled = true
-		if gw := huntLLM.Load(); gw != nil {
-			st.Models = gw.Trouble()
-		}
 		huntAskStatus(cl, &st)
 	}
 	huntStatusVal, huntStatusAt, huntStatusURL = st, time.Now(), key

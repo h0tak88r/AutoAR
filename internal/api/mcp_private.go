@@ -212,8 +212,9 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 }
 
 // memberHiddenNotificationKinds are notifications a member never sees: money,
-// platform credentials and the keys targets leaked are the admin's.
-var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", leakedKeyNotifKind}
+// platform credentials, the keys targets leaked and the accounts of the AI providers
+// are the admin's.
+var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", leakedKeyNotifKind, huntModelNotifKind}
 
 // notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts,
 // keys and other pages have an id of their own.

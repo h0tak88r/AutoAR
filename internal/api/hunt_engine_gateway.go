@@ -34,6 +34,12 @@ var huntLLM atomic.Pointer[huntllm.Gateway]
 func registerHuntGatewayRoutes(r *gin.Engine) {
 	gw := huntllm.New()
 	gw.Notify, gw.Tell, gw.Recovered = notifyHuntModel, tellHuntOutage, huntModelBack
+	changeHuntOutages(func(told map[string]huntOutage) bool {
+		if o, seen := told[huntllm.Workers+"/out"]; seen && !o.Over {
+			gw.StillOut()
+		}
+		return false
+	})
 	huntLLM.Store(gw)
 	g := r.Group(huntengine.GatewayPath, huntEngineTokenOnly)
 	g.POST("/chat/completions", gin.WrapF(gw.ChatCompletions))
@@ -99,8 +105,9 @@ func changeHuntOutages(change func(told map[string]huntOutage) bool) bool {
 	return true
 }
 
-// tellHuntOutage tells the team once that a model provider is out, in the app and
-// on the monitoring channel. False: too soon after the last notice about it.
+// tellHuntOutage tells once that a model provider is out: the admins in the app, and
+// the monitoring channel without the provider. False: too soon after the last notice
+// about it.
 func tellHuntOutage(key, title, body string) bool {
 	known := false
 	fresh := changeHuntOutages(func(told map[string]huntOutage) bool {

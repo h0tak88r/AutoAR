@@ -793,23 +793,24 @@ func retryable(status int) bool {
 	return false
 }
 
-// statusError turns an upstream error response into a short, actionable error.
-func statusError(status int, raw []byte) error {
-	detail := ""
+// ErrorText is the sentence in a provider's error object, "" when raw holds none, like
+// the page of a web server. The fields next to it can quote the request.
+func ErrorText(raw []byte) string {
 	var e struct {
 		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(raw, &e) == nil && len(e.Error) > 0 {
-		var obj struct {
-			Message string `json:"message"`
-		}
-		var s string
-		if json.Unmarshal(e.Error, &obj) == nil && obj.Message != "" {
-			detail = obj.Message
-		} else if json.Unmarshal(e.Error, &s) == nil {
-			detail = s
-		}
+	var obj struct {
+		Message string `json:"message"`
 	}
+	if json.Unmarshal(raw, &e) == nil && json.Unmarshal(e.Error, &obj) != nil {
+		_ = json.Unmarshal(e.Error, &obj.Message)
+	}
+	return obj.Message
+}
+
+// statusError turns an upstream error response into a short, actionable error.
+func statusError(status int, raw []byte) error {
+	detail := ErrorText(raw)
 	if detail == "" {
 		detail = strings.TrimSpace(string(raw))
 	}
@@ -854,8 +855,9 @@ func (e notBilledError) Is(target error) bool { return target == errNotBilled }
 
 // billingRefusalRE recognises "no credit / not in your plan" replies, whatever
 // status code carries them (Z.ai's 1113 comes as HTTP 429). Plain "quota" is
-// left out on purpose: per-minute rate quotas use it too.
-var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|no credits?|billing|payment (?:required|method)|spending limit`)
+// left out on purpose: per-minute rate quotas use it too. "No credits were charged"
+// ends the refusal of a flagged prompt.
+var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|no credits?(?: (?:left|remaining|available|balance|on|in)\b|[.,;!"]|$)|billing|payment (?:required|method)|spending limit`)
 
 func isBillingRefusal(detail string) bool { return billingRefusalRE.MatchString(detail) }
 

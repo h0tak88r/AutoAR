@@ -135,7 +135,7 @@ test('the Hunt group replaces Hunt Runs only while an engine is set up', async (
 });
 
 test('the page says when no AI model answers, until one does', async () => {
-  const why = 'No AI model answers, so the hunts wait. DeepSeek has no credit left.';
+  const why = 'No AI model answers, so the hunts wait.';
   const h = await opened({ status: { enabled: true, reachable: true, models: why } });
   assert.equal(h.els['hunt-models'].textContent, why);
   assert.equal(h.els['hunt-models'].hidden, false);

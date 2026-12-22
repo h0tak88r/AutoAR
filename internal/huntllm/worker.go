@@ -90,7 +90,8 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 			continue
 		}
 		var wait time.Duration
-		off, yes := g.pausedNow(p.ID, p.Key())
+		key := p.Key() // the one this call uses: another can be saved meanwhile
+		off, yes := g.pausedNow(p.ID, key)
 		if yes {
 			wait = off.until.Sub(g.now())
 			reasons = append(reasons, fmt.Sprintf("%s: skipped for %s after %s", p.Name, max(wait, time.Second).Round(time.Second), off.reason))
@@ -106,17 +107,18 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 					refused = ce
 				}
 				refusals = append(refusals, ce.msg)
+				reasons = append(reasons, ce.detail)
 				continue
 			}
 			if !errors.As(err, &f) {
 				if err == nil {
-					g.answered(p.ID, Workers)
+					g.answered(key, p.ID, Workers)
 					g.tellLost(lost, p.Name)
 				}
 				return tried, err // answered, cancelled, or cut off halfway
 			}
 			wait = f.pause
-			off = g.pauseFor(p.ID, p.Key(), f)
+			off = g.pauseFor(p.ID, key, f)
 			reasons = append(reasons, p.Name+": "+f.reason)
 		}
 		lost = append(lost, stopped{p.ID, p.Name, off})
@@ -124,14 +126,18 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 			retry = wait
 		}
 	}
+	why := strings.Join(reasons, "; ")
 	if refused != nil {
+		g.tellLost(lost, "")
 		// The engine has to change the request, for example shorten it.
-		return tried, &callError{status: refused.status, msg: strings.Join(refusals, "; ")}
+		return tried, &callError{status: refused.status, msg: strings.Join(refusals, "; "), detail: why}
 	}
 	g.tellAllOut(lost)
-	return tried, &callError{status: http.StatusServiceUnavailable, retryAfter: retry,
-		msg: "no worker model is available. " + strings.Join(reasons, "; ")}
+	return tried, &callError{status: http.StatusServiceUnavailable, retryAfter: retry, msg: noModel, detail: "no worker model is available. " + why}
 }
+
+// noModel is all the engine hears about an outage.
+const noModel = "No AI model is available right now. An admin sees why in Settings, AI Providers."
 
 // try sends the request to one provider. It returns nil when the answer was
 // sent, a *failure when the next provider should be tried, a *callError when
@@ -266,7 +272,7 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 			return err
 		}
 		g.pauseFor(p.ID, p.Key(), f)
-		return &callError{status: http.StatusBadGateway, msg: p.Name + " failed during its answer: " + f.reason}
+		return &callError{status: http.StatusBadGateway, msg: "the model's answer broke off", detail: p.Name + " failed during its answer: " + f.reason}
 	}
 	var idle *time.Timer
 	defer func() {
@@ -481,7 +487,7 @@ func statusFailure(p brain.Provider, status int, raw []byte, h http.Header) erro
 		return &failure{why, pauseAccount, NoCredit}
 	case status == http.StatusUnauthorized:
 		return &failure{why, pauseAccount, BadKey}
-	case status == http.StatusForbidden && keyRE.Match(raw):
+	case status == http.StatusForbidden && keyRE.MatchString(brain.ErrorText(raw)):
 		return &failure{why, pauseRefused, BadKey}
 	case status == http.StatusForbidden || status == http.StatusNotFound:
 		return &failure{why, pauseRefused, Down}
@@ -494,7 +500,7 @@ func statusFailure(p brain.Provider, status int, raw []byte, h http.Header) erro
 	case status < 400: // a redirect the client did not follow
 		return &failure{why, pauseRefused, Down}
 	}
-	return &callError{status: status, msg: p.Name + ": " + why}
+	return &callError{status: status, msg: why, detail: p.Name + ": " + why}
 }
 
 // retryAfter reads the header, a number of seconds or a date. Zero: none.

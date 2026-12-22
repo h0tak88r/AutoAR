@@ -1,7 +1,6 @@
 package huntllm
 
 import (
-	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -76,21 +75,33 @@ func (g *Gateway) Outages() map[string]Outage {
 	return out
 }
 
-// Trouble says what the hunts do without at the moment, "" when nothing is wrong:
-// every worker model, or the Claude plan.
-func (g *Gateway) Trouble() string {
+// Trouble is one line on what the hunts do without at the moment, "" when nothing is
+// wrong: every worker model, or the Claude plan. Only an admin reads about the plan
+// and where to look.
+func (g *Gateway) Trouble(admin bool) string {
 	g.mu.Lock()
 	out := g.allOut
 	g.mu.Unlock()
-	if out != "" {
-		return "No AI model answers, so the hunts wait. " + out
-	}
-	if planner, _, _ := Models(); isClaude(planner) {
+	planner, _, _ := Models()
+	switch {
+	case out && admin:
+		return "No AI model answers, so the hunts wait. Settings, AI Providers says why."
+	case out:
+		return "No AI model answers, so the hunts wait."
+	case admin && isClaude(planner):
 		if id, off := g.claudePaused(planner); id != "" {
-			return fallbackText(planner, off.reason)
+			return "The worker model plans the hunts: " + off.reason + "."
 		}
 	}
 	return ""
+}
+
+// StillOut marks all worker models as out until one answers. AutoAR calls it at its
+// start when none answered before.
+func (g *Gateway) StillOut() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.allOut = true
 }
 
 // Retry asks the provider again with the next call: a person has seen it work.
@@ -107,19 +118,19 @@ func (g *Gateway) Retry(id string) {
 	}
 	g.mu.Unlock()
 	if worker {
-		g.answered(id, Workers)
+		g.answered("", id, Workers)
 	} else {
-		g.answered(id)
+		g.answered("", id)
 	}
 }
 
-// answered ends the outage of a provider, and then of what it is a part of.
-// Recovered hears of it, and of the first answer since the start, when the gateway
-// does not know what was told before.
-func (g *Gateway) answered(ids ...string) {
+// answered ends the outage of a provider that answered with key, and then of what it
+// is a part of. Recovered hears of it, and of the first answer since the start, when
+// the gateway does not know what was told before.
+func (g *Gateway) answered(key string, ids ...string) {
 	for _, id := range ids {
 		g.mu.Lock()
-		if p, ok := g.paused[id]; ok && g.now().Before(p.until) {
+		if p, ok := g.paused[id]; ok && p.key == key && g.now().Before(p.until) {
 			g.mu.Unlock()
 			return // the answer to a call from before the outage
 		}
@@ -132,7 +143,7 @@ func (g *Gateway) answered(ids ...string) {
 			}
 		}
 		if id == Workers {
-			g.outSince, g.allOut = time.Time{}, ""
+			g.outSince, g.allOut = time.Time{}, false
 		}
 		g.mu.Unlock()
 		if news && g.Recovered != nil {
@@ -155,28 +166,43 @@ func (g *Gateway) tell(id, what, title, body string) {
 	}
 }
 
-// tellLost reports the providers that need a person while next answers in their place.
+// repaired reports whether a person changed the key or tested the provider since a call
+// met its outage: the call can have taken minutes.
+func (g *Gateway) repaired(s stopped) bool {
+	p, _ := g.provider(s.id)
+	_, still := g.pausedNow(s.id, p.Key())
+	return s.needsPerson() && !still
+}
+
+// tellLost reports the providers that need a person. next answers in their place, ""
+// when none does.
 func (g *Gateway) tellLost(lost []stopped, next string) {
 	for _, s := range lost {
-		body := "Hunts go on with " + next + ". "
-		switch s.kind {
-		case NoCredit:
-			body += "Add credit to the account. It is tried again every 30 minutes, or at once after Test in Settings, AI Providers."
-		case BadKey:
-			body += "Save a working key in Settings, AI Providers."
-		default:
+		if !s.needsPerson() || g.repaired(s) {
 			continue
 		}
-		g.tell(s.id, s.kind, s.String(), body)
+		body := s.String() + ". "
+		if next != "" {
+			body += "Hunts go on with " + next + ". "
+		}
+		if s.kind == NoCredit {
+			body += "Add credit, then press Test in Settings, AI Providers."
+		} else {
+			body += "Save a working key in Settings, AI Providers."
+		}
+		g.tell(s.id, s.kind, "An AI provider stopped working for the hunts", body)
 	}
 }
 
 // tellAllOut reports that no provider answers. A fault that passes by itself is
 // told only when it lasts.
 func (g *Gateway) tellAllOut(lost []stopped) {
+	if slices.ContainsFunc(lost, g.repaired) {
+		return
+	}
 	g.mu.Lock()
 	now := g.now()
-	if g.outSince.IsZero() {
+	if g.outSince.IsZero() || !g.allOut && now.Sub(g.outSince) > time.Hour { // no hunt has asked since the last fault
 		g.outSince = now
 	}
 	short := now.Sub(g.outSince) < outageShort
@@ -193,17 +219,10 @@ func (g *Gateway) tellAllOut(lost []stopped) {
 		}
 		body = strings.Join(all, "; ") + "."
 		if slices.ContainsFunc(lost, stopped.needsPerson) {
-			body += " Add credit or save a working key in Settings, AI Providers, and press Test there."
+			body += " Add credit or save a working key, then press Test in Settings, AI Providers."
 		}
 	}
 	body += " The hunts go on by themselves once a model answers."
-	g.mu.Lock()
-	g.allOut = body
-	g.mu.Unlock()
+	g.StillOut()
 	g.tell(Workers, "out", "The hunts wait: no AI model answers", body)
-}
-
-func fallbackText(model, why string) string {
-	_, _, worker := Models()
-	return fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", model, why, worker)
 }
