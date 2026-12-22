@@ -229,24 +229,24 @@ func TestPinUpstreamReleasedPinOpensNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	br := bufio.NewReader(c)
-	get := func(host string) int {
-		t.Helper()
+	get := func(host string) (int, error) {
 		if _, err := fmt.Fprintf(c, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host); err != nil {
-			t.Fatal(err)
+			return 0, err
 		}
 		resp, err := http.ReadResponse(br, nil)
 		if err != nil {
-			t.Fatalf("%s: %v", host, err)
+			return 0, err
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
-		return resp.StatusCode
+		return resp.StatusCode, nil
 	}
-	if got := get("pinned.example"); got != http.StatusOK {
-		t.Fatalf("pinned request: status %d", got)
+	if got, err := get("pinned.example"); err != nil || got != http.StatusOK {
+		t.Fatalf("pinned request: status %d, %v", got, err)
 	}
 	release()
-	if got := get("other.example"); got == http.StatusOK {
+	// The proxy answers with an error or closes the connection first.
+	if got, err := get("other.example"); err == nil && got == http.StatusOK {
 		t.Fatal("a request after the release was served")
 	}
 	if got := pin.seen(); !slices.Equal(got, []string{"pinned.example:80"}) {
