@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { isFramed } from "@/lib/autoar";
 import { findingReportMarkdown } from "@/lib/finding-report";
 import { findingReturnHref } from "@/lib/navigation";
 import { statusMeta } from "@/lib/status";
@@ -163,7 +164,7 @@ function FindingDetailInner() {
       {/* Sticky header */}
       <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
         <div className="flex flex-wrap items-center gap-2">
-          <SidebarTrigger className="-ml-1" />
+          {!isFramed() && <SidebarTrigger className="-ml-1" />}
           <Button asChild variant="ghost" size="icon" className="size-7">
             <Link href={backHref}>
               <ArrowLeftIcon />

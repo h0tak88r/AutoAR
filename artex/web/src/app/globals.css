@@ -302,3 +302,8 @@ html {
 :root:not(.dark) .react-flow {
   color-scheme: light;
 }
+
+/* The canvas takes the page background, so it fits each of the three themes. */
+:root .react-flow {
+  --xy-background-color: var(--background);
+}

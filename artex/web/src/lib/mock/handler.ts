@@ -1504,6 +1504,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     }
     return { ...current, passes_today: 0, input_tokens: 0, output_tokens: 0 };
   }
+  // Must match explicitly: the read fallback below answers [] for a path ending in s.
+  if (seg[0] === "tasks" && seg[2] === "egress" && m === "GET") {
+    return { domains: [], cidrs: [], entries: [], allow_rule_count: 0 };
+  }
   if (seg[0] === "tasks" && seg[2] === "llm" && m === "PUT") {
     const ids = [...((b.llm_profile_ids as number[] | undefined) ?? [])];
     const activeID = typeof b.active_llm_profile_id === "number" ? b.active_llm_profile_id : ids[0];
