@@ -416,11 +416,20 @@ func mcpUpdateFoundSecret(args map[string]any) map[string]any {
 		n := int64(v)
 		e.FindingID = &n
 	}
+	s, err := db.GetFoundSecret(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	// The client knows only what the list shows.
+	shown := redactFoundSecret(s)
+	unhideFoundSecret(s.Secret, s.Name, shown.Name, e.Name, db.FoundSecretNameMax)
+	unhideFoundSecret(s.Secret, s.Location, shown.Location, e.Location, db.FoundSecretLocationMax)
+	unhideFoundSecret(s.Secret, s.Access, shown.Access, e.Access, db.FoundSecretAccessMax)
+	unhideFoundSecret(s.Secret, s.Note, shown.Note, e.Note, db.FoundSecretNoteMax)
 	if err := db.UpdateFoundSecret(id, e); err != nil {
 		return mcpErr(err)
 	}
-	s, err := db.GetFoundSecret(id)
-	if err != nil {
+	if s, err = db.GetFoundSecret(id); err != nil {
 		return mcpErr(err)
 	}
 	return mcpText(mcpJSON(redactFoundSecret(s)))

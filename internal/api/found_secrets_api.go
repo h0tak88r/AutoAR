@@ -84,6 +84,21 @@ func hideFoundSecret(value, text string, limit int) string {
 	return out
 }
 
+// unhideFoundSecret puts back what a list hid in the stored text, in an edit that
+// started from the shown one. Without room for the value the mask stays.
+func unhideFoundSecret(value, stored, shown string, edit *string, limit int) {
+	if edit == nil || shown == stored {
+		return
+	}
+	full := strings.ReplaceAll(*edit, foundSecretMask, value)
+	if before, after, whole := strings.Cut(*edit, shown); whole {
+		full = before + stored + after
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(full)) <= limit {
+		*edit = full
+	}
+}
+
 // leakedKeyRow is a row of the page: what an MCP list shows, and who recorded it.
 type leakedKeyRow struct {
 	foundSecretRow
@@ -178,6 +193,7 @@ func apiUpdateFoundSecret(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
 		return
 	}
+	unhideFoundSecret(s.Secret, s.Note, redactFoundSecret(s).Note, body.Note, db.FoundSecretNoteMax)
 	if err := db.UpdateFoundSecret(s.ID, db.FoundSecretEdit{Status: body.Status, Note: body.Note}); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return

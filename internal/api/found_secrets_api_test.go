@@ -214,3 +214,49 @@ func TestFoundSecretsListHidesEveryForm(t *testing.T) {
 		t.Errorf("note = %q", redactFoundSecret(s).Note)
 	}
 }
+
+// Who edits a text starts from the masked one. What the mask stands for is kept.
+func TestFoundSecretEditKeepsWhatWasHidden(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	r := foundSecretsRouter()
+	const mask = "<the value>"
+	words := "Sign in at /admin/ as admin, the admin panel is open"
+	odd := "Zm9v/YmFy+cXV4cXV4"
+	long := "eyJ" + strings.Repeat("Qx/9", 900)
+	for _, c := range []struct {
+		name, secret, note string
+		edit               func(shown string) string
+		want               string
+	}{
+		{"a sentence more", "admin", words, func(s string) string { return s + " Tried 22 Dec." }, words + " Tried 22 Dec."},
+		{"a word less", "admin", words, func(s string) string { return strings.Replace(s, "Sign in", "Log in", 1) }, strings.Replace(words, "Sign in", "Log in", 1)},
+		{"encoded", odd, "GET /f?sig=" + url.QueryEscape(odd), func(s string) string { return "Works: " + s }, "Works: GET /f?sig=" + url.QueryEscape(odd)},
+		{"nothing", odd, "X-Key: " + odd, func(s string) string { return s }, "X-Key: " + odd},
+		{"written by hand", odd, "Send it as a header", func(string) string { return "Send " + mask + " as a header" }, "Send " + mask + " as a header"},
+		{"emptied", "admin", words, func(string) string { return "" }, ""},
+		{"no room for the value", long, "X-Key: " + long + strings.Repeat("n", 300), func(s string) string { return s + strings.Repeat("m", 200) },
+			"X-Key: " + mask + strings.Repeat("n", 300) + strings.Repeat("m", 200)},
+	} {
+		for _, over := range []string{"web", "mcp"} {
+			id, _, err := db.AddFoundSecret(db.FoundSecret{Kind: "password", Name: "Login of " + over, Host: strings.ReplaceAll(c.name, " ", "-") + "." + over + ".example", Secret: c.secret, Note: c.note})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := db.GetFoundSecret(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			note := c.edit(redactFoundSecret(s).Note)
+			if over == "web" {
+				if w := req(t, r, http.MethodPatch, "/api/found-secrets/"+jsonID(id), env.admin, map[string]string{"note": note}); w.Code != http.StatusOK {
+					t.Errorf("%s: %d %s", c.name, w.Code, w.Body)
+				}
+			} else if res := mcpUpdateFoundSecret(map[string]any{"id": float64(id), "note": note, "name": redactFoundSecret(s).Name}); res["isError"] == true {
+				t.Errorf("%s: %v", c.name, res)
+			}
+			if s, _ = db.GetFoundSecret(id); s.Note != c.want || s.Name != "Login of "+over {
+				t.Errorf("%s over %s: %q is now %.200q, want %.200q", c.name, over, s.Name, s.Note, c.want)
+			}
+		}
+	}
+}
