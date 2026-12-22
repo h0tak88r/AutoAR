@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -130,5 +131,71 @@ func TestRefusalNote(t *testing.T) {
 	n := refusalNote([]scopeguard.Refusal{{Host: "outside.test", Port: 80, Reason: "r"}, {Host: "outside.test", Port: 443, Reason: "r"}})
 	if strings.Count(n, "outside.test") != 1 || !strings.Contains(n, "out of scope") || !strings.Contains(n, "Do not try these hosts again") {
 		t.Errorf("got %q", n)
+	}
+}
+
+// A chat agent has the same tools as a hunt's: without the guard it must not run either.
+func TestNoChatWithoutScopeGuard(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"chat","goal":"`+gateTestGoal+`"}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
+	c, err := g.m.pg.CreateConversation("chat", "scope", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(c.ID) })
+
+	g.s.scopeGuardProblem = "the scope guard could not be set up: no nft"
+	if g.s.resolveChatAgent(c) != nil {
+		t.Error("a chat got an agent")
+	}
+	if why := g.s.chatUnavailableReason(); !strings.Contains(why, "scope guard") {
+		t.Errorf("reason = %q", why)
+	}
+	task, ok := g.m.Task(id)
+	if !ok {
+		t.Fatal("no task")
+	}
+	if _, _, err := g.s.startTaskChat(task, taskChatTurn{Message: "hello"}); err == nil || !strings.Contains(err.Error(), "scope guard") {
+		t.Errorf("a message to the hunt's agent: %v", err)
+	}
+	g.s.scopeGuardProblem = ""
+	if g.s.resolveChatAgent(c) == nil {
+		t.Error("a chat got no agent although the guard is up")
+	}
+}
+
+func TestEndedHuntReachesNothing(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"end","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := scopeguard.Owner{TaskID: n}
+	p, err := g.s.scopePolicy(owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.CheckName(t.Context(), "shop.acme.test", 443); err != nil {
+		t.Errorf("the scope of a running hunt: %v", err)
+	}
+	if err := p.CheckName(t.Context(), "other.test", 443); err == nil {
+		t.Error("a host outside the scope was let through")
+	}
+	g.s.engine.paused.Store(id, true)
+	if _, err := g.s.scopePolicy(owner, nil); err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Errorf("a paused hunt: %v", err)
+	}
+	g.s.engine.paused.Delete(id)
+	if err := g.m.SetTaskStatus(id, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.scopePolicy(owner, nil); err == nil || !strings.Contains(err.Error(), "ended") {
+		t.Errorf("a finished hunt: %v", err)
 	}
 }
