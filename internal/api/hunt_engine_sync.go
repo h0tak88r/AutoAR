@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -81,6 +82,10 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 	if err != nil {
 		return err
 	}
+	hide, err := huntAccountMask()
+	if err != nil {
+		return err
+	}
 	var firstErr error
 	for page := 1; page <= huntFindingPagesMax; page++ {
 		var out struct {
@@ -94,11 +99,15 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 			if f.id() <= 0 || f.Inherited {
 				continue
 			}
+			// The engine writes times in its own time zone, which can change.
+			if at, err := time.Parse(time.RFC3339, f.Created); err == nil {
+				f.Created = at.UTC().Format(time.RFC3339)
+			}
 			m, ok := known[db.HuntEngineFindingKey(f.id(), f.Created)]
 			if ok && m.FindingID > 0 && m.State == f.state() {
 				continue
 			}
-			if err := syncHuntFinding(ctx, cl, f, m); err != nil {
+			if err := syncHuntFinding(ctx, cl, f, m, hide); err != nil {
 				log.Printf("[hunt-engine] finding %d: %v", f.id(), err)
 				if firstErr == nil {
 					firstErr = err
@@ -115,9 +124,9 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 	return firstErr
 }
 
-func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding) error {
+func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding, hide *strings.Replacer) error {
 	if m.FindingID > 0 {
-		return updateHuntFinding(ctx, cl, f, m)
+		return updateHuntFinding(ctx, cl, f, m, hide)
 	}
 	if f.dismissed() || (strings.TrimSpace(f.Evidence) == "" && f.TrafficCount == 0) {
 		return nil // looked at again on the next round
@@ -128,7 +137,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	}
 	m = db.HuntEngineFinding{EngineID: f.id(), EngineCreated: f.Created, State: f.state()}
 	key := db.HuntEngineFindingKey(m.EngineID, m.EngineCreated)
-	rec := huntFindingRecord(f, ev)
+	rec := huntFindingRecord(f, ev, hide)
 	rec.FKey = key
 
 	// A finding written just before a crash already carries the key.
@@ -171,7 +180,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 // updateHuntFinding brings severity and verification up to date while the AutoAR
 // finding still is what the sync wrote. A deleted finding stays deleted, and one
 // AutoAR already had is left alone.
-func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding) error {
+func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding, hide *strings.Replacer) error {
 	var notify *db.Finding
 	if !m.Linked {
 		cur, err := db.GetFinding(m.FindingID)
@@ -183,7 +192,7 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 			if err != nil {
 				return err
 			}
-			rec := huntFindingRecord(f, ev)
+			rec := huntFindingRecord(f, ev, hide)
 			fields, ok, err := db.UpdateHuntFinding(m.FindingID, m.Fields, rec.Severity, rec.Notes, firstNonEmptyStr(rec.Evidence, cur.Evidence))
 			if err != nil && !errors.Is(err, db.ErrFindingNotFound) {
 				return err
@@ -301,9 +310,43 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 
 var (
 	huntSecretHeader = regexp.MustCompile(`(?im)^([ \t>]*[A-Za-z0-9-]+)[ \t]*:[ \t]*(.+?)[ \t\r]*$`)
-	huntSecretField  = regexp.MustCompile(`(?i)("?\b(?:password|passwd|passwort|pwd|pass|client_secret|secret|access_token|refresh_token|id_token|auth_token|api_key|apikey|session_token|otp)"?\s*(?:=|:|%3D)\s*)("(?:[^"\\]|\\.)*"|[^\s&"',;}]+)`)
+	// The same headers inside a line: a curl command, a script, escaped JSON.
+	huntInlineHeader = regexp.MustCompile(`(?i)((?:["']|-H[ \t]*|\\n)(?:` + huntHeaderNames() + `)\\?["']?[ \t]*:[ \t]*\\?["']?)[^"'\\\r\n]+`)
+	huntCookieOption = regexp.MustCompile(`((?:^|\s)(?:-b|--cookie)[ \t=]+)(?:'[^']*=[^']*'|"[^"]*=[^"]*"|[^\s"']+=\S+)`)
+	huntBearer       = regexp.MustCompile(`(?i)\b(bearer[ \t]+)[A-Za-z0-9._~+/=-]{12,}`)
+	huntJWT          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	huntSecretField  = regexp.MustCompile(`(?i)((?:\\?["']|\b|\\[nrt])(?:password|passwd|passwort|pwd|pass|client_secret|secret|access_token|refresh_token|id_token|auth_token|api_key|apikey|session_token|otp)(?:\\?["'])?\s*(?:=|:|%3D)\s*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&"',;}\\]+)`)
 	huntURL          = regexp.MustCompile("(?i)https?://[^\\s\"'<>`)\\]}]+")
 )
+
+func huntHeaderNames() string {
+	names := make([]string, 0, len(sensitiveHeaders))
+	for n := range sensitiveHeaders {
+		names = append(names, regexp.QuoteMeta(n))
+	}
+	return strings.Join(names, "|")
+}
+
+// huntAccountMask hides the passwords of the saved test accounts wherever a
+// finding repeats one.
+func huntAccountMask() (*strings.Replacer, error) {
+	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Limit: 1000})
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(list, func(i, j int) bool { return len(list[i].Secret) > len(list[j].Secret) })
+	var pairs []string
+	for _, a := range list {
+		if len(a.Secret) < 6 {
+			continue // would blank out ordinary words
+		}
+		inJSON, _ := json.Marshal(a.Secret)
+		for _, form := range []string{a.Secret, url.QueryEscape(a.Secret), url.PathEscape(a.Secret), strings.Trim(string(inJSON), `"`)} {
+			pairs = append(pairs, form, "(hidden)")
+		}
+	}
+	return strings.NewReplacer(pairs...), nil
+}
 
 // redactHuntText hides sign-in data in captured traffic: findings are read by
 // every member, the test accounts are the admin's.
@@ -315,11 +358,18 @@ func redactHuntText(s string) string {
 		}
 		return m[1] + ": (hidden, " + strconv.Itoa(len(m[2])) + " characters)"
 	})
+	s = huntInlineHeader.ReplaceAllString(s, "${1}(hidden)")
+	s = huntCookieOption.ReplaceAllString(s, "${1}(hidden)")
+	s = huntBearer.ReplaceAllString(s, "${1}(hidden)")
+	s = huntJWT.ReplaceAllString(s, "(hidden)")
 	return huntSecretField.ReplaceAllString(s, "${1}(hidden)")
 }
 
 // huntFindingRecord is the AutoAR finding for an engine finding.
-func huntFindingRecord(f huntFinding, ev huntEvidence) *db.Finding {
+func huntFindingRecord(f huntFinding, ev huntEvidence, hide *strings.Replacer) *db.Finding {
+	for _, text := range []*string{&f.Name, &f.Summary, &f.Evidence, &f.VerifyNote, &ev.URL, &ev.Request, &ev.Response} {
+		*text = hide.Replace(*text)
+	}
 	at := redactHuntText(huntFindingURL(f, ev))
 	host := db.NormalizeCatalogHost(at)
 	if host == "" {
@@ -328,7 +378,7 @@ func huntFindingRecord(f huntFinding, ev huntEvidence) *db.Finding {
 		}
 	}
 	rec := &db.Finding{
-		Title: clipRunes(firstNonEmptyStr(strings.TrimSpace(f.Name), strings.TrimSpace(f.Class), "Finding from AutoAR Hunt"), 490),
+		Title: clipRunes(redactHuntText(firstNonEmptyStr(strings.TrimSpace(f.Name), strings.TrimSpace(f.Class), "Finding from AutoAR Hunt")), 490),
 		Host:  host, MatchedAt: clipRunes(at, 1900), Severity: huntSeverity(f.Severity), Status: "discovered",
 		Source: "autoar-hunt", Module: "hunt", TemplateID: db.NormalizeCoverageClass(f.Class),
 	}
