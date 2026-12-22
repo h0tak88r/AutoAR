@@ -312,8 +312,52 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 }
 
 func (d *DB) RecoverFindingRetests() error {
-	_, err := d.Exec(`UPDATE finding_retests SET status='stopped', error='Server restarted; the retest was interrupted, please start it again', finished_at=now() WHERE status IN ('pending','running')`)
-	return err
+	if _, err := d.Exec(`UPDATE finding_retests SET status='stopped', error='Server restarted; the retest was interrupted, please start it again', finished_at=now() WHERE status IN ('pending','running')`); err != nil {
+		return err
+	}
+	return d.CloseRetestRequests(0)
+}
+
+// CloseRetestRequests denies, for the system, what a retest still asks a person to
+// approve when nobody waits for it any more: the open requests of its conversation,
+// or with 0 those of every retest.
+func (d *DB) CloseRetestRequests(conversationID int64) error {
+	const reason = "the retest that asked for this has ended; nothing was approved"
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, target_key IS NOT NULL FROM intercept_pending WHERE status='pending'
+AND (conversation_id=$1 OR $1=0 AND conversation_id IN (SELECT conversation_id FROM finding_retests)) ORDER BY id FOR UPDATE`, conversationID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	target := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		var isTarget bool
+		if err := rows.Scan(&id, &isTarget); err != nil {
+			return err
+		}
+		target[id] = isTarget
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for id, isTarget := range target {
+		if isTarget {
+			err = systemDenyTargetRequest(tx, id, reason)
+		} else {
+			_, err = resolveIntercept(tx, id, "denied", "deny", reason, "system", "", "")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // RetestSourceTask is the task whose finding the conversation retests, or 0 for

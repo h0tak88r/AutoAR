@@ -558,6 +558,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 			return
 		}
+		if r != nil {
+			// After the turn nobody waits for what it asked a person to approve.
+			defer func() {
+				if err := s.m.pg.CloseRetestRequests(c.ID); err != nil {
+					log.Printf("[conv %d] close the approval requests of an ended retest: %v", c.ID, err)
+				}
+			}()
+		}
 		if r != nil && r.Status == "pending" {
 			defer func() {
 				if ctx.Err() != nil {

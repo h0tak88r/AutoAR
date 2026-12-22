@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // retestOf creates a hunt with a finding and a retest of it. It returns the id of
@@ -117,5 +119,25 @@ func TestRetestMessagesHideTheHuntsPasswords(t *testing.T) {
 				t.Errorf("%s %s: %d, password shown = %v, want %v: %.300s", role, path, w.Code, got, want, w.Body)
 			}
 		}
+	}
+}
+
+// When a retest is over, nobody waits for what it asked a person to approve.
+func TestEndedRetestLeavesNoRequestOpen(t *testing.T) {
+	s, fid := newRetestServer(t)
+	s.m.interceptor = intercept.New(s.m.pg)
+	asked := make(chan int64, 1)
+	setRetestProvider(s, retestProvider{complete: func(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		asked <- openTargetRow(t, s.m.pg, db.TargetScopeRef{ConversationID: intercept.ConvIDFromContext(ctx)}, "shop.acme.test", "203.0.113.7")
+		return llm.Message{}, "", llm.Usage{}, errors.New("no model answers")
+	}})
+	if w := retestRequest(s.startFindingRetest, "POST", fid, `{}`); w.Code != 202 {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	id := <-asked
+	waitRetestIdle(t, s)
+	row, err := s.m.pg.GetInterceptDetail(id)
+	if err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" || !strings.Contains(row.Audit.DecisionReason, "retest") {
+		t.Fatalf("the request of an ended retest: %+v %v", row, err)
 	}
 }
