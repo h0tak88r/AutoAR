@@ -127,7 +127,7 @@ only:
 - hosts, wildcards and addresses the program lists as in scope, minus what it excludes. `*.example.com` does not include
   `example.com`, and `example.com` does not include `www.example.com`;
 - a host a person approved for this hunt on its Approvals page. Turbo mode approves none here. For a pattern such as
-  `api-*.example.com` you approve each host;
+  `api-*.example.com` you approve each host; with the target gate off nobody is asked and they stay closed;
 - the hosts in `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` (comma-separated, each with its sub-domains), for what every hunt may
   use, such as `crt.sh`. There are none by default.
 
