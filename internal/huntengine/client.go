@@ -19,6 +19,14 @@ type Client struct {
 	HTTP *http.Client
 }
 
+// direct is shared by every client. The engine is a neighbour: a request through
+// an outbound proxy (HTTP_PROXY) would not reach it and would show its headers.
+var direct = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}()
+
 // NewClient returns a client for the configured engine, or Load's error.
 func NewClient() (*Client, error) {
 	cfg, err := Load()
@@ -26,7 +34,8 @@ func NewClient() (*Client, error) {
 		return nil, err
 	}
 	return &Client{cfg: cfg, HTTP: &http.Client{
-		Timeout: 60 * time.Second,
+		Transport: direct,
+		Timeout:   60 * time.Second,
 		// The engine never redirects its API; following one could carry the
 		// signed headers to another host.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -110,5 +112,32 @@ func TestClientJSON(t *testing.T) {
 	var ae *APIError
 	if err := cl.JSON(context.Background(), "GET", "/api/bad", nil, nil); !errors.As(err, &ae) || ae.Status != 409 || ae.Message != "already running" {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// The /hunt pages reach the engine directly; AutoAR's own calls must too, or an
+// outbound proxy gets the signed headers and the engine looks down.
+func TestClientIgnoresOutboundProxy(t *testing.T) {
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		w.WriteHeader(502)
+	}))
+	defer proxy.Close()
+	at, _ := url.Parse(proxy.URL)
+	def := http.DefaultTransport.(*http.Transport)
+	old := def.Proxy
+	def.Proxy = http.ProxyURL(at) // what HTTP_PROXY does for a host that is not local
+	defer func() { def.Proxy = old }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	defer srv.Close()
+	setEnv(t, srv.URL, testSecret)
+	cl, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.JSON(context.Background(), "GET", "/api/health", nil, nil); err != nil || proxied.Load() != 0 {
+		t.Fatalf("err %v, %d requests went to the proxy", err, proxied.Load())
 	}
 }
