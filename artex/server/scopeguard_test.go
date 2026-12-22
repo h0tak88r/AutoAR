@@ -396,12 +396,21 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 	}
 }
 
-// Ghidra answers everybody who reaches it, and holds the files of every hunt.
+// Ghidra answers everybody who reaches it, and holds the files of every hunt. A network
+// in scope does not open it, also when it started after the guard.
 func TestNoScopeOpensTheHelpers(t *testing.T) {
 	g := newGateServer(t)
+	never := scopeguard.Never(g.s.ownAddrs()...)
 	t.Setenv("ARTEX_GHIDRA_URL", "http://192.0.2.9:9090")
 	t.Setenv("ARTEX_JEPA_URL", "http://192.0.2.10:8790")
-	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeCIDRs: []string{"192.0.2.0/24"}}, taskRules{}, nil, nil, scopeguard.Never(g.s.ownAddrs()...))
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"lab","goal":"`+gateTestGoal+`","scope":[{"kind":"cidr","value":"192.0.2.0/24","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := g.s.scopePolicy(scopeguard.Owner{TaskID: n}, never)
 	if err != nil {
 		t.Fatal(err)
 	}
