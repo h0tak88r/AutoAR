@@ -115,6 +115,7 @@ func (s *Server) startScopeGuard() {
 	scopeGuardFor.Store(g)
 	if g == nil {
 		agent.SetNetworkGuard(nil)
+		s.m.interceptor.SetRequestsWatched(nil)
 		return
 	}
 	if egress.CurrentProfile().RPS <= 0 {
@@ -143,6 +144,7 @@ func (s *Server) startScopeGuard() {
 		},
 		Refused: s.scopeRefused,
 	})
+	deletes := s.watchDeletes()
 	agent.SetNetworkGuard(&agent.NetworkGuard{
 		ShellEnv: func(ctx context.Context) []string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
@@ -171,7 +173,8 @@ func (s *Server) startScopeGuard() {
 			return p
 		},
 		Refused: func(ctx context.Context, since time.Time) string {
-			return refusalNote(g.Refusals(guardOwner(agent.RunInfoFrom(ctx)), since))
+			o := guardOwner(agent.RunInfoFrom(ctx))
+			return refusalNote(g.Refusals(o, since)) + deletes.note(o.TaskID, since)
 		},
 	})
 }

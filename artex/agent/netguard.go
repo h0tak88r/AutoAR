@@ -73,6 +73,7 @@ func networkGuardBlock() string {
 	return `[Scope guard: on. Set by the operator, not a target fact.]
 Every connection and every DNS lookup of your commands is checked against the scope of this hunt, whatever program makes it and however it connects. A host out of scope is refused before anything is sent to it. You see an HTTP 403 with the header X-Artex-Refused, a failed TLS handshake, a closed connection or a refused DNS answer, and the result of your command names the host.
 A refusal is final. Do not repeat the request, do not look for another way to the host, and do not report the refusal as behavior of the target. Go on with what is in scope.
+Deleting is checked too: while traffic is recorded, a request that deletes (DELETE, a method override, a path such as /delete) passes only for what this hunt created itself on that host or what is known to belong to one of its test accounts. Create one, then delete that id. Hold yourself to the same rule where no check can see it: a change of state that removes data, a WebSocket message, a request of another tool.
 A 429 with the header X-Artex-Refused comes from the rate limit of this hunt, not from the target: lower the rate and the number of threads of your tool.
 A program that connects by itself, without the proxy of the environment, is always connected to the guard first. A plain "connected" is therefore no proof of an open port: wait for data from the server, or use nmap or curl.
 `
