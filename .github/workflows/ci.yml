@@ -113,7 +113,9 @@ jobs:
             echo "::error::Postgres tests were skipped: a variable they read is not set in the Test step"
             exit 1
           fi
-          grep -E -- '--- PASS: .*[Pp]ostgres' "$RUNNER_TEMP/go-test.log"
+          # Lists the tests that used the server and fails when there are none. A few
+          # tests that need no server have Postgres inside their name; skip those.
+          grep -E -- '--- PASS: .*(Postgres|/postgres|RealPostgres.*) \(' "$RUNNER_TEMP/go-test.log"
 
       # The dashboard's JS has its own suite (tests/ui/*.test.js, run by
       # `npm run test:ui`). It was passing but nothing ran it in CI, so a
