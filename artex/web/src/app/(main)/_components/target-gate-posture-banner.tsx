@@ -54,7 +54,7 @@ export function TargetGatePostureBanner() {
           {posture.ungated > 0 && (
             <span>
               {t(
-                "Target approvals are off for {count} unfinished hunts ({optOut} explicit opt-outs). Other network controls apply separately.",
+                "Target approvals are off in {count} unfinished hunt(s), {optOut} of them by choice. Other network controls apply separately.",
                 {
                   count: posture.ungated,
                   optOut: posture.optedOut,
@@ -65,7 +65,7 @@ export function TargetGatePostureBanner() {
           {posture.turbo > 0 && (
             <span>
               {t(
-                "Turbo mode accepts approvals automatically for {count} unfinished hunts. Block rules and other network controls still apply.",
+                "Turbo mode accepts approvals by itself in {count} unfinished hunt(s). Block rules and other network controls still apply.",
                 { count: posture.turbo },
               )}
             </span>

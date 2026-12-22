@@ -232,7 +232,7 @@ func TestRetestStopsFailuresAndNoVerdict(t *testing.T) {
 					return llm.Message{}, "", llm.Usage{}, ctx.Err()
 				}
 				if mode == "failure" {
-					return llm.Message{}, "", llm.Usage{}, errors.New("test model failed")
+					return llm.Message{}, "", llm.Usage{}, errors.New(`openai: status 503: {"error":{"code":"503","message":"no worker model is available"}}`)
 				}
 				return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("conclusion not saved")}}, "end_turn", llm.Usage{}, nil
 			}})
@@ -258,6 +258,9 @@ func TestRetestStopsFailuresAndNoVerdict(t *testing.T) {
 			}
 			if len(rows) != 1 || rows[0].Status != want || rows[0].Error == "" {
 				t.Fatalf("expected %s: %+v", want, rows)
+			}
+			if mode == "failure" && rows[0].Error != "no worker model is available" {
+				t.Fatalf("not the provider's plain sentence: %q", rows[0].Error)
 			}
 		})
 	}

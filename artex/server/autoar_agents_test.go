@@ -207,6 +207,15 @@ func TestWorkingAgents(t *testing.T) {
 	if got := agents("admin"); got[0].Role != "planner" || got[0].Tool != "graph_overview" {
 		t.Fatalf("planner in a tool = %+v", got)
 	}
+	// Right after a restart nobody works on the intent of the stopped server yet.
+	s.pendingResume.Store(task.ID, true)
+	for _, a := range agents("member") {
+		if a.Role == "worker" {
+			t.Fatalf("a worker of the stopped server is at work: %+v", a)
+		}
+	}
+	s.pendingResume.Delete(task.ID)
+
 	// While no model answers, the page is told when the hunt tries again.
 	var out reply
 	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.ModelRetryAt != nil {

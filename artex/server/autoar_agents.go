@@ -117,6 +117,10 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	status := s.resolvedTaskStatus(t)
 	halted := status == "paused" || isTerminalStatus(status)
 
+	// After a restart an intent stays claimed by the stopped server until its hunt resumes.
+	if _, waits := s.pendingResume.Load(t.ID); waits {
+		running = nil
+	}
 	out := []workingAgent{}
 	for _, n := range running {
 		if n.Inherited {
