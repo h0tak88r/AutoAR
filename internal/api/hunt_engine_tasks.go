@@ -167,6 +167,12 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		}
 		return "", huntRefuse(http.StatusBadGateway, "%s", msg)
 	}
+	// Brainstorming is off for a new task. The engine bounds it: one short model
+	// call every 5 minutes while there is new activity, at most 48 a day.
+	if err := cl.JSON(ctx, http.MethodPut, "/api/tasks/"+url.PathEscape(made.ID)+"/dreamer/settings",
+		map[string]any{"enabled": true, "revision": "0"}, nil); err != nil {
+		log.Printf("[hunt-engine] task %s runs without brainstorming: %v", made.ID, err)
+	}
 	id, _ := strconv.ParseInt(made.ID, 10, 64)
 	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: id, Platform: p.id.Platform, Handle: p.id.Handle, StartedBy: user}); err != nil {
 		log.Printf("[hunt-engine] remember program of task %s: %v", made.ID, err)
