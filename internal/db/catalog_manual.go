@@ -96,6 +96,15 @@ func CatalogProgramsOfSource(source string) ([]CatalogProgramRow, error) {
 	if src == "" {
 		return nil, nil
 	}
+	return catalogProgramsWhere("p.source = ?", src)
+}
+
+// ManualCatalogPrograms lists every hand-added program, whatever its platform.
+func ManualCatalogPrograms() ([]CatalogProgramRow, error) {
+	return catalogProgramsWhere("(p.source = ? OR p.source LIKE ?)", ManualCatalogSource, ManualCatalogSource+":%")
+}
+
+func catalogProgramsWhere(cond string, args ...any) ([]CatalogProgramRow, error) {
 	c, _, err := findingDB()
 	if err != nil {
 		return nil, err
@@ -104,7 +113,7 @@ func CatalogProgramsOfSource(source string) ([]CatalogProgramRow, error) {
 	err = c.query(`SELECT p.id, p.source, p.handle, p.company, p.url,
 			(SELECT COUNT(*) FROM bbp_catalog_domains d WHERE d.program_id = p.id)
 		FROM bbp_catalog_programs p
-		WHERE p.source = ?
+		WHERE `+cond+`
 		ORDER BY lower(p.company), lower(p.handle)`, func(r rowScanner) error {
 		var row CatalogProgramRow
 		var n int64
@@ -114,7 +123,7 @@ func CatalogProgramsOfSource(source string) ([]CatalogProgramRow, error) {
 		row.Domains = int(n)
 		out = append(out, row)
 		return nil
-	}, src)
+	}, args...)
 	return out, err
 }
 

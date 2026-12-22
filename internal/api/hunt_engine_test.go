@@ -341,6 +341,17 @@ func TestHuntEnginePrograms(t *testing.T) {
 			t.Fatalf("notes = %s", n)
 		}
 	}
+	// A program added by hand is offered too, once, under its own platform.
+	if _, _, err := db.AddManualCatalogProgram("bc", db.CatalogProgram{Handle: "handmade", Company: "Handmade", OffersBounty: true},
+		[]db.CatalogDomain{{Domain: "handmade.example", InScope: true}}); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string]string{"handmade": "bc", "acme": "manual"} {
+		_, out, raw := huntReq(t, "member", "GET", "/api/hunt/engine/programs?q="+q, nil)
+		if list, _ := out["programs"].([]any); len(list) != 1 || list[0].(map[string]any)["platform"] != want {
+			t.Errorf("search for %s = %s", q, raw)
+		}
+	}
 	for _, path := range []string{"bc/acme", "h1/nobody"} {
 		if code, _, raw := huntReq(t, "admin", "GET", "/api/hunt/engine/programs/"+path, nil); code != 404 {
 			t.Errorf("%s = %d %s", path, code, raw)

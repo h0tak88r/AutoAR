@@ -2,9 +2,11 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -188,10 +190,23 @@ func huntAssetNames(list []db.ProgramScopeAsset) []string {
 	return out
 }
 
-// huntProgramList is the Programs page's list.
+// huntProgramList is the Programs page's list plus the programs added by hand.
 func huntProgramList() []ProgramSummary {
 	payload, _ := loadProgramsCache()
-	return withImportedPrograms(append([]ProgramSummary(nil), payload.Programs...), "all")
+	list := withImportedPrograms(append([]ProgramSummary(nil), payload.Programs...), "all")
+	manual, err := db.ManualCatalogPrograms()
+	if err != nil {
+		log.Printf("[hunt-engine] list the programs added by hand: %v", err)
+	}
+	for _, m := range manual {
+		platform, _ := catalogPlatform(m.Source, m.Handle, m.URL)
+		id := huntProgramIDOf(platform, m.Handle)
+		if slices.ContainsFunc(list, func(p ProgramSummary) bool { return id.is(p.Platform, p.Handle) }) {
+			continue
+		}
+		list = append(list, ProgramSummary{Platform: platform, Handle: m.Handle, Name: m.Company, URL: m.URL, ScopeTargets: m.Domains})
+	}
+	return list
 }
 
 // searchHuntPrograms filters the Programs list; names that start with the text
