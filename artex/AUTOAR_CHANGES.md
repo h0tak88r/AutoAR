@@ -22,8 +22,9 @@ upstream v0.7.2.
 - **Tool arguments:** a number, list or switch that a model wrote as text, and `null` for a parameter it leaves out, get the
   type the tool's schema asks for instead of a refusal and a second model call (`llmrec/arguments.go`).
 - **Limits for members:** only an admin approves a call to a connector AutoAR marks sensitive; a replayed request of a
-  member reaches public addresses only; test account passwords are masked in the files they read or download, and a
-  text with the mask in it cannot be saved (`server/autoar_members.go`).
+  member reaches public addresses only. Test account passwords are masked in every answer to a member: `Server.handle`
+  does it for each reading route except the streams and downloads in `masksItself`, which do it themselves. A text with
+  the mask in it cannot be saved (`server/autoar_members.go`).
 - **Creating a task:** `POST /api/tasks` also takes `constraints` and `scope`, and stores them with the test accounts before the
   first agent starts; a refused entry leaves no task behind (`server/autoar_create.go`).
 - **Restarts:** running tasks resume about 20 seconds after a start, one after the other. A task resumed 3 times within
@@ -79,7 +80,8 @@ upstream v0.7.2.
   scripts, OpenAPI files, forms, `Allow` headers and facts. "Clean" becomes `needs_follow_up` when an access check lacks a known
   write or a second account, or nothing was sent (`agent/coverage_sent.go`); the planner reads what is missing. A call names one route.
 - **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
-  has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).
+  has changed nothing for 30 seconds makes room, a blocked call waits for its turn, and an address that a command only
+  prints or sends needs no baseline (`intercept/hunt_leases.go`).
 - **Scope guard:** with `ARTEX_SANDBOX=off` upstream checks only the text of a tool call. Here every process of a hunt runs
   in a group of its own, and firewall rules in the container (`scopeguard/`, needs `NET_ADMIN`) send its TCP connections and
   DNS queries to the engine and reject the rest. The engine lets through the approved scope only (`server/scopeguard.go`),
@@ -111,7 +113,8 @@ upstream v0.7.2.
   connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request nobody waits
   for (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
 - **Deletions:** the recording proxy decides on each request that deletes (`traffic/deletes.go`); a hunt deletes what it made
-  itself. The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording
+  itself and what an answer it recorded names as owned by a declared test account, by login or by user id
+  (`traffic/delete_owner.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording
   is off, and to tools other than commands.
 - **Built-in rules:** seed v8 replaces the patterns of ten deny rules that matched words, and adds two (`db/autoar_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.
