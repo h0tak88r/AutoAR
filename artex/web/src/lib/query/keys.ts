@@ -1,6 +1,6 @@
 export const queryKeys = {
   me: () => ["me"] as const,
-  recordedModel: (session: string, task?: string) => ["recordedModel", session, task] as const,
+  answeredModel: (session: string, task?: string) => ["answeredModel", session, task] as const,
   agents: () => ["agents"] as const,
   settings: () => ["settings"] as const,
   noiseStatus: () => ["noiseStatus"] as const,

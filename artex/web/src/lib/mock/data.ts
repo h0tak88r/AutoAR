@@ -47,6 +47,7 @@ import type {
   TrafficHost,
   TrafficResp,
   TrafficStreamMessage,
+  WorkingAgent,
 } from "@/lib/types";
 
 const T = (iso: string) => iso; // readability helper for timestamps
@@ -1330,6 +1331,71 @@ export const intents: TaskNode[] = explorationGraph.nodes.filter((n) => n.type =
 export const frontier: TaskNode[] = explorationGraph.nodes.filter(
   (n) => n.type === "intent" && (n.state === "open" || n.state === "running"),
 );
+
+// ── Agents at work (Graph tab) ─────────────────────────────────────────────────────
+// Each agent goes through its steps in turn, one every `seconds`; null = not at work.
+export const mockWorkerModel = "deepseek/deepseek-v4.1-flash-1214";
+type CrewMember = Omit<WorkingAgent, "thinking" | "tool" | "doing" | "since"> & {
+  seconds: number;
+  steps: ("think" | { tool?: string; doing: string } | null)[];
+};
+const crewWorker = (id: string, seconds: number, steps: CrewMember["steps"], answered = true): CrewMember => ({
+  key: `intent:${id}`,
+  role: "worker",
+  node_id: id,
+  title: JSON.parse(intents.find((n) => n.id === id)?.payload ?? "{}").summary ?? "",
+  model: answered ? mockWorkerModel : "deepseek-v4.1-flash",
+  answered,
+  seconds,
+  steps,
+});
+export const workingCrew: Record<string, CrewMember[]> = {
+  "t-acme-web": [
+    {
+      key: "plan",
+      role: "planner",
+      model: "claude-opus-5-6",
+      answered: true,
+      seconds: 14,
+      steps: ["think", { tool: "graph_overview", doing: "graph_overview {}" }, "think", null],
+    },
+    {
+      key: "dreamer",
+      role: "dreamer",
+      model: "claude-mythos-5-2",
+      answered: true,
+      seconds: 30,
+      steps: ["think", null],
+    },
+    crewWorker("i3", 7, [
+      "think",
+      {
+        tool: "Bash",
+        doing:
+          'Bash {"command":"curl -s https://admin.acme.com/api/users?page=1 -H \\"Cookie: $SESSION\\" | jq .total","description":"List users"}',
+      },
+      "think",
+      { tool: "Read", doing: 'Read {"file_path":"notes/admin-api.md"}' },
+    ]),
+    crewWorker("i5", 11, [
+      { tool: "mcp__autoar__coverage", doing: 'mcp__autoar__coverage {"action":"list","host":"api.acme.com"}' },
+      "think",
+      { doing: "The order API checks the login but not the owner of order 1042. Trying it with the second account." },
+    ]),
+    crewWorker("i10", 9, ["think"], false),
+    {
+      key: "judge",
+      role: "judge",
+      model: mockWorkerModel,
+      answered: true,
+      seconds: 10,
+      steps: [null, "think", null],
+    },
+  ],
+  "t-acme-api": [
+    { key: "plan", role: "planner", model: "claude-opus-5-6", answered: true, seconds: 15, steps: [null, "think"] },
+  ],
+};
 
 // ── Activity (execution process)─────────────────────────────────────────────────────
 // Sessions are derived from "intents" by sessions-tab (session.id = intent.id); transcript = the activity stream matching

@@ -45,7 +45,7 @@ func TestWorkingAgents(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { m.Close() })
-	s := &Server{m: m, autoar: testAutoARMode("")}
+	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode("")}
 	task, id := resumeTestTask(t, m)
 	if _, err := m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "shop.example", Username: "alice", Password: "hunter2-secret"}); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,10 @@ func TestWorkingAgents(t *testing.T) {
 		ctx := llmrec.WithTaskID(transcript.WithSessionID(context.Background(), session), task.ID)
 		_, _, _, _ = r.Complete(ctx, llm.CompletionRequest{})
 	}
-	type reply struct{ Agents []workingAgent }
+	type reply struct {
+		Agents []workingAgent
+		Status string
+	}
 	get := func(role, path string, out any) int {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -117,6 +120,40 @@ func TestWorkingAgents(t *testing.T) {
 		t.Fatalf("after the planner's round = %+v", got)
 	}
 
+	// A judge that checks the worker's command runs under the worker's context. It is
+	// an agent of its own, and its model is not the worker's.
+	judge := blockingModel{model: "judge-model", entered: make(chan struct{}), release: make(chan struct{})}
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		r := llmrec.Wrap(judge, m.pg, "configured", "", "", "", func() bool { return false })
+		scope := intercept.WithTargetScope(transcript.WithSessionID(context.Background(), worker), intercept.TargetScope{TaskID: task.ID})
+		_, _, _, _ = r.Complete(s.judgeCaller(scope), llm.CompletionRequest{})
+	}()
+	<-judge.entered
+	got = agents("admin")
+	if len(got) != 2 || got[0].Role != "worker" || got[0].Thinking || got[0].Model != "answering-model" ||
+		got[1].Role != "judge" || got[1].Key != "judge" || !got[1].Thinking {
+		t.Fatalf("while a judge checks a command = %+v", got)
+	}
+	close(judge.release)
+	<-done
+	if got := agents("admin"); got[0].Model != "answering-model" || got[1].Model != "judge-model" {
+		t.Fatalf("after the judge = %+v", got)
+	}
+	if models, err := m.pg.LastModels(task.Store.ID()); err != nil || models[worker] != "answering-model" {
+		t.Fatalf("last models = %v %v", models, err)
+	}
+
+	// The status is the one the task pages show.
+	if err := m.ApplyTaskPause(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	var out reply
+	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.Status != "paused" {
+		t.Fatalf("status of a paused task = %q", out.Status)
+	}
+
 	// The model of one session, kept in the database.
 	var model struct{ Model string }
 	if code := get("member", "/api/llm/answered?task="+task.ID+"&session=worker-i"+strconv.FormatInt(intent, 10), &model); code != 200 || model.Model != "answering-model" {
@@ -124,26 +161,6 @@ func TestWorkingAgents(t *testing.T) {
 	}
 	if code := get("member", "/api/llm/answered?session="+worker, &model); code != 200 || model.Model != "answering-model" {
 		t.Fatalf("answered model by session = %d %+v", code, model)
-	}
-	// The judge checks the worker's tool calls under the worker's session.
-	judge := blockingModel{model: "judge-model", entered: make(chan struct{}), release: make(chan struct{})}
-	judged := make(chan struct{})
-	go func() {
-		defer close(judged)
-		ctx := llmrec.WithWorker(transcript.WithSessionID(context.Background(), worker), judgeWorkerLane)
-		_, _, _, _ = llmrec.Wrap(judge, m.pg, "configured", "", "", "", func() bool { return false }).Complete(llmrec.WithTaskID(ctx, task.ID), llm.CompletionRequest{})
-	}()
-	<-judge.entered
-	if got := agents("admin"); len(got) != 2 || got[0].Model != "answering-model" || got[0].Thinking || got[1].Role != "judge" || !got[1].Thinking {
-		t.Fatalf("while the judge checks a call = %+v", got)
-	}
-	close(judge.release)
-	<-judged
-	if code := get("member", "/api/llm/answered?session="+worker, &model); code != 200 || model.Model != "answering-model" {
-		t.Fatalf("the judge's model is shown as the worker's: %d %+v", code, model)
-	}
-	if models, err := m.pg.LastModels(task.Store.ID()); err != nil || models[worker] != "answering-model" {
-		t.Fatalf("last models = %v %v", models, err)
 	}
 	model.Model = "unset"
 	if code := get("member", "/api/llm/answered?session=conv-0", &model); code != 200 || model.Model != "" {

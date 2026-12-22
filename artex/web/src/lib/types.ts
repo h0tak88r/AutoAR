@@ -870,9 +870,27 @@ export interface TokenUsage {
   cache_write_tokens: number;
 }
 
+// An agent that works on a task right now.
+export interface WorkingAgent {
+  key: string; // key of its session in the Sessions tab, else its lane
+  role: string; // planner, worker, mainagent, goals, dreamer, judge, …
+  node_id?: string; // the intent a worker is on
+  title?: string; // that intent's text
+  model: string;
+  answered: boolean; // false: model is only the configured one so far
+  thinking: boolean; // waits for its model
+  tool?: string; // tool of the latest step
+  doing?: string; // the latest step
+  since: string;
+}
+
+export interface WorkingAgents {
+  agents: WorkingAgent[];
+  status: TaskStatus;
+}
+
 export interface SessionTokenUsage {
   session: string;
-  model?: string; // the model that gave the last answer, when the engine reports it
   input_tokens: number;
   output_tokens: number;
   cache_read_tokens: number;

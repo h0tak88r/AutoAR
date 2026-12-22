@@ -244,6 +244,16 @@ html {
   overscroll-behavior: none;
 }
 
+/* The light that runs along the card of an agent while its tool works. */
+@keyframes agent-run {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
 .disable-transitions * {
   transition: none !important;
 }

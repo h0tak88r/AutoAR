@@ -416,6 +416,11 @@ function TaskDetailInner() {
     !terminal && task.planning && ["stalled", "retrying", "needs_attention"].includes(task.planning.state)
       ? task.planning
       : null;
+  // The hunt runs but goes on only after someone acts on what the header shows.
+  const stuck =
+    planning?.state === "stalled" ||
+    planning?.state === "needs_attention" ||
+    task.llm_failover_state === "chain_exhausted";
   const engineMode = paused ? "paused" : (task.engine_mode ?? "idle");
   let controlVariant: "default" | "secondary" | "outline" = "outline";
   let controlIcon = <PauseIcon data-icon="inline-start" />;
@@ -564,7 +569,7 @@ function TaskDetailInner() {
           <OverviewTab taskId={id} />
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
-          <GraphTab taskId={id} />
+          <GraphTab taskId={id} status={paused && !terminal ? "paused" : task.status} stuck={stuck} />
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
           <BroadcastTab taskId={id} />

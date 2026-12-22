@@ -2,27 +2,44 @@
 
 import * as React from "react";
 
-import { ExplorationGraph } from "@/components/exploration-graph";
+import { ExplorationGraph, type GraphFocus } from "@/components/exploration-graph";
 import { Card, CardContent } from "@/components/ui/card";
+import { useWorkingAgents } from "@/hooks/use-working-agents";
+import { crewKey, type IntentWorker, intentWorkers } from "@/lib/agents-at-work";
 import { api } from "@/lib/api";
+import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
-import type { Edge, TaskNode } from "@/lib/types";
+import type { Edge, TaskNode, TaskStatus } from "@/lib/types";
 
-export function GraphTab({ taskId }: { taskId: string }) {
+import { AgentsStrip } from "../_components/agents-strip";
+
+const openSession = (session: string) => updateQuery({ tab: "sessions", session });
+
+export function GraphTab({ taskId, status, stuck }: { taskId: string; status: TaskStatus; stuck: boolean }) {
   const [nodes, setNodes] = React.useState<TaskNode[]>([]);
   const [edges, setEdges] = React.useState<Edge[]>([]);
+  const [focus, setFocus] = React.useState<GraphFocus>();
   // Signature of the previous graph data: polling skips setState on identical data to avoid
   // rebuilding the whole graph (so dragging is not jarred by the 20s poll). Only render-affecting fields count.
   const sigRef = React.useRef("");
+  const loadRef = React.useRef<() => void>(undefined);
+
+  const { answer, stale } = useWorkingAgents(taskId, status);
+  const [workers, setWorkers] = React.useState<ReadonlyMap<string, IntentWorker>>(new Map());
+  React.useEffect(() => setWorkers((prev) => intentWorkers(answer?.agents ?? [], prev)), [answer]);
 
   React.useEffect(() => {
     let cancelled = false;
+    let newest = 0; // an answer that arrives after a later one is old
+    let asked = 0;
     sigRef.current = ""; // task switch: force the next refresh
     const load = () => {
-      api
+      const request = ++asked;
+      return api
         .explorationGraph(taskId)
         .then((g) => {
-          if (cancelled) return;
+          if (cancelled || request < newest) return;
+          newest = request;
           const ns = g.nodes ?? [];
           const es = g.edges ?? [];
           const sig = JSON.stringify([
@@ -38,7 +55,8 @@ export function GraphTab({ taskId }: { taskId: string }) {
           /* keep last good data */
         });
     };
-    load();
+    loadRef.current = load;
+    void load();
     const stopPolling = setVisibleInterval(load, 20000);
     return () => {
       cancelled = true;
@@ -46,11 +64,35 @@ export function GraphTab({ taskId }: { taskId: string }) {
     };
   }, [taskId]);
 
+  // An agent that starts or stops has changed the graph: do not wait for the next poll.
+  const crew = answer && crewKey(answer.agents);
+  const crewRef = React.useRef<string>(undefined);
+  React.useEffect(() => {
+    if (crew === undefined) return;
+    if (crewRef.current !== undefined && crewRef.current !== crew) loadRef.current?.();
+    crewRef.current = crew;
+  }, [crew]);
+
+  const locate = (id: string) => {
+    setFocus({ id, at: Date.now() });
+    if (!nodes.some((n) => n.id === id)) loadRef.current?.();
+  };
+
   return (
-    <Card>
-      <CardContent className="p-0">
-        <ExplorationGraph nodes={nodes} edges={edges} className="h-[72vh]" />
-      </CardContent>
-    </Card>
+    <div className="flex h-[calc(100svh-var(--task-header-h,7.5rem)-2rem)] min-h-[32rem] flex-col gap-3 lg:h-[calc(100svh-var(--task-header-h,7.5rem)-3rem)]">
+      <AgentsStrip
+        answer={answer}
+        stale={stale}
+        taskStatus={status}
+        stuck={stuck}
+        onLocate={locate}
+        onOpenSession={openSession}
+      />
+      <Card className="min-h-0 flex-1 py-0">
+        <CardContent className="h-full p-0">
+          <ExplorationGraph nodes={nodes} edges={edges} workers={workers} focus={focus} className="h-full" />
+        </CardContent>
+      </Card>
+    </div>
   );
 }

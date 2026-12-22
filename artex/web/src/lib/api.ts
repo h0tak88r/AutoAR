@@ -136,6 +136,7 @@ import type {
   TrafficStreamPage,
   UsageStats,
   UserRole,
+  WorkingAgents,
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
@@ -933,6 +934,9 @@ export const api = {
     get<ConvTokenSummary[]>("/tokens/conversations")
       .then(arr)
       .catch(() => [] as ConvTokenSummary[]),
+  // The agents that work on a task right now, and the task's status.
+  workingAgents: (task: string) =>
+    get<WorkingAgents>(`/exploration/agents${tq(task)}`).then((r) => ({ ...r, agents: arr(r.agents) })),
   explorationGraph: (task?: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`),
   // Broadcast board: exploration nodes paginated by creation order on the server (newest first by default).
   explorationNodes: (task: string, query: ExplorationNodeQuery = {}) => {
@@ -1712,6 +1716,9 @@ export const api = {
     sp.set("size", String(params?.size ?? 50));
     return get<{ records: LLMRecordItem[]; total: number }>(`/llm/records?${sp}`);
   },
+  // The model that gave the last answer in a session: a lane of a task, or "conv-<id>". "" when unknown.
+  answeredModel: (session: string, task?: string) =>
+    get<{ model: string }>(`/llm/answered?session=${encodeURIComponent(session)}${tq(task, "&")}`).then((r) => r.model),
   llmRecordDetail: (id: number) => get<LLMRecordDetail>(`/llm/records/${id}`),
   llmTasks: () => get<{ tasks: LLMTask[] }>(`/llm/records/tasks`),
   llmRecordsDeleteTask: (task: string) => del<{ deleted: number }>(`/llm/records?task=${encodeURIComponent(task)}`),

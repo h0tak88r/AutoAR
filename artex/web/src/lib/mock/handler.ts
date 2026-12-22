@@ -33,6 +33,7 @@ import type {
   TaskTemplate,
   TrafficEvidenceRole,
   TrafficEvidenceSnapshot,
+  WorkingAgents,
 } from "../types";
 import * as D from "./data";
 
@@ -278,6 +279,26 @@ function mockTaskArchiveBlocker(taskID: string): string | undefined {
           (archive.state === "archive_queued" || archive.state === "archiving"),
       ),
   )?.id;
+}
+
+// mockWorkingAgents walks each agent of the running demo task through its steps, by the
+// clock. The other running task alternates between a planning round and a pause.
+function mockWorkingAgents(taskID: string | undefined): WorkingAgents {
+  const task = mockTasks.find((item) => item.id === taskID);
+  if (!task) throw new ApiError("task not found", 404);
+  const status = task.paused ? "paused" : task.status;
+  if (status !== "running") return { agents: [], status };
+  const crew = D.workingCrew[task.id] ?? [];
+  const now = Date.now();
+  const agents = crew.flatMap(({ steps, seconds, ...agent }, index) => {
+    const length = seconds * 1000;
+    const turn = Math.floor((now + index * 2300) / length);
+    const step = steps[turn % steps.length];
+    if (!step) return []; // away
+    const since = new Date(turn * length - index * 2300).toISOString();
+    return [{ ...agent, thinking: step === "think", ...(step === "think" ? {} : step), since }];
+  });
+  return { agents, status };
 }
 
 function publicMockTask(task: Task): Task {
@@ -2320,6 +2341,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       sessions: D.tokenSessions,
       total: selectedTask?.tokens ?? D.tokenTotal,
     };
+  }
+  if (path === "/exploration/agents") return mockWorkingAgents(task);
+  if (path === "/llm/answered") {
+    const session = q.get("session") ?? "";
+    if (!session) throw new ApiError("missing session", 400);
+    if (/^(conv-|planner$|main(-s\d+)?$)/.test(session)) return { model: "claude-opus-5-6" };
+    return { model: session.startsWith("worker-i") ? D.mockWorkerModel : "" };
   }
   if (path === "/exploration/graph") return D.explorationGraph;
   // Broadcast board: same semantics as the backend /exploration/nodes — paginated by creation order (ts + id in the mock),
