@@ -3022,5 +3022,6 @@
   "No model answers right now. The hunt goes on by itself: next try {time}.": "Nenhum modelo responde agora. A caça continua sozinha: próxima tentativa {time}.",
   "The last planning round failed. The next one starts {time}.": "A última rodada de planejamento falhou. A próxima começa {time}.",
   "The hunt is starting. The first agents show up here in a moment.": "A caça está começando. Os primeiros agentes aparecem aqui em instantes.",
-  "Search hunt ID, name, or goal": "Buscar por ID, nome ou objetivo da caça"
+  "Search hunt ID, name, or goal": "Buscar por ID, nome ou objetivo da caça",
+  "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.": "Desativado: as tarefas usam endereços de callback do próprio AutoAR, se ele tiver um endereço público. O que chega neles aparece na página Blind XSS do AutoAR."
 }

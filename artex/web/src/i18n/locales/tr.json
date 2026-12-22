@@ -3022,5 +3022,6 @@
   "No model answers right now. The hunt goes on by itself: next try {time}.": "Şu anda hiçbir model yanıt vermiyor. Av kendiliğinden devam eder: sonraki deneme {time}.",
   "The last planning round failed. The next one starts {time}.": "Son planlama turu başarısız oldu. Sonraki {time} başlar.",
   "The hunt is starting. The first agents show up here in a moment.": "Av başlıyor. İlk ajanlar birazdan burada görünür.",
-  "Search hunt ID, name, or goal": "Av kimliği, adı veya hedefi ara"
+  "Search hunt ID, name, or goal": "Av kimliği, adı veya hedefi ara",
+  "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.": "Kapalı: AutoAR'ın genel bir adresi varsa görevler AutoAR'ın kendi geri çağrı adreslerini kullanır. Oraya gelenler AutoAR'ın Blind XSS sayfasında görünür."
 }

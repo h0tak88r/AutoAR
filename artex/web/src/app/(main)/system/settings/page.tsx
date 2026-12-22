@@ -1009,6 +1009,11 @@ function DNSLogCard() {
         <CardTitle>DNSLog (Interactsh)</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        <p className="text-muted-foreground text-xs">
+          {t(
+            "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.",
+          )}
+        </p>
         {error && <p role="alert">{error}</p>}
         {!saved && (
           <Button variant="outline" disabled={busy} onClick={load}>
