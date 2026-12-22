@@ -244,6 +244,10 @@ func isPostgres() bool {
 // ShareUpdateExclusiveLock and a DROP that collides with it fails.
 var searchIndexBuild sync.WaitGroup
 
+// oneIndexBuild lets one build of the findings table run at a time: two at once
+// wait for each other, and Postgres ends one of them as a deadlock.
+var oneIndexBuild sync.Mutex
+
 // waitFindingSearchIndexBuild blocks until any in-flight index build finishes.
 // Call it before dropping or recreating the findings table.
 func waitFindingSearchIndexBuild() { searchIndexBuild.Wait() }
@@ -252,6 +256,8 @@ func startFindingSearchIndexBuild(c triageConn) {
 	searchIndexBuild.Add(1)
 	go func() {
 		defer searchIndexBuild.Done()
+		oneIndexBuild.Lock()
+		defer oneIndexBuild.Unlock()
 		if err := c.exec(`CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
 			// Expected where the database user is not a superuser.
 			log.Printf("[findings] search index: pg_trgm unavailable, search will use a sequential scan: %v", err)

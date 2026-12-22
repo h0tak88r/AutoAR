@@ -27,7 +27,7 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | Asset Inventory | A read-only, cross-account inventory of web, API, mobile, desktop, source-code, smart-contract, hardware, and other program assets, with scope and current/removed filters |
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
-| Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, platform report synchronization, reminders, and Discord delivery. Shared with team members |
+| Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, platform report synchronization, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
@@ -61,9 +61,9 @@ APK Auditor parses DEX files, Android manifests, signing certificates, trackers,
 
 ### Findings, reporting, and automation
 
-Findings combines scanner output, what hunts found, manual findings, and synchronized platform reports in one list. Each finding has a label, a severity, a program, a report, comments, and an optional reminder. AI can draft the report from the stored evidence. AutoAR does not submit reports to bug bounty platforms.
+Findings combines scanner output, what hunts found, manual findings, and synchronized platform reports in one list. Each finding has a label, a severity, a program, a report and comments. AI can draft the report from the stored evidence. AutoAR does not submit reports to bug bounty platforms.
 
-Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, set reminders, sync platform reports and send findings to Discord. They do not see bounty amounts.
+Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, sync platform reports and send findings to Discord. They do not see bounty amounts.
 
 When a scan finishes, its vulnerability hits go into Findings. The new ones of medium severity and up are posted to the **Findings** Discord webhook (`WEBHOOK_FINDINGS`, falling back to the monitor webhook) in one message per scan: severity, title, host and link, the worst first. **Send to Discord** on a finding posts that one, with its report as a file. Links need the public address of AutoAR: `AUTOAR_PUBLIC_URL`, or the one an admin last opened it at. To stop all of it, mute the channel in **Settings → Notifications**.
 
