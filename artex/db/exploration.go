@@ -1939,6 +1939,10 @@ const evidenceMaxToolInputs = 500
 // Restricting to kind='tool_result' ensures assistant prose or thinking rows
 // cannot corroborate tool_output facts.
 //
+// A line that was only recorded before (recordTools) is no echo when a command,
+// the browser or the recorded traffic shows it: a second check that gets the same
+// answer from the target as the first one is an observation too.
+//
 // The result returned must also hold every quoted line of the evidence
 // (EvidenceLinesIn), so free text cannot ride along with one real output line:
 // all of them in that one result, the one recorded as provenance. incomplete
@@ -1951,9 +1955,10 @@ func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, li
 	type result struct {
 		id        int64
 		createdAt time.Time
+		outside   bool
 		matched   []string
 	}
-	rows, err := s.db.Query(`SELECT id, created_at,
+	rows, err := s.db.Query(`SELECT id, created_at, `+showsOutside+`,
        array_to_string(ARRAY(SELECT line FROM unnest($3::text[]) AS line
                              WHERE strpos(COALESCE(a.detail,''), line) > 0
                                 OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
@@ -1970,7 +1975,7 @@ ORDER BY id DESC LIMIT $4`, s.expID, nodeID, lines, evidenceMaxToolResults)
 	for rows.Next() {
 		var r result
 		var matched string
-		if err := rows.Scan(&r.id, &r.createdAt, &matched); err != nil {
+		if err := rows.Scan(&r.id, &r.createdAt, &r.outside, &matched); err != nil {
 			rows.Close()
 			return 0, time.Time{}, false, false, false, err
 		}
@@ -1992,7 +1997,7 @@ ORDER BY id DESC LIMIT $4`, s.expID, nodeID, lines, evidenceMaxToolResults)
 		return 0, time.Time{}, false, true, false, nil
 	}
 	for _, r := range results {
-		if linesInToolInputs(r.matched, inputs, r.id) {
+		if linesInToolInputs(r.matched, inputs, r.id, r.outside) {
 			echoed = true
 			continue
 		}
@@ -2062,8 +2067,23 @@ WHERE exploration_id=$1 AND id=$2 AND kind='tool_result'`, s.expID, activityID).
 // toolInput is the text of a recorded tool call's input.
 type toolInput struct {
 	id   int64
+	tool string
 	text string
 }
+
+// recordTools keep their input in the engine's own records: it reaches no command,
+// no file and no target.
+var recordTools = map[string]bool{
+	"record_fact": true, "report_finding": true, "record_coverage": true, "record_capability": true,
+	"upsert_hypothesis": true, "add_intent": true, "add_hint": true, "steer_work": true, "TodoWrite": true,
+}
+
+// showsOutside is the SQL condition for a tool_result a that shows what a command,
+// the browser or the recorded traffic returned. A command that reads the saved
+// output of another tool (spill) can show records instead.
+const showsOutside = `((a.tool IN ('Bash','WebFetch','traffic_get','traffic_search') OR a.tool LIKE 'mcp\_\_browser\_\_%')
+       AND NOT EXISTS (SELECT 1 FROM activity u WHERE u.exploration_id=a.exploration_id AND u.kind='tool_use'
+                       AND u.tool_use_id=a.tool_use_id AND strpos(COALESCE(u.detail,''),'/spill/') > 0))`
 
 // toolInputsQuoting returns the tool_use rows of this exploration recorded
 // before activity beforeID that may contain one of lines: the SQL filter keeps
@@ -2076,7 +2096,7 @@ func (s *ExplorationStore) toolInputsQuoting(beforeID int64, lines []string) (in
 	for i, line := range lines {
 		anchors[i] = jsonSafeRun(line)
 	}
-	rows, err := s.db.Query(`SELECT id, COALESCE(detail,'') FROM activity a
+	rows, err := s.db.Query(`SELECT id, COALESCE(tool,''), COALESCE(detail,'') FROM activity a
 WHERE exploration_id=$1 AND kind='tool_use' AND id < $2
   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS anchor WHERE strpos(COALESCE(a.detail,''), anchor) > 0)
 ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
@@ -2087,7 +2107,7 @@ ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
 	for rows.Next() {
 		var in toolInput
 		var detail string
-		if err := rows.Scan(&in.id, &detail); err != nil {
+		if err := rows.Scan(&in.id, &in.tool, &detail); err != nil {
 			return nil, false, err
 		}
 		in.text = detail + "\n" + jsonStrings(detail)
@@ -2103,10 +2123,11 @@ ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
 }
 
 // linesInToolInputs reports whether one of lines occurs in a tool input
-// recorded before activity beforeID.
-func linesInToolInputs(lines []string, inputs []toolInput, beforeID int64) bool {
+// recorded before activity beforeID, for a result from outside (showsOutside) in
+// one that could have reached it.
+func linesInToolInputs(lines []string, inputs []toolInput, beforeID int64, outside bool) bool {
 	for _, in := range inputs {
-		if in.id >= beforeID {
+		if in.id >= beforeID || outside && recordTools[in.tool] {
 			continue
 		}
 		for _, line := range lines {
