@@ -65,7 +65,7 @@ func (s *Server) triageHTTPClient(baseURL string) *http.Client {
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: g.blockDial}).DialContext
 	var rt http.RoundTripper = tr
 	if s.autoar != nil {
-		rt = autoarTransport{mode: s.autoar, base: tr}
+		rt = autoarTransport{s: s, base: tr}
 	}
 	return &http.Client{
 		Transport: rt,

@@ -320,6 +320,29 @@ func TestModelProviderReachesOnlyAutoAROnLoopback(t *testing.T) {
 	}
 }
 
+// The triage client goes to AutoAR for the task its intent belongs to.
+func TestTriageClientNamesItsTask(t *testing.T) {
+	t.Setenv(LLMPrivateEndpointsEnv, "")
+	var got http.Header
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header.Clone() }))
+	defer gateway.Close()
+	s := &Server{autoar: testAutoARMode(gateway.URL), m: &Manager{tasks: map[string]*Task{"7": {ID: "7", StartedByRole: "admin"}}}}
+	client := s.triageHTTPClient(gateway.URL)
+	if client == nil {
+		t.Fatal("the gateway is refused")
+	}
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7"})
+	req, _ := http.NewRequestWithContext(ctx, "POST", gateway.URL, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got.Get("X-Autoar-Task") != "7" || got.Get("X-Autoar-Agent") != "triage" || got.Get("X-Autoar-Started-By-Role") != "admin" {
+		t.Fatalf("headers %v", got)
+	}
+}
+
 func TestMemberWorkspace(t *testing.T) {
 	root := t.TempDir()
 	for _, dir := range []string{"tasks/1", "sessions/2", "transcripts", "evidence"} {
