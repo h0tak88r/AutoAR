@@ -657,6 +657,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 .hunt-state-text { max-width: 480px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .hunt-state-text ol { margin: 12px 0; padding-left: 20px; text-align: left; }
 .hunt-state-text li { margin: 6px 0; }
+.hunt-state-text a { color: var(--text-accent); }
 .hunt-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 @keyframes fadeIn {
