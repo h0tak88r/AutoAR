@@ -1738,7 +1738,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				Summary: "(autonomous pivot: value sweep loop detected; intent exhausted so planner can switch approach)",
 			})
 			e.touch(t.ID)
-			t.Notify()
+			t.NotifyDone(intent.ID)
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
@@ -1764,7 +1764,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				Summary: "(autonomous pivot: repeated poll loop detected; intent exhausted so planner can switch approach)",
 			})
 			e.touch(t.ID)
-			t.Notify()
+			t.NotifyDone(intent.ID)
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
@@ -1801,7 +1801,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				Summary: summary,
 			})
 			e.touch(t.ID)
-			t.Notify()
+			t.NotifyDone(intent.ID)
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
