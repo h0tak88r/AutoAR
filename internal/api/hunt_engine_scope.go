@@ -155,7 +155,7 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		}
 	}
 	for _, plat := range id.platforms {
-		in, err := db.ListProgramInScopeAssets(plat, id.Handle)
+		in, err := db.AllProgramInScopeAssets(plat, id.Handle)
 		if err != nil {
 			return nil, err
 		}

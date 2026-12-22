@@ -244,23 +244,32 @@ func FindingsOnHost(host string) ([]*Finding, error) {
 	return out, err
 }
 
-// ListProgramOutOfScopeAssets returns what a program excludes, from the synced
-// scope inventory.
+// ListProgramOutOfScopeAssets returns everything a program excludes, from the
+// synced scope inventory. No limit: an exclusion left out would be hunted.
 func ListProgramOutOfScopeAssets(platform, handle string) ([]ProgramScopeAsset, error) {
+	return allProgramAssets(platform, handle, 0)
+}
+
+// AllProgramInScopeAssets is ListProgramInScopeAssets without its limit.
+func AllProgramInScopeAssets(platform, handle string) ([]ProgramScopeAsset, error) {
+	return allProgramAssets(platform, handle, 1)
+}
+
+func allProgramAssets(platform, handle string, inScope int) ([]ProgramScopeAsset, error) {
 	c, err := programScopeAssetsDB()
 	if err != nil {
 		return nil, err
 	}
 	var out []ProgramScopeAsset
 	err = c.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
-		WHERE platform = ? AND lower(handle) = ? AND in_scope = 0 AND present = 1
-		ORDER BY type_class, asset LIMIT 5000`,
+		WHERE platform = ? AND lower(handle) = ? AND in_scope = ? AND present = 1
+		ORDER BY CASE WHEN type_class = 'web' THEN 0 ELSE 1 END, type_class, asset`,
 		func(r rowScanner) error {
 			a, err := scanProgramScopeAsset(r)
 			if err == nil {
 				out = append(out, a)
 			}
 			return err
-		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
+		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)), inScope)
 	return out, err
 }

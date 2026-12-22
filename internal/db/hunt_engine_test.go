@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"os"
 	"testing"
 )
@@ -139,6 +140,31 @@ func TestListProgramOutOfScopeAssets(t *testing.T) {
 	huntEngineTestDBs(t, func(t *testing.T) {
 		if list, err := ListProgramOutOfScopeAssets("h1", "nobody"); err != nil || len(list) != 0 {
 			t.Fatalf("%v %v", list, err)
+		}
+	})
+}
+
+// A long scope is read whole: an exclusion that is left out would be hunted.
+func TestLongScopeIsReadWhole(t *testing.T) {
+	huntEngineTestDBs(t, func(t *testing.T) {
+		var assets []ProgramScopeAsset
+		for i := range 5100 {
+			assets = append(assets, ProgramScopeAsset{Platform: "h1", Handle: "longscope", TypeClass: ProgramAssetWeb,
+				Asset: fmt.Sprintf("out%d.example.com", i)})
+		}
+		for i := range 2100 {
+			assets = append(assets, ProgramScopeAsset{Platform: "h1", Handle: "longscope", TypeClass: ProgramAssetWeb,
+				Asset: fmt.Sprintf("in%d.example.com", i), InScope: true})
+		}
+		if err := ReplaceProgramScopeFor("h1", "longscope", assets); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ReplaceProgramScopeFor("h1", "longscope", nil) })
+		if out, err := ListProgramOutOfScopeAssets("h1", "LongScope"); err != nil || len(out) != 5100 {
+			t.Errorf("excluded: %d of 5100, %v", len(out), err)
+		}
+		if in, err := AllProgramInScopeAssets("h1", "longscope"); err != nil || len(in) != 2100 {
+			t.Errorf("in scope: %d of 2100, %v", len(in), err)
 		}
 	})
 }
