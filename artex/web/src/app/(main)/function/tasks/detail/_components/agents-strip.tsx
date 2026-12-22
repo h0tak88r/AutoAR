@@ -145,7 +145,7 @@ function AgentCard({
   return (
     <li
       className={cn(
-        "fade-in-0 relative max-w-80 min-w-60 flex-1 animate-in overflow-hidden rounded-xl border bg-card duration-300 motion-reduce:animate-none",
+        "fade-in-0 relative min-w-66 max-w-80 flex-1 animate-in overflow-hidden rounded-xl border bg-card duration-300 motion-reduce:animate-none",
         ROW,
       )}
     >
