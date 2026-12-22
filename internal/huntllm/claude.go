@@ -545,6 +545,8 @@ func readToolUses(uses []brain.ClaudeToolUse) (text string, calls []rawCall, fin
 		var text string
 		if json.Unmarshal(in.ToolCalls, &text) == nil && text != "" { // the list as a JSON string
 			in.ToolCalls = json.RawMessage(text)
+			// At times the message's other fields follow in the same string. The list is whole.
+			_ = json.NewDecoder(strings.NewReader(text)).Decode(&in.ToolCalls)
 		}
 		var got []rawCall
 		if err := json.Unmarshal(in.ToolCalls, &got); err != nil {
