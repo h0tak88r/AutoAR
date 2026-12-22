@@ -239,6 +239,8 @@ function AccountPicker({ state, dispatch }: { state: ProgramTaskState; dispatch:
         <p className="text-destructive text-xs" role="alert">
           {t("Could not load the test accounts: {error}", { error: state.accountsError })}
         </p>
+      ) : state.accounts === null ? (
+        <p className="text-muted-foreground text-xs">{t("Loading…")}</p>
       ) : state.accounts.length === 0 ? (
         <p className="text-muted-foreground text-xs">{t("No test accounts saved for this program.")}</p>
       ) : (
