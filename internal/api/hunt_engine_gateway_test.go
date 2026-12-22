@@ -158,7 +158,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 		t.Fatalf("status = %q, for a member %q", admin, member)
 	}
 	call()
-	if !gw.Tell("workers/out", "again", "again") {
+	if !gw.Tell("workers/stuck", "again", "again") {
 		t.Fatal("a known outage counts as told")
 	}
 	told(false)
@@ -226,15 +226,15 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	woken(2)
 
 	// The next one is news, but not a few minutes later.
-	if gw.Tell("workers/out", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+	if gw.Tell("workers/stuck", "The hunts wait: no AI model answers", "Settings, AI Providers") {
 		t.Fatal("told again at once")
 	}
 	told(false)
-	if err := db.SetSetting(huntOutagesKey, `{"workers/out":{"at":1,"over":true},"opencode/credit":{"at":1,"over":false}}`); err != nil {
+	if err := db.SetSetting(huntOutagesKey, `{"workers/stuck":{"at":1,"over":true},"opencode/credit":{"at":1,"over":false}}`); err != nil {
 		t.Fatal(err)
 	}
 	huntModelBack("deepseek")
-	if !gw.Tell("opencode/credit", "x", "x") || !gw.Tell("workers/out", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+	if !gw.Tell("opencode/credit", "x", "x") || !gw.Tell("workers/stuck", "The hunts wait: no AI model answers", "Settings, AI Providers") {
 		t.Fatal("not told")
 	}
 	told(true)

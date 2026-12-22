@@ -35,8 +35,10 @@ func registerHuntGatewayRoutes(r *gin.Engine) {
 	gw := huntllm.New()
 	gw.Notify, gw.Tell, gw.Recovered = notifyHuntModel, tellHuntOutage, huntModelBack
 	changeHuntOutages(func(told map[string]huntOutage) bool {
-		if o, seen := told[huntllm.Workers+"/out"]; seen && !o.Over {
-			gw.StillOut()
+		for k, o := range told {
+			if path.Dir(k) == huntllm.Workers && !o.Over {
+				gw.StillOut()
+			}
 		}
 		return false
 	})

@@ -81,7 +81,8 @@ A key that is missing or failing is skipped, so save at least one.
 
 A provider without credit, or one that refuses the key, is left alone for 30 minutes and then tried again; after a rate
 limit for as long as it asks. The bell tells an admin once which provider it is, what the hunts go on with and what to do,
-and again when no model answers and the hunts wait. The monitoring channel hears of it too, without the provider.
+and again when no model answers and the hunts wait. The same notice comes at most every 12 hours. The monitoring channel
+hears of it too, without the provider.
 **Settings ▸ AI Providers** marks the provider until it answers. A new key is used at once; after you added credit, press
 **Test** there.
 

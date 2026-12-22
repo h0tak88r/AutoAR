@@ -195,7 +195,8 @@ func (g *Gateway) tellLost(lost []stopped, next string) {
 }
 
 // tellAllOut reports that no provider answers. A fault that passes by itself is
-// told only when it lasts.
+// told only when it lasts. What a person has to end is told as another outage, so a
+// notice about a passing fault some hours ago does not keep it back.
 func (g *Gateway) tellAllOut(lost []stopped) {
 	if slices.ContainsFunc(lost, g.repaired) {
 		return
@@ -205,11 +206,14 @@ func (g *Gateway) tellAllOut(lost []stopped) {
 	if g.outSince.IsZero() || !g.allOut && now.Sub(g.outSince) > time.Hour { // no hunt has asked since the last fault
 		g.outSince = now
 	}
-	short := now.Sub(g.outSince) < outageShort
+	short, stuck := now.Sub(g.outSince) < outageShort, g.told[Workers+"/stuck"]
 	g.mu.Unlock()
-	passes := slices.ContainsFunc(lost, func(s stopped) bool { return !s.needsPerson() && s.until.Sub(now) < pauseRefused })
-	if passes && short {
-		return
+	what := "stuck"
+	if slices.ContainsFunc(lost, func(s stopped) bool { return !s.needsPerson() && s.until.Sub(now) < pauseRefused }) {
+		if short || stuck {
+			return
+		}
+		what = "out"
 	}
 	body := "No API key is saved for the hunts' models. Save one in Settings, AI Providers."
 	if len(lost) > 0 {
@@ -224,5 +228,5 @@ func (g *Gateway) tellAllOut(lost []stopped) {
 	}
 	body += " The hunts go on by themselves once a model answers."
 	g.StillOut()
-	g.tell(Workers, "out", "The hunts wait: no AI model answers", body)
+	g.tell(Workers, what, "The hunts wait: no AI model answers", body)
 }
