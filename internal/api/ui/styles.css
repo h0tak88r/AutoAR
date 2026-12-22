@@ -6015,6 +6015,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .ai-prov-label { width: 64px; font-size: 12px; font-weight: 600; color: var(--text-secondary, var(--text-muted)); }
 .ai-prov-hint { font-size: 11px; color: var(--text-muted); }
 .ai-prov-hint code { font-size: 10.5px; padding: 0 3px; }
+.ai-prov-hint p { margin-top: 5px; }
 .ai-prov-head, .ai-prov-row { display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(170px, 1fr) minmax(220px, 1.4fr) auto; gap: 8px; align-items: center; padding: 5px 16px; }
 .ai-prov-head { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); padding-top: 8px; }
 .ai-prov-row { border-top: 1px solid var(--border); }

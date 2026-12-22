@@ -1078,6 +1078,7 @@
  'ai-key-openrouter': 'OPENROUTER_API_KEY',
  'ai-key-zai': 'ZHIPU_API_KEY',
  'ai-key-gemini': 'GEMINI_API_KEY',
+ 'ai-key-anthropic': 'ANTHROPIC_API_KEY',
  'ha-token-input': 'HACKADVISOR_TOKEN',
  'pd-keys-input': 'CHAOS_API_KEY',
  'r2-access-key-input': 'R2_ACCESS_KEY_ID',
@@ -1687,8 +1688,13 @@
  // Rendered from GET /api/ai/providers (admin-only). Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_KEY_FIELD = { deepseek: 'deepseek_key', opencode: 'opencode_key', 'opencode-go': 'opencode_go_key', commandcode: 'commandcode_key', openrouter: 'openrouter_key', zai: 'zai_key', gemini: 'gemini_key', claudecode: 'claude_code_token' };
- const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', claudecode: 'claude_code_model' };
+ const AI_KEY_FIELD = { deepseek: 'deepseek_key', opencode: 'opencode_key', 'opencode-go': 'opencode_go_key', commandcode: 'commandcode_key', openrouter: 'openrouter_key', zai: 'zai_key', gemini: 'gemini_key', anthropic: 'anthropic_key', claudecode: 'claude_code_token' };
+ const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
+
+ const ADMIN_AI_HINT = `
+ <p><strong>Anthropic API</strong> calls Claude with an API key from the Claude Console. The monthly API credits of a Claude Max, Ultra or Team plan can pay for it: claim them on claude.ai under <em>Settings ▸ Billing</em> (Team: <em>Organization settings ▸ Billing</em>) and link the Console organization that issued this key. After the credits, calls spend that organization's purchased credits, so give the key's workspace a spend limit.</p>
+ <p><strong>Claude Code</strong> runs on your own Claude plan (token from <code>claude setup-token</code>), with no tools.</p>
+ <p>Both answer only AI you start yourself as an admin: the Anthropic API first, then Claude Code, then the active provider. Members, MCP and background jobs never use them.</p>`;
 
  async function loadAIProviders() {
  const host = document.getElementById('ai-providers-panel');
@@ -1708,8 +1714,9 @@
 
  function renderAIProviders(host, data) {
  const list = Array.isArray(data.providers) ? data.providers : [];
- // Admin-only providers (Claude Code on the admin's own plan) serve only AI
- // calls an admin starts, so they are never offered as active or fallback.
+ // Admin-only providers (the Anthropic API and Claude Code, which the admin
+ // pays for) serve only AI calls an admin starts, so they are never offered as
+ // active or fallback.
  const shared = list.filter((p) => !p.admin_only);
  const badge = (ok, yes, no) => ok ? `<span class="badge badge-done">${yes}</span>` : `<span class="badge badge-failed">${no}</span>`;
  const options = shared.map((p) => `<option value="${escValue(p.id)}" ${p.active ? 'selected' : ''}>${escValue(p.name)}${p.default_choice ? ' — default' : ''}${p.key_set ? '' : ' (no key)'}</option>`).join('');
@@ -1730,10 +1737,10 @@
  <div class="ai-prov-row">
  <div class="ai-prov-name" title="${escValue(p.name)} — model ${escValue(p.model)}">
  <span>${escValue(p.name)}</span> ${tags}
- ${p.key_url ? `<a class="ai-prov-link" href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">${p.admin_only ? 'get token' : 'get key'}</a>` : ''}
+ ${p.key_url ? `<a class="ai-prov-link" href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">${p.id === 'claudecode' ? 'get token' : 'get key'}</a>` : ''}
  </div>
  <div class="ai-prov-field">
- <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.key_set ? '•••• saved' : (p.admin_only ? 'claude setup-token' : 'API key')}" class="form-control premium-input ai-prov-input">
+ <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.key_set ? '•••• saved' : (p.id === 'claudecode' ? 'claude setup-token' : 'API key')}" class="form-control premium-input ai-prov-input">
  <button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">Save</button>
  </div>
  <div class="ai-prov-field">
@@ -1762,7 +1769,7 @@
  </div>
  <div class="ai-prov-head"><span>Provider</span><span>API key</span><span>Model (blank = default)</span><span></span></div>
  ${rows}
- <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it.${list.some((p) => p.admin_only) ? ' <strong>Claude Code</strong> runs on your own Claude plan (token from <code>claude setup-token</code>), with no tools: it answers AI you start yourself as an admin first, then falls back to the active provider. Members, MCP and background jobs never use it.' : ''}</div>`;
+ <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it.${list.some((p) => p.admin_only) ? ADMIN_AI_HINT : ''}</div>`;
 
  host.querySelectorAll('[data-ai-save-key]').forEach((b) => b.addEventListener('click', () => saveAIKey(b.dataset.aiSaveKey, b)));
  host.querySelectorAll('[data-ai-save-model]').forEach((b) => b.addEventListener('click', () => saveAIModel(b.dataset.aiSaveModel, b)));

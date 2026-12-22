@@ -80,8 +80,8 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		c.Set("auth_role", role)
 		if role == roleAdmin {
 			// AI calls made while serving this request may use the admin's own
-			// Claude Code plan (brain.WithAdmin). Open no-auth mode never does.
-			c.Request = c.Request.WithContext(brain.WithAdmin(c.Request.Context()))
+			// Anthropic API key and Claude Code plan. Open no-auth mode never does.
+			c.Request = c.Request.WithContext(brain.WithAdminRequest(c.Request.Context()))
 		}
 
 		if role != roleAdmin && role != roleMember {

@@ -17,7 +17,7 @@ import (
 var revealDenyKeys = map[string]bool{
 	"OPENROUTER_MODEL": true, "OPENCODE_MODEL": true,
 	"AI_PROVIDER": true, "DEEPSEEK_MODEL": true, "ZAI_MODEL": true, "GEMINI_MODEL": true,
-	"OPENCODE_GO_MODEL": true, "COMMANDCODE_MODEL": true, "AI_FALLBACK": true,
+	"OPENCODE_GO_MODEL": true, "COMMANDCODE_MODEL": true, "ANTHROPIC_MODEL": true, "AI_FALLBACK": true,
 	huntllm.PlannerModelEnv: true, huntllm.BrainstormModelEnv: true, huntllm.WorkerModelEnv: true,
 	huntllm.PlanMaxCallsEnv:      true,
 	"BB_HUNTER_ID":               true,

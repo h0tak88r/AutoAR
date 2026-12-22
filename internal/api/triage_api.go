@@ -371,7 +371,7 @@ func runTriageJob(j triageJob) (sum triage.Summary) {
 	}
 	base := context.Background()
 	if j.Admin {
-		base = brain.WithAdmin(base)
+		base = brain.WithAdminRequest(base)
 	}
 	ctx, cancel := context.WithTimeout(base, 2*time.Hour)
 	defer cancel()

@@ -29,7 +29,7 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
 | Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, comments, platform report synchronization, reminders, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members see every dashboard page except Money Management and Leaked keys, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
-| AI Agent and triage | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, finding validation, batch review, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
+| AI Agent and triage | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, finding validation, batch review, report generation, configurable providers, optional admin-only Anthropic API and Claude Code providers, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications |
 | Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
@@ -512,9 +512,18 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-4.5-air:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `anthropic` (admin-only) | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` | `claude-opus-5-5` |
 | `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | the CLI's default |
 
 **Claude Code.** The `claudecode` provider runs the `claude` CLI on the operator's own Claude plan, with the token `claude setup-token` prints (paste it in **Settings → AI Providers → Claude Code**). Because the plan is one person's, it serves only AI calls an admin started from the dashboard. Members, MCP clients and background jobs use the normal provider chain, and Claude Code is never the active provider or a fallback.
+
+**Anthropic API.** The `anthropic` provider calls Claude through the official Go SDK with a Claude Console API key (**Settings → AI Providers → Anthropic API**). Like Claude Code, it serves only AI calls an admin starts from the dashboard, and is never the active provider or a fallback. When both are set up, the Anthropic API is tried first, then Claude Code, then the normal provider chain. If Claude's safety classifiers decline a request, the API retries it on the model Anthropic recommends for that case.
+
+Claude Max, Ultra and Team plans include [monthly API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) that can pay for it (Free, Pro and Enterprise plans have none):
+
+1. On claude.ai, open **Settings → Billing** (Team: an owner opens **Organization settings → Billing**), find **API credits** and choose the Console organization to link. A plan stays linked to one organization.
+2. In that organization, create a key at [platform.claude.com/keys/api-keys](https://platform.claude.com/keys/api-keys), ideally in a workspace of its own with a spend limit: when the monthly credits run out, calls use the organization's purchased credits.
+3. Paste the key in **Settings → AI Providers → Anthropic API** and click **Test**.
 
 **Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback providers** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models answer only inside the OpenCode app (HTTP 429 from other clients); use an OpenCode Go key or Command Code's `:free` models for free calls from AutoAR.
 

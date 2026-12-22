@@ -28,7 +28,7 @@ func (p Provider) WithEndpoint(url string) Provider {
 // response, whatever its status. The caller closes the body and reports the
 // call with RecordUsage. Errors never contain the key.
 func (p Provider) OpenChat(ctx context.Context, body []byte, stream bool) (*http.Response, error) {
-	if p.gemini || p.cli || p.endpoint == "" {
+	if p.gemini || p.cli || p.anthropic || p.endpoint == "" {
 		return nil, fmt.Errorf("%s does not take chat-completions requests", p.Name)
 	}
 	key := p.Key()

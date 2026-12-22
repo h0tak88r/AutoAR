@@ -74,13 +74,14 @@ func TestTriageScanEndToEnd(t *testing.T) {
 		t.Fatalf("AppendScanArtifact: %v", err)
 	}
 
-	calls := 0
+	calls, adminCall := 0, false
 	orig := triageEngine
 	t.Cleanup(func() { triageEngine = orig })
 	triageEngine = triage.New(triage.Deps{
 		Store: dbTriageStore{},
-		Complete: func(context.Context, string, string, brain.Options) (string, error) {
+		Complete: func(ctx context.Context, _, _ string, _ brain.Options) (string, error) {
 			calls++
+			adminCall = brain.IsAdminRequest(ctx)
 			return `{"verdict":"true_positive","confidence":95,"severity":"high","title":"Exposed .env file","reason":"DB_PASSWORD in body.","reportable":true,"report_markdown":"## Title\nExposed .env"}`, nil
 		},
 		Provider: func() (string, string) { return "deepseek", "deepseek-chat" },
@@ -92,6 +93,9 @@ func TestTriageScanEndToEnd(t *testing.T) {
 	sum := runTriageJob(triageJob{ScanID: "scan-tri-1", Reason: "test", AI: true})
 	if calls != 1 || sum.Triaged != 1 || sum.Reportable != 1 || sum.Notified != 1 || sum.BelowSeverity != 0 {
 		t.Fatalf("summary %+v calls=%d", sum, calls)
+	}
+	if adminCall {
+		t.Fatal("a background triage may use the admin's own AI providers")
 	}
 	if !strings.Contains(gotContent, "Exposed .env file") || !strings.Contains(gotFile, "## Title") {
 		t.Fatalf("discord content=%q file=%q", gotContent, gotFile)
@@ -147,6 +151,14 @@ func TestTriageScanEndToEnd(t *testing.T) {
 	fs, total, err := db.ListFindings(db.FindingFilter{ScanID: "scan-tri-1"})
 	if err != nil || total != 1 || fs[0].AI == nil || fs[0].AI.HumanVerdict != "false_positive" || fs[0].Module != "nuclei" {
 		t.Fatalf("findings: total=%d err=%v %+v", total, err, fs)
+	}
+
+	// A triage an admin starts may use the admin's own AI providers.
+	if err := os.WriteFile(jsonl, []byte(strings.ReplaceAll(lines[0], ".env", ".env.bak")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runTriageJob(triageJob{ScanID: "scan-tri-1", AI: true, Admin: true}); calls != 2 || !adminCall {
+		t.Fatalf("a triage an admin started is not marked as an admin request (calls=%d)", calls)
 	}
 }
 
