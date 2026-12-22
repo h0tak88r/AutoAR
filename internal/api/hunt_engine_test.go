@@ -640,8 +640,9 @@ func TestHuntEngineScopeRanges(t *testing.T) {
 			}
 		}
 		for target, want := range map[string]string{
-			"203.0.113.9": "in", "203.0.113.10": "out", "203.0.113.50": "out", "203.0.113.51": "in", "203.0.113.40-203.0.113.60": "out",
-			"198.51.101.7": "in", "198.51.100.200-198.51.101.3": "in", "198.51.101.0-198.51.102.0": "unknown", "203.0.113.0/24": "out",
+			"203.0.113.9": "in", "203.0.113.10": "out", "203.0.113.50": "out", "203.0.113.51": "in", "203.0.113.20-203.0.113.30": "out",
+			"203.0.113.0/24": "in", "203.0.113.40-203.0.113.60": "in", "203.0.112.0/23": "unknown",
+			"198.51.101.7": "in", "198.51.100.200-198.51.101.3": "in", "198.51.101.0-198.51.102.0": "unknown",
 		} {
 			if got := p.verdict(target); got != want {
 				t.Errorf("%s: verdict(%s) = %s, want %s", write, target, got, want)
@@ -867,6 +868,37 @@ func TestHuntEngineOptionsKeepTheScope(t *testing.T) {
 	}
 	if len(e.created) != 2 {
 		t.Errorf("%d hunts reached the engine, want the two with the guard on", len(e.created))
+	}
+}
+
+// A program's network stays usable with an excluded address in it: the program's own
+// block rule goes along and keeps that address closed.
+func TestHuntEngineNetworkWithAnExcludedAddress(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	no := false
+	if res, err := importPrograms([]importProgramInput{{Name: "Net", Handle: "net", Platform: "HackerOne", Scope: []importScopeInput{
+		{Asset: "198.51.100.0/28", Type: "CIDR"}, {Asset: "198.51.100.5", Type: "IP_ADDRESS", InScope: &no}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+	e.companies, e.scopes = map[string]any{}, map[string]any{}
+	for i, net := range []string{"198.51.100.0/28", "198.51.100.5/32", "198.51.100.0/27"} {
+		entry := []any{map[string]any{"kind": "cidr", "value": net}}
+		e.companies[fmt.Sprint(i)], e.scopes[fmt.Sprint(i)] = map[string]any{"company": map[string]any{"name": "Group"}, "scope": entry}, entry
+		for field, value := range map[string]any{"company_ids": []int{i}, "source_task_ids": []string{fmt.Sprint(i)}, "intercept_rules": []huntRule{{true, "allow", "cidr", net, ""}}, "targets": []string{net}} {
+			code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "net", field: value})
+			if own := net == "198.51.100.0/28"; own && code != 201 || !own && (code != 400 || !strings.Contains(raw, net)) {
+				t.Errorf("%s with %s: %d %s", field, net, code, raw)
+			}
+		}
+	}
+	for _, task := range e.created {
+		if s := fmt.Sprint(huntSent(task, "intercept_rules")); !strings.Contains(s, "map[action:block enabled:true kind:exact_ip note:out of scope (AutoAR) pattern:198.51.100.5]") {
+			t.Errorf("the excluded address is open: %s", s)
+		}
+		if goal := task["goal"].(string); !strings.Contains(goal, "198.51.100.0/28") {
+			t.Errorf("the goal lacks the network: %s", goal)
+		}
 	}
 }
 

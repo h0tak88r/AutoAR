@@ -369,14 +369,22 @@ func TestCreateTaskWithScope(t *testing.T) {
 	}
 
 	// A program can have no entry that opens a host by itself. The goal opens none then.
+	// Its targets are in the goal, so the first asset does not come from the description.
 	goal := "Audit https://elsewhere.test/login for authentication flaws and record verified reproduction evidence of each one."
-	for scope, want := range map[string]int{`,"scope":[]`: 0, ``: 1} {
-		_, made := g.do(t, "POST", "/api/tasks", `{"description":"empty scope","goal":"`+goal+`","target_gate":true`+scope+`}`)
+	for scope, want := range map[string]struct {
+		opened int
+		asset  string
+	}{`,"scope":[]`: {0, "elsewhere.test"}, ``: {1, "reports.test"}} {
+		_, made := g.do(t, "POST", "/api/tasks", `{"description":"As in https://reports.test/7","goal":"`+goal+`","target_gate":true`+scope+`}`)
 		id, _ := made["id"].(string)
 		g.cleanupTask(t, id)
 		n, _ := strconv.ParseInt(id, 10, 64)
-		if grants, err := g.m.pg.TaskEgressGrants(n); err != nil || len(grants) != want {
-			t.Errorf("sent %q: hosts opened %+v, %v, want %d", scope, grants, err, want)
+		if grants, err := g.m.pg.TaskEgressGrants(n); err != nil || len(grants) != want.opened {
+			t.Errorf("sent %q: hosts opened %+v, %v, want %d", scope, grants, err, want.opened)
+		}
+		var asset string
+		if err := g.m.pg.QueryRow(`SELECT a.domain FROM task_asset_links l JOIN assets a ON a.id=l.asset_id WHERE l.task_id=$1 AND l.source='task'`, n).Scan(&asset); err != nil || asset != want.asset {
+			t.Errorf("sent %q: first asset %q, %v, want %s", scope, asset, err, want.asset)
 		}
 	}
 

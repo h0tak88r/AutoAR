@@ -515,22 +515,16 @@ func (p *huntProgram) judge(target string, inventory bool) string {
 		}
 	}
 	if lo, hi, ok := huntAssetRange(raw); ok {
-		covers := func(list []db.ProgramScopeAsset, whole bool) bool {
-			for _, a := range list {
-				from, to, ok := huntAssetRange(a.Asset)
-				if !ok || from.BitLen() != lo.BitLen() {
-					continue
-				}
-				if whole && !lo.Less(from) && !to.Less(hi) || !whole && !hi.Less(from) && !to.Less(lo) {
-					return true
-				}
-			}
-			return false
+		covers := func(a db.ProgramScopeAsset) bool {
+			from, to, ok := huntAssetRange(a.Asset)
+			return ok && from.BitLen() == lo.BitLen() && !lo.Less(from) && !to.Less(hi)
 		}
-		if covers(p.Out, false) {
+		// Excluded addresses inside a network do not exclude the rest of it. Their block
+		// rules keep them closed, as with an excluded host below "*.example.com".
+		if slices.ContainsFunc(p.Out, covers) {
 			return "out"
 		}
-		if covers(p.In, true) {
+		if slices.ContainsFunc(p.In, covers) {
 			return "in"
 		}
 		return "unknown"
