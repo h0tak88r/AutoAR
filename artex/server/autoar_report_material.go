@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,15 +36,18 @@ const (
 	materialSideBody   = 700  // any other body
 	materialAround     = 500  // around a value of the request further down a long body
 	materialOthers     = 40
-	materialCandidates = 5
+	materialCandidates = 8
+	materialPerRoute   = 60 // captured exchanges of one route that are looked at
 	materialReadCap    = 1 << 20
 
 	proofReplayTimeout = 30 * time.Second
 )
 
 var (
-	materialURL       = regexp.MustCompile(`https?://[^\s"'<>\x60]+`)
-	materialPath      = regexp.MustCompile(`\b(?:GET|POST|PUT|PATCH|DELETE|HEAD) (/[^\s"'<>\x60]*)`)
+	materialURL       = regexp.MustCompile(`(?:\b(GET|POST|PUT|PATCH|DELETE|HEAD) +)?(https?://[^\s"'<>\x60]+)`)
+	materialPath      = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE|HEAD) (/[^\s"'<>\x60]*)`)
+	materialWord      = regexp.MustCompile(`[\pL\pN][\pL\pN@._:+-]+[\pL\pN]`)
+	materialVariable  = regexp.MustCompile(`\\\{[^/]*?\\\}|:[a-zA-Z_]+`)
 	triggerFindingID  = regexp.MustCompile(`"finding_id":\s*"?(\d+)`)
 	replayChangesPath = regexp.MustCompile(`(?i)(?:delete|remove|destroy|logout|signout|sign-out|unsubscribe|deactivate|cancel|confirm|approve|purchase|checkout|transfer|withdraw|reset|revoke)`)
 	replayLoginPath   = regexp.MustCompile(`(?i)login|log-in|signin|sign-in|auth|sso`)
@@ -160,11 +164,11 @@ func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, e
 		if x.Role == "proof" {
 			limit = materialBody
 		}
-		b.WriteString("\n" + clipBytes(strings.TrimSpace(x.Snapshot.ReqHead), materialHead) + "\n")
+		b.WriteString("\n" + clipBytes(leanHeaders(strings.TrimSpace(x.Snapshot.ReqHead)), materialHead) + "\n")
 		if x.Snapshot.ReqLen > 0 {
 			b.WriteString("\n" + materialBodyText(store, x.Snapshot, "request", materialSideBody) + "\n")
 		}
-		b.WriteString("\n" + clipBytes(statusLine(strings.TrimSpace(x.Snapshot.RespHead)), materialHead) + "\n")
+		b.WriteString("\n" + clipBytes(leanHeaders(statusLine(strings.TrimSpace(x.Snapshot.RespHead))), materialHead) + "\n")
 		body := materialBodyText(store, x.Snapshot, "response", limit)
 		if first, ok := bodies[x.Snapshot.RespHash]; ok && len(body) > 200 {
 			body = "[the same body as " + first + "]"
@@ -278,63 +282,177 @@ func materialState(f *db.DBFinding) string {
 	return "reported"
 }
 
-// materialCandidates shows the captured exchanges with the URLs of the evidence,
-// newest first, when no proof is bound yet.
+// materialCandidates shows the captured exchanges the evidence tells about, in the
+// order they were sent, when no proof is bound yet. A busy route has many: first
+// come those whose request and answer the worker quotes, and of requests that
+// differ only in time one is enough.
 func (s *Server) materialCandidates(f *db.DBFinding, bound []db.FindingTrafficBinding, hide *sessionNames) string {
 	tr := s.m.Traffic()
 	if tr == nil {
 		return ""
 	}
-	type wanted struct{ host, uri string }
-	var want []wanted
-	text := f.Evidence + "\n" + f.Summary
-	for _, raw := range materialURL.FindAllString(text, 20) {
-		if u, err := url.Parse(trimSentence(raw)); err == nil {
-			want = append(want, wanted{u.Hostname(), u.RequestURI()})
-		}
-	}
-	for _, m := range materialPath.FindAllStringSubmatch(text, 20) {
-		want = append(want, wanted{"", trimSentence(m[1])})
-	}
+	text := f.Evidence + "\n" + f.Summary + "\n" + f.Counterevidence
+	said := materialWords(text)
 	seen := map[string]bool{}
 	for _, b := range bound {
 		seen[b.Snapshot.SourceTrafficID] = true
 	}
+	var all []materialExchange
+	for _, w := range materialRoutes(text) {
+		all = append(all, w.exchanges(tr, strconv.FormatInt(ptrInt64(f.TaskID), 10), said, seen)...)
+	}
+	// The best of every route before the second best of one.
+	slices.SortStableFunc(all, func(a, b materialExchange) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(b.said, a.said))
+	})
+	all = all[:min(len(all), materialCandidates)]
+	slices.SortStableFunc(all, func(a, b materialExchange) int {
+		return cmp.Or(cmp.Compare(a.ts, b.ts), cmp.Compare(a.id, b.id))
+	})
+	if len(all) == 0 {
+		return "\nNo captured exchange has a URL of the evidence.\n"
+	}
 	var out strings.Builder
-	left := materialCandidates
-	for _, w := range want {
-		if w.host == "" && len(w.uri) < 2 || left == 0 {
+	for _, x := range all {
+		hide.learn(x.req)
+		fmt.Fprintf(&out, "\n--- traffic_id %s\n%s\n\n%s\n", x.id, clipBytes(leanHeaders(x.req), materialHead), clipBytes(leanHeaders(statusLine(x.resp)), materialHead+materialSideBody))
+	}
+	return "\nCAPTURED, NOT BOUND YET, in the order they were sent (bind what proves the bug with bind_finding_traffic)\n" + out.String()
+}
+
+// materialRoute is a request the evidence names. Without a method any will do.
+type materialRoute struct {
+	method, host, search string
+	path                 *regexp.Regexp
+}
+
+// materialExchange is a captured exchange of a route. said is how much of it the
+// evidence quotes, rank its place among those of the route.
+type materialExchange struct {
+	id, req, resp string
+	ts            int64
+	said          float64
+	rank          int
+}
+
+func materialRoutes(text string) []materialRoute {
+	var out []materialRoute
+	seen := map[string]bool{}
+	add := func(method, host, path string) {
+		if key := method + " " + host + path; host+path != "/" && !seen[key] && len(out) < 20 {
+			seen[key] = true
+			search, _, _ := strings.Cut(path, "{")
+			search, _, _ = strings.Cut(search, "/:")
+			out = append(out, materialRoute{method, host, search,
+				regexp.MustCompile("^" + materialVariable.ReplaceAllString(regexp.QuoteMeta(path), "[^/]+") + "$")})
+		}
+	}
+	for _, m := range materialURL.FindAllStringSubmatch(text, -1) {
+		if u, err := url.Parse(trimSentence(m[2])); err == nil {
+			add(m[1], u.Hostname(), cmp.Or(u.Path, "/"))
+		}
+	}
+	for _, m := range materialPath.FindAllStringSubmatch(text, -1) {
+		path, _, _ := strings.Cut(trimSentence(m[2]), "?")
+		add(m[1], "", path)
+	}
+	return out
+}
+
+func (w materialRoute) exchanges(tr *traffic.Traffic, task string, said, seen map[string]bool) []materialExchange {
+	q := traffic.PageQuery{Host: w.host, Method: w.method, Query: w.search, TaskID: task, RespMin: -1, RespMax: -1}
+	rows, _, err := tr.Page(q, 0, 500)
+	if err == nil && len(rows) == 0 { // recorded by a browser or by hand
+		q.TaskID = ""
+		rows, _, err = tr.Page(q, 0, 500)
+	}
+	if err != nil {
+		return nil
+	}
+	best, looked := map[string]int{}, 0
+	var out []materialExchange
+	for _, m := range rows {
+		u, err := url.Parse(m.URL)
+		if err != nil || seen[m.ID] || looked == materialPerRoute || !w.path.MatchString(u.Path) && !w.path.MatchString(u.EscapedPath()) {
 			continue
 		}
-		rows, _, err := tr.Page(traffic.PageQuery{Host: w.host, Query: w.uri, RespMin: -1, RespMax: -1}, 0, 10)
+		looked++
+		seen[m.ID] = true
+		req, resp, err := tr.Get(m.ID)
 		if err != nil {
 			continue
 		}
-		shown := map[string]bool{}
-		for _, m := range rows {
-			u, err := url.Parse(m.URL)
-			if err != nil || seen[m.ID] || left == 0 || (u.RequestURI() != w.uri && u.Path != w.uri) {
-				continue
-			}
-			seen[m.ID] = true
-			req, resp, err := tr.Get(m.ID)
-			if err != nil {
-				continue
-			}
-			hide.learn(req)
-			text := clipBytes(strings.TrimSpace(req), materialHead) + "\n\n" + clipBytes(statusLine(strings.TrimSpace(resp)), materialHead+materialSideBody) + "\n"
-			if shown[text] {
-				continue // the same request with the same answer
-			}
-			shown[text] = true
-			left--
-			fmt.Fprintf(&out, "\n--- traffic_id %s\n%s", m.ID, text)
+		x := materialExchange{id: m.ID, ts: m.TS, req: strings.TrimSpace(req), resp: strings.TrimSpace(resp)}
+		query, _ := url.QueryUnescape(u.RawQuery)
+		x.said = quotedShare(said, query+"\n"+bodyOf(req)) + quotedShare(said, bodyOf(resp))
+		if said[strconv.Itoa(m.Status)] {
+			x.said += 0.2
+		}
+		// The same request of the same session with the same outcome.
+		key := fmt.Sprint(m.Method, m.URL, m.Status, boundSecrets([]db.FindingTrafficBinding{{Snapshot: db.TrafficEvidenceSnapshot{ReqHead: req}}}), bodyOf(req))
+		if i, ok := best[key]; !ok {
+			best[key] = len(out)
+			out = append(out, x)
+		} else if x.said > out[i].said {
+			out[i] = x
 		}
 	}
-	if out.Len() == 0 {
-		return "\nNo captured exchange has a URL of the evidence.\n"
+	slices.SortStableFunc(out, func(a, b materialExchange) int { return cmp.Compare(b.said, a.said) })
+	for i := range out {
+		out[i].rank = i
 	}
-	return "\nCAPTURED, NOT BOUND YET (bind what proves the bug with bind_finding_traffic)\n" + out.String()
+	return out
+}
+
+func materialWords(text string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range materialWord.FindAllString(text, -1) {
+		out[w] = true
+	}
+	return out
+}
+
+// quotedShare is how much of a text the evidence repeats: ids, times and names say
+// which of many equal requests the worker means.
+func quotedShare(said map[string]bool, text string) float64 {
+	words := materialWords(clipBytes(text, 20_000))
+	if len(words) == 0 {
+		return 0
+	}
+	n := 0
+	for w := range words {
+		if said[w] {
+			n++
+		}
+	}
+	return float64(n) / float64(len(words))
+}
+
+// materialNoise are headers that say nothing about a bug; every exchange has a
+// dozen of them.
+var materialNoise = map[string]bool{"accept-encoding": true, "accept-language": true, "connection": true, "keep-alive": true,
+	"proxy-connection": true, "user-agent": true, "content-length": true, "transfer-encoding": true, "date": true, "server": true,
+	"x-powered-by": true, "x-frame-options": true, "x-content-type-options": true, "x-xss-protection": true, "referrer-policy": true,
+	"permissions-policy": true, "strict-transport-security": true, "report-to": true, "nel": true, "alt-svc": true}
+
+func leanHeaders(raw string) string {
+	head, body, found := strings.Cut(strings.ReplaceAll(raw, "\r\n", "\n"), "\n\n")
+	html := strings.Contains(strings.ToLower(head), "text/html")
+	var keep []string
+	for line := range strings.SplitSeq(head, "\n") {
+		name, value, _ := strings.Cut(line, ":")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if materialNoise[name] || name == "accept" && strings.TrimSpace(value) == "*/*" || strings.HasPrefix(name, "cross-origin-") ||
+			!html && strings.HasPrefix(name, "content-security-policy") {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	head = strings.TrimSpace(strings.Join(keep, "\n"))
+	if found {
+		head += "\n\n" + body
+	}
+	return head
 }
 
 // materialBodyText is the start of a captured body and, in a long one, the place

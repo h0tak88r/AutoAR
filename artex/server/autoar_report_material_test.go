@@ -107,6 +107,60 @@ func TestReportMaterialCandidates(t *testing.T) {
 	}
 }
 
+// A busy route has many exchanges. The one the worker quotes is shown with those of
+// the other accounts, however old it is, and repetitions are not.
+func TestReportMaterialShowsTheQuotedRequest(t *testing.T) {
+	s, f, _ := verificationFixture(t, "")
+	s.autoar = testAutoARMode("")
+	const route = "https://desk.acme.test/api/orgs/a/invitations"
+	record := func(method, url, session, body string, status int, answer string) {
+		t.Helper()
+		if err := s.m.Traffic().RecordExternal(traffic.ExternalExchange{Method: method, URL: url, RequestBody: body, Status: status, ResponseBody: answer,
+			RequestHeaders:  map[string]string{"Cookie": "sid=" + session, "User-Agent": "curl/8", "Accept": "*/*"},
+			ResponseHeaders: map[string]string{"Content-Type": "application/json", "X-Frame-Options": "DENY", "Content-Security-Policy": "default-src 'self'"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	invitation := func(by, second string) string {
+		return `{"id": 5, "role": "admin", "invited_by": "` + by + `", "created_at": "2026-12-22T04:48:` + second + `Z"}`
+	}
+	record("POST", route, "SESSIONMEMBER", `{"role":"guest"}`, 201, `{"id": 5, "role": "guest", "invited_by": "Mia Castell"}`)
+	record("POST", route, "SESSIONMEMBER", `{"role":"admin"}`, 201, invitation("Mia Castell", "58"))
+	record("DELETE", route+"/5", "SESSIONADMIN", "", 204, "")
+	record("POST", route, "SESSIONADMIN", `{"role":"owner"}`, 403, `{"error": "Only an owner can invite another owner."}`)
+	for i := 10; i < 40; i++ {
+		record("POST", route, "SESSIONADMIN", `{"role":"admin"}`, 201, invitation("Adam Reyes", fmt.Sprint(i)))
+		record("GET", route, "SESSIONADMIN", "", 200, `{"invitations": [`+invitation("Adam Reyes", fmt.Sprint(i))+`]}`)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence=$2 WHERE id=$1`, f.FindingID, "Request (mia, member): POST /api/orgs/a/invitations body {\"role\":\"admin\"}\nResponse: HTTP/1.1 201 Created\n"+
+		invitation("Mia Castell", "58")+"\nCleanup: adam DELETE /api/orgs/a/invitations/{id} returned 204."); err != nil {
+		t.Fatal(err)
+	}
+	fnd, _ := s.m.pg.GetFinding(f.FindingID)
+	text, err := s.reportMaterial(t.Context(), fnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, shown, _ := strings.Cut(text, "CAPTURED, NOT BOUND YET")
+	mia, adam := strings.Index(shown, "04:48:58Z"), strings.Index(shown, `"Adam Reyes"`)
+	if mia < 0 || adam < mia || strings.Count(shown, `{"role":"admin"}`) != 2 || strings.Count(shown, "--- traffic_id ") != 5 || !strings.Contains(shown, "DELETE /api/orgs/a/invitations/5") {
+		t.Fatalf("the quoted request, one of the admin, the refused one, the guest one and the cleanup are expected:\n%s", shown)
+	}
+	if !strings.Contains(shown, "Cookie: sid=<SESSION_2>") || strings.Contains(shown, "curl/8") || strings.Contains(shown, "DENY") || strings.Contains(shown, "default-src") {
+		t.Fatalf("sessions are named and headers without a meaning left out:\n%s", shown)
+	}
+}
+
+func TestLeanHeaders(t *testing.T) {
+	in := "HTTP/1.1 200 OK\r\nServer: x\r\nContent-Type: text/html\r\nContent-Security-Policy: script-src 'self'\r\nAccess-Control-Allow-Origin: https://evil.test\r\n\r\nServer: stays in the body"
+	if got, want := leanHeaders(in), "HTTP/1.1 200 OK\nContent-Type: text/html\nContent-Security-Policy: script-src 'self'\nAccess-Control-Allow-Origin: https://evil.test\n\nServer: stays in the body"; got != want {
+		t.Fatal(got)
+	}
+	if got := leanHeaders("GET /a HTTP/1.1\nAccept: */*\nAccept: application/xml\nHost: a.test"); got != "GET /a HTTP/1.1\nAccept: application/xml\nHost: a.test" {
+		t.Fatal(got)
+	}
+}
+
 func TestSessionNames(t *testing.T) {
 	n := newSessionNames([]db.FindingTrafficBinding{{Snapshot: db.TrafficEvidenceSnapshot{ReqHead: "GET / HTTP/1.1\nAuthorization: Bearer SECRETONE1\n"}}})
 	n.learn("GET / HTTP/1.1\nCookie: sid=SECRETTWO22; a=b\n")

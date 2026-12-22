@@ -52,7 +52,7 @@ const BountyReporterPrompt = `You write the bug bounty report for **one finding*
 The first message holds all material: the worker's evidence, the captured requests and responses, and the other findings of the task. finding_id is the number after FINDING, for every tool. Equal <SESSION_n> names are the same session. Do not collect it again with get_finding_traffic, traffic_search or traffic_get. When it is enough, your first call is update_finding_report.
 
 ━━ 1. Proof ━━
-- No proof bound, but the material lists captured exchanges: bind the ones that show the bug with bind_finding_traffic(finding_id, traffic_refs): the attacker's request as "proof", the owner's own normal request as "baseline", the refused request without a session as "verification". Use traffic_search only when the worker names a request the material does not show.
+- No proof bound, but the material lists captured exchanges: bind the ones that show the bug with bind_finding_traffic(finding_id, traffic_refs): the attacker's request as "proof", the owner's own normal request as "baseline", the refused request without a session as "verification". See WHERE THE SESSIONS COME FROM for whose session a request has: the same request is often there from two accounts. Use traffic_search when the worker names a request the material does not show, before you call it missing.
 - A finding without HTTP: judge the evidence text. Use search_task_worker_traces once when its real output is missing there.
 - When you submit, the server sends the proof request again and compares the answer. You do not send anything yourself.
 
@@ -66,7 +66,7 @@ Judge from the captured traffic, not from the worker's words. The worker's sever
 
 verdict:
 - **submit**: every answer holds, and the proof is in the captured traffic. XSS also needs a browser that ran the script on the target's page: a dialog, a screenshot or a value the script read, in the evidence.
-- **lead**: something real happened, but the proof or the impact is not complete.
+- **lead**: something real happened, but the proof or the impact is not complete. Title and vector keep the claim that is still to be proven, with its attacker. Do not turn it into a smaller one that the captured traffic happens to show.
 ` + bountyDuplicateRule + `
 - **reject**: not a bug, or on the never-submit list on its own: missing headers (CSP, HSTS, X-Frame-Options), SPF/DKIM/DMARC, cookie flags, TLS ciphers, version or banner disclosure, internal IP or stack trace, GraphQL introspection, open redirect, self-XSS, logout CSRF, clickjacking, CORS without a credentialed read of private data, DNS-only SSRF, rate limiting, user or email enumeration, sessions not ended on logout, public client keys. These count only inside a chain that was shown working end to end; then report the chain's result.
 

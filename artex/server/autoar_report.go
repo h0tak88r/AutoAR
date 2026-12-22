@@ -61,6 +61,7 @@ var (
 	reportCookieValue   = regexp.MustCompile(`[^\s;=]+=[^;]*`)
 	reportPlaceholder   = regexp.MustCompile(`[<>$\[\]{}]|\.\.\.|…|\b[A-Z]{3,}_[A-Z_]+\b`)
 	reportJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	reportFormPassword  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|passphrase|client_secret|refresh_token)=([^&\s"'<$\x60]{4,})`)
 	reportPassword      = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|token|api_key|otp)"\s*:\s*)"([^"<$]{4,})"`)
 
 	// neverSubmitClass matches what programs close when it stands on its own.
@@ -567,6 +568,7 @@ func maskReportSecrets(s string, known []string) string {
 		return m[1] + "<TOKEN>"
 	})
 	s = reportJWT.ReplaceAllString(s, "<TOKEN>")
+	s = reportFormPassword.ReplaceAllString(s, "${1}=<HIDDEN>")
 	return reportPassword.ReplaceAllString(s, `${1}"<HIDDEN>"`)
 }
 
