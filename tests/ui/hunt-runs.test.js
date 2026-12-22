@@ -36,9 +36,18 @@ test('model labels never guess', () => {
 
 test('finding cells link to the finding or the candidate, escaped', () => {
   const link = (c) => evaluate('findingLink(' + JSON.stringify(c) + ')');
-  assert.match(link({ finding_id: 42 }), /href="\/ui\/findings\?id=42"/);
+  assert.match(link({ finding_id: 42 }), /href="\/findings\?id=42"/);
   assert.match(link({ candidate_id: '"><b>' }), /data-candidate="&quot;&gt;&lt;b&gt;"/);
   assert.equal(link({ result: 'clean' }), '');
+});
+
+test('links lead to dashboard pages the router knows', () => {
+  const window = {};
+  const router = fs.readFileSync(path.resolve(__dirname, '../../internal/api/ui/pages/router-core.js'), 'utf8');
+  vm.runInNewContext(router, { window, location: { pathname: '/' } });
+  const links = Array.from(page.matchAll(/(?:href="|window\.open\(')(\/[^"'?#]*)/g), (m) => m[1]);
+  assert.ok(links.includes('/findings') && links.includes('/coverage'));
+  for (const l of links) assert.notEqual(window.viewForPath(l), null, l);
 });
 
 test('the form notices a pasted secret and leaves ordinary text alone', () => {
