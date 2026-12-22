@@ -25,6 +25,8 @@ type aiProviderView struct {
 	Fallback      bool   `json:"fallback"` // listed in AI_FALLBACK
 	DefaultChoice bool   `json:"default_choice"`
 	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
+
+	HuntOutage *huntllm.Outage `json:"hunt_outage,omitempty"` // why hunts leave it alone
 }
 
 // huntModelView is one model of the hunt engine in the same panel, or the limit
@@ -47,6 +49,10 @@ func apiAIProviders(c *gin.Context) {
 		fallbackIDs = append(fallbackIDs, p.ID)
 	}
 	out := make([]aiProviderView, 0, len(list))
+	outages := map[string]huntllm.Outage{}
+	if gw := huntLLM.Load(); gw != nil {
+		outages = gw.Outages()
+	}
 	for _, p := range list {
 		out = append(out, aiProviderView{
 			ID:            p.ID,
@@ -62,6 +68,9 @@ func apiAIProviders(c *gin.Context) {
 			DefaultChoice: p.ID == brain.DefaultProviderID,
 			AdminOnly:     p.AdminOnly(),
 		})
+		if o, ok := outages[p.ID]; ok {
+			out[len(out)-1].HuntOutage = &o
+		}
 	}
 	planner, brainstorm, worker := huntllm.Models()
 	c.JSON(http.StatusOK, gin.H{
@@ -71,11 +80,12 @@ func apiAIProviders(c *gin.Context) {
 			{"hunt_worker_model", worker, huntllm.DefaultWorkerModel},
 			{"hunt_planner_max_calls", strconv.Itoa(huntllm.PlanMaxCalls()), strconv.Itoa(huntllm.DefaultPlanMaxCalls)},
 		},
-		"active":          active.ID,
-		"available":       active.Configured(),
-		"chain_available": brain.Available(),
-		"fallback":        strings.Join(fallbackIDs, ","),
-		"providers":       out,
+		"hunt_opencode_go": huntllm.UsesOpenCodeGo(),
+		"active":           active.ID,
+		"available":        active.Configured(),
+		"chain_available":  brain.Available(),
+		"fallback":         strings.Join(fallbackIDs, ","),
+		"providers":        out,
 	})
 }
 
@@ -92,6 +102,12 @@ func providerFromRequest(c *gin.Context, id string) (brain.Provider, bool) {
 	return p, ok
 }
 
+// providerModel is the model AI features ask provider id for.
+func providerModel(id string) string {
+	p, _ := brain.ProviderByID(id)
+	return p.Model()
+}
+
 // POST /api/ai/test (admin) — sends a one-word prompt to prove key + model work.
 func apiAITest(c *gin.Context) {
 	var body struct {
@@ -103,11 +119,23 @@ func apiAITest(c *gin.Context) {
 		return
 	}
 	res, err := p.Test(c.Request.Context())
+	out := gin.H{"ok": err == nil, "result": res}
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "result": res})
-		return
+		out["error"] = err.Error()
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "result": res})
+	if gw := huntLLM.Load(); gw != nil {
+		// The hunts' workers have a model of their own at this provider: it decides
+		// whether the hunts go on.
+		switch model, herr := gw.Test(c.Request.Context(), p.ID); {
+		case model == "" && err == nil:
+			gw.Retry(p.ID)
+		case model != "" && herr == nil:
+			out["hunts"] = gin.H{"ok": true, "model": model}
+		case model != "":
+			out["hunts"] = gin.H{"ok": false, "model": model, "error": herr.Error()}
+		}
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // GET /api/ai/models?provider=ID (admin) — model IDs the provider offers.

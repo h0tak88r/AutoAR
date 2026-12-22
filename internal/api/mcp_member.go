@@ -14,7 +14,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -42,71 +41,7 @@ const (
 
 	mcpRoleAdmin  = "admin"
 	mcpRoleMember = "member"
-	// mcpRoleHunt is the embedded hunt engine, signed in with its own token.
-	mcpRoleHunt = "hunt"
 )
-
-// mcpHuntTools: the only tools, and per tool the only actions, the hunt
-// engine's agents can use (nil = the tool has no actions, or all are allowed).
-// Their input includes text from targets, so they get what a hunt reads (scope,
-// recon, reference) and the coverage record, and nothing that changes, reveals or
-// sends anything else. Findings reach AutoAR through the sync, not from here.
-var mcpHuntTools = map[string][]string{
-	"scope_check":        nil,
-	"programs":           {"info", "decisions", "intel"},
-	"corpus":             {"assets", "ports", "filter", "domains", "subdomains"},
-	"graph":              {"list_assets", "asset_graph", "neighbors", "stats"},
-	"list_scans":         nil,
-	"scan_detail":        nil,
-	"scan_results":       nil,
-	"clientside_results": nil,
-	"coverage":           {"record", "list", "summary", "gaps", "todo", "map"},
-	"cves":               {"lookup", "list", "actionable"},
-	"security_lab":       nil,
-	"knowledge_pack":     nil,
-}
-
-// mcpHuntRefused documents the deliberate exclusions; the test requires every
-// tool a member has to be in exactly one of the two. Admin-only tools are never
-// available to the engine.
-var mcpHuntRefused = map[string]string{
-	"list_findings":           "findings hold evidence from other programs; the sync links duplicates itself",
-	"get_finding":             "see list_findings",
-	"create_finding":          "findings reach AutoAR through the sync; a second way in would add them twice",
-	"bulk_add_findings":       "see create_finding",
-	"import_scan_findings":    "see create_finding",
-	"update_finding":          "changes the team's findings",
-	"delete_findings":         "deletes",
-	"set_finding_label":       "changes the team's findings",
-	"set_finding_reminder":    "changes the team's findings",
-	"review_findings":         "changes the team's findings and syncs platform reports",
-	"retest_finding":          "sends traffic outside the engine's own scope check",
-	"write_finding_report":    "reports are written by the team",
-	"send_finding_to_discord": "sends messages",
-	"notifications":           "creates notifications",
-	"tasks":                   "the team's own task board",
-	"run_scan":                "scan control",
-	"bulk_scan":               "scan control",
-	"scan_control":            "scan control",
-	"pocday_run":              "scan control",
-	"pocday_status":           "state of AutoAR's own pipelines",
-	"scope_autopilot_status":  "state of AutoAR's own pipelines",
-	"rescan_digest_status":    "state of AutoAR's own pipelines",
-	"monitor_targets":         "changes what AutoAR monitors",
-	"identity_diff":           "takes sessions of test accounts",
-	"apk_recon":               "starts work on AutoAR's own server",
-	"binary_recon":            "reads files on AutoAR's own server",
-	"captured_traffic":        "holds other hunts' traffic and can replay it",
-	"hunt_runs":               "a hunt must not start or stop hunts",
-	"raw_http":                "sends traffic from AutoAR, past the engine's own scope check and capture",
-	"race_http":               "see raw_http",
-	"waf_bypass":              "see raw_http",
-	"captcha_bypass_test":     "see raw_http",
-	"stealth_profile":         "changes how AutoAR's own requests look",
-	"blind_xss":               "holds callbacks of every program",
-	"poc_blocklist":           "changes AutoAR's own pipelines",
-	"program_import":          "changes the program list the scope check reads",
-}
 
 // mcpMemberTools: the only tools a member token can list or call. Hunting work
 // (findings, scans, programs, recon corpus, CVEs, coverage, reference
@@ -117,7 +52,7 @@ var mcpMemberTools = map[string]bool{
 	"list_findings":   true, "get_finding": true, "create_finding": true, "update_finding": true,
 	"bulk_add_findings": true, "set_finding_label": true, "set_finding_reminder": true,
 	"import_scan_findings": true, "send_finding_to_discord": true, "write_finding_report": true,
-	"review_findings": true, "retest_finding": true,
+	"submissions": true, "retest_finding": true,
 	// scans
 	"list_scans": true, "scan_detail": true, "scan_results": true, "clientside_results": true,
 	"run_scan": true, "bulk_scan": true, "scan_control": true, "scope_check": true,
@@ -131,13 +66,11 @@ var mcpMemberTools = map[string]bool{
 	"programs": true, "cves": true, "corpus": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
 	"knowledge_pack": true,
-	// static binary recon: reads an operator-supplied path, no secrets/money/settings
+	// static binary recon: reads the result files of scans (mcpMemberFile)
 	"binary_recon": true,
-	// autonomous Hunt Runs (a feature; dashboard hunt routes are member-open).
-	// Includes the operator take-over resume — a human solves the bot-challenge,
-	// the agent never does.
+	// hunts, open to members as the Hunt pages are
 	"hunt_runs": true,
-	// dual-graph: asset map + exploration history (read/write both layers)
+	// asset map
 	"graph": true,
 }
 
@@ -149,12 +82,11 @@ var mcpAdminOnlyTools = map[string]string{
 	"credentials":        "program test credentials (reveal returns secrets)",
 	"found_secrets":      "keys and tokens leaked by targets (reveal returns the value)",
 	"test_accounts":      "test logins held on targets (reveal returns passwords)",
-	"provision_accounts": "LIVE test-account provisioning on a target (creates identities; gated + capped at 5/run)",
+	"provision_accounts": "LIVE test-account provisioning on a target (creates identities; gated + capped at 5/hunt)",
 	"money":              "money management: balances, accounts, transactions",
 	"admin":              "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
 	"report_templates":   "report template edits (admin-only per the dashboard policy)",
 	"fix_pr":             "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
-	"submit_finding":     "files a report to YWH/BC/Intigriti on the operator's behalf using the Settings submission token (gated, confirm-required)",
 	"captcha_solve":      "auto-solve CAPTCHAs via third-party service (uses solver API key from settings)",
 }
 
@@ -205,9 +137,6 @@ func mcpAuthenticate(tok string) (role, memberID string, ok bool) {
 	if tok == "" {
 		return "", "", false
 	}
-	if huntengine.IsEngineToken(tok) {
-		return mcpRoleHunt, "", true
-	}
 	if want, _ := db.GetSetting(mcpTokenKey); want != "" &&
 		subtle.ConstantTimeCompare([]byte(tok), []byte(want)) == 1 {
 		return mcpRoleAdmin, "", true
@@ -234,28 +163,8 @@ func mcpToolAllowed(role, name string) bool {
 		return true
 	case mcpRoleMember:
 		return mcpMemberTools[name]
-	case mcpRoleHunt:
-		_, ok := mcpHuntTools[name]
-		return ok
 	}
 	return false
-}
-
-// mcpHuntActionRefusal checks the action of a tool the hunt engine may call; nil
-// means it may go ahead.
-func mcpHuntActionRefusal(name string, args map[string]any) error {
-	allowed := mcpHuntTools[name]
-	if allowed == nil {
-		return nil
-	}
-	act, _ := args["action"].(string)
-	act = strings.ToLower(strings.TrimSpace(act))
-	for _, a := range allowed {
-		if a == act {
-			return nil
-		}
-	}
-	return fmt.Errorf("%s: a hunt can only use action %s", name, strings.Join(allowed, " | "))
 }
 
 // mcpToolsFor is the tools/list a role sees.
@@ -267,9 +176,6 @@ func mcpToolsFor(role string) []mcpTool {
 	for _, t := range mcpTools {
 		if !mcpToolAllowed(role, t.Name) {
 			continue
-		}
-		if acts := mcpHuntTools[t.Name]; role == mcpRoleHunt && acts != nil {
-			t.Description = "Available in a hunt: action=" + strings.Join(acts, " | ") + " only. " + t.Description
 		}
 		out = append(out, t)
 	}

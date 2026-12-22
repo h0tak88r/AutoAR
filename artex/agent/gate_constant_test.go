@@ -10,8 +10,6 @@ import (
 )
 
 func TestGateConstantDetectionAndIntentGuard(t *testing.T) {
-	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
-	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	store := testDB(t).Exploration(mustCreateExploration(t))
 
 	// Open an existing hypothesis matching the target route so we verify it closes.
@@ -131,8 +129,6 @@ func TestGateConstantDetectionAndIntentGuard(t *testing.T) {
 }
 
 func TestGateConstantExcludesTransient429And5xxAndErrors(t *testing.T) {
-	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
-	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	cases := []struct {
 		name     string
 		status   string
@@ -178,8 +174,6 @@ func TestGateConstantExcludesTransient429And5xxAndErrors(t *testing.T) {
 }
 
 func TestGateConstantCTFGoalAutoEnablesStrictWithoutEnv(t *testing.T) {
-	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
-	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	ResetGateConstantStrictMode()
 	t.Setenv("ARTEX_CTF_STRICT", "")
 	t.Setenv("ARTEX_GATE_CONSTANT_STRICT", "")

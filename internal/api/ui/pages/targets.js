@@ -195,7 +195,7 @@
  ${chaosSubs.map((sd, i) => `
  <div style="display:flex;align-items:center;gap:10px;padding:6px 12px;border-bottom:1px solid var(--bg-raise);font-size:12px;">
  <span style="color:var(--text-muted);width:40px;flex-shrink:0">${i + 1}</span>
- <a href="https://${escapeSafe(sd)}" target="_blank" rel="noopener" style="font-family:monospace;color:var(--accent-cyan);text-decoration:none;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeSafe(sd)}</a>
+ <a href="https://${escapeSafe(sd)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);color:var(--accent-cyan);text-decoration:none;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeSafe(sd)}</a>
  </div>`).join('')}
  </div>`;
  el.querySelector('[data-chaos-copy-all]')?.addEventListener('click', chaosCopyAll);
@@ -322,7 +322,7 @@
  onmouseleave="this.style.background='transparent'">
  <td style="padding:9px 12px;color:var(--text-muted);width:40px">${i + 1}</td>
  <td style="padding:9px 12px;">
- <span style="color:${colors.text};font-family:monospace">${escapeSafe(d)}</span>
+ <span style="color:${colors.text};font-family:var(--font-mono)">${escapeSafe(d)}</span>
  </td>
  <td style="padding:9px 12px;text-align:right;">
  <div style="display:flex;gap:6px;justify-content:flex-end;">

@@ -531,12 +531,10 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 	for name, ctx := range off {
 		before := len(g.rows())
 		// 1. A tool outside the enabled set: passes, nothing is written.
-		// Monitor and ExecuteExtraTool are in the default set now, so use read-only
-		// tools and an MCP name (inner names are not in the set).
-		for _, c := range []struct{ tool, input string }{{"list_assets", curl(deny)}, {"mcp__scan__run", `{"target":"203.0.113.7","note":"` + deny + `"}`}} {
-			if block, msg := pre(guard, ctx, c.tool, c.input); block {
-				t.Fatalf("%s: %s blocked: %s", name, c.tool, msg)
-			}
+		// Monitor and ExecuteExtraTool are in the default set now, so use a read-only
+		// tool. (AutoAR: an MCP name counts as in the set, see connector_test.go.)
+		if block, msg := pre(guard, ctx, "list_assets", curl(deny)); block {
+			t.Fatalf("%s: list_assets blocked: %s", name, msg)
 		}
 		// 2. An enabled tool, no rule, judge off: passes, nothing is written.
 		if block, msg := pre(guard, ctx, "Bash", curl("no rule")); block {

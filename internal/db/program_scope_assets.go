@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -68,6 +69,18 @@ func NormalizeProgramAssetType(raw string) string {
 	default:
 		return ProgramAssetOther
 	}
+}
+
+// ProgramAssetClass is the class an asset counts as. An exclusion that names a host is
+// one of that host, also when the platform files it under "other" or "api".
+func ProgramAssetClass(a ProgramScopeAsset) string {
+	class := NormalizeProgramAssetType(a.AssetType)
+	if !a.InScope && (class == ProgramAssetOther || class == ProgramAssetAPI) {
+		if t, ok := scopemod.ParseTarget(a.Asset); ok && !t.IsIP {
+			return ProgramAssetWeb
+		}
+	}
+	return class
 }
 
 func IsProgramAssetClass(s string) bool {
@@ -198,14 +211,15 @@ func programAssetKey(asset string) string {
 // normalization as scanner/scope.CatalogEntries, so a live URL/path and its
 // backfilled catalog host share one row. Every non-web class keeps its raw
 // (trimmed, lowercased) identity: source repositories, mobile packages and
-// other asset types must never be reinterpreted as URLs.
+// other asset types must never be reinterpreted as URLs. An excluded page keeps
+// its path ("www.acme.com/contact"): it excludes that page, not the site around it.
 func ProgramScopeAssetKey(a ProgramScopeAsset) string {
 	raw := programAssetKey(a.Asset)
-	if NormalizeProgramAssetType(a.AssetType) != ProgramAssetWeb || midLabelWildcard(a.Asset) {
+	if ProgramAssetClass(a) != ProgramAssetWeb || midLabelWildcard(a.Asset) {
 		return raw
 	}
 	entries := scopemod.CatalogEntries(bbscope.ProgramData{InScope: []bbscope.ScopeElement{{
-		Target: a.Asset, Category: a.AssetType,
+		Target: a.Asset, Category: "url",
 	}}})
 	if len(entries) != 1 {
 		// CatalogEntries deliberately rejects IPs, public suffixes and some
@@ -213,7 +227,27 @@ func ProgramScopeAssetKey(a ProgramScopeAsset) string {
 		// safely equate them with a host-form catalog entry.
 		return raw
 	}
+	if !a.InScope {
+		return entries[0].Domain + scopeAssetPath(a.Asset)
+	}
 	return entries[0].Domain
+}
+
+// scopeAssetPath is the page a scope address names, "" for a whole host.
+func scopeAssetPath(asset string) string {
+	s := strings.ToLower(strings.TrimSpace(asset))
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	i := strings.IndexAny(s, "/?#")
+	if i < 0 {
+		return ""
+	}
+	path := strings.TrimRight(s[i:], "/*")
+	if path != "" && path[0] != '/' {
+		path = "/" + path
+	}
+	return path
 }
 
 func programAssetIdentity(a ProgramScopeAsset) string {
@@ -274,7 +308,6 @@ func normalizeProgramScopeAssets(input []ProgramScopeAsset, now int64, authorita
 		in.ProgramURL = strings.TrimSpace(in.ProgramURL)
 		in.Asset = strings.TrimSpace(in.Asset)
 		in.AssetType = strings.TrimSpace(in.AssetType)
-		in.TypeClass = NormalizeProgramAssetType(in.AssetType)
 		in.Accounts = normalizeAccountLabels(in.Accounts)
 		if in.Platform == "" || in.Handle == "" || in.Asset == "" {
 			continue
@@ -295,6 +328,9 @@ func normalizeProgramScopeAssets(input []ProgramScopeAsset, now int64, authorita
 			order = append(order, key)
 			continue
 		}
+		if cur.InScope && !in.InScope {
+			cur.Asset = in.Asset // the exclusion's own words: an excluded host is not the page of it that was in scope
+		}
 		cur.InScope = cur.InScope && in.InScope
 		cur.Accounts = mergeAccountLabels(cur.Accounts, in.Accounts)
 		if cur.ProgramURL == "" {
@@ -307,7 +343,6 @@ func normalizeProgramScopeAssets(input []ProgramScopeAsset, now int64, authorita
 		}
 		if cur.AssetType == "" || (!in.InScope && in.AssetType != "") {
 			cur.AssetType = in.AssetType
-			cur.TypeClass = NormalizeProgramAssetType(in.AssetType)
 		}
 		if in.FirstSeenAt < cur.FirstSeenAt {
 			cur.FirstSeenAt = in.FirstSeenAt
@@ -320,7 +355,9 @@ func normalizeProgramScopeAssets(input []ProgramScopeAsset, now int64, authorita
 	}
 	out := make([]ProgramScopeAsset, 0, len(order))
 	for _, key := range order {
-		out = append(out, byKey[key])
+		a := byKey[key]
+		a.TypeClass = ProgramAssetClass(a)
+		out = append(out, a)
 	}
 	sort.Slice(out, func(i, j int) bool { return programAssetIdentity(out[i]) < programAssetIdentity(out[j]) })
 	return out
@@ -372,6 +409,13 @@ func (c sqliteProgramAssetsTx) query(q string, scan func(rowScanner) error, args
 	return rows.Err()
 }
 
+// programAssetsWriteKey is the pg_advisory_xact_lock id for inventory writes.
+const programAssetsWriteKey int64 = 0x4175746f415202 // "AutoAR" + 0x02
+
+// withProgramAssetsTx runs fn in a transaction that waits for any other writer
+// of the inventory first: fn reads rows and then writes what changed, and two
+// reads of one program must not mix. (A SQLite transaction that reads before it
+// writes also fails when another connection wrote in between.)
 func withProgramAssetsTx(fn func(triageConn) error) error {
 	if _, err := programScopeAssetsDB(); err != nil {
 		return err
@@ -383,6 +427,9 @@ func withProgramAssetsTx(fn func(triageConn) error) error {
 			return err
 		}
 		defer tx.Rollback(d.ctx)
+		if _, err := tx.Exec(d.ctx, `SELECT pg_advisory_xact_lock($1)`, programAssetsWriteKey); err != nil {
+			return err
+		}
 		if err := fn(pgProgramAssetsTx{p: d, tx: tx}); err != nil {
 			return err
 		}
@@ -393,6 +440,9 @@ func withProgramAssetsTx(fn func(triageConn) error) error {
 			return err
 		}
 		defer tx.Rollback()
+		if _, err := tx.Exec(`DELETE FROM program_scope_assets WHERE 0`); err != nil { // takes the write lock
+			return err
+		}
 		if err := fn(sqliteProgramAssetsTx{tx: tx}); err != nil {
 			return err
 		}
@@ -445,82 +495,152 @@ const backfillProgramScopeAssetSQL = `INSERT INTO program_scope_assets (
 	last_seen_at = CASE WHEN excluded.last_seen_at > program_scope_assets.last_seen_at
 		THEN excluded.last_seen_at ELSE program_scope_assets.last_seen_at END`
 
-func storeProgramScopeAssets(input []ProgramScopeAsset, platform string, authoritative bool) error {
-	return storeProgramScopeAssetsFor(input, platform, "", authoritative)
+// ReplaceProgramScopeFor applies one program's complete scope, in and out. Only
+// what changed is written: new and changed rows, and rows that are not in assets
+// become present=false (no history is deleted). One statement then stamps the
+// program's rows as seen now, which is also the date of its last complete read.
+// Assets that name no account keep the labels the program has.
+func ReplaceProgramScopeFor(platform, handle string, assets []ProgramScopeAsset) error {
+	platform, handle = strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle))
+	if platform == "" || handle == "" {
+		return errors.New("program scope assets: platform and handle are required")
+	}
+	next := slices.Clone(assets)
+	for i := range next {
+		next[i].Platform, next[i].Handle = platform, handle
+	}
+	return withProgramAssetsTx(func(tx triageConn) error {
+		return replaceProgramScope(tx, platform, handle, next, time.Now().UTC().Unix())
+	})
 }
 
-// storeProgramScopeAssetsFor is storeProgramScopeAssets with an optional handle:
-// an authoritative store with a handle replaces only that program's rows.
-func storeProgramScopeAssetsFor(input []ProgramScopeAsset, platform, handle string, authoritative bool) error {
-	now := time.Now().UTC().Unix()
-	assets := normalizeProgramScopeAssets(input, now, authoritative)
-	if authoritative && strings.TrimSpace(platform) == "" {
-		return errors.New("program scope assets: authoritative platform is required")
+func replaceProgramScope(tx triageConn, platform, handle string, assets []ProgramScopeAsset, now int64) error {
+	present := map[string]ProgramScopeAsset{}
+	var labels []string
+	if err := tx.query(`SELECT `+programScopeAssetCols+`, asset_key FROM program_scope_assets
+			WHERE platform = ? AND handle = ? AND present = 1`, func(r rowScanner) error {
+		var key string
+		a, err := scanProgramScopeAssetWith(r, &key)
+		if err == nil {
+			present[key] = a
+			labels = mergeAccountLabels(labels, a.Accounts)
+		}
+		return err
+	}, platform, handle); err != nil {
+		return err
 	}
-	platform = strings.ToLower(strings.TrimSpace(platform))
-	handle = strings.ToLower(strings.TrimSpace(handle))
+	if len(present) == 0 && len(assets) > 0 {
+		visibility, err := programVisibility(tx)
+		if err != nil {
+			return err
+		}
+		for key, l := range visibility {
+			if strings.EqualFold(key, platform+"|"+handle) {
+				labels = l
+			}
+		}
+	}
+	for _, a := range normalizeProgramScopeAssets(assets, now, true) {
+		key := ProgramScopeAssetKey(a)
+		if len(a.Accounts) == 0 {
+			a.Accounts = labels
+		}
+		old, ok := present[key]
+		delete(present, key)
+		if ok && sameProgramScopeRow(old, a) {
+			continue
+		}
+		if err := tx.exec(upsertProgramScopeAssetSQL, programScopeAssetArgs(a, key)...); err != nil {
+			return err
+		}
+	}
+	for _, gone := range present {
+		if err := tx.exec(`UPDATE program_scope_assets SET present = 0, updated_at = ? WHERE id = ?`, now, gone.ID); err != nil {
+			return err
+		}
+	}
+	return tx.exec(`UPDATE program_scope_assets SET last_seen_at = ? WHERE platform = ? AND handle = ? AND present = 1`, now, platform, handle)
+}
+
+// sameProgramScopeRow reports whether writing next over a present row would
+// change nothing but its last-seen time (a stored real program name is kept).
+func sameProgramScopeRow(old, next ProgramScopeAsset) bool {
+	named := old.ProgramName != "" && !strings.EqualFold(old.ProgramName, old.Handle)
+	return (named || old.ProgramName == next.ProgramName) && old.ProgramURL == next.ProgramURL &&
+		old.Asset == next.Asset && old.AssetType == next.AssetType && old.TypeClass == next.TypeClass &&
+		old.InScope == next.InScope && slices.Equal(old.Accounts, normalizeAccountLabels(next.Accounts))
+}
+
+func programScopeAssetArgs(a ProgramScopeAsset, key string) []any {
+	return []any{a.Platform, a.Handle, a.ProgramName, a.ProgramURL, a.Asset, key, a.AssetType, a.TypeClass,
+		boolInt(a.InScope), 1, marshalAccountLabels(a.Accounts), a.FirstSeenAt, a.LastSeenAt, a.UpdatedAt}
+}
+
+// ProgramAccountsKey is the setting that says which accounts see each program, as
+// JSON: "<source>|<handle>" -> ["label", ...]. A finding shows from it which
+// account to submit from.
+const ProgramAccountsKey = "bbp_program_accounts"
+
+func programVisibility(c triageConn) (map[string][]string, error) {
+	out := map[string][]string{}
+	err := c.query(`SELECT value FROM settings WHERE key = ?`, func(r rowScanner) error {
+		var raw string
+		if err := r.Scan(&raw); err != nil {
+			return err
+		}
+		_ = json.Unmarshal([]byte(raw), &out)
+		return nil
+	}, ProgramAccountsKey)
+	return out, err
+}
+
+// UpdateProgramAccounts changes which accounts see the programs of a source
+// (handle -> labels), in the setting and on the inventory's rows, in one step:
+// the API process and the catalog sync's child write both. A program left
+// without labels leaves the setting; its rows keep theirs.
+func UpdateProgramAccounts(source string, edit func(map[string][]string)) error {
+	source = strings.TrimSpace(source)
 	return withProgramAssetsTx(func(tx triageConn) error {
-		seen := map[string]bool{}
-		for _, a := range assets {
-			seen[programAssetIdentity(a)] = true
+		all, err := programVisibility(tx)
+		if err != nil {
+			return err
 		}
-		// An authoritative replace removes only rows absent from this complete
-		// platform result. Select IDs first so no giant NOT IN parameter list or
-		// same-second timestamp trick is needed.
-		missing := map[int64]bool{}
-		if authoritative {
-			missingQ, missingArgs := `SELECT id, handle, asset_key FROM program_scope_assets WHERE platform = ? AND present = 1`, []any{platform}
-			if handle != "" {
-				missingQ += ` AND handle = ?`
-				missingArgs = append(missingArgs, handle)
+		before, _ := json.Marshal(all)
+		mine := map[string][]string{}
+		for key, labels := range all {
+			if handle, ok := strings.CutPrefix(key, source+"|"); ok {
+				mine[handle] = labels
+				delete(all, key)
 			}
-			if err := tx.query(missingQ, func(r rowScanner) error {
-				var id int64
-				var handle, key string
-				if err := r.Scan(&id, &handle, &key); err != nil {
-					return err
-				}
-				identity := platform + "\x00" + handle + "\x00" + key
-				if !seen[identity] {
-					missing[id] = true
-				}
-				return nil
-			}, missingArgs...); err != nil {
+		}
+		edit(mine)
+		want := map[string]string{}
+		for handle, labels := range mine {
+			if labels = normalizeAccountLabels(labels); len(labels) > 0 {
+				all[source+"|"+handle] = labels
+				want[strings.ToLower(handle)] = marshalAccountLabels(labels)
+			}
+		}
+		if after, _ := json.Marshal(all); string(after) != string(before) {
+			if err := tx.exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, ProgramAccountsKey, string(after)); err != nil {
 				return err
 			}
 		}
-		existingAccounts := map[string][]string{}
-		if !authoritative {
-			if err := tx.query(`SELECT platform, handle, asset_key, accounts FROM program_scope_assets`, func(r rowScanner) error {
-				var p, h, key, raw string
-				if err := r.Scan(&p, &h, &key, &raw); err != nil {
-					return err
-				}
-				var labels []string
-				_ = json.Unmarshal([]byte(raw), &labels)
-				existingAccounts[p+"\x00"+h+"\x00"+key] = labels
-				return nil
-			}); err != nil {
-				return err
+		wrong := map[string]bool{}
+		if err := tx.query(`SELECT DISTINCT handle, accounts FROM program_scope_assets WHERE platform = ? AND present = 1`, func(r rowScanner) error {
+			var handle, have string
+			err := r.Scan(&handle, &have)
+			if w, ok := want[handle]; ok && w != have {
+				wrong[handle] = true
 			}
+			return err
+		}, strings.ToLower(source)); err != nil {
+			return err
 		}
-		for _, a := range assets {
-			accounts := a.Accounts
-			if !authoritative {
-				accounts = mergeAccountLabels(existingAccounts[programAssetIdentity(a)], accounts)
-			}
-			q := backfillProgramScopeAssetSQL
-			if authoritative {
-				q = upsertProgramScopeAssetSQL
-			}
-			if err := tx.exec(q, a.Platform, a.Handle, a.ProgramName, a.ProgramURL, a.Asset, ProgramScopeAssetKey(a),
-				a.AssetType, a.TypeClass, boolInt(a.InScope), 1, marshalAccountLabels(accounts),
-				a.FirstSeenAt, a.LastSeenAt, a.UpdatedAt); err != nil {
-				return err
-			}
-		}
-		for id := range missing {
-			if err := tx.exec(`UPDATE program_scope_assets SET present = 0, updated_at = ? WHERE id = ? AND present = 1`, now, id); err != nil {
+		for handle := range wrong {
+			if err := tx.exec(`UPDATE program_scope_assets SET accounts = ? WHERE platform = ? AND handle = ? AND present = 1`,
+				want[handle], strings.ToLower(source), handle); err != nil {
 				return err
 			}
 		}
@@ -528,41 +648,61 @@ func storeProgramScopeAssetsFor(input []ProgramScopeAsset, platform, handle stri
 	})
 }
 
-// CountProgramScopeInventory counts currently present assets for one platform.
-// Sync uses it to reject an empty or implausibly shrunken authoritative result.
-func CountProgramScopeInventory(platform string) (int, error) {
+// ProgramScopeRead is what the inventory holds of one program: how many assets,
+// and when they were last read (0 = no date).
+type ProgramScopeRead struct {
+	Assets int
+	ReadAt int64
+}
+
+// ProgramScopeReads returns a platform's programs, by lower-case handle, that
+// have current assets.
+func ProgramScopeReads(platform string) (map[string]ProgramScopeRead, error) {
 	c, err := programScopeAssetsDB()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	var count int
-	err = c.query(`SELECT COUNT(*) FROM program_scope_assets WHERE platform = ? AND present = 1`,
-		func(r rowScanner) error { return r.Scan(&count) }, strings.ToLower(strings.TrimSpace(platform)))
-	return count, err
-}
-
-// ReplaceProgramScopeInventory applies one complete, authoritative platform
-// fetch. Missing rows become present=false; no history is deleted. Callers must
-// invoke it only after the platform catalog replacement passed its shrink guard
-// and every enabled account fetched successfully.
-func ReplaceProgramScopeInventory(platform string, assets []ProgramScopeAsset) error {
-	return storeProgramScopeAssets(assets, platform, true)
-}
-
-// ReplaceProgramScopeFor applies one program's complete scope: its rows that
-// are not in assets become present=false. Other programs are untouched.
-func ReplaceProgramScopeFor(platform, handle string, assets []ProgramScopeAsset) error {
-	if strings.TrimSpace(handle) == "" {
-		return errors.New("program scope assets: handle is required")
-	}
-	return storeProgramScopeAssetsFor(assets, platform, handle, true)
+	out := map[string]ProgramScopeRead{}
+	err = c.query(`SELECT handle, COUNT(*), MIN(last_seen_at) FROM program_scope_assets
+		WHERE platform = ? AND present = 1 GROUP BY handle`, func(r rowScanner) error {
+		var handle string
+		var p ProgramScopeRead
+		if err := r.Scan(&handle, &p.Assets, &p.ReadAt); err != nil {
+			return err
+		}
+		out[handle] = p
+		return nil
+	}, strings.ToLower(strings.TrimSpace(platform)))
+	return out, err
 }
 
 // MergeProgramScopeInventory adds non-authoritative observations without
 // changing an existing row's scope or present state and without marking missing
 // rows removed. It is used by the idempotent source-table backfill.
-func MergeProgramScopeInventory(assets []ProgramScopeAsset) error {
-	return storeProgramScopeAssets(assets, "", false)
+func MergeProgramScopeInventory(input []ProgramScopeAsset) error {
+	assets := normalizeProgramScopeAssets(input, time.Now().UTC().Unix(), false)
+	return withProgramAssetsTx(func(tx triageConn) error {
+		existingAccounts := map[string][]string{}
+		if err := tx.query(`SELECT platform, handle, asset_key, accounts FROM program_scope_assets`, func(r rowScanner) error {
+			var p, h, key, raw string
+			if err := r.Scan(&p, &h, &key, &raw); err != nil {
+				return err
+			}
+			var labels []string
+			_ = json.Unmarshal([]byte(raw), &labels)
+			existingAccounts[p+"\x00"+h+"\x00"+key] = labels
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, a := range assets {
+			a.Accounts = mergeAccountLabels(existingAccounts[programAssetIdentity(a)], a.Accounts)
+			if err := tx.exec(backfillProgramScopeAssetSQL, programScopeAssetArgs(a, ProgramScopeAssetKey(a))...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func scanProgramScopeAsset(r rowScanner) (ProgramScopeAsset, error) {
@@ -751,9 +891,10 @@ func ListProgramScopeInventory(f ProgramScopeAssetFilter) (ProgramScopeAssetPage
 }
 
 // BackfillProgramScopeAssets imports the existing typed in-scope snapshots and
-// web catalog without deleting or replacing either source. It is safe to run at
-// every API startup: existing scope/present state and first-seen timestamps are
-// retained, source observations are merged, and account labels are unioned.
+// web catalog without deleting or replacing either source, for the programs the
+// platform sync has not read itself. It is safe to run at every API startup:
+// existing scope/present state and first-seen timestamps are retained, source
+// observations are merged, and account labels are unioned.
 func BackfillProgramScopeAssets() (int, error) {
 	c, err := programScopeAssetsDB()
 	if err != nil {
@@ -763,20 +904,27 @@ func BackfillProgramScopeAssets() (int, error) {
 	if _, err := autopilotDB(); err != nil {
 		return 0, err
 	}
-	visibility := map[string][]string{}
-	if raw, err := GetSetting("bbp_program_accounts"); err == nil && raw != "" {
-		var stored map[string][]string
-		if json.Unmarshal([]byte(raw), &stored) == nil {
-			for key, labels := range stored {
-				source, handle, ok := strings.Cut(key, "|")
-				if ok {
-					visibility[strings.ToLower(source)+"|"+strings.ToLower(handle)] = labels
-				}
-			}
-		}
+	visibility, err := programVisibility(c)
+	if err != nil {
+		return 0, err
 	}
-	labelsFor := func(source, handle string) []string {
-		return visibility[strings.ToLower(source)+"|"+strings.ToLower(handle)]
+	labels := map[string][]string{} // the setting has the platforms' spelling of a handle
+	for key, l := range visibility {
+		labels[strings.ToLower(key)] = l
+	}
+	labelsFor := func(source, handle string) []string { return labels[strings.ToLower(source+"|"+handle)] }
+	// What the sync read of a program is complete and newer than the snapshots
+	// (in-scope assets only) and the catalog (hosts only): only a program it never
+	// read is taken from them.
+	read := map[string]bool{}
+	if err := c.query(`SELECT DISTINCT platform, handle FROM program_scope_assets
+		WHERE platform IN ('h1', 'bc', 'it', 'ywh', 'sa')`, func(r rowScanner) error {
+		var platform, handle string
+		err := r.Scan(&platform, &handle)
+		read[platform+"|"+handle] = true
+		return err
+	}); err != nil {
+		return 0, err
 	}
 	var input []ProgramScopeAsset
 	type programMetadata struct {
@@ -812,8 +960,11 @@ func BackfillProgramScopeAssets() (int, error) {
 	}); err != nil {
 		return 0, err
 	}
+	// Programs added by hand keep a name of their own in the inventory ("manual:h1"), which
+	// no read of the platform touches: copyManualPrograms brings them.
 	if err := c.query(`SELECT p.source, p.handle, p.company, p.url, p.updated_at, d.domain, d.in_scope
-		FROM bbp_catalog_programs p LEFT JOIN bbp_catalog_domains d ON d.program_id = p.id`, func(r rowScanner) error {
+		FROM bbp_catalog_programs p LEFT JOIN bbp_catalog_domains d ON d.program_id = p.id
+		WHERE p.source <> 'manual' AND p.source NOT LIKE 'manual:%'`, func(r rowScanner) error {
 		var source, handle, company, programURL string
 		var updated any
 		var domain sql.NullString
@@ -822,9 +973,6 @@ func BackfillProgramScopeAssets() (int, error) {
 			return err
 		}
 		platform := strings.ToLower(strings.TrimSpace(source))
-		// Keep manual and manual:<platform> as distinct inventory namespaces.
-		// Folding manual:h1 into h1 would let the next authoritative HackerOne
-		// sync mark these operator-maintained assets removed.
 		metadata[platform+"|"+strings.ToLower(strings.TrimSpace(handle))] = programMetadata{name: company, url: programURL}
 		if !domain.Valid || strings.TrimSpace(domain.String) == "" {
 			return nil
@@ -842,6 +990,9 @@ func BackfillProgramScopeAssets() (int, error) {
 	}); err != nil {
 		return 0, err
 	}
+	input = slices.DeleteFunc(input, func(a ProgramScopeAsset) bool {
+		return read[a.Platform+"|"+strings.ToLower(strings.TrimSpace(a.Handle))]
+	})
 	for i := range input {
 		meta, ok := metadata[input[i].Platform+"|"+strings.ToLower(input[i].Handle)]
 		if !ok {
@@ -858,7 +1009,7 @@ func BackfillProgramScopeAssets() (int, error) {
 	if err := MergeProgramScopeInventory(input); err != nil {
 		return 0, err
 	}
-	return len(assets), nil
+	return len(assets), copyManualPrograms("")
 }
 
 func programAssetSQLTime(v any) int64 {
@@ -947,14 +1098,15 @@ func midLabelPatternRE(key string) *regexp.Regexp {
 
 // ProgramScopeAssetsCoveringHost returns the present web inventory rows that
 // cover host: the exact host or a "*.parent" wildcard (a wildcard does not
-// cover its own apex, as in the catalog). Out-of-scope rows are included.
+// cover its own apex, as in the catalog). Out-of-scope rows are included, with
+// those that exclude only a page of the host.
 func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 	h := NormalizeCatalogHost(host)
 	if h == "" {
 		return nil, nil
 	}
 	labels := strings.Split(h, ".")
-	keys := []any{h}
+	keys := []string{h}
 	for i := 1; i+2 <= len(labels); i++ {
 		keys = append(keys, "*."+strings.Join(labels[i:], "."))
 	}
@@ -962,17 +1114,26 @@ func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 	if err != nil {
 		return nil, err
 	}
+	var args []any
+	for _, k := range keys {
+		args = append(args, k)
+	}
+	for _, k := range keys {
+		args = append(args, k+"/%")
+	}
 	var out []ProgramScopeAsset
-	err = c.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
-		WHERE present = 1 AND type_class = 'web' AND asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)
+	err = c.query(`SELECT `+programScopeAssetCols+`, asset_key FROM program_scope_assets
+		WHERE present = 1 AND (type_class = 'web' OR in_scope = 0) AND (asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)
+		OR (in_scope = 0 AND (asset_key LIKE ?`+strings.Repeat(" OR asset_key LIKE ?", len(keys)-1)+`)))
 		ORDER BY platform, handle LIMIT 200`,
 		func(r rowScanner) error {
-			a, err := scanProgramScopeAsset(r)
-			if err == nil {
+			var key string
+			a, err := scanProgramScopeAssetWith(r, &key)
+			if err == nil && slices.ContainsFunc(keys, func(k string) bool { return key == k || strings.HasPrefix(key, k+"/") }) {
 				out = append(out, a)
 			}
 			return err
-		}, keys...)
+		}, args...)
 	if err != nil {
 		return out, err
 	}
@@ -981,7 +1142,7 @@ func ProgramScopeAssetsCoveringHost(host string) ([]ProgramScopeAsset, error) {
 	if len(labels) >= 2 {
 		suffix := "%." + strings.Join(labels[len(labels)-2:], ".")
 		err = c.query(`SELECT `+programScopeAssetCols+`, asset_key FROM program_scope_assets
-			WHERE present = 1 AND type_class = 'web' AND asset_key LIKE ? AND asset_key LIKE '%*%' LIMIT 500`,
+			WHERE present = 1 AND (type_class = 'web' OR in_scope = 0) AND asset_key LIKE ? AND asset_key LIKE '%*%' LIMIT 500`,
 			func(r rowScanner) error {
 				var key string
 				a, err := scanProgramScopeAssetWith(r, &key)

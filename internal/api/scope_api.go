@@ -80,7 +80,7 @@ var platforms = []platformMeta{
 		// Notion integration token; the database id is a Settings key.
 		AuthFields:  []string{"token"},
 		EnvKeys:     []string{"NOTION_TOKEN"},
-		Description: "Fetch in-scope roots from the operator's Notion bugbounty.sa program database. bugbounty.sa publishes no API — set NOTION_TOKEN and BBSA_NOTION_DATABASE_ID in Settings.",
+		Description: "Fetch in-scope roots from the operator's Notion bugbounty.sa program database. bugbounty.sa publishes no API — set NOTION_TOKEN and BBSA_NOTION_DATABASE_ID in the server environment.",
 	},
 	{
 		ID:          "immunefi",
@@ -381,7 +381,7 @@ func fetchScopeIsolated(ctx context.Context, opts scopemod.Options) ([]scope.Pro
 	if err != nil {
 		return nil, err
 	}
-	out, tail, runErr := bbcatalog.RunChild(ctx, []string{"scope-fetch"}, in)
+	out, tail, runErr := bbcatalog.RunChild(ctx, []string{"scope-fetch"}, in, nil)
 	var res scopemod.FetchResult
 	if len(out) > 0 {
 		if jerr := json.Unmarshal(out, &res); jerr != nil && runErr == nil {

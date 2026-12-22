@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,9 @@ import (
 // does not take apart: SSH and mail, but also HTTP that no parser accepts. Such
 // bytes go to an allowed address, and one address often serves many hosts. So a
 // line or a TLS handshake that names another host than an allowed one ends the
-// connection before it is complete, wherever in the stream it stands.
+// connection before it is complete, wherever in the stream it stands. So does the
+// first line of a request that deletes or names an excluded address; what the
+// headers and the body say about that is not read.
 type screen struct {
 	s     *slot
 	t     target
@@ -30,7 +33,8 @@ type screen struct {
 	stomp bool // a queue protocol whose "host" is no name of a server
 }
 
-const maxLine = 4 << 10
+// maxLine is more than a web server reads of one line: some take a megabyte of headers.
+const maxLine = 2 << 20
 
 // copy sends on what the client sends until one side ends or it is refused.
 func (sc *screen) copy(up net.Conn, c *peeked) (n int64, err error) {
@@ -85,20 +89,30 @@ func first(a, b string) string {
 
 // end refuses the connection. Nothing of the offending part was sent.
 func (sc *screen) end(up net.Conn, c *peeked, host string, why error) error {
-	status, msg := http.StatusTooManyRequests, why.Error()
-	if !errors.Is(why, errPace) {
-		status, msg = http.StatusForbidden, sc.s.refuse(host, sc.t.port, "raw", why)
+	status, msg, isHTTP := http.StatusForbidden, why.Error(), sc.http
+	switch {
+	case errors.Is(why, errPace):
+		status = http.StatusTooManyRequests
+	case errors.As(why, new(worded)):
+		isHTTP = true
+	default:
+		msg = sc.s.refuse(host, sc.t.port, "raw", why)
 	}
-	abort(up)
-	if sc.http {
-		httpRefusal(c, status, msg)
+	if isHTTP {
+		httpRefusal(c, status, msg) // before up ends, which closes c
 	} else {
 		abort(c)
 	}
+	abort(up)
 	return why
 }
 
 var errPace = errors.New("rate limit")
+
+// worded is a refusal in the words for the client; what had to be noted is noted.
+type worded string
+
+func (w worded) Error() string { return string(w) }
 
 // read checks the lines in b and returns the host that is refused.
 func (sc *screen) read(b []byte) (string, error) {
@@ -165,8 +179,13 @@ func (sc *screen) check(line []byte) (string, error) {
 			}
 		}
 	}
-	to := string(f[1])
-	if strings.EqualFold(string(f[0]), http.MethodConnect) && (request || to[0] != '{') { // NATS sends JSON
+	to, connect := string(f[1]), strings.EqualFold(string(f[0]), http.MethodConnect)
+	if !connect && (request || to[0] == '/') { // HTTP/0.9 names no version
+		if err := sc.address(string(f[0]), to); err != nil {
+			return "", err
+		}
+	}
+	if connect && (request || to[0] != '{') { // NATS sends JSON
 		return sc.host(to)
 	}
 	if _, rest, ok := strings.Cut(to, "://"); ok && !strings.ContainsAny(to[:len(to)-len(rest)-3], "/?#") {
@@ -176,6 +195,26 @@ func (sc *screen) check(line []byte) (string, error) {
 		return sc.host(rest[strings.LastIndex(rest, "@")+1:])
 	}
 	return "", nil
+}
+
+// address holds the first line of a request to the addresses the program excludes and
+// to the delete rule.
+func (sc *screen) address(method, to string) error {
+	u, err := url.Parse(to)
+	if err != nil {
+		path, query, _ := strings.Cut(to, "?")
+		u = &url.URL{Path: path, RawQuery: query}
+	}
+	if u.Host == "" {
+		u.Scheme, u.Host = "http", sc.t.String()
+	}
+	if err := sc.s.checkRequest(u); err != nil {
+		return worded(err.Error())
+	}
+	if why := sc.s.deletes(method, u, nil); why != "" {
+		return worded(why)
+	}
+	return nil
 }
 
 func (sc *screen) host(v string) (string, error) {

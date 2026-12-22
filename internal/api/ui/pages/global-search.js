@@ -1,10 +1,6 @@
 (() => {
   'use strict';
 
-  const ICONS = {
-    finding: '\u{1F50D}', program: '\u{1F4CB}', domain: '\u{1F310}', cve: '\u26A0\uFE0F', scan: '\u{1F4E1}',
-  };
-
   let overlay, input, resultsList, debounceTimer;
 
   function create() {
@@ -12,7 +8,7 @@
     overlay.id = 'global-search-overlay';
     overlay.innerHTML = `
       <div class="gs-box">
-        <input class="gs-input" type="text" placeholder="Search findings, programs, domains, CVEs…" autocomplete="off" />
+        <input class="gs-input" type="text" placeholder="Search findings, programs, domains, CVEs, Hunt pages…" autocomplete="off" />
         <div class="gs-results"></div>
         <div class="gs-hint">↑↓ navigate · Enter open · Esc close · Ctrl+K to toggle</div>
       </div>`;
@@ -41,28 +37,36 @@
 
   function isOpen() { return overlay && overlay.classList.contains('gs-open'); }
 
+  // The pages of the Hunt menu whose name or group has q in it.
+  function huntPages(q) {
+    return window.HuntEnginePage.pages()
+      .filter((p) => `hunt ${p.group} ${p.title}`.toLowerCase().includes(q.toLowerCase()))
+      .map((p) => ({ link: p.url, title: p.title, sub: p.group, kind: 'hunt' }));
+  }
+
   async function search() {
     const q = input.value.trim();
     if (!q) { resultsList.innerHTML = ''; return; }
+    const pages = huntPages(q);
     try {
       const data = await window.apiFetch('/api/search?q=' + encodeURIComponent(q));
-      render(data.results || []);
+      render([...pages, ...(data.results || [])]);
     } catch (e) {
-      resultsList.innerHTML = '<div class="gs-empty">Search failed</div>';
+      if (pages.length) render(pages);
+      else resultsList.innerHTML = '<div class="gs-empty">Search failed</div>';
     }
   }
 
-  let selectedIdx = -1;
+  let selectedIdx = 0;
 
   function render(items) {
-    selectedIdx = -1;
+    selectedIdx = 0; // Enter opens the first one
     if (!items.length) {
       resultsList.innerHTML = '<div class="gs-empty">No results</div>';
       return;
     }
     resultsList.innerHTML = items.map((r, i) =>
-      `<a class="gs-item" href="${window.esc(r.link)}" data-idx="${i}">
-        <span class="gs-icon">${ICONS[r.kind] || '\u{1F4C4}'}</span>
+      `<a class="gs-item${i ? '' : ' gs-active'}" href="${window.esc(r.link)}" data-idx="${i}">
         <span class="gs-text">
           <span class="gs-title">${window.esc(r.title)}</span>
           <span class="gs-sub">${window.esc(r.sub || '')}</span>
@@ -74,13 +78,16 @@
       el.addEventListener('click', (e) => {
         e.preventDefault();
         close();
-        const href = el.getAttribute('href');
-        if (href.startsWith('/ui/hunt')) {
-          window.location.href = href;
-        } else {
-          const view = href.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
-          window.navigateTo(view);
+        const link = el.getAttribute('href');
+        if (link.startsWith('/hunts/')) { window.HuntEnginePage.open(link.slice('/hunts'.length)); return; }
+        const finding = /^\/findings\/(\d+)$/.exec(link);
+        if (finding) {
+          window.navigateTo('findings');
+          setTimeout(() => window.FindingsPage.openDetail(finding[1]), 120);
+          return;
         }
+        const view = link.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
+        window.navigateTo(view);
       });
     });
   }
@@ -96,7 +103,7 @@
       e.preventDefault();
       selectedIdx = Math.max(selectedIdx - 1, 0);
       highlight(items);
-    } else if (e.key === 'Enter' && selectedIdx >= 0 && items[selectedIdx]) {
+    } else if (e.key === 'Enter' && items[selectedIdx]) {
       e.preventDefault();
       items[selectedIdx].click();
     }

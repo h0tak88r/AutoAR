@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // memberServer is a server behind AutoAR and a function that calls it in a role.
@@ -30,7 +31,7 @@ func memberServer(t *testing.T, proxy string) (*gateServer, func(role, method, p
 func TestOnlyAnAdminApprovesASensitiveConnector(t *testing.T) {
 	g, do := memberServer(t, "")
 	task := g.newTask(t, db.TaskCreateOptions{})
-	rule, err := g.m.pg.CreateInterceptRule(connectorRulePrefix+"sms-test", "tool_name", "regex", "^mcp__sms-test__", "ask", "", 1000, true, false, 0, "deny")
+	rule, err := g.m.pg.CreateInterceptRule(intercept.ConnectorRulePrefix+"sms-test", "tool_name", "regex", "^mcp__sms-test__", "ask", "", 1000, true, false, 0, "deny")
 	if err != nil {
 		t.Fatal(err)
 	}

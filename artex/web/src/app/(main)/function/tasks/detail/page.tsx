@@ -51,7 +51,6 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { isFramed } from "@/lib/autoar";
-import { huntName } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { isAdmin } from "@/lib/roles";
 import type { LLMProfile, Task } from "@/lib/types";
@@ -78,7 +77,7 @@ const TABS = [
   { value: "overview", label: t("Overview") },
   { value: "graph", label: t("Exploration graph") },
   { value: "broadcast", label: t("Broadcast") },
-  { value: "dreamer", label: "Brainstormer" },
+  { value: "dreamer", label: "Dreamer" },
   { value: "findings", label: t("Findings") },
   { value: "retests", label: t("Retests") },
   { value: "assets", label: t("Test assets") },
@@ -87,8 +86,6 @@ const TABS = [
   { value: "intercept", label: t("Interception approval") },
   { value: "report", label: t("Report") },
 ];
-
-const TAB_VALUES = TABS.map((tab) => tab.value);
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -261,7 +258,11 @@ function TaskDetailInner() {
   const [session] = useQueryState("session", "");
   const [approval] = useQueryState("approval", "");
   // The agents at work come first; a link to a session or to a run that asked for an approval opens the chat.
-  const [tab, setTab] = useQueryState("tab", session || approval ? "sessions" : "graph", TAB_VALUES);
+  const [tab, setTab] = useQueryState(
+    "tab",
+    session || approval ? "sessions" : "graph",
+    TABS.map((tab) => tab.value),
+  );
   const { pendingSummary, profiles } = state;
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
@@ -468,6 +469,7 @@ function TaskDetailInner() {
         ref={publishHeaderHeight}
         className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6"
       >
+        {/* Wraps on a phone: AutoAR is used there too, and Pause must stay in reach. */}
         <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           {!isFramed() && <SidebarTrigger className="-ml-1" />}
           <Button asChild variant="ghost" size="icon" className="size-7">
@@ -475,14 +477,14 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-32 flex-1 truncate text-sm font-semibold" title={huntName(task)}>
-            {huntName(task)}
+          <h1 className="min-w-32 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
+            {task.name || task.description}
           </h1>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+          {admin && <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />}
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>

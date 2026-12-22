@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -33,11 +34,11 @@ func huntAt(path string) []any {
 }
 
 func huntReject(f map[string]any, note string) {
-	f["verification_status"], f["verification_note"], f["report_hash"], f["report"] = "false_positive", note, "r-"+note, note
+	f["verification_status"], f["verification_note"] = "false_positive", note
 }
 
 func huntVerify(f map[string]any) {
-	f["verification_status"], f["verification_note"], f["report_hash"], f["report"] = "verified", "", "ok", "## Summary\nProven."
+	f["verification_status"], f["verification_note"], f["report_hash"], f["report"] = "verified", "", "ok", "## Overview\nProven."
 }
 
 func TestHuntClosedFindingsArrive(t *testing.T) {
@@ -48,10 +49,10 @@ func TestHuntClosedFindingsArrive(t *testing.T) {
 	for i, p := range []string{"a", "b", "c", "d"} {
 		e.findings = append(e.findings, huntTestFinding(i+1, "ts", now, "assets", huntAt(p), "severity", "high"))
 	}
-	huntReject(e.findings[0], "Not reported: the page shows public data only")
+	huntReject(e.findings[0], "the page shows public data only")
 	huntVerify(e.findings[1])
+	e.findings[2]["status"] = "duplicate"
 	huntSync(t)
-	huntReject(e.findings[2], "Duplicate: of finding 2. The same missing owner check")
 	e.findings[3]["status"] = "ignored"
 	huntSync(t)
 	huntSync(t)
@@ -67,7 +68,7 @@ func TestHuntClosedFindingsArrive(t *testing.T) {
 		}
 		why[f.MatchedAt[len(f.MatchedAt)-1:]] = f.AI.Reason
 	}
-	if !strings.Contains(why["a"], "public data only") || !strings.Contains(why["c"], "same missing owner check") || !strings.Contains(why["c"], "#") || !strings.Contains(why["d"], "ignored") {
+	if !strings.Contains(why["a"], "public data only") || !strings.Contains(why["c"], "duplicate") || !strings.Contains(why["d"], "ignored") {
 		t.Fatalf("reasons = %v", why)
 	}
 	if _, open, _ := db.ListFindings(db.FindingFilter{HideClosed: true}); open != 1 {
@@ -94,12 +95,21 @@ func TestHuntReasonHidesTestAccounts(t *testing.T) {
 	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Login: "a@acme.example", Secret: "Hunter-Two-77"}); err != nil {
 		t.Fatal(err)
 	}
+	// An account with a password has no other place for its API token than the note.
+	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Login: "b@acme.example", Secret: "Hunter-Two-88",
+		Note: "Owner of the tenant kestrel-labs-2024.acme.example. API token pat_00112233445566778899, sent as Bearer."}); err != nil {
+		t.Fatal(err)
+	}
 	f := huntTestFinding(1)
-	huntReject(f, "Not reported: signing in with Hunter-Two-77 is the normal way in")
+	huntReject(f, "signing in with Hunter-Two-77 is the normal way in, and so is pat_00112233445566778899 on kestrel-labs-2024.acme.example")
 	e.findings = []map[string]any{f}
 	huntSync(t)
-	if list := huntStage(t, "not_reportable"); len(list) != 1 || strings.Contains(list[0].AI.Reason+list[0].Notes, "Hunter-Two-77") {
-		t.Fatalf("the password is shown: %+v", list)
+	list := huntStage(t, "not_reportable")
+	if len(list) != 1 {
+		t.Fatalf("%d findings", len(list))
+	}
+	if shown := list[0].AI.Reason + list[0].Notes; strings.Contains(shown, "Hunter-Two-77") || strings.Contains(shown, "pat_0011") || !strings.Contains(list[0].AI.Reason, "kestrel-labs-2024.acme.example") {
+		t.Fatalf("a secret is shown, or too much is hidden: %s", shown)
 	}
 }
 
@@ -117,13 +127,11 @@ func TestHuntVerdictMovesBothWays(t *testing.T) {
 			t.Fatalf("%s: want %s/%s and %d notifications, got %d findings, status %s, label %+v, %d sent", step, stage, status, notified, len(list), list[0].Status, list[0].AI, len(*sent))
 		}
 	}
-	huntReject(f, "Not reported: nothing leaks")
+	want("just found", "not_reviewed", "discovered", 0)
+	huntReject(f, "nothing leaks")
 	want("rejected", "not_reportable", "rejected", 0)
 	f["status"] = "confirmed" // an admin's edit in the hunt
 	want("confirmed by a person", "reportable", "discovered", 1)
-	if got, _ := db.GetFinding(huntAllFindings(t)[0].ID); got.ReportMD != "" {
-		t.Fatalf("the rejection is shown as the report: %s", got.ReportMD)
-	}
 	f["status"] = "pending"
 	want("taken back", "not_reportable", "rejected", 1)
 	huntVerify(f)
@@ -132,8 +140,8 @@ func TestHuntVerdictMovesBothWays(t *testing.T) {
 	want("fixed", "not_reportable", "fixed", 1)
 	f["status"] = "pending"
 	want("back again", "reportable", "discovered", 1)
-	f["verification_status"], f["verification_note"] = "unverified", "Lead: the second account is missing"
-	want("a lead", "not_reportable", "discovered", 1)
+	f["verification_status"], f["verification_note"] = "unverified", "no proof traffic bound"
+	want("no longer proven", "not_reviewed", "discovered", 1)
 }
 
 func TestHuntPersonsLabelWins(t *testing.T) {
@@ -142,8 +150,8 @@ func TestHuntPersonsLabelWins(t *testing.T) {
 	sent := huntCatchNotifications(t)
 	old := "2026-12-01T10:00:00Z"
 	e.findings = []map[string]any{huntTestFinding(1, "ts", old, "assets", huntAt("a")), huntTestFinding(2, "ts", old, "assets", huntAt("b")), huntTestFinding(3, "ts", old, "assets", huntAt("c"))}
-	huntReject(e.findings[0], "Not reported: nothing leaks")
-	huntReject(e.findings[1], "Not reported: nothing leaks")
+	huntReject(e.findings[0], "nothing leaks")
+	huntReject(e.findings[1], "nothing leaks")
 	huntSync(t)
 	id := map[string]int64{}
 	for _, f := range huntAllFindings(t) {
@@ -180,7 +188,7 @@ func TestHuntRealFindingBesideClosedOne(t *testing.T) {
 	sent := huntCatchNotifications(t)
 	now := time.Now().UTC().Format(time.RFC3339)
 	first, second := huntTestFinding(1, "ts", now), huntTestFinding(2, "ts", now)
-	huntReject(first, "Not reported: only the own invoice was read")
+	huntReject(first, "only the own invoice was read")
 	e.findings = []map[string]any{first}
 	huntSync(t)
 	huntVerify(second)
@@ -199,7 +207,7 @@ func TestHuntRealFindingBesideClosedOne(t *testing.T) {
 	if n := huntFindingCount(t); n != 3 {
 		t.Fatalf("%d findings, want the repeat as a comment", n)
 	}
-	huntReject(third, "Duplicate: of finding 4. Same sink")
+	third["status"] = "duplicate"
 	huntSync(t)
 	huntVerify(fourth)
 	huntSync(t)
@@ -209,7 +217,7 @@ func TestHuntRealFindingBesideClosedOne(t *testing.T) {
 	}
 	// The same false alarm in the next hunt is one line on the old entry.
 	again := huntTestFinding(5, "ts", now)
-	huntReject(again, "Not reported: only the own invoice was read, again")
+	huntReject(again, "only the own invoice was read, again")
 	e.findings = append(e.findings, again)
 	huntSync(t)
 	if n := huntFindingCount(t); n != 4 {
@@ -217,36 +225,65 @@ func TestHuntRealFindingBesideClosedOne(t *testing.T) {
 	}
 }
 
+// A finding is there as soon as the hunt has it. Its report comes later.
 func TestHuntFindingWithoutReportOrEvidence(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	sent := huntCatchNotifications(t)
-	fresh, old := time.Now().UTC().Format(time.RFC3339), time.Now().Add(-huntReportWait-time.Minute).UTC().Format(time.RFC3339)
 	e.findings = []map[string]any{
-		huntTestFinding(1, "ts", fresh, "assets", huntAt("a")), // its report is being written
-		huntTestFinding(2, "ts", old, "assets", huntAt("b")),   // the hunt was stopped before that
-		huntTestFinding(3, "ts", old, "assets", huntAt("c"), "evidence", " ", "severity", "critical"),
+		huntTestFinding(1, "assets", huntAt("a")),
+		huntTestFinding(2, "assets", huntAt("b"), "evidence", " ", "severity", "critical"),
 	}
 	huntSync(t)
-	if n := huntFindingCount(t); n != 2 {
-		t.Fatalf("%d findings, want the two old ones", n)
+	if list := huntStage(t, "not_reviewed"); len(list) != 2 || list[0].AI != nil {
+		t.Fatalf("new findings: %+v", list)
 	}
-	if list := huntStage(t, "not_reportable"); len(list) != 1 || !strings.Contains(list[0].AI.Reason, "no evidence") {
-		t.Fatalf("a finding without evidence: %+v", list)
-	}
-	// The rest arrives an hour later.
 	huntVerify(e.findings[0])
-	huntVerify(e.findings[1])
-	huntReject(e.findings[2], "Not reported: nothing was recorded")
+	huntReject(e.findings[1], "nothing was recorded")
 	huntSync(t)
-	if len(huntStage(t, "reportable")) != 2 || len(huntStage(t, "not_reportable")) != 1 || len(*sent) != 2 {
+	if len(huntStage(t, "reportable")) != 1 || len(huntStage(t, "not_reportable")) != 1 || len(*sent) != 1 {
 		t.Fatalf("reportable %d, not %d, sent %d", len(huntStage(t, "reportable")), len(huntStage(t, "not_reportable")), len(*sent))
+	}
+	if got, _ := db.GetFinding(huntStage(t, "reportable")[0].ID); !strings.Contains(got.ReportMD, "Proven.") {
+		t.Fatalf("the report did not arrive: %+v", got)
 	}
 	// Deleted in the hunt: AutoAR keeps its copy.
 	e.findings = nil
 	huntSync(t)
-	if n := huntFindingCount(t); n != 3 {
+	if n := huntFindingCount(t); n != 2 {
 		t.Fatalf("%d findings after they were deleted in the hunt", n)
+	}
+}
+
+// The weaker finding was copied as reportable, then a person closed it in the hunt
+// for a stronger one: one entry stays reportable, in whatever order the hunt lists them.
+func TestHuntStrongerFindingTakesOver(t *testing.T) {
+	for _, strongFirst := range []bool{true, false} {
+		for _, seenBefore := range []bool{true, false} {
+			t.Run(fmt.Sprintf("strong first %v, seen before %v", strongFirst, seenBefore), func(t *testing.T) {
+				huntTestDB(t)
+				e := newFakeEngine(t)
+				huntCatchNotifications(t)
+				weak, strong := huntTestFinding(8), huntTestFinding(6)
+				huntVerify(weak)
+				e.findings = []map[string]any{weak}
+				if seenBefore {
+					e.findings = append(e.findings, strong)
+				}
+				huntSync(t)
+				huntVerify(strong)
+				weak["status"] = "duplicate"
+				if e.findings = []map[string]any{weak, strong}; strongFirst {
+					e.findings = []map[string]any{strong, weak}
+				}
+				for range 2 {
+					huntSync(t)
+					if open, closed := huntStage(t, "reportable"), huntStage(t, "not_reportable"); len(open) != 1 || len(closed) != 1 || huntFindingCount(t) != 2 {
+						t.Fatalf("%d reportable, %d not", len(open), len(closed))
+					}
+				}
+			})
+		}
 	}
 }
 

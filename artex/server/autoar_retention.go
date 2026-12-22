@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/scopeguard"
 )
 
 // In AutoAR mode the engine shares a small server and runs for months, so what
@@ -72,6 +73,10 @@ func (s *Server) trimHunt(ctx context.Context, h db.FinishedHunt) error {
 	id := strconv.FormatInt(h.TaskID, 10)
 	if err := os.RemoveAll(agent.TaskSpillDir(s.m.dir, id)); err != nil {
 		return err
+	}
+	// The tools it installed and their caches; a hunt that goes on gets a new home.
+	if !strings.Contains(h.Findings, "~/") && !strings.Contains(h.Findings, runHomesDir+"/"+id+"/") {
+		removeRunHome(scopeguard.Owner{TaskID: h.TaskID})
 	}
 	for _, who := range []string{"worker-", "planner"} {
 		files, _ := filepath.Glob(filepath.Join(s.m.dir, "transcripts", fmt.Sprintf("exp%d-%s*.jsonl", h.ExpID, who)))

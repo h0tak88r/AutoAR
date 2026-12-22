@@ -105,8 +105,24 @@ func TestResumePlanningPausedTaskTakesFullResume(t *testing.T) {
 func TestResumePlanningQueuedTaskKeepsAdmissionBarrier(t *testing.T) {
 	g := newGateServer(t)
 	defer restoreConcurrencySetting(t, g.m)()
+	// Hold the single concurrency slot so a background reconcileConcurrency
+	// tick cannot dequeue task before the resume_planning check runs.
+	if err := g.m.SetConcurrency(true, 1); err != nil {
+		t.Fatal(err)
+	}
+	holder := g.newTask(t, db.TaskCreateOptions{})
+	t.Cleanup(func() { g.s.engine.StopTask(holder.ID) })
+	if err := g.m.SetTaskStatus(holder.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	g.s.engine.started.Store(holder.ID, true)
 	task := g.newTask(t, db.TaskCreateOptions{})
 	t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
+	// With a goal the queue resumes the task at once. Without one it starts it over in
+	// the background when the server's first queue check came before EnqueueTask.
+	if _, err := task.Store.AddNode(db.KindGoal, map[string]any{"text": "a goal"}, 0, "open", "goals", nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
 	}

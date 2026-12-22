@@ -37,7 +37,7 @@ const (
 	// chatBridgeTitleRunes caps a task or finding title in a list.
 	chatBridgeTitleRunes = 80
 	// chatBridgeAnswerRunes caps a relayed main-agent answer. The full answer
-	// stays in AutoAR; the reply links to it.
+	// stays in ARTEX; the reply links to it.
 	chatBridgeAnswerRunes = 1500
 )
 
@@ -45,16 +45,16 @@ const (
 // runner uses.
 func (s *Server) chatBridgeHandlers(kind string) chatBridgeHandlerSet {
 	cmds := append(defaultChatBridgeCommands(kind),
-		chatbridge.Command{Name: "tasks", Summary: "list recent hunts", Run: s.bridgeTasks},
-		chatbridge.Command{Name: "task", Usage: "[id]", Summary: "select the hunt this chat works on, or show it", Run: s.bridgeTask},
-		chatbridge.Command{Name: "pause", Usage: "[id]", Summary: "pause the hunt", Run: s.bridgePause},
-		chatbridge.Command{Name: "resume", Usage: "[id]", Summary: "resume the hunt", Run: s.bridgeResume},
-		chatbridge.Command{Name: "findings", Usage: "[id]", Summary: "the hunt's findings, most severe first", Run: s.bridgeFindings},
+		chatbridge.Command{Name: "tasks", Summary: "list recent tasks", Run: s.bridgeTasks},
+		chatbridge.Command{Name: "task", Usage: "[id]", Summary: "select the task this chat works on, or show it", Run: s.bridgeTask},
+		chatbridge.Command{Name: "pause", Usage: "[id]", Summary: "pause the task", Run: s.bridgePause},
+		chatbridge.Command{Name: "resume", Usage: "[id]", Summary: "resume the task", Run: s.bridgeResume},
+		chatbridge.Command{Name: "findings", Usage: "[id]", Summary: "the task's findings, most severe first", Run: s.bridgeFindings},
 	)
 	return chatBridgeHandlerSet{Commands: cmds, Text: s.bridgeText, Callback: s.bridgeApprovalPress}
 }
 
-const bridgeNoTaskReply = "No hunt selected. Send /tasks to see the hunts, then /task <id>. After that, messages without a slash go to that hunt's main agent."
+const bridgeNoTaskReply = "No task selected. Send /tasks to see the tasks, then /task <id>. After that, messages without a slash go to that task's main agent."
 
 // bridgeTaskFor resolves the task a command acts on: the id in arg, or the
 // task the chat selected. It returns the task or the reply to send instead.
@@ -64,7 +64,7 @@ func (s *Server) bridgeTaskFor(ctx context.Context, req chatbridge.Request, arg 
 		selected, err := s.m.PG().ChatBridgeTask(ctx, req.Kind, req.ChatID)
 		if err != nil {
 			log.Printf("%s read the selected task of chat %s: %v", chatBridgeLogTag(req.Kind), req.ChatID, err)
-			return nil, "Could not read the selected hunt. Try again."
+			return nil, "Could not read the selected task. Try again."
 		}
 		if selected == "" {
 			return nil, bridgeNoTaskReply
@@ -73,12 +73,12 @@ func (s *Server) bridgeTaskFor(ctx context.Context, req chatbridge.Request, arg 
 	}
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || n <= 0 {
-		return nil, "A hunt id is a number, for example /task 12. Send /tasks to see the hunts."
+		return nil, "A task id is a number, for example /task 12. Send /tasks to see the tasks."
 	}
 	id = strconv.FormatInt(n, 10) // "012" is task 12
 	t, ok := s.m.Task(id)
 	if !ok {
-		return nil, "Hunt #" + id + " was not found. Send /tasks to see the hunts."
+		return nil, "Task #" + id + " was not found. Send /tasks to see the tasks."
 	}
 	return t, ""
 }
@@ -86,7 +86,7 @@ func (s *Server) bridgeTaskFor(ctx context.Context, req chatbridge.Request, arg 
 func (s *Server) bridgeTasks(ctx context.Context, req chatbridge.Request) string {
 	list := s.m.List()
 	if len(list) == 0 {
-		return "There are no hunts yet. Create one in AutoAR."
+		return "There are no tasks yet. Create one in ARTEX."
 	}
 	metrics, err := s.m.PG().TaskListMetricsAll()
 	if err != nil {
@@ -95,7 +95,7 @@ func (s *Server) bridgeTasks(ctx context.Context, req chatbridge.Request) string
 	selected, _ := s.m.PG().ChatBridgeTask(ctx, req.Kind, req.ChatID)
 	share := s.bridgeShareText(ctx, req.Kind)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Hunts (%d", min(len(list), chatBridgeListLimit))
+	fmt.Fprintf(&b, "Tasks (%d", min(len(list), chatBridgeListLimit))
 	if len(list) > chatBridgeListLimit {
 		fmt.Fprintf(&b, " of %d", len(list))
 	}
@@ -119,7 +119,7 @@ func (s *Server) bridgeTask(ctx context.Context, req chatbridge.Request) string 
 		if t == nil {
 			return reply
 		}
-		return s.bridgeTaskSummary(ctx, req, t, "Selected hunt")
+		return s.bridgeTaskSummary(ctx, req, t, "Selected task")
 	}
 	t, reply := s.bridgeTaskFor(ctx, req, req.Args)
 	if t == nil {
@@ -128,10 +128,10 @@ func (s *Server) bridgeTask(ctx context.Context, req chatbridge.Request) string 
 	id, _ := strconv.ParseInt(t.ID, 10, 64)
 	if err := s.m.PG().SetChatBridgeTask(ctx, req.Kind, req.ChatID, req.ChatType, id); err != nil {
 		log.Printf("%s select task %s in chat %s: %v", chatBridgeLogTag(req.Kind), t.ID, req.ChatID, err)
-		return "Could not select hunt #" + t.ID + ". Try again."
+		return "Could not select task #" + t.ID + ". Try again."
 	}
 	log.Printf("%s chat %s selected task %s (user %s)", chatBridgeLogTag(req.Kind), req.ChatID, t.ID, req.UserID)
-	return s.bridgeTaskSummary(ctx, req, t, "Selected hunt") + "\n\nMessages without a slash now go to this hunt's main agent."
+	return s.bridgeTaskSummary(ctx, req, t, "Selected task") + "\n\nMessages without a slash now go to this task's main agent."
 }
 
 // bridgeTaskSummary is the status card of one task.
@@ -170,16 +170,16 @@ func (s *Server) bridgeControl(ctx context.Context, req chatbridge.Request, acti
 	if err != nil {
 		// applyTaskControl's errors are the operator-facing reasons the web UI
 		// shows too ("task is already paused").
-		return fmt.Sprintf("Could not %s hunt #%s: %v.", action, t.ID, err)
+		return fmt.Sprintf("Could not %s task #%s: %v.", action, t.ID, err)
 	}
 	log.Printf("%s user %s in chat %s: %s task %s", chatBridgeLogTag(req.Kind), req.UserID, req.ChatID, action, t.ID)
 	switch {
 	case action == "pause":
-		return "Hunt #" + t.ID + " paused. Its main agent still answers messages."
+		return "Task #" + t.ID + " paused. Its main agent still answers messages."
 	case result.Queued:
-		return "Hunt #" + t.ID + " resumed. It is queued and starts when a run slot frees up."
+		return "Task #" + t.ID + " resumed. It is queued and starts when a run slot frees up."
 	default:
-		return "Hunt #" + t.ID + " resumed."
+		return "Task #" + t.ID + " resumed."
 	}
 }
 
@@ -195,7 +195,7 @@ func (s *Server) bridgeFindings(ctx context.Context, req chatbridge.Request) str
 		return "Could not read the findings. Try again."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Findings of hunt #%s", t.ID)
+	fmt.Fprintf(&b, "Findings of task #%s", t.ID)
 	if m, err := s.m.PG().TaskListMetrics(t.ExpID); err == nil {
 		b.WriteString(": " + bridgeSeverityLine(m.Findings, false))
 	}
@@ -237,9 +237,9 @@ func (s *Server) bridgeText(ctx context.Context, req chatbridge.Request) string 
 	})
 	switch {
 	case errors.Is(err, errTaskChatBusy):
-		return "The main agent of hunt #" + t.ID + " is still answering the previous message. Send yours again when that answer arrives."
+		return "The main agent of task #" + t.ID + " is still answering the previous message. Send yours again when that answer arrives."
 	case err != nil:
-		return "Hunt #" + t.ID + " cannot take messages now: " + err.Error() + "."
+		return "Task #" + t.ID + " cannot take messages now: " + err.Error() + "."
 	}
 	log.Printf("%s user %s in chat %s sent a message to the main agent of task %s", chatBridgeLogTag(req.Kind), req.UserID, req.ChatID, t.ID)
 	if mode == "rule" {
@@ -247,7 +247,7 @@ func (s *Server) bridgeText(ctx context.Context, req chatbridge.Request) string 
 		// filtered like any reply, with the task's credentials masked.
 		return chatbridge.SafeText(ruleReply, s.bridgeTaskSecrets(t.ID), chatBridgeAnswerRunes)
 	}
-	return "Sent to the main agent of hunt #" + t.ID + ". Its answer will follow here."
+	return "Sent to the main agent of task #" + t.ID + ". Its answer will follow here."
 }
 
 // bridgeRelayAnswer sends the end of a main-agent turn back to the chat that
@@ -256,14 +256,14 @@ func (s *Server) bridgeRelayAnswer(req chatbridge.Request, taskID, answer string
 	var b strings.Builder
 	switch {
 	case turnErr != nil:
-		fmt.Fprintf(&b, "The main agent of hunt #%s stopped without an answer: %s.", taskID, bridgeTurnEndReason(turnErr))
+		fmt.Fprintf(&b, "The main agent of task #%s stopped without an answer: %s.", taskID, bridgeTurnEndReason(turnErr))
 	case strings.TrimSpace(answer) == "":
-		fmt.Fprintf(&b, "The main agent of hunt #%s finished without a text answer.", taskID)
+		fmt.Fprintf(&b, "The main agent of task #%s finished without a text answer.", taskID)
 	case !s.bridgeShareText(s.ctx, req.Kind):
 		// Excerpts are off: say that there is an answer, not what it says.
-		fmt.Fprintf(&b, "The main agent of hunt #%s answered. Read it in AutoAR.", taskID)
+		fmt.Fprintf(&b, "The main agent of task #%s answered. Read it in ARTEX.", taskID)
 	default:
-		fmt.Fprintf(&b, "Hunt #%s, main agent:\n\n%s", taskID, chatbridge.SafeText(answer, s.bridgeTaskSecrets(taskID), chatBridgeAnswerRunes))
+		fmt.Fprintf(&b, "Task #%s, main agent:\n\n%s", taskID, chatbridge.SafeText(answer, s.bridgeTaskSecrets(taskID), chatBridgeAnswerRunes))
 	}
 	if link := s.bridgeTaskLink(taskID); link != "" {
 		b.WriteString("\n\nFull conversation: " + link)
@@ -281,13 +281,13 @@ func (s *Server) bridgeRelayAnswer(req chatbridge.Request, taskID, answer string
 func bridgeTurnEndReason(err error) string {
 	switch {
 	case errors.Is(err, agent.AbortChatPausedWithTask):
-		return "the hunt was paused"
+		return "the task was paused"
 	case errors.Is(err, agent.AbortChatStoppedByUser):
-		return "the turn was stopped in AutoAR"
+		return "the turn was stopped in ARTEX"
 	case errors.Is(err, context.Canceled):
 		return "the turn was cancelled"
 	default:
-		return "it hit an error, see the hunt in AutoAR"
+		return "it hit an error, see the task in ARTEX"
 	}
 }
 

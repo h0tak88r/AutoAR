@@ -17,7 +17,6 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/mcphttp"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -370,7 +369,7 @@ func TestMemberWorkspace(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `"tasks"`) || !strings.Contains(body, `"sessions"`) || strings.Contains(body, "transcripts") || strings.Contains(body, "evidence") {
 		t.Fatalf("member root listing: %d %s", code, body)
 	}
-	if _, body := call("admin", "GET", "list?path=", ""); !strings.Contains(body, "transcripts") {
+	if _, body := call("admin", "GET", "list?path=", ""); !strings.Contains(body, "evidence") {
 		t.Fatalf("admin root listing: %s", body)
 	}
 	for _, c := range []struct {
@@ -397,7 +396,7 @@ func TestMemberWorkspace(t *testing.T) {
 }
 
 func TestConfigToolsNeedAnAdminChat(t *testing.T) {
-	s := &Server{autoar: testAutoARMode("")}
+	s := &Server{m: &Manager{}, autoar: testAutoARMode("")}
 	probe := func(s *Server, ctx context.Context) bool {
 		called := false
 		tool := s.configTool("probe", "probe", map[string]any{"type": "object"}, func(context.Context, json.RawMessage) (actool.Result, error) {
@@ -538,8 +537,7 @@ func TestSpawnedTaskStarter(t *testing.T) {
 	}
 }
 
-func TestAutoARStartSetsTheGlobals(t *testing.T) {
-	t.Cleanup(func() { agent.SetHuntingRules(false); mcphttp.SetTrustedOrigin(nil) })
+func TestAutoARStartWithoutADatabase(t *testing.T) {
 	(*autoarMode)(nil).start(&Server{}) // upstream mode changes nothing
 	testAutoARMode("http://api:8000").start(&Server{})
 }

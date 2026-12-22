@@ -10,10 +10,8 @@ package api
 // secret-looking tokens, filesystem paths). No disassembly, no decompilation,
 // no Ghidra: full reverse engineering is a deliberate follow-up.
 //
-// Classification: member-allowed. It reads a path the operator hands it and
-// returns a structured summary; it touches no secrets, settings, money or
-// scan state, so it sits on the member allowlist like the other reference /
-// analysis tools (see mcp_member.go).
+// Classification: member-allowed, for the result files of scans only: any other
+// file on the server may hold stored keys (see mcpMemberFile).
 
 import (
 	"fmt"

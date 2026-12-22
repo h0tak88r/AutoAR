@@ -280,6 +280,10 @@ func TestRenderTriggersHintOrigin(t *testing.T) {
 	if !strings.Contains(got, "- A cross-task orchestration added 2 strategic hints: \n"+env.wrap("hints", "h1; h2")) {
 		t.Errorf("batch: got %q", got)
 	}
+	transient := renderTriggers([]TriggerEvent{{Kind: "hint", Hints: []string{"w1"}, HintOrigin: "target_health", HintTransient: true}}, env, triggerLookup{})
+	if !strings.Contains(transient, "transient warning because it could not be persisted") || strings.Contains(transient, "already attached") {
+		t.Errorf("transient hint: got %q", transient)
+	}
 }
 
 // A waived (abandoned) goal is settled: goal_met must succeed when the only

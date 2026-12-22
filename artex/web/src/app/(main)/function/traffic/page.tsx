@@ -58,6 +58,7 @@ import type { TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { RecordBrowserDialog } from "./_components/record-browser-dialog";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
@@ -432,6 +433,7 @@ export default function TrafficPage() {
           <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
             {t("{count} records", { count: traffic?.count ?? 0 })}
           </span>
+          <RecordBrowserDialog />
           <input
             ref={harInputRef}
             type="file"
@@ -664,7 +666,7 @@ export default function TrafficPage() {
                 {t("Purge all")}
               </Button>
             )}
-            <div className="relative max-w-sm flex-1">
+            <div className="relative min-w-52 max-w-sm flex-1">
               <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 placeholder={t("Search everything (URL / method / type / status…)")}

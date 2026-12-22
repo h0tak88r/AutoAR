@@ -95,13 +95,13 @@ func TestChatBridgeTaskCommands(t *testing.T) {
 
 	// Selecting is stored per chat and shown by /task and /tasks.
 	got := runBridgeCommand(t, s, "task", "#"+task.ID)
-	if !strings.Contains(got, "Selected hunt #"+task.ID) || !strings.Contains(got, "main agent") {
+	if !strings.Contains(got, "Selected task #"+task.ID) || !strings.Contains(got, "main agent") {
 		t.Fatalf("/task id = %q", got)
 	}
 	if sel, err := s.m.PG().ChatBridgeTask(ctx, fakeBridgeKind, "100"); err != nil || sel != task.ID {
 		t.Fatalf("stored selection = %q, %v", sel, err)
 	}
-	if got := runBridgeCommand(t, s, "task", ""); !strings.Contains(got, "Selected hunt #"+task.ID) {
+	if got := runBridgeCommand(t, s, "task", ""); !strings.Contains(got, "Selected task #"+task.ID) {
 		t.Fatalf("/task = %q", got)
 	}
 	if got := runBridgeCommand(t, s, "tasks", ""); !strings.Contains(got, "#"+task.ID+" ") || !strings.Contains(got, "(selected)") {
@@ -207,7 +207,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	// Excerpts are off by default: the chat hears that there is an answer,
 	// not what it says.
 	s.bridgeRelayAnswer(req, task.ID, answer, nil)
-	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "answered. Read it in AutoAR") || strings.Contains(got[0], "admin") {
+	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "answered. Read it in ARTEX") || strings.Contains(got[0], "admin") {
 		t.Fatalf("relay without excerpts = %q", got)
 	}
 
@@ -220,7 +220,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 		t.Fatalf("relayed %d messages, want 1: %q", len(got), got)
 	}
 	msg := got[0]
-	if !strings.HasPrefix(msg, "Hunt #"+task.ID+", main agent:") || !strings.Contains(msg, "Next I will map the admin panel.") {
+	if !strings.HasPrefix(msg, "Task #"+task.ID+", main agent:") || !strings.Contains(msg, "Next I will map the admin panel.") {
 		t.Fatalf("relay = %q", msg)
 	}
 	for _, leak := range []string{"Correct-Horse-9", "abcdef123456", "GET /admin"} {
@@ -232,7 +232,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	// A turn that ended without an answer gets a fixed reason, not the error.
 	fake.sent = nil
 	s.bridgeRelayAnswer(req, task.ID, "", agent.AbortChatPausedWithTask)
-	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "the hunt was paused") {
+	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "the task was paused") {
 		t.Fatalf("paused relay = %q", got)
 	}
 

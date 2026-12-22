@@ -1,10 +1,10 @@
 package intercept
 
 import (
-	"context"
-	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
+	"sync/atomic"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -38,6 +38,78 @@ func (i *Interceptor) SetNetworkGuarded(f func() bool) {
 	i.mu.Unlock()
 }
 
+func (i *Interceptor) scopeGuarded() bool {
+	i.mu.RLock()
+	f := i.networkGuarded
+	i.mu.RUnlock()
+	return f != nil && f()
+}
+
+// SetGuardLets installs the function that tells what the scope guard lets the commands
+// of a chat reach now.
+func (i *Interceptor) SetGuardLets(f func(conversationID int64) func(host string, port int) bool) {
+	i.mu.Lock()
+	i.guardPolicy = f
+	i.mu.Unlock()
+}
+
+func (i *Interceptor) guardLets(conversationID int64) func(host string, port int) bool {
+	i.mu.RLock()
+	f := i.guardPolicy
+	i.mu.RUnlock()
+	if f == nil {
+		return func(string, int) bool { return false }
+	}
+	return f(conversationID)
+}
+
+// guardedChat reports whether ref is a chat behind the scope guard that belongs to no
+// hunt. It asks for what the guard would refuse, and for nothing else.
+func (i *Interceptor) guardedChat(ref db.TargetScopeRef) (bool, error) {
+	if ref.ConversationID <= 0 || !i.scopeGuarded() {
+		return false, nil
+	}
+	hunt, err := i.targets.Hunt(ref)
+	return hunt == 0, err
+}
+
+// callbackRe is a callback address of AutoAR (server/autoar_callbacks.go).
+var callbackRe = regexp.MustCompile(`(?i)\bhttps?://([^/\s"'<>\\]+)/c/[a-z2-7]{24}\b`)
+
+var callbackHost atomic.Pointer[func() string]
+
+// SetCallbackHost installs the function that names the host of the callback
+// addresses, "" while it is not known; nil means there are none. Such an address is
+// a value a call sends, for example a script tag typed into a form or a URL in a
+// body: neither CheckTargets nor the check for writes (CheckStatefulTool) takes it
+// for a host the call talks to.
+func SetCallbackHost(f func() string) {
+	if f == nil {
+		callbackHost.Store(nil)
+		return
+	}
+	callbackHost.Store(&f)
+}
+
+// withoutCallbacks is a call's input, or a text rendered for it, without callback
+// addresses. WebFetch names the host it talks to and keeps them.
+func withoutCallbacks(toolName string, input []byte) []byte {
+	f := callbackHost.Load()
+	if f == nil || !callbackRe.Match(input) {
+		return input
+	}
+	if inner, _, _ := UnwrapExtraTool(toolName, input); inner == "WebFetch" {
+		return input
+	}
+	host := (*f)()
+	return callbackRe.ReplaceAllFunc(input, func(m []byte) []byte {
+		if t, ok := NormalizeTarget(string(m)); !ok || host == "" || !strings.EqualFold(t.Host, host) {
+			return m
+		}
+		return []byte("callback")
+	})
+}
+
 // guardDecides reports whether the scope guard decides on the targets of a call.
 // urls tells whether it sees the addresses inside TLS as well, for the block rules
 // about a path.
@@ -47,42 +119,6 @@ func (i *Interceptor) guardDecides(toolName string) (hosts, urls bool) {
 	i.mu.RUnlock()
 	hosts = guarded != nil && slices.Contains(networkTools, toolName) && guarded()
 	return hosts, hosts && watched != nil && watched()
-}
-
-// releaseForWait gives back the write leases of the call's intent before the call
-// waits for a person: others need them, and the call takes them again when it runs.
-func releaseForWait(ctx context.Context) {
-	if a, ok := StatefulActorFromContext(ctx); ok {
-		StatefulGuardFromContext(ctx).ReleaseIntent(a.TaskID, a.IntentID)
-	}
-}
-
-var (
-	// Values that are sent to a host and name others: headers, bodies and URLs in
-	// a parameter, on a command line or in a script.
-	sentValueRe = regexp.MustCompile(`(?:^|\s)(?:-H|--header|--referer|-d|--data[\w-]*|--json|-F|--form[\w-]*)[\s=]*(?:\$?'[^']*'|"(?:[^"\\]|\\.)*"|\S+)` +
-		`|(?:^|\s)-e[\s=]*["']?https?://[^\s"']+["']?` +
-		`|(?i)["'](?:origin|referer|x-forwarded-host|x-forwarded-for|x-original-url|x-host|forwarded)["']\s*[:,=]\s*["'][^"'\n]*["']`)
-	sentURLRe = regexp.MustCompile(`([?&][\w.\[\]-]+=)(?i:https?:)?//[^\s"'&]*`)
-)
-
-// addressed is a Bash call without the values it only sends, so that the hosts read
-// from it are the ones it talks to.
-func addressed(toolName string, input []byte) []byte {
-	if toolName != "Bash" {
-		return input
-	}
-	var in struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(input, &in) != nil {
-		return input
-	}
-	in.Command = sentURLRe.ReplaceAllString(sentValueRe.ReplaceAllString(in.Command, " "), "$1")
-	if out, err := json.Marshal(in); err == nil && len(ExtractTargets(toolName, out)) > 0 {
-		return out
-	}
-	return input
 }
 
 // rulesFor is rules without those the proxy makes unnecessary for toolName. A rule

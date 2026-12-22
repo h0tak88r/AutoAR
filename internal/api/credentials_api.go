@@ -67,13 +67,13 @@ func summarizeClaim(platform, slug string, accountID int64) claimOutcome {
 		o.Message = fmt.Sprintf("Claimed %d credential set(s) for this program.", o.Claimed)
 	case o.SessionIssue:
 		o.Level = "error"
-		o.Message = "Session expired — re-paste this account's H1 web session in Settings ▸ HackerOne web sessions, then claim again."
+		o.Message = "Session expired — re-paste this account's H1 web session in Settings ▸ Platforms & Keys, then claim again."
 	case o.RateLimited:
 		o.Level = "warning"
 		o.Message = "HackerOne rate-limited the request (429) — wait a minute and claim again."
 	case o.NeedsEmail:
 		o.Level = "info"
-		o.Message = "This program grants credentials via an inquiry. Set a cred email on this account's H1 session (Settings ▸ HackerOne web sessions), then claim again to submit it."
+		o.Message = "This program grants credentials via an inquiry. Set a cred email on this account's H1 session (Settings ▸ Platforms & Keys), then claim again to submit it."
 	case o.Available > 0:
 		o.Level = "info"
 		o.Message = "No login/password to claim yet — the pool(s) are pending, alias-based, or awaiting provisioning. They'll appear here once granted."
@@ -227,7 +227,7 @@ func apiClaimCredentialNow(c *gin.Context) {
 		}
 		sess, se := db.GetH1WebSession(acct.ID)
 		if se != nil || sess == nil || strings.TrimSpace(sess.SessionCookie) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "set an H1 web session for this account first (Settings → HackerOne web sessions)"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "set an H1 web session for this account first (Settings ▸ Platforms & Keys)"})
 			return
 		}
 		label := credAccountLabel(acct)

@@ -7,7 +7,7 @@
 [![Last commit](https://img.shields.io/github/last-commit/h0tak88r/AutoAR)](https://github.com/h0tak88r/AutoAR/commits/master)
 [![Stars](https://img.shields.io/github/stars/h0tak88r/AutoAR?style=social)](https://github.com/h0tak88r/AutoAR/stargazers)
 
-AutoAR is a Go platform for bug bounty hunters and penetration testers. It connects reconnaissance, vulnerability scanning, asset inventory, AI-assisted triage, report drafting, and result storage in one CLI and web dashboard.
+AutoAR is a Go platform for bug bounty hunters and penetration testers. It connects reconnaissance, vulnerability scanning, asset inventory, findings, report drafting, and result storage in one CLI and web dashboard.
 
 The pipeline covers subdomain enumeration, live-host detection, DNS takeover checks, nuclei scanning, JavaScript analysis, GitHub exposure, mobile application analysis, and continuous monitoring. Non-empty result files can be uploaded directly to Cloudflare R2.
 
@@ -27,14 +27,14 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | Asset Inventory | A read-only, cross-account inventory of web, API, mobile, desktop, source-code, smart-contract, hardware, and other program assets, with scope and current/removed filters |
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
-| Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, comments, platform report synchronization, reminders, and Discord delivery. Shared with team members |
-| Team access | Admin and member roles. Members see every dashboard page except Money Management and Leaked keys, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
-| AI Agent and triage | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, finding validation, batch review, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
+| Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, platform report synchronization, and Discord delivery. Shared with team members |
+| Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
+| AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications |
 | Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
-| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track the keys targets leaked on the **Leaked keys** page: where each was found, what it opens, and who found it |
+| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track the keys targets leaked, over MCP, until they are shown to work |
 | Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |
 | Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts; informational templates remain alert-only |
 | Security Lab | Search dorks, SSRF payloads, XSS references, JWT analysis, regex tooling, dependency-confusion triage, and takeover references |
@@ -61,23 +61,24 @@ APK Auditor parses DEX files, Android manifests, signing certificates, trackers,
 
 ### Findings, reporting, and automation
 
-Findings combines scanner output, manual findings, and synchronized platform reports in one workflow. Each finding has a triage stage, severity, evidence, program mapping, report state, and optional reminder. AI review can validate evidence and draft reports, but AutoAR does not submit reports to bug bounty platforms.
+Findings combines scanner output, what hunts found, manual findings, and synchronized platform reports in one list. Each finding has a label, a severity, a program, a report and comments. AI can draft the report from the stored evidence. AutoAR does not submit reports to bug bounty platforms.
 
-Findings are shared by the team. Members add findings, set labels and reminders, comment, draft reports, run the AI review and send findings to Discord. Submitting to a platform (it uses the admin's platform accounts), syncing platform reports, deleting findings and agent validation stay admin-only.
+Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, sync platform reports and send findings to Discord. They do not see bounty amounts.
 
-Scope Autopilot can plan and launch capped scans when program assets change. HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` disables it), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. The **Ran before** column says whether anything ran against each CVE. Admins can click it to mark a CVE **Ran** (you tested it yourself, and it leaves the auto-race worklist), **Not run**, or **Auto** to go back to what the runs say. The mark also drives the filter and the counts, and agents can set it with MCP `cves action=mark`. Nuclei Template Watch announces new templates and can run eligible templates automatically.
+When a scan finishes, its vulnerability hits go into Findings. The new ones of medium severity and up are posted to the **Findings** Discord webhook (`WEBHOOK_FINDINGS`, falling back to the monitor webhook) in one message per scan: severity, title, host and link, the worst first. **Send to Discord** on a finding posts that one, with its report as a file. Links need the public address of AutoAR: `AUTOAR_PUBLIC_URL`, or the one an admin last opened it at. To stop all of it, mute the channel in **Settings → Notifications**.
+
+Scope Autopilot can plan and launch capped scans when program assets change. HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` leaves HackerOne to the two-hourly catalog sync), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. The same sweep stores what each program has in and out of scope, which hunts and the scope check go by; the catalog sync does that for the other platforms, each in a process of its own with its own time limit. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. The **Ran before** column says whether anything ran against each CVE. Admins can click it to mark a CVE **Ran** (you tested it yourself, and it leaves the auto-race worklist), **Not run**, or **Auto** to go back to what the runs say. The mark also drives the filter and the counts, and agents can set it with MCP `cves action=mark`. Nuclei Template Watch announces new templates and can run eligible templates automatically.
 
 ### Team access and private scans
 
-AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management** and **Leaked keys**, and Settings shows them only the Users tab, to change their own password.
+AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**, and Settings shows them only the Users tab, to change their own password.
 
-- **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and R2 files, and launch their own. They stop, pause, resume, rescan, edit and delete only the scans they started; bulk delete is the admin's. Through the MCP, a member token controls only the scans member tokens started (recorded as `mcp-member`), never an admin token's (`mcp`).
-- **Shared work.** Members work Findings, the AI agent, Tasks (create, edit, add notes) and the Coverage Map (record and resolve cells, add to a task) with the team.
-- **Read-only for members.** Programs, Platforms (status only), the asset inventory and program lookup, Domains, Subdomains, Port Surface, CVE Radar and PoC-day, Monitor, R2 Browser, Report Templates, Blind XSS and the system metrics. The buttons the server refuses are hidden.
-- **Admin only.** Money Management; Settings writes, stored API keys, platform accounts (password reveal, TOTP), program credentials and found secrets (the **Leaked keys** page), MCP tokens, users, backups, the audit log and notifications; deleting tasks, notes, R2 objects, Blind XSS payloads and reports; CVE Radar blocklist and re-review, monitor changes, report template edits, triage actions, program refresh, Scope Autopilot config and PoC-day approvals. The same holds through a member MCP token.
+- **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and R2 files, and launch, stop, pause, resume, rescan, edit and delete scans.
+- **Everything else is shared too.** Findings, Hunts, the AI agent, Tasks, the Coverage Map, Programs, CVE Radar and PoC-day, Monitor, the R2 Browser, Report Templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
+- **Admin only.** Money Management, every setting (users, backups, the audit log, AI providers and MCP tokens among them) and the stored secrets: API keys, platform accounts (password reveal, TOTP), program credentials, test accounts, found secrets and outbound proxies. The same holds through a member MCP token, which also cannot edit report templates or delete tasks.
 - **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
 
-An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), AI triage results, the R2 Browser (the scan's objects), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
+An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), the R2 Browser (the scan's objects), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
 
 ### AI agent
 
@@ -182,7 +183,7 @@ Example client configuration:
 
 The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, Security Lab, Money Management, whitelisted scan launches, and an `admin` tool for database backups, the bounty digest, AI providers, runtime metrics and MCP token management. `scan_detail` returns the nuclei template a scan ran.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, programs, CVEs, corpus incl. domains/subdomains, coverage, monitor targets, tasks, notifications, Security Lab, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits, task deletion, bulk delete or report sync. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads every shared scan, but `scan_control` (cancel, pause, resume, edit) works only on scans started through the MCP.
+An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, programs, CVEs, corpus incl. domains/subdomains, coverage, monitor targets, tasks, notifications, Security Lab, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, edit) every shared scan.
 
 An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory (the dashboard's own AI agent reads skills from `/app/skills/<name>/SKILL.md`).
 
@@ -448,6 +449,7 @@ autoar help                Show help
 autoar api                 Start the REST API server + web dashboard
 autoar mcp                 Start the MCP server (scan/finding exploration for AI assistants)
 autoar catalog-sync        Run one program-catalog sync pass
+                       [--source <name>]  Only this source: as93, sa, it, ywh, bc or h1
                        [--out <file>]  Write the JSON summary to a file instead of stdout
 ```
 
@@ -457,7 +459,7 @@ autoar catalog-sync        Run one program-catalog sync pass
 
 ## AI-assisted security workflows
 
-AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-chat`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
+AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-flash`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
 
 ### What the AI powers
 
@@ -465,32 +467,17 @@ AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.dee
 | ------- | ----- |
 | Dashboard AI Agent with platform tools, per-user chats and chat export | AI Agent page |
 | AI vulnerability reports for selected findings (one or many) | Scan detail → select rows → **AI report** |
-| **Automatic triage of every finished scan** → reportable findings to Discord with a draft report | **Findings** page |
-| Finding validation / report endpoints | `POST /api/findings/validate`, `/api/findings/report`, `/api/findings/report-batch` |
+| Report endpoints | `POST /api/findings/:id/report`, `/api/findings/report`, `/api/findings/report-batch` |
 | Ranking of release/changelog pages to monitor | Monitor → **Suggest from domain** |
 
 Scan evidence sent to the model is treated as untrusted (it comes from the target), and the prompts tell the model never to follow instructions inside it.
-
-### AI triage & Discord reporting
-
-When a scan finishes, AutoAR queues it for **AI triage** (race-pass scans jump the queue):
-
-1. Its nuclei hits at or above the minimum severity (default *medium*) are read from the scan's result files, most severe first; CVE templates go first.
-2. Each hit is sent to the active provider with its template, request, response, extracted values and catalog scope. The model returns a JSON verdict (`true_positive` / `likely` / `false_positive` / `needs_manual_review`), a confidence, a reason and — when reportable — a draft report.
-3. Optionally AutoAR first does **one safe re-check**: a single GET to the matched URL, only for hits that were themselves GET requests, through the SSRF-guarded client. The model only ever *reads* evidence; it never chooses requests or commands.
-4. A finding is **reportable** only if the model says true/likely positive *and* confidence ≥ the threshold (default 75%) *and* severity ≥ the minimum *and* the host is not out of scope or in a paused program (optionally: must match an in-scope program).
-5. Reportable findings are posted once to the **Findings** Discord webhook (`WEBHOOK_FINDINGS`, falling back to the monitor webhook) with the draft report attached as a `.md` file. Mentions are disabled and all target/model text is escaped.
-
-Cost controls: a daily AI-call limit (default 200), a per-scan cap (default 40), and per-template sampling — after 3 confident false positives from one template in a scan, its remaining hits are skipped. Each finding is triaged once; re-runs reuse the stored verdict.
-
-Review everything on the **Findings** page: verdicts, reasons, the evidence the model saw, draft reports (copy), *Send/Resend* to Discord, and *Mark TP / FP* overrides — an FP override is never reported. Tune the policy in **Settings → AI Providers → AI Triage & Discord reporting**. API: `GET /api/triage`, `GET /api/triage/status`, `POST /api/triage/scans/:id`, `POST /api/triage/item/:id/notify`, `POST /api/triage/item/:id/verdict`.
 
 ### Setting it up (dashboard — recommended)
 
 1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys).
 2. Open **Settings → AI Providers**, paste it into **DeepSeek (official)** and click **Save key**. The key is stored in the database (it survives redeploys) and is never sent back to the browser.
 3. Click **Test connection** — it sends a one-word prompt and shows the model, latency and reply.
-4. Optional: change the model (**Load models** lists what your key can use, e.g. `deepseek-reasoner`), or pick a different **Active provider**.
+4. Optional: change the model (**Load models** lists what your key can use), or pick a different **Active provider**.
 
 ### Setting it up (env seed)
 
@@ -498,18 +485,18 @@ Review everything on the **Findings** page: verdicts, reasons, the evidence the 
 AI_PROVIDER=deepseek        # deepseek | opencode | opencode-go | commandcode | openrouter | zai | gemini
 AI_FALLBACK=                # optional, e.g. commandcode,opencode-go — tried in order when the active provider fails
 DEEPSEEK_API_KEY=sk-...
-DEEPSEEK_MODEL=             # optional; defaults to deepseek-chat
+DEEPSEEK_MODEL=             # optional; defaults to deepseek-flash
 ```
 
 Env values are copied into the settings DB on first boot; after that the DB (i.e. the dashboard) is the source of truth.
 
 | Provider (`AI_PROVIDER`) | Key | Model override | Default model |
 | ------------------------ | --- | -------------- | ------------- |
-| `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-chat` |
-| `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4-flash-free` |
+| `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-flash` |
+| `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4.1-flash-free` |
 | `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `subq-savant-1.4-free` |
-| `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `subquadratic/subq-savant-1.4:free` |
-| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-4.5-air:free` |
+| `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `recursive/flint-v1.1:free` |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
 | `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | the CLI's default |
@@ -713,13 +700,13 @@ YWH_TOKEN=...            # YesWeHack JWT
 
 # AI analysis — only ONE key is needed
 #  Recommended (free): OpenCode Zen (no credit card required)
-#    Sign up at https://opencode.ai/zen · uses deepseek-v4-flash-free automatically
+#    Sign up at https://opencode.ai/zen · uses deepseek-v4.1-flash-free automatically
 DEEPSEEK_API_KEY=sk-...   # Default AI provider (official DeepSeek API); or set it in Settings ▸ AI Providers
 # OPENCODE_MODEL=         # Optional override; see https://opencode.ai/zen/v1/models
 
 # Optional: OpenRouter for premium / alternative models
 OPENROUTER_API_KEY=...
-# OPENROUTER_MODEL=        # Optional override; defaults to z-ai/glm-4.5-air:free
+# OPENROUTER_MODEL=        # Optional override; defaults to z-ai/glm-5.3:free
 
 # Optional fallback: direct Gemini API
 GEMINI_API_KEY=...
@@ -890,6 +877,7 @@ AutoAR's Docker stack includes a dedicated PostgreSQL container. This is the **r
 | `autoar-api` (no profile) | `autoar-api` | API server + dashboard (uses an external/remote DB) |
 | `localdb` | `postgres` | Start the bundled PostgreSQL container |
 | `hunt` | `hunt` | Start the [hunt engine](docs/HUNT_ENGINE.md); needs its own database and settings first |
+| `ghidra`, `jepa` | `ghidra`, `jepa` | [Optional parts](docs/HUNT_ENGINE.md#ghidra-and-the-world-model) of the hunt engine |
 
 **Example:**
 ```bash

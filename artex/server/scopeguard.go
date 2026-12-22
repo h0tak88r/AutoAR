@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,8 +21,11 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
+	"github.com/Autumn-27/artex/traffic"
+	"golang.org/x/net/publicsuffix"
 )
 
 // The scope guard (package scopeguard) lets every process of a hunt reach the
@@ -29,12 +35,9 @@ import (
 const (
 	// envScopeGuard=off turns the guard off: hunts then run without it.
 	envScopeGuard = "ARTEX_SCOPE_GUARD"
-	// envScopeAllowHosts replaces defaultScopeAllowHosts, comma-separated. A host
-	// covers its sub-domains; an empty value allows no host beyond the scope.
+	// envScopeAllowHosts names hosts every hunt may reach besides its scope,
+	// comma-separated. A host covers its sub-domains. Default: none.
 	envScopeAllowHosts = "ARTEX_SCOPE_ALLOW_HOSTS"
-	// defaultScopeAllowHosts are the public interactsh servers, which nuclei and
-	// interactsh-client ask for callbacks from a target.
-	defaultScopeAllowHosts = "oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me"
 )
 
 // guardBinDir comes first on the PATH of commands behind the guard. It holds an
@@ -122,6 +125,7 @@ func (s *Server) startScopeGuard() {
 		egress.SetFallback(egress.Profile{})
 		s.m.interceptor.SetNetworkGuarded(nil)
 		s.m.interceptor.SetRequestsWatched(nil)
+		intercept.SetRequestCheck(nil)
 		return
 	}
 	// Bounty programs expect a limit. The setting can change it, not remove it, for
@@ -156,6 +160,7 @@ func (s *Server) startScopeGuard() {
 		},
 		Pace: guardPace,
 		Hunt: s.huntOf,
+		Part: s.autoar.markOwnHit,
 		AuditPath: func(o scopeguard.Owner) string {
 			return filepath.Join(s.m.dir, "egress-audit", o.ID(), "egress.jsonl")
 		},
@@ -165,7 +170,19 @@ func (s *Server) startScopeGuard() {
 		},
 	})
 	s.m.interceptor.SetNetworkGuarded(func() bool { return true })
+	s.m.interceptor.SetGuardLets(func(conversationID int64) func(string, int) bool {
+		p, err := s.scopePolicy(scopeguard.Owner{ConversationID: conversationID}, never)
+		return func(host string, port int) bool {
+			if a, perr := netip.ParseAddr(host); host == "localhost" || perr == nil && a.Unmap().IsLoopback() {
+				return true // the chat's own servers, which the guard does not see
+			}
+			return err == nil && p.CheckName(context.Background(), host, port) == nil
+		}
+	})
 	deletes := s.watchDeletes()
+	if tr := s.m.Traffic(); tr != nil {
+		tr.SetOwnerCheck(s.checkRewritten(never))
+	}
 	agent.SetNetworkGuard(&agent.NetworkGuard{
 		ShellEnv: func(ctx context.Context) []string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
@@ -198,9 +215,12 @@ func (s *Server) startScopeGuard() {
 			}
 			return p
 		},
-		Refused: func(ctx context.Context, since time.Time) string {
+		Refused: func(ctx context.Context, since time.Time, call string) string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
-			return asked.note(o, g.Refusals(o, since)) + deletes.note(s.huntOf(o), since)
+			return s.refusals(ctx, asked, o, refusalsFor(g.Refusals(o, since), call)) + deletes.note(s.huntOf(o), since)
+		},
+		Send: func(ctx context.Context, method, url string, h http.Header, body []byte, total int) error {
+			return s.checkRaw(ctx, guardOwner(agent.RunInfoFrom(ctx)), agent.SandboxEgressPolicy(ctx), method, url, h, body, total)
 		},
 	})
 }
@@ -224,6 +244,65 @@ const guardPaceLimit = 30 * time.Second
 
 func guardPace(ctx context.Context, host string) error {
 	return egress.WaitWithin(ctx, host, guardPaceLimit)
+}
+
+// checkRaw does what the recording proxy does with a request, for one of a tool that dials
+// past it: it checks the address, the host the request names and what it deletes, puts on
+// what the program demands and waits for its turn. total is what the call sends at once.
+func (s *Server) checkRaw(ctx context.Context, o scopeguard.Owner, p *sandbox.EgressPolicy, method, rawURL string, h http.Header, body []byte, total int) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if err := p.CheckURL(ctx, rawURL); err != nil {
+		return err
+	}
+	if named := (&url.URL{Host: h.Get("Host")}).Hostname(); !strings.EqualFold(named, u.Hostname()) && publicName(named) {
+		if err := p.CheckName(ctx, named, sandbox.AnyPort); err != nil {
+			return fmt.Errorf("the Host header: %w", err)
+		}
+	}
+	hunt, task := s.huntOf(o), ""
+	if hunt > 0 {
+		task = strconv.FormatInt(hunt, 10)
+		if id, err := s.requestIdentity(hunt); err == nil && id.PerSecond > 0 && float64(total) > max(id.PerSecond, 1) {
+			return fmt.Errorf("not sent: the program allows %g requests a second for the whole hunt, and this call sends %d without a pause", id.PerSecond, total)
+		}
+	}
+	if tr := s.m.Traffic(); tr != nil {
+		if why := tr.CheckRequest(task, method, u, h, body); why != "" {
+			return errors.New(why)
+		}
+	}
+	if err := intercept.Identify(ctx, task, o.ConversationID, h); err != nil {
+		return err
+	}
+	return guardPace(ctx, u.Hostname())
+}
+
+// checkRewritten is checkRaw for a request of WebFetch or of a hunt's HTTP tool that a
+// rewrite rule or a hook changed on its way out.
+func (s *Server) checkRewritten(never []netip.Prefix) traffic.OwnerCheck {
+	return func(ctx context.Context, owner, method string, u *url.URL, h http.Header, body []byte) error {
+		task, chat := egress.ParseOwner(owner)
+		o := scopeguard.Owner{ConversationID: chat}
+		o.TaskID, _ = strconv.ParseInt(task, 10, 64)
+		p, err := s.scopePolicy(o, never)
+		if err != nil {
+			return err
+		}
+		return s.checkRaw(ctx, o, p, method, u.String(), h, body, 1)
+	}
+}
+
+// publicName reports whether host is a name or an address of the Internet. Any other, such
+// as admin.internal, can only be a virtual host of the server the request goes to.
+func publicName(host string) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().IsGlobalUnicast() && !a.Unmap().IsPrivate()
+	}
+	suffix, icann := publicsuffix.PublicSuffix(strings.Trim(strings.ToLower(host), "."))
+	return icann || strings.Contains(suffix, ".")
 }
 
 // scopePolicy is what o may reach now: the scope the operator approved and the
@@ -282,30 +361,19 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	if err != nil {
 		return unreadable(err)
 	}
+	if len(info.ScopeCIDRs) > 0 { // nothing else opens a private address
+		helpers, err := helperAddrs()
+		if err != nil {
+			return unreadable(err)
+		}
+		never = slices.Concat(never, scopeguard.Never(helpers...))
+	}
 	return buildScopePolicy(o.ID(), info, rules, pins, scopeAllowHosts(), never)
 }
 
-// guardedBrowserMCP is the browser MCP of one run behind the guard. While traffic is
-// recorded its browser meets the recording proxy's certificate on every site, as
-// playwright-cli's does (see the Dockerfile).
-func guardedBrowserMCP(m *db.MCPServer) *db.MCPServer {
-	const flag = "--ignore-https-errors"
-	args := jsonStrSlice(m.Args)
-	if _, ca := browserMCPProxy(args, jsonStrMap(m.Env)); ca == "" || slices.Contains(args, flag) {
-		return m
-	}
-	cp := *m
-	cp.Args = encodeJSON(append(args, flag))
-	return &cp
-}
-
 func scopeAllowHosts() []string {
-	raw, ok := os.LookupEnv(envScopeAllowHosts)
-	if !ok {
-		raw = defaultScopeAllowHosts
-	}
 	var out []string
-	for h := range strings.SplitSeq(raw, ",") {
+	for h := range strings.SplitSeq(os.Getenv(envScopeAllowHosts), ",") {
 		if h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "."); h != "" {
 			out = append(out, h)
 		}
@@ -390,15 +458,33 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 	}
 	if len(urlRules) > 0 {
 		p.BlockedURL = func(raw string) (string, bool) {
-			_, _, hit := db.MatchAssetInterceptRules(urlRules, nil, nil, []string{raw})
+			_, _, hit := db.MatchAssetInterceptRules(urlRules, nil, nil, []string{raw, plainURL(raw)})
 			return "out of scope for this program", hit
 		}
 	}
 	return p, nil
 }
 
-// ownAddrs are the addresses of this container, its gateway, the database and
-// AutoAR. No scope opens them, even one that covers their network.
+// plainURL is an address as the server reads it: without the usual port, escaped
+// letters, double slashes and dot segments.
+func plainURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	host := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(u.Host, ":80"), ":443"), ".")
+	at := path.Clean("/" + u.Path)
+	if strings.HasSuffix(u.Path, "/") && at != "/" {
+		at += "/"
+	}
+	if u.RawQuery != "" {
+		at += "?" + u.RawQuery
+	}
+	return u.Scheme + "://" + host + at
+}
+
+// ownAddrs are the addresses of this container, its gateway, the database, AutoAR and
+// the optional helpers. No scope opens them, even one that covers their network.
 func (s *Server) ownAddrs() []netip.Addr {
 	var out []netip.Addr
 	ifs, _ := net.InterfaceAddrs()
@@ -428,7 +514,30 @@ func (s *Server) ownAddrs() []netip.Addr {
 			out = append(out, addrs...)
 		}
 	}
-	return out
+	helpers, _ := helperAddrs()
+	return append(out, helpers...)
+}
+
+// helperAddrs are the addresses of Ghidra, which asks nobody who he is and holds the
+// files of every hunt, and of the world model. They can start after the engine, or
+// again with another address. The error is a lookup without an answer.
+func helperAddrs() ([]netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var out []netip.Addr
+	for _, k := range []string{"ARTEX_GHIDRA_URL", "ARTEX_JEPA_URL"} {
+		u, err := url.Parse(os.Getenv(k))
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", u.Hostname())
+		var no *net.DNSError
+		if errors.As(err, &no) && no.IsTimeout {
+			return nil, err
+		}
+		out = append(out, addrs...)
+	}
+	return out, nil
 }
 
 // scopeRefused records the first refusal of a host in the hunt's activity.
@@ -447,11 +556,23 @@ func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
 	}
 }
 
+// refusalsFor leaves out the hosts without a connection that call, the input and output
+// of a tool, does not name: the guard keeps one list for all workers of a hunt.
+func refusalsFor(rs []scopeguard.Refusal, call string) []scopeguard.Refusal {
+	return slices.DeleteFunc(rs, func(r scopeguard.Refusal) bool { return r.Unreached && !strings.Contains(call, r.Host) })
+}
+
 // refusalNote is what the agent reads below the output of its command.
 func refusalNote(rs []scopeguard.Refusal) string {
 	seen := map[string]bool{}
-	var final, other strings.Builder
+	var final, other, dead strings.Builder
 	for _, r := range rs {
+		if r.Unreached {
+			if strings.Count(dead.String(), "\n") < 20 {
+				fmt.Fprintf(&dead, "- %s:%d: %s\n", r.Host, r.Port, r.Reason)
+			}
+			continue
+		}
 		if seen[r.Host] {
 			continue
 		}
@@ -473,6 +594,9 @@ func refusalNote(rs []scopeguard.Refusal) string {
 	}
 	if other.Len() > 0 {
 		note += "\n[Scope guard] Not sent, for a reason that says nothing about the host; try again later:\n" + strings.TrimSuffix(other.String(), "\n")
+	}
+	if dead.Len() > 0 {
+		note += "\n[Scope guard] These gave no answer, for the reason given. A 502, a timeout or a \"Connection Established\" that a command shows for them only says this: it is neither an answer of the host nor a fault of the proxy.\n" + strings.TrimSuffix(dead.String(), "\n")
 	}
 	return note
 }

@@ -273,7 +273,7 @@ func shareBrowserDir(p ExecPrivilege, dir string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.Chown(path, -1, int(gid)); err != nil {
+		if err := os.Lchown(path, -1, int(gid)); err != nil { // not the programs the links name
 			return err
 		}
 		if d.IsDir() {
@@ -685,8 +685,15 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Nlink > 1 {
-			return fmt.Errorf("refusing to share a file with another hard link")
+		if !ok {
+			return fmt.Errorf("no ownership information for %s", f.Name())
+		}
+		if st.Nlink > 1 {
+			// Leave the file exactly as it is: chown or chmod here would also
+			// change the file at its other name, outside this tree. The caller
+			// treats the walk as incomplete and retries it next start, but one
+			// hard-linked file no longer aborts the whole migration.
+			return errExecPermissionHardLinkSkipped
 		}
 	}
 	if err := f.Chown(-1, gid); err != nil {
@@ -706,7 +713,7 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if err != nil {
 		return err
 	}
-	changed := false
+	changed, skipped := false, false
 	for _, entry := range entries {
 		name := entry.Name() // one component, relative to the open directory
 		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -722,8 +729,12 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		child := os.NewFile(uintptr(fd), name)
 		childErr := shareOpenedExecEntry(child, gid)
 		closeErr := child.Close()
-		if errors.Is(childErr, errExecPermissionTreeChanged) {
-			changed = true // Finish the other entries, but do not cache this walk.
+		if errors.Is(childErr, errExecPermissionTreeChanged) || errors.Is(childErr, errExecPermissionHardLinkSkipped) {
+			// Finish the other entries, but do not cache this walk. Keep the
+			// hard-link skip distinct from a changed tree so the caller can
+			// log that the handoff for that inode is still incomplete.
+			changed = changed || errors.Is(childErr, errExecPermissionTreeChanged)
+			skipped = skipped || errors.Is(childErr, errExecPermissionHardLinkSkipped)
 		} else if childErr != nil {
 			return fmt.Errorf("%s: %w", name, childErr)
 		}
@@ -738,7 +749,13 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		return err
 	}
 	if changed || !info.ModTime().Equal(after.ModTime()) {
+		if skipped {
+			return errors.Join(errExecPermissionTreeChanged, errExecPermissionHardLinkSkipped)
+		}
 		return errExecPermissionTreeChanged
+	}
+	if skipped {
+		return errExecPermissionHardLinkSkipped
 	}
 	return nil
 }
@@ -796,6 +813,9 @@ func RunExecShimIfRequested(argv []string) {
 	}
 	if filepath.Base(argv[0]) == "bash" && os.Getenv(envExecBash) != "" {
 		runBashShim(argv)
+	}
+	if filepath.Base(argv[0]) == browserShim {
+		runBrowserShim(argv)
 	}
 	if len(argv) >= 2 && argv[1] == execDropArg {
 		runDropShim(argv[2:])

@@ -34,7 +34,7 @@ var mcpCapturedTrafficTool = mcpTool{
 		"get (id: one exchange, redacted) | " +
 		"reveal (id: the raw request and response, headers and bodies in full — ADMIN ONLY, audited) | " +
 		"replay (id: re-send the recorded request and store the new response as a replay exchange; returns the redacted result and its new id) | " +
-		"attach (id, finding_id: fold this exchange onto the finding as a replayable PoC via its captured-traffic fields; auth headers are redacted in the evidence) | " +
+		"attach (id, finding_id: fold this exchange onto the finding as a replayable PoC via its captured-traffic fields; auth headers are redacted in the evidence, for a member token every header value and body) | " +
 		"delete (id — ADMIN ONLY). Member tokens see every exchange redacted and cannot reveal or delete.",
 	InputSchema: obj(map[string]any{
 		"action":     strProp("list | get | reveal | replay | attach | delete"),
@@ -93,6 +93,16 @@ func redactBody(s string) string {
 		return ""
 	}
 	return redactTrafficValue(s)
+}
+
+// redactExchange cuts e down to what redactedExchangeView shows of it.
+func redactExchange(e *db.CapturedExchange) {
+	for _, h := range []map[string][]string{e.ReqHeaders, e.RespHeaders} {
+		for k, v := range redactHeaders(h) {
+			h[k] = []string{v}
+		}
+	}
+	e.ReqBody, e.RespBody = redactBody(e.ReqBody), redactBody(e.RespBody)
 }
 
 // redactedExchangeView is the shape list/get return — metadata in full, every
@@ -349,6 +359,9 @@ func mcpAttachExchange(role, actor string, id, findingID int64, note string) map
 	e, err := db.GetCapturedExchange(id)
 	if err != nil {
 		return mcpErr(err)
+	}
+	if role != mcpRoleAdmin {
+		redactExchange(e) // members read findings: attach must not reveal what reveal refuses
 	}
 	// Preserve any evidence already on the finding by passing it through the
 	// same traffic-folding helper update_finding uses. Scrub auth values so a

@@ -46,7 +46,7 @@ func waiverReason(raw string) (string, error) {
 func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	goals, err := t.Store.ListByKind(db.KindGoal, 10000)
@@ -62,11 +62,11 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "Hunt is being deleted; cannot add goal")
+		writeErr(w, 409, "Task is being deleted; cannot add goal")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -114,11 +114,11 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "Hunt is being deleted; cannot edit goal")
+		writeErr(w, 409, "Task is being deleted; cannot edit goal")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -239,11 +239,11 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteGoal(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "Hunt is being deleted; cannot delete goal")
+		writeErr(w, 409, "Task is being deleted; cannot delete goal")
 		return
 	}
 	defer s.engine.decInflight(t.ID)

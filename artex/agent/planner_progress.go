@@ -22,10 +22,8 @@ type planningWait struct {
 	Reason string  `json:"reason"`
 }
 type planningOutcome struct {
-	mu          sync.Mutex
-	wait        *planningWait
-	nothingLeft string // the planner's reason to end the hunt (planner_idle.go)
-	warned      bool   // it was shown what is still open in this round
+	mu   sync.Mutex
+	wait *planningWait
 }
 
 func (o *planningOutcome) set(w planningWait) { o.mu.Lock(); defer o.mu.Unlock(); o.wait = &w }
@@ -79,7 +77,7 @@ func (p *planningProvider) Stream(ctx context.Context, req llm.CompletionRequest
 }
 
 func (t *ToolSet) reportPlanningWait() actool.CoreTool {
-	return t.writeExpTool("report_planning_wait", "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. Cite same-task delayed/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient.", obj(map[string]any{
+	return t.writeExpTool("report_planning_wait", "When no ready or running work remains, report why ALL remaining useful steps depend on specific existing prerequisites. For a future clock time or service window, first create the future work with add_intent(not_before=<RFC3339 with timezone>), reusing an existing matching future intent; then cite that scheduled intent (and any other real prerequisites) here. Cite same-task future-scheduled/paused/blocked intents, or confirmed blocked facts with evidence and revisit_condition. This records a wait only, never goal completion; ordinary prose is insufficient; if other authorized work is ready, dispatch it instead of waiting.", obj(map[string]any{
 		"prerequisite_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "minItems": 1, "maxItems": 32},
 		"reason":           str("Explain which unmet goal needs each cited prerequisite and why no independent authorized step can run now."),
 	}, "prerequisite_ids", "reason"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -131,8 +129,6 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		return false, "", err
 	}
 	var reason string
-	question := &idleQuestion{}
-	ctx = context.WithValue(ctx, idleQuestionKey{}, question)
 	for attempt := 0; attempt < 2; attempt++ {
 		var met bool
 		met, reason, err = p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
@@ -150,8 +146,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			break
 		}
 		var empty *PlanningNoProgressError
-		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 || question.asked.Load() {
-			break // asked in the round itself: a second one would read the same again
+		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 {
+			break
 		}
 		if emit != nil {
 			emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Empty planning round detected; retrying once with the observed queue and tool failures", Detail: err.Error()})
@@ -191,14 +187,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 	}
 	snap.Fingerprint = start.Fingerprint
-	why := PlainError(err.Error())
 	var saveErr error
 	if state == "retrying" {
 		// A provider, storage or timeout error: the store schedules the backoff
 		// from the failures already recorded, then needs_attention.
-		saveErr = ts.RecordPlanningRetry(ctx, snap, why, now)
+		saveErr = ts.RecordPlanningRetry(ctx, snap, err.Error(), now)
 	} else {
-		saveErr = ts.SavePlanningProgress(ctx, snap, state, why, nextPtr)
+		saveErr = ts.SavePlanningProgress(ctx, snap, state, err.Error(), nextPtr)
 	}
 	if saveErr != nil {
 		return false, reason, errors.Join(err, saveErr)
@@ -209,7 +204,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			return false, reason, errors.Join(err, readErr)
 		}
 		raw, _ := json.Marshal(progress)
-		emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Planning " + progress.State + ": goal unfinished and no executable work; " + why, Detail: string(raw)})
+		emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Planning " + progress.State + ": goal unfinished and no executable work; " + err.Error(), Detail: string(raw)})
 	}
 	return false, reason, err
 }
@@ -223,12 +218,18 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	// Uncovered frontier cells of a coverage-mode task are unfinished work all the
 	// same, so that round is held to the acceptance check below.
 	uncovered := 0
+	candidatesOmitted := false
 	if after.OpenGoals == 0 {
 		if uncovered, err = tools.coverageFrontierOpen(); err != nil {
 			return err
 		}
 		if uncovered == 0 {
-			return nil
+			if candidatesOmitted, err = tools.coverageFrontierCandidatesOmitted(); err != nil {
+				return err
+			}
+			if !candidatesOmitted {
+				return nil
+			}
 		}
 	}
 	if after.Ready > 0 || after.Running > 0 || after.Done > before.Done {
@@ -241,12 +242,12 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}
-	if why := tools.planningOutcome.over(); why != "" {
-		return ts.SavePlanningProgress(ctx, after, "needs_attention", PlanningNothingLeft+why, nil)
-	}
 	detail := fmt.Sprintf("open_goals=%d ready=%d running=%d; terminal=%s. No valid wait was registered. Use add_intent for a useful non-duplicate authorized step, or report_planning_wait with existing prerequisite IDs. Do not mark unmet goals complete.", after.OpenGoals, after.Ready, after.Running, terminal)
 	if uncovered > 0 {
 		detail = fmt.Sprintf("uncovered_frontier_cells=%d %s", uncovered, detail)
+	}
+	if candidatesOmitted {
+		detail = "frontier_candidates_omitted=true " + detail
 	}
 	if len(toolErrors) > 0 {
 		detail += " Tool failures: " + strings.Join(toolErrors, "; ")
@@ -254,7 +255,7 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted)}
 }
 
 const planningRoundContract = `
@@ -263,5 +264,6 @@ Large-graph planning contract:
 - planning_continuations and list_planning_continuations search old checkpoints and blocker facts beyond recent windows. Read node_detail and validate current relevance before continuing; a candidate is not permission to repeat work.
 - Round acceptance: when an unmet goal has no ready/running work, dispatch useful authorized non-duplicate work or call report_planning_wait with existing prerequisite IDs. A normal response alone is not progress. Never duplicate paused or scheduled work to satisfy a dispatch count.
 - If all remaining steps depend on a real prerequisite, explain why no independent step is available. Waiting never proves completion. Do not mark an unmet goal done to end a round.
+- Scheduling and waiting: when the next action must wait for a future clock time or window (a checkpoint, service-hours gate, or rate window), create that future work with add_intent(not_before=<RFC3339 timestamp with timezone>). Before adding it, reuse an existing matching future intent instead of duplicating it. Only when no ready or running work remains, call report_planning_wait citing the scheduled intent(s) and all relevant prerequisites; if other authorized work is ready, continue dispatching it and do not register a wait. Never create a worker intent whose plan is to sleep or poll until the time arrives: a worker run has a fixed wall-clock budget and sleeping consumes it, ending as exhausted. report_planning_wait accepts only future-scheduled, paused, or blocked intents, or confirmed blocked facts with evidence and revisit_condition.
 - Record incomplete work with checkpoint, and externally blocked work with evidence and revisit_condition. Budget exhaustion is incomplete work, not a negative result. The planner dispatches remaining execution through add_intent.
 `

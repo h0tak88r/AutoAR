@@ -66,7 +66,7 @@ func (s *Server) taskInterceptListRules(w http.ResponseWriter, r *http.Request) 
 	}
 	taskID, ok := pathInt(r, "id")
 	if !ok || taskID <= 0 {
-		writeErr(w, 400, "bad hunt id")
+		writeErr(w, 400, "bad task id")
 		return
 	}
 	rules, err := pg.Assets().ListTaskInterceptRules(taskID)
@@ -87,7 +87,7 @@ func (s *Server) taskInterceptCreateRule(w http.ResponseWriter, r *http.Request)
 	}
 	taskID, ok := pathInt(r, "id")
 	if !ok || taskID <= 0 {
-		writeErr(w, 400, "bad hunt id")
+		writeErr(w, 400, "bad task id")
 		return
 	}
 	var req taskInterceptRuleReq
@@ -114,7 +114,7 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 	}
 	taskID, ok := pathInt(r, "id")
 	if !ok || taskID <= 0 {
-		writeErr(w, 400, "bad hunt id")
+		writeErr(w, 400, "bad task id")
 		return
 	}
 	ruleID, ok := pathInt(r, "rid")
@@ -146,7 +146,7 @@ func (s *Server) taskInterceptDeleteRule(w http.ResponseWriter, r *http.Request)
 	}
 	taskID, ok := pathInt(r, "id")
 	if !ok || taskID <= 0 {
-		writeErr(w, 400, "bad hunt id")
+		writeErr(w, 400, "bad task id")
 		return
 	}
 	ruleID, ok := pathInt(r, "rid")
@@ -169,7 +169,7 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 	}
 	taskID, ok := pathInt(r, "id")
 	if !ok || taskID <= 0 {
-		writeErr(w, 400, "bad hunt id")
+		writeErr(w, 400, "bad task id")
 		return
 	}
 	ruleID, ok := pathInt(r, "rid")

@@ -251,7 +251,7 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 	}
 	channel, cfg, ok := n.adapt(ch)
 	if !ok {
-		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
+		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), deliveries[0].NextAttemptAt, fmt.Sprintf("channel type %q is not registered", ch.Kind))
 		return 0
 	}
 	limits := notifyLimits(n.pg)
@@ -261,7 +261,7 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 		if err != nil {
 			// A render failure is a local data problem; retrying will not help.
 			// No request was made, so it uses no token.
-			_ = n.pg.FailDeliveries(ctx, []int64{dl.ID}, err.Error())
+			_ = n.pg.FailDeliveries(ctx, []int64{dl.ID}, dl.NextAttemptAt, err.Error())
 			continue
 		}
 		n.send(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
@@ -294,12 +294,12 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	}
 	channel, cfg, ok := n.adapt(ch)
 	if !ok {
-		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), fmt.Sprintf("channel type %q is not registered", ch.Kind))
+		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), deliveries[0].NextAttemptAt, fmt.Sprintf("channel type %q is not registered", ch.Kind))
 		return 0
 	}
 	msg, included, err := n.renderBatch(ctx, deliveries, baseURL, int(window.Minutes()), notifyLimits(n.pg))
 	if err != nil {
-		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), err.Error())
+		_ = n.pg.FailDeliveries(ctx, deliveryIDs(deliveries), deliveries[0].NextAttemptAt, err.Error())
 		return 0
 	}
 	// Deliveries whose snapshots were broken and did not make it into the message
@@ -309,7 +309,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	// forever until their leases expire and they get reclaimed over and over.
 	if skipped := excludeDeliveries(deliveries, included); len(skipped) > 0 {
 		reason := "event snapshot could not be parsed; this vulnerability cannot be rendered into a message"
-		if fErr := n.pg.FailDeliveries(ctx, deliveryIDs(skipped), reason); fErr != nil {
+		if fErr := n.pg.FailDeliveries(ctx, deliveryIDs(skipped), skipped[0].NextAttemptAt, reason); fErr != nil {
 			log.Printf("[notify] failed to mark broken-snapshot deliveries failed channel=%s ids=%v: %v", ch.Kind, deliveryIDs(skipped), fErr)
 		}
 		log.Printf("[notify] skipped %d deliveries with unparseable snapshots channel=%d", len(skipped), ch.ID)
@@ -350,20 +350,9 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 				delivered, len(deliveries), channel.Kind())
 			delivered = len(deliveries)
 		}
-		sent, rest := deliveries[:delivered], deliveries[delivered:]
-		if err := n.pg.MarkDeliveriesSent(ctx, deliveryIDs(sent)); err != nil {
-			log.Printf("[notify] failed to mark as sent channel=%s ids=%v: %v", channel.Kind(), deliveryIDs(sent), err)
-		}
-		if len(rest) > 0 {
-			// This message has reached the channel's length limit: the remainder
-			// re-queues immediately and the next tick continues sending. Use
-			// DeferDeliveries rather than RescheduleDeliveries — this is not a
-			// failure and must not consume the retry budget (claiming already
-			// optimistically incremented attempts by +1, which this will undo).
-			if err := n.pg.DeferDeliveries(ctx, deliveryIDs(rest),
-				fmt.Sprintf("this message reached the channel length limit; only the first %d entries were delivered, the rest are left for the next batch", delivered)); err != nil {
-				log.Printf("[notify] failed to queue segmented continuation channel=%s ids=%v: %v", channel.Kind(), deliveryIDs(rest), err)
-			}
+		ids := deliveryIDs(deliveries)
+		if err := n.pg.CompleteDeliveries(ctx, ids, deliveries[0].NextAttemptAt, delivered); err != nil {
+			log.Printf("[notify] failed to record delivery result channel=%s ids=%v: %v", channel.Kind(), ids, err)
 		}
 		return
 	}
@@ -383,6 +372,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// would drag a brand-new delivery (attempts=1) in the same batch into failed —
 	// a new vulnerability permanently lost without using a single retry, the exact
 	// opposite of the intent of "don't let old rows sink new rows".
+	leaseUntil := deliveries[0].NextAttemptAt
 	permanent := notify.IsPermanent(err)
 	var failIDs, exhaustedIDs []int64
 	byDelay := map[time.Duration][]int64{}
@@ -399,13 +389,13 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	}
 
 	if len(failIDs) > 0 {
-		if fErr := n.pg.FailDeliveries(ctx, failIDs, err.Error()); fErr != nil {
+		if fErr := n.pg.FailDeliveries(ctx, failIDs, leaseUntil, err.Error()); fErr != nil {
 			log.Printf("[notify] error marking failed state channel=%s ids=%v: %v", channel.Kind(), failIDs, fErr)
 		}
 	}
 	if len(exhaustedIDs) > 0 {
 		reason := fmt.Sprintf("still failing after %d retries: %s", db.MaxNotifyAttempts, err)
-		if fErr := n.pg.FailDeliveries(ctx, exhaustedIDs, reason); fErr != nil {
+		if fErr := n.pg.FailDeliveries(ctx, exhaustedIDs, leaseUntil, reason); fErr != nil {
 			log.Printf("[notify] error marking failed state channel=%s ids=%v: %v", channel.Kind(), exhaustedIDs, fErr)
 		}
 	}
@@ -413,7 +403,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// is inherently small, so there is no need to issue a separate UPDATE per row
 	// (which would turn a 500-row batch into 500 round trips).
 	for delay, group := range byDelay {
-		if rErr := n.pg.RescheduleDeliveries(ctx, group, delay, err.Error()); rErr != nil {
+		if rErr := n.pg.RescheduleDeliveries(ctx, group, leaseUntil, delay, err.Error()); rErr != nil {
 			log.Printf("[notify] failed to reschedule deliveries channel=%s ids=%v: %v", channel.Kind(), group, rErr)
 		}
 	}

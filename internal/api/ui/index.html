@@ -77,42 +77,61 @@
  <span>Findings</span>
  </div>
 
- <div class="nav-item" id="nav-leaked-keys" data-label="Leaked keys">
- <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M16 7l3 3"/></svg></span>
- <span>Leaked keys</span>
- </div>
-
  <div class="nav-item" id="nav-ai-agent" data-label="AI Agent">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
  <span>AI Agent</span>
  </div>
 
- <div class="nav-item" id="nav-huntruns-ext" data-label="Hunt Runs" data-href="/ui/hunt/">
- <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span>
- <span>Hunt Runs</span>
- </div>
-
- <!-- The hunt engine (pages/hunt-engine.js): shown instead of Hunt Runs while an engine is set up. -->
- <div class="nav-group" id="nav-hunt-section" style="display:none">
+ <!-- Hunt: the pages of the hunt engine in its own order and groups (pages/hunt-engine.js). -->
+ <div class="nav-group" id="nav-hunt-section">
  <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span>
  <span>Hunt</span>
  <span class="nav-badge" id="hunt-head-badge" hidden></span>
  <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
- <div class="nav-subitems" id="hunt-subnav" role="menu">
+ <div class="nav-subitems" id="hunt-subnav" role="group" aria-label="Hunt">
+ <div class="nav-group-head nav-subhead expanded" id="hunt-group-overview" aria-expanded="true"><span>Overview</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
+ <div class="nav-subitems" role="menu" aria-label="Overview">
+ <div class="nav-subitem" data-hunt-path="/dashboard/" data-label="Dashboard" role="menuitem">Dashboard</div>
+ <div class="nav-subitem" data-hunt-path="/chat/" data-label="Chat" role="menuitem">Chat</div>
+ </div>
+ <div class="nav-group-head nav-subhead expanded" id="hunt-group-engagements" aria-expanded="true"><span>Engagements</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
+ <div class="nav-subitems" role="menu" aria-label="Engagements">
  <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="Hunts" role="menuitem">Hunts</div>
  <div class="nav-subitem" data-hunt-path="/function/findings/" data-label="Hunt findings" role="menuitem">Hunt findings</div>
- <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Traffic" role="menuitem">Traffic</div>
  <div class="nav-subitem" data-hunt-path="/function/assets/" data-label="Assets" role="menuitem">Assets</div>
- <div class="nav-subitem" data-hunt-path="/chat/" data-label="Chat" role="menuitem">Chat</div>
- <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approvals" role="menuitem">Approvals<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
- <div class="nav-subitem" data-hunt-path="/system/llm/" data-hunt-admin data-label="Models" role="menuitem">Models</div>
- <div class="nav-subitem" data-hunt-path="/system/mcp/" data-hunt-admin data-label="Tools (MCP)" role="menuitem">Tools (MCP)</div>
- <div class="nav-subitem" data-hunt-path="/system/skills/" data-hunt-admin data-label="Skills" role="menuitem">Skills</div>
- <div class="nav-subitem" data-hunt-path="/system/agents/" data-hunt-admin data-label="Agents" role="menuitem">Agents</div>
- <div class="nav-subitem" data-hunt-path="/system/settings/" data-hunt-admin data-label="Engine settings" role="menuitem">Engine settings</div>
- <div class="nav-subitem nav-subitem-quiet" id="nav-hunt-old" data-label="Old hunt runs" role="menuitem" style="display:none">Old hunt runs</div>
+ <div class="nav-subitem" data-hunt-path="/function/sync/" data-label="Asset Sync" role="menuitem">Asset Sync</div>
+ <div class="nav-subitem" data-hunt-path="/function/workspace/" data-label="Workspace" role="menuitem">Workspace</div>
+ </div>
+ <div class="nav-group-head nav-subhead" id="hunt-group-evidence" aria-expanded="false"><span>Evidence</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
+ <div class="nav-subitems" role="menu" aria-label="Evidence">
+ <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Traffic" role="menuitem">Traffic</div>
+ <div class="nav-subitem" data-hunt-path="/function/browser/" data-label="Browser" role="menuitem">Browser</div>
+ <div class="nav-subitem" data-hunt-path="/function/commands/" data-label="Tool Execution" role="menuitem">Tool Execution</div>
+ <div class="nav-subitem" data-hunt-path="/function/llm-records/" data-label="LLM Recording" role="menuitem">LLM Recording</div>
+ </div>
+ <div class="nav-group-head nav-subhead" id="hunt-group-ai-tools" aria-expanded="false"><span>AI &amp; Tools</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
+ <div class="nav-subitems" role="menu" aria-label="AI &amp; Tools">
+ <div class="nav-subitem" data-hunt-path="/system/llm/" data-hunt-admin data-label="LLM" role="menuitem">LLM</div>
+ <div class="nav-subitem" data-hunt-path="/system/agents/" data-label="Agent" role="menuitem">Agent</div>
+ <div class="nav-subitem" data-hunt-path="/system/skills/" data-label="Skill" role="menuitem">Skill</div>
+ <div class="nav-subitem" data-hunt-path="/system/tools/" data-label="Tools" role="menuitem">Tools</div>
+ <div class="nav-subitem" data-hunt-path="/system/mcp/" data-hunt-admin data-label="MCP" role="menuitem">MCP</div>
+ </div>
+ <div class="nav-group-head nav-subhead" id="hunt-group-guardrails" aria-expanded="false"><span>Guardrails</span><span class="nav-badge" id="hunt-guardrails-badge" hidden></span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
+ <div class="nav-subitems" role="menu" aria-label="Guardrails">
+ <div class="nav-subitem" data-hunt-path="/system/intercept/rules/" data-label="Interception Rules" role="menuitem">Interception Rules</div>
+ <div class="nav-subitem" data-hunt-path="/system/intercept/assets/" data-label="Asset Interception" role="menuitem">Asset Interception</div>
+ <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approval Records" role="menuitem">Approval Records<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
+ </div>
+ <div class="nav-group-head nav-subhead" id="hunt-group-administration" data-hunt-admin aria-expanded="false"><span>Administration</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
+ <div class="nav-subitems" role="menu" aria-label="Administration">
+ <div class="nav-subitem" data-hunt-path="/system/notify/" data-hunt-admin data-label="Notifications" role="menuitem">Notifications</div>
+ <div class="nav-subitem" data-hunt-path="/system/chat-bridge/" data-hunt-admin data-label="Chat bot" role="menuitem">Chat bot</div>
+ <div class="nav-subitem" data-hunt-path="/system/logs/" data-hunt-admin data-label="Logs" role="menuitem">Logs</div>
+ <div class="nav-subitem" data-hunt-path="/system/settings/" data-hunt-admin data-label="System Settings" role="menuitem">System Settings</div>
+ </div>
  </div>
  </div>
 
@@ -260,10 +279,7 @@
  <button id="theme-toggle-btn" class="btn btn-ghost" title="Toggle light/dark mode"
  style="font-size:14px;padding:4px 10px;margin-right:8px" onclick="window.toggleTheme()">Theme</button>
  <span class="topbar-time" id="topbar-time"></span>
- <button class="refresh-btn" id="refresh-btn">
- <span></span>
- <span>Refresh</span>
- </button>
+ <button class="refresh-btn" id="refresh-btn">Refresh</button>
  </div>
  </header>
 
@@ -285,7 +301,6 @@
  <div class="stat-card" data-accent="cyan">
  <div class="stat-header">
  <div class="stat-label">Domains</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-domains">—</div>
  <div class="stat-footer">Tracked root domains</div>
@@ -294,7 +309,6 @@
  <div class="stat-card" data-accent="purple">
  <div class="stat-header">
  <div class="stat-label">Subdomains</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-subdomains">—</div>
  <div class="stat-footer" id="stat-live-footer">Live: <span id="stat-live">—</span></div>
@@ -303,7 +317,6 @@
  <div class="stat-card" data-accent="emerald">
  <div class="stat-header">
  <div class="stat-label">Active Scans</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-active">—</div>
  <div class="stat-footer">Completed: <span id="stat-completed">—</span></div>
@@ -312,7 +325,6 @@
  <div class="stat-card" data-accent="amber" id="stat-card-monitors">
  <div class="stat-header">
  <div class="stat-label">Monitors</div>
- <div class="stat-icon"></div>
  </div>
  <div class="stat-value" id="stat-monitors">—</div>
  <div class="stat-footer">URL &amp; subdomain</div>
@@ -332,7 +344,6 @@
  <div class="card" id="overview-running-scans" style="display:none">
  <div class="card-header">
  <div class="card-title">
- <span class="card-title-icon"></span>
  Running now
  </div>
  </div>
@@ -343,7 +354,6 @@
  <div class="card" id="recent-changes-card">
  <div class="card-header">
  <div class="card-title">
- <span class="card-title-icon"></span>
  Recent Monitor Changes
  </div>
  </div>
@@ -408,15 +418,12 @@
  <div class="scan-detail-desc" id="scan-detail-desc" hidden></div>
  </div>
  <div class="view-head-actions">
- <!-- Five of these were tinted a different colour inline, so the row read as
-      five unrelated priorities. Colour is reserved for the destructive one;
-      Send to Findings is the action worth leading with. -->
+ <!-- Colour is reserved for the destructive one. -->
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-edit-btn" style="display:none" title="Edit title and description">Edit</button>
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-export-csv-btn">Export CSV</button>
  <button type="button" class="scan-control-btn-r2" id="scan-detail-r2-btn" style="display:none;min-width:108px">Browse R2</button>
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-rescan-btn" style="display:none" onclick="document.getElementById('scan-detail-rescan-btn')._rescan && document.getElementById('scan-detail-rescan-btn')._rescan()">Rescan</button>
  <button type="button" class="btn btn-ghost btn-sm is-danger" id="scan-detail-delete-btn">Delete</button>
- <button type="button" class="btn btn-primary btn-sm" id="scan-detail-triage-btn" style="display:none" title="Record this scan's vulnerability hits in Findings and have the AI review them">Send to Findings</button>
  </div>
  </div><!-- /view-header -->
  <div id="scan-detail-container">
@@ -507,9 +514,9 @@
  </div>
 
  <!-- Chaos subdomain lookup (ProjectDiscovery dataset) -->
- <div class="card" id="targets-chaos-card" style="margin-bottom:24px;">
+ <div class="card" id="targets-chaos-card" style="margin-bottom:24px;padding:16px 20px;">
  <div class="card-title">
- <span class="card-title-icon"></span><span>Chaos Subdomains</span>
+ <span>Chaos Subdomains</span>
  <span id="targets-chaos-status" style="font-size:11px;font-weight:400;margin-left:10px;"></span>
  </div>
  <div style="font-size:12px;color:var(--text-muted);margin:6px 0 12px;">
@@ -530,8 +537,8 @@
  <div id="targets-platforms-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-bottom:28px;"></div>
 
  <!-- Fetch Controls -->
- <div class="card" id="targets-fetch-card" style="margin-bottom:20px;display:none;">
- <div class="card-title"><span class="card-title-icon"></span><span id="targets-fetch-card-title">Fetch Options</span></div>
+ <div class="card" id="targets-fetch-card" style="margin-bottom:20px;padding:16px 20px;display:none;">
+ <div class="card-title"><span id="targets-fetch-card-title">Fetch Options</span></div>
  <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding-top:8px;">
  <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);">
  <input type="checkbox" id="targets-bbp-only"> BBP Only
@@ -555,9 +562,9 @@
  </div>
 
  <!-- Results -->
- <div class="card" id="targets-results-card" style="display:none;">
+ <div class="card" id="targets-results-card" style="padding:16px 20px;display:none;">
  <div class="card-title" style="justify-content:space-between;">
- <span><span class="card-title-icon"></span><span id="targets-result-header">Results</span></span>
+ <span id="targets-result-header">Results</span>
  <div style="display:flex;gap:8px;">
  <input type="text" id="targets-filter-input" placeholder="Filter domains…" oninput="targetsApplyFilter()"
  style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:6px 12px;color:var(--text-primary);font-size:13px;width:220px;">
@@ -750,72 +757,35 @@
  </div>
  </div><!-- /view-cve-radar -->
 
- <!-- VIEW: Findings pipeline -->
+ <!-- VIEW: Findings (pages/findings.js) -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-findings">
  <div id="fx-root">
- <!-- The one page that had a header of its own (.tri-head). It now uses the
-      shared .view-header, so it lines up with every other view, and the four
-      equal-weight buttons became one primary plus three ghosts. -->
- <div class="view-header">
- <div class="view-head-main">
- <h1 class="view-title">Findings</h1>
- <div class="view-subtitle">Every finding the scans and the AI review turned up, from first sighting to submitted report</div>
- <div class="tri-statusline"><span class="tri-status" id="fx-status"></span><span class="tri-lastrun" id="fx-lastrun"></span></div>
- </div>
- <div class="view-head-actions">
- <button type="button" class="btn btn-ghost btn-sm" id="fx-refresh-btn">Refresh</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-import-btn">Import scan</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-sync-reports-btn" title="Pull submitted reports from HackerOne, YesWeHack and other configured platform accounts">Sync reports</button>
- <button type="button" class="btn btn-ghost btn-sm" id="findings-bulk-btn" title="Paste a batch of write-ups — program, links and report body included">Bulk add</button>
- <button type="button" class="btn btn-primary btn-sm" id="findings-add-btn">Add finding</button>
- </div>
- </div>
- <div class="fx-stagebar" id="fx-kpis" role="group" aria-label="Filter by stage" aria-live="polite" title="Every finding has one stage — the same label shows in its row. Click a stage to filter."></div>
- <div class="filter-bar fx-toolbar">
- <div class="fx-filters">
- <input class="search-input" id="fx-search" placeholder="Search anything…" aria-label="Search findings" title="Matches any field: title, host, program, notes, scan id, the AI&#39;s reason, the drafted report. Several words must all appear, each one anywhere." autocomplete="off" />
- <input id="fx-target-filter" class="fx-program-search" type="search" list="fx-target-list" placeholder="Target…" aria-label="Filter by target domain" title="One target and every subdomain under it" autocomplete="off" spellcheck="false">
- <datalist id="fx-target-list"></datalist>
- <select id="fx-severity-filter" aria-label="Severity">
+ <div class="view-header"><h1 class="view-title">Findings</h1></div>
+ <div class="eg-views" id="fx-tabs" role="group" aria-label="Show"></div>
+ <div class="eg-toolbar" id="fx-bar">
+ <input type="search" id="fx-search" placeholder="Search" aria-label="Search findings" autocomplete="off" spellcheck="false">
+ <select id="fx-severity" aria-label="Severity">
  <option value="">Any severity</option><option value="critical">Critical</option><option value="high">High</option>
  <option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option>
  </select>
- <select id="fx-module-filter" aria-label="Source module">
- <option value="">All sources</option><option value="race">CVE race passes</option><option value="nuclei">Nuclei</option><option value="zerodays">Zerodays</option>
- <option value="misconfig">Misconfig</option><option value="dns-takeover">DNS takeover</option><option value="exposure">Secrets / exposure</option>
- <option value="dalfox">Dalfox XSS</option><option value="sqlmap">SQLMap</option><option value="depconf">Dependency confusion</option>
- <option value="buckets">Buckets</option><option value="firebase">Firebase</option><option value="mcp-server">MCP servers</option>
- <option value="backup">Backups</option><option value="aem">AEM</option><option value="php2shell">php2shell (CVE-2026-109618/19)</option>
-<option value="platform-report">Platform reports</option>
- </select>
- <input id="fx-program-filter" class="fx-program-search" type="search" list="fx-program-list" placeholder="Program…" aria-label="Search programs" title="Search programs" autocomplete="off" spellcheck="false">
- <datalist id="fx-program-list"></datalist>
- <select id="fx-platform-filter" aria-label="Platform"><option value="">All platforms</option></select>
- <select id="fx-report-filter" aria-label="Report link"><option value="">Report link: any</option><option value="1">Has report link</option><option value="0">No report link</option></select>
- <button type="button" class="tri-chip fx-closed-toggle" id="fx-closed-toggle" data-on="0" aria-pressed="false" hidden>Show closed</button>
- <span class="fx-scanchip" id="fx-scan-chip" hidden>Scan <b></b> <button type="button" class="tri-link" data-fx-scanclear aria-label="Show all scans">×</button></span>
+ <select id="fx-program" aria-label="Program"><option value="">All programs</option></select>
+ <button type="button" class="tri-chip" id="fx-scope" data-fx="unscope" hidden></button>
+ <span class="eg-spacer"></span>
+ <button type="button" class="btn btn-primary btn-sm" data-fx="add">Add finding</button>
+ <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm" aria-label="More"><svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></summary>
+ <div class="eg-menu">
+ <button type="button" class="eg-menu-item" data-fx="import">Import scan</button>
+ <button type="button" class="eg-menu-item" data-fx="sync">Sync reports</button>
+ <button type="button" class="eg-menu-item" data-fx="bulk">Bulk add</button>
+ </div></details>
  </div>
- <div class="fx-grid-controls">
- <select id="fx-group" aria-label="Group by" title="Group the rows by a field, Notion-style">
- <option value="">No grouping</option><option value="stage">Group: Label</option><option value="severity">Group: Severity</option>
- <option value="status">Group: Status</option><option value="program">Group: Program</option><option value="owner">Group: Owner</option>
- </select>
- <select id="fx-sort" aria-label="Sort by" title="Sort the loaded rows">
- <option value="seen_desc">Newest first</option><option value="seen_asc">Oldest first</option>
- <option value="sev_desc">Severity ↓</option><option value="sev_asc">Severity ↑</option>
- <option value="title_asc">Title A–Z</option><option value="program_asc">Program A–Z</option><option value="owner_asc">Owner A–Z</option>
- </select>
- <select id="fx-view" aria-label="Saved view" title="Saved views (filters + grouping + sort)"><option value="">View: default</option></select>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-view-save" title="Save the current filters, grouping and sort as a named view">Save view</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-view-del" title="Delete the selected saved view" style="display:none">Delete view</button>
- <button type="button" class="btn btn-ghost btn-sm" id="fx-export-csv" title="Export the current filtered findings as CSV"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export CSV</button>
+ <div class="eg-toolbar" id="fx-picked" hidden></div>
+ <div id="fx-results"><div class="empty-state"><div class="empty-title"><span class="t-shimmer" data-text="Loading…">Loading…</span></div></div></div>
+ <div class="fx-pager" id="fx-pager" hidden></div>
  </div>
- </div>
- <div class="fx-pager fx-pager-top" id="fx-pager-top"></div>
- <div id="fx-results"><div class="empty-state"><div class="empty-title">Loading findings…</div></div></div>
- <div class="fx-pager" id="fx-pager"></div>
- </div>
+ <div id="fx-layer"></div>
+ <datalist id="fx-programs"></datalist>
  </div><!-- /view-findings -->
 
 
@@ -859,12 +829,6 @@
  </div><!-- /view-ports -->
 
 
-
-
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: AI Triage -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
 
 
 
@@ -938,7 +902,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-url" data-acc="url">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>URL Monitor Targets</span>
+ <span class="card-title">URL Monitor Targets</span>
  <span class="acc-chip" id="monitor-url-chip">—</span>
  </button>
  </div>
@@ -1004,7 +968,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-sub" data-acc="sub">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Subdomain Monitor Targets</span>
+ <span class="card-title">Subdomain Monitor Targets</span>
  <span class="acc-chip" id="monitor-sub-chip">—</span>
  </button>
  </div>
@@ -1055,7 +1019,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-ports" data-acc="ports">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Port Monitor</span>
+ <span class="card-title">Port Monitor</span>
  <span class="acc-chip" id="monitor-ports-chip">—</span>
  </button>
  </div>
@@ -1110,7 +1074,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-hunter" data-acc="hunter">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Hunter Monitor</span>
+ <span class="card-title">Hunter Monitor</span>
  <span class="acc-chip" id="monitor-hunter-chip">—</span>
  </button>
  </div>
@@ -1151,7 +1115,7 @@
  <div class="card-header">
  <button class="acc-toggle" type="button" aria-expanded="true" aria-controls="acc-panel-changes" data-acc="changes">
  <svg class="acc-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- <span class="card-title"><span class="card-title-icon"></span>Change History</span>
+ <span class="card-title">Change History</span>
  <span class="acc-chip" id="monitor-changes-chip">—</span>
  </button>
  <button type="button" class="btn btn-ghost" id="monitor-clear-history-btn" style="font-size:12px;padding:6px 12px" onclick="clearMonitorChangeHistory()">Clear history</button>
@@ -1172,7 +1136,7 @@
  <div class="view" id="view-r2">
 
  <div class="view-header">
- <h1 class="view-title">R2 Storage</h1>
+ <h1 class="view-title">R2 Browser</h1>
  <div class="view-subtitle">
  Browse Cloudflare R2 bucket:
  <span id="r2-path" style="font-family:'JetBrains Mono',monospace;color:var(--accent-cyan)">/</span>
@@ -1271,6 +1235,7 @@
 
  <!-- VIEW: Hunt engine pages. The frame is made on first use (pages/hunt-engine.js). -->
  <div class="view" id="view-hunt-engine">
+ <div class="hunt-models" id="hunt-models" role="status" hidden></div>
  <div class="hunt-state" id="hunt-state" role="status" aria-live="polite" hidden></div>
  </div>
 
@@ -1329,9 +1294,6 @@
  <div class="view" id="view-announcements">
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
  </div><!-- /view-announcements -->
- <div class="view" id="view-leaked-keys">
- <div class="empty-state"><div class="empty-title">Loading…</div></div>
- </div><!-- /view-leaked-keys -->
 
  </div><!-- /content -->
  </div><!-- /main -->
@@ -1522,7 +1484,6 @@
 <script defer src="/ui/pages/coverage.js"></script>
 <script defer src="/ui/pages/blind-xss.js"></script>
 <script defer src="/ui/pages/announcements.js"></script>
-<script defer src="/ui/pages/leaked-keys.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>
 <script defer src="/ui/pages/scan-detail-manifest.js"></script>
 <script defer src="/ui/pages/scan-detail-assets.js"></script>

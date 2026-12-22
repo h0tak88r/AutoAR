@@ -91,10 +91,10 @@ func (s TargetScope) ref() (db.TargetScopeRef, error) {
 	return ref, nil
 }
 
-// turbo returns the live Turbo flag of a task scope, and nil for a scope that
-// has no Turbo mode: a conversation, or a task scope built without the flag.
+// turbo returns the live Turbo flag of a task or conversation scope, and nil
+// when the scope names neither or carries no Turbo getter.
 func (s TargetScope) turbo() func() bool {
-	if s.TaskID == "" {
+	if s.TaskID == "" && s.ConversationID <= 0 {
 		return nil
 	}
 	return s.Turbo
@@ -218,6 +218,9 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	// decision a click takes. A request it does not decide (a merged human-only
 	// ask, or the mode switched off in between) is waited on as usual.
 	turbo := scope.turbo()
+	if i.scopeGuarded() {
+		turbo = nil // the scope guard opens a host only when a person approved it
+	}
 	turboOn := turbo != nil && turbo()
 	if turboOn {
 		for _, w := range waiters {
@@ -248,7 +251,6 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		}
 		return blocked(waiters[0], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 	}
-	releaseForWait(ctx)
 	bound := time.NewTimer(scope.WaitBound)
 	defer bound.Stop()
 
@@ -489,6 +491,21 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 			return waitCancelled
 		}
 	}
+}
+
+// AwaitTargetRequest waits up to the wait bound of scope for the decision on the open
+// request id, for a call that was refused elsewhere and left it open. It returns
+// "allowed" or "denied", or "" while nobody has decided.
+func (i *Interceptor) AwaitTargetRequest(ctx context.Context, scope TargetScope, id int64) string {
+	bound := time.NewTimer(scope.WaitBound)
+	defer bound.Stop()
+	switch st := i.awaitTarget(ctx, id, bound.C, nil, scope.Enabled, nil); st {
+	case "allowed":
+		return st
+	case waitElapsed, waitCancelled:
+		return ""
+	}
+	return "denied"
 }
 
 // settleMerged closes a merged row on behalf of its creating call, which is

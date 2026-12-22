@@ -23,11 +23,13 @@ func fitArguments(schema map[string]any, input []byte) []byte {
 	if len(schema) == 0 || dec.Decode(&v) != nil || dec.More() {
 		return input
 	}
+	// Schemas are Go values of many types. Into a new map: other calls read this one now.
+	var plain map[string]any
 	raw, err := json.Marshal(schema)
-	if err != nil || json.Unmarshal(raw, &schema) != nil { // schemas are Go values of many types
+	if err != nil || json.Unmarshal(raw, &plain) != nil {
 		return input
 	}
-	v, changed := fit(schema, v)
+	v, changed := fit(plain, v)
 	if !changed {
 		return input
 	}

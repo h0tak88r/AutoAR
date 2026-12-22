@@ -34,6 +34,9 @@ const (
 	tokenModeDB   = "db"
 	tokenModeEnv  = "env"
 	tokenModeOpen = "open"
+	// tokenModeProgram: a signed-in user made it for another program (apiAuthToken).
+	// It signs in like the user but makes no further token, so it does run out.
+	tokenModeProgram = "program"
 
 	roleAdmin  = "admin"
 	roleViewer = "viewer" // legacy value only; resolved to roleMember below
@@ -350,13 +353,13 @@ func verifyLocalJWT(raw string) error {
 
 // verifyLocalJWTClaims validates the signature (HS256 only), expiry and issuer,
 // then resolves the subject and role for the request context:
-//   - DB-users mode: the token must come from a login ("db"/"env" mode), the user
-//     must exist and be enabled, and iat must not precede the user's persisted
+//   - DB-users mode: the token must come from a login ("db"/"env"/"program" mode), the
+//     user must exist and be enabled, and iat must not precede the user's persisted
 //     revocation cutoff. The role is read authoritatively from the users table,
 //     so a role change or disable takes effect on the very next request.
 //   - Users table unreadable: rejected (fail closed).
-//   - Legacy env-only mode: an "env" token whose subject equals DASHBOARD_USER
-//     and that was not revoked by a logout; role "admin".
+//   - Legacy env-only mode: an "env" or "program" token whose subject equals
+//     DASHBOARD_USER and that was not revoked by a logout; role "admin".
 //
 // When no auth is configured the caller uses the passthrough and never invokes
 // this.
@@ -381,7 +384,7 @@ func verifyLocalJWTClaims(raw string) (sub, role string, err error) {
 	}
 
 	if usersExist() {
-		if mode != tokenModeDB && mode != tokenModeEnv {
+		if mode != tokenModeDB && mode != tokenModeEnv && mode != tokenModeProgram {
 			return "", "", fmt.Errorf("token was not issued by a login")
 		}
 		u, e := db.GetUserByUsername(sub)
@@ -400,7 +403,7 @@ func verifyLocalJWTClaims(raw string) (sub, role string, err error) {
 		return "", "", fmt.Errorf("user database unavailable")
 	}
 	if localAuthEnabled() {
-		if mode != tokenModeEnv {
+		if mode != tokenModeEnv && mode != tokenModeProgram {
 			return "", "", fmt.Errorf("token was not issued by a login")
 		}
 		if sub != strings.TrimSpace(os.Getenv("DASHBOARD_USER")) {
@@ -412,6 +415,13 @@ func verifyLocalJWTClaims(raw string) (sub, role string, err error) {
 		return sub, roleAdmin, nil
 	}
 	return sub, role, nil
+}
+
+// madeForProgram reports whether the verified token raw is one of apiAuthToken.
+func madeForProgram(raw string) bool {
+	claims := jwt.MapClaims{}
+	_, _, _ = jwt.NewParser().ParseUnverified(raw, claims)
+	return claims["m"] == tokenModeProgram
 }
 
 // ── Login brute-force lockout (keyed by username + client IP) ────────────────
@@ -640,21 +650,12 @@ func apiLocalAuthLogin(c *gin.Context) {
 
 // redactTokenInPath replaces the value of a `token=` query parameter with
 // "REDACTED" so session JWTs passed via query string don't appear in access logs.
-// The same goes for a search among the leaked keys: it can be a pasted key.
 func redactTokenInPath(path string) string {
-	path = redactQueryValue(path, "token=")
-	if strings.HasPrefix(path, "/api/found-secrets?") {
-		path = redactQueryValue(path, "q=")
-	}
-	return path
-}
-
-func redactQueryValue(path, param string) string {
-	i := strings.Index(path, param)
+	i := strings.Index(path, "token=")
 	if i < 0 {
 		return path
 	}
-	start := i + len(param)
+	start := i + len("token=")
 	end := start
 	for end < len(path) && path[end] != '&' {
 		end++

@@ -39,11 +39,11 @@ func TestProgramAccountsCardSplitsHoldersFromTheRest(t *testing.T) {
 	invalidateProgramAccountsCache()
 
 	seedAccount(t, "ywh", "0x88", "msdslm88@example.com", true)
-	seedAccount(t, "ywh", "Samii", "kloda758@example.com", true)
+	seedAccount(t, "ywh", "Samii", "second@example.com", true)
 	seedAccount(t, "ywh", "Retired", "old@example.com", false)
-	seedProgramsCache(t, ProgramSummary{Platform: "ywh", Handle: "zivver-bug-bounty-program", Sources: []string{"0x88", "Samii"}})
+	seedProgramsCache(t, ProgramSummary{Platform: "ywh", Handle: "acme-bug-bounty-program", Sources: []string{"0x88", "Samii"}})
 
-	card := buildProgramAccountsCard("ywh", "zivver-bug-bounty-program", nil)
+	card := buildProgramAccountsCard("ywh", "acme-bug-bounty-program", nil)
 	if card.Source != "programs" {
 		t.Errorf("source = %q, want programs", card.Source)
 	}
@@ -207,31 +207,30 @@ func TestSaveProgramVisibilityTouchesOnlyItsOwnKey(t *testing.T) {
 	}
 }
 
-// The chip on the row must agree with the card behind it. Before this the row
-// read only the catalog-sync blob, so every finding showed a dead "?" account chip until a full
-// sync had completed even though the Programs page already knew the answer.
+// The accounts of a finding agree with what `programs action=accounts` says: a program
+// the catalog sync has not listed yet is known from the Programs page.
 func TestFindingRowsShowAccountsFromTheProgramsCache(t *testing.T) {
 	setupCredsTestDB(t)
 	invalidateProgramAccountsCache()
 
 	seedProgramsCache(t, ProgramSummary{
-		Platform: "ywh", Handle: "zivver-bug-bounty-program",
-		URL: "https://yeswehack.com/programs/zivver-bug-bounty-program", Sources: []string{"0x88", "Samii"},
+		Platform: "ywh", Handle: "acme-bug-bounty-program",
+		URL: "https://yeswehack.com/programs/acme-bug-bounty-program", Sources: []string{"0x88", "Samii"},
 	})
 	invalidateProgramAccountsCache()
 
-	f := &db.Finding{Title: "t", Host: "app.zivver.com", Platform: "ywh", Program: "zivver-bug-bounty-program"}
+	f := &db.Finding{Title: "t", Host: "app.example.com", Platform: "ywh", Program: "acme-bug-bounty-program"}
 	attachProgramURLs(f)
 	if len(f.ProgramAccounts) != 2 {
 		t.Fatalf("program_accounts = %v, want the two accounts the Programs cache recorded", f.ProgramAccounts)
 	}
 	// The catalog blob still wins when it has an answer — it is the one a sync
 	// wrote per account, and a live check writes there too.
-	if err := bbcatalog.SaveProgramVisibility("ywh", "zivver-bug-bounty-program", []string{"0x88"}); err != nil {
+	if err := bbcatalog.SaveProgramVisibility("ywh", "acme-bug-bounty-program", []string{"0x88"}); err != nil {
 		t.Fatalf("SaveProgramVisibility: %v", err)
 	}
 	invalidateProgramAccountsCache()
-	g := &db.Finding{Title: "t", Host: "app.zivver.com", Platform: "ywh", Program: "zivver-bug-bounty-program"}
+	g := &db.Finding{Title: "t", Host: "app.example.com", Platform: "ywh", Program: "acme-bug-bounty-program"}
 	attachProgramURLs(g)
 	if len(g.ProgramAccounts) != 1 || g.ProgramAccounts[0] != "0x88" {
 		t.Errorf("program_accounts = %v, want the catalog blob's single label", g.ProgramAccounts)

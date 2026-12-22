@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	urlpkg "net/url"
+	"regexp"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -32,6 +33,7 @@ type addProgramInput struct {
 	OutOfScope   []string
 	FindingID    int64
 	OffersBounty bool
+	Member       bool // is told nothing of the findings of private scans
 }
 
 // normalizeScopeEntry reduces a scope line as a program writes it — a URL, a
@@ -44,9 +46,10 @@ type addProgramInput struct {
 // which is the kind of mistake that gets a report closed as out of scope.
 func normalizeScopeEntry(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
-	wild := strings.Contains(s, "*.")
-	// NormalizeCatalogHost rejects anything still carrying a '*'.
-	h := db.NormalizeCatalogHost(strings.ReplaceAll(s, "*.", ""))
+	wild := scopeEntryWild.MatchString(s)
+	// NormalizeCatalogHost rejects anything still carrying a '*'. The catalog has no
+	// form for "api-*.acme.com": without the star it would be another domain.
+	h := db.NormalizeCatalogHost(scopeEntryWild.ReplaceAllString(s, "$1"))
 	if h == "" {
 		return ""
 	}
@@ -56,6 +59,8 @@ func normalizeScopeEntry(raw string) string {
 	return h
 }
 
+var scopeEntryWild = regexp.MustCompile(`^([a-z]+://)?(?:\*\.)+`)
+
 // scopeBase is the domain a scope entry concerns, wildcard or not — what to
 // look for findings under.
 func scopeBase(entry string) string { return strings.TrimPrefix(entry, "*.") }
@@ -63,7 +68,7 @@ func scopeBase(entry string) string { return strings.TrimPrefix(entry, "*.") }
 func mcpAddProgram(in addProgramInput) map[string]any {
 	handle := strings.TrimSpace(in.Handle)
 	platform := strings.ToLower(strings.TrimSpace(in.Platform))
-	// "h1 acme" is the label form the dashboard, triage and list_findings use.
+	// "h1 acme" is the label form the dashboard and list_findings use.
 	if strings.Contains(handle, " ") {
 		if pl, pr := db.ProgramOf(handle); pl != "other" && pr != "" {
 			handle = pr
@@ -162,7 +167,7 @@ func mcpAddProgram(in addProgramInput) map[string]any {
 	// program just added stays invisible for that long.
 	invalidateHostProgramCache()
 
-	linked, hosts := relinkFindingsForScope(inScopeEntries)
+	linked, hosts := relinkFindingsForScope(inScopeEntries, in.Member)
 
 	total, _ := db.CatalogDomainsOf(id)
 	action := "created"
@@ -209,8 +214,9 @@ func mcpAddProgram(in addProgramInput) map[string]any {
 
 // relinkFindingsForScope fills in the program of findings that have none and
 // sit under one of the scope entries just added. Only findings with no program
-// are touched — db.SetFindingProgram will not overwrite one set by hand.
-func relinkFindingsForScope(entries []string) (int, []string) {
+// are touched — db.SetFindingProgram will not overwrite one set by hand. For a
+// member, a finding of a private scan is linked too but neither counted nor named.
+func relinkFindingsForScope(entries []string, member bool) (int, []string) {
 	done := map[int64]bool{}
 	hosts := map[string]bool{}
 	linked := 0
@@ -229,7 +235,7 @@ func relinkFindingsForScope(entries []string) (int, []string) {
 			if hp.Match == "" || hp.Program == "" {
 				continue
 			}
-			if db.SetFindingProgram(g.ID, hp.Platform, hp.Program, hp.Match) == nil {
+			if db.SetFindingProgram(g.ID, hp.Platform, hp.Program, hp.Match) == nil && !(member && db.FindingIsPrivate(g.ID)) {
 				linked++
 				hosts[g.Host] = true
 			}

@@ -5,7 +5,7 @@
  * platform last described it. The server re-reads the platforms every 15
  * minutes (POST /api/submissions/sync runs it now). A Notion-style database:
  * views (Table, Board, By program, By platform), search and filters, sortable
- * columns. Members get the rows without bounty amounts (show_bounty false).
+ * columns. Bounty amounts stay on the Money page.
  */
 (() => {
   'use strict';
@@ -62,11 +62,6 @@
   const activity = (r) => Math.max(num(r.last_activity_at), num(r.status_changed_at), num(r.submitted_at));
   const statusKey = (r) => (STATUS[r.status] ? r.status : 'submitted');
   const boardKey = (r) => (BOARD.find((b) => b[2].includes(r.status || '')) || BOARD[0])[0];
-  function money(amount, cur) {
-    const n = num(amount);
-    const c = /^[A-Z]{3}$/.test(String(cur || '')) ? cur : 'USD';
-    try { return n.toLocaleString('en-US', { style: 'currency', currency: c, maximumFractionDigits: n % 1 ? 2 : 0 }); } catch (_) { return `${n} ${c}`; }
-  }
 
   function sevKey(r) {
     const s = String(r.severity || '').trim();
@@ -100,7 +95,7 @@
     })();
     return st.loading;
   }
-  // count is what the Findings stage bar shows on its Submissions chip.
+  // count is what the Submissions tab of the Findings page shows.
   async function count() {
     try { await fetchData(); } catch (_) { return 0; }
     return ((st.data && st.data.items) || []).length;
@@ -126,7 +121,6 @@
     program: (r) => String(r.program || r.program_handle || '').toLowerCase(),
     status: (r) => BOARD.findIndex((b) => b[0] === boardKey(r)),
     severity: (r) => ['critical', 'high', 'medium', 'low', 'info', ''].indexOf(sevKey(r)) * -1,
-    bounty: (r) => num(r.bounty),
     submitted: (r) => num(r.submitted_at),
     activity,
   };
@@ -139,24 +133,17 @@
   }
 
   // ── render ──────────────────────────────────────────────────────────────
-  function statsHTML(items, showBounty) {
+  function statsHTML(items) {
     const by = (keys) => items.filter((r) => keys.includes(r.status || '')).length;
     const action = items.filter((r) => r.needs_action || r.status === 'needs_info').length;
-    const earned = {};
-    for (const r of items) if (num(r.bounty) > 0) earned[r.currency || 'USD'] = (earned[r.currency || 'USD'] || 0) + num(r.bounty);
     const pill = (label, value, cls, filter) => `<button type="button" class="tk-stat sb-stat ${cls || ''}${st.status === filter ? ' on' : ''}" data-sb-stat="${filter}"><span class="tk-stat-value">${value}</span><span class="tk-stat-label">${label}</span></button>`;
-    const out = [
+    return [
       pill('Open', by(['submitted', 'needs_info', 'triaged', '']), 'tk-stat-progress', 'open'),
       pill('Your move', action, action ? 'tk-stat-warn' : '', 'action'),
       pill('Triaged', by(['triaged']), '', 'triaged'),
       pill('Resolved', by(['resolved', 'paid']), 'tk-stat-done', 'resolved'),
       pill('Closed', by(['duplicate', 'informative', 'na']), '', 'closed'),
-    ];
-    if (showBounty) {
-      const text = Object.entries(earned).map(([c, v]) => money(v, c)).join(' + ') || money(0, 'USD');
-      out.push(`<div class="tk-stat tk-stat-good sb-earned"><span class="tk-stat-value">${esc(text)}</span><span class="tk-stat-label">Bounties on these reports</span></div>`);
-    }
-    return out.join('');
+    ].join('');
   }
 
   function syncLineHTML(d) {
@@ -173,10 +160,10 @@
 
   function toolbarHTML(shown, total) {
     const opt = (v, l, cur) => `<option value="${v}"${cur === v ? ' selected' : ''}>${esc(l)}</option>`;
-    return `<div class="eg-toolbar sb-toolbar">
-      <input type="search" class="form-control premium-input sb-search" data-sb-q placeholder="Search reports, programs, weaknesses" aria-label="Search submissions" value="${esc(st.q)}">
-      <select class="form-control premium-input" data-sb-platform aria-label="Platform">${opt('', 'All platforms', st.platform)}${Object.keys(PLATFORM).map((k) => opt(k, PLATFORM[k], st.platform)).join('')}</select>
-      <select class="form-control premium-input" data-sb-status aria-label="Status">${opt('', 'Any status', st.status)}${opt('open', 'Open', st.status)}${opt('action', 'Your move', st.status)}${BOARD.map((b) => opt(b[0], b[1], st.status)).join('')}</select>
+    return `<div class="eg-toolbar">
+      <input type="search" data-sb-q placeholder="Search" aria-label="Search submissions" value="${esc(st.q)}">
+      <select data-sb-platform aria-label="Platform">${opt('', 'All platforms', st.platform)}${Object.keys(PLATFORM).map((k) => opt(k, PLATFORM[k], st.platform)).join('')}</select>
+      <select data-sb-status aria-label="Status">${opt('', 'Any status', st.status)}${opt('open', 'Open', st.status)}${opt('action', 'Your move', st.status)}${BOARD.map((b) => opt(b[0], b[1], st.status)).join('')}</select>
       <span class="eg-spacer"></span><span class="eg-count" data-sb-count>${shown} of ${total}</span>
     </div>`;
   }
@@ -186,11 +173,10 @@
       <span class="eg-title">${esc(r.title || '(untitled)')}</span>${actionTag(r)}${movedTag(r)}<span class="eg-openhint" aria-hidden="true">${icon('external', 11)} Open</span></a>`;
   }
 
-  function tableHTML(rows, show, group) {
+  function tableHTML(rows, group) {
     const cols = [
       ['title', 'Report', '360px'], ['platform', 'Platform', '86px'], ['program', 'Program', '190px'],
       ['status', 'Status', '128px'], ['severity', 'Severity', '96px'],
-      ...(show ? [['bounty', 'Bounty', '104px']] : []),
       ['submitted', 'Submitted', '104px'], ['activity', 'Last activity', '112px'],
     ];
     const head = cols.map(([k, l], i) => `<th scope="col" class="eg-th${i === 0 ? ' eg-namecell' : ''}" aria-sort="${st.sort === k ? (st.dir < 0 ? 'descending' : 'ascending') : 'none'}"><button type="button" data-sb-sort="${k}">${esc(l)}${st.sort === k ? `<span class="eg-sortmark">${st.dir < 0 ? '↓' : '↑'}</span>` : ''}</button></th>`).join('');
@@ -200,7 +186,6 @@
       <td class="eg-td" title="${esc(r.program || r.program_handle || '')}">${r.program || r.program_handle ? esc(r.program || r.program_handle) : '<span class="sb-muted">—</span>'}</td>
       <td class="eg-td">${statusChip(r)}</td>
       <td class="eg-td">${sevPill(r)}</td>
-      ${show ? `<td class="eg-td eg-num">${num(r.bounty) > 0 ? esc(money(r.bounty, r.currency)) : '<span class="sb-muted">—</span>'}</td>` : ''}
       <td class="eg-td"><span class="eg-when" title="${esc(fullTime(r.submitted_at))}">${esc(r.submitted_at ? relTime(r.submitted_at) : '—')}</span></td>
       <td class="eg-td"><span class="eg-when" title="${esc(fullTime(activity(r)))}">${esc(relTime(activity(r)))}</span></td>
     </tr>`;
@@ -212,10 +197,8 @@
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k).push(r);
       }
-      body = [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([k, rs]) => {
-        const paid = show ? rs.reduce((s, r) => s + num(r.bounty), 0) : 0;
-        return `<tr class="eg-grp"><th colspan="${cols.length}" scope="rowgroup"><span>${esc(k)}</span><span class="eg-grp-n">${rs.length}</span>${paid > 0 ? `<span class="eg-grp-meta sb-grp-paid">${esc(money(paid, rs.find((r) => r.currency)?.currency))}</span>` : ''}</th></tr>${rs.map(row).join('')}`;
-      }).join('');
+      body = [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+        .map(([k, rs]) => `<tr class="eg-grp"><th colspan="${cols.length}" scope="rowgroup"><span>${esc(k)}</span><span class="eg-grp-n">${rs.length}</span></th></tr>${rs.map(row).join('')}`).join('');
     } else {
       body = rows.map(row).join('');
     }
@@ -225,14 +208,14 @@
       <thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
-  function boardHTML(rows, show) {
+  function boardHTML(rows) {
     const cols = BOARD.map(([key, label]) => {
       const rs = rows.filter((r) => boardKey(r) === key);
       const tone = { submitted: 'not_started', needs_info: 'on_hold', triaged: 'in_progress', resolved: 'done', closed: 'closed' }[key];
       const cards = rs.map((r) => `<li class="eg-bcard sb-bcard"><a class="eg-bcard-open" href="${esc(r.url || '#')}" target="_blank" rel="noopener noreferrer">
           <span class="eg-title sb-btitle">${esc(r.title || '(untitled)')}</span>
           <span class="eg-bmeta">${platChip(r)}${r.program || r.program_handle ? `<span class="sb-bprog">${esc(r.program || r.program_handle)}</span>` : ''}</span>
-          <span class="eg-bline">${sevPill(r)}${show && num(r.bounty) > 0 ? `<span class="eg-num">${esc(money(r.bounty, r.currency))}</span>` : ''}<span class="eg-when">${esc(relTime(activity(r)))}</span>${actionTag(r)}${movedTag(r)}</span>
+          <span class="eg-bline">${sevPill(r)}<span class="eg-when">${esc(relTime(activity(r)))}</span>${actionTag(r)}${movedTag(r)}</span>
         </a></li>`).join('');
       return `<section class="eg-bcol"><header><span class="eg-schip" data-s="${tone}">${esc(label)}</span><span class="eg-grp-n">${rs.length}</span></header>
         <ul>${cards || '<li class="eg-bempty sb-muted">Nothing here</li>'}</ul></section>`;
@@ -250,13 +233,11 @@
 
   function renderInto(box) {
     const d = st.data || { items: [], platforms: [] };
-    // Bounty stays off the findings tab — it lives in Money. Never render it here.
-    const show = false;
     const view = VIEWS.find((v) => v.id === st.view) || VIEWS[0];
     const rows = sorted(filtered());
-    const content = !rows.length ? emptyHTML(d) : view.layout === 'board' ? boardHTML(rows, show) : tableHTML(rows, show, view.group);
+    const content = !rows.length ? emptyHTML(d) : view.layout === 'board' ? boardHTML(rows) : tableHTML(rows, view.group);
     box.innerHTML = `<div class="sb-root">
-      <div class="tk-stats sb-stats">${statsHTML(d.items || [], show)}</div>
+      <div class="tk-stats sb-stats">${statsHTML(d.items || [])}</div>
       ${syncLineHTML(d)}
       <div class="eg-views sb-views" role="group" aria-label="Views">${VIEWS.map((v) => `<button type="button" class="eg-vtab${st.view === v.id ? ' on' : ''}" data-sb-view="${v.id}" aria-pressed="${st.view === v.id}">${icon(v.layout === 'board' ? 'board' : 'table', 13)} ${esc(v.name)}</button>`).join('')}</div>
       ${toolbarHTML(rows.length, (d.items || []).length)}

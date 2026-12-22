@@ -13,16 +13,13 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/traffic"
 )
 
 // Limits for AutoAR's members inside the routes they may use.
-
-// connectorRulePrefix starts the name of the rule AutoAR keeps for a connector it
-// calls sensitive: mail, phone numbers, accounts, payments.
-const connectorRulePrefix = "AutoAR: approve every call to "
 
 var (
 	errAdminApproves = errors.New("only an admin can approve this: the connector is marked sensitive in AutoAR")
@@ -57,7 +54,7 @@ func (s *Server) mayApprove(r *http.Request, id int64) error {
 		return err
 	}
 	for _, rule := range rules {
-		if !strings.HasPrefix(rule.Name, connectorRulePrefix) {
+		if !strings.HasPrefix(rule.Name, intercept.ConnectorRulePrefix) {
 			continue
 		}
 		if re, err := regexp.Compile(rule.Pattern); err != nil || re.MatchString(p.ToolName) {
@@ -68,10 +65,8 @@ func (s *Server) mayApprove(r *http.Request, id int64) error {
 }
 
 // unmasked refuses a member's change that contains the mask: the page showed it in
-// the place of a password, and saving it would destroy the password. The answer to
-// an accepted change is masked: most return the whole record.
+// the place of a password or key, and saving it would destroy that.
 func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
-	h = s.masked(h)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if isMember(r) && r.Body != nil {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, decodeMaxBytes))
@@ -80,7 +75,7 @@ func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			if bytes.Contains(body, []byte(secretMask)) {
-				writeErr(w, 409, "this text has a hidden password in it ("+secretMask+"), so only an admin can change it")
+				writeErr(w, 409, "this text has a hidden password or key in it ("+secretMask+"), so only an admin can change it")
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))

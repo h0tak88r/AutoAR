@@ -132,16 +132,16 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if finding.TaskID == nil || finding.NodeID == nil {
-		writeErr(w, 409, "finding origin hunt or node is no longer available")
+		writeErr(w, 409, "finding origin task or node is no longer available")
 		return
 	}
 	t, ok := s.m.Task(i64s(*finding.TaskID))
 	if !ok || t == nil {
-		writeErr(w, 409, "finding origin hunt is no longer available")
+		writeErr(w, 409, "finding origin task is no longer available")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "hunt is being deleted")
+		writeErr(w, 409, "task is being deleted")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -154,7 +154,7 @@ func (s *Server) deepenFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	intentID, audit, err := t.Store.AddFindingFollowUpIntent(id, *finding.NodeID, description, audit)
 	if errors.Is(err, db.ErrFindingOriginUnavailable) {
-		writeErr(w, 409, "finding origin hunt or node is no longer available")
+		writeErr(w, 409, "finding origin task or node is no longer available")
 		return
 	}
 	if err != nil {

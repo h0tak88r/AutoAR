@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/rawhttp"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -120,8 +122,21 @@ func mcpRawHeaders(args map[string]any, rawFraming bool) []rawhttp.Header {
 	return out
 }
 
+// mcpMemberDial refuses the addresses of AutoAR's own server and network. A
+// member can add a program that names them, which makes them "in scope".
+var mcpMemberDial = utils.PublicDialControl
+
+// mcpDialControl is what a request of role may connect to: anything for the
+// admin, public addresses for everyone else.
+func mcpDialControl(role string) func(network, address string, c syscall.RawConn) error {
+	if role == mcpRoleAdmin {
+		return nil
+	}
+	return mcpMemberDial
+}
+
 // mcpRawHTTPOptions builds the client options from the optional timeout arg.
-func mcpRawHTTPOptions(timeoutMS int) rawhttp.ClientOptions {
+func mcpRawHTTPOptions(role string, timeoutMS int) rawhttp.ClientOptions {
 	to := mcpRaceDefaultTimeout
 	if timeoutMS > 0 {
 		to = time.Duration(timeoutMS) * time.Millisecond
@@ -129,7 +144,7 @@ func mcpRawHTTPOptions(timeoutMS int) rawhttp.ClientOptions {
 			to = mcpRaceMaxTimeout
 		}
 	}
-	return rawhttp.ClientOptions{Timeout: to}
+	return rawhttp.ClientOptions{Timeout: to, DialControl: mcpDialControl(role)}
 }
 
 // mcpResponseView renders a RawResponse for a tool result, capping the body.
@@ -180,7 +195,7 @@ func mcpRawHTTP(role, actor, base string, args map[string]any) map[string]any {
 	if url == "" {
 		return mcpErr(fmt.Errorf("url is required"))
 	}
-	client, err := rawhttp.NewClient(url, mcpScopeChecker(), mcpRawHTTPOptions(getInt("timeout_ms")))
+	client, err := rawhttp.NewClient(url, mcpScopeChecker(), mcpRawHTTPOptions(role, getInt("timeout_ms")))
 	if err != nil {
 		return mcpErr(err)
 	}
@@ -240,7 +255,7 @@ func mcpRaceHTTP(role, actor, base string, args map[string]any) map[string]any {
 	if url == "" {
 		return mcpErr(fmt.Errorf("url is required"))
 	}
-	client, err := rawhttp.NewClient(url, mcpScopeChecker(), mcpRawHTTPOptions(getInt("timeout_ms", 0)))
+	client, err := rawhttp.NewClient(url, mcpScopeChecker(), mcpRawHTTPOptions(role, getInt("timeout_ms", 0)))
 	if err != nil {
 		return mcpErr(err)
 	}

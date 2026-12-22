@@ -51,7 +51,8 @@ func StartAPI() error {
 	// DB_HOST (see postgres.go), so it must enable the same boot steps.
 	dbConfigured := os.Getenv("DB_HOST") != "" || os.Getenv("DATABASE_URL") != ""
 	if dbConfigured {
-		if err := db.Init(); err != nil {
+		// Settings, users and interrupted scans are read once, right below.
+		if err := db.Wait(90 * time.Second); err != nil {
 			log.Printf("[WARN] Failed to initialize database: %v", err)
 		} else {
 			if err := db.InitSchema(); err != nil {
@@ -116,7 +117,6 @@ func StartAPI() error {
 	// then continue the ones that can pick up where they stopped (phase- and
 	// batch-checkpointed scans; see api.ResumeInterruptedScans).
 	api.ResumeInterruptedScans(reconcileStaleScansOnStartup())
-	api.RecoverInterruptedHuntRuns()
 
 	// Startup reconcile only catches rows orphaned by a restart. This closes rows
 	// that lose their worker while the process keeps running — otherwise they stay
@@ -133,6 +133,9 @@ func StartAPI() error {
 	// Port monitor scheduler: scans due port-monitor targets one at a time
 	// (both DB backends; targets and schedule live in the DB).
 	api.StartPortMonitor()
+
+	// Finished scans go into Findings.
+	api.StartFindingsImport()
 
 	// One-shot total reset of the program-scope monitor state. A prior build mis-parsed
 	// Intigriti program handles as the literal "/detail" segment, collapsing every IT
@@ -180,19 +183,12 @@ func StartAPI() error {
 		// (public GraphQL, paced; PROGRAM_METRICS=off disables).
 		api.StartProgramMetricsCollector()
 
-		// Periodic catalog sync: bbp_catalog_programs previously only refreshed
-		// on account saves / manual program-sync calls, so NEW platform programs
-		// never reached the catalog and the new-program intake stayed blind.
-		//
-		// CRITICAL: the sync runs as a DISPOSABLE CHILD PROCESS, never
-		// in-process. bbscope (platform enumeration inside bbcatalog.Sync)
-		// calls log.Fatal on any HTTP error — stale-token 401s, rate-limit
-		// 429s — which os.Exit(1)s whatever process loads it. In-process syncs
-		// caused a ~35-minute crash-restart loop (bbscope fatal ~30min into
-		// each pass). bbcatalog.RunSyncChild runs `catalog-sync` in a child
-		// (shared single-flight with the on-demand SyncAsync path, bounded
-		// output tail logged on failure): the child dies, the server logs it
-		// and retries on the next tick.
+		// Periodic catalog sync: every program's scope, read source by source.
+		// Each runs as a DISPOSABLE CHILD PROCESS with a time limit of its own
+		// (bbcatalog.RunSyncChild, one at a time with the on-demand SyncAsync):
+		// one that hangs, dies or is killed costs neither the server nor the
+		// other sources anything, and its log lines are in the server's log.
+		// HackerOne is the scope sweep's below, unless that is off.
 		go func() {
 			defer utils.RecoverPanic("catalog-sync:loop")
 			time.Sleep(5 * time.Minute) // let boot settle
@@ -209,10 +205,10 @@ func StartAPI() error {
 		// instead of waiting for the ~20-minute full cache refresh (2h cycle).
 		api.StartProgramWatchFastLoop()
 
-		// H1 scope sweep: reads every H1 program's scope continuously at the
-		// structured_scopes rate limit (H1_SCOPE_RPM, default 40/min of H1's 50)
-		// so scope updates alert within one ~25-minute sweep, not after the 2h
-		// warm (disable: H1_SCOPE_WATCH=off).
+		// H1 scope sweep: reads and stores every H1 program's scope continuously
+		// at the structured_scopes rate limit (H1_SCOPE_RPM, default 40/min of
+		// H1's 50), so scope updates alert within one ~25-minute sweep, not
+		// after the 2h warm (disable: H1_SCOPE_WATCH=off).
 		api.StartH1ScopeSweep()
 
 		// Nuclei-templates watch: polls projectdiscovery/nuclei-templates for newly
@@ -241,9 +237,6 @@ func StartAPI() error {
 		// so PoC-day can target every host running an affected product
 		// (disable: FINGERPRINT_BACKFILL=off).
 		api.StartFingerprintBackfill()
-
-		// Agent validations queued before a restart resume after boot.
-		api.StartFindingValidations()
 
 		// Findings without a program get one from the catalog (host, then
 		// its root domain), after boot and daily.

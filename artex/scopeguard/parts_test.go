@@ -160,3 +160,22 @@ func TestPagePartsAreForBrowsersOnly(t *testing.T) {
 		t.Errorf("after the hunt: %q, connected to %v", got, w.dialed)
 	}
 }
+
+// The engine marks what its browsers load (server/autoar_callbacks.go). The mark
+// reaches the host of the part, and no request that is not a part gets one.
+func TestPagePartsAreMarked(t *testing.T) {
+	s, _ := newSlot(t, true)
+	s.owner.Browser = true
+	asked := 0
+	s.hooks.Part = func(r *http.Request) {
+		asked++
+		r.Header.Set("X-Mark", "@"+r.Host+r.URL.Path)
+	}
+	if got := part(t, s, "cdn.test", "GET /c/1.js", meta("script", "no-cors", "cross-site")...); got != "200 hello from the target@cdn.test/c/1.js" {
+		t.Errorf("a script: %q", got)
+	}
+	part(t, s, "cdn.test", "GET /c/1.js", meta("empty", "cors", "cross-site")...)
+	if got := tunnelTLS(t, s, "shop.test:443", "shop.test", "shop.test", "/page"); got != "200 hello from the target" || asked != 1 {
+		t.Errorf("a page in scope: %q, asked %d times", got, asked)
+	}
+}

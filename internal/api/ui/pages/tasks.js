@@ -21,7 +21,7 @@
   // Cards from before kinds existed are engagements.
   const kindOf = (t) => (t && t.kind === 'task' ? 'task' : 'engagement');
   const STAGE_LABELS = {
-    not_reviewed: 'Not reviewed', reportable: 'Reportable', reported: 'Reported', not_reportable: 'Not reportable',
+    not_reviewed: 'New', reportable: 'Reportable', reported: 'Reported', not_reportable: 'Not reportable',
   };
 
   const STEP_STATUSES = { todo: 'To do', doing: 'Doing', blocked: 'Blocked', done: 'Done' };

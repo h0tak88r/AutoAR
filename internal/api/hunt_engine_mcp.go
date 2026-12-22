@@ -13,9 +13,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// mcpHuntEngineRuns is hunt_runs on the embedded engine's tasks. It returns nil
-// for a built-in run (their ids are not numbers) that can still be read or
-// stopped the old way.
+// mcpHuntEngineRuns is hunt_runs on the embedded engine's tasks.
 func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[string]any {
 	wait := 20 * time.Second
 	if action == "create" {
@@ -27,14 +25,6 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 	if role == mcpRoleAdmin {
 		engineRole = huntengine.RoleAdmin
 	}
-	if n, err := strconv.ParseInt(id, 10, 64); id != "" && (err != nil || n <= 0) {
-		switch action {
-		case "status", "stop":
-			return nil
-		case "start", "resume":
-			return mcpErr(fmt.Errorf("run %s is from the old Hunt Runs and cannot be started any more; create a new hunt", id))
-		}
-	}
 
 	switch action {
 	case "create":
@@ -43,9 +33,17 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		}
 		in := huntTaskInput{Name: argStr(args, "name"), Goal: mcpHuntGoal(args), Platform: argStr(args, "platform"), Handle: argStr(args, "program"),
 			Targets: mcpStrings(args["targets"]), Instructions: argStr(args, "instructions"), TimeoutMinutes: argInt(args, "timeout_minutes", 0),
-			TestAccountIDs: mcpAccountIDs(args["test_account_ids"]), Blind: argBool(args, "blind")}
+			TestAccountIDs: mcpHuntIDs(args["test_account_ids"]), Blind: argBool(args, "blind"),
+			huntTaskOptions: huntTaskOptions{TaskMode: argStr(args, "mode"), CoverageProfile: argStr(args, "profile"),
+				PlanHeartbeatSeconds: argInt(args, "heartbeat", 0) * 60, Turbo: argBool(args, "turbo")}}
+		for _, id := range mcpHuntIDs(args["linked_hunts"]) {
+			in.SourceTaskIDs = append(in.SourceTaskIDs, strconv.FormatInt(id, 10))
+		}
 		if t := strings.TrimSpace(argStr(args, "target")); t != "" {
 			in.Targets = append([]string{t}, in.Targets...)
+		}
+		if limits, set := args["limits"].([]any); set { // an empty list means none
+			in.Limits = append([]string{}, mcpStrings(limits)...)
 		}
 		// "h1 acme", the label findings show, names the platform too.
 		if in.Platform == "" || strings.Contains(strings.TrimSpace(in.Handle), " ") {
@@ -54,11 +52,21 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		if s := strings.TrimSpace(argStr(args, "scope")); s != "" {
 			in.Instructions = strings.TrimSpace("Focus on: " + s + "\n" + in.Instructions)
 		}
-		tid, herr := createHuntTask(ctx, actor, engineRole, in)
+		if name := strings.TrimSpace(argStr(args, "category")); name != "" {
+			id, err := mcpHuntCategory(ctx, actor, engineRole, name)
+			if err != nil {
+				return mcpErr(err)
+			}
+			in.CategoryID = &id
+		}
+		tid, note, herr := createHuntTask(ctx, actor, engineRole, in)
 		if herr != nil {
 			return mcpErr(herr)
 		}
 		text := fmt.Sprintf("hunt %s created and started: %s%s", tid, huntPagePrefix, huntTaskPath(tid))
+		if note != "" {
+			text += "\n" + note
+		}
 		if argInt(args, "budget_tool_calls", 0) > 0 {
 			text += "\nbudget_tool_calls has no effect on it; timeout_minutes limits a hunt"
 		}
@@ -96,14 +104,13 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		for _, t := range out.Tasks {
 			rows = append(rows, mcpHuntRow(t))
 		}
-		old := ""
-		if runs, err := db.ListRuns(1000); err == nil && len(runs) > 0 {
-			old = fmt.Sprintf(" (and %d old run(s) from before AutoAR Hunt; status still takes their id)", len(runs))
-		}
-		return mcpText(fmt.Sprintf("%d hunt(s)%s:\n%s", len(rows), old, mcpJSON(rows)))
+		return mcpText(fmt.Sprintf("%d hunt(s):\n%s", len(rows), mcpJSON(rows)))
 	}
 	if id == "" {
 		return mcpErr(fmt.Errorf("id is required (action=%s)", action))
+	}
+	if n, err := strconv.ParseInt(id, 10, 64); err != nil || n <= 0 {
+		return mcpErr(fmt.Errorf("there is no hunt %q; action=list shows the number of each hunt", id))
 	}
 	path := "/api/tasks/" + id
 	if action == "status" {
@@ -154,7 +161,34 @@ func mcpHuntGoal(args map[string]any) string {
 	return strings.Join(parts, "\n")
 }
 
-func mcpAccountIDs(v any) []int64 {
+// mcpHuntCategory is the number of the hunt category with that name.
+func mcpHuntCategory(ctx context.Context, actor, role, name string) (int64, error) {
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		return 0, fmt.Errorf("the hunt engine is set up wrongly")
+	}
+	var out struct {
+		Categories []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"categories"`
+	}
+	if err := cl.JSONAs(ctx, actor, role, http.MethodGet, "/api/task-categories", nil, &out); err != nil {
+		return 0, huntEngineFailure("The hunt categories could not be read", err, true)
+	}
+	names := []string{}
+	for _, c := range out.Categories {
+		if strings.EqualFold(c.Name, name) {
+			return c.ID, nil
+		}
+		names = append(names, c.Name)
+	}
+	return 0, fmt.Errorf("there is no hunt category %q; there are: %s", name, firstNonEmptyStr(strings.Join(names, ", "), "none"))
+}
+
+// mcpHuntIDs reads the ids of accounts or hunts, as numbers or as text. What is neither
+// becomes 0, which is refused later, not left out.
+func mcpHuntIDs(v any) []int64 {
 	raw, _ := v.([]any)
 	var out []int64
 	for _, x := range raw {

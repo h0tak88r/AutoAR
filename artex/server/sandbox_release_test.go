@@ -26,6 +26,8 @@ func (c *recordingSandboxClient) Exec(context.Context, string, sandbox.ExecReque
 	return sandbox.ExecResponse{}, nil
 }
 
+func (c *recordingSandboxClient) CancelExec(context.Context, string, string) error { return nil }
+
 func (c *recordingSandboxClient) Kill(context.Context, string) (sandbox.KillResponse, error) {
 	return sandbox.KillResponse{}, nil
 }

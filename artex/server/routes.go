@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/Autumn-27/artex/server/perm"
 )
@@ -26,8 +25,14 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 		panic("server: route " + pattern + " registered without a permission")
 	}
 	mux.perms[pattern] = p
-	if p == perm.Authenticated && strings.HasPrefix(pattern, "GET ") && !masksItself[pattern] {
+	if p == perm.Authenticated && !masksItself[pattern] { // the answer to a change quotes the record too
 		h = s.masked(h)
+	}
+	if next := h; typedRoutes.MatchString(pattern) {
+		h = func(w http.ResponseWriter, r *http.Request) {
+			defer s.typing()()
+			next(w, r)
+		}
 	}
 	mux.HandleFunc(pattern, h)
 }
@@ -41,6 +46,7 @@ var masksItself = map[string]bool{
 	"GET /api/side-questions/{requestID}/events": true,
 	"GET /api/traffic/blob":                      true,
 	"GET /api/traffic/export/har":                true,
+	"GET /api/traffic/extension":                 true, // our own files, the same for everybody
 }
 
 // requirePerm runs after requireAuth and applies the permission recorded for

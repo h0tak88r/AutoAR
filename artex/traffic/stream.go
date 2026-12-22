@@ -149,6 +149,7 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 		return
 	}
 	rq, rs, lines, res := s.rewriteStream(f, kind)
+	s.t.forgetFlowStart(f)
 	id, err := s.t.recordStreamStart(rq, rs, kind, lines, s.t.takeFlowTaskID(f))
 	s.applyStreamResponse(f, res)
 	if err != nil {

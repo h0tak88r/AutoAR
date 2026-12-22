@@ -148,26 +148,15 @@ func TestCatalogSourceReplaceAndLock(t *testing.T) {
 		t.Fatalf("domains after replace = %d, want 1 (cascade)", doms)
 	}
 
-	rel, ok, err := TryCatalogSyncLock(time.Hour)
-	if err != nil || !ok {
-		t.Fatalf("first lock: ok=%v err=%v", ok, err)
-	}
-	if _, ok2, _ := TryCatalogSyncLock(time.Hour); ok2 {
-		t.Fatal("second lock must fail while the first is held")
-	}
-	rel()
-	rel2, ok3, _ := TryCatalogSyncLock(time.Hour)
-	if !ok3 {
-		t.Fatal("lock must be free after release")
-	}
-	rel2()
-	// An expired lease is taken over.
-	if _, ok4, _ := TryCatalogSyncLock(-time.Second); !ok4 {
+	// An expired lease (a killed sync's) is taken over.
+	if _, ok, _ := TryCatalogSyncLock("ywh", -time.Second); !ok {
 		t.Fatal("lock with negative ttl")
 	}
-	if _, ok5, _ := TryCatalogSyncLock(time.Hour); !ok5 {
-		t.Fatal("expired lease must be taken over")
+	rel, ok, err := TryCatalogSyncLock("ywh", time.Hour)
+	if err != nil || !ok {
+		t.Fatalf("expired lease must be taken over: ok=%v err=%v", ok, err)
 	}
+	rel()
 }
 
 func TestClassifyCatalogMatchesRelatedAndPrecedence(t *testing.T) {

@@ -221,6 +221,14 @@ func GetFoundSecret(id int64) (*FoundSecret, error) {
 	return out, nil
 }
 
+// Longer texts are cut to this many characters.
+const (
+	FoundSecretNameMax     = 200
+	FoundSecretLocationMax = 2000
+	FoundSecretAccessMax   = 2000
+	FoundSecretNoteMax     = 4000
+)
+
 // AddFoundSecret stores a discovered credential and returns its id plus
 // whether it was new. The same value on the same host (same kind) is one row:
 // reporting it again counts a sighting and fills fields that were empty, but
@@ -236,14 +244,14 @@ func AddFoundSecret(in FoundSecret) (int64, bool, error) {
 	}
 	in.Kind = normalizeFoundSecretKind(in.Kind)
 	in.Host = HostOf(in.Host)
-	in.Name = truncateRunes(strings.TrimSpace(in.Name), 200)
+	in.Name = truncateRunes(strings.TrimSpace(in.Name), FoundSecretNameMax)
 	if in.Name == "" {
 		return 0, false, errors.New("name is required (what the secret is, e.g. \"Stripe live key in main.js\")")
 	}
-	in.Location = truncateRunes(strings.TrimSpace(in.Location), 2000)
+	in.Location = truncateRunes(strings.TrimSpace(in.Location), FoundSecretLocationMax)
 	in.Login = truncateRunes(in.Login, 500)
-	in.Access = truncateRunes(strings.TrimSpace(in.Access), 2000)
-	in.Note = truncateRunes(strings.TrimSpace(in.Note), 4000)
+	in.Access = truncateRunes(strings.TrimSpace(in.Access), FoundSecretAccessMax)
+	in.Note = truncateRunes(strings.TrimSpace(in.Note), FoundSecretNoteMax)
 	in.Status = strings.ToLower(strings.TrimSpace(in.Status))
 	if in.Status == "" {
 		in.Status = SecretUnverified
@@ -330,22 +338,6 @@ func FoundSecretOnHost(host, secret string) (same *FoundSecret, err error) {
 	return same, err
 }
 
-// FoundSecretOpens reports whether this value is already known to open
-// something, on whatever host it was found.
-func FoundSecretOpens(secret string) (known bool, err error) {
-	c, err := foundSecretDB()
-	if err != nil {
-		return false, err
-	}
-	err = c.query(`SELECT COUNT(*) FROM found_secrets WHERE secret = ? AND status IN (?, ?)`, func(r rowScanner) error {
-		n := 0
-		err := r.Scan(&n)
-		known = n > 0
-		return err
-	}, strings.TrimSpace(secret), SecretValid, SecretReported)
-	return known, err
-}
-
 // FoundSecretEdit is a partial update; nil fields are left alone.
 type FoundSecretEdit struct {
 	Name      *string
@@ -363,7 +355,7 @@ func UpdateFoundSecret(id int64, e FoundSecretEdit) error {
 	var args []any
 	set := func(col string, v any) { sets = append(sets, col+" = ?"); args = append(args, v) }
 	if e.Name != nil {
-		n := truncateRunes(strings.TrimSpace(*e.Name), 200)
+		n := truncateRunes(strings.TrimSpace(*e.Name), FoundSecretNameMax)
 		if n == "" {
 			return errors.New("name cannot be empty")
 		}
@@ -377,13 +369,13 @@ func UpdateFoundSecret(id int64, e FoundSecretEdit) error {
 		set("status", s)
 	}
 	if e.Access != nil {
-		set("access", truncateRunes(strings.TrimSpace(*e.Access), 2000))
+		set("access", truncateRunes(strings.TrimSpace(*e.Access), FoundSecretAccessMax))
 	}
 	if e.Note != nil {
-		set("note", truncateRunes(strings.TrimSpace(*e.Note), 4000))
+		set("note", truncateRunes(strings.TrimSpace(*e.Note), FoundSecretNoteMax))
 	}
 	if e.Location != nil {
-		set("location", truncateRunes(strings.TrimSpace(*e.Location), 2000))
+		set("location", truncateRunes(strings.TrimSpace(*e.Location), FoundSecretLocationMax))
 	}
 	if e.FindingID != nil {
 		if *e.FindingID < 0 {
@@ -420,51 +412,12 @@ func DeleteFoundSecret(id int64) error {
 
 // FoundSecretFilter narrows ListFoundSecrets.
 type FoundSecretFilter struct {
-	ID      int64
 	Target  string // one domain and everything under it
 	Program string
 	Status  string
 	Kind    string
-	// Search holds words that must all appear in what is stored about the
-	// secret. The value and its login are never searched.
-	Search string
-	Useful bool // what opens something first, then the untried, not the most recent
-	Limit  int
-	Offset int
-}
-
-// foundSecretUseful puts first what a person can act on.
-const foundSecretUseful = `CASE status WHEN 'valid' THEN 0 WHEN 'unverified' THEN 1 WHEN 'reported' THEN 2 WHEN 'revoked' THEN 3 ELSE 4 END, first_seen DESC, id DESC`
-
-// foundSecretText is what a search reads.
-const foundSecretText = `LOWER(name || ' ' || host || ' ' || program || ' ' || location || ' ' || access || ' ' || note || ' ' || agent || ' ' || session)`
-
-func (f FoundSecretFilter) where() (string, []any, error) {
-	where := []string{"1=1"}
-	var args []any
-	add := func(clause string, a ...any) { where = append(where, clause); args = append(args, a...) }
-	if f.ID > 0 {
-		add("id = ?", f.ID)
-	}
-	if t := NormalizeTarget(f.Target); t != "" {
-		add("(host = ? OR host LIKE ? ESCAPE '!')", t, "%."+likeEscape(t))
-	}
-	if p := strings.ToLower(strings.TrimSpace(f.Program)); p != "" {
-		add("LOWER(program) = ?", p)
-	}
-	if s := strings.ToLower(strings.TrimSpace(f.Status)); s != "" {
-		if !validFoundSecretStatus(s) {
-			return "", nil, fmt.Errorf("status %q is not one of %s", f.Status, strings.Join(FoundSecretStatuses, "/"))
-		}
-		add("status = ?", s)
-	}
-	if k := strings.TrimSpace(f.Kind); k != "" {
-		add("kind = ?", normalizeFoundSecretKind(k))
-	}
-	for _, w := range strings.Fields(strings.ToLower(truncateRunes(f.Search, 200))) {
-		add(foundSecretText+" LIKE ? ESCAPE '!'", "%"+likeEscape(w)+"%")
-	}
-	return strings.Join(where, " AND "), args, nil
+	Limit   int
+	Offset  int
 }
 
 // ListFoundSecrets returns matching rows (most recent first) and the total.
@@ -480,22 +433,33 @@ func ListFoundSecrets(f FoundSecretFilter) ([]*FoundSecret, int, error) {
 	if f.Offset < 0 {
 		f.Offset = 0
 	}
-	wsql, args, err := f.where()
-	if err != nil {
-		return nil, 0, err
+	where := []string{"1=1"}
+	var args []any
+	add := func(clause string, a ...any) { where = append(where, clause); args = append(args, a...) }
+	if t := NormalizeTarget(f.Target); t != "" {
+		add("(host = ? OR host LIKE ? ESCAPE '!')", t, "%."+likeEscape(t))
 	}
+	if p := strings.ToLower(strings.TrimSpace(f.Program)); p != "" {
+		add("LOWER(program) = ?", p)
+	}
+	if s := strings.ToLower(strings.TrimSpace(f.Status)); s != "" {
+		if !validFoundSecretStatus(s) {
+			return nil, 0, fmt.Errorf("status %q is not one of %s", f.Status, strings.Join(FoundSecretStatuses, "/"))
+		}
+		add("status = ?", s)
+	}
+	if k := strings.TrimSpace(f.Kind); k != "" {
+		add("kind = ?", normalizeFoundSecretKind(k))
+	}
+	wsql := strings.Join(where, " AND ")
 	total := 0
 	if err := c.query(`SELECT COUNT(*) FROM found_secrets WHERE `+wsql, func(r rowScanner) error {
 		return r.Scan(&total)
 	}, args...); err != nil {
 		return nil, 0, err
 	}
-	order := "updated_at DESC, id DESC"
-	if f.Useful {
-		order = foundSecretUseful
-	}
 	var out []*FoundSecret
-	err = c.query(`SELECT `+foundSecretCols+` FROM found_secrets WHERE `+wsql+` ORDER BY `+order+` LIMIT ? OFFSET ?`,
+	err = c.query(`SELECT `+foundSecretCols+` FROM found_secrets WHERE `+wsql+` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
 		func(r rowScanner) error {
 			var s FoundSecret
 			if err := scanFoundSecret(r, &s); err != nil {
@@ -508,42 +472,4 @@ func ListFoundSecrets(f FoundSecretFilter) ([]*FoundSecret, int, error) {
 		return nil, 0, err
 	}
 	return out, total, nil
-}
-
-// CountFoundSecrets returns how many rows match per status, whatever status f asks for.
-func CountFoundSecrets(f FoundSecretFilter) (map[string]int, error) {
-	c, err := foundSecretDB()
-	if err != nil {
-		return nil, err
-	}
-	f.Status = ""
-	wsql, args, err := f.where()
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]int{}
-	err = c.query(`SELECT status, COUNT(*) FROM found_secrets WHERE `+wsql+` GROUP BY status`, func(r rowScanner) error {
-		var status string
-		n := 0
-		err := r.Scan(&status, &n)
-		out[status] = n
-		return err
-	}, args...)
-	return out, err
-}
-
-// FoundSecretPrograms returns the programs that have a row, by name.
-func FoundSecretPrograms() ([]string, error) {
-	c, err := foundSecretDB()
-	if err != nil {
-		return nil, err
-	}
-	out := []string{}
-	err = c.query(`SELECT MIN(program) FROM found_secrets WHERE program <> '' GROUP BY LOWER(program) ORDER BY LOWER(program)`, func(r rowScanner) error {
-		p := ""
-		err := r.Scan(&p)
-		out = append(out, p)
-		return err
-	})
-	return out, err
 }

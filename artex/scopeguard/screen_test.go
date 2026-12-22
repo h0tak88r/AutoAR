@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -229,8 +230,25 @@ func TestConnectInsideATunnel(t *testing.T) {
 	}
 }
 
+// The recording proxy sends the handshake of a WebSocket on without its body, so the
+// delete rule must not wait for one.
+func TestWebSocketWithABodyDeletesNothing(t *testing.T) {
+	s, w := newSlot(t, true)
+	tc := tls.Client(connect(t, s, "203.0.113.10:443"), &tls.Config{ServerName: "shop.test", InsecureSkipVerify: true})
+	fmt.Fprint(tc, "GET /items/5/delete HTTP/1.1\r\nHost: shop.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"+
+		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nContent-Length: 1\r\n\r\nx")
+	if got := response(tc); !strings.HasPrefix(got, "403 REFUSED by the hunt engine") || len(w.requests()) != 0 {
+		t.Errorf("the target got %s, the client %q", w.requests(), got)
+	}
+}
+
 func TestPlainWebSocket(t *testing.T) {
 	s, w := newSlot(t, true)
+	intercept.SetIdentify(func(_ context.Context, _ string, _ int64, h http.Header) error {
+		h.Set("X-Bug-Bounty", "me")
+		return nil
+	})
+	t.Cleanup(func() { intercept.SetIdentify(nil) })
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -245,13 +263,18 @@ func TestPlainWebSocket(t *testing.T) {
 			}
 			defer c.Close()
 			kind, b, _ := c.ReadMessage()
-			_ = c.WriteMessage(kind, append([]byte("echo "), b...))
+			h := r.Header
+			_ = c.WriteMessage(kind, fmt.Appendf(nil, "echo %s %s %s %q", b, h.Get("Cookie"), h.Get("X-Bug-Bounty"), h.Values("User-Agent")))
 		}))
 	}()
 	w.listen["203.0.113.10:8080"] = ln.Addr().String()
-	open := func(host string) (string, error) {
+	open := func(host, path string) (string, error) {
 		d := websocket.Dialer{NetDial: func(_, _ string) (net.Conn, error) { return connect(t, s, "203.0.113.10:8080"), nil }}
-		c, _, err := d.Dial("ws://"+host+":8080/ws", nil)
+		c, resp, err := d.Dial("ws://"+host+":8080"+path, http.Header{"Cookie": {"a=b"}, "User-Agent": {"curl"}})
+		if resp != nil && err != nil {
+			b, _ := io.ReadAll(resp.Body)
+			return string(b), err
+		}
 		if err != nil {
 			return "", err
 		}
@@ -260,11 +283,14 @@ func TestPlainWebSocket(t *testing.T) {
 		_, b, err := c.ReadMessage()
 		return string(b), err
 	}
-	if got, err := open("shop.test"); got != "echo hi" {
+	if got, err := open("shop.test", "/ws"); got != `echo hi a=b me ["curl"]` {
 		t.Errorf("in scope: %q, %v", got, err)
 	}
-	if got, err := open("outside.test"); err == nil {
+	if got, err := open("outside.test", "/ws"); err == nil {
 		t.Errorf("out of scope: %q", got)
+	}
+	if got, err := open("shop.test", "/items/5/delete"); err == nil || !strings.Contains(got, "REFUSED by the hunt engine") {
+		t.Errorf("a handshake that deletes: %q, %v", got, err)
 	}
 }
 
@@ -311,11 +337,80 @@ func TestOneTurnQueuePerHost(t *testing.T) {
 	}
 }
 
-// A port nobody listens on must not look like a server that answers 502.
+// A port nobody listens on must not look like a server that answers 502. curl shows
+// nothing but that status when it asked for a tunnel, so the agent hears it as a note.
 func TestUnreachableHostIsNamed(t *testing.T) {
 	s, _ := newSlot(t, true)
+	start := time.Now()
 	got := proxied(t, s, "http://shop.test:9/")
 	if !strings.HasPrefix(got, "502 ") || !strings.Contains(got, "shop.test:9 is in scope but could not be reached") {
 		t.Errorf("got %q", got)
+	}
+	if rs := s.refusalsSince(start); len(rs) != 1 || !rs[0].Unreached || rs[0].Host != "shop.test" || rs[0].Port != 9 || rs[0].Reason == "" {
+		t.Errorf("for the note: %+v", rs)
+	}
+}
+
+// A host can also take the connection and stay silent. "Connection Established" and a
+// timeout look like a broken proxy then.
+func TestSilentHostIsNamed(t *testing.T) {
+	defer func(d time.Duration) { silentAfter = d }(silentAfter)
+	silentAfter = 300 * time.Millisecond
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(io.Discard, c) }()
+		}
+	}()
+	s, w := newSlot(t, true)
+	w.listen["203.0.113.10:8443"] = ln.Addr().String()
+	named := func(since time.Time) bool {
+		rs := s.refusalsSince(since)
+		return len(rs) == 1 && rs[0].Unreached && rs[0].Host == "shop.test" && rs[0].Port == 8443 && strings.Contains(rs[0].Reason, "sent nothing back")
+	}
+	start := time.Now()
+	c := connect(t, s, s.g.cfg.ProxyAddr.String())
+	fmt.Fprint(c, "CONNECT shop.test:8443 HTTP/1.1\r\nHost: shop.test:8443\r\n\r\n")
+	if resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect}); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	gaveUp := make(chan struct{})
+	go func() {
+		defer close(gaveUp)
+		_ = c.SetDeadline(time.Now().Add(700 * time.Millisecond))
+		_ = tls.Client(c, &tls.Config{ServerName: "shop.test", InsecureSkipVerify: true}).Handshake()
+		c.Close()
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if rs := s.refusalsSince(start); len(rs) != 0 {
+		t.Errorf("a host that may still answer: %+v", rs)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if !named(start) {
+		t.Errorf("while the connection is open: %+v", s.refusalsSince(start))
+	}
+	<-gaveUp
+	time.Sleep(200 * time.Millisecond)
+	if !named(start) {
+		t.Errorf("after the program gave up: %+v", s.refusalsSince(start))
+	}
+	// One that answers is not named.
+	start = time.Now()
+	if got := tunnelTLS(t, s, "shop.test:443", "shop.test", "shop.test", "/"); !strings.HasPrefix(got, "200 ") {
+		t.Fatalf("got %q", got)
+	}
+	time.Sleep(400 * time.Millisecond)
+	for _, r := range s.refusalsSince(start) {
+		if r.Port == 443 {
+			t.Errorf("a host that answers: %+v", r)
+		}
 	}
 }

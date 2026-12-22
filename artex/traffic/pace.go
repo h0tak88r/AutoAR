@@ -32,7 +32,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if gate := s.partGate(f); gate != nil {
-		guardPart(f, gate)
+		s.t.guardPart(f, gate)
 		return
 	}
 	id := f.ConnContext.ClientConn.Id
@@ -40,48 +40,67 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if egress.IsPaceMarker(auth) {
 		s.paced.Store(id, struct{}{})
 	}
+	if owner := egress.OwnerOf(auth); owner != "" {
+		s.owners.Store(id, owner)
+	}
 	if s.t != nil && s.t.chainedConn(f.ConnContext.ClientConn) {
 		// Bash in a sandbox worker reaches the recording proxy through its
 		// task's egress proxy: paced as local Bash with the marker is.
 		s.paced.Store(id, struct{}{})
 	}
 	f.Request.Header.Del("Proxy-Authorization")
+	// "Connection: close" is meant for this proxy, which ends the client's connection after
+	// the answer. Passed on, it lets the target end the other one, and when its answer does
+	// not say so, go-mitmproxy (v1.9.5) closes the client's side before the answer is
+	// written. A list that names headers is a test of its own and goes out as it is.
+	if v := f.Request.Header["Connection"]; len(v) == 1 && strings.EqualFold(strings.TrimSpace(v[0]), "close") {
+		f.Request.Header.Del("Connection")
+	}
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		// The guard decided on the CONNECT that opened its connection. One inside
 		// that asks the target to connect to another host.
-		if s.t != nil && f.ConnContext.ServerConn != nil {
-			if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
-				guardRequest(f, gate)
-			}
+		if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil && f.ConnContext.ServerConn != nil {
+			s.t.guardRequest(f, gate)
 		}
 		return
 	}
 	if s.t != nil {
+		var r *upstreamRoute
+		if route, ok := s.t.routes.Load(id); ok {
+			r = route.(*upstreamRoute)
+			if err := r.tlsVerificationError(); err != nil {
+				// The recorder authenticated fingerprint TLS after its upstream
+				// handshake. Refuse before forwarding any HTTP bytes; the caller's
+				// synchronized error slot restores err instead of storing this 502.
+				f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header)}
+				return
+			}
+		}
+		if r != nil && !r.bypassRewrites && r.taskID != "" && r.bashCallToken != "" {
+			if g := s.t.bashLoopGuardIfSet(); g != nil {
+				if resp := g.PreemptResponse(r.taskID, r.bashCallToken, f.Request.Method, f.Request.URL); resp != nil {
+					f.Response = resp
+					return
+				}
+			}
+		}
+		s.t.rememberFingerprintFlow(f)
 		s.t.rememberFlowTask(f)
 	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
 	}
-	if s.t != nil {
-		if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
-			guardRequest(f, gate)
+	if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
+		if !s.t.guardRequest(f, gate) {
 			return
 		}
-	}
-	if _, marked := s.paced.Load(id); marked {
+	} else if owner, ok := s.owners.Load(id); ok && !s.t.identifyRequest(f, owner.(string)) {
+		return
+	} else if _, marked := s.paced.Load(id); marked {
 		pace(f)
 	}
-}
-
-// guardRequest asks the gate of a scope guard connection.
-func guardRequest(f *mproxy.Flow, gate RequestGate) {
-	ctx := context.Background()
-	if raw := f.Request.Raw(); raw != nil {
-		ctx = raw.Context()
-	}
-	if status, text := gate(ctx, f.Request.URL); status != 0 {
-		f.Response = &mproxy.Response{StatusCode: status, Body: []byte(text + "\n"),
-			Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
+	if s.t != nil {
+		s.t.rememberFlowStart(f)
 	}
 }
 
@@ -121,6 +140,7 @@ func (s *sink) ClientConnected(c *mproxy.ClientConn) {
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
 	if c != nil {
 		s.paced.Delete(c.Id)
+		s.owners.Delete(c.Id)
 		if s.t != nil {
 			s.t.connClosed(c)
 		}

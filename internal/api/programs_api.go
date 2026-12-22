@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,8 +18,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
+	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/hackerone"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/tidwall/gjson"
 )
@@ -517,8 +521,9 @@ func apiProgramScopeSummaries(c *gin.Context) {
 			case "h1", "hackerone":
 				// Try each H1 account until one can see the program's scope.
 				for _, auth := range h1Auths {
-					summary, fetched = fetchH1ScopeSummary(item.Handle, auth)
-					if fetched {
+					var err error
+					if summary, err = fetchH1ScopeSummary(item.Handle, auth); err == nil {
+						fetched = true
 						break
 					}
 				}
@@ -751,7 +756,7 @@ func enrichH1ScopeCounts(programs []ProgramSummary, auth string) {
 	// overlaps latency; it can't push the rate past H1_SCOPE_RPM.
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
-	sweep := h1ScopeSweepEnabled()
+	sweep := hackerone.SweepOn()
 
 	for i := range programs {
 		// The scope sweep reads every program every ~25 minutes: reuse its
@@ -769,136 +774,69 @@ func enrichH1ScopeCounts(programs []ProgramSummary, auth string) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			summary, ok := fetchH1ScopeSummary(p.Handle, auth)
-			if ok {
-				h1ScopeRemember(p.Handle, summary, time.Now())
-				p.ScopeTargets = summary.ScopeTargets
-				p.LatestTarget = summary.LatestTarget
-				p.LatestTargetUpdatedAt = summary.LatestTargetUpdatedAt
-				p.LatestTargetBrief = summary.LatestTargetBrief
-				// Assets is the full in-scope identifier list. Dropping it here left
-				// ProgramSummary.Assets empty for every H1 program, which silently gave
-				// the root pipeline zero H1 roots to enumerate — it then only ever
-				// re-processed roots already in the domains table and could never
-				// discover a new one. ScopeTargets is just the count; it is not a
-				// substitute.
-				p.Assets = summary.Assets
-				p.AssetTypes = summary.AssetTypes
-				// Persist last-known-good — failed/rate-limited fetches don't
-				// reach here, so a transient 429 never overwrites real data.
-				_ = db.UpsertProgramScope(db.PersistedProgramScope{
-					Platform: p.Platform, Handle: p.Handle,
-					ScopeTargets: p.ScopeTargets, LatestTarget: p.LatestTarget,
-					LatestTargetUpdatedAt: p.LatestTargetUpdatedAt, LatestTargetBrief: p.LatestTargetBrief,
-				})
+			summary, err := fetchH1ScopeSummary(p.Handle, auth)
+			if err != nil {
+				return // a transient 429 never overwrites real data
 			}
+			h1ScopeRemember(p.Handle, summary, time.Now())
+			// Assets is the full in-scope identifier list. Dropping it here left
+			// ProgramSummary.Assets empty for every H1 program, which silently gave
+			// the root pipeline zero H1 roots to enumerate — it then only ever
+			// re-processed roots already in the domains table and could never
+			// discover a new one. ScopeTargets is just the count; it is not a
+			// substitute.
+			applyH1Scope(p, summary)
+			persistH1Scope(*p)
 		}(&programs[i])
 	}
 	wg.Wait()
 }
 
-// fetchH1ScopeSummary returns the scope summary and an ok flag. ok is false when the
-// request fails or H1 returns a non-200 (e.g. 429 rate-limit / 403) — the caller must
-// NOT cache a !ok result, otherwise a transient failure would hide a program's real
-// scope (showing "—") for the whole cache TTL.
-//
-// 429s are retried with exponential backoff (honoring Retry-After when supplied) so
-// the warmer doesn't routinely leave hundreds of programs with stale empty scopes.
-func fetchH1ScopeSummary(handle, auth string) (ProgramSummary, bool) {
+// fetchH1ScopeSummary reads a program's complete scope, stores it in the inventory
+// and the catalog, and returns its in-scope part as a summary. With an error (a
+// page that failed, a 429 that stayed, an empty answer for a program that has a
+// scope) nothing was stored and the summary is empty: the caller must NOT cache it,
+// otherwise a transient failure would hide a program's real scope (showing "—") for
+// the whole cache TTL.
+func fetchH1ScopeSummary(handle, auth string) (ProgramSummary, error) {
 	// handle reaches this from request bodies (program-summaries, scope debug):
 	// validate + escape so "../me/reports#" can't retarget the authenticated
 	// call to another H1 API endpoint.
 	if !validProgramHandle(handle) {
-		return ProgramSummary{}, false
+		return ProgramSummary{}, errors.New("not a program handle")
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	assets, err := hackerone.Scope(auth, handle)
+	if err == nil {
+		err = bbcatalog.StoreHackerOne(handle, assets)
+	}
+	if err != nil {
+		return ProgramSummary{}, err
+	}
 	summary := ProgramSummary{Platform: "h1", Handle: handle}
-	// H1 returns at most 100 scopes per page in id order, so a program's newest
-	// assets are on its LAST page. Every page is read (links.next); reading only
-	// the first one hid every asset past #100 and, with them, every scope update
-	// of large programs. A failed page fails the whole fetch: a partial list
-	// must not be cached or fingerprinted as the program's scope.
-	pageURL := h1StructuredScopesURL(handle)
 	var terms []db.ProgramAssetTerm
-	for page := 0; pageURL != ""; page++ {
-		if page >= h1ScopeMaxPages {
-			return ProgramSummary{}, false
+	for _, a := range assets {
+		if !a.InScope {
+			continue
 		}
-		if !strings.HasPrefix(pageURL, h1APIBase+"/") {
-			return ProgramSummary{}, false // never send the credential elsewhere
+		summary.ScopeTargets++
+		if a.Identifier == "" {
+			continue
 		}
-		body, ok := h1ScopePage(client, pageURL, auth)
-		if !ok {
-			return ProgramSummary{}, false
+		summary.Assets = append(summary.Assets, a.Identifier)
+		summary.AssetTypes = append(summary.AssetTypes, a.Type)
+		term := db.ProgramAssetTerm{Asset: a.Identifier, AssetType: a.Type, MaxSeverity: a.MaxSeverity}
+		if a.Bounty {
+			term.Eligible = 1
 		}
-		for _, s := range gjson.GetBytes(body, "data").Array() {
-			attrs := s.Get("attributes")
-			if !attrs.Get("eligible_for_submission").Bool() {
-				continue
-			}
-			summary.ScopeTargets++
-			target := attrs.Get("asset_identifier").Str
-			if target != "" {
-				summary.Assets = append(summary.Assets, target)
-				summary.AssetTypes = append(summary.AssetTypes, attrs.Get("asset_type").Str)
-				eligible := 0
-				if attrs.Get("eligible_for_bounty").Bool() {
-					eligible = 1
-				}
-				terms = append(terms, db.ProgramAssetTerm{Asset: target, AssetType: attrs.Get("asset_type").Str,
-					Eligible: eligible, MaxSeverity: attrs.Get("max_severity").Str})
-			}
-			updatedAt := firstGJSONString(attrs, "updated_at", "created_at", "last_updated_at")
-			if target != "" && (summary.LatestTarget == "" || isNewerProgramTime(updatedAt, summary.LatestTargetUpdatedAt)) {
-				summary.LatestTarget = target
-				summary.LatestTargetUpdatedAt = updatedAt
-				summary.LatestTargetBrief = firstGJSONString(attrs, "instruction", "instructions", "asset_type")
-			}
+		terms = append(terms, term)
+		if summary.LatestTarget == "" || isNewerProgramTime(a.UpdatedAt, summary.LatestTargetUpdatedAt) {
+			summary.LatestTarget = a.Identifier
+			summary.LatestTargetUpdatedAt = a.UpdatedAt
+			summary.LatestTargetBrief = cmp.Or(a.Instruction, a.Type)
 		}
-		pageURL = strings.TrimSpace(gjson.GetBytes(body, "links.next").Str)
 	}
 	saveProgramAssetTerms("h1", handle, terms)
-	return summary, true
-}
-
-// h1ScopeMaxPages bounds the structured-scopes pagination (100 per page).
-const h1ScopeMaxPages = 30
-
-// h1ScopePage GETs one structured-scopes page, retrying 429s with exponential
-// backoff (honouring a short Retry-After). ok is false on any non-200.
-func h1ScopePage(client *http.Client, pageURL, auth string) ([]byte, bool) {
-	var body []byte
-	var statusCode int
-	const maxAttempts = 3
-	backoff := 2 * time.Second
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		h1ScopePace() // H1's structured_scopes limit: see h1_scope_sweep.go
-		req, err := http.NewRequest("GET", pageURL, nil)
-		if err != nil {
-			return nil, false
-		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Authorization", "Basic "+auth)
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, false
-		}
-		body, _ = io.ReadAll(resp.Body)
-		statusCode = resp.StatusCode
-		retryAfter := backoff
-		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			if secs, err := strconv.Atoi(strings.TrimSpace(ra)); err == nil && secs > 0 && secs < 30 {
-				retryAfter = time.Duration(secs) * time.Second
-			}
-		}
-		resp.Body.Close()
-		if statusCode != http.StatusTooManyRequests || attempt == maxAttempts-1 {
-			break
-		}
-		time.Sleep(retryAfter)
-		backoff *= 2
-	}
-	return body, statusCode == http.StatusOK
+	return summary, nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1450,12 +1388,6 @@ func validBCBriefPath(p string) bool {
 		}
 	}
 	return true
-}
-
-// h1StructuredScopesURL builds the H1 structured-scopes URL for a validated
-// handle (path-escaped as defense in depth).
-func h1StructuredScopesURL(handle string) string {
-	return h1APIBase + "/v1/hackers/programs/" + url.PathEscape(handle) + "/structured_scopes?page%5Bsize%5D=100"
 }
 
 func firstGJSONString(result gjson.Result, paths ...string) string {

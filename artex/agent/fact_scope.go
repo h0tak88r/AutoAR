@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -173,21 +177,381 @@ func decodePayloadScope(payload json.RawMessage) (outcome string, scope *FactObs
 	return strings.TrimSpace(p.Outcome), norm
 }
 
+func decodePayloadNegationAudit(payload json.RawMessage) (negationScope, riskClass string, openCells int) {
+	var p struct {
+		NegationScope     string `json:"negation_scope"`
+		NegationRiskClass string `json:"negation_risk_class"`
+		OpenCellsForClass int    `json:"open_cells_for_class"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return "", "", 0
+	}
+	if strings.TrimSpace(p.NegationScope) != negationScopeLocalOnly {
+		return "", "", 0
+	}
+	rc := strings.ToLower(strings.TrimSpace(p.NegationRiskClass))
+	if !isSafeNegationRiskClass(rc) {
+		rc = ""
+	}
+	if p.OpenCellsForClass < 0 {
+		p.OpenCellsForClass = 0
+	}
+	return negationScopeLocalOnly, rc, p.OpenCellsForClass
+}
+
 // attachCompactFactScope enriches a compact fact map (used by recent_facts,
-// list_facts, and task_brief) with outcome, observation_scope, and a visible
-// scope_warning whenever a negative fact omits actor or method.
+// list_facts, and task_brief) with outcome, sanitized observation_scope, a
+// visible scope_warning whenever a negative fact omits actor or method, and
+// local-only negation audit metadata when present.
 func attachCompactFactScope(m map[string]any, n *db.Node) {
 	if n == nil {
 		return
 	}
 	outcome, scope := decodePayloadScope(n.Payload)
-	if outcome != "" {
-		m["outcome"] = outcome
+	validOutcome := validFactOutcome(outcome)
+	if validOutcome != "" {
+		m["outcome"] = validOutcome
 	}
-	if scope != nil {
-		m["observation_scope"] = scope
+	if safe := sanitizeFactObservationScopeForDisplay(scope); safe != nil {
+		m["observation_scope"] = safe
 	}
-	if warn := factScopeWarning(outcome, scope); warn != "" {
+	if warn := factScopeWarning(validOutcome, scope); warn != "" {
 		m["scope_warning"] = warn
 	}
+	if negScope, negClass, openCells := decodePayloadNegationAudit(n.Payload); negScope != "" {
+		m["negation_scope"] = negScope
+		if negClass != "" {
+			m["negation_risk_class"] = negClass
+		}
+		if openCells > 0 {
+			m["open_cells_for_class"] = openCells
+		}
+	}
+}
+
+const scopeRedactedValue = "[redacted]"
+
+var (
+	scopePrivateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	scopeAuthHeaderRe = regexp.MustCompile(`(?i)\b(?:(?:proxy-)?authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=\s]\s*\S+`)
+	scopeBearerRe     = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest)\b(?:\s+|[:=])\S+`)
+	scopeJWTRe        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?`)
+	scopeAPIKeyRe     = regexp.MustCompile(`\b(?:(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|(?:sk|pk|rk|ak|ek)[_-][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|SG\.[A-Za-z0-9_-]{8,}|artex_[A-Za-z0-9_-]{8,})\b`)
+	scopeLongHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
+	scopeSecretWordRe = regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|x-api-key|x-auth-token|x-access-token|x-session-token|password|passwd|passphrase|pwd|secret|token|cookie|session[_-]?id|sessid|credential|bearer|basic|digest|jwt)\s*[:=\s]\s*\S+`)
+	scopeSecretKVRe   = regexp.MustCompile(`(?i)\b[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|tok|key|auth|cred|cookie|sess|sid|jwt|bearer|basic|sig|hmac|priv|cert|otp|totp|pin)[a-z0-9_.-]*\s*[:=]\s*\S+`)
+	scopeUserinfoRe   = regexp.MustCompile(`[^\s/?#@:]+:[^\s/?#@]+@`)
+)
+
+var safeScopeActorNamespaces = map[string]bool{
+	"role":    true,
+	"group":   true,
+	"tenant":  true,
+	"org":     true,
+	"env":     true,
+	"tier":    true,
+	"scope":   true,
+	"service": true,
+	"svc":     true,
+	"app":     true,
+	"pkg":     true,
+	"android": true,
+}
+
+// validFactOutcome returns raw trimmed if it is one of the admitted record_fact
+// outcomes, or empty string for missing or unknown legacy values.
+func validFactOutcome(raw string) string {
+	switch s := strings.TrimSpace(raw); s {
+	case "verified", "negative", "blocked", "incomplete":
+		return s
+	default:
+		return ""
+	}
+}
+
+// sanitizeFactObservationScopeForDisplay returns a prompt-safe copy of in with
+// authority credentials, query parameters, fragments, bearer/cookie tokens, and
+// key-like values stripped or redacted. Internal scope matching must use the
+// raw normalized scope so redacted entries never collide.
+func sanitizeFactObservationScopeForDisplay(in *FactObservationScope) *FactObservationScope {
+	if in == nil {
+		return nil
+	}
+	out := &FactObservationScope{
+		Host:   sanitizeScopeHost(in.Host),
+		Path:   sanitizeScopePath(in.Path),
+		Method: sanitizeScopeMethod(in.Method),
+		Actor:  sanitizeScopeActor(in.Actor),
+	}
+	if in.StatusCode != nil && *in.StatusCode >= 100 && *in.StatusCode <= 599 {
+		sc := *in.StatusCode
+		out.StatusCode = &sc
+	}
+	if len(in.UntestedDimensions) > 0 {
+		seen := make(map[string]bool, len(in.UntestedDimensions))
+		dims := make([]string, 0, len(in.UntestedDimensions))
+		for _, raw := range in.UntestedDimensions {
+			d := sanitizeScopeDimension(raw)
+			if d == "" {
+				continue
+			}
+			k := strings.ToLower(d)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			dims = append(dims, d)
+		}
+		if len(dims) > 0 {
+			out.UntestedDimensions = dims
+		}
+	}
+	if out.Host == "" && out.Path == "" && out.Method == "" && out.Actor == "" &&
+		out.StatusCode == nil && len(out.UntestedDimensions) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isValidURLScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		digit := c >= '0' && c <= '9'
+		if i == 0 && !alpha {
+			return false
+		}
+		if !alpha && !digit && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidScopePort(port string) bool {
+	if port == "" || len(port) > 5 {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func isValidScopeHostLabel(host string) bool {
+	if host == "" || len(host) > factScopeMaxHost {
+		return false
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") ||
+		strings.HasPrefix(host, "-") || strings.HasSuffix(host, "-") ||
+		strings.Contains(host, "..") {
+		return false
+	}
+	hasAlphaNum := false
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if isLower || isDigit {
+			hasAlphaNum = true
+			continue
+		}
+		if c != '.' && c != '-' && c != '_' {
+			return false
+		}
+	}
+	if !hasAlphaNum {
+		return false
+	}
+	return !scopeAPIKeyRe.MatchString(host) && !scopeJWTRe.MatchString(host) && !scopeLongHexRe.MatchString(host)
+}
+
+func isSafeScopeHost(authority string) bool {
+	if authority == "" || strings.ContainsAny(authority, " \t\r\n/?#@=;'\"\\") {
+		return false
+	}
+	if strings.HasPrefix(authority, "[") {
+		if host, port, err := net.SplitHostPort(authority); err == nil {
+			return net.ParseIP(host) != nil && isValidScopePort(port)
+		}
+		if strings.HasSuffix(authority, "]") {
+			return net.ParseIP(authority[1:len(authority)-1]) != nil
+		}
+		return false
+	}
+	colons := strings.Count(authority, ":")
+	if colons == 1 {
+		host, port, err := net.SplitHostPort(authority)
+		if err != nil || !isValidScopePort(port) {
+			return false
+		}
+		return net.ParseIP(host) != nil || isValidScopeHostLabel(host)
+	}
+	if colons > 1 {
+		return net.ParseIP(authority) != nil
+	}
+	return net.ParseIP(authority) != nil || isValidScopeHostLabel(authority)
+}
+
+func sanitizeScopeHost(raw string) string {
+	s := foldScopeLine(raw, factScopeMaxHost)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.Index(s, "://"); idx > 0 && isValidURLScheme(s[:idx]) {
+		s = s[idx+3:]
+	}
+	cut := strings.IndexAny(s, "/?# \t\r\n")
+	authority := s
+	tail := ""
+	if cut >= 0 {
+		authority = s[:cut]
+		tail = s[cut:]
+	}
+	if strings.Contains(tail, "@") {
+		return ""
+	}
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		authority = authority[at+1:]
+	}
+	authority = strings.TrimRight(strings.ToLower(strings.TrimSpace(authority)), ".")
+	if !isSafeScopeHost(authority) {
+		return ""
+	}
+	return authority
+}
+
+func sanitizeScopePath(raw string) string {
+	s := foldScopeLine(raw, factScopeMaxPath)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.Index(s, "://"); idx > 0 && isValidURLScheme(s[:idx]) {
+		rest := s[idx+3:]
+		cut := strings.IndexAny(rest, "/?# \t\r\n")
+		if cut < 0 || strings.Contains(rest[cut:], "@") || rest[cut] != '/' {
+			return ""
+		}
+		s = rest[cut:]
+	} else if !strings.HasPrefix(s, "/") {
+		if at := strings.IndexByte(s, '@'); at >= 0 {
+			slash := strings.IndexByte(s[at+1:], '/')
+			if slash < 0 {
+				return ""
+			}
+			s = s[at+1+slash:]
+		}
+	}
+	if i := strings.IndexAny(s, "#?;"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if decoded, err := url.PathUnescape(s); err == nil && decoded != s {
+		if strings.ContainsAny(decoded, "?#;") || containsSensitiveScopeValue(decoded) {
+			return ""
+		}
+	}
+	if containsSensitiveScopeValue(s) || strings.Contains(s, "=") {
+		if !strings.HasPrefix(s, "/") {
+			return ""
+		}
+		return redactScopePathSegments(s)
+	}
+	return s
+}
+
+func redactScopePathSegments(p string) string {
+	parts := strings.Split(p, "/")
+	for i, seg := range parts {
+		if seg == "" || seg == scopeRedactedValue {
+			continue
+		}
+		if containsSensitiveScopeValue(seg) || strings.Contains(seg, "=") {
+			parts[i] = scopeRedactedValue
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+func sanitizeScopeMethod(raw string) string {
+	s := strings.ToUpper(foldScopeLine(raw, factScopeMaxMethod))
+	if s == "" {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := c >= 'A' && c <= 'Z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isAlpha {
+			return ""
+		}
+		if !isAlpha && !isDigit && c != '_' && c != '-' {
+			return ""
+		}
+	}
+	return s
+}
+
+func sanitizeScopeActor(raw string) string {
+	s := foldScopeLine(raw, factScopeMaxActor)
+	if s == "" {
+		return ""
+	}
+	if s == scopeRedactedValue {
+		return scopeRedactedValue
+	}
+	if strings.Contains(s, "://") || strings.ContainsAny(s, "?#=") || containsSensitiveScopeValue(s) {
+		return scopeRedactedValue
+	}
+	if strings.Contains(s, ":") {
+		prefix, rest, _ := strings.Cut(s, ":")
+		if !safeScopeActorNamespaces[strings.ToLower(strings.TrimSpace(prefix))] ||
+			strings.Contains(rest, ":") || containsSensitiveScopeValue(rest) {
+			return scopeRedactedValue
+		}
+	}
+	return s
+}
+
+func sanitizeScopeDimension(raw string) string {
+	s := foldScopeLine(raw, factScopeMaxDimLen)
+	if s == "" {
+		return ""
+	}
+	if s == scopeRedactedValue {
+		return scopeRedactedValue
+	}
+	if strings.Contains(s, "://") || strings.ContainsAny(s, "?#=") || containsSensitiveScopeValue(s) {
+		return scopeRedactedValue
+	}
+	return s
+}
+
+func containsSensitiveScopeValue(s string) bool {
+	if strings.Contains(s, "PRIVATE KEY") && scopePrivateKeyRe.MatchString(s) {
+		return true
+	}
+	if strings.Contains(s, "eyJ") && scopeJWTRe.MatchString(s) {
+		return true
+	}
+	if strings.Contains(s, "@") && strings.Contains(s, ":") && scopeUserinfoRe.MatchString(s) {
+		return true
+	}
+	if strings.ContainsAny(s, ":=") && scopeSecretKVRe.MatchString(s) {
+		return true
+	}
+	return scopeAuthHeaderRe.MatchString(s) ||
+		scopeBearerRe.MatchString(s) ||
+		scopeAPIKeyRe.MatchString(s) ||
+		scopeLongHexRe.MatchString(s) ||
+		scopeSecretWordRe.MatchString(s)
 }

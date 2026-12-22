@@ -33,6 +33,29 @@ func setupProgramAssetsAPITestDB(t *testing.T) {
 	t.Cleanup(func() { db.SetDB(nil) })
 }
 
+// replaceProgramScopes makes assets all that a platform has, as a sync of every
+// program does.
+func replaceProgramScopes(platform string, assets []db.ProgramScopeAsset) error {
+	byHandle := map[string][]db.ProgramScopeAsset{}
+	stored, err := db.ProgramScopeReads(platform)
+	if err != nil {
+		return err
+	}
+	for handle := range stored {
+		byHandle[handle] = nil
+	}
+	for _, a := range assets {
+		handle := strings.ToLower(a.Handle)
+		byHandle[handle] = append(byHandle[handle], a)
+	}
+	for handle, list := range byHandle {
+		if err := db.ReplaceProgramScopeFor(platform, handle, list); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func programAssetsTestEngine(role string) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -62,7 +85,7 @@ func getProgramAssets(t *testing.T, r *gin.Engine, query string) (int, db.Progra
 func TestProgramAssetsAPIFiltersAndPagination(t *testing.T) {
 	setupProgramAssetsAPITestDB(t)
 	platform := fmt.Sprintf("pg-api-%d", time.Now().UnixNano())
-	if err := db.ReplaceProgramScopeInventory(platform, []db.ProgramScopeAsset{
+	if err := replaceProgramScopes(platform, []db.ProgramScopeAsset{
 		{Platform: platform, Handle: "acme", ProgramName: "Acme", ProgramURL: "https://hackerone.com/acme", Asset: "app.acme.com", AssetType: "URL", InScope: true, Accounts: []string{"ops"}},
 		{Platform: platform, Handle: "acme", ProgramName: "Acme", ProgramURL: "https://hackerone.com/acme", Asset: "com.acme.ios", AssetType: "APPLE_STORE_APP_ID", InScope: false, Accounts: []string{"mobile"}},
 	}); err != nil {
@@ -105,7 +128,7 @@ func TestProgramAssetsAPIOpenToMembers(t *testing.T) {
 func TestProgramAssetsAPIInternalErrorIsGenericPostgres(t *testing.T) {
 	setupProgramAssetsAPITestDB(t)
 	platform := fmt.Sprintf("pg-api-error-%d", time.Now().UnixNano())
-	if err := db.ReplaceProgramScopeInventory(platform, []db.ProgramScopeAsset{{
+	if err := replaceProgramScopes(platform, []db.ProgramScopeAsset{{
 		Platform: platform, Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
 		t.Fatal(err)

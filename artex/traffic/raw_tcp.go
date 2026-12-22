@@ -68,7 +68,7 @@ func (t *Traffic) spillRawDir(data []byte, previewCap int) (preview []byte, blob
 		return append([]byte(nil), data[:previewCap]...), ""
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
-	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
+	if !blobMatches(blobPath, data) {
 		if err := writeBlobAtomic(blobDir, blobPath, h, data); err != nil {
 			slog.Error("[traffic/socks5] failed to write blob", "hash", h, "err", err)
 			return append([]byte(nil), data[:previewCap]...), ""
@@ -106,9 +106,18 @@ func writeBlobAtomic(blobDir, blobPath, hash string, data []byte) error {
 	if err := os.Rename(tmpPath, blobPath); err != nil {
 		// Another goroutine may have won the race writing the same
 		// content-addressed hash (notably on Windows where Rename can fail
-		// if the destination already exists).
-		if _, statErr := os.Stat(blobPath); statErr == nil {
-			return nil
+		// if the destination already exists). Reuse the existing file only
+		// when it holds the complete expected bytes; replace a partial one.
+		if statErr := func() error { _, e := os.Stat(blobPath); return e }(); statErr == nil {
+			if blobMatches(blobPath, data) {
+				return nil
+			}
+			if rmErr := os.Remove(blobPath); rmErr == nil {
+				if renameErr := os.Rename(tmpPath, blobPath); renameErr == nil {
+					cleanup = false
+					return nil
+				}
+			}
 		}
 		return err
 	}

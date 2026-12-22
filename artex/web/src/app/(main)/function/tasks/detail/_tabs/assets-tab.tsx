@@ -126,7 +126,7 @@ function SourceCell({ asset }: { asset: Asset }) {
   const source = firstText([asset.task_source], "legacy");
   const summary = firstText(
     [asset.task_source_summary],
-    t("Taken over from an earlier hunt's assets; no more detailed source information"),
+    t("Migrated from a historical hunt's asset association; no more detailed source information"),
   );
   return (
     <Tooltip>
@@ -324,6 +324,11 @@ function AddTaskAssetsSheet({
               "One entry per line; domains, IPs, CIDRs, ICP records, and keywords are recognized automatically.",
             )}
           />
+          <p className="pt-3 text-muted-foreground text-sm">
+            {t(
+              "A hunt keeps the scope it started with. To test a host outside it, start a new hunt, or also allow the host on Overview, under Operation constraints and under Hunt-level asset intercept / allow.",
+            )}
+          </p>
         </div>
         <SheetFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>

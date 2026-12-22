@@ -11,7 +11,7 @@ import (
 )
 
 // User management + self-service auth endpoints. The user-CRUD routes are mounted
-// under requireAdmin(); /api/auth/me and /api/auth/change-password are available
+// under requireAdmin(); /api/auth/me, /token and /change-password are available
 // to any authenticated user (viewers included — change-password is allowlisted in
 // the viewer read-only check).
 
@@ -295,6 +295,25 @@ func apiAuthMe(c *gin.Context) {
 		"is_admin":      role == roleAdmin,
 		"auth_enforced": dashboardAPIAuthEnforced(),
 	})
+}
+
+// POST /api/auth/token — a sign-in token of the caller for a program that cannot sign in
+// by itself: the hunt engine's browser extension and MCP server. It has the caller's role,
+// lasts a month and ends with the other sessions. It cannot make the next one, or whoever
+// got hold of it could keep it alive for ever.
+func apiAuthToken(c *gin.Context) {
+	if c.GetBool("auth_program") {
+		c.JSON(http.StatusForbidden, gin.H{"error": "a token cannot make another one, sign in to AutoAR for that"})
+		return
+	}
+	sub := currentUsername(c)
+	tok, err := issueLocalJWTTTL(sub, c.GetString("auth_role"), tokenModeProgram, rememberTokenTTL)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not issue token"})
+		return
+	}
+	audit(c, "auth.token", sub, "a sign-in token for another program")
+	c.JSON(http.StatusOK, gin.H{"token": tok, "expires_in": int(rememberTokenTTL.Seconds())})
 }
 
 // POST /api/auth/change-password — change your own password. Body:

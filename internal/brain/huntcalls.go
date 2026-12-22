@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -21,6 +22,22 @@ import (
 // WithEndpoint returns the provider with another chat endpoint (used by tests).
 func (p Provider) WithEndpoint(url string) Provider {
 	p.endpoint = url
+	return p
+}
+
+// WithModel returns the provider asking for model instead of the one in Settings.
+func (p Provider) WithModel(model string) Provider {
+	p.model = model
+	return p
+}
+
+// WithSession names the conversation of the next call, for a provider that asks for
+// one: it keeps a conversation on the server that has its prompt cached.
+func (p Provider) WithSession(id string) Provider {
+	if _, asks := p.headers[sessionHeader]; asks && id != "" {
+		p.headers = maps.Clone(p.headers)
+		p.headers[sessionHeader] = id
+	}
 	return p
 }
 
@@ -61,7 +78,7 @@ var keyLike = regexp.MustCompile(`(?i)\b(?:sk|ahe)[-_][A-Za-z0-9*._-]{6,}|\*{3,}
 // ReplyError turns a provider's error reply into a short error without secrets.
 // billing reports that the account has no credit, whatever the status code.
 func (p Provider) ReplyError(status int, raw []byte) (err error, billing bool) {
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized && !isBillingRefusal(string(raw)) {
 		raw = []byte(" ") // the text only ever quotes the key
 	}
 	err = statusError(status, raw)

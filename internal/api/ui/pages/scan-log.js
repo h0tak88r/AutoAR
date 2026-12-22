@@ -41,7 +41,7 @@
       errors ? `${errors} error${errors === 1 ? '' : 's'}` : '',
     ].filter(Boolean).join(' · ');
     const head = `<div class="card-header">
-      <div class="card-title"><span class="card-title-icon"></span>Scan log</div>
+      <div class="card-title">Scan log</div>
       <span class="badge${errors ? ' badge-failed' : warns ? ' scan-log-badge-warn' : ''}">${esc(counts)}${running ? ' · live' : ''}</span>
     </div>`;
     if (!list.length) {
@@ -85,7 +85,7 @@
       try {
         lines = await fetchLines(scanId);
       } catch (e) {
-        el.innerHTML = `<div class="card-header"><div class="card-title"><span class="card-title-icon"></span>Scan log</div></div><div class="scan-log-empty">Could not load the log: ${esc(e.message || String(e))}</div>`;
+        el.innerHTML = `<div class="card-header"><div class="card-title">Scan log</div></div><div class="scan-log-empty">Could not load the log: ${esc(e.message || String(e))}</div>`;
         return;
       }
       const body = el.querySelector('.scan-log-body');

@@ -71,6 +71,10 @@ function getAvailableItems(items: SearchItem[]) {
   return items.filter((item) => !item.disabled && !item.url.includes("coming-soon"));
 }
 
+function isSearchShortcut(e: KeyboardEvent) {
+  return e.key === "j" && (e.metaKey || e.ctrlKey) && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229;
+}
+
 function groupBy(items: SearchItem[]) {
   const groups = [...new Set(items.map((item) => item.group))];
   return groups.map((group) => ({
@@ -79,8 +83,8 @@ function groupBy(items: SearchItem[]) {
   }));
 }
 
-// trigger={false} leaves out the button; the keyboard shortcut still works.
-export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
+// compact is the icon in the thin row of AutoAR's frame.
+export function SearchDialog({ compact = false }: { compact?: boolean }) {
   const { role } = useCurrentUser();
   const items = getAvailableItems(searchItems).filter((item) => canOpen(item.url, role));
   const [open, setOpen] = React.useState(false);
@@ -89,10 +93,13 @@ export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === "j" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setOpen((prev) => !prev);
+      if (!isSearchShortcut(e) || e.repeat) return;
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea, select"))) {
+        return;
       }
+      e.preventDefault();
+      setOpen(true);
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
@@ -137,7 +144,18 @@ export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
 
   return (
     <>
-      {trigger && (
+      {compact ? (
+        <Button
+          onClick={() => handleOpenChange(true)}
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground"
+          aria-label={t("Search")}
+          title={`${t("Search")} (⌘J)`}
+        >
+          <Search />
+        </Button>
+      ) : (
         <Button
           onClick={() => handleOpenChange(true)}
           variant="link"
@@ -151,7 +169,14 @@ export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
         </Button>
       )}
       <CommandDialog open={open} onOpenChange={handleOpenChange}>
-        <Command>
+        <Command
+          onKeyDown={(e) => {
+            // Handle the shortcut before cmdk uses Ctrl+J to move the selection.
+            if (!isSearchShortcut(e.nativeEvent)) return;
+            e.preventDefault();
+            if (!e.repeat) handleOpenChange(false);
+          }}
+        >
           <CommandInput placeholder={t("Search dashboards, users, and more…")} value={query} onValueChange={setQuery} />
           <CommandList>
             <CommandEmpty>{t("No results found.")}</CommandEmpty>

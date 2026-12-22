@@ -513,7 +513,7 @@ export default function MCPPage() {
       </div>
 
       <Sheet open={open} onOpenChange={(next) => dispatch({ type: "editorChanged", patch: { open: next } })}>
-        <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-lg">
+        <SheetContent side="right" className="data-[side=right]:w-full data-[side=right]:sm:max-w-lg">
           <SheetHeader>
             <SheetTitle>{editing ? editing.name : t("Add MCP server")}</SheetTitle>
             <SheetDescription>{t("stdio (local process) or http (remote Streamable HTTP)")}</SheetDescription>

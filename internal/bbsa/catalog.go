@@ -6,6 +6,8 @@ package bbsa
 // and the root extractor work exactly as they do for every other source).
 
 import (
+	"strings"
+
 	"github.com/h0tak88r/AutoAR/internal/db"
 	bbscope "github.com/sw33tLie/bbscope/pkg/scope"
 )
@@ -46,6 +48,19 @@ func CatalogPrograms(programs []Program) []db.CatalogSourceProgram {
 		})
 	}
 	return out
+}
+
+// MobileAssetType maps an "android:…"/"ios:…" asset to the platform asset
+// type the scope layer understands.
+func MobileAssetType(asset string) string {
+	switch {
+	case strings.HasPrefix(asset, "android:"):
+		return "android"
+	case strings.HasPrefix(asset, "ios:"):
+		return "ios"
+	default:
+		return "other"
+	}
 }
 
 // ScopeData renders programs as bbscope program data, the lingua franca of the

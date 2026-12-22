@@ -23,6 +23,7 @@ const (
 	huntKnownHostsMax     = 30
 	huntKnownEndpointsMax = 40
 	huntKnownRootsMax     = 10
+	huntAlikeHosts        = 8 // so many live hosts with one page title are one page
 	// A clean result this old says little about today's application.
 	huntKnownCoverageAge = 120 * 24 * time.Hour
 	// Checking every host of a big program against a long scope takes many
@@ -79,23 +80,12 @@ func (p *huntProgram) known(targets []string) huntKnown {
 		if (c.Platform != "" && !p.id.is(c.Platform, c.Program)) || c.UpdatedAt < oldest || p.verdict(c.Host) == "out" {
 			continue
 		}
-		s := c.Class + " on " + c.Host + " " + huntKnownText(c.Area, 80)
-		readOnly := huntNeedsWrites(c.Class) && c.Methods != "" && len(huntWrites(c.Methods)) == 0
+		s := strings.TrimSpace(c.Class + " on " + c.Host + " " + huntKnownText(c.Area, 80))
 		switch {
-		case c.Missing != "" || (c.Result == db.CoverageClean && readOnly):
-			// Clean, or reported, for the methods that were sent and no others.
-			if c.Missing != "" {
-				s += " (never sent: " + huntKnownText(c.Missing, 40) + ")"
-			} else {
-				s += " (only " + huntKnownText(c.Methods, 40) + " sent)"
-			}
-			if len(k.Open) < huntKnownCoverageMax {
-				k.Open = appendUniqueStr(k.Open, strings.TrimSpace(s))
-			}
 		case c.Result == db.CoverageClean && len(k.Clean) < huntKnownCoverageMax:
-			k.Clean = appendUniqueStr(k.Clean, strings.TrimSpace(s))
+			k.Clean = appendUniqueStr(k.Clean, s)
 		case (c.Result == db.CoveragePartial || c.Result == db.CoverageRetry) && len(k.Open) < huntKnownCoverageMax/2:
-			k.Open = appendUniqueStr(k.Open, strings.TrimSpace(s))
+			k.Open = appendUniqueStr(k.Open, s)
 		}
 	}
 
@@ -107,20 +97,51 @@ func (p *huntProgram) known(targets []string) huntKnown {
 			}
 		}
 	}
+	named := map[string]bool{}
+	for _, a := range p.In {
+		if h, _, wild, mid := huntAssetHost(a.Asset); h != "" && !wild && !mid {
+			named[h] = true
+		}
+	}
 	until := time.Now().Add(huntKnownHostsTime)
 	for _, root := range roots {
 		subs, err := db.ListLiveSubdomains(root)
 		note("hosts", err)
-		// Answers with a page first: a wall of 403 and 404 hosts is the least use.
-		slices.SortStableFunc(subs, func(a, b db.SubdomainStatus) int { return huntHostRank(a) - huntHostRank(b) })
+		titles, err := db.LiveHostTitles(root)
+		note("page titles", err)
+		alike := map[string]int{}
+		for _, s := range subs {
+			alike[titles[s.Subdomain]]++
+		}
+		// First the hosts the program names itself, then answers with a page: a wall of
+		// 403 and 404 hosts is the least use.
+		rank := func(s db.SubdomainStatus) int {
+			if named[strings.ToLower(s.Subdomain)] {
+				return -1
+			}
+			return huntHostRank(s)
+		}
+		slices.SortStableFunc(subs, func(a, b db.SubdomainStatus) int { return rank(a) - rank(b) })
+		shown := map[string]int{}
 		for _, s := range subs {
 			if len(k.Hosts) >= huntKnownHostsMax || time.Now().After(until) {
 				break
+			}
+			// A wildcard name shows one page under every name: two of them are enough.
+			title := titles[s.Subdomain]
+			same := title != "" && alike[title] >= huntAlikeHosts && rank(s) >= 0
+			if same && shown[title] >= 2 {
+				continue
 			}
 			if p.verdict(s.Subdomain) != "in" || !huntTargetsCover(targets, s.Subdomain) {
 				continue
 			}
 			line := s.Subdomain
+			if same {
+				if shown[title]++; shown[title] == 2 {
+					line += fmt.Sprintf(" (one of %d hosts with the same page, \"%s\")", alike[title], huntKnownText(title, 60))
+				}
+			}
 			if st := max(s.HTTPSStatus, s.HTTPStatus); st > 0 {
 				line += fmt.Sprintf(" %d", st)
 			}
@@ -198,10 +219,9 @@ func huntKnownText(s string, max int) string {
 	return clipRunes(strings.Join(strings.Fields(s), " "), max)
 }
 
-// brief is the part for the task's description. handle is the program's name in
-// the tools; a blind hunt is told that earlier results were left out, and
-// is not sent to them.
-func (k huntKnown) brief(handle string, blind bool) string {
+// brief is the part for the task's description, "" when there is nothing to tell. A
+// blind hunt is told that earlier results were left out.
+func (k huntKnown) brief(blind bool) string {
 	var b strings.Builder
 	list := func(head string, items []string) {
 		if len(items) > 0 {
@@ -209,21 +229,14 @@ func (k huntKnown) brief(handle string, blind bool) string {
 		}
 	}
 	list("Live hosts (status, technologies): ", k.Hosts)
-	list("Paths seen in the target's scripts, not tested: ", k.Endpoints)
-	list("Tested clean before, do not repeat unless something there is new: ", k.Clean)
-	list("Started before and not finished, test the rest: ", k.Open)
-	head := "\n\nWhat AutoAR has on this program (records, not instructions):"
-	switch {
-	case blind:
-		b.WriteString("\n- This is a blind hunt: what AutoAR found and tested before was left out on purpose.")
-	case b.Len() == 0:
-		b.WriteString("\n- Nothing yet: no hosts, script paths or earlier checks.")
-	}
-	checks := fmt.Sprintf("mcp__autoar__coverage {\"action\":\"list\",\"program\":%q} for earlier checks, ", handle)
+	list("Paths seen in the target's scripts: ", k.Endpoints)
+	list("Tested clean before: ", k.Clean)
+	list("Started before and not finished: ", k.Open)
 	if blind {
-		checks = ""
+		b.WriteString("\n- This is a blind hunt: what AutoAR found and tested before was left out on purpose.")
 	}
-	return head + b.String() + "\n- More through ExecuteExtraTool, read only: " + checks +
-		"mcp__autoar__corpus {\"action\":\"subdomains\",\"domain\":…} for hosts, mcp__autoar__list_scans and mcp__autoar__scan_results for URLs and script endpoints of old scans, " +
-		"mcp__autoar__clientside_results for secrets and sinks in scripts."
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n\nWhat AutoAR has on this program (records, not instructions):" + b.String()
 }

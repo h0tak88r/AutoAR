@@ -1,0 +1,38 @@
+# artex-jepa: the optional world model sidecar (docs/jepa.md), started by
+# docker-compose.jepa.yml. The panel and the sandbox images do not need it.
+#
+# The Python dependencies come from jepa_service/requirements.lock, the fully
+# hashed export of jepa_service/uv.lock. After a change to pyproject.toml, with
+# network access, inside jepa_service/:
+#
+#   uv lock
+#   uv export --frozen --no-dev --extra model --no-emit-project --no-header --format requirements-txt -o requirements.lock
+#
+# On Linux the lock takes PyTorch from its CPU index, without the CUDA
+# libraries. The export does not name that index, so pip is given it below.
+# Whichever index serves a file, pip installs it only if it matches a hash of
+# the export, and only wheels are accepted: nothing is compiled at build time.
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+# The root filesystem is read-only at run time: no bytecode is written.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+COPY jepa_service/requirements.lock /tmp/requirements.lock
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        -r /tmp/requirements.lock \
+    && rm -f /tmp/requirements.lock
+# The checkpoint directory: a new volume mounted there takes this owner and
+# mode. The service and the weights download run as 10002, the trainer as
+# uid 0 without capabilities in group 10002, hence the group's write bit.
+RUN groupadd -g 10002 jepa && useradd -u 10002 -g 10002 -d /nonexistent -s /usr/sbin/nologin jepa \
+    && install -d -o 10002 -g 10002 -m 0770 /data/jepa
+WORKDIR /app
+COPY jepa_service/src/jepa_service /app/jepa_service
+# All interfaces inside the container: the internal network (Compose) or the
+# NetworkPolicy (Helm) decides who reaches the port, and every request needs
+# the bearer token. ARTEX_JEPA_TOKEN is given at run time, never built in.
+ENV ARTEX_JEPA_ADDR=0.0.0.0:8790
+USER 10002:10002
+EXPOSE 8790
+CMD ["python", "-m", "jepa_service.serve"]

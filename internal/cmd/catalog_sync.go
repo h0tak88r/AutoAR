@@ -9,20 +9,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// catalogSyncCmd runs one bbcatalog.Sync() pass and prints the summary as
-// JSON. It exists so the API server can run the sync as a DISPOSABLE CHILD
-// process (bbcatalog.RunSyncChild / SyncAsync): bbscope (used for platform
-// program enumeration) calls log.Fatal on any HTTP error — including 401s on
-// stale tokens and rate-limit responses — which os.Exit(1)s whatever process
-// loads it. A fatal in the child costs a retry; a fatal in the API server
-// killed every running scan.
+// catalogSyncCmd runs one bbcatalog.Sync() pass over a source and prints the
+// summary as JSON. The API server runs it as a disposable child process per
+// source (bbcatalog.RunSyncChild / SyncAsync), so that a source that hangs or
+// dies costs the server and the other sources nothing.
 var catalogSyncCmd = &cobra.Command{
 	Use:   "catalog-sync",
 	Short: "Run one program-catalog sync pass (child-process safe)",
 	// The parent logs the tail of this output: keep the error as the last line.
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		res, err := bbcatalog.Sync()
+		source, _ := cmd.Flags().GetString("source")
+		res, err := bbcatalog.Sync(source)
 		if err != nil {
 			res.Errors = append(res.Errors, err.Error())
 		}
@@ -39,6 +37,7 @@ var catalogSyncCmd = &cobra.Command{
 }
 
 func init() {
+	catalogSyncCmd.Flags().String("source", "", "sync only this source: as93, sa, it, ywh, bc or h1 (default: all)")
 	catalogSyncCmd.Flags().String("out", "", "write the JSON summary to this file instead of stdout")
 	rootCmd.AddCommand(catalogSyncCmd)
 }

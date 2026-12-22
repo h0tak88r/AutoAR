@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/tidwall/gjson"
 )
 
 type rewrite struct{ to *url.URL }
@@ -87,6 +89,34 @@ func TestIntigritiPrograms(t *testing.T) {
 	}
 	if !byURL["https://app.intigriti.com/researcher/programs/fortnox/fortnox/detail"] {
 		t.Errorf("path-form program URL missing: %v", byURL)
+	}
+}
+
+func TestListEndsEarly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") != "0" {
+			fmt.Fprint(w, `{"maxCount":2,"records":[]}`)
+			return
+		}
+		fmt.Fprint(w, `{"maxCount":2,"records":[{"id":"a","webLinks":{"detail":"/programs/acme/a/detail"}}]}`)
+	}))
+	defer srv.Close()
+	old := APIBase
+	APIBase = srv.URL
+	defer func() { APIBase = old }()
+	if list, err := List("token"); err == nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v; want the page before it and an error", list, err)
+	}
+}
+
+func TestIntigritiStatus(t *testing.T) {
+	for rec, want := range map[string]string{
+		`{"status":{"id":3,"value":"Open"}}`: "active", `{"status":{"id":4,"value":"Suspended"}}`: "paused",
+		`{"status":{"value":"Closed"}}`: "closed", `{"statusId":3}`: "active", `{}`: "active",
+	} {
+		if got := intigritiStatus(gjson.Parse(rec)); got != want {
+			t.Errorf("%s = %q, want %q", rec, got, want)
+		}
 	}
 }
 

@@ -56,9 +56,9 @@ func newResolverBackend(t *testing.T, defaultRuntime, runtimePath string) (*Dock
  {"Name":"artex-task-r1","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.25.0.0/16","Gateway":"172.25.0.1"}]}}]`))
 		case "GET /networks/artex-task-r1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true,
-				"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "r1"}})
+				"Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "r1"}})
 		case "GET /networks/capture-net":
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": map[string]string{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{}})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte(`{}`))
 		case "POST /containers/create":

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,7 +65,7 @@ func apiGenerateFindingReport(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Regenerate bool `json:"regenerate"` // ignore the stored report and the AI review's draft
+		Regenerate bool `json:"regenerate"` // ignore the stored report
 	}
 	_ = c.ShouldBindJSON(&body)
 	evidence := buildEvidencePack(f)
@@ -74,18 +75,8 @@ func apiGenerateFindingReport(c *gin.Context) {
 	}
 
 	if strings.TrimSpace(report) == "" {
-		// Prefer this finding's own AI-review draft (exact link by key); the
-		// host match is only for older manual findings with no link.
-		draft := ""
-		if !body.Regenerate {
-			if f.AI != nil && strings.TrimSpace(f.AI.ReportMD) != "" {
-				draft = f.AI.ReportMD
-			} else if f.FKey == "" {
-				draft = triageReportForHost(f.Host)
-			}
-		}
-		if draft != "" {
-			report, provider = draft, "triage-record"
+		if !body.Regenerate && f.AI != nil && strings.TrimSpace(f.AI.ReportMD) != "" {
+			report, provider = f.AI.ReportMD, "triage-record" // the draft of an AI review from before
 		} else {
 			reply, cerr := brain.Complete(c.Request.Context(), reportSpecSystem, evidence,
 				brain.Options{MaxTokens: 4096, Timeout: 3 * time.Minute, Feature: "report"})
@@ -101,33 +92,6 @@ func apiGenerateFindingReport(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"report_md": report, "source": provider, "evidence": evidence})
-}
-
-// apiSaveFindingReport (PATCH /api/findings/:id/report) stores edited markdown;
-// with bump=true the finding moves to drafted.
-func apiSaveFindingReport(c *gin.Context) {
-	_ = db.Init()
-	id, err := parseID64(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
-		return
-	}
-	var req struct {
-		ReportMD string `json:"report_md"`
-		Bump     bool   `json:"bump_status"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ReportMD) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "report_md is required"})
-		return
-	}
-	if err := db.UpdateFindingReport(id, req.ReportMD); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if req.Bump {
-		_ = db.UpdateFindingStatus(id, "drafted", "", "")
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "saved"})
 }
 
 // buildEvidencePack assembles everything the writer may use — finding fields,
@@ -153,27 +117,10 @@ func buildEvidencePack(f *db.Finding) string {
 	return b.String()
 }
 
-// triageReportForHost finds the newest AI-triage report for a host.
-func triageReportForHost(host string) string {
-	if strings.TrimSpace(host) == "" {
-		return ""
-	}
-	rows, err := db.ListTriage(db.TriageFilter{Host: host, Limit: 5})
-	if err != nil {
-		return ""
-	}
-	for _, r := range rows {
-		if strings.TrimSpace(r.ReportMD) != "" {
-			return r.ReportMD
-		}
-	}
-	return ""
-}
-
 func parseID64(s string) (int64, error) {
-	var id int64
-	_, err := fmt.Sscanf(strings.TrimSpace(s), "%d", &id)
-	return id, err
+	// As strict as memberPrivateTarget: what that does not take for an id, this
+	// must not either, or "5x" opens the private finding 5.
+	return strconv.ParseInt(s, 10, 64)
 }
 
 // brainComplete is a thin seam so tests can stub the provider call.

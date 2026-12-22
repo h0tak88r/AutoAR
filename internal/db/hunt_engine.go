@@ -120,19 +120,6 @@ func HuntEngineFindings() (map[string]HuntEngineFinding, error) {
 	return out, err
 }
 
-// HuntEngineFindingCopy returns the AutoAR finding of an engine finding, 0 when
-// there is none. A number used again after the engine's database was replaced
-// means the newest.
-func HuntEngineFindingCopy(engineID int64) (id int64, err error) {
-	c, err := huntEngineDB()
-	if err != nil {
-		return 0, err
-	}
-	err = c.query(`SELECT finding_id FROM hunt_engine_findings WHERE engine_id = ? ORDER BY created_at DESC, engine_created DESC LIMIT 1`,
-		func(r rowScanner) error { return r.Scan(&id) }, engineID)
-	return id, err
-}
-
 // HuntEngineFindingKey identifies one engine finding. It is also the fkey of the
 // AutoAR finding made from it, so one engine finding is never added twice.
 func HuntEngineFindingKey(engineID int64, created string) string {
@@ -242,11 +229,11 @@ func UpdateHuntFinding(id int64, fields string, to *Finding) (newFields string, 
 		return "", false, err
 	}
 	// The WHERE repeats the check for an edit that lands in between.
-	err = c.query(`UPDATE findings SET title = ?, severity = ?, cvss = ?, status = ?, template_id = ?, matched_at = ?, notes = ?,
+	err = c.query(`UPDATE findings SET title = ?, severity = ?, status = ?, template_id = ?, matched_at = ?, notes = ?,
 		evidence = ?, report_md = ?, updated_at = ?
 		WHERE id = ? AND title = ? AND severity = ? AND status = ? AND notes = ? AND updated_at = ? RETURNING id`,
 		func(r rowScanner) error { ok = true; return r.Scan(&id) },
-		to.Title, to.Severity, to.CVSS, to.Status, to.TemplateID, to.MatchedAt, to.Notes, evidence, to.ReportMD, time.Now().UTC().Unix(),
+		to.Title, to.Severity, to.Status, to.TemplateID, to.MatchedAt, to.Notes, evidence, to.ReportMD, time.Now().UTC().Unix(),
 		id, cur.Title, cur.Severity, cur.Status, cur.Notes, cur.UpdatedAt)
 	if err != nil || !ok {
 		return "", false, err
@@ -312,4 +299,29 @@ func allProgramAssets(platform, handle string, inScope int) ([]ProgramScopeAsset
 			return err
 		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)), inScope)
 	return out, err
+}
+
+// RemovedProgramAssets are the assets a program had and its platform no longer
+// lists: asset key -> when that was noticed. When there are any, listed is whether
+// the platform still lists something of the program.
+func RemovedProgramAssets(platform, handle string) (gone map[string]int64, listed bool, err error) {
+	c, err := programScopeAssetsDB()
+	if err != nil {
+		return nil, false, err
+	}
+	program := []any{strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle))}
+	gone = map[string]int64{}
+	if err := c.query(`SELECT asset_key, updated_at FROM program_scope_assets WHERE platform = ? AND handle = ? AND present = 0`,
+		func(r rowScanner) error {
+			var key string
+			var at int64
+			err := r.Scan(&key, &at)
+			gone[key] = at
+			return err
+		}, program...); err != nil || len(gone) == 0 {
+		return gone, false, err
+	}
+	err = c.query(`SELECT id FROM program_scope_assets WHERE platform = ? AND handle = ? AND present = 1 LIMIT 1`,
+		func(rowScanner) error { listed = true; return nil }, program...)
+	return gone, listed, err
 }

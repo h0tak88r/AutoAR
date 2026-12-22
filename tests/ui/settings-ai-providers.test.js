@@ -22,22 +22,27 @@ const providers = {
   ],
   providers: [
     { id: 'deepseek', name: 'DeepSeek', key_set: true, model: 'deepseek-chat', default_model: 'deepseek-chat', active: true, default_choice: true },
-    { id: 'openrouter', name: 'OpenRouter', key_set: true, model: 'm', default_model: 'm', fallback: true },
+    { id: 'openrouter', name: 'OpenRouter', key_set: true, model: 'm', default_model: 'm', fallback: true,
+      hunt_outage: { kind: 'credit', reason: 'HTTP 402: "empty" <b>', until: '2020-01-01T00:00:00Z' } },
     { id: 'claudecode', name: 'Claude Code (your plan, admin only)', key_set: false, model: 'opus', default_model: 'opus',
       key_url: 'https://code.claude.com/docs/en/authentication#generate-a-long-lived-token', admin_only: true },
   ],
 };
 
-async function renderPanel() {
+// answer is what a click on a Test button gets; the panel then returns the toast.
+async function renderPanel(data = providers, answer) {
   const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
+  let press, toast, badge = true;
+  const button = { dataset: { aiTest: 'openrouter' }, addEventListener: (_, fn) => { press = fn; } };
   const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
     state: {},
-    showToast: () => {},
-    apiFetch: async (url) => (url === '/api/ai/providers' ? providers : null),
+    showToast: (...args) => { toast = args; },
+    apiFetch: async (url) => (url === '/api/ai/providers' ? data : null),
+    apiPost: async () => answer,
   };
   const document = {
-    getElementById: (id) => (id === 'ai-providers-panel' ? host : null),
+    getElementById: (id) => (id === 'ai-providers-panel' ? host : id === 'ai-out-openrouter' ? { remove: () => { badge = false; } } : null),
     querySelectorAll: () => [],
     createElement: element,
   };
@@ -45,7 +50,12 @@ async function renderPanel() {
   vm.runInNewContext(escapeSource, ctx);
   window.esc = window.HtmlEscapePage.esc;
   vm.runInNewContext(source, ctx);
+  if (answer) host.querySelectorAll = (sel) => (sel === '[data-ai-test]' ? [button] : []);
   await window.SettingsPage.loadAIProviders();
+  if (answer) {
+    await press();
+    return { toast: toast.join(' | '), badge };
+  }
   return host.innerHTML;
 }
 
@@ -58,6 +68,27 @@ test('Claude Code is never offered as the active provider or a fallback', async 
   const ids = html.match(/IDs: ([\s\S]*?)<\/span>/);
   assert.ok(ids, 'fallback ID hint rendered');
   assert.doesNotMatch(ids[1], /claudecode/);
+});
+
+test('a provider that hunts leave alone says why, until a test succeeds', async () => {
+  const html = await renderPanel();
+  const tags = html.match(/<span [^>]*id="ai-out-[^>]*>[^<]*<\/span>/g) || [];
+  assert.equal(tags.length, 1);
+  assert.match(tags[0], /id="ai-out-openrouter" title="HTTP 402: &quot;empty&quot; &lt;b&gt;\. Hunts try it again with the next call, or at once after a successful Test\.">no credit</);
+});
+
+test('Test says apart whether the hunts can use the provider: they have their own model', async () => {
+  const result = { name: 'OpenRouter', model: 'free', latency_ms: 5, reply: 'pong' };
+  const works = { ok: true, model: 'flash' }, empty = { ok: false, model: 'flash', error: 'no credit' };
+  const used = { ok: false, error: 'used up.', result };
+  for (const [answer, toast, badge] of [
+    [{ ok: true, result }, 'success | OpenRouter works | free replied in 5 ms: "pong".', false],
+    [{ ok: true, result, hunts: works }, 'success | OpenRouter works | free replied in 5 ms: "pong". Hunts use flash: it replied.', false],
+    [{ ok: true, result, hunts: empty }, 'warning | OpenRouter works, but not for the hunts | free replied in 5 ms: "pong". Hunts use flash: no credit.', true],
+    [{ ...used, hunts: works }, 'warning | OpenRouter works for the hunts only | used up. Hunts use flash: it replied.', false],
+    [{ ...used, hunts: empty }, 'error | OpenRouter failed | used up. Hunts use flash: no credit.', true],
+    [used, 'error | OpenRouter failed | used up.', true],
+  ]) assert.deepEqual(await renderPanel(providers, answer), { toast, badge });
 });
 
 test('the Claude Code row takes a setup-token token and says it is admin only', async () => {
@@ -77,4 +108,22 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="50" placeholder="200"/);
   assert.doesNotMatch(html, /made_up/);
   assert.equal((html.match(/data-hunt-model=/g) || []).length, 3);
+  assert.match(html, /id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" >/);
+  assert.match(await renderPanel({ ...providers, hunt_opencode_go: true }), /id="ai-hunt-opencode-go"[^>]* checked>/);
+});
+
+test('the unsaved-changes bar goes away once a hunt model is saved', async () => {
+  const bar = { hidden: false, querySelector: () => null };
+  const save = { dataset: { huntModel: 'hunt_worker_model' }, addEventListener: (_, fn) => { save.click = fn; } };
+  const element = (found) => ({ innerHTML: '', querySelectorAll: () => found, querySelector: () => null, appendChild: () => {} });
+  const elements = { 'settings-dirty-bar': bar, 'settings-container': element([]), 'ai-providers-panel': element([]), 'ai-hunt_worker_model': { value: 'm' } };
+  const document = { getElementById: (id) => elements[id] || null, querySelectorAll: () => [], createElement: () => element([save]) };
+  const window = { state: {}, showToast: () => {}, apiPost: async () => ({}), apiFetch: async () => providers };
+  const ctx = { window, document, console, setTimeout, clearTimeout };
+  vm.runInNewContext(escapeSource, ctx);
+  window.esc = window.HtmlEscapePage.esc;
+  vm.runInNewContext(source, ctx);
+  await window.SettingsPage.loadAIProviders();
+  await save.click();
+  assert.equal(bar.hidden, true);
 });

@@ -189,19 +189,6 @@
  if (descEl) { descEl.textContent = u.description || ''; descEl.hidden = !u.description; }
  });
  }
- // AI Triage: only once the scan has stopped, so the model never reviews a
- // half-written result set.
- const triageDetailBtn = document.getElementById('scan-detail-triage-btn');
- if (triageDetailBtn) {
- const isActive = /running|starting|paused|cancelling/i.test(stat);
- if (!isActive && typeof window.triageScan === 'function') {
- triageDetailBtn.style.display = 'inline-flex';
- triageDetailBtn.onclick = () => window.triageScan(scanId);
- } else {
- triageDetailBtn.style.display = 'none';
- triageDetailBtn.onclick = null;
- }
- }
  const deleteDetailBtn = document.getElementById('scan-detail-delete-btn');
  if (deleteDetailBtn) {
  deleteDetailBtn.style.display = detailControl ? '' : 'none';
@@ -275,7 +262,7 @@
 
  <div class="modern-card">
  <div class="card-header">
- <div class="card-title"><span class="card-title-icon"></span>Results</div>
+ <div class="card-title">Results</div>
  <div style="display:flex;align-items:center;gap:8px">
  <button type="button" class="scan-live-pill" id="scan-live-pill" title="Show the results that arrived since the table was drawn">new results</button>
  <span class="badge badge-running" id="unified-parsed-badge">${total} files</span>
@@ -1350,7 +1337,6 @@
  const copyTsvBtn = root.querySelector('#recon-copy-selected-tsv');
  const exportJsonBtn = root.querySelector('#recon-export-all-json');
  const reportAiBtn = root.querySelector('#recon-report-selected-ai');
- // /api/findings/report-batch is refused for members.
  const exportCsvBtn = document.getElementById('scan-detail-export-csv-btn');
  if (copyTsvBtn) {
  copyTsvBtn.addEventListener('click', async () => {
@@ -1524,6 +1510,7 @@
  if (val && typeof val === 'object') {
  if (val.href && val.label) return `[${val.label}](${val.href})`;
  if (val.label) return val.label;
+ if (val.primary) return [val.primary, val.secondary].filter(Boolean).join(' '); // the two lines of one cell
  return JSON.stringify(val);
  }
  return val !== undefined && val !== null ? String(val) : '—';

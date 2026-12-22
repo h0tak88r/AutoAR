@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -18,8 +19,6 @@ import (
 // record a planner-visible gate_constant fact, emit an OPERATOR INPUT REQUESTED
 // handoff activity, and settle the intent as paused (not a silent pause).
 func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T) {
-	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
-	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	skipWithoutDSN(t)
 
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +120,7 @@ func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T)
 	if !s.engine.beginTaskOperation(task.ID) {
 		t.Fatal("beginTaskOperation failed")
 	}
-	ok := s.engine.runIntent(ctx, task, "work#1", worker, intent, token, "", "")
+	ok := s.engine.runIntent(ctx, task, "work#1", worker, intent, token, time.Now(), "", "")
 	s.engine.decInflight(task.ID)
 	if !ok {
 		t.Fatal("runIntent returned false")

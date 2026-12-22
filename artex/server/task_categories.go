@@ -87,7 +87,7 @@ func (s *Server) pgCreateTaskCategory(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pgRenameTaskCategory(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "bad hunt category id")
+		writeErr(w, http.StatusBadRequest, "bad task category id")
 		return
 	}
 	request, ok := decodeTaskCategoryRequest(w, r)
@@ -105,7 +105,7 @@ func (s *Server) pgRenameTaskCategory(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pgDeleteTaskCategory(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "bad hunt category id")
+		writeErr(w, http.StatusBadRequest, "bad task category id")
 		return
 	}
 	deleted, err := s.m.DeleteTaskCategory(id)
@@ -114,7 +114,7 @@ func (s *Server) pgDeleteTaskCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !deleted {
-		writeErr(w, http.StatusNotFound, "hunt category not found")
+		writeErr(w, http.StatusNotFound, "task category not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
@@ -134,7 +134,7 @@ func parseCategoryIDField(w http.ResponseWriter, raw json.RawMessage) (*int64, b
 	}
 	var id int64
 	if err := json.Unmarshal(raw, &id); err != nil || id <= 0 {
-		writeErr(w, http.StatusBadRequest, "invalid hunt category id")
+		writeErr(w, http.StatusBadRequest, "invalid task category id")
 		return nil, false
 	}
 	return &id, true
@@ -143,7 +143,7 @@ func parseCategoryIDField(w http.ResponseWriter, raw json.RawMessage) (*int64, b
 func (s *Server) updateTaskCategory(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if _, ok := s.m.Task(taskID); !ok {
-		writeErr(w, http.StatusNotFound, "hunt not found")
+		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskCategoryRequestBytes)
@@ -208,12 +208,12 @@ func (s *Server) updateTasksCategoryBatch(w http.ResponseWriter, r *http.Request
 		item := batchCategoryItem{ID: parsed.id}
 		switch {
 		case !parsed.valid:
-			item.Error = "bad hunt id"
+			item.Error = "bad task id"
 		default:
 			if _, live := s.m.Task(parsed.id); live {
 				pending = append(pending, parsed.id)
 			} else {
-				item.Error = "hunt not found"
+				item.Error = "task not found"
 			}
 		}
 		items = append(items, item)
@@ -233,7 +233,7 @@ func (s *Server) updateTasksCategoryBatch(w http.ResponseWriter, r *http.Request
 			if updated[items[i].ID] {
 				items[i].OK = true
 			} else {
-				items[i].Error = "hunt not found"
+				items[i].Error = "task not found"
 			}
 		}
 	}

@@ -8,6 +8,8 @@ scheduler_state.json
 __pycache__/
 *.pyc
 *.pyo
+jepa_service/.venv/
+jepa_service/.pytest_cache/
 
 # frontend
 web/node_modules/
@@ -31,8 +33,9 @@ Thumbs.db
 # claude code local state
 .claude/
 
-# single-binary artifact with embedded frontend
+# binaries built at the repository root
 /artex
+/artex-exec-wrap
 # intermediate artifacts left next to the executable by one-click update (staging file / backup / failed version / upgrade marker)
 /artex.new
 /artex.new.sha256
@@ -74,3 +77,6 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# ignore local docker compose override
+/docker-compose.override.yml

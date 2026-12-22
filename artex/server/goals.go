@@ -30,6 +30,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
+	s.brainstorm(t)
 	s.seed(t, seedText)
 	s.fingerprintTaskAsync(t, seedText)
 	if seedFirstIntent {
@@ -48,9 +49,11 @@ func (s *Server) startTaskEngine(t *Task) {
 	}
 	s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
 		Summary: "round 0 goal decomposition"})
-	goals, err := s.createGoals(ctx, t, func(r db.Activity) {
-		s.engine.emitActivity(t, r)
-	})
+	emit := func(r db.Activity) { s.engine.emitActivity(t, r) }
+	goals, err := s.createGoals(ctx, t, emit)
+	for err != nil && s.engine.holdGoals(ctx, t, err) {
+		goals, err = s.createGoals(ctx, t, emit)
+	}
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
@@ -60,7 +63,8 @@ func (s *Server) startTaskEngine(t *Task) {
 			Worker:  "planner",
 			Kind:    "result",
 			IsError: true,
-			Summary: "Goal decomposition failed: " + agent.PlainError(err.Error()),
+			Summary: "Goal decomposition failed: " + err.Error(),
+			Detail:  err.Error(),
 		})
 		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
 			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)
@@ -125,20 +129,25 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 }
 
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	return s.admitTaskLocked(t, mode, requirePaused, blockTimeoutRevive)
+}
+
+// admitTaskLocked is admitTaskWhen for a caller that holds concMu.
+func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
 	if t == nil {
-		return false, fmt.Errorf("hunt not found")
+		return false, fmt.Errorf("task not found")
 	}
 	if mode != "bootstrap" {
 		mode = "resume"
 	}
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
 	// Delete installs its barrier under concMu as well. Re-resolve after acquiring
 	// the lock so a request that captured a task pointer before successful deletion
 	// cannot revive that stale handle after StopTask clears its Engine maps.
 	current, exists := s.m.Task(t.ID)
 	if !exists || current != t || s.engine.IsDeleting(t.ID) {
-		return false, fmt.Errorf("hunt is being deleted")
+		return false, fmt.Errorf("task is being deleted")
 	}
 	if t.localPauseIncomplete {
 		return false, errLocalPauseIncomplete
@@ -147,28 +156,28 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, errors.New("cannot start task: " + problem)
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		return false, fmt.Errorf("hunt is being deleted")
+		return false, fmt.Errorf("task is being deleted")
 	}
 	defer s.engine.decInflight(t.ID)
 	lifecycle := t.lifecycleSnapshot()
 	if requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
-			return false, fmt.Errorf("a terminal hunt cannot be resumed")
+			return false, fmt.Errorf("a terminal task cannot be resumed")
 		}
 		// Older sandbox failures (or a failed pause write) can leave only the
 		// Engine paused. Allow explicit recovery, but never treat the FIFO
 		// admission barrier as an operator-resumable pause.
 		if !lifecycle.Paused && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
-			return false, fmt.Errorf("only a paused hunt can be resumed")
+			return false, fmt.Errorf("only a paused task can be resumed")
 		}
 		mode = s.resumeAdmissionMode(t)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
 	if !wasTerminal && s.engine.isSettling(t.ID) {
-		return false, fmt.Errorf("hunt %s is settling and cannot be admitted", t.ID)
+		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
 	}
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {
-		return false, fmt.Errorf("hunt %s is timed out and cannot be revived automatically", t.ID)
+		return false, fmt.Errorf("task %s is timed out and cannot be revived automatically", t.ID)
 	}
 	if wasTerminal {
 		if err := s.engine.checkPlanBudget(t.ID); err != nil {
@@ -214,8 +223,8 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	// this ordering, its already-running worker loops can claim the newly-opened
 	// intent in the gap between status=running and queued=true.
 	if shouldQueue || wasTerminal || wasPaused || wasQueued {
-		s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "hunt waiting for admission to run",
-			"the hunt is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot"))
+		s.engine.Pause(t.ID, agent.Causef("queued_for_admission", "task waiting for admission to run",
+			"the task is waiting on the concurrency queue or for its admission status to commit; this execution has stopped, and intents are claimed again only once it holds a run slot"))
 	}
 
 	status := lifecycle.Status
@@ -250,7 +259,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 			case !ready:
 				summary = "Queued: no runnable LLM configuration right now; starts automatically once one is available"
 			case readyBacklog:
-				summary = "Queued: earlier hunts are already waiting; starts automatically in FIFO order"
+				summary = "Queued: earlier tasks are already waiting; starts automatically in FIFO order"
 			}
 			s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 		}
@@ -317,8 +326,8 @@ func (s *Server) reconcileConcurrency() {
 				continue
 			}
 			mode := s.resumeAdmissionMode(task)
-			s.engine.Pause(task.ID, agent.Causef("llm_unavailable_queued", "LLM unavailable, hunt moved to the wait queue",
-				"the hunt currently cannot resolve a runnable Planner/Worker LLM and has released its concurrency slot; it continues in queue order once the configuration recovers"))
+			s.engine.Pause(task.ID, agent.Causef("llm_unavailable_queued", "LLM unavailable, task moved to the wait queue",
+				"the task currently cannot resolve a runnable Planner/Worker LLM and has released its concurrency slot; it continues in queue order once the configuration recovers"))
 			if err := s.m.EnqueueTask(task.ID, mode); err != nil {
 				s.engine.Resume(task)
 				log.Printf("[concurrency] task %s failed to enqueue due to LLM unavailability: %v", task.ID, err)
@@ -437,10 +446,10 @@ func (s *Server) reviveTaskFromAgent(t *Task) {
 // emit, when non-nil, is forwarded to DecomposeGoals so LLM steps are visible in the UI.
 func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity)) ([]goalSpec, error) {
 	if t == nil {
-		return nil, fmt.Errorf("hunt is nil")
+		return nil, fmt.Errorf("task is nil")
 	}
 	if strings.TrimSpace(t.Goal) == "" {
-		return nil, fmt.Errorf("hunt %s has empty goal", t.ID)
+		return nil, fmt.Errorf("task %s has empty goal", t.ID)
 	}
 	// Use the SAME LLM the task runs on (its pinned profile, else the active profile),
 	// NOT agent.FromEnv() — the LLM is configured via the UI (DB profile), not env vars.
@@ -470,6 +479,10 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
 			}
 			return []goalSpec{{Text: g}}, nil
+		}
+		// The model can go away after it wrote the goals down: they stand.
+		if nodes, lerr := t.Store.ListByKind(db.KindGoal, 1); lerr == nil && len(nodes) > 0 {
+			return nil, nil
 		}
 		return nil, err
 	}

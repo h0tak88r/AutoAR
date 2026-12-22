@@ -83,6 +83,23 @@ func liveCond(pg bool) string {
 	return "is_live = 1"
 }
 
+// LiveHostTitles returns the page titles of a domain's live hosts, where known.
+func LiveHostTitles(domain string) (map[string]string, error) {
+	c, pg, err := fingerprintDB()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	err = c.query(`SELECT s.subdomain, s.fp_title FROM subdomains s JOIN domains d ON s.domain_id = d.id
+		WHERE d.domain = ? AND s.`+liveCond(pg)+` AND s.fp_title <> ''`, func(r rowScanner) error {
+		var host, title string
+		err := r.Scan(&host, &title)
+		out[host] = title
+		return err
+	}, domain)
+	return out, err
+}
+
 // FingerprintTarget is one live host still waiting for a fingerprint.
 type FingerprintTarget struct {
 	ID        int64

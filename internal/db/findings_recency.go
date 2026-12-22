@@ -53,6 +53,8 @@ func startFindingRecencyIndexBuild(c triageConn) {
 	searchIndexBuild.Add(1)
 	go func() {
 		defer searchIndexBuild.Done()
+		oneIndexBuild.Lock()
+		defer oneIndexBuild.Unlock()
 		// CONCURRENTLY cannot run inside a transaction and takes a while on a
 		// large table, which is the whole reason this is a goroutine.
 		ddl := fmt.Sprintf(

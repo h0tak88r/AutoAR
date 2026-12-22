@@ -402,3 +402,12 @@ func TestExtractRawTargetsMultiplePrograms(t *testing.T) {
 		t.Fatalf("ExtractRawTargets() len = %d, want 4: %v", len(got), got)
 	}
 }
+
+func TestIsSharedSite(t *testing.T) {
+	for host, want := range map[string]bool{"github.com": true, "www.GitHub.com.": true, "play.google.com": true, "marketplace.atlassian.com": true, "zendesk.com": true,
+		"acme.zendesk.com": false, "acme.github.io": false, "atlassian.com": false, "google.com": false, "acme.example": false, "": false} {
+		if got := IsSharedSite(host); got != want {
+			t.Errorf("IsSharedSite(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

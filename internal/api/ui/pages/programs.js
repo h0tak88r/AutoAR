@@ -722,7 +722,7 @@
  }
 
  // killProgram is the per-row Kill action: records a killed decision with a
- // reason, which then shows as FAILED in the Product validation panel.
+ // reason, which then shows as FAILED beside the program's name.
  function killProgram(platform, handle, name) {
  const codes = decisionReasonCodes.length ? decisionReasonCodes : ['vdp_no_bounty','scope_mismatch','scope_wildcard_oos','policy_exclusion_class','program_gone','private_no_invite','cve_window','informative_class_version_arm','triage_precedent','waf_blocked','submission_gate','low_value','too_competitive','other'];
  const code = window.prompt(`Kill ${name} (${platform}) — reason code:\n\n${codes.join('\n')}\n\nEnter one code (or leave empty for "other"):`);
@@ -736,8 +736,8 @@
  reason: reason.trim(),
  source: 'ui-kill',
  }).then(() => {
- if (window.showToast) window.showToast('success', 'Kill recorded', `${name} moved to Product validation as FAILED.`);
- loadDecisions();
+ if (window.showToast) window.showToast('success', 'Kill recorded', `${name} is marked FAILED in the list.`);
+ loadDecisions().then(renderPrograms);
  }).catch(e => {
  if (window.showToast) window.showToast('error', 'Kill failed', e?.message || String(e));
  });
@@ -909,7 +909,7 @@
  <span style="font-size:10px;color:var(--text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px;" title="${esc(p.handle)}">${esc(p.handle)}</span>${extChip}${decisionChip}
  </div>`;
  const killBtn = p.platform && p.handle
- ? `<button type="button" class="btn btn-sm" title="Kill this program — records a FAILED verdict with reason in Product validation" onclick="event.stopPropagation();window.ProgramsPage.killProgram('${esc(p.platform)}','${esc(p.handle)}','${esc(String(p.name || '').replace(/'/g, ''))}')" style="font-size:10px;padding:1px 7px;">Kill</button>`
+ ? `<button type="button" class="btn btn-sm" title="Kill this program — marks it FAILED, with your reason" onclick="event.stopPropagation();window.ProgramsPage.killProgram('${esc(p.platform)}','${esc(p.handle)}','${esc(String(p.name || '').replace(/'/g, ''))}')" style="font-size:10px;padding:1px 7px;">Kill</button>`
  : '';
  const credS = credSummaryFor(p);
  const credCell = credS
@@ -1133,7 +1133,7 @@
  return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;border-bottom:1px solid var(--bg-raise);">
  <span style="flex:0 0 auto;font-size:9px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:${PD_SEV[sev] || '#888'};">${esc(f.severity || '?')}</span>
  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);" title="${esc(f.title || '')}">${esc(f.title || '')}</span>
- <span style="flex:0 0 auto;color:var(--text-muted);font-size:11px;">${esc(f.status || '')}</span>
+ <span style="flex:0 0 auto;color:var(--text-muted);font-size:11px;">${esc(window.FindingsPage?.LABELS[f.stage] || '')}</span>
  </div>`;
  }).join('')}
  <button type="button" class="btn btn-secondary" data-act="findings" style="margin-top:10px;align-self:flex-start;">View all ${fcount} in Findings →</button></div>`

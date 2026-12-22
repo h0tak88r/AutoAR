@@ -20,8 +20,9 @@ func (s *stubTaskIDBackend) TaskIDs() []string                    { return appen
 func (s *stubTaskIDBackend) Exec(context.Context, string, ExecRequest) (ExecResponse, error) {
 	return ExecResponse{}, nil
 }
-func (s *stubTaskIDBackend) Kill(context.Context, string) error   { return nil }
-func (s *stubTaskIDBackend) Delete(context.Context, string) error { return nil }
+func (s *stubTaskIDBackend) CancelExec(context.Context, string, string) error { return nil }
+func (s *stubTaskIDBackend) Kill(context.Context, string) error               { return nil }
+func (s *stubTaskIDBackend) Delete(context.Context, string) error             { return nil }
 
 func TestRunnerHealthReportsTrackedTaskIDs(t *testing.T) {
 	b := &stubTaskIDBackend{ids: []string{"12", "42", "retest-9"}}

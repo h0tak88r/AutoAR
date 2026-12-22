@@ -11,6 +11,7 @@ import test from "node:test";
 const { SearchParamsContext } = createRequire(import.meta.url)(
   "next/dist/shared/lib/hooks-client-context.shared-runtime",
 );
+const { nodeSummary } = await import("@/components/exploration-graph");
 const pages = {
   hunt: (await import("@/app/(main)/function/tasks/detail/page")).default,
   finding: (await import("@/app/(main)/function/findings/detail/page")).default,
@@ -31,7 +32,16 @@ function innerKey(Page, query) {
 
 for (const [name, Page] of Object.entries(pages)) {
   test(`another ${name} is a new page`, () => {
-    assert.equal(innerKey(Page, "id=3"), "3");
-    assert.equal(innerKey(Page, "id=4&tab=x"), "4");
+    assert.notEqual(innerKey(Page, "id=3"), innerKey(Page, "id=4"));
+    assert.equal(innerKey(Page, "id=3"), innerKey(Page, "id=3&tab=x"));
   });
 }
+
+test("a card of the graph shows words, not the JSON they are kept in", () => {
+  const card = (type, state, payload) => nodeSummary({ type, state, payload: JSON.stringify(payload) });
+  assert.equal(
+    card("hint", "active", { text: "Look at the export first", source: "human" }),
+    "Look at the export first",
+  );
+  assert.equal(card("fact", "origin", { summary: "Task origin: a; Goal: b", description: "a", goal: "b" }), "b");
+});

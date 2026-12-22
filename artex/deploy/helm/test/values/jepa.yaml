@@ -1,0 +1,15 @@
+# The required values (minimal.yaml) plus the world model sidecar, from an
+# operator's registry and pinned by digest, in active mode.
+images:
+  tag: "0.8.0"
+  jepa:
+    repository: registry.example.com:5000/artex-jepa
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+existingSecret: artex-secrets
+jepa:
+  enabled: true
+  mode: active
+sandbox:
+  clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "172.18.0.0/16"]
+networkPolicy:
+  apiServerCIDRs: ["10.43.0.1/32", "172.18.0.2/32"]

@@ -17,9 +17,12 @@ docker build -f Dockerfile.mcp-rea --target rea -t artex-mcp-rea:local .
 
 This installs the lockfile-pinned REA 6.8.0 dependency tree with lifecycle scripts
 disabled, Node, a full JDK 21 and the checksum-verified JADX MCP
-JAR at build time. It includes static APK/JADX analysis; Android emulators,
-ADB devices, Ghidra and other optional REA providers are not provisioned by this
-example. No package installation or registry access is needed to start it.
+JAR at build time. It includes static APK/JADX analysis and the pinned adb
+client shim used with a runner-configured ADB server endpoint (see Android ADB
+access in [SANDBOX.md](SANDBOX.md#android-adb-endpoint-worker-and-rea-mcp));
+Android emulators and devices themselves, Ghidra and other optional REA
+providers are not provisioned by this example. No package installation or
+registry access is needed to start it.
 
 Create a runner-administrator file, e.g. `mcp-profiles.json`:
 

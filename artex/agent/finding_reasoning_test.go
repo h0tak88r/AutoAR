@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -69,5 +70,65 @@ func TestReportFindingStoresReasoningFields(t *testing.T) {
 		if f.Counterevidence != tc.counter || f.ConfidenceRationale != tc.rationale {
 			t.Fatalf("stored (%q, %q), want (%q, %q)", f.Counterevidence, f.ConfidenceRationale, tc.counter, tc.rationale)
 		}
+	}
+}
+
+type capturingInputRecorder struct {
+	got db.RecordFindingInput
+}
+
+func (r *capturingInputRecorder) Record(_ context.Context, in db.RecordFindingInput, _ []db.TrafficRef) (*db.RecordedFinding, error) {
+	r.got = in
+	return &db.RecordedFinding{FindingID: 7, NodeID: 11, Traffic: &db.FindingTraffic{FindingID: 7}}, nil
+}
+
+func TestReportFindingPopulatesEmptyName(t *testing.T) {
+	schema := NewToolSet(nil, "").addFinding().InputSchema()
+	required, _ := schema["required"].([]string)
+	if !slices.Contains(required, "name") {
+		t.Fatalf("report_finding schema should require name: %v", required)
+	}
+
+	rec := &capturingInputRecorder{}
+	ts := NewToolSet(&db.ExplorationStore{}, "worker-1")
+	ts.SetFindingRecorder(rec)
+
+	cases := []struct {
+		label string
+		body  string
+		want  string
+	}{
+		{
+			label: "missing name derives from summary",
+			body:  `{"vulnclass":"intent_redirection","severity":"high","summary":"Intent redirection in oversecured.ovaa.activities.LoginActivity","evidence":"adb shell am start ...","force_register":true}`,
+			want:  "Intent redirection in oversecured.ovaa.activities.LoginActivity",
+		},
+		{
+			label: "blank name uses title alias",
+			body:  `{"vulnclass":"intent_redirection","name":"   ","title":"LoginActivity intent redirection","severity":"high","summary":"Longer explanation here","evidence":"proof","force_register":true}`,
+			want:  "LoginActivity intent redirection",
+		},
+		{
+			label: "blank name and summary fall back to vulnclass",
+			body:  `{"vulnclass":"exported_component","name":"","severity":"medium","summary":" ","evidence":"proof","force_register":true}`,
+			want:  "exported_component",
+		},
+		{
+			label: "explicit name is preserved",
+			body:  `{"vulnclass":"sqli","name":"SQL injection in login","severity":"high","summary":"Summary text","evidence":"proof","force_register":true}`,
+			want:  "SQL injection in login",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			rec.got = db.RecordFindingInput{}
+			res, err := ts.addFinding().Call(t.Context(), json.RawMessage(tc.body), nil)
+			if err != nil || res.IsError {
+				t.Fatalf("report_finding failed: err=%v out=%s", err, res.Flatten())
+			}
+			if rec.got.Name != tc.want {
+				t.Fatalf("recorded Name = %q, want %q", rec.got.Name, tc.want)
+			}
+		})
 	}
 }

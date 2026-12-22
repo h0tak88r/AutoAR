@@ -88,8 +88,13 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[1].Password != "generated-strong-pass" || list[1].Source != "agent" {
+	if len(list) != 2 || list[1].Password != "generated-strong-pass" {
 		t.Fatalf("agent record must update in place, got %+v", list[1])
+	}
+	// The operator named that account, so it stays a declared one: only those count
+	// as the hunt's own when it deletes something (delete_guard.go).
+	if list[1].Source != "user" {
+		t.Fatalf("an account the operator declared became %q when an agent saved its password", list[1].Source)
 	}
 
 	// Manual add + delete through the API.
@@ -115,5 +120,21 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	resp = request("DELETE", fmt.Sprintf("/api/tasks/%s/credentials/999999", created.ID), "")
 	if resp.Code != http.StatusNotFound {
 		t.Fatalf("foreign credential delete must 404, got HTTP %d", resp.Code)
+	}
+}
+
+// The deletion guard lets an agent work on declared accounts only: one stays declared
+// after the agent saved its new password, and one the agent found does not become it.
+func TestDeclaredAccountStaysDeclared(t *testing.T) {
+	g := newGateServer(t)
+	n := taskRef(t, g.newTask(t, db.TaskCreateOptions{})).TaskID
+	for _, c := range []struct{ user, source, want string }{
+		{"maya", "user", "user"}, {"maya", "agent", "user"},
+		{"found", "agent", "agent"}, {"found", "agent", "agent"}, {"found", "user", "user"},
+	} {
+		got, err := g.m.pg.UpsertTaskCredential(n, db.TaskCredentialInput{Domain: "shop.acme.test", Username: c.user, Password: "x", Source: c.source})
+		if err != nil || got.Source != c.want {
+			t.Errorf("%s saved by %s: source %q %v, want %q", c.user, c.source, got.Source, err, c.want)
+		}
 	}
 }

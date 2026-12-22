@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/hackerone"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/tidwall/gjson"
@@ -467,7 +468,7 @@ func programWatchScope(programs []ProgramSummary, now time.Time) {
 
 // ProgramWatchCheckProgram fires the watch for a SINGLE program — used when a
 // force-refreshed scope summary comes back (e.g. user searched the Programs page
-// for "ryan-bbp"). If the program's latest_target_updated_at is newer than the
+// for "acme-bbp"). If the program's latest_target_updated_at is newer than the
 // value last processed for THAT program, alert immediately and advance only
 // that program — other programs' state is untouched (it used to jump the one
 // global watermark to this program's time). Bypasses the boot intro and the
@@ -1268,7 +1269,7 @@ func apiProgramWatchTest(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// GET /api/scope/debug?platform=h1&handle=dialogue
+// GET /api/scope/debug?platform=h1&handle=acme
 // Fetches a single program's scope live and returns BOTH the raw H1 response
 // (first 10 scope entries) AND what our parser extracts, so a "we're missing
 // the new assets" report can be diagnosed without guessing — you can see at a
@@ -1329,7 +1330,7 @@ func apiProgramScopeDebug(c *gin.Context) {
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte(u + ":" + t))
 
-	reqURL := h1StructuredScopesURL(handle)
+	reqURL := hackerone.ScopesURL(handle)
 	req, err := http.NewRequest("GET", reqURL, nil)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request: " + err.Error()})
@@ -1372,9 +1373,9 @@ func apiProgramScopeDebug(c *gin.Context) {
 	out["raw_scope_entries_sample"] = rawScopes
 
 	// What our parser would extract (or skip, if H1 returned non-200).
-	parsed, ok := fetchH1ScopeSummary(handle, auth)
+	parsed, err := fetchH1ScopeSummary(handle, auth)
 	out["parser_output"] = gin.H{
-		"ok":                       ok,
+		"ok":                       err == nil,
 		"scope_targets":            parsed.ScopeTargets,
 		"latest_target":            parsed.LatestTarget,
 		"latest_target_updated_at": parsed.LatestTargetUpdatedAt,

@@ -2,18 +2,9 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
-
-// EnsureDreamerAgent adds the agent row of the background reviewer, so its
-// model can be chosen like any other agent's. Without the row it runs on the
-// task's model.
-func (d *DB) EnsureDreamerAgent() error {
-	_, err := d.Exec(`INSERT INTO agents(key,name,description,role,builtin,enabled)
-VALUES ('dreamer','Brainstormer','Reviews a running task in the background and suggests what was missed.','planner',true,true)
-ON CONFLICT (key) DO NOTHING`)
-	return err
-}
 
 // RecordAutoResume notes that a restart is about to resume a task. It returns
 // false, and notes nothing, when that already happened limit times within
@@ -54,4 +45,24 @@ SELECT count(*) FROM kept`, taskID, expID, window.Seconds(), limit).Scan(&count)
 		return false, err
 	}
 	return count < limit, tx.Commit()
+}
+
+// CallsWithoutReport returns the report_finding calls of the findings recorded since then
+// that nobody closed and the report writer has not judged, in the form the scheduler
+// triggers on. Calls the scheduler has yet to see are not among them.
+func (d *DB) CallsWithoutReport(ctx context.Context, since time.Time) ([]TaskEvent, error) {
+	return queryListContext(ctx, d, func(rows *sql.Rows) (TaskEvent, error) {
+		var e TaskEvent
+		err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &e.Tool, &e.ToolInput, &e.ToolOutput, &e.OccurredAt)
+		return e, err
+	}, `
+SELECT r.id, t.id, t.description, t.goal, r.tool, COALESCE(u.detail,''), r.detail, r.created_at
+FROM findings f
+JOIN tasks t ON t.id = f.task_id AND t.deleted_at IS NULL
+JOIN activity r ON r.exploration_id = t.exploration_id AND r.kind = 'tool_result' AND r.tool = 'report_finding'
+  AND NOT r.is_error AND r.detail LIKE '%{"finding_id":"' || f.id || '","finding_node_id":%'
+LEFT JOIN activity u ON u.exploration_id = r.exploration_id AND u.tool_use_id = r.tool_use_id AND u.kind = 'tool_use'
+WHERE f.created_at >= $1 AND f.report = '' AND f.verification_status = 'unverified' AND f.status IN ('pending','in_progress','confirmed')
+  AND r.id <= COALESCE((SELECT value::bigint FROM scheduler_state WHERE key = 'last_toolcall_id'), 0)
+ORDER BY r.id`, since)
 }

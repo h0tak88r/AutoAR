@@ -132,35 +132,6 @@ func ListFindingComments(findingID int64) ([]*FindingComment, error) {
 	return out, err
 }
 
-// CountFindingComments returns the comment count per finding for the given ids
-// (ids with no comments are absent from the map).
-func CountFindingComments(ids []int64) (map[int64]int, error) {
-	out := map[int64]int{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	c, err := findingCommentDB()
-	if err != nil {
-		return nil, err
-	}
-	args := make([]any, 0, len(ids))
-	for _, id := range ids {
-		args = append(args, id)
-	}
-	err = c.query(`SELECT finding_id, COUNT(*) FROM finding_comments WHERE finding_id IN (`+
-		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`) GROUP BY finding_id`,
-		func(r rowScanner) error {
-			var fid int64
-			var n int
-			if err := r.Scan(&fid, &n); err != nil {
-				return err
-			}
-			out[fid] = n
-			return nil
-		}, args...)
-	return out, err
-}
-
 // DeleteFindingComment removes one comment, scoped to its finding so a mismatched
 // (finding, comment) pair deletes nothing.
 func DeleteFindingComment(findingID, id int64) error {

@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/version"
 )
 
 // Message is one chat turn. Role is "system", "user" or "assistant".
@@ -49,7 +51,7 @@ type Options struct {
 	// response_format, Gemini responseMimeType). The prompt must still describe
 	// the object — and, for DeepSeek, mention "json".
 	JSON bool
-	// Feature labels the call in usage metering (triage, agent, report, …).
+	// Feature labels the call in usage metering (agent, report, …).
 	Feature string
 	// Tools declares functions the model may call natively (OpenAI-style
 	// function calling). Providers that support it get them as "tools" (and
@@ -106,6 +108,7 @@ type Provider struct {
 	endpoint  string            // chat endpoint; for Gemini a format string taking the model
 	modelsURL string            // OpenAI-style GET /models listing ("" = unsupported)
 	headers   map[string]string // extra request headers
+	model     string            // asked for instead of the setting (WithModel)
 	maxOutput int               // ceiling for max_tokens (0 = never send max_tokens)
 	jsonMode  bool              // accepts response_format {"type":"json_object"}
 	tools     bool              // native function calling (OpenAI "tools")
@@ -114,6 +117,9 @@ type Provider struct {
 	cli       bool              // runs the local claude CLI instead of an HTTP API
 }
 
+// sessionHeader names the conversation for OpenCode Go.
+const sessionHeader = "x-opencode-session"
+
 // providers is the registry, in the order the Settings page lists them.
 var providers = []Provider{
 	{
@@ -121,7 +127,7 @@ var providers = []Provider{
 		Name:         "DeepSeek (official)",
 		KeyEnv:       "DEEPSEEK_API_KEY",
 		ModelEnv:     "DEEPSEEK_MODEL",
-		DefaultModel: "deepseek-chat",
+		DefaultModel: "deepseek-flash",
 		KeyURL:       "https://platform.deepseek.com/api_keys",
 		endpoint:     "https://api.deepseek.com/chat/completions",
 		modelsURL:    "https://api.deepseek.com/models",
@@ -137,7 +143,7 @@ var providers = []Provider{
 		Name:         "OpenCode Zen",
 		KeyEnv:       "OPENCODE_API_KEY",
 		ModelEnv:     "OPENCODE_MODEL",
-		DefaultModel: "deepseek-v4-flash-free",
+		DefaultModel: "deepseek-v4.1-flash-free",
 		KeyURL:       "https://opencode.ai/zen",
 		endpoint:     "https://opencode.ai/zen/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/v1/models",
@@ -145,7 +151,9 @@ var providers = []Provider{
 	{
 		// OpenCode Go subscription: its key also serves the "-free" models.
 		// The gateway refuses requests without an x-opencode-session header
-		// (400 MissingSessionID); one id per process keeps routing stable.
+		// (400 MissingSessionID); one id per process keeps routing stable, and a
+		// hunt's conversations have their own (WithSession). It also asks clients
+		// for a name of their own.
 		ID:           "opencode-go",
 		Name:         "OpenCode Go",
 		KeyEnv:       "OPENCODE_GO_API_KEY",
@@ -154,7 +162,7 @@ var providers = []Provider{
 		KeyURL:       "https://opencode.ai/go",
 		endpoint:     "https://opencode.ai/zen/go/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/go/v1/models",
-		headers:      map[string]string{"x-opencode-session": "autoar-" + randomHex(8)},
+		headers:      map[string]string{sessionHeader: "autoar-" + randomHex(8), "User-Agent": "AutoAR/" + version.Version},
 	},
 	{
 		// Command Code's OpenAI-compatible provider API; ids ending in ":free"
@@ -163,7 +171,7 @@ var providers = []Provider{
 		Name:         "Command Code",
 		KeyEnv:       "COMMANDCODE_API_KEY",
 		ModelEnv:     "COMMANDCODE_MODEL",
-		DefaultModel: "subquadratic/subq-savant-1.4:free",
+		DefaultModel: "recursive/flint-v1.1:free",
 		KeyURL:       "https://commandcode.ai",
 		endpoint:     "https://api.commandcode.ai/provider/v1/chat/completions",
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
@@ -173,7 +181,7 @@ var providers = []Provider{
 		Name:         "OpenRouter",
 		KeyEnv:       "OPENROUTER_API_KEY",
 		ModelEnv:     "OPENROUTER_MODEL",
-		DefaultModel: "z-ai/glm-4.5-air:free",
+		DefaultModel: "z-ai/glm-5.3:free",
 		KeyURL:       "https://openrouter.ai/keys",
 		endpoint:     "https://openrouter.ai/api/v1/chat/completions",
 		modelsURL:    "https://openrouter.ai/api/v1/models",
@@ -286,6 +294,9 @@ func (p Provider) Key() string { return strings.TrimSpace(os.Getenv(p.KeyEnv)) }
 
 // Model returns the configured model override, or the provider default.
 func (p Provider) Model() string {
+	if p.model != "" {
+		return p.model
+	}
 	if m := strings.TrimSpace(os.Getenv(p.ModelEnv)); m != "" {
 		return m
 	}
@@ -490,7 +501,6 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	if err != nil {
 		return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, err)
 	}
-	NoteServed(ctx, p.ID, answeredModel(raw, model))
 	return reply, nil
 }
 
@@ -793,23 +803,24 @@ func retryable(status int) bool {
 	return false
 }
 
-// statusError turns an upstream error response into a short, actionable error.
-func statusError(status int, raw []byte) error {
-	detail := ""
+// ErrorText is the sentence in a provider's error object, "" when raw holds none, like
+// the page of a web server. The fields next to it can quote the request.
+func ErrorText(raw []byte) string {
 	var e struct {
 		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(raw, &e) == nil && len(e.Error) > 0 {
-		var obj struct {
-			Message string `json:"message"`
-		}
-		var s string
-		if json.Unmarshal(e.Error, &obj) == nil && obj.Message != "" {
-			detail = obj.Message
-		} else if json.Unmarshal(e.Error, &s) == nil {
-			detail = s
-		}
+	var obj struct {
+		Message string `json:"message"`
 	}
+	if json.Unmarshal(raw, &e) == nil && json.Unmarshal(e.Error, &obj) != nil {
+		_ = json.Unmarshal(e.Error, &obj.Message)
+	}
+	return obj.Message
+}
+
+// statusError turns an upstream error response into a short, actionable error.
+func statusError(status int, raw []byte) error {
+	detail := ErrorText(raw)
 	if detail == "" {
 		detail = strings.TrimSpace(string(raw))
 	}
@@ -818,11 +829,12 @@ func statusError(status int, raw []byte) error {
 	hint := ""
 	billing := status == http.StatusPaymentRequired || isBillingRefusal(detail)
 	switch {
+	case billing:
+		// Some providers answer an unpaid call with 429 (Z.ai: code 1113) or 401
+		// (OpenCode Zen: CreditsError).
+		hint = "insufficient balance — no credit on the account, or this key's plan doesn't cover the call"
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		hint = "API key rejected — check it in Settings ▸ AI Providers"
-	case billing:
-		// Some providers (Z.ai: code 1113) answer an unpaid call with 429.
-		hint = "insufficient balance — no credit on the account, or this key's plan doesn't cover the call"
 	case status == http.StatusTooManyRequests:
 		hint = "rate limited by the provider"
 	case status == http.StatusNotFound:
@@ -853,8 +865,9 @@ func (e notBilledError) Is(target error) bool { return target == errNotBilled }
 
 // billingRefusalRE recognises "no credit / not in your plan" replies, whatever
 // status code carries them (Z.ai's 1113 comes as HTTP 429). Plain "quota" is
-// left out on purpose: per-minute rate quotas use it too.
-var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|no credits?|billing|payment required`)
+// left out on purpose: per-minute rate quotas use it too. "No credits were charged"
+// ends the refusal of a flagged prompt.
+var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|no credits?(?: (?:left|remaining|available|balance|on|in)\b|[.,;!"]|$)|billing|payment (?:required|method)|spending limit`)
 
 func isBillingRefusal(detail string) bool { return billingRefusalRE.MatchString(detail) }
 

@@ -7,8 +7,7 @@
   const num = (v) => Number(v) || 0;
 
   const FEATURE_LABEL = {
-    triage: 'AI Triage', agent: 'AI Agent', report: 'Report writer', validate: 'Finding validation',
-    monitor: 'Monitor URL ranking', test: 'Provider test', other: 'Other',
+    agent: 'AI Agent', report: 'Report writer', monitor: 'Monitor URL ranking', 'cve-radar': 'CVE Radar', autopilot: 'Scope autopilot', test: 'Provider test',
   };
 
   // Spend is usually cents: keep enough digits that small numbers aren't "$0.00".
@@ -50,7 +49,7 @@
     const i = b.infos.find((x) => x.currency === 'USD') || b.infos[0];
     const sym = i.currency === 'USD' ? '$' : '';
     const unit = i.currency === 'USD' ? '' : ` ${esc(i.currency)}`;
-    const value = `${sym}${esc(i.total)}${unit}`;
+    const value = `${sym}${esc(String(i.total).replace(/^-(?=[0.]*$)/, ''))}${unit}`; // DeepSeek writes -0.00 too
     const sub = b.available
       ? `Topped up ${sym}${esc(i.topped_up)} · granted ${sym}${esc(i.granted)}`
       : '<span class="au-warn">Too low for API calls: top up</span>';
@@ -123,13 +122,26 @@
         : '<div class="au-empty-line">No calls in the last 30 days.</div>'}</details>`;
   }
 
+  // named adds the groups up under the names they are shown with. The hunts' agents
+  // are hunt-<agent>; the calls of a feature that is gone stay for 30 days, as "Other".
+  function named(groups) {
+    const sums = {};
+    for (const g of groups) {
+      const agent = /^hunt-(.+)/.exec(g.key);
+      const name = FEATURE_LABEL[g.key] || (agent ? `Hunt: ${agent[1]}` : 'Other');
+      sums[name] = sums[name] || {};
+      for (const k of ['calls', 'errors', 'prompt_tokens', 'cache_hit_tokens', 'completion_tokens', 'cost_usd']) sums[name][k] = num(sums[name][k]) + num(g[k]);
+    }
+    return Object.entries(sums).sort(([, a], [, b]) => b.cost_usd - a.cost_usd);
+  }
+
   function featureTable(groups, total) {
     if (!groups.length) return '';
-    const rows = groups.map((g) => {
+    const rows = named(groups).map(([name, g]) => {
       const share = num(total.cost_usd) ? Math.round((num(g.cost_usd) / num(total.cost_usd)) * 100) : 0;
       return `<tr>
-        <td>${esc(FEATURE_LABEL[g.key] || g.key || 'Other')}</td>
-        <td class="au-num">${num(g.calls)}${num(g.errors) ? ` <span class="au-err">(${num(g.errors)} failed)</span>` : ''}</td>
+        <td>${esc(name)}</td>
+        <td class="au-num">${g.calls}${g.errors ? ` <span class="au-err">(${g.errors} failed)</span>` : ''}</td>
         <td class="au-num">${compact(g.prompt_tokens)} <span class="au-dim">${cacheRate(g)}% cached</span></td>
         <td class="au-num">${compact(g.completion_tokens)}</td>
         <td class="au-num">${usd(g.cost_usd)}</td>

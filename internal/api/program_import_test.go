@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/h0tak88r/AutoAR/internal/bbcatalog/fakeplatform"
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
@@ -104,7 +106,7 @@ func TestProgramImportMCP(t *testing.T) {
 		t.Errorf("h1 listing includes imported rows: %v", got)
 	}
 	// A real platform sync never removes imported scope.
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{{Platform: "h1", Handle: "other", Asset: "x.example", InScope: true}}); err != nil {
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{{Platform: "h1", Handle: "other", Asset: "x.example", InScope: true}}); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ := programScopeAssets(importedPlatform, "acme_private"); len(all) != 3 {
@@ -157,7 +159,7 @@ func TestProgramImportMCP(t *testing.T) {
 func TestScopeCheckReadsInventoryFirst(t *testing.T) {
 	mcpTestSetup(t)
 	// The operator's synced scope: a wildcard the public catalog does not list.
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "*.acme-private.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "acme", Asset: "forums.acme-private.example", AssetType: "URL", InScope: false},
 		{Platform: "h1", Handle: "acme", Asset: "com.acme.app", AssetType: "GOOGLE_PLAY_APP_ID", InScope: true},
@@ -194,7 +196,7 @@ func TestScopeCheckReadsInventoryFirst(t *testing.T) {
 		}
 	}
 	// A removed asset no longer answers.
-	if err := db.ReplaceProgramScopeInventory("h1", nil); err != nil {
+	if err := replaceProgramScopes("h1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if sc := triageScopeFor("api.acme-private.example"); sc.Status != "unknown" {
@@ -207,7 +209,7 @@ func TestScopeCheckReadsInventoryFirst(t *testing.T) {
 // Unrelated programs still don't veto each other.
 func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 	r, adminTok := mcpTestSetup(t)
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "saas", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "other", Asset: "shop.acme-games.example", AssetType: "URL", InScope: false},
@@ -224,7 +226,7 @@ func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 		// saas also covers it: in-scope there, so in (not acme's exclusion).
 		t.Errorf("wiki with a second covering program = %+v", sc)
 	}
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "*.acme-games.example", AssetType: "WILDCARD", InScope: true},
 		{Platform: "h1", Handle: "other", Asset: "shop.acme-games.example", AssetType: "URL", InScope: false},
 	}); err != nil {
@@ -239,6 +241,52 @@ func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 			t.Errorf("%s = %+v, want %s", host, sc, want)
 		}
 	}
+	// What the platform removes is not in scope any more, whatever the copy says.
+	if err := db.ReplaceProgramScopeFor("h1", "acme", []db.ProgramScopeAsset{{Asset: "www.acme.example", AssetType: "URL", InScope: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if sc := triageScopeFor("api.acme-games.example"); sc.Status != "unknown" {
+		t.Errorf("a host the platform removed = %+v", sc)
+	}
+}
+
+// A program imported again with less has less: what was left out is not hunted and not in
+// scope any more, also when a start came in between or the program moved to another platform.
+func TestImportAgainWithLess(t *testing.T) {
+	fakeplatform.DBs(t, func(t *testing.T) {
+		_, e := freshHuntSetup(t)
+		for _, step := range []struct {
+			platform string
+			hosts    []string
+		}{
+			{"HackerOne", []string{"app.acme.example", "old.acme.example"}}, {"HackerOne", []string{"app.acme.example"}},
+			{"Bugcrowd", []string{"app.acme.example", "new.acme.example"}}, {"Self-hosted", []string{"new.acme.example"}},
+		} {
+			p := importProgramInput{Name: "Acme", Handle: "acme", Platform: step.platform}
+			want := ""
+			for _, h := range step.hosts {
+				p.Scope = append(p.Scope, importScopeInput{Asset: h, Type: "URL"})
+				want += "allow exact_domain " + h + "\n"
+			}
+			if res, err := importPrograms([]importProgramInput{p}, "test"); err != nil || res[0].Error != "" {
+				t.Fatal(res, err)
+			}
+			for _, h := range []string{"app.acme.example", "old.acme.example", "new.acme.example"} {
+				if sc := triageScopeFor(h); (sc.Status == "in") != slices.Contains(step.hosts, h) {
+					t.Errorf("%+v: scope check of %s = %+v", step, h, sc)
+				}
+			}
+			if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "manual", "handle": "acme"}); code != 201 {
+				t.Fatalf("%+v: %d %s", step, code, raw)
+			}
+			if got := huntRules(e.created[len(e.created)-1]); got != want {
+				t.Errorf("%+v: the hunt's rules are %q", step, got)
+			}
+			if _, err := db.BackfillProgramScopeAssets(); err != nil { // as every start does
+				t.Fatal(err)
+			}
+		}
+	})
 }
 
 // A mid-label wildcard (boards.*.example) next to a leading wildcard used to

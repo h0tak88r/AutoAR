@@ -344,6 +344,26 @@ func TestCreateTaskWorkers(t *testing.T) {
 	}
 }
 
+// The Dreamer is on for every hunt of AutoAR's engine. In ARTEX a person switches it on.
+func TestHuntsStartWithTheDreamer(t *testing.T) {
+	g := newGateServer(t)
+	for _, on := range []bool{false, true} {
+		if on {
+			g.s.autoar = testAutoARMode("")
+		}
+		task, err := g.m.CreateTaskWithOptions("dreamer", gateTestGoal, db.TaskCreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.cleanupTask(t, task.ID)
+		g.s.launchTask(task, gateTestGoal, false)
+		id, _ := strconv.ParseInt(task.ID, 10, 64)
+		if got, err := g.m.pg.DreamerSettings(context.Background(), id); err != nil || got.Enabled != on {
+			t.Errorf("AutoAR %v: the Dreamer is on = %v (%v)", on, got.Enabled, err)
+		}
+	}
+}
+
 // A task has its scope, rules and test accounts before its first agent starts,
 // and a refused entry leaves no task behind.
 func TestCreateTaskWithScope(t *testing.T) {
@@ -366,6 +386,26 @@ func TestCreateTaskWithScope(t *testing.T) {
 	}
 	if _, list := g.do(t, "GET", "/api/tasks/"+id+"/constraints", ""); !strings.Contains(fmt.Sprint(list), "No load tests.") {
 		t.Errorf("constraints = %v", list)
+	}
+
+	// A program can have no entry that opens a host by itself. The goal opens none then.
+	// Its targets are in the goal, so the first asset does not come from the description.
+	goal := "Audit https://elsewhere.test/login for authentication flaws and record verified reproduction evidence of each one."
+	for scope, want := range map[string]struct {
+		opened int
+		asset  string
+	}{`,"scope":[]`: {0, "elsewhere.test"}, ``: {1, "reports.test"}} {
+		_, made := g.do(t, "POST", "/api/tasks", `{"description":"As in https://reports.test/7","goal":"`+goal+`","target_gate":true`+scope+`}`)
+		id, _ := made["id"].(string)
+		g.cleanupTask(t, id)
+		n, _ := strconv.ParseInt(id, 10, 64)
+		if grants, err := g.m.pg.TaskEgressGrants(n); err != nil || len(grants) != want.opened {
+			t.Errorf("sent %q: hosts opened %+v, %v, want %d", scope, grants, err, want.opened)
+		}
+		var asset string
+		if err := g.m.pg.QueryRow(`SELECT a.domain FROM task_asset_links l JOIN assets a ON a.id=l.asset_id WHERE l.task_id=$1 AND l.source='task'`, n).Scan(&asset); err != nil || asset != want.asset {
+			t.Errorf("sent %q: first asset %q, %v, want %s", scope, asset, err, want.asset)
+		}
 	}
 
 	count := func() (n int) {

@@ -549,6 +549,15 @@ func TestRetestReachesWhatItsHuntReaches(t *testing.T) {
 	commandAsks("a hunt", hunt, 0)
 	commandAsks("its retest", retest, 0)
 	commandAsks("a chat that retests nothing", scopeOf(chat.ID), 1)
+	// What the guard lets such a chat reach needs nobody, and only that.
+	ic.SetNetworkGuarded(func() bool { return true })
+	ic.SetGuardLets(func(int64) func(string, int) bool {
+		return func(host string, _ int) bool { return host == "shop.example.com" }
+	})
+	mustPass(t, "a host the guard lets through", ic, scopeOf(chat.ID), "https://shop.example.com/")
+	asks("an exempt host the guard refuses", scopeOf(chat.ID), "https://pypi.org/")
+	ic.SetNetworkGuarded(nil)
+	ic.SetGuardLets(nil)
 
 	if err := d.DeleteTask(taskID); err != nil {
 		t.Fatal(err)

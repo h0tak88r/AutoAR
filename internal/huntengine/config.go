@@ -3,7 +3,8 @@
 //
 // AutoAR serves the engine's pages under /hunt behind its own login, signs every
 // request it forwards (Sign), and gives the engine a token (EngineToken) for the
-// two things it calls back: the model gateway and the MCP server.
+// things it calls back: the model gateway, the MCP server and the callback
+// addresses.
 package huntengine
 
 import (
@@ -20,7 +21,7 @@ import (
 
 const (
 	// URLEnv is the engine's base URL as AutoAR reaches it, e.g. http://hunt:8787.
-	// Empty turns the engine off; the built-in Hunt Runs page is used instead.
+	// Empty = there is no engine; the Hunt page then says how to set one up.
 	URLEnv = "AUTOAR_HUNT_URL"
 	// SecretEnv is the secret AutoAR and the engine share.
 	SecretEnv = "AUTOAR_HUNT_SECRET"
@@ -34,6 +35,12 @@ const (
 
 	// GatewayPath is the OpenAI-compatible model gateway the engine calls.
 	GatewayPath = "/internal/hunt/llm/v1"
+	// CallbacksPath is where the engine asks for callback addresses and their hits.
+	CallbacksPath = "/internal/hunt/callbacks"
+	// OwnHitHeader marks a request to a callback address as one of the engine's own
+	// browsers (IsOwnHit).
+	OwnHitHeader = "X-Autoar-Own-Hit"
+	ownHitInfo   = "autoar-hunt/own-hit/v1 "
 	// MountPath is where AutoAR serves the engine's pages and API.
 	MountPath = "/hunt"
 )
@@ -70,12 +77,6 @@ func Load() (Config, error) {
 	return Config{BaseURL: u, Callback: cb, secret: []byte(secret)}, nil
 }
 
-// Enabled reports whether an engine is configured correctly.
-func Enabled() bool {
-	_, err := Load()
-	return err == nil
-}
-
 // EngineToken is the bearer token the engine presents to AutoAR. It is derived
 // from the shared secret, so the secret itself is never stored in the engine's
 // database or sent over the wire.
@@ -83,6 +84,18 @@ func (c Config) EngineToken() string {
 	m := hmac.New(sha256.New, c.secret)
 	m.Write([]byte(engineTokenInfo))
 	return engineTokenHead + hex.EncodeToString(m.Sum(nil))
+}
+
+// IsOwnHit reports whether value, sent in OwnHitHeader, is the engine's mark for
+// the callback address id.
+func IsOwnHit(id, value string) bool {
+	c, err := Load()
+	if err != nil || value == "" {
+		return false
+	}
+	m := hmac.New(sha256.New, c.secret)
+	m.Write([]byte(ownHitInfo + id))
+	return subtle.ConstantTimeCompare([]byte(value), []byte(hex.EncodeToString(m.Sum(nil)))) == 1
 }
 
 // IsEngineToken reports, in constant time, whether tok is the engine's token.

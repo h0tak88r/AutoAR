@@ -18,11 +18,13 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
+import { isAdmin } from "@/lib/roles";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
 import {
@@ -92,6 +94,7 @@ function frontValidate(form: RuleForm): string | null {
 // ---- page ----
 
 export default function AssetInterceptPage() {
+  const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(assetInterceptPageReducer, initialAssetInterceptPageState);
   const { open, editing, form } = state.editor;
 
@@ -190,10 +193,12 @@ export default function AssetInterceptPage() {
             "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites",
           )}
         </p>
-        <Button onClick={openNew} size="sm" className="shrink-0">
-          <PlusIcon className="h-4 w-4" />
-          {t("Create rule")}
-        </Button>
+        {admin && (
+          <Button onClick={openNew} size="sm" className="shrink-0">
+            <PlusIcon className="h-4 w-4" />
+            {t("Create rule")}
+          </Button>
+        )}
       </div>
 
       <Card>
@@ -208,10 +213,12 @@ export default function AssetInterceptPage() {
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
               <BanIcon className="h-8 w-8 text-muted-foreground/40" />
               <p className="text-sm text-muted-foreground">{t("No asset interception rules yet")}</p>
-              <Button size="sm" variant="outline" onClick={openNew}>
-                <PlusIcon className="h-4 w-4" />
-                {t("Create the first rule")}
-              </Button>
+              {admin && (
+                <Button size="sm" variant="outline" onClick={openNew}>
+                  <PlusIcon className="h-4 w-4" />
+                  {t("Create the first rule")}
+                </Button>
+              )}
             </div>
           ) : (
             <Table>
@@ -221,7 +228,7 @@ export default function AssetInterceptPage() {
                   <TableHead>{t("Match content")}</TableHead>
                   <TableHead>{t("Note")}</TableHead>
                   <TableHead className="w-[64px] text-center">{t("Enabled")}</TableHead>
-                  <TableHead className="w-[80px]" />
+                  {admin && <TableHead className="w-[80px]" />}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -246,30 +253,32 @@ export default function AssetInterceptPage() {
                       </div>
                     </TableCell>
                     <TableCell className="text-center">
-                      <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
+                      <Switch checked={rule.enabled} disabled={!admin} onCheckedChange={() => handleToggle(rule)} />
                     </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-0.5">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          onClick={() => dispatch({ type: "editRuleOpened", rule })}
-                          disabled={!rulesFresh}
-                        >
-                          <PencilIcon className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-destructive hover:text-destructive"
-                          disabled={!rulesRead.seen}
-                          onClick={() => handleDelete(rule)}
-                        >
-                          <Trash2Icon className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </TableCell>
+                    {admin && (
+                      <TableCell>
+                        <div className="flex items-center justify-end gap-0.5">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7"
+                            onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                            disabled={!rulesFresh}
+                          >
+                            <PencilIcon className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-destructive hover:text-destructive"
+                            disabled={!rulesRead.seen}
+                            onClick={() => handleDelete(rule)}
+                          >
+                            <Trash2Icon className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>

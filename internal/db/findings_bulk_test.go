@@ -55,23 +55,23 @@ func findingDedupeContract(t *testing.T) {
 	}
 
 	// The same write-up re-pasted rarely keeps its casing.
-	if id, err := FindingIDByTitleHost("stored xss IN the Guest Portal", "GUEST.example.COM"); err != nil || id != first.ID {
+	if id, err := FindingIDByTitleHost("stored xss IN the Guest Portal", "GUEST.example.COM", false); err != nil || id != first.ID {
 		t.Errorf("case-insensitive match = %d (%v), want %d", id, err, first.ID)
 	}
 	// A finding with no host is still matchable, and NULL host must not break
 	// the comparison (the column is nullable on Postgres).
-	if id, err := FindingIDByTitleHost("Open redirect in /go", ""); err != nil || id != noHost.ID {
+	if id, err := FindingIDByTitleHost("Open redirect in /go", "", false); err != nil || id != noHost.ID {
 		t.Errorf("hostless match = %d (%v), want %d", id, err, noHost.ID)
 	}
 	// Same title on a different host is a different finding — that is exactly
 	// the "same bug class, several hosts" batch, and it must all land.
-	if id, _ := FindingIDByTitleHost("Stored XSS in the guest portal", "other.example.com"); id != 0 {
+	if id, _ := FindingIDByTitleHost("Stored XSS in the guest portal", "other.example.com", false); id != 0 {
 		t.Errorf("a different host matched %d", id)
 	}
-	if id, _ := FindingIDByTitleHost("nothing like this", "guest.example.com"); id != 0 {
+	if id, _ := FindingIDByTitleHost("nothing like this", "guest.example.com", false); id != 0 {
 		t.Errorf("a different title matched %d", id)
 	}
-	if id, _ := FindingIDByTitleHost("   ", ""); id != 0 {
+	if id, _ := FindingIDByTitleHost("   ", "", false); id != 0 {
 		t.Errorf("an empty title matched %d", id)
 	}
 }

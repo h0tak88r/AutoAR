@@ -41,6 +41,9 @@ func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request)
 		if len(via) >= maxRedirects {
 			return errors.New("stopped after 10 redirects")
 		}
+		if err := checkRequest(req); err != nil {
+			return err
+		}
 		ctx := req.Context()
 		scope, on := renderedScope(ctx)
 		if !on {

@@ -1,8 +1,7 @@
 package intercept
 
 import (
-	"context"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,53 +48,52 @@ func TestScopeGuardReplacesTheTextCheck(t *testing.T) {
 	}
 }
 
-// A host in a header, a body or a parameter is not one the command changes
-// something on: it needs no baseline and no lease.
-func TestSentValuesNameNoHost(t *testing.T) {
-	for _, c := range []struct {
-		cmd  string
-		want []string
-	}{
-		{`curl -s -X POST https://app.example/api/x -H 'Origin: http://attacker.test' -d '{"a":1}'`, []string{"app.example"}},
-		{`curl -s -X POST https://app.example/api/x -H "Referer: https://attacker.test/a" --data-raw "{\"url\":\"https://hook.test/x\"}"`, []string{"app.example"}},
-		{`curl -s -e https://attacker.test/ -X PUT https://app.example/api/x`, []string{"app.example"}},
-		{`curl -s -X POST 'https://app.example/login?next=https://attacker.test/x&b=//other.test'`, []string{"app.example"}},
-		{`python3 -c "import requests; requests.post('https://app.example/x', headers={'Origin': 'https://attacker.test'})"`, []string{"app.example"}},
-		{`node -e "fetch('https://app.example/x', {method:'POST'})"`, []string{"app.example"}},
-		{`curl -X POST https://app.example/x; curl -X POST https://api.example/y`, []string{"app.example", "api.example"}},
+// A callback address typed into a page is a value, not a host the call talks to. It
+// must not ask a person to open AutoAR to the hunt.
+func TestCallbackAddressIsNoTarget(t *testing.T) {
+	g := newGate(t)
+	host := ""
+	SetCallbackHost(func() string { return host })
+	t.Cleanup(func() { SetCallbackHost(nil) })
+	const u = "https://autoar.example.com/c/abcdefghijklmnopqrstuvwx"
+	call := func(tool, text string) verdict {
+		return g.check(tool, string(toolInput(t, map[string]string{"text": text})))
+	}
+	script := `<script src="` + u + `.js"></script>`
+	if v := call("mcp__playwright__browser_type", script); len(v.reqs) != 1 {
+		t.Fatalf("the host is not known yet: %+v", v)
+	}
+	host = "autoar.example.com"
+	g.passes("a script tag", call("mcp__playwright__browser_type", script))
+	g.passes("encoded and escaped", call("mcp__playwright__browser_type", "a="+strings.ToUpper(u)+`/x?q=1&b=<img src='`+u+`'>`))
+	g.passes("a deferred tool", g.check("ExecuteExtraTool", `{"tool_name":"mcp__playwright__browser_fill_form","params":{"fields":[{"value":"<script src=\"`+u+`.js\"></script>"}]}}`))
+	for name, v := range map[string]verdict{
+		"WebFetch":              g.fetch(u),
+		"WebFetch, deferred":    g.check("ExecuteExtraTool", `{"tool_name":"WebFetch","params":{"url":"`+u+`"}}`),
+		"another page of it":    call("mcp__playwright__browser_navigate", "https://autoar.example.com/ui/"),
+		"another host":          call("mcp__playwright__browser_type", "https://hook.example.com/c/abcdefghijklmnopqrstuvwx"),
+		"AutoAR as a user name": call("mcp__playwright__browser_type", "https://autoar.example.com@hook.example.com/c/abcdefghijklmnopqrstuvwx"),
+		"a second address":      call("mcp__playwright__browser_type", u+",https://hook.example.com/"),
+		"one inside another":    call("mcp__playwright__browser_type", u+"?next=https://hook.example.com/"),
 	} {
-		hosts, mutating := ClassifyHTTPAction("Bash", toolInput(t, map[string]string{"command": c.cmd}), "", "")
-		if !mutating || !slices.Equal(hosts, c.want) {
-			t.Errorf("%s: hosts %q mutating %v, want %q", c.cmd, hosts, mutating, c.want)
+		if len(v.reqs) != 1 {
+			t.Errorf("%s: %+v", name, v)
 		}
 	}
 }
 
-// A call that waits for a person gives its intent's write leases back first.
-func TestWaitingForAPersonHoldsNoLease(t *testing.T) {
-	i := New(targetTestDB(t))
-	g := NewStatefulTargetGuard()
-	ctx, cancel := context.WithCancel(WithStatefulActor(WithStatefulGuard(context.Background(), g), "1", 10))
-	defer cancel()
-	if ok, _ := g.AcquireMutationLease("1", "app.example", 10); !ok {
-		t.Fatal("no lease")
+// Behind the scope guard only a person opens a host, in a Turbo task as in any other.
+// The guard would refuse what Turbo accepted.
+func TestTurboOpensNoHostBehindTheScopeGuard(t *testing.T) {
+	d := targetTestDB(t)
+	ic, _ := pgGate(t, d)
+	ic.SetNetworkGuarded(func() bool { return true })
+	scope, _, _ := turboScope(t, d, ic, 150*time.Millisecond, true)
+	res := result(t, request(t.Context(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7")))
+	if res.Code != TargetApprovalPending || res.PendingID == 0 {
+		t.Errorf("the call: %+v, want it to wait for a person", res)
 	}
-	done := make(chan bool, 1)
-	go func() {
-		done <- i.HandleAsk(ctx, 0, Decision{Action: "ask", RuleName: "test", Message: "wait"}, "Bash", []byte(`{"command":"id"}`))
-	}()
-	free := false
-	for deadline := time.Now().Add(5 * time.Second); !free && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		free, _ = g.AcquireMutationLease("1", "app.example", 11)
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Errorf("Turbo opened %+v", got)
 	}
-	if !free {
-		t.Error("another intent cannot write while the call waits for a person")
-	}
-	select {
-	case <-done:
-		t.Error("the call did not wait")
-	default:
-	}
-	cancel()
-	<-done
 }

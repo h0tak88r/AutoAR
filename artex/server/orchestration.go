@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -199,7 +198,6 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 	reg["set_constraints"] = wrTool("set_constraints", sc.Description(), sc.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetConstraintsTool)
 	})
-	s.addRetestAccounts(reg)
 	return reg
 }
 
@@ -298,7 +296,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
-				a.Description = "Unnamed hunt"
+				a.Description = "Unnamed task"
 			}
 			if strings.TrimSpace(a.Goal) == "" {
 				return actool.Errorf("goal is required"), nil
@@ -354,7 +352,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
 			var callerID int64
+			turbo := true
 			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+				if scope.Turbo != nil {
+					turbo = scope.Turbo()
+				}
 				if id, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && id > 0 {
 					callerID = id
 				}
@@ -383,7 +385,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
-				Turbo:                true,
+				Turbo:                turbo,
 				TurboChangedBy:       "system",
 				StartedBy:            by.User,
 				StartedByRole:        by.Role,
@@ -503,19 +505,15 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 // own task may write it, inherited findings stay read-only, and an unknown
 // caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
-	properties := map[string]any{
-		"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
-		"report":           strParam("full report text, Markdown format"),
-		"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
-		"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
-		"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
-	}
-	if s.autoar != nil {
-		maps.Copy(properties, bountyReportProperties())
-	}
 	return wrTool("update_finding_report",
 		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
-		objSchema(properties, "finding_id", "report"),
+		objSchema(map[string]any{
+			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
+			"report":           strParam("full report text, Markdown format"),
+			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
+			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
+			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				EvidenceVersion *int64          `json:"evidence_version"`
@@ -523,17 +521,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
-				bountyReportInput
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
 			if nodeID <= 0 {
 				return actool.Errorf("invalid finding_id"), nil
-			}
-			if own, err := s.reportTarget(ctx, nodeID); err != nil {
-				return actool.Errorf(err.Error()), nil
-			} else if own != nil {
-				nodeID = ptrInt64(own.NodeID)
 			}
 			poe := 0
 			if a.PoELevel != nil {
@@ -563,9 +555,6 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
-			}
-			if s.autoar != nil {
-				return s.saveBountyReport(ctx, finding, nodeID, a.Report, a.EvidenceVersion, a.bountyReportInput, poe, a.EvidenceQuotes)
 			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
@@ -615,9 +604,7 @@ func (s *Server) seedOrchestrationTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		bindings := autoAgents
 		if t.Name() == "bind_finding_traffic" {
-			// Workers too: the planner sends one when the reporter left a finding
-			// without its traffic.
-			bindings = json.RawMessage(`["reporter","worker"]`)
+			bindings = json.RawMessage(`["reporter"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
@@ -628,7 +615,7 @@ func (s *Server) seedOrchestrationTools() {
 			// health visibility is for the executors too, not just the platform agent
 			bindings = json.RawMessage(`["auto","worker","pentest"]`)
 		}
-		if t.Name() == "ask_operator" || t.Name() == "record_leaked_secret" {
+		if t.Name() == "ask_operator" {
 			// operator input requests are an executor concern (captcha/OTP walls)
 			bindings = json.RawMessage(`["worker","pentest"]`)
 		}
@@ -901,66 +888,75 @@ func (s *Server) reseedAutoPrompt() {
 	log.Printf("[prompts] auto prompt: appended a new default version (explicit dispatch rules, one-time)")
 }
 
-// reseedPlannerPrompt refreshes the planner prompt to [the current code default] — the default body was slimmed down and "restraint" demoted to
-// dedup-only, adding "depth over coverage" and the "hard floor: with unmet goals and no running intents, output is mandatory", and bounding the re-check of negative conclusions.
-// Bump the flag below (currently v2) whenever the default changes materially so existing old DBs refresh once more. SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management
-// [appends a new version] and switches to it (ResetPromptToDefault); old versions stay in history, and users who customized can recover from the version record.
-// settings flag guard → done only once. Fresh DBs need nothing (SeedPromptIfEmpty already seeds the latest default). Structurally identical to
-// reseedGoalsPrompt.
-func (s *Server) reseedPlannerPrompt() {
-	const flag = "planner_prompt_compact_realistic_v2"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-		return
-	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("planner")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
-	}
-	tmpl := agent.BuiltinPromptSeeds()["planner"]
-	if tmpl == "" {
-		return
-	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
-		return
-	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh planner prompt to the new default: %v", err)
-		return
-	}
-	log.Printf("[prompts] planner prompt: appended a new default version (slimmed rework + restraint demoted to dedup + depth-first + bounded negative re-checks, one-time)")
+// promptReseedStore is the subset of *db.DB used by the default-prompt
+// refresh helpers, kept as an interface so the versioned refresh logic can be
+// unit tested without PostgreSQL.
+type promptReseedStore interface {
+	GetSetting(key string) (value string, ok bool, err error)
+	SetSetting(key, value string) error
+	GetAgentByKey(key string) (*db.Agent, error)
+	CurrentPrompt(agentID int64) (string, error)
+	ResetPromptToDefault(agentID int64, tmpl string) (int, error)
 }
 
-// reseedWorkerPrompt refreshes the worker prompt to [the current code default] — the record_fact section of the default body dropped the whole "for negative conclusions,
-// write observations + tentative readings" sentence and decoupled confidence (observed/inferred) from "whether this intent's options are exhausted" (these easily mislead the planner),
-// and tightened per-item facts arrays to the rare exception of "fully independent of each other, impossible to merge". v5: evidence quotes output lines only
-// and the command goes in detail, matching the provenance check. Bump the flag so existing old DBs refresh once more.
-// SeedPromptIfEmpty is first-insert-only; versions already in old DBs never got it, so version management [appends a new version] and switches to it; old versions stay in history and can be recovered.
-// settings flag guard → done only once. Fresh DBs need nothing. Structurally identical to reseedGoalsPrompt.
-func (s *Server) reseedWorkerPrompt() {
-	const flag = "worker_prompt_compact_v5"
-	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+const (
+	plannerPromptReseedFlag = "planner_prompt_compact_realistic_v6"
+	workerPromptReseedFlag  = "worker_prompt_compact_v9"
+)
+
+// reseedPromptDefault appends the current code default as a new prompt version
+// once per flag when the stored prompt differs. Fresh DBs seed the latest
+// default directly and need no duplicate version.
+func reseedPromptDefault(pg promptReseedStore, agentKey, flag, logFailure, logSuccess string) {
+	if pg == nil {
 		return
 	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }() // attempt only once regardless of outcome
-	a, err := s.m.pg.GetAgentByKey("worker")
-	if err != nil || a == nil {
-		return // fresh DB without agent rows yet: seedPrompts seeds the latest default directly, this migration is unnecessary
+	if v, _, _ := pg.GetSetting(flag); v == "true" {
+		return
 	}
-	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	a, err := pg.GetAgentByKey(agentKey)
+	if err != nil {
+		return
+	}
+	if a == nil {
+		_ = pg.SetSetting(flag, "true")
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()[agentKey]
 	if tmpl == "" {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	// Fresh DB: seedPrompts already seeded the latest default → the current version equals the code default, no duplicate version needed.
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+	if cur, err := pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh worker prompt to the new default: %v", err)
+	if _, err := pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf(logFailure, err)
 		return
 	}
-	log.Printf("[prompts] worker prompt: appended a new default version (evidence quotes output lines only, the command goes in detail, one-time)")
+	_ = pg.SetSetting(flag, "true")
+	log.Print(logSuccess)
+}
+
+// reseedPlannerPrompt refreshes the planner prompt to the current code default,
+// adding the wire-tool RaceHTTP guidance (never re-dispatch a FALSIFIED_CLAIMS
+// hypothesis without new evidence, prioritize OBSERVED_DELTAS and
+// ADJACENT_PIVOTS). Bump the flag whenever the default changes materially.
+func (s *Server) reseedPlannerPrompt() {
+	reseedPromptDefault(s.m.pg, "planner", plannerPromptReseedFlag,
+		"[prompts] failed to refresh planner prompt to the new default: %v",
+		"[prompts] planner prompt: appended a new default version (wire tools / RaceHTTP guidance, one-time)")
+}
+
+// reseedWorkerPrompt refreshes the worker prompt to the current code default,
+// adding the RaceHTTP concurrency rule, falsification-first, mutation-budget, mandatory-oracle, and
+// structured-identifier discipline. Bump the flag whenever the default changes
+// materially.
+func (s *Server) reseedWorkerPrompt() {
+	reseedPromptDefault(s.m.pg, "worker", workerPromptReseedFlag,
+		"[prompts] failed to refresh worker prompt to the new default: %v",
+		"[prompts] worker prompt: appended a new default version (RaceHTTP / falsification-first discipline, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
@@ -1166,20 +1162,17 @@ func (s *Server) seedWorkerReadToolsUnbind() {
 // still get them — fresh DBs already have them via WorkerTools()/the pentest
 // catalog seed. A user who deliberately unbinds them is not overridden.
 func (s *Server) seedTaskCredentialBindings() {
-	bind := func(flag string, agentKeys ...string) {
-		if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-			return
-		}
-		for _, agentKey := range agentKeys {
-			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"save_task_credential", "list_task_credentials"}); err != nil {
-				log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
-				return // flag not set; retried on next startup
-			}
-		}
-		_ = s.m.pg.SetSetting(flag, "true")
+	const flag = "task_credential_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
 	}
-	bind("task_credential_bindings_v1", "worker", "pentest")
-	bind("task_credential_retester_v1", db.FindingRetestAgentKey) // addRetestAccounts
+	for _, agentKey := range []string{"worker", "pentest"} {
+		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"save_task_credential", "list_task_credentials"}); err != nil {
+			log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
+			return // flag not set; retried on next startup
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
 }
 
 // healListTaskCredentialsSchema repairs the list_task_credentials row seeded by

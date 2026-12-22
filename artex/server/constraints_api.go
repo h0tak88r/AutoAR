@@ -34,7 +34,7 @@ func (s *Server) constraintInjectWorker() bool {
 func (s *Server) listConstraints(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	rows, err := t.Store.ListConstraints()
@@ -49,11 +49,11 @@ func (s *Server) listConstraints(w http.ResponseWriter, r *http.Request) {
 func (s *Server) addConstraint(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "Hunt is being deleted; cannot add constraint")
+		writeErr(w, 409, "Task is being deleted; cannot add constraint")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -88,11 +88,11 @@ func (s *Server) addConstraint(w http.ResponseWriter, r *http.Request) {
 func (s *Server) editConstraint(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "Hunt is being deleted; cannot edit constraint")
+		writeErr(w, 409, "Task is being deleted; cannot edit constraint")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
@@ -131,11 +131,11 @@ func (s *Server) editConstraint(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteConstraint(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "Hunt is being deleted; cannot delete constraint")
+		writeErr(w, 409, "Task is being deleted; cannot delete constraint")
 		return
 	}
 	defer s.engine.decInflight(t.ID)

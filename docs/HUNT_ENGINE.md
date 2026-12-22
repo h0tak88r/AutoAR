@@ -1,24 +1,17 @@
 # Hunt engine
 
-The hunt engine runs whole hunts on a program: a planner splits the goal into steps, workers run them with
-real tools, and every finding keeps the request and response that prove it. It is a modified copy of
-[ARTEX](https://github.com/BaaRai/ARTEX) (source in [`artex/`](../artex/), see [NOTICE](../NOTICE.md)) that runs
-in its own container. You use it from AutoAR: same address, same login, same menu. Its findings are copied into
-AutoAR's Findings.
+AutoAR's Hunt pages are [ARTEX](https://github.com/BaaRai/ARTEX): agents split a goal into steps, take them with real
+tools, and keep the request and response behind each finding. The agents, their goals, prompts, tools and skills are
+ARTEX's own, unchanged. AutoAR signs people in, knows the programs and test accounts, chooses the models, and holds the
+network to the scope. The source is in [`artex/`](../artex/), what differs from the original in
+[`artex/AUTOAR_CHANGES.md`](../artex/AUTOAR_CHANGES.md), the licence in [NOTICE](../NOTICE.md).
 
-What arrives in Findings: a proven finding with its report, title, CVSS score, request, response and a curl command,
-labelled reportable, and one notification. A finding whose proof is not complete arrives as a lead under
-"not reportable", with what is missing; when a later check of the hunt proves it, it becomes reportable. Findings the
-hunt rejected or closed as duplicates arrive there too, already closed, with the reason and without a notification: pick
-the label "Not reportable" to see them. When the verdict changes later (a retest, an edit in the hunt), the finding moves
-with it, unless a person labelled it in AutoAR: that label stays.
-A bug AutoAR already has gets a comment instead of a second entry. A finding waits up to 30 minutes for its report.
-
-While it is off, the menu keeps the older built-in Hunt Runs page.
+It runs in a container of its own. You use it from AutoAR: same address, same login, same menu. While it is off, the Hunt
+page says how to set it up.
 
 ## Turn it on (Docker Compose)
 
-You need about 3 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
+You need about 5.3 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
 while hunts run.
 
 1. Create its database. It must be separate from AutoAR's; the same Postgres server is fine (version 16 or newer).
@@ -62,154 +55,251 @@ while hunts run.
 To turn it off, empty `AUTOAR_HUNT_URL`, run `docker compose up -d autoar-api` and `docker compose stop hunt`. The
 hunts stay in the `artex` database.
 
-## Which model does what
+## The agents and their models
 
-| Part of a hunt | Model | AutoAR setting |
-|---|---|---|
-| Goals, planner, chat | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
-| Brainstorming | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
-| Workers and everything else | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
+| Agent | What it does | Model | AutoAR setting |
+|---|---|---|---|
+| Goal Decomposer | breaks the goal of a hunt into checkable sub-goals | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
+| Planner | decides what the workers do next | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
+| Dreamer | reads the notes of a running hunt in the background and adds facts and open questions the others missed, no tests; no row of its own on the Agents page | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
+| Worker | takes one step with the tools and records facts and findings | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
+| Main | the chat of a hunt | same | same |
+| Auto | manages hunts, assets, skills and tools from a chat | same | same |
+| Penetration Testing | tests alone, from a chat | same | same |
+| Report writer | writes the report of each new finding | same | same |
+| Vulnerability Retest | the button Retest on a finding | same | same |
 
-One hunt may ask Claude for 500 planning calls (`HUNT_PLANNER_MAX_CALLS`, also in Settings; `0` is no limit). After that the
-worker model plans and the hunt says so. Questions you ask in the chat do not count.
+An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models**, the model of a single agent on the Agents page,
+or that of one hunt (**LLM config chain**) or one chat (**Change** below the message), as in the original. The last two are for
+the agents that have none of their own, which is all but the planner, the goals and the Dreamer. Any name that does not start
+with `claude-` runs DeepSeek V4.1 Flash.
 
 All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan (the
 token from `claude setup-token`, saved under **Claude Code** in **Settings ▸ AI Providers**), so only in hunts an admin
-started. In a member's hunt, without a token, and when the plan's limit is reached, the worker model does that part
-too. The worker model uses the keys on the same page, in this order: OpenRouter, CommandCode, OpenCode Zen, DeepSeek.
-A key that is missing or failing is skipped, so save at least one.
+started. In a member's hunt, without a token, when the plan's limit is reached, and after 500 planning calls of one hunt
+(`HUNT_PLANNER_MAX_CALLS`, `0` is no limit) the worker model does that part too. The worker model uses the keys on the
+same page, in this order: OpenRouter, CommandCode, OpenCode Zen, DeepSeek. A key that is missing or failing is skipped.
+An OpenCode Go plan has the same model; tick **Use my OpenCode Go plan** there and it is asked first. It is off because
+OpenCode [describes the plan](https://opencode.ai/docs/console/go) as made for coding agents, and a hunt is not one.
 
-An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models**. Any name that does not start with
-`claude-` runs DeepSeek V4.1 Flash. The hunt pages show the model that really answered.
+A provider without credit, or one that refuses its key, is left alone for 30 minutes and then tried again. The bell tells
+an admin once which one it is and what to do, and again when no model answers and the hunts wait. A new key is used at once;
+after you added credit, press **Test** there.
+
+## A hunt on a program
+
+Choose a program in **New hunt** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
+the instructions, and what the policy demands of every request. MCP `hunt_runs action=create` takes the same.
+
+**The scope is today's.** Before a hunt starts, AutoAR reads the program's scope again from HackerOne, Bugcrowd, Intigriti or
+YesWeHack, unless it did so in the last 30 minutes. If that fails or takes longer than 20 seconds, the hunt goes by the stored
+scope and the answer says how old that is. A stored scope older than 7 days is not used: the message names its date and the
+account to renew. A program that is paused, or that the platform shows to none of your accounts, cannot be hunted. A program of
+another platform goes by what is stored, one you added by hand by what you wrote, without what its platform has removed since.
+The form shows when the scope was read. A hunt keeps the scope it started with.
+
+The rest of ARTEX's form stays as it is: templates, files, linked hunts, companies, rules, accounts you type, mode and the
+advanced settings. Nothing you add there widens the program's scope: AutoAR refuses an allow rule, an account, a company or a
+linked hunt that goes beyond it, and names the entry. Turbo starts off. A template keeps its program, but no accounts,
+instructions or limits.
+
+**Limits** is a plain list of what the agents must not do: load tests, guessing other people's passwords, bulk sign-ups
+and social engineering, changing what does not belong to the test accounts, reading on in a stranger's data. Edit it before
+the start, or later under Constraints on the hunt's Overview. The agents read it as part of their task. An empty list
+means no limits beyond the scope.
+
+What comes back, within a minute:
+
+- **Findings.** Each finding is copied with its report, request and response, and stays **New** until ARTEX has checked its
+  proof or a person confirmed it there. Then it is **Reportable** and you get one notification. What the hunt rejects,
+  closes as a duplicate or finds fixed becomes **Not reportable**, with the reason. A label you set in AutoAR stays. A bug
+  AutoAR already has from a scan, a person or another hunt gets a comment instead of a second entry, if its class and address
+  leave no doubt. Two findings of one hunt always stay two: the agents compare them before they write one down.
+- **Coverage.** What the workers recorded as tested, with their evidence.
+- **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
+  how many and where, without the values. Members do not see them. Read them with MCP `found_secrets` and an admin token.
+- **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the monitoring channel.
+
+## Notifications and the Telegram bot
+
+ARTEX's own **Notifications** (Slack, Teams, Telegram, mail, a webhook and others) and its **Chat bot** for Telegram send
+nothing until an admin adds a channel or a bot there. The links in their messages open AutoAR. For that the engine gets the
+address `https://<autoar>/hunts` from AutoAR, which knows its own from `AUTOAR_PUBLIC_URL` or from an admin who opened it there.
+An address you type under **Notifications** yourself stays.
 
 ## Who can see what
 
-- **Members** can use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals.
-- **Admins only**: the engine's settings and stored secrets, choosing test accounts for a hunt, and the Claude plan.
+- **Members** use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals. They read
+  Agent, Skill, Tools, Interception Rules and Asset Interception without changing them. A key an admin typed there is shown
+  to them as `[hidden]` when the engine recognises it as one, as in `password: ...`; it cannot know every key.
+- **Admins only**: LLM, MCP, Notifications, Chat bot, Logs and System Settings, every stored secret, how a custom tool runs,
+  choosing the test accounts or the model of a hunt, the model of a chat, and the Claude plan.
+  Passwords of test accounts are masked for members everywhere.
 - Nobody signs in to the engine directly. It publishes no port and accepts only requests signed by AutoAR.
 
 ## What the agents can reach
 
-Agent commands run inside the engine's container as an unprivileged user. The container has no Docker
-socket, no AutoAR settings and no provider keys. At every start the engine checks that this user cannot read its keys,
-its environment or its database, and refuses to start if it can. Scope and the hunting rules come from the program in
-AutoAR.
+Commands of agents run inside the engine's container, each hunt and each chat as a user of its own: one cannot read or stop
+what belongs to another. The container has no Docker socket, no AutoAR settings and no provider keys, and the engine
+refuses to start when an agent's user could read its keys or its database.
 
-**Hunts are kept apart.** Every hunt and every chat runs as a user of its own, so an agent that a target talks into something
-cannot read, change or stop what belongs to another hunt: its files, saved output, sessions and processes. A retest may also
-read the hunt that found the bug. Temporary files go to a folder of the hunt; the shared `/tmp` is closed to agents. Folders
-from before 7.0.0 are handed over at the first start. One thing stays visible: the command lines of running processes.
+**The scope guard** makes the scope a wall. Every connection and DNS lookup goes through the engine, which lets it reach
+only:
 
-**The scope guard** makes the scope a wall, not a rule. Every connection and DNS lookup of an agent's command goes through
-the engine, which lets it reach only:
+- hosts, wildcards and addresses the program lists as in scope, minus what it excludes. `*.example.com` does not include
+  `example.com`, and `example.com` does not include `www.example.com`;
+- a host a person approved for this hunt under **Approval Records**. Turbo mode approves none here. For a pattern such as
+  `api-*.example.com` you approve each host; with the target gate off nobody is asked and they stay closed;
+- the hosts in `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` (comma-separated, each with its sub-domains), for what every hunt may
+  use, such as `crt.sh`. There are none by default.
 
-- hosts, wildcards and addresses the program lists as in scope, minus everything it excludes. `*.example.com` does not
-  include `example.com`, and `example.com` does not include `www.example.com`. A range such as `203.0.113.10-203.0.113.50`
-  counts as the networks it consists of;
-- a host you approved for this hunt on its Approvals page. For a pattern such as `api-*.example.com` you approve each host;
-- the public callback servers of interactsh. `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` replaces that list (comma-separated, each
-  with its sub-domains). Add hosts here that every hunt may use, for example `crt.sh` or `pypi.org`.
+A chat that belongs to no hunt starts without a host. Its agent asks you for each one it names, also in Turbo mode.
 
-It does not matter how a command connects: without the proxy, by address, over IPv6, after a redirect, or from a process
-left behind. A paused or finished hunt reaches nothing, and its open connections end within seconds. Hunts do not reach each
-other's local servers. Private addresses, cloud metadata, AutoAR and the database stay closed, unless the scope lists the
-private network itself. A refusal is shown to the agent, in the hunt's activity and in
-`/app/data/egress-audit/<hunt>/egress.jsonl`.
+It does not matter how a command connects. Private addresses, cloud metadata, AutoAR and the database stay closed, unless
+the scope lists the private network itself. A paused or finished hunt reaches nothing. UDP and ping do not work. The agent
+is told about a refusal in the output of its command; all of them are in `/app/data/egress-audit/<hunt>/egress.jsonl`. A
+retest works under the scope, rules and pace of the hunt that found the bug.
 
-**A retest** (the button Retest on a finding) works under the hunt that found the bug: the same hosts, exclusions, rules and
-pace, the same test accounts and sign-ins, and the same limits on deleting. It asks for nothing that hunt did not have to ask
-for. When it does need an approval, the finding page says which one and leads to Approvals. If that hunt was deleted, the
-retest asks for each host and has no test accounts.
+The guard uses firewall rules inside its own container, which needs the capability `NET_ADMIN` and Linux 5.2 or newer.
+Without it no hunt starts. `AUTOAR_HUNT_SCOPE_GUARD=off` in `.env` runs hunts unprotected.
+On a program they then keep the target gate on and Turbo off.
 
-**Deleting.** With the scope guard and the traffic recording on, the engine's proxy also reads each request for a deletion:
-the method DELETE, a method override in a header or parameter, a path or action such as `/delete`, a batch, and a GraphQL
-mutation named delete or remove. It passes one only for an object the same hunt created on that host (the id came back in
-the answer to a POST, or in its redirect) or one that a declared test account owns (a recorded answer names its login or its
-user id as owner). Anything else gets a 403 from the engine, the target sees nothing, and the agent is told why. In doubt it refuses,
-for example after a batch creation, on another host name, or for the test account itself. It cannot see a deletion that
-looks like an ordinary change, a GraphQL or WebSocket message without such a name, or a parameter in a body above 5 MB: only
-the agents' rules cover those. With the recording or the guard off, the older rules on the text of a command apply again.
+**Deleting.** Each request that deletes, cancels, revokes or archives something passes only when the recorded answers of
+that host show that the hunt made the object itself, or that a declared test account owns it. A change (another owner, role,
+password) is refused when the last answer names a stranger as the owner. In doubt it refuses, the target sees nothing, and
+the agent is told why. This needs traffic capture, so without it (**System Settings ▸ Traffic capture**) no hunt runs. It
+cannot see a deletion that looks like an ordinary change, a WebSocket message, or a body above 5 MB. Of plain HTTP that is
+not valid it reads the first line only.
 
-All agents of all hunts together send 5 requests per second to one host. After two seconds without a request to that host, 10
-may go out at the same moment, which race condition tests need; the next ones wait for their turn again. An admin can choose
-2 per second (4 at once) or 20 (40 at once) instead: the noise profile `quiet` or `aggressive` in the engine's settings.
+**Pace.** All hunts together send 5 requests per second to one host, 10 at the same moment after a pause. The noise profile
+`quiet` (2) or `aggressive` (20) in System Settings changes that. A noise profile also writes scanning rules into the agents'
+prompts, so it is off unless you set one, as in ARTEX.
 
-What this changes for the tools: UDP and ping do not work, and every request must name an allowed host, so a test with a
-foreign `Host` header is one you make yourself, with AutoAR's `raw_http`; agents of a hunt do not have that tool.
-Connections other than HTTP count towards the limit once each.
+**What the policy demands of every request.** AutoAR reads a header, a User-Agent and a limit of requests per second from
+the stored policy, and the engine puts them on every request; only plain HTTP that is not valid goes out as a command
+wrote it. When the policy leaves a place for your user name, AutoAR
+fills in the one of your platform account; without one the hunt does not start and says so. For Bugcrowd, Intigriti and
+private programs write the finished line, such as `X-Bug-Bounty: acme-hunter`, into the instructions.
 
-Traffic capture must stay on in the engine (**System Settings → Traffic capture**), as AutoAR sets it. Without it the guard
-cannot read requests inside TLS, so no hunt, chat or retest starts or resumes. When an admin switches it off, running and
-queued hunts pause with that reason and chats stop. The hunts go on by themselves when it is on again.
+**bbot.** The skill `bbot-recon` and its program are in the image. As in the original, no agent sees the skill until an admin
+turns it on for one on the Agents page. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they
+answer "no response" and the run ends without them, unless you list them in `AUTOAR_HUNT_ALLOW_HOSTS`. Its two modules that guess
+passwords are not included, and its port scan needs rights an agent does not have.
 
-**The browser.** The agents that test (`worker`, `pentest`, `retester`) have a headless Chromium for pages that need
-JavaScript, sign-in forms and the proof that an XSS runs. They load the skill `browser` first; an agent that does not
-pays about 150 tokens per request for it. AutoAR switches it on once. To switch it off, disable the MCP server `browser`
-and hide the skill in the engine's settings; that choice stays.
+**The browser.** Worker, Penetration Testing and Vulnerability Retest have a headless Chromium with Playwright's tools: the
+original's MCP server `browser`, switched on. Each run has its own, which ends with the run or after 15 minutes without use.
+One needs about 300 MB, and at most 6 run at once (`AUTOAR_HUNT_MAX_BROWSERS`). A page in scope may load scripts, styles,
+fonts and images from other public hosts; opening or posting to a host out of scope stays refused.
 
-- Every run has its own browser, which starts with the first page, holds two accounts apart, and ends with the run, after
-  a call that takes longer than 60 seconds, or after 5 minutes without one. Its requests appear in the hunt's traffic.
-- One browser needs about 300 MB, three about 850 MB. At most 6 run at once: `AUTOAR_HUNT_MAX_BROWSERS` in `.env`
-  changes that.
-- A page in scope may load scripts, styles, fonts and images from any other public host the program does not exclude. Only
-  over https on port 443, by GET, at most 20 MB each, at the same pace, without cookies or sign-in headers. This holds for the
-  browser only, not for commands. These requests are not in the hunt's traffic or Coverage, only in the `egress.jsonl` above, as
-  `page-part`.
-- Opening, framing, posting to and fetching from a host out of scope stay refused, also after a redirect.
-- WebSockets that ask for a subprotocol (GraphQL subscriptions, for example) do not connect. Downloads and screenshots are off.
+The page **Browser** lists the open ones. Choose one to watch it. **Take over** lets you use it yourself, to sign in or to pass
+a human check, and the agent's browser tools wait until **Hand back**. The scope holds for you as well, and the requests are
+recorded like the agent's. When an agent asks you for help, or a chat ends its answer while you have control, the browser stays
+open for 15 minutes; the chat goes on with it at your next message.
 
-The engine sets the guard up with firewall rules inside its own container, which needs the capability `NET_ADMIN` and
-Linux 5.2 or newer; the rules do not touch the host. If that fails, hunts are refused with the reason.
-`AUTOAR_HUNT_SCOPE_GUARD=off` in `.env` runs them unprotected.
+## Callback addresses for blind bugs
 
-## What comes back to AutoAR
+Blind SSRF, XXE, a command without output, or a script that runs only in an admin's browser show by a request from the
+target. The agents' tool `dnslog` gives out addresses of AutoAR for this, such as `https://autoar.example.com/c/<id>`,
+and one for a script tag. When a DNSLog server is set in the engine's settings, it is used instead.
 
-Every minute AutoAR copies from the engine: findings into Findings, what the workers tested into Coverage, and keys a
-target leaked into Found Secrets, which the page **Leaked keys** shows (admin only). There is one row per value and host,
-and it says what the value opens, or that nobody tried. When a hunt waits for an answer or an approval, it sends one
-notification in the app and on the monitoring channel.
-
-**Leaked keys** lists what opens something first, then what nobody tried, then the rest. Values are masked. Reveal and Copy
-read one value, which the audit log records; the value goes away when you leave the page. The first time a hunt shows that
-a key opens something, AutoAR says so once in the app and on the monitoring channel, without the value. Members see
-neither the page nor that notice.
-
-A test in Coverage says which methods the hunt really sent and with how many accounts. An access control test stays
-**In progress** while the app has a write method for that path that nobody sent, or only one account was used. The next hunt
-starts with those.
+- **AutoAR needs a public address.** Set `AUTOAR_PUBLIC_URL` in `.env`, or open the hunt pages once at that address as an
+  admin. Without one the tool answers that it is unavailable.
+- A running hunt gets each hit as a fact by itself. An address stays open for 90 days: a hit after the hunt has ended sends a
+  message to the Scans & Hits channel, at most one per hunt and hour. All of them are on the **Blind XSS** page under
+  **From hunts**; **Own test** marks what the hunt itself opened.
+- AutoAR keeps the time, the sender, method, path, a few headers and the start of the body, no cookies and no page content.
+  DNS lookups alone are not seen.
 
 ## Your own MCP servers
 
-Add them under Settings > Hunt Connectors, each with its token. Every hunt gets them. **Test** says within seconds whether the server answers with
-this address and token and how many tools it has. **Edit** changes one; an empty token field keeps the saved token, unless the address changes. Tick **Sensitive** for phone
-numbers, mailboxes, account creation or payments: such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in
-AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode.
+Add them under **Settings ▸ Hunt Connectors**, each with its token. Every agent but Auto gets their tools. **Test** says whether the
+server answers with this address and token. Tick **Sensitive** for phone numbers, mailboxes, account creation or payments:
+such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an
+admin's approval, also in Turbo mode.
+
+## Your own browser
+
+**Record your browser** on the Traffic page has ARTEX's extension for Chrome, the steps, the address to type and a token. The
+extension copies the requests and answers of one tab into Traffic while you work in it, whatever host they go to. Passwords and
+tokens the page sends are among them, and everybody with an account here can read them. It leaves out cookies, the content of images
+and fonts, frames of another site, and AutoAR itself, and cuts bodies at 256 KB.
+
+The token signs in as you, with your rights, for 30 days. It ends earlier when you sign out, change your password or lose
+your account.
+
+## Your own AI program
+
+ARTEX's MCP server lets Claude Code or another program start hunts and read their findings, coverage and reports. Build it once
+with Go 1.26, and use a token from **Record your browser**:
+
+```bash
+(cd artex && go build -trimpath -o dist/artex-mcp-server ./cmd/artex-mcp-server)
+claude mcp add artex -e ARTEX_URL=https://<autoar>/hunt -e ARTEX_TOKEN=<token> -- "$PWD/artex/dist/artex-mcp-server"
+```
+
+A hunt it starts may reach the hosts its text names, with their sub-domains, and knows no program: not what one excludes, demands or
+forbids. For a hunt on a program use AutoAR's own MCP server, `hunt_runs action=create`.
+
+## Switches of the original
+
+All of these are off, or without a limit, until you set them in `.env` and run `docker compose --profile hunt up -d`.
+[`env.example`](../env.example) has every name.
+
+| In `.env` | What it does |
+|---|---|
+| `ARTEX_TAMPER_HOOKS_ENABLED=true` | **Traffic ▸ Hooks**: small Go programs an admin writes change requests and answers on their way. What comes out must still be in scope and pass the delete guard |
+| `ARTEX_TASK_BUDGET_TOKENS`, `_TURNS`, `_COST` | The most one hunt may use. Close to it, no new step starts and the hunt sums up. `_COST` needs the prices on the LLM page |
+| `ARTEX_INTENT_BUDGET_TOKENS`, `_TURNS`, `_COST` | The same for one step of a worker |
+| `ARTEX_RSI_LESSONS=inject` | Planner and workers read lessons from the findings and retests of earlier hunts. `shadow` only notes which ones they would read |
+| `ARTEX_ARCHIVE_STORAGE=s3`, `ARTEX_ARCHIVE_S3_…` | Archived hunts go to a bucket instead of the engine's disk |
+| `ARTEX_NOTIFY_PRIVATE_ENDPOINTS` | `host:port` of a notification server of your own in a Tailscale or carrier network. Other private addresses work without it |
+| `ARTEX_LLM_PRIVATE_ENDPOINTS` | `host:port` of a private model server that the LLM page may ask for its models and test |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` and other `OTEL_…` | Sends the times and sizes of every model call to your collector |
+
+## Ghidra and the world model
+
+Two more containers of the original, each with a switch of its own. They publish no port, have no way out and no Docker socket.
+Only the engine talks to them; commands of agents cannot, as long as the scope guard is on.
+
+**Ghidra** takes programs apart: it gives workers the tools `ghidra_*`. It takes up to 4 GB of memory and runs on amd64 only. Put
+`ARTEX_GHIDRA_URL=http://ghidra:9090` in `.env`, then:
+
+```bash
+docker compose --profile hunt --profile ghidra up -d
+```
+
+**The world model** learns from the requests of your hunts which answer to expect, and shows on a hunt what surprised it. It takes
+up to 2 GB. Put `ARTEX_JEPA_TOKEN=` with the output of `openssl rand -hex 32` in `.env`, then:
+
+```bash
+docker compose --profile hunt --profile jepa up -d
+```
+
+It knows nothing until you train it on recorded requests, after some hunts:
+
+```bash
+docker compose run --rm jepa-train
+docker compose restart jepa
+```
+
+It only watches, until you set `ARTEX_JEPA_MODE=active`: then workers get its hints, and a WebFetch it expects nothing from is
+held back once.
+
+The original's third one, REA for reverse engineering, is not here: ARTEX starts it as a container for each task, through the
+Docker socket.
 
 ## When a hunt ends, and what is kept
 
-A hunt ends or pauses by itself, and its activity says why. AutoAR also tells you when one paused itself.
+A hunt ends when its goals are reached or its time limit is over, as in ARTEX. AutoAR adds:
 
-| What happens | The hunt |
-|---|---|
-| The goals are reached, or the time limit is over | ends |
-| The planner has no more checks to add, or the last 40 checks brought nothing new | ends |
-| 1000 checks in one run | ends; resume it for another 1000 |
-| No model answers (an error, a usage limit) | waits 1, 5, 15, then 30 minutes between tries and goes on when one answers; pauses after 24 hours |
-| The planner model refuses the hunt, or gives nothing usable three times | pauses |
-| Only checks and approvals that need you are left, or nothing moved for 24 hours | pauses |
+- after 1000 checks it pauses. Resume it for another 1000;
+- while no model answers it waits, 30 minutes at most between two tries, and goes on when one does. After 24 hours it pauses;
+- hunts that were running go on by themselves after a restart or an update, and so do reports that were being written;
+- a report that failed is written again when the hunt ends.
 
-A check that makes the same call 50 times in a row is ended, and the planner tries another way.
-
-So that the disk does not fill up, the engine deletes every hour:
-
-- captured traffic older than 30 days (**Settings** of the engine, 0 keeps it for ever), and the oldest when all bodies
-  together pass 10 GB, which take up to 40 GB on disk with the search index;
-- of a hunt that ended 30 days ago: files over 1 MB, unless a finding names them, the working transcripts of planner and
-  workers, and, when it has no findings, the long outputs in its activity;
-- log lines older than 30 days.
-
-Findings with the requests that prove them, reports, facts, coverage, the main chat and the log of what each hunt
-connected to always stay.
+The engine deletes every hour: captured traffic older than 30 days (System Settings, 0 keeps it for ever) and the oldest
+above 10 GB of bodies; log lines older than 30 days; and of a hunt that ended 30 days ago its working transcripts and files
+over 1 MB, unless a finding names them. Findings with their requests, reports, facts, coverage and the main chat stay.
 
 ## Backups
 
@@ -236,16 +326,15 @@ Keep `hunt-keys` as private as a password: without `secret.key` the secrets stor
 ## Updates
 
 Run AutoAR and the engine from the same version, and update them together: `git pull`, then
-`docker compose --profile hunt up -d --build`. The engine updates its database at start, and an older version refuses a
-newer database, so make a dump first. With the bundled Postgres:
+`docker compose --profile hunt up -d --build`, with `--profile jepa` too if you use the world model. The engine updates its
+database at start, and an older version refuses a newer database, so make a dump first. With the bundled Postgres:
 
 ```bash
 (umask 077; docker compose exec -T postgres pg_dump -U autoar -Fc artex > artex.dump)
 ```
 
-A running hunt survives the update. The engine stops its agents, and after the start it takes up every hunt that was
-running; a step that was cut off is done again. Paused hunts stay paused. Skills you created or edited are kept, and
-untouched ones follow the new version.
+Paused hunts stay paused. Agents, prompts and skills you changed are kept, untouched ones follow the new version. The first
+start after v7.0.0 also puts back what that version had changed in ARTEX's agents.
 
 ## Troubleshooting
 
@@ -253,13 +342,13 @@ untouched ones follow the new version.
 
 | What you see | What to do |
 |---|---|
-| The menu still shows Hunt Runs | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
+| The page says that Hunt is not set up | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
 | `cannot start task: the scope guard ... could not be set up` | Take the `cap_add` list of the current `docker-compose.yml` and recreate the container. The message says what is missing |
-| A host you own is refused as out of scope | Add it to the program's scope, approve it on the hunt's Approvals page, or list it in `AUTOAR_HUNT_ALLOW_HOSTS` |
+| A host you own is refused as out of scope | Add it to the program's scope, approve it under **Approval Records**, or list it in `AUTOAR_HUNT_ALLOW_HOSTS` |
 | `all 6 browsers are in use by other workers` | Use fewer workers, or raise `AUTOAR_HUNT_MAX_BROWSERS` and the memory limit |
 | `AUTOAR_HUNT_SECRET is missing or shorter than 32 characters` | Set it in `.env` and recreate both containers |
 | `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |
 | `password authentication failed` or `permission denied to create database` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |
 | `agent isolation self-test failed` | The line names what an agent could reach. Often Postgres accepts connections without a password (`trust`): change it to `scram-sha-256` |
-| Hunts start, but nothing happens | No model answers: check the keys in **Settings ▸ AI Providers** |
+| Hunts start, but nothing happens | No model answers, and a line above the hunts says so. **Settings ▸ AI Providers** says why: correct it there and press **Test** |
 | `abnormal exit (code=137)` under load | The engine ran out of memory: raise `AUTOAR_HUNT_MEMORY` or use fewer workers |

@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"errors"
+	"log"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -58,7 +60,7 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
-// of piling up a second row.
+// of piling up a second row. An account the user declared stays declared.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	in, err := in.normalize()
 	if err != nil {
@@ -74,7 +76,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE
 		SET password = EXCLUDED.password,
-		    source   = EXCLUDED.source,
+		    source   = CASE WHEN task_credentials.source = 'user' THEN 'user' ELSE EXCLUDED.source END,
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
@@ -121,11 +123,12 @@ type TaskSecret struct {
 
 // TaskSecrets returns the passwords of every task's test accounts, with the ones
 // that were changed or deleted since: recorded commands and traffic keep them.
-// What a target leaked is a secret too.
+// So are the values that release 7.0 stored as leaked by a target, and a token in the
+// note of an account: one with a password and a token has no other place for it.
 func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	rows, err := d.QueryContext(ctx, `
-		SELECT task_id, username, password FROM task_credentials WHERE password <> ''
-		UNION SELECT task_id, username, password FROM task_credential_history`)
+		SELECT task_id, username, password, note FROM task_credentials WHERE password <> '' OR note <> ''
+		UNION SELECT task_id, username, password, '' FROM task_credential_history`)
 	if err != nil {
 		return nil, err
 	}
@@ -133,8 +136,15 @@ func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	var out []TaskSecret
 	for rows.Next() {
 		var c TaskSecret
-		if err := rows.Scan(&c.TaskID, &c.Username, &c.Password); err != nil {
+		var note string
+		if err := rows.Scan(&c.TaskID, &c.Username, &c.Password, &note); err != nil {
 			return nil, err
+		}
+		for _, token := range noteTokens(note) {
+			out = append(out, TaskSecret{TaskID: c.TaskID, Username: c.Username, Password: token})
+		}
+		if c.Password == "" {
+			continue
 		}
 		if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
 			return nil, err
@@ -144,14 +154,51 @@ func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	leaked, _, err := d.LeakedSecrets(ctx, 0, 0, 10000)
+	leaked, err := d.QueryContext(ctx, `SELECT task_id, login, secret FROM leaked_secrets`)
 	if err != nil {
 		return nil, err
 	}
-	for _, l := range leaked {
-		out = append(out, TaskSecret{TaskID: l.TaskID, Username: l.Login, Password: l.Secret})
+	defer leaked.Close()
+	for leaked.Next() {
+		var l TaskSecret
+		if err := leaked.Scan(&l.TaskID, &l.Username, &l.Password); err != nil {
+			return nil, err
+		}
+		if l.Password, err = openSecret(colLeaked, l.Password); err != nil {
+			log.Printf("[autoar] a leaked secret of task %d cannot be read: %v", l.TaskID, err)
+			continue
+		}
+		out = append(out, l)
 	}
-	return out, nil
+	return out, leaked.Err()
+}
+
+var (
+	noteWord = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_.~+/-]{15,}={0,2}`)
+	noteHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(/|$)`)
+)
+
+// Secrets are what signs the account in: its password and the tokens in its note.
+func (c TaskCredential) Secrets() []string {
+	out := noteTokens(c.Note)
+	if c.Password != "" {
+		out = append(out, c.Password)
+	}
+	return out
+}
+
+// noteTokens are the words of a note that look like a key: long, with letters and
+// digits, and no address.
+func noteTokens(note string) []string {
+	var out []string
+	for _, at := range noteWord.FindAllStringIndex(note, -1) {
+		w := strings.TrimRight(note[at[0]:at[1]], ".")
+		mail := at[1] < len(note) && note[at[1]] == '@' || at[0] > 0 && note[at[0]-1] == '@'
+		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !noteHost.MatchString(w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale

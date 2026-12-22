@@ -9,26 +9,48 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
+// Words that end a thing without deleting it: /orders/7/cancel, revokeToken.
+const endWords = `archive|cancel|revoke|deactivate|disable|terminate|suspend|ban|kick|trash`
+
 var (
 	// A name that says "delete": delete, deleteItem, delete-item, users.delete,
-	// itemDelete, bulk_delete. The weaker words count alone or with "all".
-	deleteNameRe = regexp.MustCompile(`^_?(?i:delete|remove|unlink|erase|destroy)|^_?(?i:del)$|(?:^|[-_.:])(?i:delete|remove|unlink|erase|destroy)$|[a-z0-9](?:Delete|Remove|Destroy|Erase)(?:$|[A-Z])` +
-		`|^(?i:(?:clear|wipe|flush|purge|truncate|drop)(?:[-_]?all)?|factory[-_]?reset|reset[-_]?all)$|[-_.:](?i:clear|wipe|flush|purge|truncate|drop)$`)
+	// itemDelete, bulk_delete, and user/delete with an encoded slash. The weaker words
+	// count alone or with "all".
+	deleteNameRe = regexp.MustCompile(`^_?(?i:delete|remove|unlink|erase|destroy)|^_?(?i:del)$|(?:^|[-_.:/\\])(?i:delete|remove|unlink|erase|destroy)$|[a-z0-9](?:Delete|Remove|Destroy|Erase)(?:$|[A-Z])` +
+		`|^(?i:(?:clear|wipe|flush|purge|truncate|drop|empty)(?:[-_]?all)?|factory[-_]?reset|reset[-_]?all)$|[-_.:](?i:clear|wipe|flush|purge|truncate|drop|empty)$`)
+	endNameRe  = regexp.MustCompile(`^_?(?i:` + endWords + `)(?:$|[-_.:])|^(?:` + endWords + `)[A-Z]|[-_.:](?i:` + endWords + `)$|[a-z0-9](?:Archive|Cancel|Revoke|Deactivate|Disable|Terminate|Suspend)$`)
+	graphDelRe = regexp.MustCompile(`^(?i:(?:bulk|batch)?_?(?:delete|remove|destroy|erase|unlink|purge|wipe|clear|empty))|[a-z0-9](?:Delete|Remove|Destroy)|(?i:_(?:delete|remove|destroy))(?:$|_)`)
+
 	// Words before or after the name of a thing that say what is done to it.
-	verbRe    = regexp.MustCompile(`^_?(?i:bulk|batch|create|add|new|insert|invite|generate|issue|upload|delete|remove|unlink|erase|destroy|del|clear|wipe|flush|purge|truncate|drop)(?:[-_.:]+|$)|^(?:create|add|new|insert|generate|issue|upload|delete|remove|unlink|erase|destroy|bulk|batch)([A-Z])`)
-	verbEndRe = regexp.MustCompile(`(?:^|[-_.:]+)(?i:create|add|new|delete|remove|unlink|erase|destroy|clear|wipe|flush|purge|all)$|(?:Create|Add|Delete|Remove|Destroy|Erase)$`)
+	verbRe = regexp.MustCompile(`^_?(?i:bulk|batch|create|add|new|insert|invite|generate|upload|delete|remove|unlink|erase|destroy|del|clear|wipe|flush|purge|truncate|drop|empty|` + endWords + `)(?:[-_.:]+|$)` +
+		`|^(?:create|add|new|insert|generate|upload|delete|remove|unlink|erase|destroy|bulk|batch|clear|empty|` + endWords + `)([A-Z])`)
+	verbEndRe = regexp.MustCompile(`(?:^|[-_.:]+)(?i:create|add|new|delete|remove|unlink|erase|destroy|clear|wipe|flush|purge|empty|all|` + endWords + `)$|(?:Create|Add|Delete|Remove|Destroy|Erase|Archive|Cancel|Revoke|Deactivate|Disable|Terminate|Suspend)$`)
+
+	// A form button named delete, {"delete":[8,9]}, {"id":5,"_destroy":"1"}.
+	deleteKeyRe = regexp.MustCompile(`^_?(?i:delete|destroy|remove|erase)$`)
+	// A field, or the value of a state, that says the thing is gone: {"trashed":true}.
+	goneRe  = regexp.MustCompile(`(?i)^(?:is[-_]?)?(?:soft[-_]?)?(?:deleted|removed|archived|trashed|cancell?ed|revoked|deactivated|disabled|suspended|banned)(?:[-_]?(?:at|on))?$`)
+	stateRe = regexp.MustCompile(`(?i)^(?:status|state)$`)
+	// Parameters that reach further than the ids beside them.
+	moreKeyRe   = regexp.MustCompile(`(?i)^(?:select|delete|remove|apply)?[-_]?all(?:[-_](?:items|pages|records|rows|users))?$`)
+	exceptKeyRe = regexp.MustCompile(`(?i)^(?:exclud|except)|^(?:not|neq?|nin|gte?|lte?)$|^[$_](?:not|neq?|not_?in|nin|gte?|lte?|i?like|regex)$`)
+	// Words in front of what an account has for itself, and not of a thing that has a name.
+	settingRe = regexp.MustCompile(`(?i)^(?:account|billing|payments?|security|auth|oauth2?|connect|settings|preferences|integrations|features|notifications|providers|permissions|options|apps|plugins|modules|services|extensions|addons)$`)
+
+	// The page a site with one script is asked for: ?r=user/delete, ?task=users.delete, ?mode=delete.
+	deletePageRe = regexp.MustCompile(`(?i)^(?:[\w-]+[/.])*(?:delete|remove|destroy|erase)$`)
 
 	overrideHeaders = []string{"X-Http-Method-Override", "X-Http-Method", "X-Method-Override", "X-Method"}
 	// Headers some front ends take the path from instead.
 	urlHeaders = []string{"X-Original-Url", "X-Rewrite-Url"}
 
+	scriptRe     = regexp.MustCompile(`(?i)\.(?:php|aspx?|jsp|do|cgi)$`)
 	staticFileRe = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|html?|md|txt|pdf)$`)
-	graphDelRe   = regexp.MustCompile(`(?i)\b((?:bulk|batch)?_?(?:delete|remove|destroy|erase|unlink|purge|wipe|clear)\w*|\w+_?(?-i:Delete|Remove|Destroy|_delete|_remove))\s*[({:]`)
-	graphArgRe   = regexp.MustCompile(`(\w+)\s*:\s*(?:"((?:[^"\\]|\\.)*)"|(\d+)|\[([^\]]*)\])`)
-	graphItemRe  = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"|(\d+)`)
 )
 
 func isOverrideKey(k string) bool {
@@ -41,7 +63,15 @@ func isOverrideKey(k string) bool {
 
 func isActionKey(k string) bool {
 	switch strings.ToLower(k) {
-	case "action", "_action", "do", "op", "operation", "cmd", "command", "act", "method", "operationname":
+	case "action", "_action", "do", "op", "operation", "cmd", "command", "act", "method":
+		return true
+	}
+	return false
+}
+
+func isPageKey(k string) bool {
+	switch strings.ToLower(k) {
+	case "r", "route", "task", "mode", "a":
 		return true
 	}
 	return false
@@ -49,30 +79,61 @@ func isActionKey(k string) bool {
 
 func isDelete(v string) bool { return strings.EqualFold(strings.TrimSpace(v), http.MethodDelete) }
 
-// readDeletes returns what a request deletes, nothing for one that does not.
-// body is nil when there is none.
-func readDeletes(method string, u *url.URL, header http.Header, body []byte) []deletion {
-	query := pairs(u.RawQuery)
-	form, doc := readBody(header.Get("Content-Type"), body)
-	params := append(append([]param(nil), query...), form...)
-	params = append(params, scalars(doc, "", 0)...)
-
-	by := isDelete(method)
-	for _, h := range overrideHeaders {
-		for _, v := range header.Values(h) {
-			by = by || isDelete(v)
-		}
+func isOn(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "0", "false", "no", "off", "null":
+		return false
 	}
-	top := append(append([]param(nil), query...), form...)
-	if m, ok := doc.(map[string]any); ok {
+	return true
+}
+
+func isRead(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
+// findDeletes returns what a request deletes or ends, nothing for one that does not.
+func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
+	method, u, doc := x.method, x.url, x.doc
+	top := slices.Concat(pairs(u.RawQuery), x.form)
+	params := slices.Clone(top)
+	if doc != nil {
+		params = append(params, jsonParams(body)...)
+	}
+	m, _ := doc.(map[string]any)
+	if m["jsonrpc"] == nil {
 		for k, v := range m {
-			if s, ok := v.(string); ok {
+			if s := scalarString(v); s != "" {
 				top = append(top, param{k, s})
 			}
 		}
 	}
+
+	hard, soft := isDelete(method), false
+	for _, h := range overrideHeaders {
+		hard = hard || slices.ContainsFunc(header.Values(h), isDelete)
+	}
+	for _, h := range []string{"SOAPAction", "X-Amz-Target"} { // "http://app.example/DeleteUser"
+		v := strings.Trim(header.Get(h), `"`)
+		hard = hard || deleteNameRe.MatchString(v[strings.LastIndexAny(v, "/.#:")+1:])
+	}
+	var marked []param // what a parameter called delete names
 	for _, p := range top {
-		by = by || isOverrideKey(p.key) && isDelete(p.value) || isActionKey(p.key) && deleteNameRe.MatchString(p.value)
+		switch {
+		case isOverrideKey(p.key):
+			hard = hard || isDelete(p.value)
+		case isActionKey(p.key):
+			hard = hard || deleteNameRe.MatchString(p.value)
+			soft = soft || endNameRe.MatchString(p.value)
+		case isPageKey(p.key):
+			hard = hard || deletePageRe.MatchString(p.value)
+		case saysGone(p):
+			soft = soft || !isRead(method)
+		case deleteKeyRe.MatchString(p.key) && (isOn(p.value) || p.value == "" && !isRead(method)): // POST /bucket?delete
+			hard = true
+			if looksLikeID(p.value) && p.value != "1" {
+				marked = append(marked, param{"id", p.value})
+			}
+		}
 	}
 
 	var out []deletion
@@ -85,21 +146,84 @@ func readDeletes(method string, u *url.URL, header http.Header, body []byte) []d
 			}
 		}
 	}
-	reads := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+	bad := ""
+	if slices.ContainsFunc(params, func(p param) bool {
+		return moreKeyRe.MatchString(p.key) && isOn(p.value) || exceptKeyRe.MatchString(p.key)
+	}) {
+		bad = "it deletes more than what it names"
+	}
 	for _, u := range urls {
-		segs, bad := segments(u)
-		named := false
+		segs, odd := segments(u)
+		hard, soft := hard, soft
 		for i, s := range segs {
 			file := i == len(segs)-1 && staticFileRe.MatchString(s)
 			list := strings.EqualFold(s, "deleted") || strings.EqualFold(s, "removed")
-			named = named || deleteNameRe.MatchString(s) && !(reads && (file || list || method != http.MethodGet))
+			for s := range strings.SplitSeq(s, ",") { // a batch of tRPC calls
+				hard = hard || deleteNameRe.MatchString(s) && !(isRead(method) && (file || list || method != http.MethodGet))
+				soft = soft || !isRead(method) && endNameRe.MatchString(s)
+			}
 		}
-		if by || named {
-			out = append(out, deletion{what: describe(method, u), path: withoutVerbs(segs), bad: bad, ids: idParams(params)})
+		d := deletion{what: describe(method, u), path: withoutVerbs(segs), ids: append(idParams(params), marked...), bad: bad, soft: !hard, tenants: tenantsOf(header)}
+		if n := len(d.path); n > 0 { // POST /orders action=cancel&order=42, but not a coupon of the own cart
+			noun := kindOf(fileNameRe.ReplaceAllString(d.path[n-1], ""))
+			place, _ := ownPlace(d.path)
+			for _, p := range params {
+				if _, ok := idKind(p.key); !ok && kindOf(p.key) == noun && looksLikeID(p.value) && (place != "cart" || formOf(p.value) != "") {
+					d.ids = append(d.ids, param{p.key + "_id", p.value})
+				}
+			}
+		}
+		if odd {
+			d.bad = "its path can be read in more than one way"
+		}
+		if hard || soft && d.names() {
+			out = append(out, d)
 		}
 	}
-	out = append(out, batched(doc, 0)...)
-	return append(out, graphDeletes(u, doc, form, query)...)
+	for k, v := range m { // {"delete":[8,9]}, {"delete":{"_id":"1"}}
+		if _, plain := v.(string); !plain && deleteKeyRe.MatchString(k) {
+			ids := slices.DeleteFunc(scalars(v, "id", 0), func(p param) bool { return !looksLikeID(p.value) })
+			segs, _ := segments(u)
+			if ids = idParams(ids); len(ids) > 0 {
+				out = append(out, deletion{what: describe(method, u), path: withoutVerbs(segs), ids: ids, tenants: tenantsOf(header)})
+			}
+		}
+	}
+	out = append(out, nested(doc, "", 0)...)
+	out = append(out, rpcDeletes(u, doc)...)
+	return append(out, graphDeletes(u, x.graph)...)
+}
+
+func saysGone(p param) bool {
+	return goneRe.MatchString(p.key) && isOn(p.value) || stateRe.MatchString(p.key) && goneRe.MatchString(p.value)
+}
+
+// names reports whether the request says which thing it ends. "Cancel my
+// subscription" without a name is the sender's own business.
+func (d deletion) names() bool {
+	for i, s := range d.path {
+		if looksLikeID(s) {
+			return true
+		}
+		if i == 0 || isSelf(s) || strings.EqualFold(s, "current") || scriptRe.MatchString(s) {
+			continue
+		}
+		prev := strings.ToLower(d.path[i-1])
+		if !versionRe.MatchString(prev) && !settingRe.MatchString(prev) && !isSelf(prev) && !isAccount(prev) {
+			return true // /orgs/acme/subscription, /project/apollo
+		}
+	}
+	if place, below := ownPlace(d.path); place == "me" && len(below) == 0 {
+		return true // the account itself
+	}
+	return slices.ContainsFunc(d.ids, func(p param) bool {
+		k := strings.TrimSuffix(plainKey(p.key), "s")
+		return strings.HasSuffix(k, "id") && k != "clientid" || k == "guid"
+	})
+}
+
+func isPlural(s string) bool {
+	return strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss") && !strings.HasSuffix(s, "us") && !strings.HasSuffix(s, "is")
 }
 
 // segments splits a path as a server will after decoding it. bad marks one that
@@ -117,12 +241,15 @@ func segments(u *url.URL) (segs []string, bad bool) {
 	return segs, bad
 }
 
-// withoutVerbs drops the words that name an action: /items/5/delete and
-// /delete-item both leave the thing.
+// withoutVerbs drops the words that only name an action: /items/5/delete and
+// /items/5:delete leave /items/5. A thing may be called delete-me.
 func withoutVerbs(segs []string) []string {
 	var out []string
 	for _, s := range segs {
-		if s = stripVerb(s); s != "" {
+		if i := strings.LastIndexByte(s, ':'); i > 0 && stripVerb(s[i+1:]) == "" {
+			s = s[:i]
+		}
+		if stripVerb(s) != "" {
 			out = append(out, s)
 		}
 	}
@@ -155,6 +282,9 @@ func readBody(contentType string, body []byte) (form []param, doc any) {
 		return nil, nil
 	}
 	mt, args, _ := mime.ParseMediaType(contentType)
+	if mt == "application/graphql" {
+		return nil, map[string]any{"query": string(body)}
+	}
 	if mt == "multipart/form-data" {
 		r := multipart.NewReader(bytes.NewReader(body), args["boundary"])
 		for range 200 {
@@ -164,6 +294,8 @@ func readBody(contentType string, body []byte) (form []param, doc any) {
 			}
 			if v, _ := io.ReadAll(io.LimitReader(p, 4096)); p.FileName() == "" {
 				form = append(form, param{p.FormName(), string(v)})
+			} else {
+				form = append(form, param{"filename", p.FileName()})
 			}
 		}
 		return form, nil
@@ -196,18 +328,70 @@ func scalars(v any, key string, depth int) []param {
 	switch v := v.(type) {
 	case map[string]any:
 		for k, c := range v {
-			out = append(out, scalars(c, k, depth+1)...)
+			out = append(out, scalars(c, under(key, k), depth+1)...)
 		}
 	case []any:
 		for _, c := range v {
 			out = append(out, scalars(c, key, depth+1)...)
 		}
-	case string:
-		out = append(out, param{key, v})
-	case json.Number:
-		out = append(out, param{key, v.String()})
+	default:
+		if s := scalarString(v); s != "" {
+			out = append(out, param{key, s})
+		}
 	}
 	return out
+}
+
+// jsonParams is scalars for a body as it was sent: also what comes after the
+// first value, and both values of a key given twice, of which each server takes
+// another one.
+func jsonParams(body []byte) []param {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var out []param
+	var walk func(key string, depth int) bool
+	walk = func(key string, depth int) bool {
+		t, err := dec.Token()
+		if err != nil || depth > 100 {
+			return false
+		}
+		if d, ok := t.(json.Delim); ok {
+			for dec.More() {
+				k := key
+				if d == '{' {
+					name, err := dec.Token()
+					if err != nil {
+						return false
+					}
+					k = under(key, name.(string))
+				}
+				if !walk(k, depth+1) {
+					return false
+				}
+			}
+			_, err = dec.Token()
+			return err == nil
+		}
+		if s := scalarString(t); s != "" {
+			out = append(out, param{key, s})
+		}
+		return true
+	}
+	for walk("", 0) {
+	}
+	return out
+}
+
+func scalarString(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	case bool:
+		return strconv.FormatBool(v)
+	}
+	return ""
 }
 
 // idKind says whether a parameter names a thing, and of which kind if its name
@@ -221,6 +405,8 @@ func idKind(key string) (kind string, ok bool) {
 		return "", true
 	case "user", "username", "login", "email", "account", "item", "items", "file", "filename", "path", "url":
 		return kindOf(key), true
+	case "clientmutationid", "client_mutation_id":
+		return "", false
 	}
 	for _, end := range []string{"_ids", "-ids", "Ids", "IDs", "_id", "-id", "Id", "ID", "_uuid", "Uuid"} {
 		if k, ok := strings.CutSuffix(key, end); ok {
@@ -244,9 +430,22 @@ func idParams(ps []param) []param {
 	return out
 }
 
-// batched finds the deletions of a batch: objects with the method DELETE and the
-// path it goes to.
-func batched(v any, depth int) []deletion {
+// tenantRe finds the headers that say in which workspace a request works.
+var tenantRe = regexp.MustCompile(`(?i)(?:^|-)(?:org|organi[sz]ation|tenant|workspace|team|company|shop|store|project|account)(?:-(?:id|slug|name|key))?$`)
+
+func tenantsOf(h http.Header) []string {
+	var out []string
+	for k, vs := range h {
+		if tenantRe.MatchString(k) {
+			out = append(out, vs...)
+		}
+	}
+	return out
+}
+
+// nested finds deletions inside a body: requests of a batch with the method
+// DELETE, and objects marked with _destroy.
+func nested(v any, key string, depth int) []deletion {
 	if depth > maxDepth {
 		return nil
 	}
@@ -254,7 +453,7 @@ func batched(v any, depth int) []deletion {
 	switch v := v.(type) {
 	case []any:
 		for _, c := range v {
-			out = append(out, batched(c, depth+1)...)
+			out = append(out, nested(c, key, depth+1)...)
 		}
 	case map[string]any:
 		if m, _ := v["method"].(string); isDelete(m) {
@@ -262,63 +461,76 @@ func batched(v any, depth int) []deletion {
 				if s, _ := v[k].(string); s != "" {
 					u, err := url.Parse(s)
 					if err != nil {
-						return append(out, deletion{what: "DELETE in a batch", bad: true})
+						return append(out, deletion{what: "DELETE in a batch", bad: "its path cannot be read"})
 					}
-					segs, bad := segments(u)
-					out = append(out, deletion{what: describe("DELETE", u) + " in a batch", path: withoutVerbs(segs), bad: bad,
-						ids: idParams(append(pairs(u.RawQuery), scalars(v["body"], "", 0)...))})
+					d := deletion{what: describe("DELETE", u) + " in a batch", ids: idParams(append(pairs(u.RawQuery), scalars(v["body"], "", 0)...))}
+					segs, odd := segments(u)
+					if d.path = withoutVerbs(segs); odd {
+						d.bad = "its path can be read in more than one way"
+					}
+					out = append(out, d)
 				}
 			}
 		}
-		for _, c := range v {
-			out = append(out, batched(c, depth+1)...)
+		if id := primaryID(v, ""); id != "" && depth > 0 && (isOn(scalarString(v["_destroy"])) || isOn(scalarString(v["_delete"]))) {
+			kind := strings.TrimSuffix(key, "_attributes")
+			out = append(out, deletion{what: "a " + strconv.Quote(clipName(kind)) + " marked for deletion", path: []string{kind}, ids: []param{{"id", id}}})
+		}
+		for k, c := range v {
+			out = append(out, nested(c, k, depth+1)...)
 		}
 	}
 	return out
 }
 
-// graphDeletes finds mutations whose name says "delete", with the values given to
-// the request. A persisted query shows its operationName only.
-func graphDeletes(u *url.URL, doc any, form, query []param) []deletion {
+// rpcDeletes finds the deletions of JSON-RPC: {"method":"items.delete","params":{...}}.
+func rpcDeletes(u *url.URL, doc any) []deletion {
 	var out []deletion
-	ops, _ := doc.([]any)
-	if ops == nil {
-		ops = []any{doc}
+	list, _ := doc.([]any)
+	if list == nil {
+		list = []any{doc}
 	}
-	for _, ps := range [][]param{form, query} {
-		m := map[string]any{}
-		for _, p := range ps {
-			if p.key == "variables" {
-				m[p.key] = parseJSON([]byte(p.value))
-			} else {
-				m[p.key] = p.value
-			}
-		}
-		ops = append(ops, m)
-	}
-	for _, op := range ops {
-		m, _ := op.(map[string]any)
-		q, _ := m["query"].(string)
-		if !strings.Contains(q, "mutation") {
+	for _, c := range list {
+		m, _ := c.(map[string]any)
+		name, _ := m["method"].(string)
+		if m["jsonrpc"] == nil || !deleteNameRe.MatchString(name) && !endNameRe.MatchString(name) {
 			continue
 		}
-		ids := idParams(scalars(m["variables"], "", 0))
-		for _, a := range graphArgRe.FindAllStringSubmatch(q, -1) {
-			vals := []string{a[2] + a[3]}
-			for _, i := range graphItemRe.FindAllStringSubmatch(a[4], -1) {
-				vals = append(vals, i[1]+i[2])
+		d := deletion{what: clipName(name) + " at " + u.EscapedPath(), path: []string{name}, ids: idParams(scalars(m["params"], "id", 0)), soft: !deleteNameRe.MatchString(name)}
+		if !d.soft || len(d.ids) > 0 {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// graphDeletes finds mutations whose name or whose arguments say "delete".
+func graphDeletes(u *url.URL, g *graphDoc) []deletion {
+	if g == nil {
+		return nil
+	}
+	var out []deletion
+	for _, c := range g.calls {
+		d := deletion{what: "GraphQL " + clipName(c.name) + " at " + u.EscapedPath(), path: []string{c.name}, ids: idParams(c.args)}
+		if d.soft = !graphDelRe.MatchString(c.name); d.soft {
+			if gone := slices.ContainsFunc(c.args, saysGone); gone {
+				d.path[0] = changeRe.ReplaceAllString(c.name, "$1")
+			} else if !endNameRe.MatchString(c.name) {
+				continue
 			}
-			for _, v := range vals {
-				ids = append(ids, idParams([]param{{a[1], v}})...)
+			if len(d.ids) == 0 {
+				continue
 			}
 		}
-		body := q
-		if i := strings.IndexByte(q, '{'); i >= 0 {
-			body = q[i:] // past the name the client gave the operation
+		if slices.ContainsFunc(c.args, func(p param) bool {
+			return moreKeyRe.MatchString(p.key) && isOn(p.value) || exceptKeyRe.MatchString(p.key)
+		}) {
+			d.bad = "it deletes more than what it names"
 		}
-		for _, name := range graphDelRe.FindAllStringSubmatch(body, -1) {
-			out = append(out, deletion{what: "GraphQL " + name[1] + " at " + u.EscapedPath(), path: []string{stripVerb(name[1])}, ids: ids})
-		}
+		out = append(out, d)
+	}
+	if g.odd {
+		out = append(out, deletion{what: "GraphQL at " + u.EscapedPath(), bad: "its query cannot be read"})
 	}
 	return out
 }

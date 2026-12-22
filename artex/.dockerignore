@@ -18,13 +18,10 @@ transcripts
 # Not needed to build the image.
 docs
 deploy
-extension
 *.md
 !LICENSE
 Dockerfile*
 docker-compose*.yml
-# Runs bbot, which the image does not carry.
-skills/bbot-recon
 # operator-pulled upstream wordlists (wordlists/fetch-seclists.sh scratch space):
 # never bake into the image, the checkout already git-ignores them
 wordlists/.cache

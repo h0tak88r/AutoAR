@@ -7,6 +7,8 @@ package db
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -92,8 +94,33 @@ func CreateNotification(n Notification) error {
 		n.Kind, n.Title, n.Body, n.Link, n.CreatedAt)
 }
 
-// ListNotifications returns the newest notifications and the unread count.
-func ListNotifications(limit int) ([]Notification, int, error) {
+// NotificationView is the feed as one reader sees it: a notice with a hidden
+// kind or link is not listed, not counted and not marked. The zero value is the
+// whole feed.
+type NotificationView struct {
+	HideKinds []string
+	HideLinks []string
+}
+
+func (v NotificationView) where() (string, []any) {
+	cond, args := "1=1", []any{}
+	for _, h := range []struct {
+		col    string
+		values []string
+	}{{"kind", v.HideKinds}, {"link", v.HideLinks}} {
+		if len(h.values) == 0 {
+			continue
+		}
+		cond += " AND " + h.col + " NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(h.values)), ",") + ")"
+		for _, s := range h.values {
+			args = append(args, s)
+		}
+	}
+	return cond, args
+}
+
+// List returns the newest notifications and the unread count.
+func (v NotificationView) List(limit int) ([]Notification, int, error) {
 	c, err := notifDB()
 	if err != nil {
 		return nil, 0, err
@@ -101,8 +128,9 @@ func ListNotifications(limit int) ([]Notification, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	var out []Notification
-	if err := c.query(`SELECT id, kind, title, body, link, created_at, read_at FROM notifications ORDER BY created_at DESC, id DESC LIMIT ?`,
+	cond, args := v.where()
+	out := []Notification{}
+	if err := c.query(`SELECT id, kind, title, body, link, created_at, read_at FROM notifications WHERE `+cond+` ORDER BY created_at DESC, id DESC LIMIT ?`,
 		func(r rowScanner) error {
 			var n Notification
 			if err := r.Scan(&n.ID, &n.Kind, &n.Title, &n.Body, &n.Link, &n.CreatedAt, &n.ReadAt); err != nil {
@@ -110,32 +138,62 @@ func ListNotifications(limit int) ([]Notification, int, error) {
 			}
 			out = append(out, n)
 			return nil
-		}, limit); err != nil {
+		}, append(slices.Clone(args), limit)...); err != nil {
 		return nil, 0, err
 	}
 	var unread int
-	_ = c.query(`SELECT COUNT(*) FROM notifications WHERE read_at = 0`, func(r rowScanner) error {
+	_ = c.query(`SELECT COUNT(*) FROM notifications WHERE read_at = 0 AND `+cond, func(r rowScanner) error {
 		return r.Scan(&unread)
-	})
+	}, args...)
 	return out, unread, nil
 }
 
-// MarkNotificationRead marks one notification read.
-func MarkNotificationRead(id int64) error {
+// MarkRead marks one notification read and reports whether there is one.
+func (v NotificationView) MarkRead(id int64) (found bool, err error) {
 	c, err := notifDB()
 	if err != nil {
-		return err
+		return false, err
 	}
-	return c.exec(`UPDATE notifications SET read_at = ? WHERE id = ? AND read_at = 0`, time.Now().UTC().Unix(), id)
+	cond, args := v.where()
+	if err := c.query(`SELECT id FROM notifications WHERE id = ? AND `+cond, func(r rowScanner) error {
+		found = true
+		return r.Scan(&id)
+	}, append([]any{id}, args...)...); err != nil || !found {
+		return false, err
+	}
+	return true, c.exec(`UPDATE notifications SET read_at = ? WHERE id = ? AND read_at = 0`, time.Now().UTC().Unix(), id)
 }
 
-// MarkAllNotificationsRead marks every unread notification read.
-func MarkAllNotificationsRead() error {
+// MarkAllRead marks every unread notification read.
+func (v NotificationView) MarkAllRead() error {
 	c, err := notifDB()
 	if err != nil {
 		return err
 	}
-	return c.exec(`UPDATE notifications SET read_at = ? WHERE read_at = 0`, time.Now().UTC().Unix())
+	cond, args := v.where()
+	return c.exec(`UPDATE notifications SET read_at = ? WHERE read_at = 0 AND `+cond, append([]any{time.Now().UTC().Unix()}, args...)...)
+}
+
+// ListNotifications returns the newest notifications and the unread count.
+func ListNotifications(limit int) ([]Notification, int, error) {
+	return NotificationView{}.List(limit)
+}
+
+// NotificationLinks returns the different links with an id in them.
+func NotificationLinks() (links []string, err error) {
+	c, err := notifDB()
+	if err != nil {
+		return nil, err
+	}
+	err = c.query(`SELECT DISTINCT link FROM notifications WHERE link LIKE '%id=%' OR link LIKE '%findings/%'`, func(r rowScanner) error {
+		var l string
+		if err := r.Scan(&l); err != nil {
+			return err
+		}
+		links = append(links, l)
+		return nil
+	})
+	return links, err
 }
 
 // PruneNotifications keeps only the newest `keep` rows.

@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 )
@@ -36,5 +37,127 @@ func TestTaskLLMSpendCountsJudgeNotChat(t *testing.T) {
 	}
 	if tokens != 40 || turns != 1 {
 		t.Fatalf("tokens=%d turns=%d, want the judge row only (40 tokens, 1 turn)", tokens, turns)
+	}
+}
+
+func TestUsageCostMicrosMatchesPricingFormula(t *testing.T) {
+	priced := &LLMProfile{
+		Name:                "priced",
+		PriceInputPerM:      2.0,
+		PriceOutputPerM:     4.0,
+		PriceCacheReadPerM:  0.2,
+		PriceCacheWritePerM: 2.5,
+	}
+	unpriced := &LLMProfile{Name: "unpriced"}
+
+	if got, ok := UsageCostMicros(100_000, 50_000, 0, 0, nil); got != 0 || ok {
+		t.Fatalf("nil profile = (%d, %v), want (0, false)", got, ok)
+	}
+	if got, ok := UsageCostMicros(100_000, 50_000, 0, 0, unpriced); got != 0 || ok {
+		t.Fatalf("unpriced profile = (%d, %v), want (0, false)", got, ok)
+	}
+	if got, ok := UsageCostMicros(100_000, 50_000, 0, 0, &LLMProfile{
+		PriceInputPerM: math.NaN(), PriceOutputPerM: math.Inf(1), PriceCacheReadPerM: -1,
+	}); got != 0 || ok {
+		t.Fatalf("invalid prices = (%d, %v), want (0, false)", got, ok)
+	}
+	// Zero-token call on a priced profile is still considered priced (no false warning).
+	if got, ok := UsageCostMicros(0, 0, 0, 0, priced); got != 0 || !ok {
+		t.Fatalf("zero tokens on priced profile = (%d, %v), want (0, true)", got, ok)
+	}
+
+	// Matches TestCostSeparatesFreshReadAndWriteBuckets (every case adds 100k output = 400,000 micros).
+	for _, tc := range []struct {
+		name            string
+		in, read, write int64
+		want            int64
+	}{
+		{"fresh", 1_000_000, 0, 0, 2_400_000},
+		{"read_only", 1_000_000, 1_000_000, 0, 600_000},
+		{"write_only", 1_000_000, 0, 1_000_000, 2_900_000},
+		{"mixed", 1_000_000, 200_000, 300_000, 2_190_000},
+		{"inconsistent_gateway", 100_000, 200_000, 300_000, 1_190_000}, // fresh clamped to 0
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := UsageCostMicros(tc.in, 100_000, tc.read, tc.write, priced)
+			if !ok || got != tc.want {
+				t.Fatalf("UsageCostMicros = (%d, %v), want (%d, true)", got, ok, tc.want)
+			}
+		})
+	}
+}
+
+func TestTaskLLMSpendCostMicros(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	pricedName, unpricedName := costProfiles(t, d)
+	taskID := fmt.Sprintf("spend-cost-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, taskID)
+	})
+
+	pricedProfile := &LLMProfile{
+		Name:                pricedName,
+		PriceInputPerM:      2,
+		PriceOutputPerM:     4,
+		PriceCacheReadPerM:  0.2,
+		PriceCacheWritePerM: 2.5,
+	}
+
+	rows := []LLMUsage{
+		// fresh 400k*2.0 + 200k*0.2 + 40k*4.0 = 1,000,000 micros (1.00)
+		{Worker: "planner", ProfileName: pricedName, InputTokens: 600_000, CacheRead: 200_000, OutputTokens: 40_000},
+		// fresh 100k*2.0 + 300k*2.5 + 60k*4.0 = 1,190,000 micros (1.19)
+		{Worker: "worker", ProfileName: pricedName, InputTokens: 400_000, CacheWrite: 300_000, OutputTokens: 60_000},
+		// fresh clamped to 0 + 200k*0.2 + 300k*2.5 = 790,000 micros (0.79)
+		{Worker: "judge", ProfileName: pricedName, InputTokens: 100_000, CacheRead: 200_000, CacheWrite: 300_000},
+		// compactor counts too: 50k*2.0 = 100,000 micros (0.10)
+		{Worker: "compactor", ProfileName: pricedName, InputTokens: 50_000},
+		// Fractional-micro per-call rounding: 1,003 cached input tokens at 0.2 = 200.6 -> 201 micros each.
+		// Two calls sum to 402 micros when rounded per call (matching live UsageCostMicros), vs 401 if rounded after summing.
+		{Worker: "worker", ProfileName: pricedName, InputTokens: 1_003, CacheRead: 1_003},
+		{Worker: "worker", ProfileName: pricedName, InputTokens: 1_003, CacheRead: 1_003},
+		// unpriced and missing profiles contribute 0
+		{Worker: "worker", ProfileName: unpricedName, InputTokens: 500_000, OutputTokens: 100_000},
+		{Worker: "worker", ProfileName: "missing-profile", InputTokens: 500_000, OutputTokens: 100_000},
+		// chat is excluded from task run budget
+		{Worker: "chat", ProfileName: pricedName, InputTokens: 1_000_000, OutputTokens: 500_000},
+	}
+
+	var wantTokens, wantTurns, wantCost int64
+	for _, r := range rows {
+		r.TaskID, r.Model, r.Status = taskID, "m", "ok"
+		if err := d.InsertLLMUsage(&r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Worker != "chat" {
+			wantTokens += int64(r.InputTokens + r.OutputTokens)
+			wantTurns++
+			if r.ProfileName == pricedName {
+				m, _ := UsageCostMicros(int64(r.InputTokens), int64(r.OutputTokens), int64(r.CacheRead), int64(r.CacheWrite), pricedProfile)
+				wantCost += m
+			}
+		}
+	}
+
+	got, err := d.TaskLLMSpendCostMicros(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != wantCost || wantCost != 3_080_402 {
+		t.Fatalf("TaskLLMSpendCostMicros = %d, want %d", got, wantCost)
+	}
+
+	gotTokens, gotTurns, gotCost, err := d.TaskLLMSpendWithCost(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTokens != wantTokens || gotTurns != wantTurns || gotCost != wantCost {
+		t.Fatalf("TaskLLMSpendWithCost = (%d, %d, %d), want (%d, %d, %d)",
+			gotTokens, gotTurns, gotCost, wantTokens, wantTurns, wantCost)
 	}
 }

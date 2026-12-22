@@ -457,7 +457,7 @@ func SetupAPI() *gin.Engine {
 	initRuntimeResourceLimits()
 
 	// Initialize DB once at startup — all scan goroutines share this connection.
-	// db.Init and db.EnsureSchema are idempotent (sync.Once internally).
+	// db.Init and db.EnsureSchema are idempotent (they work once).
 	if err := db.Init(); err != nil {
 		utils.GetLogger().Infof("[WARN] DB init at startup: %v", err)
 	} else if err := db.EnsureSchema(); err != nil {
@@ -475,6 +475,7 @@ func SetupAPI() *gin.Engine {
 	gin.DefaultWriter = utils.GetLogger().Out
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(serveHuntCallback) // before the access log
 	// Access log with the ?token= query value redacted so session JWTs passed via
 	// query string (EventSource/downloads) don't land in logs.
 	r.Use(gin.LoggerWithFormatter(func(p gin.LogFormatterParams) string {
@@ -543,12 +544,15 @@ func SetupAPI() *gin.Engine {
 	// Per-view deep-link URLs: serve the SPA for each top-level view path so every
 	// section is bookmarkable/shareable with working back/forward (the client
 	// router selects the view from the pathname). Overview stays at /ui; scans is
-	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss", "announcements", "leaked-keys", "hunts"} {
+	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js, whose
+	// viewForPath also knows the addresses of pages that are gone.
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
 	r.GET("/hunts/*path", serveDashboardUI)
+	// One finding, opened: /findings/<id>.
+	r.GET("/findings/:id", serveDashboardUI)
 
 	// Static data files (JSON reference tables)
 	r.GET("/static/data/*filepath", serveStaticData)
@@ -567,6 +571,7 @@ func SetupAPI() *gin.Engine {
 	r.POST("/api/auth/logout", auth, apiLocalAuthLogout)
 	// Self-service (any authenticated user, viewers included).
 	r.GET("/api/auth/me", auth, apiAuthMe)
+	r.POST("/api/auth/token", auth, apiAuthToken)
 	r.POST("/api/auth/change-password", auth, apiAuthChangePassword)
 
 	// ── Dashboard data API (protected when DASHBOARD_USER/PASSWORD is set) ───
@@ -612,21 +617,9 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/findings/collabs", apiListCollabFindings)
 		apiGroup.POST("/findings", apiCreateFinding)
 		apiGroup.PATCH("/findings/:id", apiUpdateFinding)
-		apiGroup.PATCH("/findings/:id/field", apiFindingSetField)
 		apiGroup.POST("/findings/:id/report", apiGenerateFindingReport)
-		apiGroup.PATCH("/findings/:id/report", apiSaveFindingReport)
 		apiGroup.GET("/findings/:id", apiGetFinding)
-		apiGroup.POST("/findings/:id/ai-review", apiFindingAIReview)
-		apiGroup.POST("/findings/:id/verdict", apiFindingVerdict)
 		apiGroup.POST("/findings/:id/notify", apiFindingNotify)
-		apiGroup.GET("/findings/:id/submit", apiFindingSubmitPreview)
-		apiGroup.POST("/findings/:id/submit", apiFindingSubmit)
-		// One-click API submission to YWH / Bugcrowd / Intigriti. Open to members
-		// like its HackerOne sibling above (dashboard users file their own
-		// reports); the hard gate is confirm=true — it never auto-submits. The
-		// MCP surface of this (submit_finding) is admin-only so member agent
-		// tokens can't file on the operator's behalf.
-		apiGroup.POST("/findings/:id/submit-api", apiFindingSubmitAPI)
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
 		apiGroup.POST("/findings/:id/collab", apiSetFindingCollab)
@@ -659,52 +652,14 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
 		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
-		// Leaked keys: what hunts and MCP clients put into Found Secrets.
-		apiGroup.GET("/found-secrets", requireAdmin(), apiListFoundSecrets)
-		apiGroup.GET("/found-secrets/:id/reveal", requireAdmin(), apiRevealFoundSecret)
-		apiGroup.PATCH("/found-secrets/:id", requireAdmin(), apiUpdateFoundSecret)
-		apiGroup.DELETE("/found-secrets/:id", requireAdmin(), apiDeleteFoundSecret)
 
-		// ── Autonomous Hunt Runs ────────────────────────────────────────────
-		// A feature, so members get it like any other (the member-access rule):
-		// launching/controlling runs and editing onboarding inputs are open to
-		// any authenticated user. What stays admin-only is Settings/Money/secrets
-		// — so the connectors that touch money or need secret keys (temp-number
-		// purchase, the Gmail/account credentials) are gated OFF by default and
-		// their secrets are configured under Settings, not here.
 		registerAnnouncementRoutes(apiGroup)
 
-		hunts := apiGroup.Group("/hunt")
-		{
-			hunts.GET("/capabilities", apiHuntCapabilities)
-			hunts.GET("/runs", apiHuntListRuns)
-			hunts.GET("/runs/:id", apiHuntGetRun)
-			hunts.GET("/runs/:id/graph", apiHuntRunGraph)
-			hunts.GET("/runs/:id/findings", apiHuntRunFindings)
-			hunts.GET("/runs/:id/coverage", apiHuntRunCoverage)
-			hunts.POST("/runs", apiHuntCreateRun)
-			hunts.POST("/runs/:id/start", apiHuntStartRun)
-			hunts.POST("/runs/:id/stop", apiHuntStopRun)
-			hunts.POST("/runs/:id/resume", apiHuntResumeRun)
-			hunts.POST("/runs/:id/inputs", apiHuntAddInput)
-			hunts.PATCH("/runs/:id/inputs/:iid", apiHuntSetInput)
-			hunts.DELETE("/runs/:id/inputs/:iid", apiHuntDeleteInput)
-		}
+		// Settings ▸ Hunt Connectors.
 		apiGroup.GET("/hunt/connectors", auth, apiHuntListConnectors)
 		apiGroup.POST("/hunt/connectors", auth, requireAdmin(), apiHuntSaveConnector)
 		apiGroup.POST("/hunt/connectors/test", auth, requireAdmin(), apiHuntTestConnector)
 		apiGroup.DELETE("/hunt/connectors/:id", auth, requireAdmin(), apiHuntDeleteConnector)
-		// Asset graph (dual-graph layer 1): what exists on the target.
-		assets := apiGroup.Group("/assets/graph")
-		{
-			assets.GET("/nodes", apiAssetGraphNodes)
-			assets.GET("/full", apiAssetGraphFull)
-			assets.GET("/nodes/:id/neighbors", apiAssetGraphNeighbors)
-			assets.GET("/stats", apiAssetGraphStats)
-			assets.POST("/nodes", apiAssetGraphUpsertNode)
-			assets.POST("/edges", apiAssetGraphUpsertEdge)
-			assets.DELETE("/nodes/:id", apiAssetGraphDeleteNode)
-		}
 		// External MCP servers the agent may use (admin-only management; the
 		// agent passthrough is gated by each server's enabled flag).
 		mcps := apiGroup.Group("/mcp")
@@ -722,7 +677,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)
 		apiGroup.POST("/credentials/h1-session/delete", requireAdmin(), apiDeleteH1Session)
 		apiGroup.POST("/findings/import-scan", apiFindingsImportScan)
-		apiGroup.POST("/findings/agent-validate", apiFindingsAgentValidate)
 		apiGroup.POST("/findings/bulk-delete", apiFindingsBulkDelete)
 		apiGroup.POST("/findings/bulk-add", apiFindingsBulkAdd)
 		// ── Money Management ──────────────────────────────────────────
@@ -910,11 +864,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/programs/decisions/export", apiExportProgramDecisions)
 		apiGroup.GET("/programs/intel", apiListProgramIntel)
 		apiGroup.POST("/programs/intel", apiSaveProgramIntel)
-		// Who can submit here — the accounts card on a finding. Admin-only: it names
-		// the operator's own accounts (and their emails), which the masked
-		// /accounts list is already gated on.
-		apiGroup.GET("/programs/accounts", apiProgramAccounts)
-		apiGroup.POST("/programs/accounts/check", apiProgramAccountsCheck)
 		apiGroup.POST("/scope/program-summaries", apiProgramScopeSummaries)
 		apiGroup.GET("/scope/watch-status", apiProgramWatchStatus)
 		apiGroup.GET("/scope/program-detail", apiProgramDetail)
@@ -930,17 +879,12 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
-		// AI finding validation & reporting
-		// AI triage of scan findings + Discord reporting (internal/triage).
-		registerTriageRoutes(apiGroup)
-
 		// AI provider management (Settings ▸ AI Providers) — admin only.
 		apiGroup.GET("/ai/providers", requireAdmin(), apiAIProviders)
 		apiGroup.GET("/ai/models", requireAdmin(), apiAIModels)
 		apiGroup.POST("/ai/test", requireAdmin(), apiAITest)
 		apiGroup.GET("/ai/usage", requireAdmin(), apiAIUsage)
 
-		apiGroup.POST("/findings/validate", apiValidateFinding)
 		apiGroup.POST("/findings/report", apiReportFinding)
 		apiGroup.POST("/findings/report-batch", apiReportFindingsBatch)
 		// KeyHack templates
@@ -968,6 +912,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.PATCH("/bxss/payloads/:id", apiUpdateBlindXSSPayload)
 		apiGroup.DELETE("/bxss/payloads/:id", apiDeleteBlindXSSPayload)
 		apiGroup.POST("/bxss/payloads/:id/toggle", apiToggleBlindXSSPayload)
+		apiGroup.GET("/bxss/callbacks", apiListHuntCallbacks)
 		apiGroup.GET("/bxss/reports", apiListBlindXSSReports)
 		apiGroup.GET("/bxss/reports/:id", apiGetBlindXSSReport)
 		apiGroup.DELETE("/bxss/reports/:id", apiDeleteBlindXSSReport)

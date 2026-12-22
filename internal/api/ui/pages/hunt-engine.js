@@ -10,12 +10,16 @@
   const MOUNT = '/hunt';
   const BASE = '/hunts';
   const HOME = '/function/tasks/';
-  const OLD_RUNS = '/ui/hunt/';
-  const ENABLED_KEY = 'autoar.hunt.enabled'; // last known answer, so the menu does not jump on load
   const POLL_MS = 30000;
   const STATUS_TIMEOUT_MS = 15000;
   const LOAD_TIMEOUT_MS = 30000;
   const NAVIGATE_TIMEOUT_MS = 4000;
+  const UNFOLD_MS = 300; // a group of the menu is open by then (styles.css)
+  // In short what docs/HUNT_ENGINE.md says under "Turn it on".
+  const SETUP = `<ol><li>Create a database for it.</li>
+    <li>Set <code>AUTOAR_HUNT_URL</code>, <code>AUTOAR_HUNT_SECRET</code> and <code>AUTOAR_HUNT_DATABASE_URL</code> in <code>.env</code>.</li>
+    <li>Run <code>docker compose --profile hunt up -d --build</code>.</li></ol>
+    <a href="https://github.com/h0tak88r/AutoAR/blob/HEAD/docs/HUNT_ENGINE.md" target="_blank" rel="noopener noreferrer">Each step with its commands</a>`;
 
   let frame = null;
   let framePath = ''; // where the loaded frame is; empty until it is up
@@ -31,7 +35,6 @@
   let failed = false;
   let wired = false;
   let baseTitle = '';
-  let menuEnabled = null;
 
   const $ = (id) => document.getElementById(id);
   const active = () => window.state.view === 'hunt-engine';
@@ -64,13 +67,35 @@
   // ── Menu ───────────────────────────────────────────────────────────────────
 
   const items = () => Array.from(document.querySelectorAll('#hunt-subnav [data-hunt-path]'));
+  const isAdmin = () => window.state._me?.role === 'admin';
 
+  // itemFor returns the entry with the longest path that path is in: the approvals
+  // are at /system/intercept/, the rules below it.
   function itemFor(path) {
-    return items().find((el) => path.startsWith(el.dataset.huntPath)) || null;
+    return items().filter((el) => path.startsWith(el.dataset.huntPath))
+      .sort((a, b) => b.dataset.huntPath.length - a.dataset.huntPath.length)[0] || null;
+  }
+
+  // unfold opens a group of the menu for the page in it. Only what a person opens
+  // or closes is remembered (shell-wiring.js).
+  function unfold(head) {
+    if (!head) return;
+    head.classList.add('expanded');
+    head.setAttribute('aria-expanded', 'true');
+  }
+
+  // pages are the entries this person may open, for AutoAR's search.
+  function pages() {
+    return items().filter((el) => isAdmin() || el.dataset.huntAdmin === undefined)
+      .map((el) => ({ url: BASE + el.dataset.huntPath, title: el.dataset.label, group: el.parentElement.getAttribute('aria-label') }));
   }
 
   function highlight(path) {
     const on = path ? itemFor(`${path.split(/[?#]/)[0].replace(/\/*$/, '')}/`) : null;
+    if (on && !on.classList.contains('active')) {
+      unfold(on.parentElement.previousElementSibling);
+      setTimeout(() => on.scrollIntoView({ block: 'nearest' }), UNFOLD_MS);
+    }
     items().forEach((el) => {
       el.classList.toggle('active', el === on);
       if (el === on) el.setAttribute('aria-current', 'page');
@@ -89,34 +114,27 @@
   }
 
   function applyMenu(enabled, s) {
-    const show = (el, on) => { if (el) el.style.display = on ? '' : 'none'; };
-    show($('nav-hunt-section'), enabled);
-    show($('nav-huntruns-ext'), !enabled);
-    const me = window.state._me;
-    const isAdmin = !!(me && me.role === 'admin');
-    document.querySelectorAll('#hunt-subnav [data-hunt-admin]').forEach((el) => show(el, isAdmin));
-    show($('nav-hunt-old'), enabled && Number(s?.old_runs) > 0);
+    const admin = isAdmin();
+    document.querySelectorAll('#hunt-subnav [data-hunt-admin]').forEach((el) => { el.style.display = admin ? '' : 'none'; });
     const pending = enabled ? Number(s?.pending_approvals) || 0 : 0;
-    setBadge('hunt-approvals-badge', pending);
-    setBadge('hunt-head-badge', pending);
-    // A pinned Hunt Runs copy follows the original.
-    if (enabled !== menuEnabled && window.SidebarCustomize) window.SidebarCustomize.renderPinned();
-    menuEnabled = enabled;
+    ['hunt-approvals-badge', 'hunt-guardrails-badge', 'hunt-head-badge'].forEach((id) => setBadge(id, pending));
+    const models = $('hunt-models');
+    if (models) {
+      models.textContent = (enabled && s?.models) || '';
+      models.hidden = !models.textContent;
+    }
   }
 
   function wireMenu() {
     if (wired) return;
     wired = true;
-    const bind = (el, fn) => {
-      if (!el) return;
+    items().forEach((el) => {
       el.setAttribute('tabindex', '0');
-      el.addEventListener('click', fn);
+      el.addEventListener('click', () => open(el.dataset.huntPath));
       el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
       });
-    };
-    items().forEach((el) => bind(el, () => open(el.dataset.huntPath)));
-    bind($('nav-hunt-old'), () => { window.location.href = OLD_RUNS; });
+    });
     window.addEventListener('message', onMessage);
   }
 
@@ -138,7 +156,6 @@
         if (mine !== session || !s) return null;
         status = s;
         statusAt = Date.now();
-        try { localStorage.setItem(ENABLED_KEY, s.enabled ? '1' : ''); } catch { /* ignore */ }
         applyMenu(!!s.enabled, s);
         if (failed && active() && s.enabled && s.reachable) show();
         return s;
@@ -150,21 +167,18 @@
   function init() {
     if (!baseTitle) baseTitle = document.title;
     wireMenu();
-    let known = false;
-    try { known = localStorage.getItem(ENABLED_KEY) === '1'; } catch { /* ignore */ }
-    applyMenu(status ? !!status.enabled : known, status);
+    applyMenu(!!status?.enabled, status);
     loadStatus();
     if (!pollTimer) pollTimer = setInterval(() => { if (!document.hidden) loadStatus(); }, POLL_MS);
   }
 
   // ── Frame ──────────────────────────────────────────────────────────────────
 
-  function showState(title, text, actions) {
+  function showState(title, html, actions) {
     const el = $('hunt-state');
     if (!el) return;
-    const esc = window.esc;
-    el.innerHTML = `<div class="hunt-state-title">${esc(title)}</div>${text ? `<div class="hunt-state-text">${esc(text)}</div>` : ''}${actions
-      ? `<div class="hunt-state-actions"><button type="button" class="btn btn-primary" data-hunt-retry>Try again</button><a class="btn btn-ghost" href="${OLD_RUNS}">Old hunt runs</a></div>` : ''}`;
+    el.innerHTML = `<div class="hunt-state-title">${window.esc(title)}</div>${html ? `<div class="hunt-state-text">${html}</div>` : ''}${actions
+      ? '<div class="hunt-state-actions"><button type="button" class="btn btn-primary" data-hunt-retry>Try again</button></div>' : ''}`;
     el.hidden = false;
     el.querySelector('[data-hunt-retry]')?.addEventListener('click', () => { status = null; start(); });
   }
@@ -184,10 +198,11 @@
     frameTitle = '';
   }
 
-  function fail(title, text) {
+  // fail shows why there is no page: text as it is, then html of our own.
+  function fail(title, text, html = '') {
     dropFrame();
     failed = true;
-    showState(title, text, true);
+    showState(title, window.esc(text) + html, true);
   }
 
   // load opens path in the frame with a full page load, without a history entry.
@@ -200,14 +215,14 @@
     if (!frame) {
       frame = document.createElement('iframe');
       frame.id = 'hunt-engine-frame';
-      frame.title = 'Hunt engine';
+      frame.title = 'Hunt';
       frame.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
       host.appendChild(frame);
       frame.addEventListener('load', onLoad);
     }
     failed = false;
-    showState('Opening the hunt engine...', '', false);
-    loadTimer = setTimeout(() => fail('The hunt engine is not answering', 'Its page took too long to load.'), LOAD_TIMEOUT_MS);
+    showState('Opening Hunt...', '', false);
+    loadTimer = setTimeout(() => fail('Hunt is not answering', 'Its page took too long to load.'), LOAD_TIMEOUT_MS);
     frame.contentWindow.location.replace(MOUNT + path);
   }
 
@@ -216,16 +231,28 @@
     let doc = null;
     let at = null;
     try { doc = frame.contentDocument; at = frame.contentWindow.location; } catch { /* a browser error page */ }
-    if (!doc || !at) { fail('The hunt engine is not answering', 'Its page could not be loaded.'); return; }
+    if (!doc || !at) { fail('Hunt is not answering', 'Its page could not be loaded.'); return; }
     if (at.href === 'about:blank') return;
     clearTimeout(loadTimer);
     const err = doc.querySelector('meta[name="autoar-hunt-error"]');
-    if (err) { fail('The hunt engine is not running', err.getAttribute('content')); return; }
+    if (err) { fail('Hunt is not running', err.getAttribute('content')); return; }
     // A link out of the engine belongs to the whole tab, not to the frame.
     if (!at.pathname.startsWith(`${MOUNT}/`)) { window.location.href = at.href; return; }
     moved(at.pathname.slice(MOUNT.length) + at.search + at.hash, frameTitle || doc.title);
     const theme = document.documentElement.getAttribute('data-theme') || 'graphite';
     frame.contentWindow.postMessage({ type: 'autoar-theme', theme }, location.origin);
+    shareKeysAndClicks(frame.contentWindow);
+  }
+
+  // shareKeysAndClicks lets Ctrl+K open AutoAR's search from inside the frame too, and
+  // a click in the frame close an open menu of AutoAR.
+  function shareKeysAndClicks(win) {
+    win.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.key !== 'k') return;
+      e.preventDefault();
+      window.globalSearchOpen();
+    });
+    win.addEventListener('click', () => frame?.dispatchEvent(new MouseEvent('click', { bubbles: true })), true);
   }
 
   function onMessage(e) {
@@ -271,12 +298,12 @@
   // show makes the frame match the address bar. The router calls it.
   function show() {
     const path = pathFromURL();
-    if (location.pathname === BASE || location.pathname === `${BASE}/`) {
+    // /hunts alone, and links to pages that Hunt has replaced.
+    if (!location.pathname.startsWith(`${BASE}/`) || location.pathname === `${BASE}/`) {
       history.replaceState({ view: 'hunt-engine' }, '', BASE + path);
     }
     paint(path);
-    const head = $('nav-group-hunt');
-    if (head) { head.classList.add('expanded'); head.setAttribute('aria-expanded', 'true'); }
+    unfold($('nav-group-hunt'));
     if (!frame || !framePath) { start(); return; }
     hideState();
     if (samePath(path, framePath)) clearTimeout(navTimer);
@@ -286,13 +313,14 @@
   async function start() {
     const mine = ++opening;
     failed = false;
-    if (!frame) showState('Opening the hunt engine...', '', false);
+    if (!frame) showState('Opening Hunt...', '', false);
     const fresh = status && status.reachable && Date.now() - statusAt < POLL_MS;
     const s = fresh ? status : await loadStatus();
     if (mine !== opening || !active()) return;
-    if (!s) fail('The hunt engine could not be checked', 'AutoAR did not answer. Check your connection and try again.');
-    else if (!s.enabled) fail('The hunt engine is not set up', s.error || 'No hunt engine is configured on this server.');
-    else if (!s.reachable) fail('The hunt engine is not running', s.error || 'It did not answer.');
+    if (!s) fail('Hunt could not be checked', 'AutoAR did not answer. Check your connection and try again.');
+    else if (!s.enabled && s.error) fail('Hunt is not set up correctly', s.error);
+    else if (!s.enabled) fail('Hunt is not set up', "Hunts run in a second container on AutoAR's server.", SETUP);
+    else if (!s.reachable) fail('Hunt is not running', s.error || 'It did not answer.');
     else load(pathFromURL());
   }
 
@@ -331,5 +359,5 @@
     applyMenu(false, null);
   }
 
-  window.HuntEnginePage = { init, show, open, reload, leave, clearSessionState, currentURL, safePath, loadStatus };
+  window.HuntEnginePage = { init, show, open, pages, reload, leave, clearSessionState, currentURL, safePath, loadStatus };
 })();

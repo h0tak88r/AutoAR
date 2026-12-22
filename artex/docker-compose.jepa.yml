@@ -1,0 +1,151 @@
+# Optional world model sidecar (artex-jepa, see docs/jepa.md).
+# Enable by adding this overlay to every compose command:
+#   docker compose -f docker-compose.yml -f docker-compose.jepa.yml up -d --build
+# Set ARTEX_JEPA_TOKEN in .env first: paste there what `openssl rand -hex 32`
+# prints (Compose runs no command it finds in .env). Without this overlay the
+# main compose file is unchanged and the panel never calls the service.
+# Needs Docker Engine 28 or later, for the isolated bridge at the end of this
+# file.
+#
+# The image is built from Dockerfile.jepa as artex-jepa:local. To pull a
+# released one instead, set ARTEX_JEPA_IMAGE in .env to
+# ghcr.io/baarai/artex-jepa:<tag>, with the tag of the panel image, and start
+# without --build (with it, Compose builds Dockerfile.jepa under that name):
+#   docker compose -f docker-compose.ghcr.yml -f docker-compose.jepa.yml up -d
+#
+# The model starts untrained: it answers with neutral values and the panel acts
+# on nothing until transitions have been recorded and a model trained on them:
+#   docker compose -f docker-compose.yml -f docker-compose.jepa.yml run --rm jepa-train
+# or until a published checkpoint has been downloaded (see jepa-fetch below):
+#   docker compose -f docker-compose.yml -f docker-compose.jepa.yml run --rm jepa-fetch \
+#     --url https://... --sha256 <64 hexadecimal characters>
+services:
+  artex:
+    environment:
+      ARTEX_JEPA_MODE: ${ARTEX_JEPA_MODE:-shadow}
+      ARTEX_JEPA_URL: http://jepa:8790
+      ARTEX_JEPA_TOKEN: ${ARTEX_JEPA_TOKEN:?Please set ARTEX_JEPA_TOKEN in .env}
+      ARTEX_JEPA_RECORD: ${ARTEX_JEPA_RECORD:-true}
+      # Empty: the panel's defaults (25ms, 1, 0.5).
+      ARTEX_JEPA_TIMEOUT: ${ARTEX_JEPA_TIMEOUT:-}
+      ARTEX_JEPA_TAU_SURPRISE: ${ARTEX_JEPA_TAU_SURPRISE:-}
+      ARTEX_JEPA_TAU_UNCERTAIN: ${ARTEX_JEPA_TAU_UNCERTAIN:-}
+    networks:
+      - default
+      - jepa-internal
+
+  jepa:
+    build:
+      context: .
+      dockerfile: Dockerfile.jepa
+    image: ${ARTEX_JEPA_IMAGE:-artex-jepa:local}
+    # No host port and attached ONLY to the internal network: only the panel
+    # reaches it, and it has no outbound network at all. Never attach it to
+    # runner-net, egress-net, capture-net or a task network.
+    networks:
+      - jepa-internal
+    environment:
+      ARTEX_JEPA_TOKEN: ${ARTEX_JEPA_TOKEN:?Please set ARTEX_JEPA_TOKEN in .env}
+    # The checkpoint jepa-train or jepa-fetch writes. The service only reads it.
+    volumes:
+      - jepa-model:/data/jepa:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 1.0
+    # Same log rotation as the long-running services of docker-compose.yml.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  # One-off training job, never started by `up`. It sees only the archive the
+  # panel records (./data/jepa, read-only) and the checkpoint volume, and has
+  # no network. The panel writes the archive as root, readable by its owner
+  # only, so the job runs as uid 0, without any capability: it can read what
+  # root owns and nothing else. Its group is the one of the service (10002):
+  # the trainer writes the checkpoint for its owner only, and the last step
+  # opens it to that group, which is how the service, uid 10002, reads it.
+  # Arguments given to `run` go to the trainer, for example
+  # `run --rm jepa-train --resume /data/jepa/model.safetensors`.
+  # Build the image first (`up --build` above), or name a released one in
+  # ARTEX_JEPA_IMAGE. After a run, restart jepa (or POST /v1/reload) to load
+  # the new checkpoint.
+  jepa-train:
+    image: ${ARTEX_JEPA_IMAGE:-artex-jepa:local}
+    profiles: ["train"]
+    user: "0:10002"
+    network_mode: none
+    entrypoint:
+      - sh
+      - -c
+      - 'python -m jepa_service.train --data /archive --out /data/jepa/model.safetensors "$$@" && { eval_only=0; for a in "$$@"; do case "$$a" in --) break ;; --eval-only|--eval-only=*) eval_only=1; break ;; esac; done; [ "$$eval_only" -eq 1 ] || chmod 0640 /data/jepa/model.safetensors; }'
+      - jepa-train
+    command: []
+    volumes:
+      - ./data/jepa:/archive:ro
+      - jepa-model:/data/jepa
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 2.0
+
+  # One-off download of a published checkpoint, never started by `up`. It is
+  # the only container of this file with outbound access, on a network of its
+  # own that neither the scoring service nor the panel joins, and it stops when
+  # the file is installed. The command takes https URLs only, redirects
+  # included, reads at most 512 MiB and installs the file, readable by the
+  # service, only once its SHA-256 matches --sha256. A checkpoint that is
+  # already on the volume is kept: add --force to replace it.
+  # Build the image first (`up --build` above), or name a released one in
+  # ARTEX_JEPA_IMAGE. After a download, restart jepa (or POST /v1/reload) to
+  # load the checkpoint.
+  jepa-fetch:
+    image: ${ARTEX_JEPA_IMAGE:-artex-jepa:local}
+    profiles: ["fetch"]
+    networks:
+      - jepa-fetch
+    entrypoint: ["python", "-m", "jepa_service.fetch_weights", "--out", "/data/jepa/model.safetensors"]
+    command: []
+    volumes:
+      - jepa-model:/data/jepa
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+
+networks:
+  # `internal` gives the scoring service no route out. The options below also
+  # leave its bridge without a gateway address, as the runner does for the
+  # bridge of a task (sandbox/docker.go): the service reaches the panel on it
+  # and nothing else, the Docker host included.
+  jepa-internal:
+    internal: true
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+      com.docker.network.bridge.inhibit_ipv4: "true"
+  # Outbound access for jepa-fetch alone. Never attach another service to it.
+  jepa-fetch:
+
+volumes:
+  jepa-model:

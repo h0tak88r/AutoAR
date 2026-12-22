@@ -157,20 +157,38 @@ func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 			return errors.New("mcp: stopped after 10 redirects")
 		}
 		if !sameOrigin(base, req.URL) {
-			return fmt.Errorf("mcp: refusing a redirect to another origin: %s", req.URL.Redacted())
+			return fmt.Errorf("mcp: refusing a redirect to another origin: %s", nameable(req.URL))
 		}
 		return nil
 	}
+}
+
+// nameable is what a message may say of an address. Many servers keep a key in the
+// path or the query, and a message reaches agents, everybody who reads a hunt, and
+// the log.
+func nameable(u *url.URL) string { return u.Scheme + "://" + u.Host }
+
+// hideAddress cuts the address in a request's error down to that.
+func hideAddress(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		u, perr := url.Parse(failed.URL)
+		failed.URL = ""
+		if perr == nil {
+			failed.URL = nameable(u)
+		}
+	}
+	return err
 }
 
 // parseMCPURL parses and validates a configured MCP endpoint URL.
 func parseMCPURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("mcp url: %w", err)
+		return nil, fmt.Errorf("mcp url: %w", hideAddress(err))
 	}
 	if originKey(u) == "" {
-		return nil, fmt.Errorf("mcp url must be an absolute http or https URL with a host: %q", raw)
+		return nil, errors.New("mcp url must be an absolute http or https URL with a host")
 	}
 	return u, nil
 }
@@ -195,7 +213,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(base, insecure)}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)}
 	c := &Client{
 		server:   server,
 		url:      url,
@@ -221,7 +239,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(base, insecure)} // the SSE stream is intentionally long-lived.
+	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
 	// Honor ctx during the initial GET /sse + endpoint handshake without
 	// tying the long-lived SSE stream lifetime to the handshake context.
@@ -241,7 +259,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, err
+		return nil, hideAddress(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := readSnippet(resp.Body)
@@ -329,7 +347,7 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 		}
 		u, err := url.Parse(candidate)
 		if err != nil {
-			return "", fmt.Errorf("mcp sse endpoint URL: %w", err)
+			return "", fmt.Errorf("mcp sse endpoint URL: %w", hideAddress(err))
 		}
 		if u.User != nil {
 			return "", errors.New("mcp sse endpoint must not carry userinfo")
@@ -339,7 +357,7 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 			abs = base.ResolveReference(u)
 		}
 		if !sameOrigin(base, abs) {
-			return "", fmt.Errorf("mcp sse endpoint %q is not on the configured origin", abs.Redacted())
+			return "", fmt.Errorf("mcp sse endpoint %q is not on the configured origin", nameable(abs))
 		}
 		return abs.String(), nil
 	}
@@ -613,7 +631,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, hideAddress(err)
 	}
 	defer resp.Body.Close()
 
@@ -705,7 +723,7 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	applyHeaders(req, c.headers)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, hideAddress(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

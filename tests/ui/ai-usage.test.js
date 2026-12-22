@@ -35,7 +35,7 @@ const BASE = {
     all: { calls: 40, errors: 2, prompt_tokens: 40000, cache_hit_tokens: 20000, completion_tokens: 8000, cost_usd: 0.0315, unpriced_calls: 0 },
   },
   daily: [day('2026-10-16', 37, 0.0294), day('2026-10-17', 3, 0.0021)],
-  by_feature: [{ key: 'triage', calls: 30, errors: 2, prompt_tokens: 30000, cache_hit_tokens: 15000, completion_tokens: 6000, cost_usd: 0.025 }],
+  by_feature: [{ key: 'agent', calls: 30, errors: 2, prompt_tokens: 30000, cache_hit_tokens: 15000, completion_tokens: 6000, cost_usd: 0.025 }],
   tracking_since: 1792195200,
   pricing: { source: 'x', checked: '2026-10-17', peak_now: false, now: { cache_hit: 0.003, cache_miss: 0.15, output: 0.6 } },
   balance: { available: true, infos: [{ currency: 'USD', total: '9.87', granted: '0.00', topped_up: '9.87' }] },
@@ -58,10 +58,20 @@ test('renders tiles, balance, chart and feature breakdown', () => {
   assert.ok(html.includes('$0.0021'), 'today');
   assert.ok(html.includes('$0.0315'), '30 days');
   assert.ok(html.includes('$9.87'), 'live balance');
-  assert.ok(html.includes('AI Triage') && html.includes('(2 failed)'));
+  win.AIUsagePage.render({ ...BASE, balance: { available: false, infos: [{ currency: 'USD', total: '-0.00', granted: '0.00', topped_up: '-0.00' }] } });
+  assert.match(els['ai-usage-body'].innerHTML, /au-tile-value">\$0\.00</, 'no money is not less than no money');
+  assert.ok(html.includes('AI Agent') && html.includes('(2 failed)'));
   assert.equal((html.match(/class="au-col"/g) || []).length, 2, 'one hover column per day');
   assert.ok(html.includes('<details class="au-details"><summary>Daily table'), 'table view exists');
   assert.match(els['ai-usage-meta'].textContent, /off-peak now: \$0\.15 in \/ \$0\.6 out per 1M/);
+});
+
+test('what a removed feature has cost counts as Other, not under its old code word', () => {
+  const { win, els } = load();
+  win.AIUsagePage.render({ ...BASE, by_feature: [{ key: 'hunt-planner', calls: 9, cost_usd: 0.9 }, { key: 'triage', calls: 2, cost_usd: 0.002 }, { key: 'cve-radar', calls: 4, cost_usd: 0.004 }, { key: 'validate', calls: 3, errors: 1, cost_usd: 0.003 }] });
+  const rows = [...els['ai-usage-body'].innerHTML.matchAll(/<td>([^<]*)<\/td>\s*<td class="au-num">(\d+)/g)].map((m) => `${m[1]} ${m[2]}`);
+  assert.deepEqual(rows.slice(-3), ['Hunt: planner 9', 'Other 5', 'CVE Radar 4']);
+  assert.doesNotMatch(els['ai-usage-body'].innerHTML, /triage|validate/);
 });
 
 test('hostile provider/balance/error strings stay inert', () => {

@@ -18,7 +18,9 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"sync"
 	"time"
@@ -81,8 +83,9 @@ func (o Owner) ID() string {
 
 // Recorder is the recording proxy (traffic.Traffic).
 type Recorder interface {
-	PinTask(ctx context.Context, local net.Addr, taskID string, dial traffic.PinDial, gate traffic.RequestGate) (release func(), err error)
+	PinTask(ctx context.Context, local net.Addr, taskID, auth string, dial traffic.PinDial, gate traffic.RequestGate) (release func(), err error)
 	PinParts(ctx context.Context, local net.Addr, dial traffic.PinDial, gate traffic.PartGate) (release func(), err error)
+	CheckRequest(taskID, method string, u *url.URL, h http.Header, body []byte) string
 }
 
 // Refusal is one destination an agent process was not let through to.
@@ -96,6 +99,9 @@ type Refusal struct {
 	// Unchecked says that the hunt is paused or over, or that its scope could not be
 	// read: the host may well be in scope.
 	Unchecked bool
+	// Unreached is no refusal: the host is in scope and gave no answer. No connection to
+	// it came about, or it took one and stayed silent.
+	Unreached bool
 }
 
 // Hooks connect the guard to the engine. All are set before the first slot.
@@ -111,6 +117,8 @@ type Hooks struct {
 	// Hunt is the hunt the owner's requests are recorded for, 0 for none. For a
 	// retest it is the one that found the bug: what that hunt made may be deleted.
 	Hunt func(Owner) int64
+	// Part may add headers to a request for a part of a page that is let through.
+	Part func(*http.Request)
 	// AuditPath is the owner's audit log file, "" for none.
 	AuditPath func(Owner) string
 	// Refused is called once per owner and host, and once more when a host refused

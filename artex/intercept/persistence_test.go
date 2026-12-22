@@ -86,3 +86,22 @@ func TestUserDenyWinsOverApproval(t *testing.T) {
 		t.Fatalf("got %+v ok=%v, want deny", dec, ok)
 	}
 }
+
+func TestFindingStatusApprovalIsHumanOnlyAndIndependentOfEnabledTools(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{{
+		ID: 4, Name: "[built-in] Finding triage status change", Enabled: true, Priority: 95,
+		MatchTarget: "tool_name", MatchType: "regex", Pattern: `^set_finding_status$`,
+		Action: "ask", Message: "approve finding status",
+	}})
+	if enabledToolsFromSetting(`["Bash"]`, true)[FindingStatusTool] {
+		t.Fatal("saved enabled-tools fixture unexpectedly includes set_finding_status")
+	}
+	dec, ok := ic.MatchFindingStatusApproval(FindingStatusTool, []byte(`{"finding_ids":[7],"status":"confirmed"}`))
+	if !ok || dec.Action != "ask" || !dec.HumanOnly {
+		t.Fatalf("decision = %+v, ok=%v; want a human-only ask", dec, ok)
+	}
+	if _, ok := ic.MatchFindingStatusApproval("Bash", nil); ok {
+		t.Fatal("finding-status approval matched another tool")
+	}
+}

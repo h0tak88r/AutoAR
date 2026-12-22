@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -133,7 +134,6 @@ func TestPrivateScanFindingsHiddenFromMembers(t *testing.T) {
 		{"get_finding", map[string]any{"id": float64(priv.ID)}},
 		{"set_finding_label", map[string]any{"ids": []any{float64(pub.ID), float64(priv.ID)}, "label": "reportable"}},
 		{"scan_results", map[string]any{"scan_id": "scan-private"}},
-		{"review_findings", map[string]any{"action": "agent", "ids": []any{float64(pub.ID)}}},
 	} {
 		if res := mcpCallToolRole(mcpRoleMember, call.name, call.args); res["isError"] != true {
 			t.Errorf("member %s must be refused: %v", call.name, res)
@@ -288,7 +288,7 @@ func TestMemberNotificationsFiltered(t *testing.T) {
 		{Kind: "money_statement", Title: "QNB statement due", Link: "/money"},
 		{Kind: "credentials", Title: "creds claimed"},
 		{Kind: "reminder", Title: "private reminder", Link: "/findings?id=" + strconv.FormatInt(priv.ID, 10)},
-		{Kind: "health", Title: "disk ok"},
+		{Kind: "port_change", Title: "a port opened"},
 	} {
 		if err := db.CreateNotification(n); err != nil {
 			t.Fatal(err)
@@ -300,7 +300,7 @@ func TestMemberNotificationsFiltered(t *testing.T) {
 			t.Errorf("member saw %q", hidden)
 		}
 	}
-	if !strings.Contains(text, "disk ok") || !strings.HasPrefix(text, "1 unread") {
+	if !strings.Contains(text, "a port opened") || !strings.HasPrefix(text, "1 unread") {
 		t.Fatalf("member notifications: %s", text)
 	}
 	admin := mcpCallToolRole(mcpRoleAdmin, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
@@ -319,7 +319,8 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	g.POST("/notifications/read", apiReadNotifications)
 	for _, n := range []db.Notification{
 		{Kind: "money_statement", Title: "QNB statement due"}, {Kind: "money_budget", Title: "Monthly budget exceeded"},
-		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/leaked-keys?id=1"},
+		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/hunts/function/tasks/detail/?id=1"},
+		{Kind: "hunt_model", Title: "An AI provider stopped working for the hunts"}, {Kind: "health", Title: "System health: degraded", Link: "/settings"},
 		{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"},
 	} {
 		if err := db.CreateNotification(n); err != nil {
@@ -346,12 +347,153 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	if _, unread := feed(env.member); unread != 0 {
 		t.Errorf("%d unread for the member after reading all", unread)
 	}
-	if titles, unread := feed(env.admin); len(titles) != 5 || unread != 4 {
-		t.Errorf("the admin sees %q, %d unread, want 5 and 4", titles, unread)
+	if titles, unread := feed(env.admin); len(titles) != 7 || unread != 6 {
+		t.Errorf("the admin sees %q, %d unread, want 7 and 6", titles, unread)
 	}
 	req(t, r, http.MethodPost, "/api/notifications/read", env.admin, map[string]bool{"all": true})
 	if _, unread := feed(env.admin); unread != 0 {
 		t.Errorf("%d unread for the admin after reading all", unread)
+	}
+}
+
+// Only a link to a finding is about a finding: hunts have numbers too.
+func TestMemberNotificationLinkToAFinding(t *testing.T) {
+	setupUsersTestDB(t)
+	priv := &db.Finding{Title: "p", Host: "p.example.com", ScanID: "scan-p"}
+	if err := db.CreateFinding(priv); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetScanPrivate("scan-p", "adm", true)
+	id := strconv.FormatInt(priv.ID, 10)
+	for last := priv.ID; last < priv.ID*10; { // a shared one whose number starts like the private one's
+		f := &db.Finding{Title: "s", Host: "s" + strconv.FormatInt(last, 10) + ".example.com", ScanID: "scan-s"}
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		last = f.ID
+	}
+	for link, shown := range map[string]bool{
+		"/hunts/function/tasks/detail/?id=" + id + "&tab=sessions&session=intent:9": true,
+		"/hunts/function/findings/detail/?id=" + id:                                 true,
+		"https://hackerone.com/acme?id=" + id:                                       true,
+		"/findings?view=submissions":                                                true,
+		"/findings?id=" + id + "0":                                                  true,
+		"/findings?id=" + id + "00":                                                 false, // deleted: it may have been private
+		"/findings?id=" + id:                                                        false,
+		"/ui/findings/?tab=notes&id=" + id:                                          false,
+		"/triage?id=" + id:                                                          false,
+		"https://autoar.example.com/findings?id=" + id:                              false,
+		"/findings/" + id:                                                           false,
+		"/findings/" + id + "0":                                                     true,
+		"https://autoar.example.com/findings/" + id + "?from=bell":                  false,
+	} {
+		if err := db.CreateNotification(db.Notification{Kind: "agent", Title: "a notice", Link: link}); err != nil {
+			t.Fatal(err)
+		}
+		if text := memberNotificationsText(t); strings.HasPrefix(text, "1 unread") != shown {
+			t.Errorf("%s: shown should be %v: %s", link, shown, text)
+		}
+		if err := db.PruneNotifications(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func memberNotificationsText(t *testing.T) string {
+	t.Helper()
+	return mcpCallToolRole(mcpRoleMember, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
+}
+
+// What a member may not see takes no place in their list, counts nowhere and
+// stays as it is, whatever they ask for.
+func TestMemberNotificationsAreTheirOwn(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	r := gin.New()
+	g := r.Group("/api", supabaseJWTAuth())
+	g.GET("/notifications", apiListNotifications)
+	g.POST("/notifications/read", apiReadNotifications)
+	priv := &db.Finding{Title: "p", Host: "p.example.com", ScanID: "scan-p"}
+	if err := db.CreateFinding(priv); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetScanPrivate("scan-p", "adm", true)
+	create := func(n db.Notification) {
+		t.Helper()
+		if err := db.CreateNotification(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"})
+	for i := range 60 {
+		create(db.Notification{Kind: "credentials", Title: "creds claimed"})
+		create(db.Notification{Kind: "reminder", Title: "private reminder", Link: fmt.Sprintf("/findings?id=%d&n=%d", priv.ID, i)})
+	}
+	feed := func(token string) (ids map[string]int64, unread int) {
+		t.Helper()
+		var out struct {
+			List   []db.Notification `json:"notifications"`
+			Unread int               `json:"unread"`
+		}
+		decodeJSON(t, req(t, r, http.MethodGet, "/api/notifications?limit=50", token, nil).Body.Bytes(), &out)
+		ids = map[string]int64{}
+		for _, n := range out.List {
+			ids[n.Title] = n.ID
+		}
+		return ids, out.Unread
+	}
+	mine, unread := feed(env.member)
+	if len(mine) != 1 || mine["AutoAR Hunt needs you"] == 0 || unread != 1 {
+		t.Errorf("a member sees %v, %d unread", mine, unread)
+	}
+	if text := memberNotificationsText(t); !strings.HasPrefix(text, "1 unread") || !strings.Contains(text, "AutoAR Hunt needs you") {
+		t.Errorf("over MCP: %s", text)
+	}
+
+	theirs, before := feed(env.admin)
+	if before != 121 {
+		t.Fatalf("%d unread for the admin", before)
+	}
+	for _, id := range []int64{theirs["creds claimed"], theirs["private reminder"], 999999} {
+		if w := req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]int64{"id": id}); w.Code != http.StatusNotFound {
+			t.Errorf("a member reads notice %d: %d %s", id, w.Code, w.Body)
+		}
+		if res := mcpCallToolRole(mcpRoleMember, "mark_notification_read", map[string]any{"id": float64(id)}); res["isError"] != true {
+			t.Errorf("a member reads notice %d over MCP: %v", id, res)
+		}
+	}
+	if _, now := feed(env.admin); now != before {
+		t.Errorf("a member changed the admin's unread notices from %d to %d", before, now)
+	}
+	for range 2 { // again is no error
+		if w := req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]int64{"id": mine["AutoAR Hunt needs you"]}); w.Code != http.StatusOK {
+			t.Errorf("a member reads their own notice: %d %s", w.Code, w.Body)
+		}
+	}
+	if _, unread := feed(env.member); unread != 0 {
+		t.Errorf("%d unread for the member", unread)
+	}
+	if res := mcpCallToolRole(mcpRoleAdmin, "mark_notification_read", map[string]any{"id": float64(theirs["creds claimed"])}); res["isError"] == true {
+		t.Errorf("the admin reads a notice: %v", res)
+	}
+
+	// "All" reaches a member's older notices too, and still none of the admin's.
+	for range 210 {
+		create(db.Notification{Kind: "port_change", Title: "a port opened"})
+	}
+	for _, all := range []func(){
+		func() {
+			req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]bool{"all": true})
+		},
+		func() { mcpCallToolRole(mcpRoleMember, "mark_notification_read", map[string]any{"all": true}) },
+	} {
+		all()
+		if _, unread := feed(env.member); unread != 0 {
+			t.Errorf("%d unread for the member after reading all", unread)
+		}
+		if _, now := feed(env.admin); now != before-2 {
+			t.Errorf("%d unread for the admin, want %d", now, before-2)
+		}
+		create(db.Notification{Kind: "port_change", Title: "a port opened"}) // for the next round
 	}
 }
 

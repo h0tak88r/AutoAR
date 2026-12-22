@@ -109,3 +109,46 @@ func TestGoalModeNoOpenGoalStillSettlesDone(t *testing.T) {
 		t.Fatalf("goal mode ran %d model calls for a task with no open goal, want 0", n)
 	}
 }
+
+// A capped candidate enumeration keeps a coverage-mode task open even when
+// every stored cell is resolved, so automatic completion cannot bypass the
+// omission signal.
+func TestCoverageModeOmittedCandidatesKeepTaskOpen(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTaskWithMetGoal(t, db.TaskCreateOptions{TaskMode: db.TaskModeCoverage})
+	taskID := mustTaskID(t, task.ID)
+	if _, err := f.m.PG().Exec(`UPDATE tasks SET coverage_candidates_omitted=TRUE WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	probe := newScopeProbeProvider()
+	f.usePlanner(probe)
+	f.runPlannerLoop(t, task)
+	task.Notify()
+	waitUntil(t, "a planning round for omitted candidates", func() bool {
+		return probe.turn.Load() > 0 || isTerminalStatus(f.m.TaskStatus(task.ID))
+	})
+	if st := f.m.TaskStatus(task.ID); isTerminalStatus(st) {
+		t.Fatalf("task settled %q despite omitted frontier candidates", st)
+	}
+	waitUntil(t, "the planning round to finish", func() bool { return f.e.inflightCount(task.ID) == 0 })
+}
+
+// A device-required frontier cell stays tracked but is not part of the static
+// phase stop, so it does not keep a coverage task open by itself.
+func TestCoverageModeDeviceRequiredCellDoesNotKeepTaskOpen(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTaskWithMetGoal(t, db.TaskCreateOptions{TaskMode: db.TaskModeCoverage})
+	taskID := mustTaskID(t, task.ID)
+	if _, err := f.m.PG().Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, requires_device, state)
+VALUES ($1, 'com.example/.MainActivity', 'authn_bypass', 'app:com.attacker', 'device_only', true, 'untested')`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	probe := newScopeProbeProvider()
+	f.usePlanner(probe)
+	f.runPlannerLoop(t, task)
+	task.Notify()
+	waitUntil(t, "the device-only frontier task to settle done", func() bool { return f.m.TaskStatus(task.ID) == "done" })
+	if n := probe.turn.Load(); n != 0 {
+		t.Fatalf("device-only frontier ran %d model calls, want 0", n)
+	}
+}

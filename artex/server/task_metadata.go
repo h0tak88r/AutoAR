@@ -20,7 +20,7 @@ const (
 func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	if _, ok := s.m.Task(taskID); !ok {
-		writeErr(w, http.StatusNotFound, "hunt not found")
+		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskMetadataRequestSize)
@@ -47,11 +47,11 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	if request.Name != nil {
 		name := strings.TrimSpace(*request.Name)
 		if name == "" {
-			writeErr(w, http.StatusBadRequest, "hunt name cannot be empty")
+			writeErr(w, http.StatusBadRequest, "task name cannot be empty")
 			return
 		}
 		if utf8.RuneCountInString(name) > maxTaskNameRunes {
-			writeErr(w, http.StatusBadRequest, fmt.Sprintf("hunt name must be at most %d characters", maxTaskNameRunes))
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("task name must be at most %d characters", maxTaskNameRunes))
 			return
 		}
 		request.Name = &name
@@ -67,7 +67,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if task == nil {
-		writeErr(w, http.StatusNotFound, "hunt not found")
+		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, taskDTO(task, s.resolvedTaskStatus(task)))

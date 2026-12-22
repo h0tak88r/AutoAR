@@ -158,7 +158,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
-	sys := goalsSystem(dataDir)
+	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
 	// set_constraints is always available (it does not depend on the asset store): the body
 	// already contains the "extract operation constraints before decomposing goals" step
 	// (wording editable on the agent edit page); here we only need to wire the tool.
@@ -267,10 +267,4 @@ func readNewGoals(ts *db.ExplorationStore, before map[int64]struct{}) ([]GoalSpe
 		}
 	}
 	return out, nil
-}
-
-// goalsSystem renders the prompt of the goal decomposition without the tails
-// that depend on its tools.
-func goalsSystem(dataDir string) string {
-	return renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()}) + huntRulesFor("goals")
 }

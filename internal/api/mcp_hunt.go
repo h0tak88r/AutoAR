@@ -7,10 +7,14 @@ package api
 // internal/db/hunt_loot.go (found secrets) for the model.
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
@@ -316,8 +320,86 @@ type foundSecretRow struct {
 	UpdatedAt   int64  `json:"updated_at"`
 }
 
+// foundSecretShort is the length under which a value can be an ordinary word.
+const foundSecretShort = 6
+
+// foundSecretMask stands where a text repeats the value.
+const foundSecretMask = "<the value>"
+
+var percentEscapeRE = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+// foundSecretForms returns the value as texts repeat it: as is, inside a JSON
+// string, and URL-encoded as Go, a browser and .NET (%2f) do it.
+func foundSecretForms(value string) []string {
+	inJSON, _ := json.Marshal(value)
+	query := url.QueryEscape(value)
+	component := strings.ReplaceAll(query, "+", "%20")
+	browser := strings.NewReplacer("%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(component)
+	forms := []string{value, strings.Trim(string(inJSON), `"`)}
+	for _, f := range []string{query, component, browser, url.PathEscape(value)} {
+		forms = append(forms, f, percentEscapeRE.ReplaceAllStringFunc(f, strings.ToLower))
+	}
+	return forms
+}
+
+// hideFoundSecret replaces a value wherever text repeats it; a short one only as
+// a whole word. A text of limit characters was cut there, so a piece of the value
+// at its end goes too.
+func hideFoundSecret(value, text string, limit int) string {
+	if value == "" || text == "" {
+		return text
+	}
+	if len(value) < foundSecretShort {
+		word := regexp.MustCompile(`\w`)
+		expr := regexp.QuoteMeta(value)
+		if word.MatchString(value[:1]) {
+			expr = `\b` + expr
+		}
+		if word.MatchString(value[len(value)-1:]) {
+			expr += `\b`
+		}
+		return regexp.MustCompile(expr).ReplaceAllLiteralString(text, foundSecretMask)
+	}
+	forms := foundSecretForms(value)
+	var pairs []string
+	for _, f := range forms {
+		pairs = append(pairs, f, foundSecretMask)
+	}
+	out := strings.NewReplacer(pairs...).Replace(text)
+	if utf8.RuneCountInString(text) < limit {
+		return out
+	}
+	piece := 0
+	for _, f := range forms {
+		for n := min(len(f), len(out)); n > piece && n >= foundSecretShort; n-- {
+			if strings.HasSuffix(out, f[:n]) {
+				piece = n
+			}
+		}
+	}
+	if piece > 0 {
+		out = out[:len(out)-piece] + foundSecretMask
+	}
+	return out
+}
+
+// unhideFoundSecret puts back what a list hid in the stored text, in an edit that
+// started from the shown one. Without room for the value the mask stays.
+func unhideFoundSecret(value, stored, shown string, edit *string, limit int) {
+	if edit == nil || shown == stored {
+		return
+	}
+	full := strings.ReplaceAll(*edit, foundSecretMask, value)
+	if before, after, whole := strings.Cut(*edit, shown); whole {
+		full = before + stored + after
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(full)) <= limit {
+		*edit = full
+	}
+}
+
 func redactFoundSecret(s *db.FoundSecret) foundSecretRow {
-	hide := func(text string) string { return hideFoundSecret(s.Secret, text) }
+	hide := func(text string, limit int) string { return hideFoundSecret(s.Secret, text, limit) }
 	// A short value ("admin") is part of many addresses; it leaks in the query.
 	at := 0
 	if len(s.Secret) < foundSecretShort {
@@ -326,15 +408,16 @@ func redactFoundSecret(s *db.FoundSecret) foundSecretRow {
 		}
 	}
 	return foundSecretRow{
-		ID: s.ID, Kind: s.Kind, Name: hide(s.Name), Host: s.Host, Program: s.Program, Platform: s.Platform,
-		Location: s.Location[:at] + hide(s.Location[at:]), Status: s.Status, Access: hide(s.Access), FindingID: s.FindingID, Note: hide(s.Note),
+		ID: s.ID, Kind: s.Kind, Name: hide(s.Name, db.FoundSecretNameMax), Host: s.Host, Program: s.Program, Platform: s.Platform,
+		Location: s.Location[:at] + hide(s.Location[at:], db.FoundSecretLocationMax), Status: s.Status,
+		Access: hide(s.Access, db.FoundSecretAccessMax), FindingID: s.FindingID, Note: hide(s.Note, db.FoundSecretNoteMax),
 		Fingerprint: s.Fingerprint, HasLogin: s.Login != "", Preview: foundSecretPreview(s.Kind, s.Secret),
 		Seen: s.Seen, FirstSeen: s.FirstSeen, UpdatedAt: s.UpdatedAt,
 	}
 }
 
 func foundSecretTarget(s *db.FoundSecret) string {
-	return strings.Trim(s.Host+"/"+s.Kind+"/"+hideFoundSecret(s.Secret, s.Name), "/")
+	return strings.Trim(s.Host+"/"+s.Kind+"/"+hideFoundSecret(s.Secret, s.Name, db.FoundSecretNameMax), "/")
 }
 
 func mcpAddFoundSecret(args map[string]any) map[string]any {
@@ -415,11 +498,20 @@ func mcpUpdateFoundSecret(args map[string]any) map[string]any {
 		n := int64(v)
 		e.FindingID = &n
 	}
+	s, err := db.GetFoundSecret(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	// The client knows only what the list shows.
+	shown := redactFoundSecret(s)
+	unhideFoundSecret(s.Secret, s.Name, shown.Name, e.Name, db.FoundSecretNameMax)
+	unhideFoundSecret(s.Secret, s.Location, shown.Location, e.Location, db.FoundSecretLocationMax)
+	unhideFoundSecret(s.Secret, s.Access, shown.Access, e.Access, db.FoundSecretAccessMax)
+	unhideFoundSecret(s.Secret, s.Note, shown.Note, e.Note, db.FoundSecretNoteMax)
 	if err := db.UpdateFoundSecret(id, e); err != nil {
 		return mcpErr(err)
 	}
-	s, err := db.GetFoundSecret(id)
-	if err != nil {
+	if s, err = db.GetFoundSecret(id); err != nil {
 		return mcpErr(err)
 	}
 	return mcpText(mcpJSON(redactFoundSecret(s)))

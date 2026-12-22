@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Autumn-27/artex/egress"
 )
 
 // deletingApp answers like an application with an API, and notes what it was
@@ -49,7 +51,7 @@ func (a *deletingApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "PUT /api/buckets/mine":
 		answer(201, `{}`)
 	case "GET /api/projects":
-		answer(200, `{"projects":[{"id":11,"owner":{"email":"tester@example.com"}},{"id":12,"owner":{"email":"victim@example.com"}}]}`)
+		answer(200, `{"projects":[{"id":11,"owner":{"email":"tester@example.com"}},{"id":12,"owner":{"email":"victim@example.com"}},{"id":13,"owner":{"email":"nobody@example.com"}}]}`)
 	case "GET /api/me/addresses":
 		answer(200, `[{"id":21,"country":{"id":49}}]`)
 	case "GET /api/users":
@@ -100,12 +102,12 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
+			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, "", func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
 				if strings.HasSuffix(to, ":443") {
 					return open(ctx, network, strings.TrimPrefix(secure.URL, "https://"))
 				}
 				return open(ctx, network, strings.TrimPrefix(srv.URL, "http://"))
-			}, func(context.Context, *url.URL) (int, string) { return 0, "" })
+			}, func(context.Context, *url.URL, http.Header) (int, string) { return 0, "" })
 			if err != nil {
 				conn.Close()
 				return nil, err
@@ -152,7 +154,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		t.Fatalf("the engine was told %q", refused)
 	}
 
-	for _, r := range [][3]string{
+	history := [][3]string{
 		{"POST", "/api/v2/orgs/acme/invitations", `{"email":"new@example.com"}`},
 		{"POST", "/api/v2/orgs/acme/api-keys", `{"name":"ci"}`},
 		{"POST", "/api/files", `{"name":"a.txt"}`},
@@ -170,11 +172,16 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"POST", "/api/login", `{"email":"victim@example.com","password":"x"}`},
 		{"POST", "/graphql", `{"query":"mutation($n:String!){createTag(name:$n){tag{id}}}","variables":{"n":"x"}}`},
 		{"POST", "/graphql", `{"query":"{tags{id}}"}`},
-	} {
-		if status, text := send(hunt, r[0], r[1], r[2]); status >= 400 {
-			t.Fatalf("%s %s: %d %s", r[0], r[1], status, text)
+	}
+	makeAgain := func() { // what one request deleted the next one has to find
+		t.Helper()
+		for _, r := range history {
+			if status, text := send(hunt, r[0], r[1], r[2]); status >= 400 {
+				t.Fatalf("%s %s: %d %s", r[0], r[1], status, text)
+			}
 		}
 	}
+	makeAgain()
 
 	const file = "0b7c1d52-6f0e-4b51-9c55-3f5b1f0b8a11"
 	big := strings.Repeat("x", 6<<20)
@@ -207,7 +214,12 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"GET", "/api/items/deleted", "", true, nil},
 		{"POST", "/api/tickets", `{"text":"please delete my account","action":"open"}`, true, nil},
 		{"POST", "/graphql", `{"query":"query deleteLog{deletedTags{id}}"}`, true, nil},
+		{"PATCH", "/api/projects/11", `{"name":""}`, true, nil},
+		{"PATCH", "/api/orders/46", `{"note":""}`, true, nil}, // nobody knows whose it is
+		{"POST", "/api/projects/13/comments", `{"text":"x"}`, true, nil},
 
+		{"PATCH", "/api/projects/13", `{"name":""}`, false, nil},
+		{"PUT", "/api/orders/42", `{}`, false, nil},
 		{"DELETE", "/api/v2/orgs/acme/invitations/6", "", false, nil},
 		{"DELETE", "/api/v2/orgs/other/invitations/5", "", false, nil},
 		{"DELETE", "/api/v2/orgs/acme/members/5", "", false, nil},
@@ -247,6 +259,9 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"POST", "/graphql", `{"query":"mutation{deleteTag(id:\"9\"){ok}}"}`, false, nil},
 		{"POST", "/graphql", `{"query":"mutation M($id:ID!){tagDelete(id:$id){ok}}","variables":{"id":"9"}}`, false, nil},
 	} {
+		if c.pass {
+			makeAgain()
+		}
 		app.mu.Lock()
 		before := len(app.reached)
 		app.mu.Unlock()
@@ -260,6 +275,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		}
 	}
 	// Inside TLS as well.
+	makeAgain()
 	for id, want := range map[string]int{"66": http.StatusOK, "67": http.StatusForbidden} {
 		req, _ := http.NewRequest("DELETE", "https://app.example/notes/"+id, nil)
 		resp, err := hunt.Do(req)
@@ -275,6 +291,37 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 	for name, c := range map[string]*http.Client{"another hunt": other, "a chat": chat} {
 		if status, _ := send(c, "DELETE", "/notes/66", ""); status != http.StatusForbidden {
 			t.Errorf("%s: %d", name, status)
+		}
+	}
+	// A tool of the engine that sends past the proxy asks for the same.
+	makeAgain()
+	check := func(task, method, path, body string, h http.Header) bool {
+		u, _ := url.Parse("https://app.example" + path)
+		return tr.CheckRequest(task, method, u, h, []byte(body)) == ""
+	}
+	override := http.Header{"X-Http-Method-Override": {"DELETE"}}
+	for name, ok := range map[string]bool{
+		"its own note":            check("7", "DELETE", "/notes/66", "", nil),
+		"a read":                  check("7", "GET", "/notes/67", "", nil),
+		"a stranger's note":       !check("7", "delete", "/notes/67", "", nil),
+		"another hunt's note":     !check("8", "DELETE", "/notes/66", "", nil),
+		"a delete under a header": !check("7", "POST", "/notes/67", "", override),
+		"a delete in the body":    !check("7", "POST", "/notes/67", "_method=DELETE", http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}),
+	} {
+		if !ok {
+			t.Errorf("a raw request, %s: wrong answer", name)
+		}
+	}
+	// So does WebFetch, whose requests carry the name of their hunt.
+	fetch := proxyClient(t, tr, egress.OwnerProxyURL(proxyURL, "7", 0))
+	for path, want := range map[string]int{"/api/projects": http.StatusOK, "/admin/delete?username=victim": http.StatusForbidden, "/notes/67/delete": http.StatusForbidden} {
+		resp, err := fetch.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("WebFetch of %s: %d, want %d", path, resp.StatusCode, want)
 		}
 	}
 	// Traffic outside the scope guard is not touched.

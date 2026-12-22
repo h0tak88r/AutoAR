@@ -9,7 +9,7 @@ const roleNames: Record<string, string> = {
   mainagent: t("Main Agent"),
   goals: t("Goals"),
   planner: t("Planner"),
-  dreamer: "Brainstormer",
+  dreamer: "Dreamer",
   worker: t("Worker"),
   judge: t("Judge"),
   btw: t("Side question"),

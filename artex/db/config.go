@@ -867,6 +867,33 @@ func (d *DB) ListPromptVersions(agentID int64) ([]PromptVersion, error) {
 	}, `SELECT version,template_text,COALESCE(note,''),created_at FROM agent_prompts WHERE agent_id=$1 ORDER BY version DESC`, agentID)
 }
 
+// TypedTexts are the texts an admin can type into agents: names and descriptions, prompts in
+// all versions but those ARTEX wrote, the messages of triggers.
+func (d *DB) TypedTexts() ([]string, error) {
+	return d.texts(`
+		SELECT concat_ws(E'\n', name, description, wrapup_prompt, task_timeout_wrapup_prompt) FROM agents
+		UNION ALL SELECT concat_ws(E'\n', template_text, note) FROM agent_prompts WHERE updated_by IS DISTINCT FROM 'system'
+		UNION ALL SELECT concat_ws(E'\n', interval_message, finding_message, goal_message, task_timeout_message, tool_call_message, task_create_message) FROM agent_triggers`)
+}
+
+// TypedRules are the texts of the rules for commands, addresses, assets and captured
+// traffic. What is stored encrypted is not among them.
+func (d *DB) TypedRules() ([]string, error) {
+	return d.texts(`
+		SELECT concat_ws(E'\n', name, pattern, message) FROM intercept_rules
+		UNION ALL SELECT concat_ws(E'\n', pattern, note) FROM asset_intercept_rules
+		UNION ALL SELECT after::text FROM target_gate_exemption_log
+		UNION ALL SELECT concat_ws(E'\n', name, note) FROM traffic_rewrite_rules
+		UNION ALL SELECT concat_ws(E'\n', name, note) FROM traffic_tamper_hook_versions`)
+}
+
+func (d *DB) texts(query string) ([]string, error) {
+	return queryList(d, func(rows *sql.Rows) (text string, err error) {
+		err = rows.Scan(&text)
+		return text, err
+	}, query)
+}
+
 // ---------- MCP servers ----------
 
 type MCPServer struct {

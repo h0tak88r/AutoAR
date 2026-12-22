@@ -244,6 +244,19 @@ func saasRootOf(host string) string {
 // SaaS vendor domain (see multiTenantSaaS).
 func IsMultiTenantSaaS(host string) bool { return saasRootOf(host) != "" }
 
+// pageSites are more sites on which programs name one app, package or page of theirs.
+var pageSites = map[string]bool{
+	"marketplace.atlassian.com": true, "appgallery.huawei.com": true, "npmjs.com": true, "pypi.org": true,
+	"hub.docker.com": true, "etherscan.io": true, "solscan.io": true, "t.me": true,
+}
+
+// IsSharedSite reports whether host is a whole store, code host or hoster. A program
+// that lists a page there, such as its repository, owns that page and not the site.
+func IsSharedSite(host string) bool {
+	host = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), "."), "www.")
+	return host != "" && (host == saasRootOf(host) || appStoreHosts[host] || pageSites[host])
+}
+
 // ParsedTarget is a scope target reduced to its host.
 type ParsedTarget struct {
 	Host     string // lowercase host: no scheme, userinfo, port, path or wildcard labels

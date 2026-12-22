@@ -32,3 +32,26 @@ func TestSeedPersistenceApprovalRulesIsIdempotent(t *testing.T) {
 		t.Errorf("settings flag = %q, want done", v)
 	}
 }
+
+func TestSeedFindingStatusApprovalRuleIsIdempotent(t *testing.T) {
+	d := openTargetDB(t)
+	const name = "[built-in] Finding triage status change"
+	for range 2 {
+		if _, err := d.Exec(`DELETE FROM settings WHERE key = 'intercept_finding_status_rule_v1'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.seedFindingStatusApprovalRule(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	if err := d.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name=$1`, name).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("%q: %d rows, want 1", name, count)
+	}
+	if v, _, _ := d.GetSetting("intercept_finding_status_rule_v1"); v != "done" {
+		t.Fatalf("settings flag = %q, want done", v)
+	}
+}

@@ -2,13 +2,19 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 )
@@ -78,8 +84,19 @@ func TestBuildScopePolicy(t *testing.T) {
 			t.Errorf("%s:%d: %v, want allowed=%v", c.host, c.port, err, c.want)
 		}
 	}
-	if _, hit := p.BlockedURL("https://shop.example.com/legal/a"); !hit {
-		t.Error("an excluded address was let through")
+	for _, u := range []string{"https://shop.example.com/legal/a", "https://shop.example.com:443/legal", "http://shop.example.com:80/legal/a?x=1",
+		"https://shop.example.com//legal/a", "https://shop.example.com/x/../legal/a", "https://shop.example.com/%6Cegal/a"} {
+		if _, hit := p.BlockedURL(u); !hit {
+			t.Errorf("the excluded address %s was let through", u)
+		}
+	}
+	for _, u := range []string{"https://shop.example.com/", "https://shop.example.com/a/legal", "https://shop.example.com/a?next=/legal"} {
+		if _, hit := p.BlockedURL(u); hit {
+			t.Errorf("%s was blocked", u)
+		}
+	}
+	if err := p.CheckURL(t.Context(), "https://shop.example.com/legal/a"); err == nil || !strings.Contains(err.Error(), "/legal/a is out of scope") {
+		t.Errorf("CheckURL of an excluded address: %v", err)
 	}
 	// The payload of an open-redirect test names an excluded host; the request does not go there.
 	if _, hit := p.BlockedURL("https://shop.example.com/go?u=https://www.example.net/"); hit {
@@ -144,6 +161,23 @@ func TestRefusalNoteOfAnUncheckedHost(t *testing.T) {
 	n = refusalNote([]scopeguard.Refusal{{Host: "shop.test", Reason: "p", Unchecked: true}, {Host: "outside.test", Reason: "r"}})
 	if !strings.Contains(n, "outside.test is out of scope: r") || strings.Contains(n, "shop.test is out") {
 		t.Errorf("got %q", n)
+	}
+}
+
+// A dead host is no refusal: it stays a target, and the 502 is not its answer.
+func TestRefusalNoteOfAHostThatIsDown(t *testing.T) {
+	n := refusalNote([]scopeguard.Refusal{{Host: "legacy.test", Port: 8443, Reason: "connection refused", Unreached: true}, {Host: "outside.test", Port: 443, Reason: "r"}})
+	if !strings.Contains(n, "neither an answer of the host nor a fault of the proxy.\n- legacy.test:8443: connection refused") ||
+		strings.Contains(n, "legacy.test is out of scope") || !strings.Contains(n, "outside.test is out of scope: r") {
+		t.Errorf("got %q", n)
+	}
+	// Another worker of the hunt asked for the dead host; a refusal concerns them all.
+	both := []scopeguard.Refusal{{Host: "legacy.test", Port: 8443, Unreached: true}, {Host: "outside.test"}}
+	if rs := refusalsFor(slices.Clone(both), `{"command":"curl https://shop.test/"}200`); len(rs) != 1 || rs[0].Host != "outside.test" {
+		t.Errorf("for a command to another host: %+v", rs)
+	}
+	if rs := refusalsFor(slices.Clone(both), `{"command":"bash scan.sh"}legacy.test:8443 502`); len(rs) != 2 {
+		t.Errorf("for a script that names it in its output: %+v", rs)
 	}
 }
 
@@ -265,20 +299,136 @@ func TestRetestHasTheScopeOfItsHunt(t *testing.T) {
 	reach(map[string]bool{"shop.acme.test": false, "pay.acme.test": false})
 }
 
-// The recording proxy answers for every site with a certificate of its own.
-func TestGuardedBrowserAcceptsRecorderCertificate(t *testing.T) {
-	m := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "playwright-mcp",
-		Args: encodeJSON([]string{"--headless", "--proxy-server", "http://127.0.0.1:8788"}), Env: encodeJSON(map[string]string{"NODE_EXTRA_CA_CERTS": "/ca.pem"})}
-	got := guardedBrowserMCP(m)
-	if args := jsonStrSlice(got.Args); args[len(args)-1] != "--ignore-https-errors" {
-		t.Errorf("args = %q", args)
+// A chat reaches behind the guard only what a person approved, and the page that makes it
+// has no switch for the target gate. So it asks without one; a retest follows its hunt.
+func TestChatBehindTheGuardAsksForItsHosts(t *testing.T) {
+	g := newGateServer(t)
+	_, retest := g.retestOf(t)
+	retest.TargetGate = false
+	chat, err := g.m.pg.CreateConversationGated("pentest", "", nil, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(string(m.Args), "ignore-https-errors") {
-		t.Error("the stored server was changed")
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(chat.ID) })
+	if g.s.chatAsks(chat) {
+		t.Error("a chat asks although nothing holds it back")
 	}
-	m.Env = encodeJSON(map[string]string{})
-	if got := guardedBrowserMCP(m); strings.Contains(string(got.Args), "ignore-https-errors") {
-		t.Error("without the recording proxy the browser sees the site's own certificate and must check it")
+	agent.SetNetworkGuard(&agent.NetworkGuard{})
+	defer agent.SetNetworkGuard(nil)
+	if !g.s.chatAsks(chat) || g.s.chatAsks(retest) {
+		t.Errorf("behind the guard: chat %v, retest %v, want true and false", g.s.chatAsks(chat), g.s.chatAsks(retest))
+	}
+}
+
+// What Turbo approved for an agent opens nothing behind the guard, and neither does an
+// allow rule: only what a person put into the scope does.
+func TestTurboScopeOpensNothingBehindTheGuard(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"turbo","goal":"`+gateTestGoal+`","target_gate":true,"turbo":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"shop.acme.test", "pay.acme.test"} { // the program lists these two hosts, not what is below them
+		if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", `{"enabled":true,"action":"allow","kind":"exact_domain","pattern":"`+host+`"}`); code >= 300 {
+			t.Fatalf("rule: %d %v", code, out)
+		}
+	}
+	if ts, err := g.m.pg.Assets().AddAgentScope(n, "subdomain", "www.shop.acme.test", "seen", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != db.DecidedByTurbo {
+		t.Fatalf("Turbo did not approve it: %+v %v", ts, err)
+	}
+	p, err := g.s.scopePolicy(scopeguard.Owner{TaskID: n}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, ok := range map[string]bool{"shop.acme.test": true, "www.shop.acme.test": false, "pay.acme.test": false} {
+		if err := p.CheckName(t.Context(), host, 443); (err == nil) != ok {
+			t.Errorf("%s: %v, want allowed=%v", host, err, ok)
+		}
+	}
+	// Without the guard, in a sandbox of its own, they open their hosts as in the original.
+	info, err := taskSandboxRunInfoChecked(g.m.pg, g.m.dir, id)
+	if err != nil || !slices.Contains(info.ScopeDomains, "www.shop.acme.test") || !slices.Contains(info.ScopeDomains, "pay.acme.test") {
+		t.Errorf("the sandbox gets %v (%v)", info.ScopeDomains, err)
+	}
+}
+
+// A request of RawHTTP or RaceHTTP passes the recording proxy by, so it is checked like
+// one of the proxy's before it goes out.
+func TestCheckRaw(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"raw","goal":"`+gateTestGoal+`","target_gate":true,"turbo":false,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}],`+
+		`"identity":{"headers":[{"name":"X-Bug-Bounty","value":"hunter-7"}],"per_second":4}}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", `{"enabled":true,"action":"block","kind":"fuzzy_url","pattern":"shop.acme.test/legal"}`); code >= 300 {
+		t.Fatalf("rule: %d %v", code, out)
+	}
+	owner := scopeguard.Owner{TaskID: n}
+	p, err := g.s.scopePolicy(owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+	}
+	intercept.SetIdentify(g.s.identify)
+	t.Cleanup(func() { intercept.SetIdentify(nil) })
+	for _, c := range []struct {
+		url, host string
+		total     int
+		refused   string // part of the reason, "" = sent
+	}{
+		{"https://shop.acme.test/a", "shop.acme.test", 1, ""},
+		{"https://shop.acme.test/a", "admin.internal", 4, ""}, // a virtual host of the same server
+		{"https://other.example/a", "other.example", 1, "other.example"},
+		{"https://shop.acme.test/legal/terms", "shop.acme.test", 1, "/legal/terms"},
+		{"https://shop.acme.test/a", "www.example.org", 1, "Host header"},
+		{"https://shop.acme.test/a", "shop.acme.test", 5, "4 requests a second"},
+	} {
+		h := http.Header{"Host": {c.host}}
+		err := g.s.checkRaw(t.Context(), owner, p, "GET", c.url, h, nil, c.total)
+		if c.refused == "" && (err != nil || h.Get("X-Bug-Bounty") != "hunter-7") {
+			t.Errorf("%+v: %v, headers %v", c, err, h)
+		}
+		if c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
+// What a rewrite rule or a hook makes of a WebFetch is held to the hunt it runs for.
+func TestRewrittenWebFetchStaysInScope(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"rewritten","goal":"`+gateTestGoal+`","scope":[{"kind":"ip","value":"203.0.113.7","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", `{"enabled":true,"action":"block","kind":"fuzzy_url","pattern":"203.0.113.7/legal"}`); code >= 300 {
+		t.Fatalf("rule: %d %v", code, out)
+	}
+	check := g.s.checkRewritten(nil)
+	for _, c := range []struct{ owner, url, refused string }{
+		{"task-" + id, "http://203.0.113.7/a", ""},
+		{id + ".signature", "http://203.0.113.7/a", ""}, // as in the signed mark of a task
+		{"task-" + id, "http://203.0.113.7/legal/terms", "/legal/terms"},
+		{"task-" + id, "http://203.0.113.8/a", "203.0.113.8"},
+		{"task-999999999", "http://203.0.113.7/a", "no longer exists"},
+		{"chat-0", "http://203.0.113.7/a", "no hunt or chat"},
+	} {
+		u, err := url.Parse(c.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = check(t.Context(), c.owner, "GET", u, http.Header{}, nil)
+		if (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+			t.Errorf("%+v: %v", c, err)
+		}
 	}
 }
 
@@ -290,11 +440,13 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 	}
 	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeDomains: []string{"example.com", "example.com.br"}},
 		taskRules{allow: []db.AssetInterceptRule{rule("allow", "domain_suffix", "example.com"), rule("allow", "exact_domain", "example.com.br")},
-			block: []db.AssetInterceptRule{rule("block", "fuzzy_url", "://example.com/"), rule("block", "fuzzy_url", "://example.com:")}}, nil, nil, nil)
+			block: []db.AssetInterceptRule{rule("block", "fuzzy_url", "://example.com/"), rule("block", "fuzzy_url", "://example.com:"),
+				rule("block", "fuzzy_url", "://api-")}}, nil, nil, nil) // the program excludes api-*.example.com
 	if err != nil {
 		t.Fatal(err)
 	}
-	for host, want := range map[string]bool{"example.com": false, "www.example.com": true, "example.com.br": true} {
+	for host, want := range map[string]bool{"example.com": false, "www.example.com": true, "example.com.br": true,
+		"api-9.example.com": false, "www.api-9.example.com": true} {
 		for _, port := range []int{0, 22, 443} {
 			if err := p.CheckName(t.Context(), host, port); (err == nil) != want {
 				t.Errorf("%s:%d: %v, want allowed=%v", host, port, err, want)
@@ -308,11 +460,36 @@ func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
 	}
 }
 
+// Ghidra answers everybody who reaches it, and holds the files of every hunt. A network
+// in scope does not open it, also when it started after the guard.
+func TestNoScopeOpensTheHelpers(t *testing.T) {
+	g := newGateServer(t)
+	never := scopeguard.Never(g.s.ownAddrs()...)
+	t.Setenv("ARTEX_GHIDRA_URL", "http://192.0.2.9:9090")
+	t.Setenv("ARTEX_JEPA_URL", "http://192.0.2.10:8790")
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"lab","goal":"`+gateTestGoal+`","scope":[{"kind":"cidr","value":"192.0.2.0/24","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := g.s.scopePolicy(scopeguard.Owner{TaskID: n}, never)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"192.0.2.8": true, "192.0.2.9": false, "192.0.2.10": false} {
+		if err := p.CheckName(t.Context(), host, 9090); (err == nil) != want {
+			t.Errorf("%s: %v, want allowed=%v", host, err, want)
+		}
+	}
+}
+
 // Of the hosts the guard refuses, one that an allow rule covers is put to the
 // operator, once and without a call that waits; approved, it is in scope.
 func TestRefusedHostOfAPatternIsPutToTheOperator(t *testing.T) {
 	g := newGateServer(t)
-	_, made := g.do(t, "POST", "/api/tasks", `{"description":"ask","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"ask","goal":"`+gateTestGoal+`","target_gate":true,"turbo":false,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
 	id, _ := made["id"].(string)
 	g.cleanupTask(t, id)
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -354,5 +531,160 @@ func TestRefusedHostOfAPatternIsPutToTheOperator(t *testing.T) {
 	final, open, _ := strings.Cut(note, "[Scope guard] Nothing was sent to ")
 	if strings.Contains(final, "api-1.") || !strings.Contains(final, "attacker.test") || !strings.HasPrefix(open, "api-1.pattern.test") {
 		t.Errorf("note: %s", note)
+	}
+}
+
+// A retest asks like its hunt, in its own chat, where the finding page points to. It
+// waits for the answer and asks for a host only once.
+func TestRefusedHostOfARetestIsPutToTheOperator(t *testing.T) {
+	g := newGateServer(t)
+	hunt, conv := g.retestOf(t)
+	pg, id := g.m.pg, strconv.FormatInt(hunt, 10)
+	for _, r := range []string{`{"enabled":true,"action":"allow","kind":"domain_suffix","pattern":"pattern.test"}`, `{"enabled":true,"action":"block","kind":"exact_domain","pattern":"no.pattern.test"}`} {
+		if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", r); code >= 300 {
+			t.Fatalf("rule %s: %d %v", r, code, out)
+		}
+	}
+	r, err := pg.FindingRetestForConversation(t.Context(), conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, asks := scopeguard.Owner{ConversationID: conv.ID}, &scopeAsks{}
+	refuse := func(host string) []scopeguard.Refusal {
+		out := scopeguard.Refusal{Host: host, Port: 443, Reason: "no scope row covers it"}
+		g.s.askForHost(asks, owner, out)
+		return []scopeguard.Refusal{out}
+	}
+	asked := func() (out []int64) {
+		t.Helper()
+		pending, err := pg.ListPendingIntercepts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range pending {
+			if p.ConversationID != nil && *p.ConversationID == conv.ID {
+				out = append(out, p.ID)
+			}
+		}
+		return out
+	}
+	refuse("api-0.pattern.test")
+	if n := len(asked()); n != 0 {
+		t.Fatalf("%d requests of a retest that does not run", n)
+	}
+	if _, err := pg.StartFindingRetest(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"no.pattern.test", "attacker.test"} {
+		if note := g.s.refusals(t.Context(), asks, owner, refuse(host)); !strings.Contains(note, host+" is out of scope") || len(asked()) != 0 {
+			t.Errorf("%s: %d requests, %s", host, len(asked()), note)
+		}
+	}
+	for i, c := range []struct {
+		approve    bool
+		note, then string
+	}{
+		{true, "Run the command again", ""},
+		{false, "is out of scope", "is out of scope"},
+	} {
+		host := "api-" + strconv.Itoa(i+1) + ".pattern.test"
+		rs := refuse(host)
+		open := asked()
+		if len(open) != 1 {
+			t.Fatalf("%s: %d requests, want 1", host, len(open))
+		}
+		if page := retestRequest(g.s.listFindingRetests, "GET", r.FindingID, "").Body.String(); !strings.Contains(page, `"waits_for":["`+host+`:443"]`) {
+			t.Errorf("the finding page: %s", page)
+		}
+		note := make(chan string, 1)
+		go func() { note <- g.s.refusals(t.Context(), asks, owner, rs) }()
+		select {
+		case n := <-note:
+			t.Fatalf("%s: did not wait for the operator: %s", host, n)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if _, _, err := pg.ResolveTargetRequest(open[0], c.approve, "ARTEX", "192.0.2.1"); err != nil {
+			// The name of a test does not resolve, so the approval has no address to pin.
+			if _, err = pg.ResolveInterceptBy(open[0], "allowed", "allow", "", "human", "ARTEX", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := <-note; !strings.Contains(n, host) || !strings.Contains(n, c.note) {
+			t.Errorf("%s: %s", host, n)
+		}
+		if c.then != "" {
+			if n := g.s.refusals(t.Context(), asks, owner, rs); !strings.Contains(n, c.then) || len(asked()) != 0 {
+				t.Errorf("%s once more: %s", host, n)
+			}
+		}
+	}
+
+	// Stopped while it waits, and nothing stays open after its end.
+	rs := refuse("api-3.pattern.test")
+	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer stop()
+	if n := g.s.refusals(ctx, asks, owner, rs); !strings.Contains(n, "has not decided") {
+		t.Errorf("a stopped retest: %s", n)
+	}
+	start := time.Now()
+	if n := g.s.refusals(t.Context(), asks, owner, rs); !strings.Contains(n, "has not decided") || time.Since(start) > time.Second {
+		t.Errorf("waited again for %v: %s", time.Since(start), n)
+	}
+	g.s.finishRetest(r.ID, "stopped", "")
+	if err := pg.CloseRetestRequests(conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	refuse("api-4.pattern.test")
+	if n := len(asked()); n != 0 {
+		t.Errorf("%d requests after the end of the retest", n)
+	}
+}
+
+// A chat without a hunt asks a person for the hosts the guard would refuse, whatever
+// the exemption list says, and for none that it lets through.
+func TestChatAsksForWhatTheGuardRefuses(t *testing.T) {
+	t.Setenv(envScopeAllowHosts, "tools.acme.test,oast.acme.test")
+	g := newGateServer(t)
+	g.s.scopeGuard = &scopeguard.Guard{}
+	g.s.startScopeGuard()
+	t.Cleanup(func() { g.s.scopeGuard = nil; g.s.startScopeGuard() })
+	pg := g.m.pg
+	list, raw, err := pg.TargetExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.SetSetting(db.SettingTargetExemptHosts, raw) })
+	with, _ := json.Marshal(append(list, db.TargetExemption{Host: "packages.acme.test", Port: 443}))
+	if err := pg.SetSetting(db.SettingTargetExemptHosts, string(with)); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := pg.CreateConversationGated("chat", "no hunt", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteConversation(chat.ID) })
+	if p, ok, err := pg.ResolveTargetRequest(openTargetRow(t, pg, db.TargetScopeRef{ConversationID: chat.ID}, "pay.acme.test", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
+		t.Fatalf("approve: %+v %v %v", p, ok, err)
+	}
+	scope := intercept.TargetScope{ConversationID: chat.ID, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: g.m.interceptor}
+	for command, want := range map[string]string{
+		"curl https://tools.acme.test/x":                       "",
+		"curl https://abc.oast.acme.test/x":                    "",
+		"curl https://pay.acme.test/x":                         "",
+		"curl http://127.0.0.1:8000/x":                         "",
+		"curl http://localhost:8000/x":                         "",
+		"curl https://packages.acme.test/x":                    "packages.acme.test",
+		"curl https://example.com/x":                           "example.com",
+		"curl https://tools.acme.test/ https://b.example.com/": "b.example.com",
+	} {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		reqs, res := g.m.interceptor.CheckTargets(t.Context(), scope, "Bash", input)
+		got := ""
+		for _, r := range reqs {
+			got += r.Host
+		}
+		if res.Code != "" || got != want {
+			t.Errorf("%s: asks for %q %+v, want %q", command, got, res, want)
+		}
 	}
 }

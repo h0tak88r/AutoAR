@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -196,6 +197,8 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	if params == nil {
 		params = map[string]any{}
 	}
+	typed, _ := json.Marshal(params)
+	s.noteTypedKeys(req.Exec, typed) // the log of tool calls shows this one
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
@@ -812,6 +815,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if intercept.ApplyAssessmentUserAgent(req) {
 		client.CheckRedirect = assessmentRedirectCheck(client.CheckRedirect)
 	}
+	if err := intercept.IdentifyRequest(req); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	if sbPolicy != nil {
 		client.CheckRedirect = sandboxRedirectCheck(policyFn, client.CheckRedirect)
 	}
@@ -822,6 +828,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
+	if toolProxy.own == "" && toolProxy.caFile != "" && !agent.SandboxRequired() {
+		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+			toolProxy.url = agent.RecordingProxyTaskURLFor(toolProxy.url, strconv.FormatInt(ri.TaskID, 10), false)
+		}
+	}
 	tr, recorder := s.httpToolTransport(ctx, key, toolProxy)
 	if httpToolTransportHook != nil {
 		httpToolTransportHook()

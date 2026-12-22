@@ -47,8 +47,8 @@ func TestMCPMergedFindingsAndScanTools(t *testing.T) {
 	if err := db.CreateFinding(f); err != nil {
 		t.Fatal(err)
 	}
-	mcpOK(t, mcpCallTool("set_finding_verdict", map[string]any{"id": float64(f.ID), "verdict": "true_positive"}))
-	if res := mcpCallTool("set_finding_verdict", map[string]any{"id": float64(f.ID), "verdict": "pwned"}); res["isError"] != true {
+	mcpOK(t, mcpCallTool("set_finding_label", map[string]any{"id": float64(f.ID), "verdict": "true_positive"}))
+	if res := mcpCallTool("set_finding_label", map[string]any{"id": float64(f.ID), "verdict": "pwned"}); res["isError"] != true {
 		t.Fatal("bad verdict must error")
 	}
 	out := mcpOK(t, mcpCallTool("list_findings", map[string]any{"ai": "true_positive", "scan_id": "scan-m1"}))

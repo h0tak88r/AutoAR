@@ -24,6 +24,6 @@ test("the demo shows a crew, two rounds, a pause and an end", async (t) => {
 
 test("the demo names the model that answered a session", async () => {
   assert.match(await api.answeredModel("worker-i5", "t-acme-web"), /deepseek/);
-  assert.match(await api.answeredModel("conv-1"), /claude/);
+  assert.match(await api.answeredModel("planner", "t-acme-web"), /claude/);
   assert.equal(await api.answeredModel("system", "t-acme-web"), "");
 });

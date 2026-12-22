@@ -448,7 +448,7 @@
       <div class="cols">
         <div class="card">
           <div class="k">Allowed Hostname</div>
-          <input id="ssrfAllowed" value="reservation.walibi.nl" />
+          <input id="ssrfAllowed" value="app.example.com" />
           <div class="k" style="margin-top:8px">Attacker Hostname</div>
           <input id="ssrfAttacker" value="evil.com" />
           <div class="row" style="margin-top:8px">
@@ -1543,7 +1543,7 @@
     }
 
     function renderSSRF() {
-      const allowed = $('ssrfAllowed').value || 'reservation.walibi.nl';
+      const allowed = $('ssrfAllowed').value || 'app.example.com';
       const attacker = $('ssrfAttacker').value || 'evil.com';
       const filter = $('ssrfFilter').value.toLowerCase();
       const resultsEl = $('ssrfResults');

@@ -139,7 +139,7 @@
  </div>
  <nav class="settings-nav" role="tablist" aria-label="Settings sections">
  ${navBtn('platforms', 'Platforms &amp; Keys', 'Accounts, recon &amp; provider keys')}
- ${navBtn('ai', 'AI Providers', 'Models, triage &amp; reporting')}
+ ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
  ${navBtn('notifications', 'Notifications', 'Discord channels &amp; mute')}
  ${navBtn('timeouts', 'Scans & Timeouts', 'Parallel scans, phase ceilings')}
  ${navBtn('users', 'Users', 'Dashboard accounts &amp; password')}
@@ -168,7 +168,7 @@
  <div class="settings-hint">Rotating immediately revokes the previous token. The dashboard <strong>never shows an existing token again</strong> — copy it here before you leave the page, otherwise rotate a fresh one and update your clients.</div>
  </div>
  <div class="settings-control">
- <input type="text" id="mcp-token-out" readonly class="form-control premium-input" placeholder="rotate to issue a new token" style="font-family:monospace;font-size:12px">
+ <input type="text" id="mcp-token-out" readonly class="form-control premium-input" placeholder="rotate to issue a new token" style="font-family:var(--font-mono);font-size:12px">
  <button class="btn btn-secondary" id="mcp-token-copy" title="Copy the new token to the clipboard" onclick="window.SettingsPage.copyMCPToken()" disabled>Copy</button>
  <button class="btn btn-primary" onclick="window.SettingsPage.rotateMCP()">Rotate</button>
  </div>
@@ -176,20 +176,20 @@
  <div class="settings-item">
  <div class="settings-label">
  <div class="settings-title">Member tokens</div>
- <div class="settings-hint">Limited MCP access for another agent or a teammate: findings, scans, programs, recon, CVEs and coverage only. A member token <strong>cannot</strong> list, read or change settings, API keys, platform accounts, test credentials, leaked secrets or money, and cannot bulk-delete findings. Each token is shown once, stored hashed, and can be revoked on its own.</div>
+ <div class="settings-hint">Limited MCP access for another agent or a teammate: findings, scans, programs, recon, CVEs and coverage only. A member token <strong>cannot</strong> list, read or change settings, API keys, platform accounts, test credentials, leaked secrets or money. It can delete findings, but none of a private scan. Each token is shown once, stored hashed, and can be revoked on its own.</div>
  </div>
  <div class="settings-control">
  <input type="text" id="mcp-member-label" data-no-dirty="1" maxlength="64" class="form-control premium-input" placeholder="label — who or what uses it">
  <button class="btn btn-primary" onclick="window.SettingsPage.createMCPMember()">Create</button>
  </div>
  </div>
- <div class="settings-item" id="mcp-member-new" style="display:none">
+ <div class="settings-item" id="mcp-member-new" hidden>
  <div class="settings-label">
  <div class="settings-title">New member token</div>
  <div class="settings-hint">Copy it now — it is never shown again.</div>
  </div>
  <div class="settings-control">
- <input type="text" id="mcp-member-token-out" readonly class="form-control premium-input" style="font-family:monospace;font-size:12px">
+ <input type="text" id="mcp-member-token-out" readonly class="form-control premium-input" style="font-family:var(--font-mono);font-size:12px">
  <button class="btn btn-secondary" onclick="window.SettingsPage.copyMCPMemberToken()">Copy</button>
  </div>
  </div>
@@ -202,7 +202,7 @@
  <div class="settings-section" data-tab="connectors">
  <div class="settings-section-header">Hunt Connectors</div>
  <div class="settings-section-description">
- MCP servers the hunt agents may use, each with its token: your proxy (Caido, Burp), a browser, an SMS or mail service. Every hunt gets them. The agents already have AutoAR's own tools.
+ MCP servers the hunt agents may use, each with its token: your proxy (Caido, Burp), a browser, an SMS or mail service. Every hunt gets them.
  </div>
  <div class="settings-section-body">
  <div class="settings-item">
@@ -281,9 +281,9 @@
  <div class="settings-section" data-tab="ai">
  <div class="settings-section-header"> AI Providers</div>
  <div class="settings-section-description">
- One provider handles every AI feature (finding validation, reports, monitor suggestions).
+ One provider handles every AI feature (the AI agent, reports, CVE Radar, monitor suggestions).
  The official <strong>DeepSeek API</strong> is the default; the others are optional alternatives.
- Keys are stored in the database and never sent back to the browser.
+ Keys are stored in the database; only the copy button brings one back.
  </div>
  <div class="settings-section-body" id="ai-providers-panel">
  <div class="settings-hint" style="padding:12px">Loading AI providers…</div>
@@ -366,7 +366,7 @@
  <div class="settings-hint">One ProjectDiscovery Cloud key works for the <strong>Chaos</strong> lookup, subfinder's chaos source and the <strong>nuclei template watch</strong>. Add several, comma-separated or one per line: AutoAR rotates through them and skips a key that is refused or rate-limited. Get keys at <a href="https://cloud.projectdiscovery.io" target="_blank" rel="noopener">cloud.projectdiscovery.io</a>. ${(Number(cfg.pd_keys_count) || 0) > 0 ? `<span class="badge badge-done">${(Number(cfg.pd_keys_count) || 0)} key${(Number(cfg.pd_keys_count) || 0) === 1 ? '' : 's'} configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
  </div>
  <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <textarea id="pd-keys-input" rows="3" placeholder="${(Number(cfg.pd_keys_count) || 0) > 0 ? '••••••• (saved — paste keys to replace the whole list)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:monospace;"></textarea>
+ <textarea id="pd-keys-input" rows="3" placeholder="${(Number(cfg.pd_keys_count) || 0) > 0 ? '••••••• (saved — paste keys to replace the whole list)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:var(--font-mono);"></textarea>
  <div style="display:flex;gap:8px;flex-wrap:wrap;">
  <button class="btn btn-primary" onclick="window.SettingsPage.savePDKeys()">Save</button>
  ${(Number(cfg.pd_keys_count) || 0) > 0 ? '<button class="btn btn-secondary" id="pd-keys-test-btn" onclick="window.SettingsPage.testPDKeys()">Test keys</button><button class="btn btn-secondary" onclick="window.SettingsPage.clearPDKeys()">Clear all</button>' : ''}
@@ -380,8 +380,8 @@
  <div class="settings-hint">Used by the Docker exposure scan to pull public images for layer scanning. Without it pulls are anonymous and Docker Hub's per-IP pull limit stops the scan early. Create a <strong>Public Repo Read-only</strong> personal access token at <a href="https://app.docker.com/settings/personal-access-tokens" target="_blank" rel="noopener">Docker account settings</a>. ${cfg.dockerhub_token_set ? '<span class="badge badge-done">token set</span>' : '<span class="badge badge-failed">not set</span>'}</div>
  </div>
  <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <input id="dockerhub-username-input" class="form-control premium-input" placeholder="Docker Hub username" value="${escValue(cfg.dockerhub_username || '')}" />
- <input id="dockerhub-token-input" type="password" autocomplete="off" class="form-control premium-input" placeholder="${cfg.dockerhub_token_set ? '••••••• (saved — enter a new token to replace it)' : 'dckr_pat_…'}" />
+ <input id="dockerhub-username-input" class="form-control premium-input" style="flex:none" placeholder="Docker Hub username" value="${escValue(cfg.dockerhub_username || '')}" />
+ <input id="dockerhub-token-input" type="password" autocomplete="off" class="form-control premium-input" style="flex:none" placeholder="${cfg.dockerhub_token_set ? '••••••• (saved — enter a new token to replace it)' : 'dckr_pat_…'}" />
  <div style="display:flex;gap:8px;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveDockerHub()">Save</button>
  </div>
@@ -393,7 +393,7 @@
  <div class="settings-hint">One or more Shodan keys — comma-separated or one per line. All keys are passed to subfinder for subdomain enumeration. Stored in the database. ${cfg.shodan_keys_set ? `<span class="badge badge-done">${cfg.shodan_keys_count} key(s) configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
  </div>
  <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <textarea id="shodan-keys-input" rows="3" placeholder="${cfg.shodan_keys_set ? '••••••• (saved — paste new keys to replace all)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:monospace;"></textarea>
+ <textarea id="shodan-keys-input" rows="3" placeholder="${cfg.shodan_keys_set ? '••••••• (saved — paste new keys to replace all)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:var(--font-mono);"></textarea>
  <div style="display:flex;gap:8px;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveShodanKeys()">Save</button>
  ${cfg.shodan_keys_set ? '<button class="btn btn-secondary" onclick="window.SettingsPage.clearShodanKeys()">Clear all</button>' : ''}
@@ -461,7 +461,7 @@
  </div>`;
  }).join('')}
  </div>
- <div style="margin-top:12px;display:flex;gap:8px;align-items:center;">
+ <div class="settings-loose" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveSubfinderKeys()">Save all filled fields</button>
  <button class="btn btn-secondary" title="Run every stored key through subfinder now, against one domain" onclick="window.SettingsPage.checkSubfinderEnvs([])">Check all keys now</button>
  <span style="font-size:11px;color:var(--text-muted);">+ adds a key and keeps the stored ones; <strong>Replace</strong> swaps the whole list (use this when rotating — it drops the old key); the remove button clears every key. Credential/username fields always replace (Set). "Save all filled fields" appends for list providers.</span>
@@ -530,9 +530,9 @@
  <span>host concurrency (10-250; higher = faster sweeps)</span>
  </div>
  </div>
- <div style="margin-top: 20px; display: flex; align-items: center; gap: 15px;">
+ <div class="settings-loose" style="display: flex; align-items: center; gap: 15px;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveTimeoutSettings()" id="timeout-save-btn"> Save</button>
- <div id="timeout-save-note" style="font-size:11px; color:var(--text-muted);">Persistence verified</div>
+ <div id="timeout-save-note" style="font-size:11px; color:var(--text-muted);"></div>
  </div>
  </div>
  </div>
@@ -540,7 +540,7 @@
  <div class="settings-section" data-tab="notifications">
  <div class="settings-section-header"> Notifications</div>
  <div class="settings-section-description">
- Route alerts to separate Discord channels: scans &amp; hits, monitoring, new scopes, and AI findings. Each falls back to the Monitor Webhook below when unset. Tick <strong>Mute</strong> to silence a channel completely — no posts, and no fallback.
+ Route alerts to separate Discord channels: scans &amp; hits, monitoring, new scopes, and findings. Each falls back to the Monitor Webhook below when unset. Tick <strong>Mute</strong> to silence a channel completely — no posts, and no fallback.
  </div>
  <div class="settings-section-body">
  ${cfg.webhook_mute_all ? `
@@ -555,18 +555,6 @@
  <div class="settings-hint">Kill switch for every Discord channel at once — nothing is posted anywhere while this is on. Per-channel settings below are kept and take over again when you turn it off.</div>
  </div>
  <div class="settings-control"><label class="mute-toggle" title="Silence every channel"><input type="checkbox" ${cfg.webhook_mute_all ? 'checked' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_mute_all', this.checked, 'All notifications')"> Mute all</label></div>
- </div>
- <div class="settings-item" id="notify-findings-item">
- <div class="settings-label">
- <div class="settings-title">Send reportable findings to Discord</div>
- <div class="settings-hint">Master switch for AI-triage posts: when off, no reportable finding is auto-posted to the AI Findings webhook below. Also toggleable from the Discord chip on the <a href="/findings">Findings</a> page.</div>
- </div>
- <div class="settings-control">
- <label class="switch" title="Post reportable findings to the AI Findings channel">
- <input type="checkbox" id="notify-findings-toggle" disabled><span class="switch-slider"></span>
- </label>
- <span class="settings-note" id="notify-findings-note">checking…</span>
- </div>
  </div>
  <div class="settings-subgroup">Channel routing</div>
  <div class="settings-item">
@@ -607,14 +595,14 @@
  </div>
  <div class="settings-item">
  <div class="settings-label">
- <div class="settings-title"> AI Findings Webhook</div>
- <div class="settings-hint">Validated findings &amp; AI triage verdicts. ${whBadge(cfg.webhook_findings_muted || cfg.webhook_mute_all, cfg.webhook_findings_set)}</div>
+ <div class="settings-title"> Findings Webhook</div>
+ <div class="settings-hint">One message per finished scan with its new findings of medium severity and up, reminders, and the findings you send yourself. ${whBadge(cfg.webhook_findings_muted || cfg.webhook_mute_all, cfg.webhook_findings_set)}</div>
  </div>
  <div class="settings-control">
- <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_findings_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_findings_muted', this.checked, 'AI-findings')"> Mute</label>
+ <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_findings_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_findings_muted', this.checked, 'Findings')"> Mute</label>
  <input type="text" id="webhook-findings-input" value="" placeholder="${cfg.webhook_findings_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_findings', 'webhook-findings-input', 'AI-findings webhook')">Save</button>
- <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('findings', 'AI-findings', this)">Test</button>
+ <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_findings', 'webhook-findings-input', 'Findings webhook')">Save</button>
+ <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('findings', 'Findings', this)">Test</button>
  </div>
  </div>
  <div class="settings-item">
@@ -702,12 +690,12 @@
  <div class="settings-section-header"> Dashboard Users</div>
  <div class="settings-section-body">
  <div id="settings-users-manager">
- <div style="color:var(--text-secondary);font-size:13px;">Loading users…</div>
+ <div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Loading users…</div>
  </div>
  </div>
  <div class="settings-section-header"> Change My Password</div>
  <div class="settings-section-body">
- <div class="settings-hint" id="settings-me-label" style="margin-bottom:10px;"></div>
+ <div class="settings-hint settings-loose" id="settings-me-label"></div>
  <div class="settings-item">
  <div class="settings-label"><div class="settings-title">Current password</div></div>
  <div class="settings-control"><input type="password" id="chpw-old" class="form-control premium-input" placeholder="Current password"></div>
@@ -726,7 +714,7 @@
  <div class="settings-section-header"> Activity Log</div>
  <div class="settings-section-body">
  <div id="settings-audit-log">
- <div style="color:var(--text-secondary);font-size:13px;">Loading activity…</div>
+ <div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Loading activity…</div>
  </div>
  </div>
  </div>
@@ -764,42 +752,8 @@
  loadAuditLog();
  // Populate the AI Providers tab (admin-only provider registry), async.
  loadAIProviders();
- // Wire the "Send reportable findings to Discord" master toggle (Notifications).
- loadNotifyToggle();
  // Live system health (System tab) — its own call so a slow probe never blocks.
  loadHealthPanel();
- }
-
- // The notify master switch in the Notifications tab. Its value lives in the AI
- // triage config, so it's fetched/saved separately from the webhook URL fields.
- async function loadNotifyToggle() {
- const el = document.getElementById('notify-findings-toggle');
- if (!el) return;
- const note = document.getElementById('notify-findings-note');
- const say = (t) => { if (note) note.textContent = t; };
- let cfg;
- try { cfg = await window.apiFetch('/api/triage/config'); }
- catch (e) {
- // Used to leave a dead grey checkbox with no explanation, which reads as a
- // broken page rather than a permission boundary.
- const denied = /40[13]/.test(e && e.message ? e.message : '');
- say(denied ? 'Admins only — ask an admin to change this.' : `Unavailable: ${(e && e.message) || 'triage config could not be loaded'}`);
- el.closest('.settings-item')?.classList.add('is-unavailable');
- return;
- }
- el.checked = !!cfg.notify;
- el.disabled = false;
- say('');
- el.addEventListener('change', async () => {
- el.disabled = true;
- try {
- await window.apiPost('/api/triage/config', { notify: el.checked });
- window.showToast('success', `Discord ${el.checked ? 'on' : 'off'}`, el.checked ? 'Reportable findings will be posted to the Discord findings webhook.' : 'Findings will no longer be auto-posted to Discord.');
- } catch (e) {
- el.checked = !el.checked; // revert on failure
- window.showToast('error', 'Not saved', e.message || String(e));
- } finally { el.disabled = false; }
- });
  }
 
  // ── Multi-account manager (Platforms & Keys tab) ──────────────────────────
@@ -824,7 +778,7 @@
  help: 'Your portal login, kept here so it is with your other accounts. Nothing is fetched with it: the programs are added through the ASM MCP programs tool.' },
  { id: 'cantina', name: 'Cantina', fields: ['token'],
  labels: { token: 'API key (Bearer)' },
- help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). Sync reports pulls the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list or one-click submit API, so only report sync uses this key.' },
+ help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). Sync reports pulls the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list API, so only report sync uses this key.' },
  ];
  // Friendly placeholders for account fields. Kept short: a long placeholder is
  // cut off in the narrow add-form inputs (the "optional" used to be hidden).
@@ -1108,7 +1062,10 @@
  btn.textContent = '⧉';
  btn.style.padding = '4px 10px';
  btn.onclick = () => copyEnvSecret(key, btn);
- if (el.parentElement) el.parentElement.insertBefore(btn, el.nextSibling);
+ // Fields one below the other: the button joins the row of Save, on its own it is as wide as they are.
+ const row = el.nextElementSibling;
+ if (row && row.tagName === 'DIV') row.appendChild(btn);
+ else el.after(btn);
  });
  }
 
@@ -1338,9 +1295,13 @@
  root.querySelectorAll('.settings-tab').forEach((b) => {
  b.classList.toggle('active', b.dataset.tab === id);
  });
- root.querySelectorAll('.settings-section[data-tab]').forEach((s) => {
+ const own = Array.from(root.querySelectorAll('.settings-section[data-tab]')).filter((s) => {
  s.style.display = s.dataset.tab === id ? '' : 'none';
+ return s.dataset.tab === id;
  });
+ // Expand, collapse and Advanced have nothing to act on beside a single section.
+ const tools = root.querySelector('.settings-toolbar');
+ if (tools) tools.style.display = own.length > 1 ? '' : 'none';
  // Re-apply the collapse/advanced state to the sections just revealed.
  applySectionState();
  }
@@ -1388,11 +1349,12 @@
  }
 
  // ── Collapsible sections, summaries & advanced toggle ──────────────────────
- // The page used to show every field of every section at once. Sections now
- // default to collapsed with a one-line summary ("12 configured · 3 not set"),
- // expand on click, and keep their state across re-renders so switching tabs and
- // coming back does not re-collapse the one you were working in. Rarely-used
- // groups (timeouts, raw provider keys, API endpoints) sit behind "Advanced".
+ // The page used to show every field of every section at once. Where a tab has
+ // several sections they start collapsed with a one-line summary ("12 configured ·
+ // 3 not set"), expand on click, and keep their state across re-renders so
+ // switching tabs and coming back does not re-collapse the one you were working
+ // in. The only section of a tab stands open. Rarely-used groups (raw provider
+ // keys, API endpoints) sit behind "Advanced".
  const SECTION_OPEN_KEY = 'autoar.settings.openSections';
  const _openSections = new Set();
  let _advancedOpen = false;
@@ -1420,34 +1382,38 @@
  return sec.dataset.skey;
  }
 
- // refreshSectionSummary fills the collapsed one-liner from the badges the rows
- // already carry, so it can never disagree with what expanding shows.
+ function isOnlySection(sec) {
+ return document.querySelectorAll(`.settings-section[data-tab="${sec.dataset.tab}"]`).length === 1;
+ }
+
+ // refreshSectionSummary fills the collapsed one-liner from the badges beside the
+ // keys, so it can never disagree with what expanding shows. Other badges
+ // (system health, backups) say something else and are not counted.
  function refreshSectionSummary(sec) {
  const el = sec.querySelector('[data-section-summary]');
  if (!el) return;
- const rows = sec.querySelectorAll('.settings-item');
- // Some sections lay fields out as grid cells (.timeout-field: scan timeouts,
- // subfinder provider keys) instead of row items — count both.
- const cells = sec.querySelectorAll('.timeout-field');
- const total = rows.length + cells.length;
- if (!total) { if (el.textContent) el.textContent = ''; return; }
- const configured = sec.querySelectorAll('.badge-done').length;
- const missing = sec.querySelectorAll('.badge-failed').length;
- const parts = [`${total} ${total === 1 ? 'field' : 'fields'}`];
- if (configured) parts.push(`${configured} configured`);
- if (missing) parts.push(`${missing} not set`);
- const next = parts.join(' · ');
+ // Subfinder's keys are grid cells (.timeout-field) instead of rows, and carry a second badge once used.
+ const configured = sec.querySelectorAll('.settings-hint .badge-done, .timeout-field:has(.badge-done)').length;
+ const missing = sec.querySelectorAll('.settings-hint .badge-failed').length;
+ const next = [configured && `${configured} configured`, missing && `${missing} not set`].filter(Boolean).join(' · ');
  if (el.textContent !== next) el.textContent = next;
  }
 
- // enhanceSections turns each .settings-section header into a disclosure button
- // and wires its summary. Idempotent — renderSettings may run more than once.
+ // enhanceSections turns the header of each .settings-section that has neighbours
+ // into a disclosure button and wires its summary. Idempotent — renderSettings
+ // may run more than once.
  function enhanceSections(root) {
  if (!root) return;
  root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
  const header = sec.querySelector('.settings-section-header');
  if (!header || header.dataset.enhanced === '1') return;
  header.dataset.enhanced = '1';
+ // Sections with a second header ("Change My Password" under Users) keep it as
+ // a plain sub-heading — only the first header is the disclosure toggle.
+ sec.querySelectorAll('.settings-section-header').forEach((extra) => {
+ if (extra !== header) extra.classList.add('settings-section-header-sub');
+ });
+ if (isOnlySection(sec)) return;
  const title = (header.textContent || '').trim();
  header.dataset.title = title;
  header.innerHTML = `<span class="settings-caret" aria-hidden="true"></span>`
@@ -1461,11 +1427,6 @@
  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSection(sec); }
  });
  refreshSectionSummary(sec);
- // Sections with a second header ("Change My Password" under Users) keep it as
- // a plain sub-heading — only the first header is the disclosure toggle.
- sec.querySelectorAll('.settings-section-header').forEach((extra) => {
- if (extra !== header) extra.classList.add('settings-section-header-sub');
- });
  });
  applySectionState();
  watchSectionContent(root);
@@ -1497,10 +1458,11 @@
  const searching = root.classList.contains('settings-searching');
  root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
  const key = sectionKeyOf(sec);
- const collapsed = !searching && !_openSections.has(key);
+ const only = isOnlySection(sec);
+ const collapsed = !searching && !only && !_openSections.has(key);
  sec.classList.toggle('is-collapsed', collapsed);
  const header = sec.querySelector('.settings-section-header');
- if (header) header.setAttribute('aria-expanded', String(!collapsed));
+ if (header && !only) header.setAttribute('aria-expanded', String(!collapsed));
  const hideAdvanced = sec.dataset.advanced === '1' && !_advancedOpen && !searching;
  sec.classList.toggle('is-advanced-hidden', hideAdvanced);
  });
@@ -1694,16 +1656,21 @@
  const host = document.getElementById('ai-providers-panel');
  if (!host) return;
  try {
- const [data, triageCfg] = await Promise.all([
- window.apiFetch('/api/ai/providers'),
- window.apiFetch('/api/triage/config').catch(() => null),
- ]);
+ const data = await window.apiFetch('/api/ai/providers');
  renderAIProviders(host, data || {});
- renderHuntModels(host, data && data.hunt_models);
- if (triageCfg) renderTriageConfig(host, triageCfg);
+ renderHuntModels(host, data && data.hunt_models, data && data.hunt_opencode_go);
  } catch (e) {
  host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
  }
+ }
+
+ // Why hunts leave a provider alone. Only the admin sees Settings, so it quotes the provider.
+ const OUTAGES = { credit: 'no credit', key: 'key refused', limit: 'limit reached', down: 'not answering' };
+ function outageTag(p) {
+ const o = p.hunt_outage;
+ if (!o) return '';
+ const next = new Date(o.until) > new Date() ? `at ${new Date(o.until).toLocaleString()}` : 'with the next call';
+ return `<span class="badge badge-failed" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. Hunts try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
  }
 
  function renderAIProviders(host, data) {
@@ -1722,9 +1689,10 @@
  const id = escValue(p.id);
  const tags = [
  p.active ? '<span class="badge badge-done">active</span>' : '',
- p.admin_only ? '<span class="badge badge-running" title="Used only for AI you start yourself as an admin: AI review, validate, report, manual triage, agent chat. Members, MCP and background jobs keep the providers above.">admin only</span>' : '',
+ p.admin_only ? '<span class="badge badge-running" title="Used only for AI you start yourself as an admin: reports and the agent chat. Members, MCP and background jobs keep the providers above.">admin only</span>' : '',
  p.fallback ? `<span class="badge badge-running">fb ${fallbackIds.indexOf(p.id) + 1}</span>` : '',
  badge(p.key_set, 'key', 'no key'),
+ outageTag(p),
  ].join(' ');
  return `
  <div class="ai-prov-row">
@@ -1777,12 +1745,12 @@
 
  // Models of the hunt engine's agents — appended under the provider rows.
  const HUNT_MODELS = {
- hunt_planner_model: ['Planner', 'Sets the goals, plans each step and answers in chat.'],
- hunt_brainstorm_model: ['Brainstormer', 'Comes up with new ideas to test.'],
- hunt_worker_model: ['Workers', 'Every other agent: testing, checking and writing up.'],
- hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit; your chat does not count.'],
+ hunt_planner_model: ['Planner', 'Sets the goals and plans each step.'],
+ hunt_brainstorm_model: ['Dreamer', 'Reads the notes of a running hunt and adds facts and open questions the others missed.'],
+ hunt_worker_model: ['Workers', 'Every other agent: testing, writing up and chat.'],
+ hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit.'],
  };
- function renderHuntModels(host, models) {
+ function renderHuntModels(host, models, goPlan) {
  const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);
  if (!rows.length) return;
  const section = document.createElement('div');
@@ -1797,8 +1765,14 @@
  <input type="text" id="ai-${m.field}" aria-label="${HUNT_MODELS[m.field][0]}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input ai-prov-input">
  <button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>
  </div>
- </div>`).join('')}`;
+ </div>`).join('')}
+ <div class="settings-item">
+ <div class="settings-label"><div class="settings-title">Use my OpenCode Go plan</div><div class="settings-hint">The workers then ask the plan first, and the providers that bill every call only when it does not answer. OpenCode describes the plan as made for <a href="https://opencode.ai/docs/console/go" target="_blank" rel="noopener noreferrer">coding agents</a>, so this is your decision.</div></div>
+ <div class="settings-control"><input type="checkbox" id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" ${goPlan ? 'checked' : ''}></div>
+ </div>`;
  host.appendChild(section);
+ const go = section.querySelector('#ai-hunt-opencode-go');
+ if (go) go.addEventListener('change', () => saveHuntGoPlan(go));
  section.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
  }
 
@@ -1814,62 +1788,15 @@
  }
  }
 
- // AI triage policy (internal/triage) — appended under the provider rows.
- function renderTriageConfig(host, cfg) {
- const check = (id, on, label, hint) => `
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">${label}</div><div class="settings-hint">${hint}</div></div>
- <div class="settings-control"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}></div>
- </div>`;
- const num = (id, val, label, hint, min, max) => `
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">${label}</div><div class="settings-hint">${hint}</div></div>
- <div class="settings-control"><input type="number" id="${id}" min="${min}" max="${max}" value="${escValue(val)}" class="form-control premium-input" style="max-width:120px"></div>
- </div>`;
- const sevOpts = ['low', 'medium', 'high', 'critical']
- .map((v) => `<option value="${v}" ${cfg.min_severity === v ? 'selected' : ''}>${v}</option>`).join('');
- const section = document.createElement('div');
- section.id = 'ai-triage-config';
- section.innerHTML = `
- <div class="settings-section-header" style="margin-top:18px"> AI Triage &amp; Discord reporting</div>
- <div class="settings-section-description">After each scan finishes, its vulnerability hits are recorded in Findings and the active provider reviews the ones at or above the minimum severity (most severe first). A finding is marked reportable only when the AI calls it a true/likely positive with enough confidence, it meets the severity bar, and its host isn't out of scope or in a paused program. Reportable findings are posted to the <strong>Findings</strong> webhook (Notifications tab) with a draft report attached. Results: <a href="/findings">Findings</a>.</div>
- ${check('tri-auto', cfg.auto_after_scan, 'Auto-triage finished scans', 'Race-pass scans jump the queue. Scans finished before this was enabled are not back-filled.')}
- ${check('tri-inscope', cfg.require_in_scope, 'Only report hosts matched to an in-scope program', 'Off: hosts with no catalog match are still reported, marked "scope unverified". Out-of-scope and paused programs are never reported.')}
- ${check('tri-replay', cfg.replay, 'Safe re-check', 'One GET to the matched URL, only for hits that were GET requests (SSRF-guarded), so the AI sees whether it still reproduces.')}
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Minimum severity</div><div class="settings-hint">Findings below this are not triaged or reported.</div></div>
- <div class="settings-control"><select id="tri-minsev" class="form-control premium-input" style="max-width:160px">${sevOpts}</select></div>
- </div>
- ${num('tri-minconf', cfg.min_confidence, 'Minimum confidence %', 'The AI\'s confidence needed to report.', 0, 100)}
- ${num('tri-daily', cfg.daily_limit, 'Daily AI call limit', 'Hard cap on triage calls per UTC day.', 1, 5000)}
- ${num('tri-perscan', cfg.max_per_scan, 'Max AI calls per scan', 'Big sweeps are capped; most severe first.', 1, 500)}
- ${num('tri-samples', cfg.samples_per_template, 'False-positive samples per template', 'After this many confident false positives from one template in a scan, its other hits are skipped.', 1, 20)}
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Dashboard URL</div><div class="settings-hint">Optional, e.g. https://autoar.example.com — adds links to Discord alerts.</div></div>
- <div class="settings-control"><input type="text" id="tri-dashurl" value="${escValue(cfg.dashboard_url || '')}" placeholder="https://…" class="form-control premium-input"></div>
- </div>
- <div class="settings-item"><div class="settings-label"></div><div class="settings-control"><button class="btn btn-primary" type="button" id="tri-save">Save triage settings</button></div></div>`;
- host.appendChild(section);
- section.querySelector('#tri-save').addEventListener('click', (e) => saveTriageConfig(e.currentTarget));
- }
-
- async function saveTriageConfig(btn) {
- const val = (id) => document.getElementById(id);
- const payload = {
- auto_after_scan: val('tri-auto').checked,
- require_in_scope: val('tri-inscope').checked,
- replay: val('tri-replay').checked,
- min_severity: val('tri-minsev').value,
- min_confidence: Number(val('tri-minconf').value) || 0,
- daily_limit: Number(val('tri-daily').value) || 1,
- max_per_scan: Number(val('tri-perscan').value) || 1,
- samples_per_template: Number(val('tri-samples').value) || 1,
- dashboard_url: val('tri-dashurl').value.trim(),
- };
+ async function saveHuntGoPlan(box) {
+ const on = box.checked;
+ box.disabled = true;
  try {
- await withBusy(btn, 'Saving…', () => window.apiPost('/api/triage/config', payload));
- window.showToast('success', 'Saved', 'AI triage settings updated.');
+ await saveAISetting({ hunt_opencode_go: on });
+ window.showToast('success', 'Saved', on ? 'The workers use your OpenCode Go plan first.' : 'The workers no longer use your OpenCode Go plan.');
  } catch (e) {
+ box.checked = !on;
+ box.disabled = false;
  window.showToast('error', 'Save failed', e.message || String(e));
  }
  }
@@ -1895,6 +1822,7 @@
  if (refused) throw new Error(refused);
  try { window.state.config = await window.apiFetch('/api/config'); } catch (_) { /* non-fatal */ }
  await loadAIProviders();
+ updateDirtyBar(); // the rows are new, and none of them is marked as changed
  }
 
  async function saveAIKey(id, btn) {
@@ -1964,12 +1892,15 @@
  async function testAIProvider(id, btn) {
  try {
  const res = await withBusy(btn, 'Testing…', () => window.apiPost('/api/ai/test', { provider: id }));
- const r = (res && res.result) || {};
- if (res && res.ok) {
- window.showToast('success', `${r.name || id} works`, `${r.model} replied in ${r.latency_ms} ms: "${r.reply}"`);
- } else {
- window.showToast('error', `${r.name || id} failed`, (res && res.error) || 'Unknown error');
- }
+ const r = (res && res.result) || {}, name = r.name || id;
+ const hunts = res && res.hunts; // the hunts' own model at this provider
+ const ok = !!(res && res.ok), forHunts = hunts ? hunts.ok : ok;
+ if (forHunts) document.getElementById(`ai-out-${id}`)?.remove(); // hunts use it again too
+ const title = ok === forHunts ? `${name} ${ok ? 'works' : 'failed'}` : `${name} works${ok ? ', but not for the hunts' : ' for the hunts only'}`;
+ const dot = (text) => String(text || 'Unknown error').replace(/\.?\s*$/, '.');
+ const own = ok ? `${r.model} replied in ${r.latency_ms} ms: "${r.reply}".` : dot(res && res.error);
+ const theirs = hunts ? ` Hunts use ${hunts.model}: ${hunts.ok ? 'it replied.' : dot(hunts.error)}` : '';
+ window.showToast(ok && forHunts ? 'success' : ok || forHunts ? 'warning' : 'error', title, own + theirs);
  } catch (e) {
  window.showToast('error', 'Test failed', e.message || String(e));
  }
@@ -2031,7 +1962,7 @@
  });
  if (!res.ok) throw new Error('Failed to update timeout settings');
  window.showToast('success', 'Saved!', `${psInput ? `Parallel scans ${psVal} · ` : ''}Ceilings: scan ${scVal}h · pipeline ${plVal}h · Phases: ZD ${zdVal}s · Nuclei ${nuVal}s · Backup ${buVal}s · Misconfig ${mcVal}s · Katana ${kaVal}s · XSS ${xsVal}s · Threads ${thVal}`);
- if (note) note.textContent = ` Saved to DB at ${new Date().toLocaleTimeString()} — persists across redeployments`;
+ if (note) note.textContent = `Saved at ${new Date().toLocaleTimeString()}`;
  try { window.state.config = await window.apiFetch('/api/config'); } catch(_) {}
  } catch (e) {
  window.showToast('error', 'Error', e.message);
@@ -2209,7 +2140,7 @@
  </details>`
  : '';
 
- return `<div style="margin-top:14px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;">
+ return `<div style="margin:14px 24px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;">
  <div style="font-size:12px;font-weight:600;">
  Provider health
  <span class="badge badge-done">${working.length} working</span>
@@ -2458,7 +2389,7 @@
  for (const p of proxies) {
  html += `<tr>
  <td>${escValue(p.label || '—')}</td>
- <td style="font-family:monospace;font-size:12px;">${escValue(p.url)}</td>
+ <td style="font-family:var(--font-mono);font-size:12px;">${escValue(p.url)}</td>
  <td>${escValue(p.region || '—')}</td>
  <td>${statusBadge(p.status)}</td>
  <td>${p.latency_ms ? p.latency_ms + 'ms' : '—'}</td>
@@ -2584,7 +2515,7 @@
  const host = document.getElementById('settings-users-manager');
  if (!host) return;
  if (!me.is_admin) {
- host.innerHTML = `<div style="color:var(--text-secondary);font-size:13px;">Only admins can manage users. Ask an administrator to create or change accounts. You can still change your own password below.</div>`;
+ host.innerHTML = `<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Only admins can manage users. Ask an administrator to create or change accounts. You can still change your own password below.</div>`;
  return;
  }
  let users = [];
@@ -2592,7 +2523,7 @@
  const data = await window.apiFetch('/api/users');
  users = data.users || [];
  } catch (e) {
- host.innerHTML = `<div style="color:var(--accent-amber);font-size:13px;">Failed to load users: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = `<div class="settings-loose" style="color:var(--accent-amber);font-size:13px;">Failed to load users: ${escValue(e.message || String(e))}</div>`;
  return;
  }
  window.state._users = users;
@@ -2643,7 +2574,7 @@
  // With no users yet the first account must be an admin (the server forces it).
  const noUsers = !(users || []).length;
  host.innerHTML = `
- ${rows || '<div style="color:var(--text-secondary);font-size:13px;">No users yet — the first user is created as an admin and turns on login.</div>'}
+ ${rows || '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">No users yet — the first user is created as an admin and turns on login.</div>'}
  <div class="settings-item" style="margin-top:10px;border-top:1px solid var(--border);padding-top:12px;">
  <div class="settings-label"><div class="settings-title">Add user</div><div class="settings-hint">Username: letters, digits, . _ @ - (max 64). Password: 8–72 characters.</div></div>
  <div class="settings-control" style="flex-wrap:wrap;gap:6px;">
@@ -2747,13 +2678,11 @@
  'scan.launch': 'launched scan', 'scan.delete': 'deleted scan', 'scan.bulk_delete': 'bulk-deleted scans',
  'settings.update': 'updated settings', 'user.create': 'created user', 'user.update': 'updated user',
  'user.delete': 'deleted user', 'auth.login': 'signed in', 'auth.login_failed': 'failed sign-in', 'auth.logout': 'signed out',
- 'auth.change_password': 'changed password', 'auth.change_password_failed': 'failed password change',
+ 'auth.token': 'made a token for another program', 'auth.change_password': 'changed password', 'auth.change_password_failed': 'failed password change',
  'account.upsert': 'saved platform account', 'account.toggle': 'toggled platform account', 'account.delete': 'deleted platform account',
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
- 'triage.config': 'updated AI triage settings', 'triage.scan': 'queued AI triage', 'triage.notify': 'sent finding to Discord',
- 'triage.verdict': 'overrode AI verdict',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 
@@ -2766,7 +2695,7 @@
  try { me = await window.apiFetch('/api/auth/me'); window.state._me = me; } catch (e) { me = null; }
  }
  if (!me || !me.is_admin) {
- host.innerHTML = '<div style="color:var(--text-secondary);font-size:13px;">The activity log is visible to admins only.</div>';
+ host.innerHTML = '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">The activity log is visible to admins only.</div>';
  return;
  }
  let events = [];
@@ -2774,11 +2703,11 @@
  const data = await window.apiFetch('/api/audit?limit=200');
  events = data.events || [];
  } catch (e) {
- host.innerHTML = `<div style="color:var(--accent-amber);font-size:13px;">Failed to load activity: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = `<div class="settings-loose" style="color:var(--accent-amber);font-size:13px;">Failed to load activity: ${escValue(e.message || String(e))}</div>`;
  return;
  }
  if (!events.length) {
- host.innerHTML = '<div style="color:var(--text-secondary);font-size:13px;">No activity recorded yet.</div>';
+ host.innerHTML = '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">No activity recorded yet.</div>';
  return;
  }
  const rows = events.map((ev) => {
@@ -2801,7 +2730,7 @@
  <tbody>${rows}</tbody>
  </table>
  </div>
- <div style="font-size:11px;color:var(--text-muted);margin-top:8px">Showing the ${events.length} most recent events.</div>`;
+ <div class="settings-loose" style="font-size:11px;color:var(--text-muted)">Showing the ${events.length} most recent events.</div>`;
  }
 
  window.SettingsPage = {
@@ -2976,7 +2905,7 @@
  const r = await window.apiPost('/api/mcp/member-tokens', { label });
  const wrap = document.getElementById('mcp-member-new');
  const out = document.getElementById('mcp-member-token-out');
- if (wrap) wrap.style.display = '';
+ if (wrap) wrap.hidden = false;
  if (out) { out.value = r.token || ''; out.focus(); out.select(); }
  if (input) input.value = '';
  window.showToast('success', 'Member token created', 'Copy it now — it is shown only here');

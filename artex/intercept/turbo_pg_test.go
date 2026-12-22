@@ -420,40 +420,80 @@ func TestTurboDatabaseIsTheAuthority(t *testing.T) {
 	check("lagging-flag", scope)
 }
 
-// G. A conversation scope never gets Turbo, even with a Turbo func set.
-func TestTurboNeverAppliesToConversation(t *testing.T) {
+// G. Conversation Turbo mode: a conversation with turbo=true accepts both
+// target requests and classic asks automatically (recording decided_by=turbo),
+// while turbo=false waits for an operator (database is the authority) and
+// human-only asks still wait for an operator.
+func TestTurboAppliesToConversation(t *testing.T) {
 	d := targetTestDB(t)
 	ic, _ := pgGate(t, d)
-	conv, err := d.CreateConversation("mainagent", "turbo conversation", nil)
+
+	// 1. Conversation with turbo=false waits for an operator even if the live flag lags.
+	convOff, err := d.CreateConversationWithOptions("mainagent", "turbo off conversation", nil, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = d.Exec(`DELETE FROM target_pins WHERE conversation_id=$1`, conv.ID)
-		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE conversation_id=$1`, conv.ID)
-		_ = d.DeleteConversation(conv.ID)
+		_, _ = d.Exec(`DELETE FROM target_pins WHERE conversation_id=$1`, convOff.ID)
+		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE conversation_id=$1`, convOff.ID)
+		_ = d.DeleteConversation(convOff.ID)
 	})
-	scope := TargetScope{ConversationID: conv.ID, Enabled: func() bool { return true }, Turbo: func() bool { return true },
+	offScope := TargetScope{ConversationID: convOff.ID, Enabled: func() bool { return true }, Turbo: func() bool { return true },
 		WaitBound: 150 * time.Millisecond, Interceptor: ic}
-	if scope.turbo() != nil {
-		t.Fatal("a conversation scope reports a Turbo flag")
+	if offScope.turbo() == nil {
+		t.Fatal("a conversation scope with Turbo func must return it")
 	}
-	ctx := WithTargetScope(context.Background(), scope)
-	got := result(t, request(ctx, ic, scope, nil, target("app.example.com", 443, "203.0.113.7")))
+	offCtx := WithTargetScope(context.Background(), offScope)
+	got := result(t, request(offCtx, ic, offScope, nil, target("app.example.com", 443, "203.0.113.7")))
 	if got.Code != TargetApprovalPending {
-		t.Fatalf("conversation call: %+v, want %s", got, TargetApprovalPending)
+		t.Fatalf("turbo-off conversation call: %+v, want %s", got, TargetApprovalPending)
 	}
 	if row, err := d.GetInterceptPending(got.PendingID); err != nil || row == nil || row.Status != "pending" || row.DecidedBy != "" {
-		t.Fatalf("conversation row = %+v, %v; want pending", row, err)
+		t.Fatalf("turbo-off conversation row = %+v, %v; want pending", row, err)
 	}
-	if p := pins(t, d, scope); len(p) != 0 {
-		t.Fatalf("pins = %+v, want none", p)
+	if p := pins(t, d, offScope); len(p) != 0 {
+		t.Fatalf("turbo-off pins = %+v, want none", p)
 	}
 	timed := Decision{Action: "ask", Message: "timed ask", TimeoutEnabled: true, TimeoutSeconds: 1, TimeoutAction: "deny"}
 	allowed := make(chan bool, 1)
-	go func() { allowed <- ic.HandleAsk(ctx, conv.ID, timed, "Bash", bashInput("id")) }()
+	go func() { allowed <- ic.HandleAsk(offCtx, convOff.ID, timed, "Bash", bashInput("id")) }()
 	if boolResult(t, allowed, 20*time.Second) {
-		t.Fatal("a conversation ask was allowed")
+		t.Fatal("a turbo-off conversation ask was allowed")
+	}
+
+	// 2. Conversation with turbo=true (default) accepts target requests and plain asks automatically.
+	convOn, err := d.CreateConversationGated("mainagent", "turbo on conversation", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM target_pins WHERE conversation_id=$1`, convOn.ID)
+		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE conversation_id=$1`, convOn.ID)
+		_ = d.DeleteConversation(convOn.ID)
+	})
+	onScope := TargetScope{ConversationID: convOn.ID, Enabled: func() bool { return true }, Turbo: func() bool { return d.ConversationTurbo(convOn.ID) },
+		WaitBound: time.Minute, Interceptor: ic}
+	onCtx := WithTargetScope(context.Background(), onScope)
+	if got := result(t, request(onCtx, ic, onScope, nil, target("chat.example.com", 443, "203.0.113.9"))); got.Code != "" {
+		t.Fatalf("turbo-on conversation target call: %+v, want pass", got)
+	}
+	if p := pins(t, d, onScope); len(p) != 1 || p[0].DecidedBy != db.DecidedByTurbo {
+		t.Fatalf("turbo-on conversation pins = %+v, want one pin decided by turbo", p)
+	}
+	plainAsk := Decision{Action: "ask", Message: "chat ask"}
+	chatAllowed := make(chan bool, 1)
+	go func() { chatAllowed <- ic.HandleAsk(onCtx, convOn.ID, plainAsk, "Bash", bashInput("whoami")) }()
+	if !boolResult(t, chatAllowed, 5*time.Second) {
+		t.Fatal("turbo-on conversation ask was refused")
+	}
+	// Human-only ask in a Turbo conversation still waits for an operator.
+	humanAsk := Decision{Action: "ask", Message: "human only chat ask", HumanOnly: true, TimeoutEnabled: true, TimeoutSeconds: 1, TimeoutAction: "deny"}
+	humanAllowed := make(chan bool, 1)
+	go func() {
+		humanAllowed <- ic.HandleAsk(onCtx, convOn.ID, humanAsk, "create_custom_tool", []byte(`{"name":"x"}`))
+	}()
+	if boolResult(t, humanAllowed, 20*time.Second) {
+		t.Fatal("human-only ask in turbo conversation was accepted by turbo")
 	}
 }
 
@@ -574,6 +614,28 @@ func TestTurboLeavesHumanOnlyAsksToOperator(t *testing.T) {
 	}
 	if row := detailOf(t, d, id); row.DecidedBy != "human" || row.Audit.Approver != "ARTEX" || row.Audit.ApproverAddr != "198.51.100.11" || !row.Audit.HumanOnly {
 		t.Fatalf("persistence row = %+v audit=%+v; want the operator recorded", row.InterceptPending, row.Audit)
+	}
+
+	// Finding triage is the same operator-only boundary: Turbo must leave it
+	// pending until an operator decides it.
+	statusInput := []byte(`{"finding_ids":[7],"status":"confirmed"}`)
+	statusDec, ok := ic.MatchFindingStatusApproval(FindingStatusTool, statusInput)
+	if !ok || statusDec.Action != "ask" || !statusDec.HumanOnly {
+		t.Fatalf("finding-status decision = %+v, %v; want a human-only ask", statusDec, ok)
+	}
+	statusDec.TimeoutEnabled = false
+	statusAsked := handleAsk(ctx, ic, statusDec, FindingStatusTool, statusInput)
+	statusID := classicRow(t, d, scope.TaskID)
+	eventually(t, "the finding-status ask to wait", func() bool { return waiters(ic, statusID) == 1 })
+	askStillWaiting(t, statusAsked)
+	if err := ic.Decide(statusID, true, "ARTEX", "198.51.100.13"); err != nil {
+		t.Fatal(err)
+	}
+	if !boolResult(t, statusAsked, 20*time.Second) {
+		t.Fatal("the operator's approval of the finding-status ask was refused")
+	}
+	if row := detailOf(t, d, statusID); row.DecidedBy != "human" || !row.Audit.HumanOnly {
+		t.Fatalf("finding-status row = %+v audit=%+v; want the operator recorded", row.InterceptPending, row.Audit)
 	}
 
 	// A merged target row carrying a human-only ask, and a second call that

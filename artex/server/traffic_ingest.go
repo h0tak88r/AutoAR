@@ -1,10 +1,12 @@
 package server
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"net/http"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/extension"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -53,6 +55,15 @@ func (s *Server) ingestTraffic(w http.ResponseWriter, r *http.Request) {
 		ingested++
 	}
 	writeJSON(w, 200, map[string]any{"ingested": ingested, "failed": failed})
+}
+
+// trafficExtension hands out the browser extension that sends to ingestTraffic.
+func (s *Server) trafficExtension(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="artex-extension.zip"`)
+	z := zip.NewWriter(w)
+	_ = z.AddFS(extension.Files)
+	_ = z.Close()
 }
 
 func truncateBody(s string) string {

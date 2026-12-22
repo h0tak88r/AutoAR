@@ -109,6 +109,9 @@ func (s *slot) recordParts(ctx context.Context, t target, reached *atomic.Pointe
 		if err := s.pace(ctx, t.host); err != nil {
 			return http.StatusTooManyRequests, err.Error()
 		}
+		if s.hooks.Part != nil {
+			s.hooks.Part(r)
+		}
 		return 0, ""
 	}
 	release, err := rec.PinParts(ctx, c.LocalAddr(), func(ctx context.Context, _, to string, _ func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {

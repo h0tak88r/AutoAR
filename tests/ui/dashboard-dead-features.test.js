@@ -46,6 +46,14 @@ function loadScansPage(role, username) {
   }, ['dashboard-bootstrap.js', 'scan-meta.js', 'scans-page.js']);
 }
 
+test('a discovered asset says whether it is live', async () => {
+  const box = {};
+  const window = { esc, apiFetch: async () => ({ assets: [{ subdomain: 'a.example.com', is_live: true }, { subdomain: 'b.example.com', is_live: false }] }) };
+  const w = run({ console, Date, Math, String, window, document: { getElementById: () => box, addEventListener() {} } }, ['scans-page.js']);
+  await w.loadDiscoveredAssets();
+  assert.deepEqual(Array.from(box.innerHTML.matchAll(/>(Yes|No)</g), (m) => m[1]), ['Yes', 'No']);
+});
+
 test('members see and control every shared scan like the admin', () => {
   const done = { scan_id: 's1', scan_type: 'github', target: 'octo/repo', status: 'completed', started_at: new Date().toISOString(), created_by: 'alice' };
   const running = { ...done, scan_id: 's2', status: 'running' };

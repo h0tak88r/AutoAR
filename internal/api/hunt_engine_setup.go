@@ -44,9 +44,7 @@ var huntModels = func() huntModelSet {
 
 const (
 	huntSetupKey      = "hunt_engine_setup"
-	huntMCPName       = "autoar"
 	huntConnMCPPrefix = "hunt-"
-	huntWorkersWanted = 3
 )
 
 // The three model profiles AutoAR keeps in the engine.
@@ -56,17 +54,15 @@ const (
 	huntProfileWorker     = "worker"
 )
 
-// huntProfileFor is the profile an engine agent runs on. The approval judge,
-// summaries and side questions have no agent of their own: the judge uses the
-// default profile (the worker's), the other two the agent they belong to.
+// huntProfileFor is the profile an engine agent is bound to, "" for none. An agent
+// without one runs on the model chosen for its hunt or chat, else on the default
+// profile, the worker's, as do the approval judge and the summaries. The Dreamer,
+// which brainstorms, takes the profile named "AutoAR brainstorm" by itself.
 func huntProfileFor(agentKey string) string {
-	switch agentKey {
-	case "goals", "planner", "mainagent":
+	if agentKey == "goals" || agentKey == "planner" {
 		return huntProfilePlanner
-	case "dreamer", "hypothesis":
-		return huntProfileBrainstorm
 	}
-	return huntProfileWorker
+	return ""
 }
 
 func huntContextK(model string) int {
@@ -84,7 +80,7 @@ type huntSetupState struct {
 	Agents   map[string]int64          `json:"agents,omitempty"`
 	MCP      map[string]huntSetMCP     `json:"mcp,omitempty"`
 	// Visible holds "<agent key>/<mcp id>" for every tool server already shown
-	// to an agent, so one an admin hides stays hidden.
+	// to that agent, so what an admin hides afterwards stays hidden.
 	Visible  map[string]bool `json:"visible,omitempty"`
 	Settings map[string]any  `json:"settings,omitempty"`
 }
@@ -154,23 +150,6 @@ func huntHash(s string) string {
 	}
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
-}
-
-// huntBrainstormPin is the profile new tasks carry. The engine has no agent for
-// brainstorming: it uses the task's own profile, which every other agent
-// overrides with the one it is bound to. 0 once the engine has such an agent.
-func huntBrainstormPin() int64 {
-	st, err := loadHuntSetup()
-	if err != nil {
-		log.Printf("[hunt-engine] brainstorming model: %v", err)
-		return 0
-	}
-	for _, k := range []string{"dreamer", "hypothesis"} {
-		if _, ok := st.Agents[k]; ok {
-			return 0
-		}
-	}
-	return st.Profiles[huntProfileBrainstorm].ID
 }
 
 type huntEngineAgent struct {
@@ -468,9 +447,13 @@ func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupSta
 		return err
 	}
 	for _, a := range agents {
-		want := st.Profiles[huntProfileFor(a.Key)].ID
-		if want == 0 {
-			continue
+		role, want := huntProfileFor(a.Key), int64(0)
+		var bind any // null takes a binding away
+		if role != "" {
+			if want = st.Profiles[role].ID; want == 0 {
+				continue
+			}
+			bind = want
 		}
 		cur := int64(0)
 		if a.ProfileID != nil {
@@ -483,7 +466,7 @@ func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupSta
 			continue // an admin's choice
 		default:
 			if err := cl.JSON(ctx, http.MethodPut, "/api/agents/"+url.PathEscape(a.Key)+"/config",
-				map[string]any{"llm_profile_id": want}, nil); err != nil {
+				map[string]any{"llm_profile_id": bind}, nil); err != nil {
 				return fmt.Errorf("%s: %w", a.Key, err)
 			}
 		}
@@ -492,12 +475,34 @@ func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupSta
 	return nil
 }
 
+// huntLinksSetting is the address the engine puts before the links in its
+// notifications and in the answers of its chat bot.
+const huntLinksSetting = "notify_public_base_url"
+
+// huntLinkBase is that address: AutoAR's own Hunt pages, or "" while AutoAR does
+// not know where it is reached. The engine refuses anything but a web address, and
+// every other setting of the same call with it.
+func huntLinkBase() string {
+	base := publicOrigin()
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
+		return ""
+	}
+	return base + huntPagePrefix
+}
+
 func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
-	want := map[string]any{"traffic_capture": true, "agent_traffic_binding": true, "workers": huntWorkersWanted,
-		// 5 requests a second per host, enforced by the engine's traffic proxy.
-		"noise_profile": "balanced",
+	// Everything else keeps the engine's own defaults.
+	want := map[string]any{
+		// The engine's own default. v7.0.0 set "balanced", which writes a page of scanning
+		// rules into the agents' prompts and answers a repeated GET from a cache. The scope
+		// guard keeps to 5 requests a second per host without it.
+		"noise_profile": "off",
 		// Findings keep their own copy of the requests that prove them.
 		"traffic_retention_days": 30}
+	if base := huntLinkBase(); base != "" {
+		want[huntLinksSetting] = base
+	}
 	var cur map[string]any
 	if err := cl.JSON(ctx, http.MethodGet, "/api/settings", nil, &cur); err != nil {
 		return err
@@ -505,6 +510,9 @@ func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 	patch := map[string]any{}
 	for k, w := range want {
 		last, known := st.Settings[k]
+		if k == huntLinksSetting && !known {
+			last, known = "", true // empty until somebody sets it: anything else is an admin's
+		}
 		switch {
 		case known && fmt.Sprint(cur[k]) != fmt.Sprint(last): // an admin's choice
 		case fmt.Sprint(cur[k]) != fmt.Sprint(w):
@@ -575,14 +583,13 @@ func (w huntWantedMCP) argsJSON() string {
 	return string(b)
 }
 
-// huntWantedServers is AutoAR's own MCP server and the ones the admin saved
-// under the hunt connectors.
-func huntWantedServers(cfg huntengine.Config) ([]huntWantedMCP, error) {
-	out := []huntWantedMCP{{name: huntMCPName, transport: "http", url: cfg.Callback + "/mcp", token: cfg.EngineToken(), enabled: true}}
+// huntWantedServers is the tool servers the admin saved under the hunt connectors.
+func huntWantedServers() ([]huntWantedMCP, error) {
 	conns, err := huntConnectors()
 	if err != nil {
 		return nil, err
 	}
+	var out []huntWantedMCP
 	for _, c := range conns {
 		if w, ok := huntConnectorMCP(c); ok {
 			out = append(out, w)
@@ -724,7 +731,7 @@ func huntSetSensitiveRules(ctx context.Context, cl *huntengine.Client, servers [
 // huntSetMCPServers leaves a sensitive server off unless its approval rules are
 // in place (gated).
 func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetupState, have []huntEngineMCP, gated bool) error {
-	want, err := huntWantedServers(cl.Config())
+	want, err := huntWantedServers()
 	if err != nil {
 		return err
 	}
@@ -799,9 +806,10 @@ func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetup
 		st.MCP[w.name] = set
 		huntShowMCP(ctx, cl, st, set.ID, fail)
 	}
-	// A connector removed in AutoAR is removed here too, unless it was changed.
+	// A connector removed in AutoAR is removed here too, unless it was changed. So is
+	// AutoAR's own server, which v7.0.0 added.
 	for name, last := range st.MCP {
-		if wanted[name] || name == huntMCPName {
+		if wanted[name] {
 			continue
 		}
 		if cur, ok := byName[name]; ok && cur.ID == last.ID && cur.address() == last.Address {
@@ -824,8 +832,8 @@ func huntCompactJSON(raw []byte) string {
 	return string(b)
 }
 
-// huntShowMCP makes a tool server visible to every agent, once per agent. The
-// engine shows a new one to nobody, and never to "auto", which only delegates.
+// huntShowMCP makes a connector visible to every agent, once per agent. The engine
+// shows a new server to nobody, and never to "auto", which only delegates.
 func huntShowMCP(ctx context.Context, cl *huntengine.Client, st *huntSetupState, id int64, fail func(string, error)) {
 	if id == 0 {
 		return
@@ -852,8 +860,8 @@ func huntShowMCP(ctx context.Context, cl *huntengine.Client, st *huntSetupState,
 // huntSetupFingerprint changes when a setting the engine depends on changes.
 func huntSetupFingerprint(cfg huntengine.Config) string {
 	m := huntModels()
-	servers, _ := huntWantedServers(cfg)
-	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback}
+	servers, _ := huntWantedServers()
+	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback, huntLinkBase()}
 	for _, s := range servers {
 		parts = append(parts, s.name, s.transport, s.url, s.command, s.argsJSON(), s.secretHash(), strconv.FormatBool(s.enabled), strconv.FormatBool(s.sensitive))
 	}

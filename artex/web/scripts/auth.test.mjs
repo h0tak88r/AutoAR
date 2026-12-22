@@ -26,7 +26,8 @@ function browser(respond, env = {}) {
   const storage = new Map([[TOKEN_KEY, "synthetic-session"]]);
   // framed: AutoAR's page is the top window.
   const top = { location: { href: "/hunts/tasks" } };
-  const window = { location: { href: "/hunt/tasks" }, top };
+  const window = { location: { href: "/hunt/tasks" }, top, dispatchEvent: (e) => events.push(e.type) };
+  const events = [];
   const downloads = [];
   const revokedObjectURLs = [];
   const document = {
@@ -62,6 +63,7 @@ function browser(respond, env = {}) {
         FormData,
         URLSearchParams,
         AbortSignal,
+        Event,
         URL: class extends URL {
           static createObjectURL() {
             return "blob:fixture";
@@ -116,6 +118,7 @@ function browser(respond, env = {}) {
     window,
     document,
     requests,
+    events,
     downloads,
     revokedObjectURLs,
   };
@@ -161,6 +164,19 @@ test("HAR export keeps the active company and other traffic filters", async () =
   }
 });
 
+test("the browser extension comes from the engine and its token from AutoAR", async () => {
+  const b = browser((url) => ({ status: 200, body: url.endsWith("/token") ? '{"token":"synthetic-30-days"}' : "zip" }));
+  await b.api.downloadTrafficExtension();
+  assert.equal(b.requests[0].url, "/hunt/api/traffic/extension");
+  assert.equal(b.downloads[0].download, "artex-extension.zip");
+  assert.equal(b.downloads[0].clicked, true);
+
+  assert.equal((await b.api.signInToken()).token, "synthetic-30-days");
+  assert.equal(b.requests[1].url, "/api/auth/token");
+  assert.equal(b.requests[1].init.method, "POST");
+  assert.equal(b.requests[1].init.headers.Authorization, "Bearer synthetic-session");
+});
+
 test("apiFetch sends the bearer token and keeps the caller's headers", async () => {
   const b = browser(() => ({ status: 200, body: "{}" }));
   const r = await b.apiFetch("/intercept/tool-config", {
@@ -192,11 +208,19 @@ test("AutoAR's own API is called without the /hunt prefix, with the same token",
   assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
 
   const c = browser(() => ({ status: 201, body: '{"id":3,"path":"/function/tasks/detail/?id=3"}' }));
-  const created = await c.api.createHuntTask({ name: "", goal: "g", platform: "h1", handle: "acme", targets: [] });
+  const created = await c.api.createTask({ goal: "g", turbo: true }, { platform: "h1", handle: "acme", targets: [] });
   assert.equal(created.path, "/function/tasks/detail/?id=3");
   assert.equal(c.requests[0].url, "/api/hunt/engine/tasks");
   assert.equal(c.requests[0].init.method, "POST");
-  assert.equal(JSON.parse(c.requests[0].init.body).handle, "acme");
+  const sent = JSON.parse(c.requests[0].init.body);
+  assert.deepEqual([sent.handle, sent.goal, sent.turbo], ["acme", "g", true]);
+  assert.deepEqual(c.events, ["artex:target-gate-posture-refresh"]);
+
+  // Without a program the form goes to ARTEX itself.
+  const d = browser(() => ({ status: 201, body: '{"id":4}' }));
+  await d.api.createTask({ goal: "g" });
+  assert.equal(d.requests[0].url, "/hunt/api/tasks");
+  assert.equal("handle" in JSON.parse(d.requests[0].init.body), false);
 });
 
 // http() and every API call that used to call fetch itself.
@@ -208,6 +232,7 @@ const callers = {
   downloadFindingTrafficBody: (b) => b.api.downloadFindingTrafficBody("1", "2", "request"),
   trafficBlob: (b) => b.api.trafficBlob("abc"),
   trafficExportHAR: (b) => b.api.trafficExportHAR(),
+  downloadTrafficExtension: (b) => b.api.downloadTrafficExtension(),
   report: (b) => b.api.report(),
   chatUpload: (b) => b.api.chatUpload("task", "1", []),
   uploadSkill: (b) => b.api.uploadSkill({ name: "s.zip" }),
@@ -215,7 +240,7 @@ const callers = {
   interceptGetToolConfig: (b) => b.api.interceptGetToolConfig(),
   interceptSetToolConfig: (b) => b.api.interceptSetToolConfig([]),
   huntProgram: (b) => b.api.huntProgram("h1", "acme"),
-  createHuntTask: (b) => b.api.createHuntTask({}),
+  "createTask for a huntProgram": (b) => b.api.createTask({}, {}),
 };
 
 for (const [name, call] of Object.entries(callers)) {
@@ -224,9 +249,7 @@ for (const [name, call] of Object.entries(callers)) {
     await assert.rejects(call(b), /^Error: Unauthorized$/);
     assert.equal(b.requests.length, 1);
     assert.ok(
-      b.requests[0].url.startsWith(
-        name.includes("untProgram") || name.includes("untTask") ? "/api/hunt/engine/" : "/hunt/api/",
-      ),
+      b.requests[0].url.startsWith(name.includes("huntProgram") ? "/api/hunt/engine/" : "/hunt/api/"),
       b.requests[0].url,
     );
     assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");

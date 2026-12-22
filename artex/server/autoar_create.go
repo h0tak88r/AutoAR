@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -31,6 +32,22 @@ type taskScopeReq struct {
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason"`
+}
+
+// brainstorm switches the Dreamer on for a new task, however it was made. ARTEX leaves
+// that to the task's page. The engine bounds it: one short model call every 5 minutes
+// while there is new activity, at most 48 a day.
+func (s *Server) brainstorm(t *Task) {
+	if s.autoar == nil {
+		return
+	}
+	id, err := parseTaskID(t.ID)
+	if err == nil {
+		err = s.m.PG().SetDreamerEnabled(context.Background(), id, true)
+	}
+	if err != nil {
+		log.Printf("[dreamer] task #%s runs without it: %v", t.ID, err)
+	}
 }
 
 // prepareTask stores in for t, which has not started yet. When an entry is refused

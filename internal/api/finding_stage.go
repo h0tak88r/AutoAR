@@ -23,7 +23,9 @@ type stageMutation struct {
 }
 
 var settableStages = map[string]stageMutation{
-	"not_reviewed":   {status: "discovered", verdict: "", setVerdict: true},
+	// The verdict keeps it there: without one, the label a review or a hunt gave
+	// would come straight back.
+	"not_reviewed":   {status: "discovered", verdict: "not_reviewed", setVerdict: true},
 	"reportable":     {status: "validated", verdict: "", setVerdict: true},
 	"reported":       {status: "submitted"},
 	"not_reportable": {status: "rejected", verdict: "false_positive", setVerdict: true},
@@ -44,12 +46,20 @@ func applyFindingStage(id int64, stage string) (*db.Finding, []string, error) {
 		return nil, nil, fmt.Errorf("finding not found")
 	}
 	var warns []string
-	if err := db.UpdateFindingStatus(id, m.status, "", ""); err != nil {
-		warns = append(warns, "status: "+err.Error())
+	refused := db.UpdateFindingStatus(id, m.status, "", "")
+	if refused != nil {
+		warns = append(warns, "status: "+refused.Error())
 	}
 	if m.setVerdict {
 		if err := db.SetFindingVerdict(f, m.verdict); err != nil {
 			warns = append(warns, "verdict: "+err.Error())
+		}
+	}
+	// Refused, it may still have the label asked for: the one its review gave.
+	// If not, it keeps the verdict it had, and with it the label it had.
+	if refused != nil && m.setVerdict && f.AI != nil {
+		if refs, err := db.FindingRefs([]int64{id}); err == nil && refs[id].Stage != stage {
+			_ = db.SetFindingVerdict(f, f.AI.HumanVerdict)
 		}
 	}
 	out, _ := db.GetFinding(id)

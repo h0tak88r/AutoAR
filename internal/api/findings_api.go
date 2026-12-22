@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,17 +17,17 @@ import (
 // Findings pipeline endpoints + the weekly bounty digest.
 
 // apiListFindings (GET /api/findings) — the merged Findings list: every
-// finding with its AI review joined. Filters: status, platform, program
+// finding with its verdict joined. Filters: status, platform, program
 // (handle, or "__none__"), report (1 = has a link, 0 = none), closed (0 =
 // leave out rejected / dup / wontfix unless status asks), ai, severity,
 // module, scan_id, target (one hunted domain and everything under it), q,
-// min_age_hours; facets=1 adds per-label/status/program/target counts.
+// min_age_hours; facets=1 adds the counts per label and per program.
 func apiListFindings(c *gin.Context) {
 	_ = db.Init()
 	q := func(k string) string { return strings.TrimSpace(c.Query(k)) }
 	f := db.FindingFilter{Status: q("status"), Platform: q("platform"), AI: q("ai"), Stage: q("stage"), Severity: q("severity"),
 		Module: q("module"), ScanID: q("scan_id"), Target: q("target"), Q: q("q"), FKey: q("fkey"), Program: q("program"), Report: q("report"),
-		HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
+		Sort: q("sort"), HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
 	if q("remind") == "due" {
 		f.RemindDueBefore = time.Now().UTC().Unix()
 	}
@@ -44,7 +43,8 @@ func apiListFindings(c *gin.Context) {
 	rows, total, err := db.ListFindings(f)
 	if err != nil {
 		code := http.StatusInternalServerError
-		if strings.HasPrefix(err.Error(), "unknown AI filter") || strings.HasPrefix(err.Error(), "unknown stage filter") {
+		if strings.HasPrefix(err.Error(), "unknown AI filter") || strings.HasPrefix(err.Error(), "unknown stage filter") ||
+			strings.HasPrefix(err.Error(), "unknown sort") {
 			code = http.StatusBadRequest
 		}
 		c.JSON(code, gin.H{"error": err.Error()})
@@ -53,63 +53,22 @@ func apiListFindings(c *gin.Context) {
 	if rows == nil {
 		rows = []*db.Finding{}
 	}
-	attachValidations(rows...)
 	attachProgramURLs(rows...)
-	attachCommentCounts(rows...)
 	attachCollabs(rows...)
 	resp := gin.H{"findings": rows, "total": total}
 	if c.Query("facets") == "1" {
 		hideClosed := f.HideClosed && f.Status == ""
-		// Cached against the findings change counter — the page asks for this
-		// on every 15s refresh and it is the most expensive thing the endpoint
-		// does. See findings_facets_cache.go.
+		// Cached against the findings change counter: the page asks for this
+		// with every list. See findings_facets_cache.go.
 		if facets, ok := cachedFindingFacetsView(f.ScanID, hideClosed, f.ExcludePrivate); ok {
 			resp["facets"] = facets
 		}
-		// For the Collabs chip: how many findings are shared with someone.
+		// For the Collabs tab: how many findings are shared with someone.
 		if n, err := db.CollabFindingCount(f.ExcludePrivate); err == nil {
 			resp["collabs"] = n
 		}
 	}
 	c.JSON(http.StatusOK, resp)
-}
-
-// attachTargetFacets fills facets.Targets — the hunted domains that have
-// findings, each host folded to its root domain (eTLD+1) so one entry covers a
-// target and all of its subdomains. A host that is not a domain (an IP, or a
-// name with no public suffix) counts under itself. Most findings first, at
-// most 300, matching the programs facet.
-func attachTargetFacets(fc *db.FindingFacets, scanID string, hideClosed bool) {
-	attachTargetFacetsView(fc, scanID, hideClosed, false)
-}
-
-func attachTargetFacetsView(fc *db.FindingFacets, scanID string, hideClosed, excludePrivate bool) {
-	hosts, err := db.FindingHostCountsView(scanID, hideClosed, excludePrivate)
-	if err != nil || len(hosts) == 0 {
-		return
-	}
-	byRoot := make(map[string]int, len(hosts))
-	for h, n := range hosts {
-		root, _, ok := utils.ParseSubdomainAndRoot(h)
-		if !ok || root == "" {
-			root = h
-		}
-		byRoot[root] += n
-	}
-	out := make([]db.TargetFacet, 0, len(byRoot))
-	for t, n := range byRoot {
-		out = append(out, db.TargetFacet{Target: t, Count: n})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Target < out[j].Target
-	})
-	if len(out) > 300 {
-		out = out[:300]
-	}
-	fc.Targets = out
 }
 
 func apiCreateFinding(c *gin.Context) {

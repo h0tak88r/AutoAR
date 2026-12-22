@@ -69,21 +69,15 @@ func TestMCPProtocol(t *testing.T) {
 		t.Errorf("serverInfo wrong: %v", res["serverInfo"])
 	}
 
-	// tools/list — the only submission-shaped tool allowed is submit_finding,
-	// and it must be admin-only and gated (classified in mcpAdminOnlyTools, never
-	// on the member allowlist; it refuses to file without confirm=true). Any
-	// OTHER submit/send_report/publish-named tool is still forbidden.
+	// tools/list — no tool files a report on a platform: a person submits.
 	_, out = mcpCall(t, r, tok, "tools/list", map[string]any{}, 2)
 	tools := out["result"].(map[string]any)["tools"].([]any)
 	if len(tools) < 10 {
 		t.Errorf("tools/list returned %d tools", len(tools))
 	}
-	if _, ok := mcpAdminOnlyTools["submit_finding"]; !ok || mcpMemberTools["submit_finding"] {
-		t.Errorf("submit_finding must be classified admin-only and kept off the member allowlist")
-	}
 	for _, tl := range tools {
 		name := tl.(map[string]any)["name"].(string)
-		if containsSubmit(name) && name != "submit_finding" {
+		if containsSubmit(name) {
 			t.Errorf("tool %q violates the no-submission rule", name)
 		}
 		// Strict clients (Claude Code) drop the whole list on one bad schema:
@@ -164,6 +158,10 @@ func TestMCPFindingsTools(t *testing.T) {
 	if res["isError"] == true || text == "" {
 		t.Fatalf("create_finding failed: %v", res)
 	}
+	var id float64
+	if _, err := fmt.Sscanf(text, "created finding #%g", &id); err != nil {
+		t.Fatalf("create_finding names no finding: %q", text)
+	}
 
 	// list_findings sees it
 	_, out = mcpCall(t, r, tok, "tools/call", map[string]any{
@@ -177,7 +175,7 @@ func TestMCPFindingsTools(t *testing.T) {
 	// update to validated
 	_, out = mcpCall(t, r, tok, "tools/call", map[string]any{
 		"name":      "update_finding_status",
-		"arguments": map[string]any{"id": float64(1), "status": "validated"},
+		"arguments": map[string]any{"id": id, "status": "validated"},
 	}, 3)
 	if out["result"].(map[string]any)["isError"] == true {
 		t.Errorf("update failed: %v", out["result"])
@@ -403,17 +401,16 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + captcha_bypass_test (CAPTCHA enforcement tester)
 	// + bulk_scan (per-platform docker sweep)
 	// + apk_recon (static APK recon)
-	// + submit_finding (gated one-click submission)
 	// + waf_bypass (WAF-bypass PoC helper)
 	// + rescan_digest_status (continuous re-scan + digest)
 	// + provision_accounts (gated+capped live test-account provisioning)
-	// + hunt_runs (autonomous Hunt Runs + operator take-over resume)
+	// + hunt_runs (hunts)
 	// + captcha_solve (auto-solve CAPTCHAs via third-party service)
 	// + stealth_profile (browser-like HTTP client profiles)
-	// + dual_graph (asset map + exploration graph) = 60.
+	// + graph (asset map) = 59.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 60 {
-		t.Errorf("advertised tools = %d, want 60", len(mcpTools))
+	if len(mcpTools) != 59 {
+		t.Errorf("advertised tools = %d, want 59", len(mcpTools))
 	}
 }
 

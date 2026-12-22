@@ -27,7 +27,7 @@ export type TaskCoverage = {
   tested: number;
   pct: number | null;
   by_type: { type: string; total: number; tested: number }[];
-  gaps?: { kind: string; surface?: string; risk_area: string }[];
+  gaps?: { kind: string; surface?: string; risk_area: string; vector?: string }[];
   completeness?: { complete: boolean; state: string; caveat: string };
   frontier?: CoverageFrontierReport;
 };

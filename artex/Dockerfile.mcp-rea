@@ -6,34 +6,86 @@ COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY cmd/artex-mcp-bridge/ ./cmd/artex-mcp-bridge/
+COPY landlock/ ./landlock/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
+COPY cmd/artex-adb-broker/ ./cmd/artex-adb-broker/
+COPY cmd/artex-adb/ ./cmd/artex-adb/
 ARG TARGETOS=linux
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-mcp-bridge ./cmd/artex-mcp-bridge \
-    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-exec-wrap ./cmd/artex-exec-wrap
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-adb-broker ./cmd/artex-adb-broker \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/adb ./cmd/artex-adb
 
 FROM eclipse-temurin:21-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf AS java
 
 FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS runtime
+ARG TARGETARCH
+# Keep these version/checksum values in sync with Dockerfile.worker; the
+# Dockerfile pin test checks both images carry the same platform-tools release.
+ARG ANDROID_PLATFORM_TOOLS_VERSION=37.0.3
+ARG ANDROID_PLATFORM_TOOLS_SHA256=214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 exec && useradd -u 10001 -g 10001 -d /home/exec -m exec \
     && mkdir /workspace && chown 10001:10001 /workspace \
     && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+# Pinned platform-tools adb client, used by the REA container's adb shim. Google
+# publishes Linux platform-tools only for amd64; the shim reports it if missing.
+RUN set -eux; \
+    mkdir -p /usr/local/lib/artex-adb; \
+    if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+        "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
+        -o /tmp/platform-tools.zip; \
+      echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+      python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
+      install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
+      rm -rf /tmp/platform-tools.zip /tmp/pt; \
+    fi
 COPY --from=build /out/ /usr/local/bin/
 USER 10001:10001
 WORKDIR /workspace
 
 FROM runtime AS rea
+ARG TARGETARCH
+# Keep FRIDA_VERSION in sync with sandbox/rea/package-lock.json and
+# Dockerfile.worker; the Dockerfile pin test checks all three match.
+ARG FRIDA_VERSION=17.23.2
+ARG FRIDA_NAPI_SHA256_AMD64=9fa8f668ce91eb03713e8564de4f8fbde232233ee91d729c16773fde11dbae95
+ARG FRIDA_NAPI_SHA256_ARM64=11083f016a429e87506cd68166bd1445da8febd506a24edf3f6c4a9a7a3ea9fe
 USER root
 COPY --from=java /opt/java/openjdk /opt/java/openjdk
 WORKDIR /opt/rea
 COPY sandbox/rea/package.json sandbox/rea/package-lock.json ./
 # npm ci verifies the entire locked dependency graph; no lifecycle scripts run.
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
-    && curl -fL --retry 3 https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar -o /opt/rea/jadx.jar \
-    && echo '6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75  /opt/rea/jadx.jar' | sha256sum -c - \
-    && npm cache clean --force
+# Because --ignore-scripts skips frida's prebuild-install hook, fetch and verify
+# frida's pinned N-API prebuilt native binding explicitly by SHA-256 instead of
+# running arbitrary npm lifecycle scripts.
+RUN set -eux; \
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund; \
+    got_frida="$(node -p "require('/opt/rea/node_modules/frida/package.json').version")"; \
+    if [ "${got_frida}" != "${FRIDA_VERSION}" ]; then \
+      echo "frida version mismatch: package-lock installed ${got_frida}, ARG FRIDA_VERSION=${FRIDA_VERSION}" >&2; \
+      exit 1; \
+    fi; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) FRIDA_ARCH=x64; FRIDA_SUM="${FRIDA_NAPI_SHA256_AMD64}" ;; \
+      arm64) FRIDA_ARCH=arm64; FRIDA_SUM="${FRIDA_NAPI_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    asset="frida-v${FRIDA_VERSION}-napi-v8-linux-${FRIDA_ARCH}.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/${asset}" \
+      -o "/tmp/${asset}"; \
+    echo "${FRIDA_SUM}  /tmp/${asset}" | sha256sum -c -; \
+    tar -xzf "/tmp/${asset}" -C /opt/rea/node_modules/frida build/frida_binding.node; \
+    rm -f "/tmp/${asset}"; \
+    test -f /opt/rea/node_modules/frida/build/frida_binding.node; \
+    node -e "const frida = require('/opt/rea/node_modules/frida'); if (typeof frida.enumerateDevices !== 'function') process.exit(1);"; \
+    curl -fL --retry 3 https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar -o /opt/rea/jadx.jar; \
+    echo '6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75  /opt/rea/jadx.jar' | sha256sum -c -; \
+    npm cache clean --force
 RUN printf '%s\n' '#!/bin/sh' 'set -eu' 'mkdir -p /workspace/.rea-cache /workspace/.rea-tmp' 'exec /opt/rea/node_modules/.bin/rea "$@"' > /usr/local/bin/rea-task \
     && chmod 755 /usr/local/bin/rea-task \
     && apt-get update && apt-get install -y --no-install-recommends procps \

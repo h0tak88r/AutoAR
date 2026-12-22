@@ -88,6 +88,57 @@ spec:
         - protocol: TCP
           port: 5432
 {{- end }}
+{{- if .Values.jepa.enabled }}
+---
+# Only the panel reaches the world model sidecar; the sidecar reaches nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-jepa
+  labels:
+    {{- include "artex.labels" (list . "jepa") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "jepa") | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8790
+{{- if include "artex.jepaWeights" . }}
+---
+# The Job that downloads jepa.weights: cluster DNS, then TCP 443 on public
+# addresses only. Its address blocks are not the panel's below: they also
+# except every private, shared, loopback and reserved range with its NAT64
+# form, the unique local IPv6 addresses and the local-use NAT64 prefix,
+# besides the metadata endpoints and the cluster and API server addresses.
+# Nothing reaches it. It selects the pods of that Job only: the sidecar's
+# policy above still gives the sidecar no egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}-jepa-fetch
+  labels:
+    {{- include "artex.labels" (list . "jepa-fetch") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "artex.selector" (list . "jepa-fetch") | nindent 6 }}
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    {{- include "artex.dnsEgress" . | nindent 4 }}
+    - ports:
+        - protocol: TCP
+          port: 443
+      to:
+        {{- include "artex.jepaFetchBlocks" . | nindent 8 }}
+{{- end }}
+{{- end }}
 ---
 # The panel UI is open to panelIngressFrom (any source when empty), the
 # recording proxy only to recordingProxyFrom. Egress: cluster DNS, the database,
@@ -139,23 +190,19 @@ spec:
       ports:
         - protocol: TCP
           port: 8789
+    {{- if .Values.jepa.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "jepa") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8790
+    {{- end }}
     {{- with .Values.networkPolicy.panelEgressTo }}
     - to:
         {{- toYaml . | nindent 8 }}
     {{- end }}
-    {{- /* No IPv4-mapped except under ::/0: the API server rejects it, and
-           mapped addresses leave the pod as IPv4, where the first block applies. */}}
-    {{- $v4 := list "169.254.0.0/16" "100.100.100.200/32" "168.63.129.16/32" }}
-    {{- $v6 := list "fe80::/10" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" }}
-    {{- range splitList "," (include "artex.clusterCIDRs" .) }}
-    {{- if contains ":" . }}{{ $v6 = append $v6 . }}{{ else }}{{ $v4 = append $v4 . }}{{ end }}
-    {{- end }}
-    {{- range $v4 }}{{ $v6 = append $v6 (include "artex.nat64" .) }}{{ end }}
     - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except: {{ toJson (uniq $v4) }}
-        - ipBlock:
-            cidr: ::/0
-            except: {{ toJson (uniq $v6) }}
+        {{- include "artex.publicBlocks" . | nindent 8 }}
 {{- end }}

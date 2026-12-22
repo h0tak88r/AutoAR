@@ -50,27 +50,14 @@ type ToolFunc func(caller Caller, name string, args map[string]any) string
 // Caller is who started a turn. An admin's agent has the full tool menu; a
 // member's agent has the platform tools a member may use and no shell or
 // workspace files: the shell runs inside the server container, where scan
-// output and other users' processes are readable. The validation agent
-// (Validator) has the member platform tools plus the sandboxed shell.
+// output and other users' processes are readable.
 type Caller struct {
 	Role string // "admin" or "member"; anything else counts as member
 	User string
-	// Shell gives a non-admin caller the sandboxed shell and workspace files
-	// (the validation agent: it must replay requests with curl) while its
-	// platform tools stay the member set.
-	Shell bool
 }
 
 // Admin is the caller for admin turns and internal runs.
 var Admin = Caller{Role: "admin"}
-
-// Validator is the finding-validation agent, which members start too: the
-// member platform tools (no settings, keys, credentials or money) plus the
-// sandboxed shell (no inherited environment, runs as nobody).
-var Validator = Caller{Role: "member", User: "validator", Shell: true}
-
-// hasShell reports whether the caller may use the shell and workspace files.
-func (c Caller) hasShell() bool { return c.IsAdmin() || c.Shell }
 
 // IsAdmin reports whether the caller has the full tool menu.
 func (c Caller) IsAdmin() bool { return c.Role == "admin" }
@@ -78,8 +65,7 @@ func (c Caller) IsAdmin() bool { return c.Role == "admin" }
 // memberBlockedTools are agent tools a member's turn may not use. MCP passthrough
 // (mcp_list / mcp_call) sits in the same trust tier as the shell: an admin can
 // enable a server that exposes money / credentials / submit tools, so a plain
-// member chat must not reach it. Shell-capable callers (admin, and the hunt
-// worker which runs with Shell) bypass this set via hasShell(), so they keep MCP.
+// member chat must not reach it.
 var memberBlockedTools = map[string]bool{"bash": true, "read_file": true, "write_file": true, "mcp_list": true, "mcp_call": true}
 
 // Session is one agent conversation with its scratch workspace. Its fields
@@ -121,7 +107,7 @@ type LogEntry struct {
 }
 
 var (
-	sessionsMu sync.Mutex // guards sessions: chats, validations and hunt workers share it
+	sessionsMu sync.Mutex // guards sessions: chats and RunTask share it
 	sessions   = map[string]*Session{}
 	toolFn     ToolFunc
 )
@@ -357,7 +343,7 @@ var agentTools = []brain.ToolDef{
 
 // toolsFor is the tool menu declared to the model for a caller.
 func toolsFor(caller Caller) []brain.ToolDef {
-	if caller.hasShell() {
+	if caller.IsAdmin() {
 		return agentTools
 	}
 	out := make([]brain.ToolDef, 0, len(agentTools))
@@ -525,7 +511,7 @@ func run(ctx context.Context, sessionID, system, userMsg string, maxIter int, fe
 		return "", log, err
 	}
 	// Out of steps: one last tool-less call so the gathered work becomes an
-	// answer (for validation, its verdict object) instead of being discarded.
+	// answer instead of being discarded.
 	s.push("user", capFinalNudge)
 	if reply, err := chatReply(ctx, system, []brain.Message{{Role: "user", Content: msgs(s.Messages)}},
 		brain.Options{JSON: true, MaxTokens: 8192, Timeout: 4 * time.Minute, Feature: feature}); err == nil {
@@ -552,7 +538,7 @@ func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool st
 		}
 	}
 	str := func(k string) string { v, _ := args[k].(string); return v }
-	if !caller.hasShell() && memberBlockedTools[tool] {
+	if !caller.IsAdmin() && memberBlockedTools[tool] {
 		return "error: " + tool + " is not available in a member's chat (no shell or workspace files); use the platform tools"
 	}
 	switch tool {
@@ -569,7 +555,6 @@ func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool st
 		name := str("tool")
 		pargs, _ := args["args"].(map[string]any)
 		out := toolFn(caller, name, pargs)
-		NotePlatformCall(ctx, name, pargs, out)
 		return out
 	case "discord":
 		msg := str("message")

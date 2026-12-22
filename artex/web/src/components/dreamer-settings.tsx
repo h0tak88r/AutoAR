@@ -64,12 +64,12 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         setStored(value);
         if (!change || conflict) setEnabled(value.enabled);
         if (conflict) {
-          setError(t("Brainstormer settings changed elsewhere. Review the current setting before saving again."));
+          setError(t("Dreamer settings changed elsewhere. Review the current setting before saving again."));
         } else if (change && value.enabled !== change.enabled) {
-          setError(t("Could not save Brainstormer settings. Your change is still here."));
+          setError(t("Could not save Dreamer settings. Your change is still here."));
         }
       } catch {
-        if (!signal.aborted) setError(t("Could not load Brainstormer settings. Reload to retry."));
+        if (!signal.aborted) setError(t("Could not load Dreamer settings. Reload to retry."));
       } finally {
         if (!signal.aborted) setPending(null);
       }
@@ -86,24 +86,22 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
   return (
     <Card data-testid="dreamer-settings">
       <CardHeader>
-        <CardTitle>Brainstormer</CardTitle>
+        <CardTitle>Dreamer</CardTitle>
         <CardDescription id="dreamer-effects" className="space-y-1">
           <p>
             {t(
-              "When you enable Brainstormer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.",
+              "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.",
             )}
           </p>
           <p>
-            {t(
-              "Turning Brainstormer off and saving stops new additions. Existing candidates, facts and intents remain.",
-            )}
+            {t("Turning Dreamer off and saving stops new additions. Existing candidates, facts and intents remain.")}
           </p>
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex items-center justify-between gap-4">
           <label htmlFor="dreamer-enabled" className="font-medium text-sm">
-            {t("Enable Brainstormer for this hunt")}
+            {t("Enable Dreamer for this hunt")}
           </label>
           <Switch
             id="dreamer-enabled"
@@ -115,7 +113,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         </div>
         <p className="text-sm text-muted-foreground">
           {t(
-            "Off by default. Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.",
+            "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.",
           )}
         </p>
         {stored && (
@@ -123,7 +121,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
             <p>{stored.enabled ? t("Enabled") : t("Disabled")}</p>
             <p>{t("Attempts today: {count}", { count: stored.passes_today ?? 0 })}</p>
             <p>
-              {t("Brainstormer tokens: {input} input / {output} output", {
+              {t("Dreamer tokens: {input} input / {output} output", {
                 input: (stored.input_tokens ?? 0).toLocaleString(intlLocale),
                 output: (stored.output_tokens ?? 0).toLocaleString(intlLocale),
               })}
@@ -136,7 +134,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
             {stored.last_error && (
               <p>
                 {stored.last_error === "model_unavailable"
-                  ? t("Configure an available LLM profile to run Brainstormer.")
+                  ? t("Configure an available LLM profile to run Dreamer.")
                   : t("The last attempt did not complete. It will retry within the normal limits.")}
               </p>
             )}
@@ -155,7 +153,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
             {t("Reload")}
           </Button>
           <Link prefetch={false} className="text-sm underline" href={`/function/tasks/detail/?id=${id}&tab=broadcast`}>
-            {t("View Brainstormer candidates")}
+            {t("View Dreamer candidates")}
           </Link>
         </div>
       </CardContent>

@@ -31,15 +31,7 @@ const (
 	huntEvidenceMax     = 20000
 	huntReportMax       = 30000
 	huntFindingNotesTop = "Found by AutoAR Hunt"
-
-	// huntReportWait is how long a new finding waits for its report. The report
-	// writer also decides whether it is worth showing at all.
-	huntReportWait = 30 * time.Minute
-
-	huntLeadPrefix     = "Lead: " // starts the engine's note on a finding whose proof is not complete
-	huntRejectPrefix   = "Not reported: "
-	huntDuplicateStart = "Duplicate: "
-	huntReviewProvider = "autoar-hunt"
+	huntReviewProvider  = "autoar-hunt"
 
 	// huntEvidenceWait is how long a finding waits for a captured request the
 	// engine cannot read, before it is copied without it.
@@ -74,21 +66,9 @@ func (f huntFinding) id() int64 {
 	return n
 }
 
-// confirmed: the engine reproduced it, or a person confirmed it there.
+// confirmed: the engine checked its proof, or a person confirmed it there.
 func (f huntFinding) confirmed() bool {
-	return !f.dismissed() && !f.lead() && (f.Verification == "verified" || f.Status == "confirmed")
-}
-
-// lead: something real was seen, but the proof or the impact is not complete.
-func (f huntFinding) lead() bool {
-	return f.Status != "confirmed" && f.Verification != "verified" && strings.HasPrefix(f.VerifyNote, huntLeadPrefix)
-}
-
-// waitsForReport: a new finding is copied when its report is written, or without
-// one when that takes too long.
-func (f huntFinding) waitsForReport(now time.Time) bool {
-	at, err := time.Parse(time.RFC3339, f.Created)
-	return err == nil && f.ReportHash == "" && !f.confirmed() && now.Sub(at).Abs() < huntReportWait
+	return !f.dismissed() && (f.Verification == "verified" || f.Status == "confirmed")
 }
 
 func (f huntFinding) dismissed() bool {
@@ -96,7 +76,7 @@ func (f huntFinding) dismissed() bool {
 	case "false_positive", "duplicate", "ignored", "fixed", "risk_accepted":
 		return true
 	case "confirmed":
-		return false // a person's word counts more than the report writer's
+		return false // a person's word counts more than the engine's check
 	}
 	return f.Verification == "false_positive"
 }
@@ -118,11 +98,13 @@ func (f huntFinding) rank() int {
 	return huntRankOpen
 }
 
-// closedReason says in plain words why the hunt does not report a finding.
+// closedReason says in plain words why a finding is closed in the hunt.
 func (f huntFinding) closedReason() string {
 	switch f.Status {
 	case "false_positive":
 		return "Marked as a false positive in the hunt."
+	case "duplicate":
+		return "Marked as a duplicate in the hunt."
 	case "ignored":
 		return "Marked as ignored in the hunt."
 	case "risk_accepted":
@@ -130,47 +112,18 @@ func (f huntFinding) closedReason() string {
 	case "fixed":
 		return "The hunt found it fixed."
 	}
-	note := strings.TrimSpace(f.VerifyNote)
-	if m := huntDuplicateOf.FindStringSubmatch(note); m != nil {
-		of := "hunt finding " + m[1]
-		if id := f.keptCopy(); id > 0 {
-			of = "finding #" + strconv.FormatInt(id, 10)
-		}
-		return strings.TrimSpace("The same bug as " + of + ". " + m[2])
-	}
-	if f.Status == "duplicate" {
-		return "Marked as a duplicate in the hunt."
-	}
-	return firstNonEmptyStr(strings.TrimPrefix(note, huntRejectPrefix), "The hunt found that it is not a bug.")
-}
-
-var huntDuplicateOf = regexp.MustCompile(`(?s)^` + huntDuplicateStart + `of finding ([0-9]+)\.?\s*(.*)$`)
-
-// keptCopy is the AutoAR finding of the one f is a duplicate of. 0 while it has
-// none, or is only a comment on the entry of f itself.
-func (f huntFinding) keptCopy() int64 {
-	m := huntDuplicateOf.FindStringSubmatch(strings.TrimSpace(f.VerifyNote))
-	if m == nil {
-		return 0
-	}
-	n, _ := strconv.ParseInt(m[1], 10, 64)
-	id, err := db.HuntEngineFindingCopy(n)
-	if err != nil {
-		return 0
-	}
-	if own, err := db.HuntEngineFindingCopy(f.id()); err != nil || own == id {
-		return 0
-	}
-	return id
+	return firstNonEmptyStr(strings.TrimSpace(f.VerifyNote), "The hunt found that it is not a bug.")
 }
 
 // state is what the sync copies; a new value means there is something to update.
 func (f huntFinding) state() string {
-	parts := []string{f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}
-	if id := f.keptCopy(); id > 0 { // the reason names it
-		parts = append(parts, strconv.FormatInt(id, 10))
-	}
-	return huntHash(strings.Join(parts, "\x00"))
+	return huntHash(strings.Join([]string{f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}, "\x00"))
+}
+
+// getHuntFinding reads what the engine has at path below its findings. It asks as a
+// member: every member reads the copy, so the engine hides what is not for them.
+func getHuntFinding(ctx context.Context, cl *huntengine.Client, path string, out any) error {
+	return cl.JSONAs(ctx, "autoar", huntengine.RoleMember, http.MethodGet, "/api/exploration/findings"+path, nil, out)
 }
 
 // syncHuntFindings copies new and changed findings. One finding that fails does
@@ -190,7 +143,7 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 			Items []huntFinding `json:"items"`
 			Total int           `json:"total"`
 		}
-		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/exploration/findings?page=%d&limit=%d", page, huntFindingPage), nil, &out); err != nil {
+		if err := getHuntFinding(ctx, cl, fmt.Sprintf("?page=%d&limit=%d", page, huntFindingPage), &out); err != nil {
 			return err
 		}
 		// The closed ones first: the finding that took the place of one must not
@@ -240,9 +193,6 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	if m.FindingID > 0 {
 		return updateHuntFinding(ctx, cl, f, m, hide)
 	}
-	if !f.dismissed() && f.waitsForReport(time.Now()) {
-		return nil // looked at again on the next round
-	}
 	if err := loadHuntReport(ctx, cl, &f); err != nil {
 		return err
 	}
@@ -262,7 +212,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	}
 	isNew := id == 0
 	if id == 0 {
-		if id, err = existingHuntFinding(rec, f.rank()); err != nil {
+		if id, err = existingHuntFinding(f.TaskID, rec, f.rank()); err != nil {
 			return err
 		}
 		if id > 0 {
@@ -315,7 +265,7 @@ func huntAgainText(f huntFinding, rec *db.Finding, hide *strings.Replacer) strin
 	f.VerifyNote = hide.Replace(f.VerifyNote)
 	s := "Found again by a hunt: " + rec.Title
 	if f.dismissed() {
-		s += "\nNot reported this time either: " + clipRunes(redactHuntText(f.closedReason()), 600)
+		s += "\n" + clipRunes(redactHuntText(f.closedReason()), 600)
 	}
 	return s + "\nOpen in AutoAR Hunt: " + huntFindingLink(f)
 }
@@ -442,8 +392,9 @@ func huntEntryRank(f *db.Finding) int {
 	return huntRankProven
 }
 
-// huntHiddenBehind reports whether a finding that is only a comment on another
-// one got further than that one: the hunt closed the other, or proved this one.
+// huntHiddenBehind reports whether a finding that is only a comment on another one
+// needs an entry of its own: the hunt closed the other, or proved this one, or both
+// are from one hunt (v7.0.0 put those together), or only admins see the other.
 func huntHiddenBehind(f huntFinding, id int64) (bool, error) {
 	if f.dismissed() {
 		return false, nil
@@ -455,7 +406,7 @@ func huntHiddenBehind(f huntFinding, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return of.Status != "fixed" && huntEntryRank(of) < f.rank(), nil
+	return ofHunt(of, f.TaskID) || db.IsScanPrivate(of.ScanID) || of.Status != "fixed" && huntEntryRank(of) < f.rank(), nil
 }
 
 // huntClosedStatus is the AutoAR status of a finding the engine closed after it
@@ -470,10 +421,9 @@ func huntClosedStatus(f huntFinding) string {
 	return "rejected" // "dup" is for reports a program closed as duplicates
 }
 
-// labelHuntFinding gives a copied finding its label on the Findings page: a
-// proven one is reportable, a lead is not until its proof is complete, and one
-// the hunt closed is not, with the reason. An AI review or a person's label is
-// left alone.
+// labelHuntFinding gives a copied finding its label on the Findings page: one that
+// is proven is reportable, one that is closed in the hunt is not, with the reason, and
+// any other is new. An AI review or a person's label is left alone.
 func labelHuntFinding(f huntFinding, rec *db.Finding, hide *strings.Replacer) {
 	f.VerifyNote = hide.Replace(f.VerifyNote)
 	if rec.FKey == "" {
@@ -492,18 +442,12 @@ func labelHuntFinding(f huntFinding, rec *db.Finding, hide *strings.Replacer) {
 		t.Verdict, t.Reason = "likely", f.closedReason()
 	case f.dismissed():
 		t.Verdict, t.Reason = "false_positive", clipRunes(redactHuntText(f.closedReason()), 700)
-	case f.lead():
-		t.Verdict = "needs_more_impact"
-		t.Reason = "A lead, not ready to report: " + clipRunes(redactHuntText(strings.TrimPrefix(f.VerifyNote, huntLeadPrefix)), 600)
 	case f.confirmed():
-		t.Verdict, t.Reportable, t.Confidence = "likely", true, 80
-		t.Reason = "The hunt checked the proof against the captured response. Replay the request before you submit it."
-	case strings.TrimSpace(rec.Evidence) == "":
-		t.Verdict, t.Reason = "needs_more_impact", "The hunt ended with no evidence for it. Test it again before you report it."
+		t.Verdict, t.Reportable, t.Confidence, t.Reason = "likely", true, 80, "Confirmed in the hunt."
 	case old == nil:
 		return
 	default:
-		t.Verdict, t.Reason = "needs_manual_review", "The hunt did not check the proof."
+		t.Verdict, t.Reason = "needs_manual_review", "Not confirmed in the hunt."
 	}
 	t.TemplateID, t.Title, t.Host, t.MatchedAt, t.Severity, t.AISeverity = rec.TemplateID, rec.Title, rec.Host, rec.MatchedAt, rec.Severity, rec.Severity
 	t.Provider, t.Status, t.NotifyNote, t.UpdatedAt = huntReviewProvider, "done", "sent by the hunt when confirmed", time.Now().UTC().Unix()
@@ -520,7 +464,7 @@ func loadHuntReport(ctx context.Context, cl *huntengine.Client, f *huntFinding) 
 	var one struct {
 		Report string `json:"report"`
 	}
-	if err := cl.JSON(ctx, http.MethodGet, "/api/exploration/findings/"+strconv.FormatInt(f.id(), 10), nil, &one); err != nil {
+	if err := getHuntFinding(ctx, cl, "/"+strconv.FormatInt(f.id(), 10), &one); err != nil {
 		return err
 	}
 	f.Report = one.Report
@@ -563,7 +507,7 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 	if f.TrafficCount == 0 {
 		return ev, nil
 	}
-	base := "/api/exploration/findings/" + strconv.FormatInt(f.id(), 10) + "/traffic"
+	base := "/" + strconv.FormatInt(f.id(), 10) + "/traffic"
 	var list struct {
 		Bindings []struct {
 			ID       string `json:"id"`
@@ -574,16 +518,25 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 			} `json:"snapshot"`
 		} `json:"bindings"`
 	}
-	if err := cl.JSON(ctx, http.MethodGet, base, nil, &list); err != nil {
+	if err := getHuntFinding(ctx, cl, base, &list); err != nil {
 		return ev, err
 	}
 	b := list.Bindings
 	if len(b) == 0 {
 		return ev, nil
 	}
+	rank := func(i int) int { // the first proof
+		switch b[i].Role {
+		case "proof":
+			return 0
+		case "verification":
+			return 1
+		}
+		return 2
+	}
 	sort.SliceStable(b, func(i, j int) bool {
-		if pi, pj := b[i].Role == "proof", b[j].Role == "proof"; pi != pj {
-			return pi
+		if ri, rj := rank(i), rank(j); ri != rj {
+			return ri < rj
 		}
 		return b[i].Position < b[j].Position
 	})
@@ -605,7 +558,7 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 		Request  body `json:"request"`
 		Response body `json:"response"`
 	}
-	if err := cl.JSON(ctx, http.MethodGet, base+"/"+url.PathEscape(b[0].ID), nil, &one); err != nil {
+	if err := getHuntFinding(ctx, cl, base+"/"+url.PathEscape(b[0].ID), &one); err != nil {
 		at, terr := time.Parse(time.RFC3339, f.Created)
 		if ae := (*huntengine.APIError)(nil); errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusUnprocessableEntity) &&
 			terr == nil && time.Since(at) > huntEvidenceWait {
@@ -693,11 +646,12 @@ var (
 	huntSecretField  = regexp.MustCompile(`(?i)((?:\\?["']|\b|\\[nrt])(?:password|passwd|passwort|pwd|pass|client_secret|secret|access_token|refresh_token|id_token|auth_token|api_key|apikey|session_token|otp)(?:\\?["'])?\s*(?:=|:|%3D)\s*)(\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s&"',;}\\]+)`)
 	huntURL          = regexp.MustCompile("(?i)https?://[^\\s\"'<>`)\\]}]+")
 	// A report names what the reader has to fill in: <ATTACKER_TOKEN>, $TOKEN,
-	// {{token}}, VICTIM_TOKEN. Hiding that would leave steps nobody can repeat.
+	// {{token}}, VICTIM_TOKEN, [REDACTED]. Hiding that would leave steps nobody can
+	// repeat.
 	huntStandIn = regexp.MustCompile(`^(?i:(?:bearer|basic|token|apikey)[ \t]+)?` + huntStandInItem + `(?:;[ \t]*` + huntStandInItem + `)*;?$`)
 )
 
-const huntStandInItem = `(?:[\w.-]+=)?(?:<[A-Za-z][A-Za-z0-9 _'.-]{0,60}>|\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z]+)*)\}?|\{\{?[A-Za-z_][\w .-]{0,60}\}?\}|[A-Z]{3,}(?:_[A-Z]{2,})+|\(hidden[^)]*\))`
+const huntStandInItem = `(?:[\w.-]+=)?(?:<[A-Za-z][A-Za-z0-9 _'.-]{0,60}>|\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z]+)*)\}?|\{\{?[A-Za-z_][\w .-]{0,60}\}?\}|\[REDACTED\]|[A-Z]{3,}(?:_[A-Z]{2,})+|\(hidden[^)]*\))`
 
 // hideHuntValue replaces what re finds with its first group and "(hidden)",
 // unless the rest is a stand-in.
@@ -719,21 +673,45 @@ func huntHeaderNames() string {
 	return strings.Join(names, "|")
 }
 
-// huntAccountMask hides the passwords of the saved test accounts wherever a
-// finding repeats one.
+var (
+	huntNoteWord = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_.~+/-]{15,}={0,2}`)
+	huntNoteHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(/|$)`)
+)
+
+// huntNoteTokens are the words of a note that look like a key: long, with letters
+// and digits, and no address. An account with a password and an API token keeps the
+// token there. The engine has the same rule (noteTokens in artex/db).
+func huntNoteTokens(note string) []string {
+	var out []string
+	for _, at := range huntNoteWord.FindAllStringIndex(note, -1) {
+		w := strings.TrimRight(note[at[0]:at[1]], ".")
+		mail := at[1] < len(note) && note[at[1]] == '@' || at[0] > 0 && note[at[0]-1] == '@'
+		if len(w) >= 16 && !mail && strings.ContainsAny(w, "0123456789") && strings.ContainsAny(strings.ToLower(w), "abcdefghijklmnopqrstuvwxyz") && !huntNoteHost.MatchString(w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// huntAccountMask hides the passwords and tokens of the saved test accounts wherever
+// a finding repeats one.
 func huntAccountMask() (*strings.Replacer, error) {
 	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Limit: 1000})
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(list, func(i, j int) bool { return len(list[i].Secret) > len(list[j].Secret) })
-	var pairs []string
+	var secrets []string
 	for _, a := range list {
-		if len(a.Secret) < 6 {
-			continue // would blank out ordinary words
+		if len(a.Secret) >= 6 { // a shorter one would blank out ordinary words
+			secrets = append(secrets, a.Secret)
 		}
-		inJSON, _ := json.Marshal(a.Secret)
-		for _, form := range []string{a.Secret, url.QueryEscape(a.Secret), url.PathEscape(a.Secret), strings.Trim(string(inJSON), `"`)} {
+		secrets = append(secrets, huntNoteTokens(a.Note)...)
+	}
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	var pairs []string
+	for _, s := range secrets {
+		inJSON, _ := json.Marshal(s)
+		for _, form := range []string{s, url.QueryEscape(s), url.PathEscape(s), strings.Trim(string(inJSON), `"`)} {
 			pairs = append(pairs, form, "(hidden)")
 		}
 	}
@@ -775,12 +753,6 @@ func huntFindingRecord(f huntFinding, ev huntEvidence, hide *strings.Replacer) *
 		Source: "autoar-hunt", Module: "hunt", TemplateID: huntClass(f.Class),
 		ReportMD: clipRunes(redactHuntText(strings.TrimSpace(f.Report)), huntReportMax),
 	}
-	if strings.HasPrefix(rec.ReportMD, huntRejectPrefix) || strings.HasPrefix(rec.ReportMD, huntDuplicateStart) {
-		rec.ReportMD = "" // the reason for a rejection, which the label shows
-	}
-	if m := huntReportScore.FindStringSubmatch(rec.ReportMD); m != nil {
-		rec.CVSS, _ = strconv.ParseFloat(m[1], 64)
-	}
 	if taskID, _ := strconv.ParseInt(f.TaskID, 10, 64); taskID > 0 && host != "" {
 		if t, ok, err := db.GetHuntEngineTask(taskID); err == nil && ok {
 			if p, err := loadHuntProgram(t.Platform, t.Handle); err == nil && p.verdict(at) == "in" {
@@ -810,9 +782,6 @@ func huntFindingRecord(f huntFinding, ev huntEvidence, hide *strings.Replacer) *
 	}
 	return rec
 }
-
-// huntReportScore reads the score line the engine writes into a report.
-var huntReportScore = regexp.MustCompile(`(?m)^\*\*CVSS 3\.1:\*\* ([0-9]{1,2}\.[0-9])\b`)
 
 // huntClasses are the names a bug class goes by. The one named first in a text
 // counts: "Stored XSS ... allows account takeover" is XSS.
@@ -883,7 +852,7 @@ func huntFindingNotes(f huntFinding, ev huntEvidence, at string) string {
 	if f.TaskID != "" {
 		b.WriteString(" (hunt " + f.TaskID + ")")
 	}
-	check := map[string]string{"verified": "reproduced", "unverified": "not reproduced yet", "blocked": "could not be checked",
+	check := map[string]string{"verified": "proven", "unverified": "not proven yet", "blocked": "could not be checked",
 		"false_positive": "false positive", "not_assessed": "not checked yet"}[f.Verification]
 	if s := map[string]string{"false_positive": "false positive", "fixed": "fixed", "duplicate": "duplicate", "ignored": "ignored in the hunt",
 		"risk_accepted": "accepted risk"}[f.Status]; s != "" {
@@ -942,13 +911,23 @@ func huntFindingURL(f huntFinding, ev huntEvidence) string {
 	return host
 }
 
-// existingHuntFinding finds a finding AutoAR already has for the same host, class,
-// endpoint and kind of access. Another id or payload in the same place is the
-// same bug. A finding that got further than the one AutoAR has is a new entry,
-// and one the hunt closed is only added to another closed one.
-func existingHuntFinding(rec *db.Finding, rank int) (int64, error) {
-	if rec.Host == "" || rec.TemplateID == "" || !strings.Contains(rec.MatchedAt, "://") {
-		return 0, nil // without the exact address two different bugs look the same
+// huntWideClasses fit many bugs in one place. The agents use them a lot.
+var huntWideClasses = []string{huntWideClass, "business-logic", "info-disclosure"}
+
+// ofHunt reports whether AutoAR copied f from this hunt. Its agents compare a finding
+// with the others before they write it down, so two of one hunt are two bugs.
+func ofHunt(f *db.Finding, task string) bool {
+	return task != "" && f.Module == "hunt" && strings.HasPrefix(f.Notes, huntFindingNotesTop+" (hunt "+task+")")
+}
+
+// existingHuntFinding finds a finding AutoAR already has, not from this hunt, for the
+// same host, class, endpoint and kind of access. Another id or payload in the same
+// place is the same bug. A finding that got further than the one AutoAR has is a new
+// entry, and one the hunt closed is only added to another closed one. A private scan's
+// finding does not count: members would not see what the hunt found.
+func existingHuntFinding(task string, rec *db.Finding, rank int) (int64, error) {
+	if rec.Host == "" || rec.TemplateID == "" || !strings.Contains(rec.MatchedAt, "://") || slices.Contains(huntWideClasses, rec.TemplateID) {
+		return 0, nil // without the exact address and class two different bugs look the same
 	}
 	list, err := db.FindingsOnHost(rec.Host)
 	if err != nil {
@@ -973,7 +952,8 @@ func existingHuntFinding(rec *db.Finding, rank int) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		if rank == huntRankClosed && !slices.Contains(db.ClosedFindingStatuses, full.Status) || rank > huntEntryRank(full) {
+		if ofHunt(full, task) || db.IsScanPrivate(full.ScanID) ||
+			rank == huntRankClosed && !slices.Contains(db.ClosedFindingStatuses, full.Status) || rank > huntEntryRank(full) {
 			continue
 		}
 		return f.ID, nil

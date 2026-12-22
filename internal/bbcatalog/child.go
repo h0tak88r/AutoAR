@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -15,13 +16,29 @@ import (
 const childEnv = "AUTOAR_DISPOSABLE_CHILD"
 
 // childTailBytes bounds how much child output the parent keeps: the reason a
-// bbscope child died (log.Fatal) is its LAST line, and a 45-minute sync must
-// not buffer its whole log in the API process.
+// child died is its LAST line, and a long sync must not buffer its whole log in
+// the API process.
 const childTailBytes = 4096
+
+// childBinary is the program a child runs: this one. Tests replace it.
+var childBinary = func() (string, error) {
+	self, _ := os.Executable()
+	if strings.HasSuffix(self, ".test") {
+		return "", errors.New("disposable child processes are disabled under go test")
+	}
+	exe := "/proc/self/exe" // survives the binary being replaced on disk
+	if _, err := os.Stat(exe); err == nil {
+		return exe, nil
+	}
+	if self == "" {
+		return "", errors.New("cannot resolve own executable")
+	}
+	return self, nil
+}
 
 // RunChild runs `<this binary> args... --out <tmpfile>` as a DISPOSABLE CHILD
 // PROCESS and returns what the child wrote to --out plus the tail of its
-// combined stdout/stderr.
+// combined stdout/stderr, which also goes to log (when not nil) as it comes.
 //
 // Anything that loads bbscope must go through here: bbscope calls log.Fatal
 // (os.Exit) on HTTP errors, stale-token 401s and rate limits, and indexes
@@ -29,20 +46,13 @@ const childTailBytes = 4096
 // scan with it. In a child it costs one failed fetch. stdin (e.g. JSON
 // options carrying credentials) is piped, never put on the command line where
 // other local users could read it from /proc.
-func RunChild(ctx context.Context, args []string, stdin []byte) (result []byte, tail string, err error) {
+func RunChild(ctx context.Context, args []string, stdin []byte, log io.Writer) (result []byte, tail string, err error) {
 	if os.Getenv(childEnv) == "1" {
 		return nil, "", errors.New("refusing to spawn a nested disposable child")
 	}
-	self, _ := os.Executable()
-	if strings.HasSuffix(self, ".test") {
-		return nil, "", errors.New("disposable child processes are disabled under go test")
-	}
-	exe := "/proc/self/exe" // survives the binary being replaced on disk
-	if _, statErr := os.Stat(exe); statErr != nil {
-		if self == "" {
-			return nil, "", errors.New("cannot resolve own executable")
-		}
-		exe = self
+	exe, err := childBinary()
+	if err != nil {
+		return nil, "", err
 	}
 
 	f, err := os.CreateTemp("", "autoar-child-*.json")
@@ -60,7 +70,11 @@ func RunChild(ctx context.Context, args []string, stdin []byte) (result []byte, 
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	tb := NewTailBuffer(childTailBytes)
-	cmd.Stdout, cmd.Stderr = tb, tb
+	var w io.Writer = tb
+	if log != nil {
+		w = io.MultiWriter(tb, log)
+	}
+	cmd.Stdout, cmd.Stderr = w, w
 	// A grandchild holding the output pipe must not hang Wait after a kill.
 	cmd.WaitDelay = 10 * time.Second
 	runErr := cmd.Run()

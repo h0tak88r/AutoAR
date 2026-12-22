@@ -25,7 +25,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	scopemod "github.com/h0tak88r/AutoAR/internal/scanner/scope"
@@ -41,7 +40,7 @@ type hostProgram struct {
 	Via      string // catalog entry or root name it came from
 }
 
-// Label is "platform handle", the form Findings and triage use.
+// Label is "platform handle", the form Findings use.
 func (p hostProgram) Label() string { return strings.TrimSpace(p.Platform + " " + p.Program) }
 
 // Seams for tests.
@@ -178,7 +177,7 @@ func catalogPlatform(source, handle, url string) (string, string) {
 // programPageURL is a platform's page for a handle, used ONLY when the handle
 // IS the URL slug — HackerOne (hackerone.com/<handle>), YesWeHack and Immunefi.
 // Bugcrowd and Intigriti are deliberately absent: a Bugcrowd engagement slug
-// ("epam-mbb-og") is not the program handle ("epam"), so a fabricated
+// ("acme-mbb-og") is not the program handle ("acme"), so a fabricated
 // engagements/<handle> link is wrong — those only link when the catalog has
 // the real URL.
 var programPageURL = map[string]string{
@@ -188,7 +187,7 @@ var programPageURL = map[string]string{
 }
 
 // attachProgramURLs links each finding's program to its real page. A finding
-// without a program uses the AI review's scope_program ("h1 sea").
+// without a program uses the scope_program stored with its judgement ("h1 sea").
 func attachProgramURLs(rows ...*db.Finding) {
 	type key struct{ platform, program string }
 	want := map[*db.Finding]key{}
@@ -225,16 +224,15 @@ func attachProgramURLs(rows ...*db.Finding) {
 	for k := range need {
 		u, srcKey := resolveProgramURL(k.platform, k.program, catalog)
 		// Visibility is keyed <platform>|<handle>. The catalog key handles a
-		// near match (short "epam" → "bc|epam-mbb-og"); the direct key handles
+		// near match (short "acme" → "bc|acme-mbb-og"); the direct key handles
 		// the common case where the handle is already the catalog handle (and
 		// programs not in the catalog, e.g. public ones).
 		labels := accts[srcKey]
 		if len(labels) == 0 {
 			labels = accts[k.platform+"|"+k.program]
 		}
-		// Last, the Programs page cache. Without this the accounts line stayed "?"
-		// on every finding until a full catalog sync had completed, even though
-		// the Programs page already knew which account fetched the program.
+		// Last, the Programs page cache: it knows which account fetched a program
+		// the catalog sync has not listed yet.
 		if len(labels) == 0 {
 			labels = progCacheAccts[strings.ToLower(k.platform+"|"+k.program)]
 		}
@@ -249,7 +247,7 @@ func attachProgramURLs(rows ...*db.Finding) {
 
 // resolveProgramURL finds a program's real page and the catalog key
 // ("<source>|<handle>") it matched. The URL is the catalog's stored URL (exact
-// handle, then a near name match so "epam" resolves the "epam-mbb-og"
+// handle, then a near name match so "acme" resolves the "acme-mbb-og"
 // engagement), else the platform's slug URL where the handle IS the slug (no
 // key — a fabricated URL has no catalog row to read account visibility from).
 func resolveProgramURL(platform, program string, exact map[string][]db.CatalogProgram) (url, key string) {
@@ -269,7 +267,7 @@ func resolveProgramURL(platform, program string, exact map[string][]db.CatalogPr
 
 // catalogNearURL finds a catalog program on the same platform whose handle or
 // company matches the program name, or whose handle is the name plus a
-// separator ("epam" → "epam-mbb-og"), and returns its real URL and catalog key.
+// separator ("acme" → "acme-mbb-og"), and returns its real URL and catalog key.
 func catalogNearURL(platform, program string) (url, key string) {
 	name := normName(program)
 	if len(name) < 3 {
@@ -319,7 +317,7 @@ func programAccountsMap() map[string][]string {
 		return progAcctCache
 	}
 	m := map[string][]string{}
-	if raw, _ := db.GetSetting(bbcatalog.ProgramAccountsKey); raw != "" {
+	if raw, _ := db.GetSetting(db.ProgramAccountsKey); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &m)
 	}
 	progAcctCache, progAcctAt = m, time.Now()

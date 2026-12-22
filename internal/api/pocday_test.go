@@ -613,3 +613,77 @@ func TestPocdayKeywordsDropClassTags(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// ── the CVE Radar page ───────────────────────────────────────────────────────
+
+func trackPoC(t *testing.T, id, av string, cvss float64, pocAgo time.Duration) {
+	t.Helper()
+	if err := db.UpsertCVE(db.CVERecord{CVEID: id, Description: "test", CVSSScore: cvss, AttackVector: av, FirstSeenAt: time.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkCVEPoC(id, cvss, "cve-daily-brief", "https://github.com/a/"+id, time.Now().Add(-pocAgo).Unix()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPIListCVEsRunFilter(t *testing.T) {
+	withTestSQLite(t)
+	trackPoC(t, "CVE-2026-8301", "Network", 9.1, time.Hour)
+	trackPoC(t, "CVE-2026-8302", "Network", 9.1, time.Hour)
+	_ = db.SavePocdayRun(&db.PocdayRun{CVEID: "CVE-2026-8302", Status: pocdayDone, ScanID: "race-cve-2026-8302-1", Hits: 2})
+	r := findingsRouter()
+	r.GET("/api/cves", apiListCVEs)
+	w, out := doJSON(r, http.MethodGet, "/api/cves?run=never", "")
+	if w.Code != http.StatusOK || out["total"].(float64) != 1 {
+		t.Fatalf("never: %d %s", w.Code, w.Body.String())
+	}
+	row := out["cves"].([]any)[0].(map[string]any)
+	if row["cve_id"] != "CVE-2026-8301" || row["run_state"] != "never" {
+		t.Fatalf("row: %v", row)
+	}
+	_, out = doJSON(r, http.MethodGet, "/api/cves?run=ran", "")
+	if out["total"].(float64) != 1 || out["cves"].([]any)[0].(map[string]any)["run_state"] != "ran" {
+		t.Fatalf("ran: %v", out)
+	}
+	_, out = doJSON(r, http.MethodGet, "/api/cves", "")
+	if out["total"].(float64) != 2 {
+		t.Fatalf("any: %v", out)
+	}
+	if w, _ := doJSON(r, http.MethodGet, "/api/cves?run=bogus", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("bogus run filter: %d", w.Code)
+	}
+}
+
+// Scheduled auto-race and the agent's validation of race hits are gone: their
+// old switches are no longer accepted.
+func TestPocdaySettingsOnlyApproval(t *testing.T) {
+	withTestSQLite(t)
+	r := findingsRouter()
+	r.PUT("/api/pocday/settings", apiPocdaySettings)
+	for _, body := range []string{`{"auto_race":true}`, `{"auto_validate":true}`, `{}`} {
+		if w, _ := doJSON(r, http.MethodPut, "/api/pocday/settings", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", body, w.Code)
+		}
+	}
+	w, out := doJSON(r, http.MethodPut, "/api/pocday/settings", `{"approval":true}`)
+	if _, counts := out["poc_by_state"].(map[string]any); w.Code != http.StatusOK || out["enabled"] != false || !counts {
+		t.Fatalf("approval on: %d %v", w.Code, out)
+	}
+}
+
+// "CVE race passes" in the Findings source filter.
+func TestFindingsRaceSourceFilter(t *testing.T) {
+	withTestSQLite(t)
+	for _, f := range []*db.Finding{
+		{Title: "race hit", Host: "a.acme.com", ScanID: "race-cve-2026-1-1", Module: "nuclei", FKey: "k1"},
+		{Title: "sweep hit", Host: "b.acme.com", ScanID: "scan-9", Module: "nuclei", FKey: "k2"},
+	} {
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, total, err := db.ListFindings(db.FindingFilter{Module: "race"})
+	if err != nil || total != 1 || rows[0].Title != "race hit" {
+		t.Fatalf("race filter: %d %v %v", total, rows, err)
+	}
+}

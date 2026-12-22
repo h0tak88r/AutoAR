@@ -3,14 +3,18 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestTaskArchiveAPIQueueListAndLimits(t *testing.T) {
@@ -86,5 +90,42 @@ func TestTaskArchiveAPIQueueListAndLimits(t *testing.T) {
 	recorder = request(http.MethodPost, "/api/tasks/archive/batch", string(body))
 	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "100") {
 		t.Fatalf("oversized batch status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// The home of a hunt, with the tools it installed, waits for a restore and goes with
+// the archive.
+func TestDeletedArchiveTakesTheHomeOfItsHunt(t *testing.T) {
+	s, task, id, _ := newArchiveSandboxFixture(t)
+	s.sandboxMode = sandbox.ModeOff
+	runHomes = filepath.Join(s.m.dir, runHomesDir)
+	t.Cleanup(func() { runHomes = "" })
+	home, chat := filepath.Join(runHomes, task.ID, "tool"), filepath.Join(runHomes, "conv-"+task.ID, "tool")
+	for _, f := range []string{home, chat} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(f), 0o755), os.WriteFile(f, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job, err := s.m.pg.QueueTaskArchive(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runOneTaskArchiveJob(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(home); err != nil {
+		t.Fatalf("archived, the hunt has lost its home: %v", err)
+	}
+	if _, err := s.m.pg.QueueTaskArchiveDelete(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runOneTaskArchiveJob(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(home)); !os.IsNotExist(err) {
+		t.Fatalf("the home of a deleted hunt is still there: %v", err)
+	}
+	if _, err := os.Stat(chat); err != nil {
+		t.Fatalf("the home of a chat with the same number is gone: %v", err)
 	}
 }

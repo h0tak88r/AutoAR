@@ -91,7 +91,7 @@
   const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 13) : '');
   const root = () => document.getElementById('view-coverage');
-  const toast = (msg, kind) => { if (window.showToast) window.showToast(msg, kind || 'success'); };
+  const toast = (msg, kind) => { if (window.showToast) window.showToast(kind || 'success', msg); };
   const store = {
     get(k, d) { try { const v = window.localStorage && window.localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (_) { return d; } },
     set(k, v) { try { if (window.localStorage) window.localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* full or blocked */ } },

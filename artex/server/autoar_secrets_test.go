@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,7 +21,7 @@ import (
 
 func TestSecretFormsAreMasked(t *testing.T) {
 	const password = `S3 "pw&1'!*`
-	m := newTextMasker(secretForms("alice", password))
+	m := newTextMasker(secretForms("alice", password), nil)
 	for name, text := range map[string]string{
 		"raw":                password,
 		"form":               "pw=S3+%22pw%261%27%21*&x=1",
@@ -41,11 +42,35 @@ func TestSecretFormsAreMasked(t *testing.T) {
 	if got := string(m.json([]byte(`{"123456":123456,"status":"123456","x":["a123456"]}`))); got != `{"123456":123456,"status":"123456","x":["a[hidden]"]}` {
 		t.Errorf("json = %s", got)
 	}
-	if got := newTextMasker([]string{"hunter2", "hunter2-long"}).Replace("a hunter2-long b"); got != "a [hidden] b" {
+	if got := newTextMasker([]string{"hunter2", "hunter2-long"}, nil).Replace("a hunter2-long b"); got != "a [hidden] b" {
 		t.Errorf("one password begins with another: %q", got)
 	}
 	if got := (&textMasker{}).Replace("text"); got != secretMask {
 		t.Errorf("unknown secrets: %q", got)
+	}
+}
+
+// When the passwords cannot be read, a member reads no text at all.
+func TestUnreadPasswordsHideEveryText(t *testing.T) {
+	doc := `{"id":1,"list":["y"],"note":"x","status":"open"}`
+	if got := string((&textMasker{}).json([]byte(doc))); got != `{"id":1,"list":["[hidden]"],"note":"[hidden]","status":"open"}` {
+		t.Errorf("a member: %s", got)
+	}
+	if got := string((*textMasker)(nil).json([]byte(doc))); got != doc {
+		t.Errorf("an admin: %s", got)
+	}
+}
+
+// AutoAR stores what it reads as a member, so a text that is all hidden is no answer.
+func TestAnswersThatCannotBeCheckedAreNotSent(t *testing.T) {
+	g, _ := memberServer(t, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // the passwords cannot be read
+	w := httptest.NewRecorder()
+	g.s.masked(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"note": "x"}) })(w,
+		withPrincipal(httptest.NewRequest("GET", "/", nil).WithContext(ctx), Principal{Username: "bob", Method: AuthAutoAR, Role: roleMember}))
+	if w.Code != 503 || strings.Contains(w.Body.String(), "note") {
+		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
 
@@ -192,8 +217,11 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		"/api/audit?task=" + task.ID,
 	}
 	bound, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: id, ExplorationID: task.ExpID, Worker: "test", VulnClass: "TEST",
-		Summary: "bound evidence", Name: "Login", Severity: "low"}, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}})
+		Summary: "bound evidence", Name: "Login", Severity: "low"}, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.evidenceStore().BindAllowUnowned(t.Context(), bound.FindingID, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}}); err != nil {
 		t.Fatal(err)
 	}
 	evidence := fmt.Sprintf("/api/exploration/findings/%d/traffic", bound.FindingID)
@@ -236,18 +264,35 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 	check("replaced")
 
 	// A change that is allowed does not show it either, and none writes the mask back.
-	change := func(path, body string) (int, string) {
+	template, err := m.pg.CreateTaskTemplate(db.TaskTemplateInput{Name: "log in " + task.ID, Description: quoted, Goal: quoted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(template.ID) })
+	rule, err := m.pg.Assets().CreateTaskInterceptRule(id, "block", "fuzzy_url", "shop.example/x", quoted, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(method, path, body string) (int, string) {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, signAs(httptest.NewRequest("PATCH", path, strings.NewReader(body)), "alice", "member", time.Now()))
+		h.ServeHTTP(w, signAs(httptest.NewRequest(method, path, strings.NewReader(body)), "alice", "member", time.Now()))
 		return w.Code, w.Body.String()
 	}
-	for path, body := range map[string]string{fmt.Sprintf("/api/exploration/findings/%d", finding): `{"severity":"high"}`, "/api/tasks/" + task.ID: `{"pinned":true}`} {
-		if code, answer := change(path, body); code != http.StatusOK || shows(answer) || !strings.Contains(answer, secretMask) {
+	templatePath := fmt.Sprintf("/api/task-templates/%d", template.ID)
+	for path, body := range map[string]string{fmt.Sprintf("/api/exploration/findings/%d", finding): `{"severity":"high"}`, "/api/tasks/" + task.ID: `{"pinned":true}`,
+		"/api/tasks/" + task.ID + "/category": `{"category_id":null}`, templatePath: `{"name":"renamed ` + task.ID + `"}`} {
+		if code, answer := change("PATCH", path, body); code != http.StatusOK || shows(answer) || !strings.Contains(answer, secretMask) {
 			t.Errorf("member PATCH %s: %d %.300s", path, code, answer)
 		}
 	}
-	if code, answer := change(fmt.Sprintf("/api/conversations/%d", conv.ID), `{"title":"log in with `+secretMask+`"}`); code != http.StatusConflict {
-		t.Errorf("a masked chat title was saved: %d %.300s", code, answer)
+	for _, c := range [][3]string{
+		{"PATCH", fmt.Sprintf("/api/conversations/%d", conv.ID), `{"title":"log in with ` + secretMask + `"}`},
+		{"PATCH", templatePath, `{"goal":"log in with ` + secretMask + `"}`},
+		{"PUT", fmt.Sprintf("/api/tasks/%s/intercept-rules/%d", task.ID, rule.ID), `{"action":"block","kind":"fuzzy_url","pattern":"shop.example/x","note":"` + secretMask + `","enabled":true}`},
+	} {
+		if code, answer := change(c[0], c[1], c[2]); code != http.StatusConflict {
+			t.Errorf("%s %s saved the mask: %d %.300s", c[0], c[1], code, answer)
+		}
 	}
 
 	// The archive of all findings: the texts are inside its files.

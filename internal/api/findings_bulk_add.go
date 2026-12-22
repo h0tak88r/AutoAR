@@ -114,14 +114,14 @@ func apiFindingsBulkAdd(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%d findings in one batch; the limit is %d", len(rows), maxBulkFindings)})
 		return
 	}
-	res := runBulkAdd(rows, req.Defaults, req.DryRun, req.AllowDuplicates)
+	res := runBulkAdd(rows, req.Defaults, req.DryRun, req.AllowDuplicates, !requestIsAdmin(c))
 	if !req.DryRun && res.Created > 0 {
 		audit(c, "findings.bulk-add", "", fmt.Sprintf("%d created, %d duplicate, %d failed", res.Created, res.Duplicates, res.Errors))
 	}
 	c.JSON(http.StatusOK, res)
 }
 
-func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes bool) bulkAddResult {
+func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes, member bool) bulkAddResult {
 	out := bulkAddResult{DryRun: dryRun, Total: len(rows), Rows: make([]bulkAddRow, 0, len(rows))}
 	for i, raw := range rows {
 		in := applyBulkDefaults(raw, defaults)
@@ -160,7 +160,7 @@ func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes
 			row.Status = "discovered" // what CreateFinding will default it to
 		}
 		if !allowDupes {
-			if id, err := db.FindingIDByTitleHost(f.Title, f.Host); err == nil && id > 0 {
+			if id, err := db.FindingIDByTitleHost(f.Title, f.Host, member); err == nil && id > 0 {
 				row.Action, row.DuplicateOf = "duplicate", id
 				out.Duplicates++
 				out.Rows = append(out.Rows, row)
@@ -352,9 +352,8 @@ func clipEvidence(s string) string {
 // create_finding or update_finding call into the evidence JSON. With none of
 // them set it returns the plain `evidence` argument unchanged. Otherwise it
 // builds a JSON object carrying request / response / curl — the shape the
-// finding drawer renders as replayable "Captured traffic" — merging into an
-// evidence value that is already a JSON object, and keeping any plain-text
-// evidence under "note".
+// Findings page and the retest read — merging into an evidence value that is
+// already a JSON object, and keeping any plain-text evidence under "note".
 func mcpTrafficEvidence(args map[string]any) string {
 	base := mcpEvidenceArg(args["evidence"])
 	req := strings.TrimSpace(mcpStrArg(args["request"]))

@@ -3,10 +3,14 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -22,32 +26,6 @@ func TestMCPEveryToolClassified(t *testing.T) {
 		_, admin := mcpAdminOnlyTools[tl.Name]
 		if mcpMemberTools[tl.Name] == admin {
 			t.Errorf("tool %q must be in exactly one of mcpMemberTools / mcpAdminOnlyTools", tl.Name)
-		}
-		// The hunt engine's role gets its own decision for every tool.
-		_, hunt := mcpHuntTools[tl.Name]
-		_, refused := mcpHuntRefused[tl.Name]
-		if admin && (hunt || refused) {
-			t.Errorf("admin-only tool %q must not be listed for the hunt engine", tl.Name)
-		}
-		if !admin && hunt == refused {
-			t.Errorf("tool %q must be in exactly one of mcpHuntTools / mcpHuntRefused", tl.Name)
-		}
-		if acts := mcpAliases[tl.Name]; hunt && mcpHuntTools[tl.Name] != nil && acts != nil {
-			for _, a := range mcpHuntTools[tl.Name] {
-				if acts[a] == "" {
-					t.Errorf("the hunt engine's list names %s action %q, which does not exist", tl.Name, a)
-				}
-			}
-		}
-	}
-	for name := range mcpHuntTools {
-		if !advertised[name] {
-			t.Errorf("the hunt engine's list names %q, which is not an advertised tool", name)
-		}
-	}
-	for name := range mcpHuntRefused {
-		if !advertised[name] {
-			t.Errorf("mcpHuntRefused names %q, which is not an advertised tool", name)
 		}
 	}
 	for name := range mcpMemberTools {
@@ -177,5 +155,165 @@ func TestMCPMemberTokenAccess(t *testing.T) {
 func TestMCPMemberStoreNotReachableViaSettings(t *testing.T) {
 	if !mcpDeniedSettings[strings.ToLower(mcpMemberTokensKey)] {
 		t.Fatal("mcp_member_tokens must be in mcpDeniedSettings")
+	}
+}
+
+// A member deletes findings by number, but not one of an admin's private scan: it
+// is skipped like a number that does not exist.
+func TestMCPMemberDeletesNoPrivateFinding(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	if err := db.SetScanPrivate("p1", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{}
+	for _, scan := range []string{"p1", "s1"} {
+		f := &db.Finding{Title: "IDOR on orders", Host: scan + ".example.com", ScanID: scan}
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		ids[scan] = f.ID
+	}
+	del := func(token string, id ...int64) string {
+		_, out := mcpCall(t, r, token, "tools/call", map[string]any{"name": "delete_findings", "arguments": map[string]any{"ids": id}}, 1)
+		b, _ := json.Marshal(out)
+		return string(b)
+	}
+	there := func(scan string) bool { f, _ := db.GetFinding(ids[scan]); return f != nil }
+
+	if got, none := del(tok, ids["p1"]), del(tok, 99999); got != none || !there("p1") {
+		t.Errorf("private finding: %s (still there: %v), a number that does not exist: %s", got, there("p1"), none)
+	}
+	if got := del(tok, ids["p1"], ids["s1"]); !strings.Contains(got, "1 finding(s) deleted") || !there("p1") || there("s1") {
+		t.Errorf("private and shared together: %s", got)
+	}
+	if got := del(adminTok, ids["p1"]); !strings.Contains(got, "1 finding(s) deleted") || there("p1") {
+		t.Errorf("the admin: %s", got)
+	}
+}
+
+// Adding a program links the findings on its hosts; a member hears of the shared
+// ones only.
+func TestMCPMemberAddsProgramSeesNoPrivateHost(t *testing.T) {
+	r, _ := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	if err := db.SetScanPrivate("p2", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, scan := range []string{"p2", "s2"} {
+		if err := db.CreateFinding(&db.Finding{Title: "XSS", Host: scan + ".linked.example.org", ScanID: scan}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "programs", "arguments": map[string]any{
+		"action": "add", "platform": "h1", "handle": "linked", "scope": []string{"*.linked.example.org"}}}, 1)
+	text, isErr := mcpRPCText(t, out)
+	if isErr || !strings.Contains(text, `"findings_linked": 1`) || !strings.Contains(text, "s2.linked.example.org") || strings.Contains(text, "p2.linked") {
+		t.Errorf("a member is told: %s", text)
+	}
+}
+
+// A program added by hand can name AutoAR's own server. A member's requests go to
+// public addresses only, the admin's anywhere in scope.
+func TestMCPMemberRequestsStayOffTheServer(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "from the server itself") }))
+	defer srv.Close()
+	wafScopeIn(t, hostOf(t, srv.URL))
+	for tool, args := range map[string]map[string]any{
+		"raw_http":   {"url": srv.URL},
+		"race_http":  {"url": srv.URL, "parallel": 2},
+		"waf_bypass": {"url": srv.URL + "/", "param": "q", "payload": "x", "success_contains": "itself"},
+	} {
+		call := func(token string) string {
+			_, out := mcpCall(t, r, token, "tools/call", map[string]any{"name": tool, "arguments": args}, 1)
+			text, _ := mcpRPCText(t, out)
+			return text
+		}
+		if got := call(tok); strings.Contains(got, "from the server itself") || !strings.Contains(got, "non-public address") {
+			t.Errorf("%s as a member: %s", tool, got)
+		}
+		if got := call(adminTok); !strings.Contains(got, "from the server itself") {
+			t.Errorf("%s as the admin: %s", tool, got)
+		}
+	}
+}
+
+// A member's tools read the result files of shared scans on the server and no
+// other file: the environment and the database next to them hold every key.
+func TestMCPMemberReadsNoOtherFiles(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	t.Chdir(t.TempDir())
+	if err := db.CreateScan(&db.ScanRecord{ScanID: "p1", ScanType: "apkx", Target: "hidden.example.com", Status: "completed", StartedAt: time.Now(), LastUpdate: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetScanPrivate("p1", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	const mark = "a-stored-key-0001"
+	for _, p := range []string{"secrets.env", "new-results/s1/app.bin", "new-results/p1/app.bin"} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("KEY="+mark+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../../secrets.env", "new-results/s1/link.bin"); err != nil {
+		t.Fatal(err)
+	}
+	cwd, _ := os.Getwd()
+	read := func(token, path string) bool {
+		_, out := mcpCall(t, r, token, "tools/call", map[string]any{"name": "binary_recon", "arguments": map[string]any{"path": path}}, 1)
+		b, _ := json.Marshal(out)
+		return strings.Contains(string(b), mark)
+	}
+	for path, member := range map[string]bool{
+		"new-results/s1/app.bin":                     true,
+		filepath.Join(cwd, "new-results/s1/app.bin"): true,
+		"secrets.env":                                false,
+		filepath.Join(cwd, "secrets.env"):            false,
+		"new-results/../secrets.env":                 false,
+		"new-results/s1/link.bin":                    false,
+		"new-results/p1/app.bin":                     false,
+	} {
+		if got := read(tok, path); got != member {
+			t.Errorf("member reads %s: %v, want %v", path, got, member)
+		}
+		if !read(adminTok, path) {
+			t.Errorf("admin does not read %s", path)
+		}
+	}
+	_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "apk_recon", "arguments": map[string]any{"path": "secrets.env"}}, 2)
+	if b, _ := json.Marshal(out); !strings.Contains(string(b), "result file") {
+		t.Errorf("apk_recon opened a file outside the results: %s", b)
+	}
+}
+
+// The program and the host of a finding from a private scan do not reach a
+// member by way of its id.
+func TestMemberGetsNoProgramOfAPrivateFinding(t *testing.T) {
+	r, _ := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	if err := db.CreateScan(&db.ScanRecord{ScanID: "p2", ScanType: "domain_run", Target: "hidden.example.com", Status: "completed", StartedAt: time.Now(), LastUpdate: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetScanPrivate("p2", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	f := &db.Finding{Title: "XSS", Host: "hidden.example.com", Program: "hidden-program", Platform: "bc", ScanID: "p2", Severity: "high"}
+	if err := db.CreateFinding(f); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []map[string]any{
+		{"action": "accounts", "finding_id": float64(f.ID)},
+		{"action": "add", "handle": "mine", "platform": "bc", "finding_id": float64(f.ID)},
+	} {
+		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "programs", "arguments": args}, 1)
+		if b, _ := json.Marshal(out); !strings.Contains(string(b), "not found") {
+			t.Errorf("programs %v: %s", args["action"], b)
+		}
 	}
 }

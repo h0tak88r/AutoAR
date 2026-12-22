@@ -2,11 +2,10 @@ package api
 
 // A cache for the findings page's facet block.
 //
-// Building it costs six full passes over the findings table plus a
-// public-suffix parse of every distinct host — 120k rows and ~68k hosts on this
-// deployment, around 600 ms of database time. The page asks for it on every
-// request and refreshes every 15 seconds, so almost all of that work recomputes
-// an answer that has not changed.
+// Building it costs full passes over the findings table, 120k rows on this
+// deployment. The page asks for it with every list, also when it turns a page
+// or searches, so most of that work would recompute an answer that has not
+// changed.
 //
 // Validity is tied to db.FindingsGeneration(), which moves on any write to
 // findings or ai_triage, so an edit is reflected on the very next request
@@ -22,8 +21,7 @@ import (
 )
 
 // facetsCacheMaxAge bounds staleness if a write ever escapes the generation
-// counter. Short enough that nobody debugs a stale dashboard for long, long
-// enough that an idle page refreshing every 15s is still mostly served cached.
+// counter. Short enough that nobody debugs a stale dashboard for long.
 const facetsCacheMaxAge = 2 * time.Minute
 
 type facetsCacheEntry struct {
@@ -75,7 +73,6 @@ func cachedFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (db
 	if err != nil {
 		return db.FindingFacets{}, false
 	}
-	attachTargetFacetsView(&facets, scanID, hideClosed, excludePrivate)
 
 	facetsCacheMu.Lock()
 	// Re-read the generation: a write that landed while this was building must

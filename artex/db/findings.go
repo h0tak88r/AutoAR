@@ -12,6 +12,58 @@ import (
 	"time"
 )
 
+// MaxDerivedFindingNameRunes bounds a finding name auto-derived from summary or
+// vulnclass when the caller omitted name.
+const MaxDerivedFindingNameRunes = 120
+
+// ResolveFindingName returns a clean single-line finding name. Explicit names
+// are trimmed and whitespace-collapsed. When name is empty or whitespace-only,
+// it derives a bounded title from the first non-empty line of summary, falling
+// back to vulnclass.
+func ResolveFindingName(name, summary, vulnclass string) string {
+	if s := cleanFindingTitle(name, 0); s != "" {
+		return s
+	}
+	if s := firstNonEmptyLine(summary); s != "" {
+		return cleanFindingTitle(s, MaxDerivedFindingNameRunes)
+	}
+	return cleanFindingTitle(vulnclass, MaxDerivedFindingNameRunes)
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func cleanFindingTitle(s string, maxRunes int) string {
+	cleaned := strings.Join(strings.Fields(s), " ")
+	if cleaned == "" || maxRunes <= 0 {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	const ellipsis = "..."
+	if maxRunes <= len(ellipsis) {
+		return string(runes[:maxRunes])
+	}
+	cut := maxRunes - len(ellipsis)
+	prefix := string(runes[:cut])
+	if idx := strings.LastIndexByte(prefix, ' '); idx > cut/2 {
+		prefix = prefix[:idx]
+	}
+	prefix = strings.TrimRight(prefix, " ,;:.-")
+	if prefix == "" {
+		prefix = string(runes[:cut])
+	}
+	return prefix + ellipsis
+}
+
 // DBFinding is a row in the standalone findings table. It persists across task
 // deletion unless the caller explicitly requests related finding cleanup.
 type DBFinding struct {
@@ -110,6 +162,7 @@ func ValidSeverity(s string) bool {
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
 func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
+	name = ResolveFindingName(name, summary, vulnclass)
 	aidsJSON, _ := json.Marshal(assetIDs)
 	if assetIDs == nil {
 		aidsJSON = []byte("[]")
@@ -155,6 +208,7 @@ func scanFindings(rows interface {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -627,6 +681,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -764,35 +819,6 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	return st, nil
 }
 
-// FindingsWithoutReport returns the open findings registered in the given time
-// that have no report, oldest first, and those since from whose report was written
-// for older evidence: the proof a lead missed can come at any time. A finding
-// that was rejected and then confirmed by a person or a retest needs a report
-// too, whatever its age: so far it only has the reason for the rejection. So does
-// one closed as a duplicate of a finding that was then rejected, or stayed a lead
-// while this one has proof.
-func (d *DB) FindingsWithoutReport(from, to time.Time) ([]*DBFinding, error) {
-	rows, err := d.Query(`SELECT `+findingSelectCols+`
-		FROM findings f
-		JOIN tasks t ON f.task_id = t.id
-		WHERE f.node_id IS NOT NULL
-		  AND COALESCE(f.status, 'pending') IN ('pending', 'in_progress', 'confirmed')
-		  AND ((f.created_at >= $1 AND CASE WHEN COALESCE(f.report, '') = '' THEN f.created_at <= $2 ELSE f.report_evidence_version <> f.evidence_version END)
-		    OR ((f.report LIKE 'Not reported: %' OR f.report LIKE 'Duplicate: of finding %')
-		      AND (f.verification_status = 'verified' OR f.status = 'confirmed'))
-		    OR (f.report LIKE 'Duplicate: of finding %' AND f.verification_status = 'false_positive' AND f.status = 'pending' AND EXISTS (
-		      SELECT 1 FROM findings k WHERE k.id = substring(f.report FROM '^Duplicate: of finding ([0-9]{1,18})\. ')::bigint AND k.status = 'pending'
-		        AND (k.verification_status = 'false_positive' AND k.report LIKE 'Not reported: %'
-		          OR k.verification_status = 'unverified' AND k.verification_note LIKE 'Lead: %'
-		            AND EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = f.id AND b.role = 'proof')))))
-		ORDER BY f.id LIMIT 100`, from, to)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanFindings(rows)
-}
-
 // GetFinding returns a single finding row (with task_description joined and the
 // full Markdown report), or nil when no row has that id. Unlike the list queries
 // it also selects `report` — that column is only needed on the detail page.
@@ -813,6 +839,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+	f.Name = ResolveFindingName(f.Name, f.Summary, f.VulnClass)
 	return f, nil
 }
 

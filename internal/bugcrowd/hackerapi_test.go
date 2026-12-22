@@ -50,6 +50,7 @@ func TestIsAPIToken(t *testing.T) {
 // on, remembers the base that worked, and pages through every engagement.
 func TestListEngagementsFindsTheBaseAndPages(t *testing.T) {
 	tok := fakeAPIToken("e")
+	var short map[string]any // instead of the second page
 	var usHits atomic.Int32
 	us := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		usHits.Add(1)
@@ -76,6 +77,9 @@ func TestListEngagementsFindsTheBaseAndPages(t *testing.T) {
 			page = map[string]any{"data": []any{eng("gamma", "Bug Bounty")},
 				"pagination": map[string]any{"offset": offset, "limit": 100, "total_count": 3, "has_more": false}}
 		}
+		if offset > 0 && short != nil {
+			page = short
+		}
 		_ = json.NewEncoder(w).Encode(page)
 	}))
 	defer eu.Close()
@@ -96,6 +100,11 @@ func TestListEngagementsFindsTheBaseAndPages(t *testing.T) {
 	}
 	if n := usHits.Load(); n != 1 {
 		t.Fatalf("US API asked %d times, want once (the EU base is remembered)", n)
+	}
+	for _, short = range []map[string]any{{"message": "hello"}, {"data": []any{}, "pagination": map[string]any{"has_more": true}}} {
+		if engs, err := ListEngagements(tok); err == nil || len(engs) != 2 {
+			t.Errorf("a list that ends with %v: %+v, %v; want the page before it and an error", short, engs, err)
+		}
 	}
 }
 

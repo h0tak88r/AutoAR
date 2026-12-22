@@ -234,7 +234,7 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return p, false
 	}
 	pt, err := s.m.pg.GetTask(id)
@@ -243,7 +243,7 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 		return p, false
 	}
 	if pt == nil || s.engine.IsDeleting(t.ID) {
-		writeErr(w, 409, "hunt is archived or being deleted")
+		writeErr(w, 409, "task is archived or being deleted")
 		return p, false
 	}
 	p.TaskID, p.ExplorationID = id, t.ExpID
@@ -274,12 +274,12 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 func (s *Server) registerSideRoutes(mux *apiMux) {
 	for _, route := range []struct{ path, kind string }{{"/api/conversations/{id}", "conversation"}, {"/api/tasks/{id}/chat", "main"}, {"/api/tasks/{id}/intents/{iid}", "worker"}} {
 		for _, method := range []string{"GET", "POST", "DELETE"} {
-			s.handle(mux, method+" "+route.path+"/side-questions", perm.Authenticated, s.masked(func(w http.ResponseWriter, r *http.Request) {
+			s.handle(mux, method+" "+route.path+"/side-questions", perm.Authenticated, func(w http.ResponseWriter, r *http.Request) {
 				p, ok := s.sideParent(w, r, route.kind)
 				if ok {
 					s.handleSideQuestions(w, r, p)
 				}
-			}))
+			})
 		}
 	}
 	s.handle(mux, "GET /api/side-questions/{requestID}/events", perm.Authenticated, s.sideEvents)
@@ -356,7 +356,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 	s.side.commands.Lock()
 	defer s.side.commands.Unlock()
 	if p.TaskID > 0 && s.engine.IsDeleting(strconv.FormatInt(p.TaskID, 10)) {
-		writeErr(w, 409, "hunt is being archived or deleted")
+		writeErr(w, 409, "task is being archived or deleted")
 		return
 	}
 	if existing, err := s.m.pg.ExistingSideRequest(r.Context(), key, in.ClientID); err != nil {

@@ -78,7 +78,10 @@ func (p ExecPrivilege) forOwner(o scopeguard.Owner) ExecPrivilege {
 		if gid, err := g.GID(o); err == nil {
 			p.NetGID = gid
 			p.UID, _ = o.UID()
-			if !o.Browser { // it needs none of the hunt's files, and has a directory of its own
+			if o.Browser { // it saves files for the run, and has a home of its own (run_browser.go)
+				o.Browser = false
+				p.FileGID, _ = o.UID()
+			} else {
 				p.FileGID, p.SourceGID = p.UID, sourceGID(o)
 				p.Home = runHome(o)
 			}
@@ -169,6 +172,13 @@ const DefaultSharedBrowserLockTimeout = 15 * time.Minute
 
 func WithSharedBrowser(on bool) Option {
 	return func(s *Server) { s.sharedBrowserOn = on }
+}
+
+// WithSharedBrowserHeaded opts the shared browser out of headless mode so an
+// operator can complete an interactive login in a real Chromium window. It
+// requires DISPLAY on the server host; with false the browser stays headless.
+func WithSharedBrowserHeaded(on bool) Option {
+	return func(s *Server) { s.sharedBrowserHeaded = on }
 }
 
 // WithSharedBrowserLockTimeout configures how long an idle operator take-over

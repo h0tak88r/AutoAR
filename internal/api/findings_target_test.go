@@ -63,56 +63,6 @@ func TestAPIFindingsTargetFilter(t *testing.T) {
 	}
 }
 
-// facets=1 carries the target list the dashboard's dropdown is built from:
-// each host folded to its root domain, most findings first.
-func TestAPIFindingsTargetFacet(t *testing.T) {
-	withTestSQLite(t)
-	seedTargetFindings(t)
-	r := findingsRouter()
-
-	resp := listFindings(t, r, "facets=1&limit=50")
-	fc, ok := resp["facets"].(map[string]any)
-	if !ok {
-		t.Fatalf("no facets in %v", resp)
-	}
-	raw, _ := fc["targets"].([]any)
-	if len(raw) == 0 {
-		t.Fatal("facets.targets is empty")
-	}
-	counts := map[string]float64{}
-	order := make([]string, 0, len(raw))
-	for _, e := range raw {
-		m, _ := e.(map[string]any)
-		name, _ := m["target"].(string)
-		counts[name], _ = m["count"].(float64)
-		order = append(order, name)
-	}
-	// Subdomains fold into the root domain; an IP counts under itself.
-	if counts["example.com"] != 4 {
-		t.Errorf("example.com = %v, want 4 (host + 2 api + deep.api)", counts["example.com"])
-	}
-	if counts["other.org"] != 1 {
-		t.Errorf("other.org = %v, want 1 (shop.other.org folds in)", counts["other.org"])
-	}
-	if counts["203.0.113.9"] != 1 {
-		t.Errorf("an IP must count under itself, got %v", counts["203.0.113.9"])
-	}
-	if _, leaked := counts["api.example.com"]; leaked {
-		t.Errorf("a subdomain appeared as its own target: %v", order)
-	}
-	if order[0] != "example.com" {
-		t.Errorf("facets are not sorted by count: %v", order)
-	}
-
-	// Every facet target is one you can actually filter by.
-	for _, name := range order {
-		got := listFindings(t, r, "target="+name+"&limit=50")
-		if n, _ := got["total"].(float64); n != counts[name] {
-			t.Errorf("facet %q says %v findings, the filter returns %v", name, counts[name], got["total"])
-		}
-	}
-}
-
 // The MCP list_findings tool takes the same target.
 func TestMCPListFindingsTarget(t *testing.T) {
 	withTestSQLite(t)

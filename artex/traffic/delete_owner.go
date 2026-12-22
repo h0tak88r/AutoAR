@@ -2,649 +2,1143 @@ package traffic
 
 import (
 	"database/sql"
-	"encoding/json"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
 
-// thing is an object the hunt may delete: one it created, or one that a test
-// account of its own owns.
-type thing struct {
-	kinds []string        // what it may be called: invitation, for /invitations and {"invitation":{...}}
-	ids   []string        // its id, and its slug or name
-	known map[string]bool // the values and names of its request and answer
-}
-
-// owned knows the things of one hunt on one host. It reads the recorded
-// exchanges when it is asked, so nothing has to be kept or restored.
+// A hunt may delete an object when it made it, or when one of its test accounts
+// owns it, and nothing it recorded speaks against that. owned finds out by going
+// through the recorded exchanges of the hunt with one host, oldest first:
+//
+//   - A POST, a PUT or a mutation made what its answer describes as new, in the
+//     collection that was asked. Not when the request named that object, when an
+//     earlier answer showed it, or when it says that it is older.
+//   - A test account owns what an answer says it owns. Not when any answer names
+//     somebody else, or when the hunt wrote the owner itself.
+//   - What the hunt deleted is nobody's: its number may be given out again.
+//
+// Nothing has to be kept or restored: it can always be read again.
 type owned struct {
 	t            *Traffic
 	taskID, host string
-	things       []thing
-	read         bool
+	port         string
+	acc          accounts
+	things       map[string][]*thing // by id
+	at           map[string]*thing   // by an address that is surely its own
+	marks        map[string]mark     // by kind and id
+	strange      map[string]bool     // by address: whether the last answer names only strangers there
+	begun        time.Time
+	readAt       time.Time
+	last         int64 // the rowid of the newest exchange read
 }
 
-const maxOwnerExchanges = 4000 // the newest are read
+func (t *Traffic) ownedBy(taskID string, u *url.URL) *owned {
+	return &owned{t: t, taskID: taskID, host: u.Hostname(), port: portOf(u)}
+}
 
-var (
-	uuidRe    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	longIDRe  = regexp.MustCompile(`^\w{16,}$`)
-	versionRe = regexp.MustCompile(`(?i)^(?:api|rest|v\d+(?:\.\d+)?)$`)
-	fileExtRe = regexp.MustCompile(`\.(?:json|xml)$`)
-	// Endpoints that answer a POST with something that was there before.
-	asksRe = regexp.MustCompile(`(?i)^(?:_?search|query|lookup|find|filter|list|get|fetch|login|signin|sign-in|auth|authenticate|token|refresh|verify|validate|check|preview|graphql|session|sessions|impersonate|switch|transfer|claim|assign|update|edit|save|change|set)(?:$|[-_A-Z])`)
+// thing is an object the hunt may delete.
+type thing struct {
+	made   bool            // by the hunt; otherwise a test account owns it
+	kinds  []string        // what it may be called: invitation, for /invitations and {"invitation":{...}}
+	ids    []string        // its id, and its slug or name
+	long   bool            // a long id of it counts at every collection
+	known  map[string]bool // what its address may pass through: "org", "acme", "project 4"
+	within string          // what its address must pass through: "cart", "how-to" for a comment there
+	born   string          // when it was made, as the target writes it
+	texts  map[string]bool // what the request that made it wrote into it
+	owners map[string]string
+	gone   bool
+}
+
+// mark is what the exchanges say about an object, whoever it belongs to.
+type mark uint8
+
+const (
+	shown   mark = 1 << iota // an answer showed it
+	foreign                  // an answer names somebody else as its owner
+	unsure                   // an answer names an owner that nobody knows
+	claimed                  // the hunt wrote its owner
+	written                  // the hunt wrote to it when it was not known as its own
+	deleted                  // the hunt deleted it
+	runs                     // a test account is its owner by role, so what is inside is its own
 )
 
-// isLongID reports an id that names one thing in the whole application, whatever
-// the endpoint; a short one counts per collection.
-func isLongID(s string) bool {
-	return uuidRe.MatchString(s) || longIDRe.MatchString(s) && strings.ContainsAny(s, "0123456789") && strings.ContainsAny(strings.ToLower(s), "abcdefghijklmnopqrstuvwxyz")
-}
+const (
+	maxOwnerExchanges = 4000     // the newest are read
+	maxOwnerBytes     = 32 << 20 // of their bodies
+)
 
-// looksLikeID reports a path segment that names one thing and not a collection.
-func looksLikeID(s string) bool {
-	return !versionRe.MatchString(s) && strings.ContainsAny(s, "0123456789@")
-}
+var (
+	// Endpoints that answer a POST with something that was there before.
+	asksRe = regexp.MustCompile(`^(?i:_?search|query|lookup|find|filter|list|get|fetch|login|signin|sign-in|auth|authenticate|token|refresh|verify|validate|check|preview|graphql|session|sessions|impersonate|switch|transfer|claim|assign|update|edit|save|change|set|track|apply|accept|join|import)(?:$|[-_])|^(?:search|lookup|find|filter|list|get|fetch|refresh|verify|validate|check|switch|transfer|claim|assign|update|edit|save|change|set|track|apply|accept|join)[A-Z]`)
+	// Words for changing a thing without deleting it.
+	changeRe   = regexp.MustCompile(`^(?i:update|edit|save|change|set|modify|patch|rename|move|merge|reset|transfer|assign|reassign|role|roles|password|email|owner)(?:$|[-_.:])|^(?:update|edit|save|change|set|modify|patch|rename|move|merge|reset|transfer|assign|reassign)([A-Z])`)
+	transferRe = regexp.MustCompile(`(?i)transfer|reassign|hand-?over|owner`)
+	// Fields that name a new thing and do not refer to one.
+	namingRe = regexp.MustCompile(`^(?:name|title|subject|label|slug|key|code|handle|filename)$`)
+	// What a test account does to somebody's object and takes back: DELETE /articles/how-to/like.
+	toggleRe  = regexp.MustCompile(`(?i)^(?:like|favou?rite|star|follow|bookmark|watch|vote|upvote|reaction)$`)
+	pictureRe = regexp.MustCompile(`(?i)^(?:avatar|photo|picture|image|cover|banner)$`)
+	// What an upload may be called afterwards.
+	fileRe = regexp.MustCompile(`^(?:file|upload|attachment|image|photo|picture|media|document|asset)$`)
+	slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+	viewRe = regexp.MustCompile(`(?i)^(?:details?|view|show|edit)$`)
+	// The tag "news" is one for everybody: a POST may have found it.
+	sharedRe = regexp.MustCompile(`^(?:hashtag|tag|topic|label|keyword|category|skill|interest)$`)
+	wordRe   = regexp.MustCompile(`^\pL+$`)
 
-// kindOf is the name of a collection in one spelling: "API-Keys" is apikey.
-func kindOf(s string) string {
-	s = strings.ToLower(stripVerb(fileExtRe.ReplaceAllString(s, "")))
-	s = strings.NewReplacer("-", "", "_", "", ".", "", " ", "").Replace(s)
-	switch {
-	case strings.HasSuffix(s, "ies") && len(s) > 4:
-		s = s[:len(s)-3] + "y"
-	case strings.HasSuffix(s, "sses"), strings.HasSuffix(s, "xes"), strings.HasSuffix(s, "ches"):
-		s = s[:len(s)-2]
-	case strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss"):
-		s = s[:len(s)-1]
+	currentRe = regexp.MustCompile(`(?i)^(?:is_?)?current(?:_?session)?$`)
+)
+
+func markKey(kind, id string) string {
+	if isLongID(id) {
+		return id
 	}
-	switch s {
-	case "invite":
-		return "invitation"
-	case "register", "registration", "signup", "account", "me":
-		return "user"
-	}
-	return s
+	return kind + " " + id
 }
 
 // objection is why d is refused, "" when it may go to the target.
 func (o *owned) objection(d deletion) string {
-	if d.bad {
-		return "its path can be read in more than one way"
+	if d.bad != "" {
+		return d.bad
 	}
-	path := d.path
-	if n := len(path); n > 0 {
+	path, n := d.path, len(d.path)
+	if n > 0 {
 		path[n-1] = fileExtRe.ReplaceAllString(path[n-1], "")
-		switch strings.ToLower(path[n-1]) {
-		case "session", "logout", "cart", "basket": // the sender's own
-			if len(d.ids) == 0 && !slices.ContainsFunc(path[:n-1], func(s string) bool { return looksLikeID(s) || strings.EqualFold(s, "admin") }) {
-				return ""
-			}
-		case "me", "self":
-			return "it would delete the account it is sent with, which the rest of the hunt needs"
-		}
+	}
+	place, below := ownPlace(path)
+	switch {
+	case place == "me" && len(below) == 0:
+		return "it would delete the account it is sent with, which the rest of the hunt needs"
+	case len(d.ids) > 0 || n == 0:
+	case place == "cart" && !slices.ContainsFunc(below, looksLikeID), place == "session" && len(below) == 0,
+		place == "me" && len(below) == 1 && pictureRe.MatchString(below[0]), n > 1 && toggleRe.MatchString(path[n-1]),
+		n > 1 && strings.EqualFold(path[n-1], "current") && kindOf(path[n-2]) == "session":
+		return "" // the sender's own
 	}
 	if o.taskID == "" {
 		return "a chat has no record of what it made, so it deletes nothing"
 	}
-	var in *thing // what the path names
-	n := len(path)
-	if n >= 2 {
-		in = o.find(path[n-1], path[n-2], path[:n-2])
-	}
-	if in == nil && n >= 3 && !looksLikeID(path[n-1]) {
-		in = o.find(path[n-2], path[n-3], path[:n-3]) // a part of it: /items/5/avatar
-	}
-	if in == nil {
-		if n > 0 && looksLikeID(path[n-1]) || len(d.ids) == 0 {
-			name := "it names nothing"
-			if n > 0 {
-				name = strconv.Quote(clipName(path[n-1])) + " is nothing"
-			}
-			return name + " that this hunt created on this host or that is known to belong to one of its test accounts"
-		}
+	const nothing = "nothing that this hunt created on this host or that is known to belong to one of its test accounts"
+	in, _ := o.byPath(path, d.tenants)
+	switch {
+	case in != nil:
+	case n == 0 && len(d.ids) == 0:
+		return "it names " + nothing
+	case n > 0 && looksLikeID(path[n-1]), len(d.ids) == 0:
+		return quoted(path[n-1]) + " is " + nothing + o.doubt(path[max(n-2, 0)], path[n-1])
 	}
 	for _, p := range d.ids {
-		if in != nil && in.known[p.value] {
+		if in != nil && in.knows(p) {
 			continue
 		}
-		kind, _ := idKind(p.key)
-		coll, rest := "", []string(nil)
-		if n > 0 {
-			coll, rest = path[n-1], path[:n-1]
-		}
-		if in != nil {
-			coll, rest = "", nil
-		}
-		if o.find(p.value, coll, rest) == nil && (kind == "" || o.find(p.value, kind, rest) == nil) {
-			return strconv.Quote(clipName(p.value)) + " (" + clipName(p.key) + ") is nothing that this hunt created on this host or that is known to belong to one of its test accounts"
+		if o.byParam(p, d, in) == nil {
+			coll, _ := idKind(p.key)
+			if coll == "" && n > 0 {
+				coll = path[n-1]
+			}
+			return quoted(p.value) + " (" + clipName(p.key) + ") is " + nothing + o.doubt(coll, p.value)
 		}
 	}
 	return ""
 }
 
-func clipName(s string) string {
-	if len(s) > 80 {
-		return s[:80] + "..."
+// doubt says what speaks against an object, for the worker that asked.
+func (o *owned) doubt(coll, id string) string {
+	switch m := o.marks[markKey(kindOf(coll), id)]; {
+	case m&foreign != 0:
+		return ": an answer names somebody else as its owner"
+	case m&deleted != 0:
+		return ": the hunt deleted it already, and its number may be somebody else's by now"
+	case m&claimed != 0:
+		return ": the hunt wrote its owner itself"
+	case m&unsure != 0:
+		return ": no answer has shown yet that the account it belongs to is a test account. Read /me or the profile with the owner's session"
 	}
-	return s
+	return ""
+}
+
+// byPath returns the thing a path names: /items/5, or /items/5/avatar, which is a
+// part of it.
+func (o *owned) byPath(path, tenants []string) (th *thing, part bool) {
+	o.load()
+	n := len(path)
+	if th := o.at[address(path)]; th != nil && !th.gone {
+		return th, false
+	}
+	if n >= 2 {
+		if th := o.find(path[n-1], path[n-2], path[:n-2], tenants); th != nil {
+			return th, false
+		}
+	}
+	if n >= 3 && !looksLikeID(path[n-1]) {
+		return o.find(path[n-2], path[n-3], path[:n-3], tenants), true
+	}
+	return nil, false
+}
+
+// byParam returns the thing a parameter names. in is what the path names already.
+func (o *owned) byParam(p param, d deletion, in *thing) *thing {
+	kind, _ := idKind(p.key)
+	coll, rest := "", []string(nil)
+	if n := len(d.path); n > 0 && in == nil {
+		coll, rest = d.path[n-1], d.path[:n-1]
+	}
+	if c := kindOf(coll); kind == "" || kind == c || kind == "user" && isMembership(c) {
+		return o.find(p.value, coll, rest, d.tenants)
+	}
+	return o.find(p.value, kind, rest, d.tenants)
+}
+
+func (th *thing) knows(p param) bool {
+	kind, _ := idKind(p.key)
+	return kind == "" && slices.Contains(th.ids, p.value) || kind != "" && th.known[kind+" "+p.value]
+}
+
+func address(path []string) string {
+	var out []string
+	for i, s := range path {
+		if !isVersion(path, i) {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, "/")
+}
+
+// isVersion reports a segment like api or v1, which is no part of a name. The v1
+// of /releases/v1 is one.
+func isVersion(path []string, i int) bool {
+	return versionRe.MatchString(path[i]) && (i == 0 || !isPlural(path[i-1]))
+}
+
+// addressOf is the address of an object in one spelling; a long id needs no more.
+func addressOf(rest []string, coll, id string) string {
+	if isLongID(id) {
+		return id
+	}
+	return address(append(slices.Clone(rest), kindOf(coll), id))
+}
+
+// overwrites is why a request that changes an object is refused, "" when it may go
+// to the target: the last answer that showed the object at this address names an
+// owner who is not a test account, and no test account beside it, and the hunt did
+// not make it. An owner nobody knows is no reason, so a test between two test
+// accounts always goes on.
+func (o *owned) overwrites(x *exchange) string {
+	for _, t := range x.targets() {
+		if o.load(); t.clear && o.strange[addressOf(t.rest, t.coll, t.id)] && o.find(t.id, t.coll, t.rest, x.tenants) == nil {
+			return quoted(t.id) + " belongs to somebody who is not one of this hunt's test accounts, as an answer of this host says"
+		}
+	}
+	return ""
 }
 
 // find returns the thing with this id in this collection. rest is the path in
-// front of the collection: a short id counts only below the same parents, and a
-// path never passes through another id the thing has nothing to do with.
-func (o *owned) find(id, collection string, rest []string) *thing {
-	if !o.read {
-		o.read = true
-		if err := o.load(); err != nil {
-			slog.Warn("[traffic] what a hunt may delete could not be read", "task", o.taskID, "err", err)
-			o.things = nil
-		}
-	}
-	kind, long := kindOf(collection), isLongID(id)
-	for i := range o.things {
-		th := &o.things[i]
-		if !slices.Contains(th.ids, id) || !long && !slices.Contains(th.kinds, kind) {
+// front of the collection.
+func (o *owned) find(id, collection string, rest, tenants []string) *thing {
+	o.load()
+	kind := kindOf(collection)
+	for _, th := range o.things[id] {
+		long := th.long && isLongID(id)
+		if th.gone || !long && !slices.Contains(th.kinds, kind) {
 			continue
 		}
-		if !slices.ContainsFunc(rest, func(s string) bool {
-			return !versionRe.MatchString(s) && !th.known[s] && !th.known[kindOf(s)] && (!long || looksLikeID(s))
-		}) {
+		if !th.made && slices.ContainsFunc(th.kinds, func(k string) bool { return o.marks[markKey(k, id)]&(foreign|claimed) != 0 }) {
+			continue
+		}
+		if o.leads(rest, tenants, th, long) {
 			return th
 		}
 	}
 	return nil
 }
 
-func (o *owned) load() error {
-	acc := accounts{logins: map[string]bool{}, ids: map[string]map[string]bool{}}
+// leads reports whether a path may stand in front of a thing. It may not pass
+// through a workspace or an object the thing has nothing to do with, as a short
+// number names another thing there; a test account's own workspace is no matter.
+func (o *owned) leads(rest, tenants []string, th *thing, long bool) bool {
+	inside := th.within == "" || slices.Contains(rest, th.within)
+	for i, s := range rest {
+		prev := ""
+		if i > 0 {
+			prev = kindOf(rest[i-1])
+		}
+		id := looksLikeID(s)
+		if isVersion(rest, i) || long && !id || th.known[prev+" "+s] || !id && (th.known[s] || th.known[kindOf(s)]) {
+			continue
+		}
+		if i == 0 || o.marks[markKey(prev, s)]&runs == 0 && (len(o.things[s]) == 0 || o.find(s, rest[i-1], rest[:i-1], tenants) == nil) {
+			return false
+		}
+		inside = true
+	}
+	return inside && (long || !slices.ContainsFunc(tenants, func(t string) bool { return !th.known["in "+t] }))
+}
+
+// load reads the exchanges, once.
+func (o *owned) load() {
+	if !o.readAt.IsZero() {
+		return
+	}
+	o.readAt = time.Now()
+	o.things, o.at, o.marks, o.strange = map[string][]*thing{}, map[string]*thing{}, map[string]mark{}, map[string]bool{}
+	var logins []string
 	if h := o.t.deleteHooks.Load(); h != nil && h.Logins != nil {
-		for _, l := range h.Logins(o.taskID) {
-			if l = strings.ToLower(strings.TrimSpace(l)); l != "" {
-				acc.logins[l] = true
+		logins = h.Logins(o.taskID)
+	}
+	o.acc = newAccounts(logins)
+	o.readMore()
+}
+
+// readMore reads what was recorded since the last time. fresh says that there was
+// something, or that nobody knows.
+func (o *owned) readMore() (fresh bool) {
+	seen, err := o.exchanges()
+	if err != nil {
+		slog.Warn("[traffic] what a hunt may delete could not be read", "task", o.taskID, "err", err)
+	}
+	o.replay(seen)
+	return err != nil || len(seen) > 0
+}
+
+func (o *owned) replay(seen []*exchange) {
+	if len(seen) > 0 && o.begun.IsZero() {
+		o.begun = seen[0].at
+	}
+	for _, x := range seen { // whose the ids are can show later than the objects
+		o.acc.learn(x)
+	}
+	for i, x := range seen {
+		if x.writes() || len(x.deletes) > 0 {
+			o.changed(x)
+			made := o.made(x)
+			if made == nil {
+				made = o.later(seen, i)
+			}
+			for _, th := range made {
+				o.add(th)
 			}
 		}
+		if x.answer != nil && x.status < 300 {
+			o.see(x)
+		}
 	}
-	rows, err := o.t.db.Query(`SELECT e.ts, e.method, e.url, e.status, COALESCE(e.content_type,''), b.req_head, b.req_body, b.resp_head, b.resp_body
+}
+
+// exchanges are the hunt's with this host that were not read yet, oldest first. A
+// page is read only when it matters (onPage), and a request that ended in an error
+// of the server counts as one that may have done something.
+func (o *owned) exchanges() ([]*exchange, error) {
+	rows, err := o.t.db.Query(`SELECT e.rowid, e.ts, e.method, e.url, e.status, COALESCE(e.content_type,''), b.req_head, b.req_body, b.resp_head, CASE WHEN b.resp_blob IS NULL THEN b.resp_body END
 FROM exchanges e JOIN exchange_bodies b ON b.id=e.id
-WHERE lower(e.host)=? AND e.task_id=? AND e.status BETWEEN 200 AND 399 AND b.resp_blob IS NULL ORDER BY e.ts DESC LIMIT ?`,
-		strings.ToLower(o.host), o.taskID, maxOwnerExchanges)
+WHERE lower(e.host)=? AND e.task_id=? AND e.rowid>? AND (e.status BETWEEN 200 AND 399 OR e.status>=500 AND e.method NOT IN ('GET','HEAD','OPTIONS'))
+AND (e.method<>'GET' OR e.content_type LIKE '%json%') ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`,
+		strings.ToLower(o.host), o.taskID, o.last, maxOwnerExchanges)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	var seen []exchange
-	for rows.Next() {
-		var x exchange
+	var out []*exchange
+	for size := 0; size < maxOwnerBytes && rows.Next(); {
+		x := &exchange{}
 		var ts sql.NullInt64
 		var raw, ct, reqHead, respHead string
 		var reqBody, respBody []byte
-		if err := rows.Scan(&ts, &x.method, &raw, &x.status, &ct, &reqHead, &reqBody, &respHead, &respBody); err != nil {
-			return err
+		if err := rows.Scan(&x.row, &ts, &x.method, &raw, &x.status, &ct, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+			return nil, err
 		}
-		if x.url, err = url.Parse(raw); err != nil {
+		o.last = max(o.last, x.row)
+		if size += len(reqBody) + len(respBody); size > maxOwnerBytes {
+			break
+		}
+		if x.url, err = url.Parse(raw); err != nil || portOf(x.url) != o.port {
 			continue
 		}
-		x.at = time.Unix(ts.Int64, 0)
-		x.location = storedHeader(respHead, "Location")
-		if h := storedHeader(respHead, "Content-Encoding"); h != "" {
-			if b, ok := decodeBody(http.Header{"Content-Encoding": {h}}, respBody, maxInlineBody); ok {
-				respBody = b
-			}
+		_, _, hs := parseStoredResponseHead(respHead)
+		if x.at, err = http.ParseTime(findHeaderValue(hs, "Date")); err != nil {
+			x.at = time.Unix(ts.Int64, 0)
 		}
+		var answer any
 		if strings.Contains(strings.ToLower(ct), "json") {
-			x.answer = parseJSON(respBody)
+			answer = parseJSON(plainBody(findHeaderValue(hs, "Content-Encoding"), respBody))
 		}
-		if h := storedHeader(reqHead, "Content-Encoding"); h != "" {
-			if b, ok := decodeBody(http.Header{"Content-Encoding": {h}}, reqBody, maxInlineBody); ok {
-				reqBody = b
-			}
+		header := http.Header{}
+		_, rhs := parseStoredRequestHead(reqHead)
+		for _, h := range rhs {
+			header.Add(h.Name, h.Value)
 		}
-		x.form, x.doc = readBody(storedHeader(reqHead, "Content-Type"), reqBody)
-		acc.learn(&x)
-		seen = append(seen, x)
+		x.read(header, plainBody(header.Get("Content-Encoding"), reqBody), answer, findHeaderValue(hs, "Location"))
+		out = append(out, x)
 	}
-	for i := range seen { // now that the accounts' ids are known
-		o.things = append(o.things, seen[i].created()...)
-		o.things = append(o.things, seen[i].belongs(acc)...)
-	}
-	return rows.Err()
+	slices.Reverse(out)
+	return out, rows.Err()
 }
 
-// accounts are the hunt's test accounts on this host: their logins, and the ids
-// the host's answers gave them, by what it calls an account ("user" for /users/7,
-// /me and a sign-in, "customer" for /customers/7).
-type accounts struct {
-	logins map[string]bool
-	ids    map[string]map[string]bool
+// portOf is "" for the two ports of the web, which mean the same application.
+func portOf(u *url.URL) string {
+	if p := u.Port(); p != "80" && p != "443" {
+		return p
+	}
+	return ""
 }
 
-func isAccount(kind string) bool {
-	switch kind {
-	case "user", "profile", "customer", "member":
-		return true
+func plainBody(encoding string, body []byte) []byte {
+	if b, ok := decodeBody(http.Header{"Content-Encoding": {encoding}}, body, maxInlineBody); ok {
+		return b
 	}
-	return false
+	return body
 }
 
-func (a accounts) isLogin(v any) bool { return a.logins[strings.ToLower(scalarString(v))] }
-
-var signInRe = regexp.MustCompile(`(?i)^(?:login|log-?in|sign-?in|sessions?|token|auth|authenticate|register|sign-?up)$`)
-
-// learn reads the ids of the test accounts from an answer: from an account that
-// has the login as its own, and from the answer to a sign-in with it.
-func (a accounts) learn(x *exchange) {
-	if len(a.logins) == 0 || x.answer == nil || x.status >= 300 {
-		return
-	}
-	segs, bad := segments(x.url)
-	if bad || len(segs) == 0 {
-		return
-	}
-	add := func(kind, id string) {
-		if id == "" {
-			return
-		}
-		if a.ids[kind] == nil {
-			a.ids[kind] = map[string]bool{}
-		}
-		a.ids[kind][id] = true
-	}
-	var walk func(v any, kind string, depth int)
-	walk = func(v any, kind string, depth int) {
-		if depth > maxDepth {
-			return
-		}
-		switch v := v.(type) {
-		case []any:
-			for _, c := range v {
-				walk(c, kind, depth+1)
+func (o *owned) add(th *thing) {
+	if th.made {
+		for _, k := range th.kinds {
+			for _, id := range th.ids {
+				o.marks[markKey(k, id)] &^= foreign | claimed | deleted
 			}
-		case map[string]any:
-			if k := kindOf(kind); isAccount(k) && (a.isLogin(v["email"]) || a.isLogin(v["username"]) || a.isLogin(v["login"])) {
-				add(k, primaryID(v, k))
-			}
-			for k, c := range v {
-				if isWrapper(k) {
-					k = kind
+		}
+	} else {
+		for _, old := range o.things[th.ids[0]] {
+			if !old.made && !old.gone && old.within == th.within && slices.Equal(old.kinds, th.kinds) {
+				for k := range th.known {
+					old.known[k] = true
 				}
-				walk(c, k, depth+1)
+				return
 			}
 		}
 	}
-	walk(x.answer, collectionOf(segs), 0)
-	if x.method != http.MethodPost || !signInRe.MatchString(segs[len(segs)-1]) {
-		return
-	}
-	if !slices.ContainsFunc(append(scalars(x.doc, "", 0), x.form...), func(p param) bool { return a.logins[strings.ToLower(p.value)] }) {
-		return
-	}
-	m, _ := x.answer.(map[string]any)
-	for _, o := range []any{m, m["data"], m["result"]} {
-		o, _ := o.(map[string]any)
-		for _, k := range []string{"user_id", "userId", "userID", "uid"} {
-			add("user", scalarString(o[k]))
-		}
-		if u, _ := o["user"].(map[string]any); u != nil {
-			add("user", primaryID(u, "user"))
-		}
+	for _, id := range th.ids {
+		o.things[id] = append(o.things[id], th)
 	}
 }
 
-// collectionOf is the collection an address names: its last segment, or the one
-// before an id.
-func collectionOf(segs []string) string {
-	coll := segs[len(segs)-1]
-	if len(segs) > 1 && looksLikeID(coll) {
-		coll = segs[len(segs)-2]
-	}
-	return coll
-}
-
-// ownerKey reports a field that names an object's owner by id, and what kind of
-// account that is. An account_id is not one: often it is the id of a company.
-func ownerKey(k string) (kind string, ok bool) {
-	switch strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(k)) {
-	case "user", "userid", "owner", "ownerid", "owneruserid", "creator", "creatorid", "createdby", "createdbyid", "createdbyuserid", "author", "authorid":
-		return "user", true
-	case "customer", "customerid":
-		return "customer", true
-	case "member", "memberid":
-		return "member", true
-	}
-	return "", false
-}
-
-// ownsByID reports an object that names a test account as its owner by id, and
-// nobody else. The account itself is not such an object: the hunt needs it.
-func (a accounts) ownsByID(m map[string]any, kind string) bool {
-	if len(a.ids) == 0 || isAccount(kind) {
-		return false
-	}
-	found := false
-	for k, v := range m {
-		owner, ok := ownerKey(k)
-		if !ok {
+// changed notes what a request deleted, and whose owner it wrote.
+func (o *owned) changed(x *exchange) {
+	done := !x.no && x.status < 400
+	for _, d := range x.deletes {
+		if d.soft || d.bad != "" || !done {
 			continue
 		}
-		id := scalarString(v)
-		if o, _ := v.(map[string]any); o != nil {
-			id = primaryID(o, owner)
+		in, part := o.byPath(d.path, d.tenants)
+		for th := in; th != nil && !part; th, part = o.byPath(d.path, d.tenants) { // several answers may have shown it
+			o.drop(th, deleted)
 		}
-		if id == "" {
-			continue
-		}
-		if !a.ids[owner][id] {
-			return false
-		}
-		found = true
-	}
-	return found
-}
-
-func storedHeader(head, name string) string {
-	_, _, hs := parseStoredResponseHead(head)
-	return findHeaderValue(hs, name)
-}
-
-// exchange is one recorded request with its answer.
-type exchange struct {
-	at          time.Time
-	method      string
-	url         *url.URL
-	status      int
-	location    string
-	form        []param
-	doc, answer any
-}
-
-// created returns what the request made: the object its answer describes, or the
-// one it redirects to. An id the request itself named was there before, unless the
-// target answers 201, and so was an object with an older creation time.
-func (x *exchange) created() []thing {
-	put := x.method == http.MethodPut && x.status == http.StatusCreated
-	if x.method != http.MethodPost && !put {
-		return nil
-	}
-	segs, bad := segments(x.url)
-	if bad || len(segs) == 0 || len(readDeletes(x.method, x.url, http.Header{}, nil)) > 0 {
-		return nil
-	}
-	sent := append(pairs(x.url.RawQuery), x.form...)
-	sent = append(sent, scalars(x.doc, "", 0)...)
-	if m, ok := x.doc.(map[string]any); ok {
-		if q, _ := m["query"].(string); strings.Contains(q, "mutation") {
-			return x.graphCreated(sent)
-		}
-	}
-	if asksRe.MatchString(segs[len(segs)-1]) {
-		return nil
-	}
-	path := withoutVerbs(segs)
-	if len(path) == 0 {
-		return nil
-	}
-	named := map[string]bool{} // ids the request gave
-	for _, s := range path {
-		named[s] = true
-	}
-	for _, p := range sent {
-		if _, ok := idKind(p.key); ok && x.status != http.StatusCreated {
-			named[p.value] = true
-		}
-	}
-	coll := path[len(path)-1]
-	var out []thing
-	if put && len(path) > 1 {
-		out = append(out, x.thing(nil, []string{path[len(path)-2]}, []string{coll}, path, sent))
-	}
-	if x.location != "" {
-		if l, err := x.url.Parse(x.location); err == nil && strings.EqualFold(l.Hostname(), x.url.Hostname()) {
-			to, bad := segments(l)
-			if n := len(to); !bad && n >= 2 && looksLikeID(to[n-1]) && !named[to[n-1]] && kindOf(to[n-2]) == kindOf(coll) {
-				out = append(out, x.thing(nil, []string{coll}, to[n-1:], append(path, to[:n-1]...), sent))
+		for i := 0; i < len(d.ids) && in == nil; i++ {
+			for th := o.byParam(d.ids[i], d, nil); th != nil; th = o.byParam(d.ids[i], d, nil) {
+				o.drop(th, deleted)
 			}
 		}
 	}
-	obj, wrapper := mainObject(x.answer, kindOf(coll))
-	if ids := x.idsOf(obj, kindOf(coll), named); len(ids) > 0 {
-		out = append(out, x.thing(obj, []string{coll, wrapper}, ids, path, sent))
-	}
-	return out
-}
-
-// graphCreated reads the answers of mutations named create, add, invite and so on.
-func (x *exchange) graphCreated(sent []param) []thing {
-	m, _ := x.answer.(map[string]any)
-	data, _ := m["data"].(map[string]any)
-	named := map[string]bool{}
-	for _, p := range sent {
-		if k, ok := idKind(p.key); ok && k != "user" && p.key != "name" {
-			named[p.value] = true
+	for _, t := range x.targets() {
+		th := o.find(t.id, t.coll, t.rest, x.tenants)
+		if th == nil {
+			o.marks[markKey(kindOf(t.coll), t.id)] |= written
 		}
-	}
-	var out []thing
-	for field, v := range data {
-		kind := stripVerb(field)
-		if kind == field || kind == "" && !strings.EqualFold(field, "invite") || deleteNameRe.MatchString(field) {
-			continue
-		}
-		if kind == "" {
-			kind = "invitation"
-		}
-		obj, wrapper := mainObject(v, kindOf(kind))
-		if ids := x.idsOf(obj, kindOf(kind), named); len(ids) > 0 {
-			out = append(out, x.thing(obj, []string{kind, wrapper}, ids, nil, sent))
-		}
-	}
-	return out
-}
-
-// mainObject is the object an answer is about: the answer itself, or the one
-// object inside its wrapper. key is the name of that wrapper.
-func mainObject(v any, kind string) (obj map[string]any, key string) {
-	for range 3 {
-		m, _ := v.(map[string]any)
-		if m == nil {
-			return nil, ""
-		}
-		if primaryID(m, kind) != "" {
-			return m, key
-		}
-		var next any
-		found := 0
-		for k, c := range m {
-			if _, ok := c.(map[string]any); !ok {
+		wrote, whose := false, nobody
+		for _, p := range x.sent {
+			kind, ok := ownerKey(p.key)
+			if !ok && !transferRe.MatchString(x.last) {
 				continue
 			}
-			if isWrapper(k) || kindOf(k) == kind {
-				next, key, found = c, k, 1
-				break
+			if !ok {
+				kind = "user"
 			}
-			if o, _ := c.(map[string]any); primaryID(o, kindOf(k)) != "" {
-				next, key = c, k
-				found++
-			}
-		}
-		if found != 1 {
-			return nil, ""
-		}
-		v = next
-	}
-	return nil, ""
-}
-
-func isWrapper(k string) bool {
-	switch strings.ToLower(k) {
-	case "data", "result", "results", "response", "payload", "object", "node", "nodes", "edges", "items", "list", "rows", "records", "content", "entries", "values":
-		return true
-	}
-	return false
-}
-
-func scalarString(v any) string {
-	switch v := v.(type) {
-	case string:
-		return v
-	case json.Number:
-		return v.String()
-	}
-	return ""
-}
-
-func primaryID(m map[string]any, kind string) string {
-	for _, k := range []string{"id", "_id", "uuid", "guid"} {
-		if s := scalarString(m[k]); s != "" {
-			return s
-		}
-	}
-	for k, v := range m {
-		if own, ok := idKind(k); ok && own != "" && own == kind && k != own {
-			if s := scalarString(v); s != "" {
-				return s
+			wrote = true
+			if w := o.acc.of(kind, p.value); w == own || whose != own {
+				whose = w
 			}
 		}
+		if !wrote {
+			continue
+		}
+		if th == nil {
+			o.marks[markKey(kindOf(t.coll), t.id)] |= claimed
+		} else if done && t.clear && whose != own {
+			o.drop(th, foreign) // given away
+		}
 	}
-	return ""
 }
 
-// idsOf lists the ids of a new object that the request did not name.
-func (x *exchange) idsOf(m map[string]any, kind string, named map[string]bool) []string {
-	id := primaryID(m, kind)
-	if id != "" && named[id] {
+func (o *owned) drop(th *thing, why mark) {
+	th.gone = true
+	for _, k := range th.kinds {
+		for _, id := range th.ids {
+			o.marks[markKey(k, id)] = why
+		}
+	}
+}
+
+// target is an object a request writes to. clear says that it changes the object
+// itself and does not just add something to it, as a comment or a like does.
+type target struct {
+	coll, id string
+	rest     []string
+	clear    bool
+}
+
+// targets returns what a request writes to without deleting it: the object of a
+// PUT or a PATCH, of POST /orders/42/transfer, of a mutation updateOrder.
+func (x *exchange) targets() (out []target) {
+	if !x.writes() || len(x.deletes) > 0 || x.odd {
 		return nil
 	}
-	for _, k := range []string{"created_at", "createdAt", "created", "date_created", "creation_date", "createdDate"} {
-		if at, ok := parseTime(m[k]); ok && x.at.Sub(at) > 15*time.Minute {
+	if x.graph != nil {
+		for _, c := range x.graph.calls {
+			kind := changeRe.ReplaceAllString(c.name, "$1")
+			for _, p := range c.args {
+				if k, ok := idKind(p.key); ok && kind != c.name && (k == "" && plainKey(p.key) != "name" || k == kindOf(kind)) {
+					out = append(out, target{coll: kind, id: p.value, clear: true})
+				}
+			}
+		}
+		return out
+	}
+	path, n := x.path, len(x.path)
+	posts := x.method == http.MethodPost
+	if n > 2 && !looksLikeID(path[n-1]) && (looksLikeID(path[n-2]) || isPlural(path[n-3])) {
+		return []target{{path[n-3], path[n-2], path[:n-3], changeRe.MatchString(path[n-1]) || !posts && isPlural(path[n-1])}}
+	}
+	if n > 1 && !changeRe.MatchString(path[n-1]) && (looksLikeID(path[n-1]) || isPlural(path[n-2]) && !posts) {
+		return []target{{path[n-2], path[n-1], path[:n-2], !posts}}
+	}
+	for i := n - 1; i >= 0; i-- { // POST /orders/update {"id":42}
+		if isPlural(path[i]) {
+			for _, p := range x.sent {
+				if k := plainKey(p.key); k == "id" || k == "uuid" {
+					out = append(out, target{path[i], p.value, path[:i], !posts || changeRe.MatchString(x.last)})
+				}
+			}
+			break
+		}
+	}
+	return out
+}
+
+// into is the collection a request puts something new into, and the path in front
+// of it. POST /acme/invite and /upload only say what they do.
+func (x *exchange) into() (coll string, path []string) {
+	n := len(x.path)
+	switch w := strings.ToLower(x.last); {
+	case w == "invite":
+		return "invitations", x.path
+	case w == "upload" && (n == 0 || versionRe.MatchString(x.path[n-1]) || looksLikeID(x.path[n-1])):
+		return "uploads", x.path
+	case n == 0:
+		return "", nil
+	}
+	return x.path[n-1], x.path[:n-1]
+}
+
+// made returns what a request made, as far as its answer says it.
+func (o *owned) made(x *exchange) (out []*thing) {
+	coll, path := x.into()
+	if x.no || x.odd || x.status >= 400 || len(x.deletes) > 0 || coll == "" {
+		return nil
+	}
+	top, _ := x.answer.(map[string]any)
+	if x.graph != nil {
+		data, _ := top["data"].(map[string]any)
+		for _, c := range x.graph.calls {
+			if c.as == "" && len(data) == 1 { // a persisted query
+				for k := range data {
+					c.name, c.as = k, k
+				}
+			}
+			kind := stripVerb(c.name)
+			if kind == "" {
+				kind = "invitation" // mutation{invite(...)}
+			}
+			list := elements(data[c.as])
+			if x.graph.renames || graphDelRe.MatchString(c.name) || asksRe.MatchString(c.name) || data[c.as] == nil || !x.sendsSeveral(len(list)) {
+				continue
+			}
+			for _, v := range list {
+				if th := o.fromAnswer(x, v, kind, nil, kind != c.name && len(list) == 1); th != nil {
+					out = append(out, th)
+				}
+			}
+		}
+		return out
+	}
+	if m, _ := x.doc.(map[string]any); m["jsonrpc"] != nil {
+		coll, path = scalarString(m["method"]), x.path
+	}
+	switch x.method {
+	case http.MethodPut: // PUT /buckets/hunt-1, but not /orders/43: the target gives out the numbers
+		n := len(path)
+		named := n > 0 && formOf(coll) != "number" && o.marks[markKey(kindOf(path[n-1]), coll)]&shown == 0
+		if named && (x.status == http.StatusCreated || x.age(top) == ageNew) || o.stores(x, coll) {
+			th := x.thing(top, path[max(n-1, 0):], []string{coll}, path)
+			th.made, th.born = true, bornAt(top)
+			o.at[address(x.path)] = th
+			out = append(out, th)
+		}
+	case http.MethodPost:
+		if asksRe.MatchString(x.last) || slices.ContainsFunc(path, func(s string) bool { return strings.EqualFold(s, "search") }) {
+			return nil
+		}
+		if th := o.fromLocation(x, coll); th != nil {
+			out = append(out, th)
+		}
+		if list := elements(x.answer); x.sendsSeveral(len(list)) {
+			for _, v := range list {
+				if th := o.fromAnswer(x, v, coll, path, len(list) == 1); th != nil {
+					out = append(out, th)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// stores reports a file that a PUT puts into a bucket, under a name with a number
+// in it that no answer had shown. PUT /a1.txt?acl is about a file that is there.
+func (o *owned) stores(x *exchange, name string) bool {
+	if !x.file || x.answer != nil || x.status > http.StatusCreated || !fileNameRe.MatchString(name) || !looksLikeID(name) ||
+		slices.ContainsFunc(pairs(x.url.RawQuery), func(p param) bool { return p.value == "" }) {
+		return false
+	}
+	if o.at[address(x.path)] != nil {
+		return true
+	}
+	seen := true
+	err := o.t.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM exchanges e JOIN exchange_bodies b ON b.id=e.id
+WHERE e.task_id=? AND lower(e.host)=? AND e.rowid<? AND e.status=200 AND e.method<>'PUT' AND (e.url=? OR instr(b.resp_body,?)>0))`,
+		o.taskID, strings.ToLower(o.host), x.row, x.url.String(), name).Scan(&seen)
+	return err == nil && !seen
+}
+
+// sendsSeveral reports a request that has n things in it: a list of new things
+// answers a list, and not a filter.
+func (x *exchange) sendsSeveral(n int) bool {
+	count := map[string]int{}
+	return n < 2 || slices.ContainsFunc(x.sent, func(p param) bool {
+		count[p.key]++
+		return count[p.key] == n
+	})
+}
+
+// fromAnswer returns the new object an answer describes, nil in doubt. creates
+// says that the request asks for a new one in coll.
+func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creates bool) *thing {
+	kind := kindOf(coll)
+	obj, name := mainObject(v, kind)
+	if name == "" {
+		name = coll
+	}
+	id := primaryID(obj, kindOf(name))
+	if id == "" { // {"name":"hunt-1","createTime":...} has a name only
+		obj, _ = v.(map[string]any)
+		for _, k := range []string{"name", "key"} {
+			if id == "" {
+				id = scalarString(obj[k])
+			}
+		}
+		if age := x.age(obj); id == "" || !creates || age == ageOld || age == ageUnknown && x.status != http.StatusCreated {
 			return nil
 		}
 	}
-	return idValues(m, id, named)
-}
-
-func idValues(m map[string]any, id string, named map[string]bool) []string {
-	var out []string
-	if id != "" {
-		out = append(out, id)
-	}
-	for _, k := range []string{"id", "_id", "uuid", "guid", "slug", "key", "code", "token", "username", "name"} {
-		if s := scalarString(m[k]); s != "" && s != id && !named[s] {
-			out = append(out, s)
+	for k, v := range obj { // {"id":88,"messages":[{"id":901,...}]}: what was made is inside
+		if list, _ := v.([]any); len(list) > 0 && kindOf(k) == kind {
+			list = slices.DeleteFunc(slices.Clone(list), func(v any) bool { m, _ := v.(map[string]any); return !hasText(m, x.texts()) })
+			if len(list) != 1 {
+				return nil
+			}
+			return o.fromAnswer(x, list[0], coll, path, creates)
 		}
 	}
-	return out
-}
-
-func parseTime(v any) (time.Time, bool) {
-	s := scalarString(v)
-	for _, l := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02T15:04:05.999999999Z0700"} {
-		if t, err := time.Parse(l, s); err == nil {
-			return t, true
+	fits := creates && kind != "" && (strings.HasSuffix(kindOf(name), kind) || kind == "upload" && fileRe.MatchString(kindOf(name)))
+	age := x.age(obj)
+	if age == ageUnknown && kindOf(name) == "user" && x.status != http.StatusCreated {
+		return nil // a sign-up that answers with the account that has the address already
+	}
+	ids := slices.DeleteFunc(idValues(obj, id), func(s string) bool { return s != id && slices.Contains(path, s) })
+	switch { // it was there before, or may have been
+	case age == ageOld, o.marks[markKey(kind, id)]&shown != 0, x.refersTo(id) && (age == ageUnknown || x.status != http.StatusCreated || formOf(id) == "number"):
+		return nil
+	case age == ageUnknown && (!fits || len(ids) < len(idValues(obj, id))):
+		return nil
+	case age == ageUnknown && x.graph == nil && x.status != http.StatusCreated && sharedRe.MatchString(kind) && wordRe.MatchString(scalarString(obj["name"])):
+		return nil
+	}
+	kinds := []string{name}
+	if fits {
+		kinds = append(kinds, coll)
+	}
+	th := x.thing(obj, kinds, ids, append(slices.Clone(path), coll))
+	th.made, th.born = true, bornAt(obj)
+	if age == ageUnknown {
+		th.within = parentOf(path, th, obj)
+	}
+	th.long = age == ageNew || th.within == "" && (path == nil || isPlural(coll)) && !x.identifies(obj) && !toggleRe.MatchString(kind) && !isMembership(kind)
+	place := address(append(slices.Clone(path), coll))
+	for _, k := range []string{"iid", "number"} { // GitLab: /projects/7/issues/3 is the third one there
+		if s := scalarString(obj[k]); s != "" {
+			o.at[place+"/"+s] = th
 		}
 	}
-	if n, err := strconv.ParseFloat(s, 64); err == nil && n > 1e9 {
-		if n > 1e11 {
-			n /= 1000
-		}
-		return time.Unix(int64(n), 0), true
-	}
-	return time.Time{}, false
-}
-
-func (x *exchange) thing(m map[string]any, kinds, ids, path []string, sent []param) thing {
-	th := thing{ids: ids, known: map[string]bool{}}
-	for _, k := range kinds {
-		if k = kindOf(k); k != "" && !isWrapper(k) {
-			th.kinds = append(th.kinds, k)
-		}
-	}
-	for _, s := range path {
-		th.known[s], th.known[kindOf(s)] = true, true
-	}
-	for _, p := range append(scalars(m, "", maxDepth-2), sent...) {
-		if kind, ok := idKind(p.key); ok && p.value != "" {
-			th.known[p.value] = true
-			if kind != "" {
-				th.known[kind] = true
+	for _, k := range []string{"url", "href", "self", "link", "html_url"} {
+		s := scalarString(obj[k])
+		if u, err := x.url.Parse(s); err == nil && s != "" && !x.sends(s) && strings.EqualFold(u.Hostname(), x.url.Hostname()) {
+			if segs, odd := segments(u); !odd && len(segs) > 1 && slices.Contains(ids, segs[len(segs)-1]) {
+				o.at[address(segs)] = th
 			}
 		}
 	}
 	return th
 }
 
-// belongs returns the objects of an answer that a test account owns: those that
-// name its login or its id as their owner, and the lists below /me/.
-func (x *exchange) belongs(acc accounts) []thing {
-	if x.answer == nil || x.status >= 300 {
-		return nil
+// parentOf is what an object belongs to that was made below something else, when
+// nothing says that it exists only there: POST /articles/how-to/tags may answer
+// with a tag that others use too, a comment with "article_id" is a new one.
+func parentOf(path []string, th *thing, obj map[string]any) string {
+	if place, below := ownPlace(path); place == "cart" || place == "me" && !slices.ContainsFunc(th.kinds, privateRe.MatchString) {
+		return path[len(path)-len(below)-1]
 	}
-	segs, bad := segments(x.url)
-	if bad || len(segs) == 0 {
-		return nil
+	n := len(path)
+	if n < 2 || versionRe.MatchString(path[n-2]) || !looksLikeID(path[n-1]) && !isPlural(path[n-2]) {
+		return ""
 	}
-	coll := collectionOf(segs)
-	mine := false
-	if x.method == http.MethodGet && x.url.RawQuery == "" && !slices.ContainsFunc(segs, looksLikeID) {
-		for _, s := range segs[:len(segs)-1] {
-			mine = mine || strings.EqualFold(s, "me") || strings.EqualFold(s, "self")
+	for k, v := range obj {
+		if kind, ok := idKind(k); ok && kind == kindOf(path[n-2]) && scalarString(v) == path[n-1] {
+			return ""
 		}
 	}
-	var out []thing
-	var walk func(v any, kind string, depth int, list bool)
-	walk = func(v any, kind string, depth int, list bool) {
-		if depth > maxDepth {
-			return
-		}
-		switch v := v.(type) {
-		case []any:
-			for _, c := range v {
-				walk(c, kind, depth+1, true)
-			}
-		case map[string]any:
-			if id := primaryID(v, kindOf(kind)); id != "" && (acc.ownsByLogin(v, kindOf(kind)) || acc.ownsByID(v, kindOf(kind)) || mine && list && kind == coll && kindOf(kind) != "user") {
-				out = append(out, x.thing(v, []string{kind}, idValues(v, id, nil), segs, nil))
-			}
-			for k, c := range v {
-				next := k
-				if isWrapper(k) {
-					next = kind
-				}
-				walk(c, next, depth+1, false)
-			}
-		}
-	}
-	walk(x.answer, coll, 0, false)
-	return out
+	return path[n-1]
 }
 
-// ownsByLogin is ownsByID for an object that names the login of its owner.
-func (a accounts) ownsByLogin(m map[string]any, kind string) bool {
-	if len(a.logins) == 0 {
-		return false
+// refersTo reports a request that names an id as something that is there.
+func (x *exchange) refersTo(id string) bool {
+	return slices.Contains(x.path, id) || slices.ContainsFunc(x.sent, func(p param) bool {
+		return p.value == id && !namingRe.MatchString(plainKey(p.key))
+	})
+}
+
+// identifies reports a request that names the object of its answer by a slug or a code.
+func (x *exchange) identifies(m map[string]any) bool {
+	return slices.ContainsFunc([]string{"slug", "key", "code", "token"}, func(k string) bool {
+		s := scalarString(m[k])
+		return s != "" && x.sends(s)
+	})
+}
+
+// fromLocation returns the thing a request was redirected to: POST /notes to
+// /notes/66, /notes/my-title or /notes/66/edit, or wherever a 201 says it is.
+func (o *owned) fromLocation(x *exchange, coll string) *thing {
+	if x.location == nil {
+		return nil
 	}
-	is := a.isLogin
-	for k, v := range m {
-		switch kindOf(k) {
-		case "owner", "owneremail", "ownername", "ownerusername", "createdby", "creator", "author", "authoremail", "useremail", "user":
-		case "email", "username", "login":
-			if isAccount(kind) {
-				continue
-			}
-		default:
+	segs, odd := segments(x.location)
+	to := withoutViews(segs)
+	for i := 0; i+1 < len(to) && !odd; i++ {
+		id, kind := to[i+1], kindOf(to[i])
+		if other := kind != kindOf(coll); other && (x.status != http.StatusCreated || i+2 < len(to) || isMembership(kindOf(coll))) || i+3 < len(to) {
 			continue
 		}
-		if is(v) {
-			return true
+		if !looksLikeID(id) && !x.titled(id) || x.refersTo(id) || o.marks[markKey(kind, id)]&shown != 0 {
+			continue
 		}
-		if o, ok := v.(map[string]any); ok && (is(o["email"]) || is(o["username"]) || is(o["login"])) {
+		th := x.thing(nil, []string{to[i]}, []string{id}, append(slices.Clone(x.path), to[:i+1]...))
+		th.made, th.long = true, true
+		return th
+	}
+	return nil
+}
+
+// withoutViews leaves /notes/66 of /Notes/Details/66 and /notes/66/edit.
+func withoutViews(segs []string) []string {
+	return slices.DeleteFunc(withoutVerbs(segs), viewRe.MatchString)
+}
+
+// titled reports a slug made of a text the request sent: my-title for "My title".
+func (x *exchange) titled(slug string) bool {
+	return slices.ContainsFunc(x.sent, func(p param) bool {
+		s := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(p.value), "-"), "-")
+		return s != "" && (slug == s || strings.HasPrefix(slug, s+"-"))
+	})
+}
+
+func (x *exchange) thing(m map[string]any, kinds, ids, path []string) *thing {
+	th := &thing{ids: ids, known: map[string]bool{}, texts: x.texts(), owners: map[string]string{}}
+	for _, k := range kinds {
+		if k = kindOf(k); k != "" && !slices.Contains(th.kinds, k) {
+			th.kinds = append(th.kinds, k)
+		}
+	}
+	prev := ""
+	for _, s := range path {
+		if th.known[prev+" "+s] = true; !looksLikeID(s) {
+			th.known[s], th.known[kindOf(s)] = true, true
+		}
+		prev = kindOf(s)
+	}
+	for _, t := range x.tenants {
+		th.known["in "+t] = true
+	}
+	told := map[string]bool{} // by the answer, which counts more than the request
+	for k, v := range m {
+		if c, _ := v.(map[string]any); c != nil {
+			for _, id := range idValues(c, "") {
+				th.known[kindOf(k)+" "+id] = true
+			}
+			told[kindOf(k)] = true
+		}
+		if kind, ok := idKind(k); ok && kind != "" {
+			th.known[kind+" "+scalarString(v)] = true
+			told[kind] = true
+		}
+	}
+	for _, p := range x.sent {
+		if kind, ok := idKind(p.key); ok && kind != "" && !told[kind] {
+			th.known[kind+" "+p.value] = true
+		}
+	}
+	return th
+}
+
+// see reads whose the objects of an answer are.
+func (o *owned) see(x *exchange) {
+	place, below := ownPlace(x.path)
+	for i := 1; i < len(x.path) && place == ""; i++ { // /users/3/addresses
+		if o.acc.id(kindOf(x.path[i-1]), x.path[i]) == own {
+			place, below = "me", x.path[i+1:]
+		}
+	}
+	private := place == "me" && len(below) > 0 && privateRe.MatchString(kindOf(below[0])) && x.method == http.MethodGet &&
+		len(idParams(x.sent)) == 0
+	// Where one session of a list is the current one, the others are of the same account, unless they name another.
+	current := kindOf(x.coll) == "session" && slices.ContainsFunc(scalars(x.answer, "", 0), func(p param) bool {
+		return currentRe.MatchString(p.key) && p.value == "true"
+	})
+	if place == "cart" {
+		o.seeCart(x)
+	}
+	x.objects(func(m map[string]any, kind string, main bool) {
+		id := primaryID(m, kind)
+		key, born, who := markKey(kind, id), bornAt(m), o.acc.whose(kind, m)
+		front := x.rest
+		if !main {
+			front = nil
+		}
+		for _, th := range o.things[id] {
+			// The same number, and the same second or the text the hunt wrote.
+			same := born != "" && th.born == born || o.marks[key]&written == 0 && hasText(m, th.texts)
+			if th.made && same && th.gone && o.marks[key]&deleted != 0 && slices.Contains(th.kinds, kind) {
+				th.gone = false // the deletion did nothing, or it can be undone
+				o.marks[key] &^= deleted
+			}
+			if th.made && same {
+				if main && !slices.Contains(th.kinds, kind) {
+					th.kinds = append(th.kinds, kind)
+				}
+				if i := slices.Index(x.path, id); i > 0 && main {
+					o.at[address(x.path[:i+1])] = th
+				}
+			}
+		}
+		o.marks[key] |= shown
+		th := o.find(id, kind, front, x.tenants)
+		if th != nil && th.made {
+			if o.changedHands(th, m) {
+				o.drop(th, foreign|shown)
+			}
+			return
+		}
+		switch who {
+		case other:
+			o.marks[key] |= foreign
+		case unknown:
+			o.marks[key] |= unsure
+		}
+		if !main {
+			return
+		}
+		if at := []string{kind}; who != nobody {
+			if x.graph == nil && kindOf(x.coll) == kind {
+				at = append(slices.Clone(x.rest), x.coll)
+			}
+			// A test account that is named as well may have to do with it: a customer's ticket it works on.
+			clear := who == other && !slices.ContainsFunc(scalars(m, "", 0), func(p param) bool { return o.acc.login(p.value) == own })
+			for _, v := range idValues(m, id) {
+				o.strange[addressOf(at[:len(at)-1], at[len(at)-1], v)] = clear
+			}
+		}
+		if ownsByRole(m) && x.method == http.MethodGet {
+			for _, v := range idValues(m, id) {
+				o.marks[markKey(kind, v)] |= runs
+			}
+		}
+		mine := who == own && !isAccount(kind)
+		switch _, login := o.acc.loginOf(m); {
+		case private:
+			mine = true
+		case isMembership(kind):
+			mine = o.joined(m)
+		case current && who == nobody:
+			mine = login == nobody || login == own
+		}
+		if mine && who != other {
+			o.add(x.thing(m, []string{kind}, idValues(m, id), append(slices.Clone(x.rest), x.coll)))
+		}
+	})
+}
+
+// changedHands reports that a field of a thing the hunt made names another owner
+// than it did, and that this one is somebody else.
+func (o *owned) changedHands(th *thing, m map[string]any) bool {
+	for k, v := range m {
+		kind, ok := ownerKey(k)
+		if !ok {
+			continue
+		}
+		name := scalarString(v)
+		if c, _ := v.(map[string]any); c != nil {
+			if name = scalarString(c["email"]); name == "" {
+				name = primaryID(c, kind)
+			}
+		}
+		if name == "" {
+			continue
+		}
+		before, ok := th.owners[k]
+		if !ok {
+			th.owners[k] = name
+		} else if before != name && o.acc.of(kind, v) == other {
 			return true
 		}
 	}
 	return false
+}
+
+// joined reports the membership of a test account that began during the hunt, or
+// of an account the hunt signed up. The others were there before: the hunt needs them.
+func (o *owned) joined(m map[string]any) bool {
+	if name, who := o.acc.loginOf(m); name != "" && who != own || name == "" && o.acc.id("user", primaryID(m, "member")) != own {
+		return false
+	}
+	email := strings.ToLower(scalarString(m["email"]))
+	if box, tag := mailbox(email); tag != "" {
+		if o.acc.logins[box] == own {
+			return true
+		}
+	}
+	for k, v := range m {
+		if k = plainKey(k); joinedRe.MatchString(k) || bornRe.MatchString(k) {
+			if at, zoned, ok := parseTime(scalarString(v)); ok && zoned && !at.Before(o.begun) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ownsByRole reports an answer that calls the account of the session the owner.
+func ownsByRole(m map[string]any) bool {
+	for k, v := range m {
+		switch plainKey(k) {
+		case "yourrole", "myrole", "viewerrole", "currentuserrole":
+			if strings.EqualFold(scalarString(v), "owner") {
+				return true
+			}
+		case "isowner", "viewerisowner":
+			if v == true {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// seeCart notes the lines of the own cart. Many have no id of their own:
+// /cart/items/3 is the line with the product 3.
+func (o *owned) seeCart(x *exchange) {
+	m, _ := x.answer.(map[string]any)
+	for _, w := range []string{"data", "cart", "basket"} {
+		if c, _ := m[w].(map[string]any); c != nil {
+			m = c
+		}
+	}
+	for list, v := range m {
+		lines, _ := v.([]any)
+		for _, l := range lines {
+			l, _ := l.(map[string]any)
+			id := primaryID(l, "")
+			for _, k := range []string{"product_id", "productId", "variant_id", "variantId", "sku", "code"} {
+				if id == "" {
+					id = scalarString(l[k])
+				}
+			}
+			if id != "" {
+				th := x.thing(nil, []string{list}, []string{id}, x.path)
+				th.within = "cart"
+				if !slices.Contains(x.path, "cart") {
+					th.within = "basket"
+				}
+				o.add(th)
+			}
+		}
+	}
+}
+
+// later finds what a request made whose answer does not say it: the one object of
+// the collection in a later answer that has a text the request sent, and that was
+// not there before.
+func (o *owned) later(seen []*exchange, i int) []*thing {
+	x, n := seen[i], len(seen[i].path)
+	if x.method != http.MethodPost || x.no || x.odd || x.status >= 400 || x.graph != nil || n == 0 || len(x.deletes) > 0 || asksRe.MatchString(x.last) {
+		return nil
+	}
+	texts := x.texts()
+	if len(texts) == 0 {
+		return nil
+	}
+	coll, kind := x.path[n-1], kindOf(x.path[n-1])
+	read := false // the list, before the request
+	for j, y := range seen {
+		if y.method != http.MethodGet || y.answer == nil {
+			continue
+		}
+		if kindOf(y.coll) != kind {
+			continue
+		}
+		same := address(y.path) == address(x.path)
+		if j < i {
+			read = read || same
+			continue
+		}
+		var out []*thing
+		y.objects(func(m map[string]any, kind string, main bool) {
+			id := primaryID(m, kind)
+			if !main || !hasText(m, texts) || x.refersTo(id) {
+				return
+			}
+			at, zoned, ok := parseTime(bornAt(m))
+			if ok && zoned && at.Before(x.at.Add(-time.Minute)) || !(ok && zoned) && !(read && same && o.marks[markKey(kind, id)]&shown == 0) {
+				return
+			}
+			th := y.thing(m, []string{kind, coll}, idValues(m, id), append(slices.Clone(y.rest), x.path...))
+			th.made, th.born = true, bornAt(m)
+			out = append(out, th)
+		})
+		if len(out) > 0 {
+			if len(out) > 1 {
+				return nil
+			}
+			return out
+		}
+	}
+	return o.onPage(x, coll, texts)
+}
+
+// texts are the values of a request that hardly anybody else writes.
+func (x *exchange) texts() map[string]bool {
+	out := map[string]bool{}
+	for _, p := range x.sent {
+		k, v := plainKey(p.key), strings.TrimSpace(p.value)
+		if _, id := idKind(p.key); len(v) >= 8 && (!id || namingRe.MatchString(k)) && !strings.Contains(v, "://") && !strings.Contains(v, "@") && !secretRe.MatchString(k) {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+func hasText(m map[string]any, texts map[string]bool) bool {
+	return len(texts) > 0 && slices.ContainsFunc(scalars(m, "", maxDepth-1), func(p param) bool { return texts[strings.TrimSpace(p.value)] })
+}
+
+var (
+	secretRe = regexp.MustCompile(`pass|token|csrf|captcha|secret|authenticity`)
+	linkRe   = regexp.MustCompile(`(?i)\b(?:href|action)\s*=\s*["']?([^"'\s>]+)|\bname\s*=\s*["']?([\w-]+)["']?\s+value\s*=\s*["']?([^"'\s>]+)`)
+)
+
+// onPage is later for an application of plain pages: the one new link into the
+// collection on the page the form leads to, when the text is new there as well.
+func (o *owned) onPage(x *exchange, coll string, texts map[string]bool) []*thing {
+	if len(x.form) == 0 {
+		return nil
+	}
+	for _, u := range []*url.URL{x.location, x.url} {
+		if u == nil {
+			continue
+		}
+		before := o.page(u, `e.rowid<? ORDER BY e.rowid DESC`, x.row)
+		after := o.page(u, `e.rowid>? ORDER BY e.rowid`, x.row)
+		has := func(page string) bool {
+			for t := range texts {
+				if strings.Contains(page, html.EscapeString(t)) {
+					return true
+				}
+			}
+			return false
+		}
+		if before == "" || has(before) || !has(after) {
+			continue
+		}
+		old, fresh := linked(before, u, coll), []string{}
+		for id := range linked(after, u, coll) {
+			if !old[id] {
+				fresh = append(fresh, id)
+			}
+		}
+		if len(fresh) == 1 {
+			th := x.thing(nil, []string{coll}, fresh, x.path)
+			th.made = true
+			return []*thing{th}
+		}
+	}
+	return nil
+}
+
+func (o *owned) page(u *url.URL, where string, row int64) string {
+	var head string
+	var body []byte
+	err := o.t.db.QueryRow(`SELECT b.resp_head, b.resp_body FROM exchanges e JOIN exchange_bodies b ON b.id=e.id
+WHERE e.task_id=? AND e.method='GET' AND e.status=200 AND e.url=? AND e.content_type LIKE '%html%' AND b.resp_blob IS NULL AND `+where+` LIMIT 1`,
+		o.taskID, u.String(), row).Scan(&head, &body)
+	if err != nil {
+		return ""
+	}
+	return string(plainBody(storedHeader(head, "Content-Encoding"), body))
+}
+
+// linked lists the ids a page has links, forms and hidden fields for.
+func linked(page string, base *url.URL, coll string) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range linkRe.FindAllStringSubmatch(page, -1) {
+		if kind, ok := idKind(m[2]); m[2] != "" && ok && kind == kindOf(coll) {
+			out[html.UnescapeString(m[3])] = true
+		}
+		u, err := base.Parse(html.UnescapeString(m[1]))
+		if m[1] == "" || err != nil || !strings.EqualFold(u.Hostname(), base.Hostname()) {
+			continue
+		}
+		segs, _ := segments(u)
+		segs = withoutViews(segs)
+		for i, s := range segs {
+			if kindOf(fileNameRe.ReplaceAllString(s, "")) != kindOf(coll) {
+				continue
+			}
+			if i+1 < len(segs) {
+				out[segs[i+1]] = true
+			}
+			for _, p := range pairs(u.RawQuery) {
+				if kind, ok := idKind(p.key); ok && (kind == "" || kind == kindOf(coll)) {
+					out[p.value] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+var fileNameRe = regexp.MustCompile(`\.\w{2,5}$`)
+
+func storedHeader(head, name string) string {
+	_, _, hs := parseStoredResponseHead(head)
+	return findHeaderValue(hs, name)
 }

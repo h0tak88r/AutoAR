@@ -1,9 +1,7 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
@@ -21,7 +19,7 @@ func TestProgramScopeAssetsFromInventory(t *testing.T) {
 	asset := func(a, typ string, in bool) db.ProgramScopeAsset {
 		return db.ProgramScopeAsset{Platform: "h1", Handle: h, Asset: a, AssetType: typ, InScope: in}
 	}
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		asset("*.acme.example", "WILDCARD", true),
 		asset("acme.example", "URL", true),
 		asset("*.acme-cloud.systems", "WILDCARD", true),
@@ -74,33 +72,40 @@ func TestProgramScopeAssetsFromInventory(t *testing.T) {
 	}
 }
 
-// Members can open the program drawer but not /api/findings: the drawer must
-// not hand them finding titles (and a "View all in Findings" button the
-// router then refuses). Admins still get the block.
-func TestProgramDetailFindingsAdminOnly(t *testing.T) {
+// The drawer lists the program's findings with the label Findings gives them. A
+// member gets it too, without what an admin's private scan found.
+func TestProgramDetailFindings(t *testing.T) {
 	withTestSQLite(t)
-	if err := db.CreateFinding(&db.Finding{Title: "Stored XSS in profile", Program: "Acme Program", Platform: "ywh", Severity: "high", Status: "discovered"}); err != nil {
-		t.Fatal(err)
-	}
-	get := func(role string) map[string]any {
-		r := gin.New()
-		r.GET("/d", func(c *gin.Context) { c.Set("auth_role", role); apiProgramDetail(c) })
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/d?platform=ywh&handle=acme-program&name=Acme%20Program", nil))
-		if w.Code != http.StatusOK {
-			t.Fatalf("role %q: status %d body=%s", role, w.Code, w.Body.String())
-		}
-		var out map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+	pub := &db.Finding{Title: "Stored XSS in profile", Program: "Acme Program", Platform: "ywh", Severity: "high"}
+	priv := &db.Finding{Title: "SSRF in import", Program: "Acme Program", Platform: "ywh", Severity: "high", ScanID: "scan-private"}
+	for _, f := range []*db.Finding{pub, priv} {
+		if err := db.CreateFinding(f); err != nil {
 			t.Fatal(err)
 		}
-		return out
 	}
-	if f, ok := get(roleMember)["findings"]; ok {
-		t.Errorf("member got findings block: %v", f)
+	if err := db.SetScanPrivate("scan-private", "admin", true); err != nil {
+		t.Fatal(err)
 	}
-	f, ok := get(roleAdmin)["findings"].(map[string]any)
-	if !ok || f["count"] != float64(1) {
-		t.Errorf("admin findings = %v, want count 1", f)
+	if _, _, err := applyFindingStage(pub.ID, "not_reportable"); err != nil {
+		t.Fatal(err)
+	}
+	for role, want := range map[string]map[string]any{
+		roleAdmin:  {pub.Title: "not_reportable", priv.Title: "not_reviewed"},
+		roleMember: {pub.Title: "not_reportable"},
+	} {
+		r := gin.New()
+		r.GET("/d", func(c *gin.Context) { c.Set("auth_role", role); apiProgramDetail(c) })
+		code, out := coverageDo(t, r, http.MethodGet, "/d?platform=ywh&handle=acme-program&name=Acme%20Program", nil)
+		f, _ := out["findings"].(map[string]any)
+		if code != http.StatusOK || f["count"] != float64(len(want)) {
+			t.Fatalf("%s: %d, findings %v, want %d", role, code, f, len(want))
+		}
+		got := map[string]any{}
+		for _, it := range f["recent"].([]any) {
+			got[it.(map[string]any)["title"].(string)] = it.(map[string]any)["stage"]
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", role, got, want)
+		}
 	}
 }

@@ -110,7 +110,7 @@
  <span class="r2-file-size">${fmtSize(f.size)}</span>
  <span class="r2-file-date">${fmtDate(f.last_modified)}</span>
  <button type="button" class="r2-row-action" title="Delete file" aria-label="Delete file" data-r2-del-key="${escAttr(f.key)}">Del</button>
- <button type="button" class="r2-download-btn" title="Download" aria-label="Download" data-r2-dl-key="${escAttr(f.key)}"></button>
+ <button type="button" class="r2-download-btn" title="Download" aria-label="Download" data-r2-dl-key="${escAttr(f.key)}">↓</button>
  </div>`;
  });
  filesEl.innerHTML = html;

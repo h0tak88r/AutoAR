@@ -257,7 +257,7 @@ jobs:
         id: rev
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      # The image is about 3 GB unpacked, next to its layers and the cache export.
+      # The image is about 5.3 GB unpacked, next to its layers and the cache export.
       - name: Free runner disk
         if: runner.environment == 'github-hosted'
         run: |

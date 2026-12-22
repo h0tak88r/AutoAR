@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -107,10 +109,158 @@ func TestHuntModelNotificationOncePerHour(t *testing.T) {
 	}
 }
 
+// Nothing answers: the team hears of it once, also after a restart, and sees it on
+// the hunts page and in Settings. A provider that works again, or a new key, ends it
+// and wakes the hunts.
+func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
+	srv, token, ran := huntGateway(t, `echo '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your session limit"}'; exit 1`)
+	engine := newFakeEngine(t)
+	sent, old := make(chan string, 10), huntNotifyChannel
+	huntNotifyChannel = func(m string) { sent <- m }
+	t.Cleanup(func() { huntNotifyChannel = old })
+	call := func() {
+		t.Helper()
+		if code, body := huntCall(t, srv, "POST", "/chat/completions", "Bearer "+token, "admin", huntChat); code != 503 {
+			t.Fatalf("answer = %d %s", code, body)
+		}
+	}
+	told := func(want bool) {
+		t.Helper()
+		select {
+		case m := <-sent:
+			if !want || m != "**The hunts wait: no AI model answers**\nAn admin sees more in Settings, AI Providers." {
+				t.Fatalf("told = %q, want one %v", m, want)
+			}
+		case <-time.After(map[bool]time.Duration{true: 5 * time.Second, false: 100 * time.Millisecond}[want]):
+			if want {
+				t.Fatal("nobody was told")
+			}
+		}
+	}
+	trouble := func(role string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/hunt/engine/status", nil)
+		c.Set("auth_role", role)
+		apiHuntEngineStatus(c)
+		var st huntStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Models
+	}
+	call()
+	told(true)
+	call()
+	registerHuntGatewayRoutes(gin.New()) // AutoAR starts again
+	gw := huntLLM.Load()
+	if admin, member := trouble(roleAdmin), trouble(roleMember); member != "No AI model answers, so the hunts wait." || admin != member+" Settings, AI Providers says why." {
+		t.Fatalf("status = %q, for a member %q", admin, member)
+	}
+	call()
+	if !gw.Tell("workers/stuck", "again", "again") {
+		t.Fatal("a known outage counts as told")
+	}
+	told(false)
+	list, _, err := db.ListNotifications(50)
+	if err != nil || len(list) != 1 || list[0].Kind != huntModelNotifKind || list[0].Link != "/settings" {
+		t.Fatalf("notifications = %+v, %v", list, err)
+	}
+
+	r := gin.New()
+	registerHuntGatewayRoutes(r)
+	r.GET("/api/ai/providers", apiAIProviders)
+	r.POST("/api/ai/test", apiAITest)
+	srv.Config.Handler = r
+	call()
+	gw = huntLLM.Load()
+	outage := func() *huntllm.Outage {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/ai/providers", nil))
+		var got struct{ Providers []aiProviderView }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range got.Providers {
+			if p.ID == brain.ClaudeCodeID {
+				return p.HuntOutage
+			}
+		}
+		t.Fatal("no Claude row")
+		return nil
+	}
+	if o := outage(); o == nil || o.Kind != huntllm.Limited || !strings.Contains(o.Reason, "usage limit") {
+		t.Fatalf("outage = %+v", o)
+	}
+
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ran), "claude"), []byte("#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"pong\"}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	test := httptest.NewRequest(http.MethodPost, "/api/ai/test", strings.NewReader(`{"provider":"claudecode"}`))
+	r.ServeHTTP(w, test.WithContext(brain.WithAdmin(test.Context())))
+	if !strings.Contains(w.Body.String(), `"ok":true`) || outage() != nil {
+		t.Fatalf("test = %s, outage %+v", w.Body, outage())
+	}
+	// The test also says whether the hunts' own model answers there.
+	t.Setenv("OPENCODE_API_KEY", "")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/ai/test", strings.NewReader(`{"provider":"opencode"}`)))
+	if s := w.Body.String(); !strings.Contains(s, `"ok":false,"result"`) || !strings.Contains(s, `"hunts":{"error":"`) || !strings.Contains(s, `"model":"deepseek-v4.1-flash","ok":false}`) {
+		t.Fatalf("test of a provider of the workers = %s", s)
+	}
+	woken := func(times int) {
+		t.Helper()
+		hits := 0
+		for end := time.Now().Add(5 * time.Second); hits != times; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("the hunts were woken %d times, want %d", hits, times)
+			}
+			engine.mu.Lock()
+			hits = engine.hits["POST /api/autoar/models-back"]
+			engine.mu.Unlock()
+		}
+	}
+	gw.Retry("deepseek")
+	if m := trouble(roleAdmin); m != "" {
+		t.Fatalf("status = %q", m)
+	}
+	woken(1)
+	t.Chdir(t.TempDir())
+	r.POST("/api/settings", apiUpdateSettingsHandler)
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(`{"deepseek_key":"fixture-key"}`)))
+	woken(2)
+
+	// The next one is news, but not a few minutes later.
+	if gw.Tell("workers/stuck", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+		t.Fatal("told again at once")
+	}
+	told(false)
+	// It shows all the same, also after a restart, until a model answers.
+	for _, want := range []bool{true, false} {
+		registerHuntGatewayRoutes(gin.New())
+		if m := trouble(roleAdmin); (m != "") != want {
+			t.Fatalf("status = %q, want one: %v", m, want)
+		}
+		huntModelBack(huntllm.Workers)
+	}
+	if err := db.SetSetting(huntOutagesKey, `{"workers/stuck":{"at":1,"over":true},"opencode/credit":{"at":1,"over":false}}`); err != nil {
+		t.Fatal(err)
+	}
+	huntModelBack("deepseek")
+	if !gw.Tell("opencode/credit", "x", "x") || !gw.Tell("workers/stuck", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+		t.Fatal("not told")
+	}
+	told(true)
+	told(false)
+}
+
 func TestHuntModelSettings(t *testing.T) {
 	setupUsersTestDB(t)
 	t.Chdir(t.TempDir())
-	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv}
+	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv}
 	for _, k := range keys {
 		t.Setenv(k, "")
 		if !persistedEnvSet[k] || revealableEnvKey(k) {
@@ -147,6 +297,11 @@ func TestHuntModelSettings(t *testing.T) {
 	for v, want := range map[string]int{"0": 0, "30": 30, "": huntllm.DefaultPlanMaxCalls} {
 		if code := post(`{"hunt_planner_max_calls":"` + v + `"}`); code != http.StatusOK || huntllm.PlanMaxCalls() != want {
 			t.Errorf("limit %q = %d, %d", v, code, huntllm.PlanMaxCalls())
+		}
+	}
+	for _, on := range []bool{true, false} {
+		if code := post(fmt.Sprintf(`{"hunt_opencode_go":%v}`, on)); code != http.StatusOK || huntllm.UsesOpenCodeGo() != on {
+			t.Errorf("OpenCode Go %v = %d, %v", on, code, huntllm.UsesOpenCodeGo())
 		}
 	}
 	post(`{"hunt_planner_model":"default"}`)

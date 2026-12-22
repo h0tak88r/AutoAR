@@ -127,13 +127,6 @@ func programScopeRoots(assets []string) []string {
 // in-scope assets, a count + sample of its findings (members: no private
 // scans'), and (admins only: stored secrets) its test-credential STATUS — never a credential login/secret/raw payload.
 
-type programDetailFinding struct {
-	ID       int64  `json:"id"`
-	Title    string `json:"title"`
-	Severity string `json:"severity"`
-	Status   string `json:"status"`
-}
-
 type programDetailCreds struct {
 	Watched   bool   `json:"watched"`
 	AutoClaim bool   `json:"auto_claim"`
@@ -162,7 +155,7 @@ func apiProgramDetail(c *gin.Context) {
 	// and report whichever matches (the drawer jumps to Findings with that value).
 	// Members get it too (Findings is shared), without private scans' findings.
 	isAdmin := requestIsAdmin(c)
-	recent := []programDetailFinding{}
+	recent := []db.FindingRef{}
 	findingsCount := 0
 	matchedProg := name
 	tryVals := []string{}
@@ -179,8 +172,16 @@ func apiProgramDetail(c *gin.Context) {
 		}
 		findingsCount = total
 		matchedProg = pv
-		for _, f := range list {
-			recent = append(recent, programDetailFinding{ID: f.ID, Title: f.Title, Severity: f.Severity, Status: f.Status})
+		// Status and severity as the Findings page shows them.
+		ids := make([]int64, len(list))
+		for i, f := range list {
+			ids[i] = f.ID
+		}
+		refs, _ := db.FindingRefs(ids)
+		for _, id := range ids {
+			if ref, ok := refs[id]; ok {
+				recent = append(recent, ref)
+			}
 		}
 		break
 	}
@@ -238,12 +239,10 @@ func apiProgramDetail(c *gin.Context) {
 		"scope_targets": len(assets),
 		"discovered":    disc,
 	}
-	if isAdmin {
-		out["findings"] = gin.H{
-			"count":         findingsCount,
-			"recent":        recent,
-			"program_value": matchedProg,
-		}
+	out["findings"] = gin.H{
+		"count":         findingsCount,
+		"recent":        recent,
+		"program_value": matchedProg,
 	}
 
 	// Hall-of-Fame intelligence (labels + notes + evidence). Not a secret, but

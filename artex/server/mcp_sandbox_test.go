@@ -60,6 +60,7 @@ func TestTaskMCPRefreshesScopeOnEveryRequest(t *testing.T) {
 func (r *testTaskMCPRunner) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
 	panic("MCP must not use Bash exec")
 }
+func (r *testTaskMCPRunner) CancelExec(context.Context, string, string) error { return nil }
 func (r *testTaskMCPRunner) MCP(ctx context.Context, id string, req sandbox.MCPRequest) (sandbox.MCPResponse, error) {
 	r.task = id
 	r.requests = append(r.requests, req)

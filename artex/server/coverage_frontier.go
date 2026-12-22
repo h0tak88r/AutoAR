@@ -8,13 +8,15 @@ import (
 	"strconv"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // coverageFrontierOpen reports whether a coverage-mode task still has uncovered
-// frontier cells. Like the planner's own gate it first refreshes the frontier
-// from the task's in-scope assets, so both read the same map; a failed refresh
-// is an error because a stale map could read as covered. Goal-mode tasks report
-// false without a query.
+// frontier cells or a capped candidate enumeration left cells out. Like the
+// planner's own gate it first refreshes the frontier from the task's in-scope
+// assets, so both read the same map; a failed refresh is an error because a
+// stale map could read as covered. Goal-mode tasks report false without a
+// query.
 func (e *Engine) coverageFrontierOpen(t *Task) (bool, error) {
 	as := e.m.assets
 	if t.TaskMode != db.TaskModeCoverage || as == nil {
@@ -31,14 +33,14 @@ func (e *Engine) coverageFrontierOpen(t *Task) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return rep.OpenCount > 0, nil
+	return rep.BlockingOpenCountForDevice(sandbox.ADBDeviceConfigured()) > 0 || rep.CandidatesOmitted, nil
 }
 
 // taskCoverageFrontier returns the Active-SLAM coverage frontier report for a task.
 func (s *Server) taskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	as := s.m.Assets()
@@ -76,7 +78,7 @@ type waiveCoverageFrontierReq struct {
 func (s *Server) waiveTaskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	as := s.m.Assets()

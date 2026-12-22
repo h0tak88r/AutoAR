@@ -7,11 +7,13 @@ package api
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // mcpFindingIDTools take finding ids in id/ids/finding_id/finding_ids.
@@ -20,10 +22,37 @@ import (
 var mcpFindingIDTools = map[string]bool{
 	"get_finding": true, "update_finding": true, "set_finding_label": true, "set_finding_reminder": true,
 	"retest_finding":          true,
-	"send_finding_to_discord": true, "write_finding_report": true, "review_findings": true,
-	"ai_review_finding": true, "validate_findings": true, "sync_platform_reports": true,
-	"submit_finding": true,
-	"tasks":          true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
+	"send_finding_to_discord": true, "write_finding_report": true,
+	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
+	"programs": true, // accounts and add
+}
+
+// mcpFileTools read the file on AutoAR's own server that "path" names.
+var mcpFileTools = map[string]bool{"apk_recon": true, "binary_recon": true}
+
+// mcpMemberFile reports whether a member's tool may read path: a result file the
+// member also finds in the file browser. The environment and the database next to
+// those files hold every stored key.
+func mcpMemberFile(path string) bool {
+	root, err := filepath.Abs(utils.GetResultsDir())
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+	if err != nil {
+		return false
+	}
+	if path, err = filepath.Abs(path); err == nil {
+		path, err = filepath.EvalSymlinks(path)
+	}
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	hidden, err := r2MemberHidden()
+	return err == nil && !hidden("new-results/"+filepath.ToSlash(rel))
 }
 
 // mcpMemberPrivateGuard refuses a member's call that names a private scan or
@@ -34,6 +63,9 @@ func mcpMemberPrivateGuard(name string, args map[string]any) map[string]any {
 	// not exist for them.
 	if s, _ := args["scan_id"].(string); s != "" && db.IsScanPrivate(strings.TrimSpace(s)) {
 		return mcpErr(fmt.Errorf("scan not found"))
+	}
+	if p, _ := args["path"].(string); mcpFileTools[name] && strings.TrimSpace(p) != "" && !mcpMemberFile(strings.TrimSpace(p)) {
+		return mcpErr(fmt.Errorf("path must be a result file of a scan; other files on the server are the admin's"))
 	}
 	if !mcpFindingIDTools[name] {
 		return nil
@@ -211,51 +243,45 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 	return out
 }
 
-// mcpMemberNotificationKinds are notifications a member never sees: money,
-// platform credentials and the keys targets leaked are the admin's.
-var mcpMemberNotificationKinds = map[string]bool{"money_statement": true, "money_budget": true, "credentials": true, leakedKeyNotifKind: true}
+// memberHiddenNotificationKinds are notifications a member never sees: money,
+// platform credentials, the keys targets leaked, the accounts of the AI providers and
+// the state of the server are the admin's.
+var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", "health", leakedKeyNotifKind, huntModelNotifKind}
 
-var notifFindingLinkRE = regexp.MustCompile(`[?&]id=(\d+)`)
+// notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts
+// and other pages have an id of their own.
+var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)(?:/|/?\?(?:[^#]*&)?id=)(\d+)`)
 
-// mcpMemberNotifications filters a member's notification list: no money or
-// credential notices, no reminders about findings from private scans. The
-// unread count is recomputed over what is left.
-func mcpMemberNotifications(list []db.Notification) ([]db.Notification, int) {
-	out := make([]db.Notification, 0, len(list))
-	unread := 0
-	for _, n := range list {
-		if mcpMemberNotificationKinds[n.Kind] {
-			continue
-		}
-		if m := notifFindingLinkRE.FindStringSubmatch(n.Link); m != nil {
-			if id, err := strconv.ParseInt(m[1], 10, 64); err == nil && db.FindingIsPrivate(id) {
-				continue
-			}
-		}
-		if n.ReadAt == 0 {
-			unread++
-		}
-		out = append(out, n)
+// notificationsFor is the notification feed of an admin or a member, for the
+// bell and for MCP. A member's has no money, credential or leaked key notices and
+// none about findings from private scans, nor about a deleted finding: nothing
+// says any more whether that one was private.
+func notificationsFor(admin bool) (db.NotificationView, error) {
+	if admin {
+		return db.NotificationView{}, nil
 	}
-	return out, unread
-}
-
-// markMemberNotificationsRead marks read what a member sees, so that the rest
-// stays new for the admin.
-func markMemberNotificationsRead() error {
-	list, _, err := db.ListNotifications(200)
+	v := db.NotificationView{HideKinds: memberHiddenNotificationKinds}
+	links, err := db.NotificationLinks()
 	if err != nil {
-		return err
+		return v, err
 	}
-	list, _ = mcpMemberNotifications(list)
-	for _, n := range list {
-		if n.ReadAt == 0 {
-			if err := db.MarkNotificationRead(n.ID); err != nil {
-				return err
+	byLink := map[string]int64{}
+	var ids []int64
+	for _, l := range links {
+		if m := notifFindingLinkRE.FindStringSubmatch(l); m != nil {
+			if id, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				byLink[l] = id
+				ids = append(ids, id)
 			}
 		}
 	}
-	return nil
+	shared, err := db.SharedFindingIDs(ids)
+	for l, id := range byLink {
+		if err != nil || !shared[id] {
+			v.HideLinks = append(v.HideLinks, l)
+		}
+	}
+	return v, nil
 }
 
 // mcpAutopilotRunsView drops, for a member, autopilot runs whose scan an admin

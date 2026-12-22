@@ -26,7 +26,7 @@ import (
 var mcpCaptchaSolveTool = mcpTool{
 	Name: "captcha_solve",
 	Description: "Solve a CAPTCHA via a third-party service (2captcha, anti-captcha, capsolver). " +
-		"Use when a hunt run or automated flow hits a CAPTCHA that blocks progress. " +
+		"Use when an automated flow hits a CAPTCHA that blocks progress. " +
 		"Requires a solver service API key configured in settings (admin-only). " +
 		"Returns the solved token to inject into the form/request. " +
 		"In-scope hosts only.",

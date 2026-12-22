@@ -20,7 +20,7 @@ import (
 func registerRecordingProxy(t *testing.T, proxyURL string) func() int {
 	t.Helper()
 	var pinned atomic.Int32
-	SetSandboxRecordingProxy(proxyURL, func(_ context.Context, local net.Addr, dial func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
+	SetSandboxRecordingProxy(proxyURL, func(_ context.Context, local net.Addr, _ string, dial func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
 		if local == nil || dial == nil {
 			t.Error("pin called without the connection's address or the checked dialer")
 		}
@@ -147,7 +147,7 @@ func TestSandboxDialerOpensOnlyTheRecordingProxyHop(t *testing.T) {
 
 	// A pin that fails, or a pin withdrawn after the transport was built,
 	// refuses the hop: the proxy is never reached unpinned.
-	SetSandboxRecordingProxy("http://"+addr, func(context.Context, net.Addr, func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
+	SetSandboxRecordingProxy("http://"+addr, func(context.Context, net.Addr, string, func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
 		return nil, errors.New("no pin")
 	})
 	if c, err := sandboxScopeDialContextDynamic("WebFetch", policyFn, hop, nil)(ctx, "tcp", addr); err == nil || !strings.Contains(err.Error(), "sandbox WebFetch blocked") {

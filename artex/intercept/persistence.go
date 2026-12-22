@@ -31,6 +31,12 @@ func (i *Interceptor) MatchPersistence(toolName string, input []byte) (Decision,
 	if !IsPersistenceTool(toolName) {
 		return Decision{}, false
 	}
+	return i.matchBuiltinHumanApproval(toolName, input)
+}
+
+// matchBuiltinHumanApproval implements the common built-in approval contract
+// for persistence tools and finding-status changes.
+func (i *Interceptor) matchBuiltinHumanApproval(toolName string, input []byte) (Decision, bool) {
 	rules, err := i.rules()
 	if err != nil {
 		return storeUnreadableDecision(), true

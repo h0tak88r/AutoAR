@@ -30,7 +30,7 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /networks/artex-task-6":
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": labels})
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":
@@ -170,7 +170,7 @@ func TestDockerBackendRefreshesProxyAddrAfterRestart(t *testing.T) {
 		defer mu.Unlock()
 		switch r.Method + " " + r.URL.Path {
 		case "GET /networks/artex-task-7":
-			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Labels": labels})
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte("{}"))
 		case "GET /networks":

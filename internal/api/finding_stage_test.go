@@ -45,9 +45,21 @@ func TestFindingSetStage(t *testing.T) {
 		t.Errorf("reportable → status=%s, want validated", g.Status)
 	}
 
-	set("not_reviewed")
-	if g, _ = db.GetFinding(f.ID); g.Status != "discovered" || (g.AI != nil && g.AI.HumanVerdict != "") {
-		t.Errorf("not_reviewed → status=%s ai=%+v", g.Status, g.AI)
+	// Back to "not reviewed" holds, also when a review (a hunt writes one for
+	// every finding) called it reportable, and when that review comes again.
+	for range 2 {
+		set("not_reviewed")
+		if err := db.UpsertTriage(&db.TriageRecord{ID: "k-stage", Status: "done", Verdict: "likely", Reportable: true}); err != nil {
+			t.Fatal(err)
+		}
+		if rows, _, err := db.ListFindings(db.FindingFilter{Stage: "not_reviewed"}); err != nil || len(rows) != 1 {
+			g, _ = db.GetFinding(f.ID)
+			t.Fatalf("not_reviewed → status=%s ai=%+v, %v", g.Status, g.AI, err)
+		}
+	}
+	set("reportable")
+	if rows, _, err := db.ListFindings(db.FindingFilter{Stage: "reportable"}); err != nil || len(rows) != 1 {
+		t.Errorf("reportable again: %d rows, %v", len(rows), err)
 	}
 
 	// A reminder is an independent axis: setting a label must not clear it.
@@ -61,6 +73,27 @@ func TestFindingSetStage(t *testing.T) {
 	}
 	if g.RemindAt != soon {
 		t.Errorf("setting a label must leave the reminder alone: got %d, want %d", g.RemindAt, soon)
+	}
+
+	// Without proof "reportable" is refused. A finding a person had put aside
+	// stays there; one that its review called reportable is it again.
+	for _, c := range []struct{ key, review, person, want string }{
+		{"k-aside", "", "needs_more_impact", "not_reportable"},
+		{"k-review", "likely", "not_reviewed", "reportable"},
+	} {
+		n := &db.Finding{Title: c.key, FKey: c.key, Status: "discovered", Severity: "low"}
+		if err := db.CreateFinding(n); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertTriage(&db.TriageRecord{ID: c.key, Status: "done", Verdict: c.review, HumanVerdict: c.person}); err != nil {
+			t.Fatal(err)
+		}
+		if _, warns, err := applyFindingStage(n.ID, "reportable"); err != nil || len(warns) != 1 {
+			t.Fatalf("%s: warnings %v, %v", c.key, warns, err)
+		}
+		if refs, err := db.FindingRefs([]int64{n.ID}); err != nil || refs[n.ID].Stage != c.want {
+			t.Errorf("%s: label %q, want %q (%v)", c.key, refs[n.ID].Stage, c.want, err)
+		}
 	}
 
 	// The retired nine-stage vocabulary is no longer settable → 400.

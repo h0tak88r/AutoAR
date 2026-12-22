@@ -13,11 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/mcphttp"
 )
 
 // AutoAR mode: ARTEX runs behind AutoAR, which signs in the users and signs
@@ -27,7 +26,7 @@ const (
 	// AutoARSecretEnv holds the secret AutoAR and this server share.
 	AutoARSecretEnv = "AUTOAR_HUNT_SECRET"
 	// AutoARURLEnv is AutoAR's own origin: the one private address the model
-	// and MCP guards let through.
+	// guard lets through.
 	AutoARURLEnv = "AUTOAR_URL"
 
 	autoarMinSecretLen = 32
@@ -48,8 +47,11 @@ type autoarMode struct {
 	origin *url.URL // nil when AUTOAR_URL is not set
 	userID int64    // users.id of the ARTEX row, which stands for every AutoAR user
 
-	planLimits sync.Map    // task id -> the limit on planning calls its last note named
-	reports    reportTries // the report writer's refused and repeated runs (autoar_report.go)
+	planLimits sync.Map // task id -> the limit on planning calls its last note named
+	// callbackHost is the public host of the callback addresses (autoar_callbacks.go).
+	callbackHost atomic.Pointer[string]
+	// callbackAttrs keeps what an agent created a callback address for, by address id.
+	callbackAttrs sync.Map
 }
 
 // AutoARFromEnv reads AutoAR mode from the environment. The option does nothing
@@ -75,27 +77,35 @@ func AutoARFromEnv(getenv func(string) string) (Option, error) {
 
 // start applies the settings outside the Server and looks up the user row.
 func (a *autoarMode) start(s *Server) {
+	intercept.SetIdentify(nil)
 	if a == nil {
 		return
 	}
-	agent.SetHuntingRules(true)
-	intercept.SetHuntLeases(true)
-	mcphttp.SetTrustedOrigin(a.origin)
 	if s.ctx != nil { // tests start a bare Server
 		go reapOrphans(s.ctx) // agent commands run as children of this process
 	}
 	if a.origin == nil {
-		log.Printf("[autoar] %s is not set: models and tools served by AutoAR are refused when its address is private", AutoARURLEnv)
+		log.Printf("[autoar] %s is not set: models served by AutoAR are refused when its address is private", AutoARURLEnv)
 	}
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
+	intercept.SetIdentify(s.identify)
 	u, err := s.m.pg.GetUserByUsername(artexUsername)
 	if err != nil || u == nil {
 		log.Printf("[autoar] user row %s not found: %v", artexUsername, err)
 		return
 	}
 	a.userID = u.ID
+	if host, ok, err := s.m.pg.GetSetting(callbackHostSetting); err == nil && ok {
+		a.callbackHost.Store(&host)
+	}
+	intercept.SetCallbackHost(func() string {
+		if host := a.callbackHost.Load(); host != nil {
+			return *host
+		}
+		return ""
+	})
 }
 
 // autoarSignature is the hex HMAC-SHA256 AutoAR sends in X-Autoar-Signature.

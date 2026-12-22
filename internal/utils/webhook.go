@@ -160,11 +160,11 @@ func AllWebhooksMuted() bool {
 }
 
 // PurposeWebhookURL resolves the Discord webhook URL for a purpose:
-// "new_scopes" (program/scope announcements), "findings" (AI-validated
-// findings), or "monitoring" (everything else). Each checks its dedicated
-// key first — WEBHOOK_NEW_SCOPES / WEBHOOK_FINDINGS / WEBHOOK_MONITORING,
-// all managed from the Settings page and DB-persisted — and falls back to
-// MONITOR_WEBHOOK_URL so a single-channel setup keeps working unchanged.
+// "new_scopes" (program/scope announcements), "findings", or "monitoring"
+// (everything else). Each checks its dedicated key first — WEBHOOK_NEW_SCOPES /
+// WEBHOOK_FINDINGS / WEBHOOK_MONITORING, all managed from the Settings page and
+// DB-persisted — and falls back to MONITOR_WEBHOOK_URL so a single-channel setup
+// keeps working unchanged.
 // A purpose muted in Settings resolves to "" (no send, no fallback), which is
 // the single chokepoint every Send*Webhook / SendPurposeWebhook path funnels
 // through — so a mute silences that category everywhere at once. The global

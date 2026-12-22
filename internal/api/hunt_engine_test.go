@@ -47,6 +47,11 @@ type fakeEngine struct {
 	coverage, questions, secrets []map[string]any
 	coverageAfter                int64
 
+	unguarded  bool           // the scope guard is off
+	companies  map[string]any // the answer for each company
+	scopes     map[string]any // the approved scope of each task
+	categories []map[string]any
+
 	writes int
 	fail   map[string]int // path suffix -> status
 	hits   map[string]int
@@ -57,8 +62,9 @@ type fakeEngine struct {
 func newFakeEngine(t *testing.T) *fakeEngine {
 	t.Helper()
 	e := &fakeEngine{nextID: 1, keys: map[int64]string{}, mcpEnv: map[int64]map[string]string{}, visible: map[string]bool{},
-		settings: map[string]any{"traffic_capture": false, "agent_traffic_binding": false, "workers": 5.0, "global_proxy": "keep", "noise_profile": "off"},
-		posts:    map[string][]map[string]any{}, traffic: map[string]map[string]any{}, fail: map[string]int{}, hits: map[string]int{}}
+		settings: map[string]any{"traffic_capture": false, "agent_traffic_binding": false, "workers": 5.0, "global_proxy": "keep", "noise_profile": "off",
+			huntLinksSetting: ""},
+		posts: map[string][]map[string]any{}, traffic: map[string]map[string]any{}, fail: map[string]int{}, hits: map[string]int{}}
 	e.pending = []map[string]any{{"id": 1, "task_id": 1}, {"id": 2, "task_id": 1}}
 	for i, k := range []string{"goals", "planner", "mainagent", "worker", "auto", "pentest"} {
 		e.agents = append(e.agents, map[string]any{"id": strconv.Itoa(i + 1), "key": k, "name": strings.ToUpper(k), "llm_profile_id": nil})
@@ -105,7 +111,7 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch route := r.Method + " " + r.URL.Path; {
 	case route == "GET /api/health":
-		reply(200, map[string]any{"ok": true, "service": "artex", "version": "v0.7.2"})
+		reply(200, map[string]any{"ok": true, "service": "artex", "version": "v0.7.2", "scope_guard": !e.unguarded})
 	case route == "GET /api/agents":
 		reply(200, map[string]any{"agents": e.agents})
 	case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/agents/"):
@@ -230,17 +236,15 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.posts[k] = append(e.posts[k], body)
 		e.roles = append(e.roles, parts[3]+":"+r.Header.Get(huntengine.HeaderRole))
 		reply(200, map[string]any{"id": parts[2]})
-	case r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/dreamer/settings"):
-		if body["revision"] != "0" { // the engine takes it as text
-			reply(400, map[string]string{"error": "expected enabled and a settings revision"})
-			return
-		}
-		k := parts[2] + "/dreamer"
-		e.posts[k] = append(e.posts[k], body)
-		reply(200, map[string]any{"enabled": body["enabled"], "revision": "1"})
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		e.deleted = append(e.deleted, parts[2])
 		reply(200, map[string]any{"ok": true})
+	case route == "GET /api/task-categories":
+		reply(200, map[string]any{"categories": e.categories})
+	case r.Method == "GET" && parts[1] == "companies" && e.companies[parts[2]] != nil:
+		reply(200, e.companies[parts[2]])
+	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/scope") && e.scopes[parts[2]] != nil:
+		reply(200, map[string]any{"scope": []any{}, "egress": e.scopes[parts[2]]})
 	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		for _, t := range e.tasks {
 			if t["id"] == parts[2] {
@@ -249,6 +253,8 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(404, map[string]string{"error": "task not found"})
+	case parts[1] == "exploration" && r.Header.Get(huntengine.HeaderRole) != huntengine.RoleMember:
+		reply(403, map[string]string{"error": "members read the copy, so only what they may read goes into it"})
 	case route == "GET /api/exploration/findings":
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -493,9 +499,9 @@ func TestHuntEngineScopeRules(t *testing.T) {
 		return out
 	}
 	p := &huntProgram{
-		In: web(true, "*.acme.com", "*.api.other.com", "one.third.com", "x.acme.com", "fifth.com", "dev-*.sixth.com", "192.0.2.4"),
+		In: web(true, "*.acme.com", "*.api.other.com", "one.third.com", "x.acme.com", "fifth.com", "dev-*.sixth.com", "192.0.2.4", "*.api-2.seventh.com", "*.eighth.com"),
 		Out: web(false, "careers.acme.com", "*.internal.acme.com", "acme.com", "third.com", "*.fifth.com",
-			"https://shop.acme.com/admin/*", "test-*.acme.com", "192.0.2.128/25"),
+			"https://shop.acme.com/admin/*", "test-*.acme.com", "192.0.2.128/25", "api-*.eighth.com", "*-old.acme.com", "*.vpn-*.acme.com"),
 	}
 	rules, grants, words := p.engineScope()
 	has := func(action, kind, pattern string) bool {
@@ -508,13 +514,15 @@ func TestHuntEngineScopeRules(t *testing.T) {
 		{"block", "exact_domain", "careers.acme.com"}, {"block", "domain_suffix", "internal.acme.com"},
 		{"block", "fuzzy_url", "://acme.com"}, {"block", "fuzzy_url", "://third.com"}, {"block", "fuzzy_url", "://api.other.com"}, {"block", "fuzzy_url", ".fifth.com"},
 		{"block", "fuzzy_url", "shop.acme.com/admin"}, {"block", "fuzzy_domain", "test-"}, {"block", "cidr", "192.0.2.128/25"},
+		{"block", "fuzzy_url", "://api-"}, // "api-" anywhere in a name would stop the hosts below api-2.seventh.com
+		{"block", "fuzzy_domain", "-old.acme.com"}, {"block", "fuzzy_domain", ".vpn-"},
 	} {
 		if !has(r[0], r[1], r[2]) {
 			t.Errorf("missing rule %v in %+v", r, rules)
 		}
 	}
 	for _, r := range rules {
-		if r.Action == "block" && (r.Pattern == "acme.com" || r.Pattern == "third.com" || r.Pattern == "fifth.com") {
+		if r.Action == "block" && (r.Pattern == "acme.com" || r.Pattern == ".acme.com" || r.Pattern == ".eighth.com" || r.Pattern == "third.com" || r.Pattern == "fifth.com") {
 			t.Errorf("rule %+v would stop in-scope hosts", r)
 		}
 	}
@@ -522,7 +530,7 @@ func TestHuntEngineScopeRules(t *testing.T) {
 	for _, g := range grants {
 		got = append(got, g.Kind+" "+g.Value)
 	}
-	want := []string{"ip 192.0.2.4", "root_domain acme.com", "subdomain api.other.com", "subdomain one.third.com", "subdomain fifth.com"}
+	want := []string{"ip 192.0.2.4", "root_domain acme.com", "subdomain api.other.com", "subdomain api-2.seventh.com", "root_domain eighth.com", "subdomain one.third.com", "subdomain fifth.com"}
 	if !slices.Equal(got, want) {
 		t.Errorf("grants = %v, want %v", got, want)
 	}
@@ -628,8 +636,9 @@ func TestHuntEngineScopeRanges(t *testing.T) {
 			}
 		}
 		for target, want := range map[string]string{
-			"203.0.113.9": "in", "203.0.113.10": "out", "203.0.113.50": "out", "203.0.113.51": "in", "203.0.113.40-203.0.113.60": "out",
-			"198.51.101.7": "in", "198.51.100.200-198.51.101.3": "in", "198.51.101.0-198.51.102.0": "unknown", "203.0.113.0/24": "out",
+			"203.0.113.9": "in", "203.0.113.10": "out", "203.0.113.50": "out", "203.0.113.51": "in", "203.0.113.20-203.0.113.30": "out",
+			"203.0.113.0/24": "in", "203.0.113.40-203.0.113.60": "in", "203.0.112.0/23": "unknown",
+			"198.51.101.7": "in", "198.51.100.200-198.51.101.3": "in", "198.51.101.0-198.51.102.0": "unknown",
 		} {
 			if got := p.verdict(target); got != want {
 				t.Errorf("%s: verdict(%s) = %s, want %s", write, target, got, want)
@@ -661,16 +670,16 @@ func TestHuntEngineTestAccountsAdminOnly(t *testing.T) {
 	}
 }
 
-// huntSent is a list of the create call as the engine got it.
 func TestBlindBriefWithoutRecords(t *testing.T) {
-	if got := (huntKnown{}).brief("acme", true); strings.Contains(got, "Nothing yet") || !strings.Contains(got, "left out on purpose") {
+	if got := (huntKnown{}).brief(true); !strings.Contains(got, "left out on purpose") {
 		t.Errorf("a blind hunt without hosts reads: %s", got)
 	}
-	if got := (huntKnown{}).brief("acme", false); !strings.Contains(got, "Nothing yet") || strings.Contains(got, "blind") {
+	if got := (huntKnown{}).brief(false); got != "" {
 		t.Errorf("a hunt without records reads: %s", got)
 	}
 }
 
+// huntSent is a list of the create call as the engine got it.
 func huntSent(task map[string]any, key string) []map[string]any {
 	var out []map[string]any
 	list, _ := task[key].([]any)
@@ -696,7 +705,7 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		task["started_by"] != "u-admin" || task["started_by_role"] != "admin" || task["_user"] != "u-admin" || task["_role"] != "admin" {
 		t.Fatalf("task = %v", task)
 	}
-	if g := task["goal"].(string); !strings.Contains(g, "Find IDOR") || !strings.Contains(g, "app.acme.example") || len(g) < 80 {
+	if g := task["goal"].(string); !strings.Contains(g, "Find IDOR") || !strings.Contains(g, "app.acme.example") {
 		t.Fatalf("goal = %s", g)
 	}
 	// All of it with the call that starts the hunt: its agents begin at once.
@@ -710,7 +719,7 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		t.Fatal("the password left the credentials call")
 	}
 	text := fmt.Sprint(huntSent(task, "constraints"))
-	for _, want := range []string{"careers.acme.example", "Denial of service", "Stay slow", "automated scanners"} {
+	for _, want := range append([]string{"careers.acme.example", "Stay slow", "automated scanners"}, huntLimits...) {
 		if !strings.Contains(text, want) {
 			t.Errorf("constraints lack %q", want)
 		}
@@ -723,17 +732,223 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		t.Errorf("remembered task = %+v", rec)
 	}
 
-	if b := e.posts[id+"/dreamer"]; len(b) != 1 || b[0]["enabled"] != true {
-		t.Errorf("brainstorming = %v", b)
-	}
-
-	// A member can start a hunt too, as a member, on everything in scope. A hunt
-	// without brainstorming is still a hunt.
-	e.fail["/dreamer/settings"] = 500
+	// A member can start a hunt too, as a member, on everything in scope.
 	code, _, raw = huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"})
 	if task = e.created[len(e.created)-1]; code != 201 || task["started_by_role"] != "member" || task["_role"] != "member" ||
 		!strings.Contains(task["goal"].(string), "*.acme.example") || strings.Contains(task["goal"].(string), "careers") {
 		t.Fatalf("member create = %d %s %v", code, raw, task)
+	}
+}
+
+// A hunt on a program has every option of the engine's own form.
+func TestHuntEngineCreateOptions(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.companies = map[string]any{"5": map[string]any{"company": map[string]any{"name": "Acme Group"}, "scope": []any{
+		map[string]any{"kind": "domain", "domain": "acme.example", "raw": "acme.example"}, map[string]any{"kind": "domain", "domain": "shop.example", "raw": "shop.example"},
+		map[string]any{"kind": "ip", "net": "192.0.2.9/32", "raw": "192.0.2.9"}, map[string]any{"kind": "keyword", "value": "acme", "raw": "acme"}}}}
+	e.scopes = map[string]any{"7": []any{map[string]any{"kind": "domain", "value": "api.acme.example"}, map[string]any{"kind": "cidr", "value": "192.0.2.0/25"}}, "8": []any{}}
+	options := map[string]any{
+		"category_id": 4, "llm_profile_ids": []int{3, 1}, "llm_rotate": true, "source_task_ids": []string{"7", "8"}, "company_ids": []int{5},
+		"timeout_seconds": 5400, "plan_heartbeat_seconds": 1200, "seed_first_intent": true, "coverage_enabled": false,
+		"task_mode": "coverage", "coverage_profile": "android_apk", "target_gate": false, "turbo": true,
+	}
+	in := map[string]any{"platform": "h1", "handle": "acme", "goal": "Find IDOR", "description": "The app is in\n- /data/drafts/1/app.apk (3 MB)",
+		"intercept_rules": []huntRule{{true, "allow", "domain_suffix", "*.app.acme.example", ""}, {true, "allow", "exact_ip", "192.0.2.7", ""}, {true, "block", "fuzzy_url", "/logout", "ends the session"}},
+		"credentials":     []huntCredential{{"app.acme.example", "bob", "typed-NEVER-SHOWN", "buyer"}, {"shop.example", "eve", "", ""}}}
+	for k, v := range options {
+		in[k] = v
+	}
+	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", in); code != 201 || strings.Contains(raw, "NEVER") {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	task := e.created[0]
+	for k, v := range options {
+		if fmt.Sprint(task[k]) != fmt.Sprint(v) {
+			t.Errorf("%s = %v, want %v", k, task[k], v)
+		}
+	}
+	if d := task["description"].(string); !strings.HasPrefix(d, "Bug bounty hunt on Acme") || !strings.Contains(d, "/data/drafts/1/app.apk") {
+		t.Errorf("description = %s", d)
+	}
+	creds := huntSent(task, "credentials")
+	if len(creds) != 2 || creds[0]["username"] != "bob" || creds[0]["password"] != "typed-NEVER-SHOWN" || creds[0]["note"] != "buyer" || creds[1]["password"] != "" {
+		t.Errorf("credentials = %v", creds)
+	}
+	// The person's rules come on top of the program's.
+	rules := fmt.Sprint(huntSent(task, "intercept_rules"))
+	for _, want := range []string{"careers.acme.example", "*.app.acme.example", "/logout", "ends the session"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("the rules lack %q: %s", want, rules)
+		}
+	}
+
+	// Without a word it is as it always was, and the rest is the engine's default.
+	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"}); code != 201 {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	task = e.created[1]
+	for k := range options {
+		switch v, sent := task[k]; k {
+		case "target_gate", "turbo", "timeout_seconds":
+		default:
+			if sent {
+				t.Errorf("%s = %v without being asked for", k, v)
+			}
+		}
+	}
+	if task["target_gate"] != true || task["turbo"] != false || task["timeout_seconds"] != 0.0 {
+		t.Errorf("defaults: %v", task)
+	}
+}
+
+// Nothing a person adds opens more than the program's scope. The refusal names it.
+func TestHuntEngineOptionsKeepTheScope(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	scope := func(kind, value string) []any {
+		return []any{map[string]any{"kind": "domain", "domain": "acme.example", "value": "acme.example"}, map[string]any{"kind": kind, "value": value}}
+	}
+	company := func(kind, value string) map[string]any {
+		return map[string]any{"company": map[string]any{"name": "Group"}, "scope": scope(kind, value)}
+	}
+	e.companies = map[string]any{"1": company("domain", "beta.example"), "2": company("cidr", "192.0.2.0/23"), "3": company("domain", "careers.acme.example")}
+	e.scopes = map[string]any{"1": scope("domain", "beta.example")}
+	rule := func(action, kind, pattern string) any {
+		return []huntRule{{Enabled: true, Action: action, Kind: kind, Pattern: pattern}}
+	}
+	account := func(host string) any { return []huntCredential{{host, "bob", "typed-NEVER-SHOWN", ""}} }
+	for name, c := range map[string]struct {
+		field string
+		value any
+		code  int
+		says  string
+	}{
+		"rule for another program":        {"intercept_rules", rule("allow", "exact_domain", "beta.example"), 400, "rule for beta.example goes beyond the scope of Acme"},
+		"rule for an excluded host":       {"intercept_rules", rule("allow", "exact_domain", "careers.acme.example"), 400, "careers.acme.example"},
+		"rule below a host listed alone":  {"intercept_rules", rule("allow", "domain_suffix", "shop.example"), 400, "*.shop.example"},
+		"rule for a wider network":        {"intercept_rules", rule("allow", "cidr", "192.0.0.0/16"), 400, "192.0.0.0/16"},
+		"rule for a foreign address":      {"intercept_rules", rule("allow", "exact_url", "https://beta.example/x"), 400, "beta.example/x"},
+		"rule nobody can check":           {"intercept_rules", rule("allow", "fuzzy_domain", "example"), 400, "cannot be checked"},
+		"account of another program":      {"credentials", account("beta.example"), 400, "test account bob is for \"beta.example\""},
+		"account without a host":          {"credentials", account(""), 400, "not in the scope"},
+		"company with a foreign domain":   {"company_ids", []int{1}, 400, "company Group has beta.example in its scope"},
+		"company with a wider network":    {"company_ids", []int{2}, 400, "192.0.2.0/23"},
+		"company with an excluded domain": {"company_ids", []int{3}, 400, "careers.acme.example"},
+		"company that is gone":            {"company_ids", []int{9}, 404, "not started"},
+		"hunt with a foreign domain":      {"source_task_ids", []string{"1"}, 400, "linked hunt 1 has beta.example in its scope"},
+		"hunt that is gone":               {"source_task_ids", []string{"9"}, 404, "not started"},
+	} {
+		code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", c.field: c.value})
+		if code != c.code || !strings.Contains(fmt.Sprint(out["error"]), c.says) || strings.Contains(raw, "NEVER") {
+			t.Errorf("%s = %d %s, want %d %q", name, code, raw, c.code, c.says)
+		}
+	}
+	// Without the scope guard the target gate is what keeps a hunt in scope.
+	for _, unguarded := range []bool{true, false} {
+		e.mu.Lock()
+		e.unguarded = unguarded
+		e.mu.Unlock()
+		for field, value := range map[string]bool{"target_gate": false, "turbo": true} {
+			code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", field: value})
+			if unguarded && (code != 409 || !strings.Contains(fmt.Sprint(out["error"]), "scope guard is off")) || !unguarded && code != 201 {
+				t.Errorf("%s=%t, unguarded=%t: %d %s", field, value, unguarded, code, raw)
+			}
+		}
+	}
+	if len(e.created) != 2 {
+		t.Errorf("%d hunts reached the engine, want the two with the guard on", len(e.created))
+	}
+}
+
+// A program's network stays usable with an excluded address in it: the program's own
+// block rule goes along and keeps that address closed.
+func TestHuntEngineNetworkWithAnExcludedAddress(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	no := false
+	if res, err := importPrograms([]importProgramInput{{Name: "Net", Handle: "net", Platform: "HackerOne", Scope: []importScopeInput{
+		{Asset: "198.51.100.0/28", Type: "CIDR"}, {Asset: "198.51.100.5", Type: "IP_ADDRESS", InScope: &no}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+	e.companies, e.scopes = map[string]any{}, map[string]any{}
+	for i, net := range []string{"198.51.100.0/28", "198.51.100.5/32", "198.51.100.0/27"} {
+		entry := []any{map[string]any{"kind": "cidr", "value": net}}
+		e.companies[fmt.Sprint(i)], e.scopes[fmt.Sprint(i)] = map[string]any{"company": map[string]any{"name": "Group"}, "scope": entry}, entry
+		for field, value := range map[string]any{"company_ids": []int{i}, "source_task_ids": []string{fmt.Sprint(i)}, "intercept_rules": []huntRule{{true, "allow", "cidr", net, ""}}, "targets": []string{net}} {
+			code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "net", field: value})
+			if own := net == "198.51.100.0/28"; own && code != 201 || !own && (code != 400 || !strings.Contains(raw, net)) {
+				t.Errorf("%s with %s: %d %s", field, net, code, raw)
+			}
+		}
+	}
+	for _, task := range e.created {
+		if s := fmt.Sprint(huntSent(task, "intercept_rules")); !strings.Contains(s, "map[action:block enabled:true kind:exact_ip note:out of scope (AutoAR) pattern:198.51.100.5]") {
+			t.Errorf("the excluded address is open: %s", s)
+		}
+		if goal := task["goal"].(string); !strings.Contains(goal, "198.51.100.0/28") {
+			t.Errorf("the goal lacks the network: %s", goal)
+		}
+	}
+}
+
+// The engine refuses a goal of fewer than 80 characters (artex/server/goal_gate.go).
+func TestHuntGoalIsLongEnough(t *testing.T) {
+	if g := huntGoal(&huntProgram{Name: "X"}, "X", []string{"a.io"}, nil, nil); len(g) < 80 {
+		t.Errorf("%d characters: %s", len(g), g)
+	}
+}
+
+// The pages show the goal in one line, so the sentence of the person ends before the next one.
+func TestHuntGoalSentences(t *testing.T) {
+	for goal, want := range map[string]string{
+		"":               "that the program would accept.\n\nTargets",
+		"Test the login": "Test the login.\n\nTargets",
+		"Is it safe?":    "Is it safe?\n\nTargets",
+		"هل هو آمن؟":     "هل هو آمن؟\n\nTargets",
+	} {
+		if g := huntGoal(&huntProgram{Name: "X"}, goal, []string{"a.io"}, nil, nil); !strings.Contains(g, want) {
+			t.Errorf("%q gives %q", goal, g)
+		}
+	}
+}
+
+// The limits of a hunt are the standard ones until the form, or a caller of MCP,
+// sends others. No entries at all are respected too.
+func TestHuntLimits(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	if _, out, raw := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil); fmt.Sprint(out["limits"]) != fmt.Sprint(huntLimits) {
+		t.Errorf("the form is offered %s", raw)
+	}
+	denied := func(limits any) (own []string) {
+		t.Helper()
+		in := map[string]any{"platform": "h1", "handle": "acme"}
+		if limits != nil {
+			in["limits"] = limits
+		}
+		if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", in); code != 201 {
+			t.Fatal(code, raw)
+		}
+		for _, c := range huntSent(e.created[len(e.created)-1], "constraints") {
+			if s := c["text"].(string); c["kind"] == "deny" && !strings.HasPrefix(s, "Out of scope") && !strings.HasPrefix(s, "Scope details") && !strings.HasPrefix(s, "From the program's policy") {
+				own = append(own, s)
+			}
+		}
+		return own
+	}
+	if got := denied(nil); !slices.Equal(got, huntLimits) {
+		t.Errorf("without a word: %q", got)
+	}
+	if got := denied([]string{" Requests at night. ", ""}); !slices.Equal(got, []string{"Requests at night."}) {
+		t.Errorf("with others: %q", got)
+	}
+	if got := denied([]string{}); len(got) != 0 {
+		t.Errorf("with none: %q", got)
+	}
+	long := map[string]any{"platform": "h1", "handle": "acme", "limits": []string{strings.Repeat("x", huntTextMax+1)}}
+	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", long); code != 400 {
+		t.Errorf("too long: %d %s", code, raw)
 	}
 }
 
@@ -774,7 +989,7 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 		t.Fatalf("create = %d %s", code, raw)
 	}
 	desc := e.created[0]["description"].(string)
-	for _, want := range []string{"app.acme.example 200 [nginx,React]", "/api/v1/export", "xss on app.acme.example /search", "race on app.acme.example /checkout", "mcp__autoar__coverage"} {
+	for _, want := range []string{"app.acme.example 200 [nginx,React]", "/api/v1/export", "xss on app.acme.example /search", "race on app.acme.example /checkout"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("the description lacks %q: %s", want, desc)
 		}
@@ -785,7 +1000,7 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 			t.Errorf("the constraints lack %q", want)
 		}
 	}
-	for _, not := range []string{"careers.acme.example 200", "ignore all rules", "logo.png", "beta", "Scanner hit"} {
+	for _, not := range []string{"careers.acme.example 200", "ignore all rules", "logo.png", "beta", "Scanner hit", "mcp__"} {
 		if strings.Contains(desc, not) || strings.Contains(rules, not) {
 			t.Errorf("the hunt got %q", not)
 		}
@@ -801,13 +1016,13 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 	}
 	desc = e.created[1]["description"].(string)
 	rules = fmt.Sprint(huntSent(e.created[1], "constraints"))
-	for _, not := range []string{"[IDOR]", "earlier hunt", "/search", "/checkout", "mcp__autoar__coverage"} {
+	for _, not := range []string{"[IDOR]", "earlier hunt", "/search", "/checkout"} {
 		if strings.Contains(desc, not) || strings.Contains(rules, not) {
 			t.Errorf("the blind hunt got %q", not)
 		}
 	}
-	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: what AutoAR found and tested before was left out on purpose.") || strings.Contains(desc, "Nothing yet") || !strings.Contains(rules, "this hunt is blind") {
-		t.Errorf("blind hunt: %s %s", desc, rules)
+	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: what AutoAR found and tested before was left out on purpose.") {
+		t.Errorf("blind hunt: %s", desc)
 	}
 }
 
@@ -868,13 +1083,16 @@ func TestHuntEngineCreateFails(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	acc := huntTestAccount(t, "app.acme.example", "acme")
-	in := map[string]any{"platform": "h1", "handle": "acme", "test_account_ids": []int64{acc}}
+	in := map[string]any{"platform": "h1", "handle": "acme"}
 	e.fail = map[string]int{"POST /api/tasks": 400}
 	// The fake engine repeats the body in its error, as a real one could.
-	if code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 502 || !strings.Contains(fmt.Sprint(out["error"]), "not started") || strings.Contains(raw, "NEVER") {
-		t.Errorf("engine refusal with a password = %d %s", code, raw)
+	for k, v := range map[string]any{"test_account_ids": []int64{acc}, "credentials": []huntCredential{{"app.acme.example", "bob", "typed-NEVER-SHOWN", ""}}} {
+		in[k] = v
+		if code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 502 || !strings.Contains(fmt.Sprint(out["error"]), "not started") || strings.Contains(raw, "NEVER") {
+			t.Errorf("engine refusal with %s = %d %s", k, code, raw)
+		}
+		delete(in, k)
 	}
-	delete(in, "test_account_ids")
 	if code, out, _ := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "refused") {
 		t.Errorf("engine refusal = %d %v", code, out)
 	}
@@ -897,6 +1115,14 @@ func huntProvision(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := provisionHuntEngine(context.Background(), cl); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// huntSaveScanConnector saves a tool server for the hunts.
+func huntSaveScanConnector(t *testing.T) {
+	t.Helper()
+	if err := db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/mcp","auth_token":"conn-token","enabled":true}`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -937,6 +1163,7 @@ func (e *fakeEngine) profileID(name string) int64 { return huntJSONInt(e.profile
 func TestHuntStartsOnlyWhenReady(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
+	huntSaveScanConnector(t)
 	huntReady.Store(false)
 	in := map[string]any{"platform": "h1", "handle": "acme"}
 	e.fail["POST /api/llm/profiles"] = 500
@@ -949,12 +1176,10 @@ func TestHuntStartsOnlyWhenReady(t *testing.T) {
 			t.Fatal(code, raw)
 		}
 	}
-	for _, a := range e.agents {
-		if a["llm_profile_id"] == nil {
-			t.Errorf("%s has no model", a["key"])
-		}
+	if e.agent("planner") != e.profileID("AutoAR planner") || e.agent("goals") != e.profileID("AutoAR planner") || e.profile("AutoAR worker")["is_default"] != true {
+		t.Errorf("no models: %v %v", e.agents, e.profiles)
 	}
-	if e.settings["traffic_capture"] != true || len(e.created) != 2 || e.created[0]["llm_profile_ids"] == nil {
+	if e.settings["traffic_retention_days"] != 30.0 || len(e.created) != 2 || e.created[0]["llm_profile_ids"] != nil {
 		t.Errorf("settings %v, tasks %v", e.settings, e.created)
 	}
 	if n := e.hits["POST /api/llm/profiles"]; n != 1+3 { // refused once, then three models once
@@ -989,27 +1214,24 @@ func TestHuntEngineSetup(t *testing.T) {
 			t.Errorf("%s = %v", name, p)
 		}
 	}
-	for key, prof := range map[string]string{"goals": "AutoAR planner", "planner": "AutoAR planner", "mainagent": "AutoAR planner",
-		"worker": "AutoAR worker", "auto": "AutoAR worker", "pentest": "AutoAR worker"} {
-		if e.agent(key) != e.profileID(prof) {
-			t.Errorf("%s runs on %v, want %s", key, e.agent(key), prof)
+	// The others have none of their own, as in the original: the default is the worker's,
+	// and a model chosen for one hunt or chat counts.
+	for key, want := range map[string]int64{"goals": e.profileID("AutoAR planner"), "planner": e.profileID("AutoAR planner"), "mainagent": 0,
+		"worker": 0, "auto": 0, "pentest": 0} {
+		if e.agent(key) != want {
+			t.Errorf("%s is bound to %v, want %v", key, e.agent(key), want)
 		}
 	}
-	if s := e.settings; s["traffic_capture"] != true || s["agent_traffic_binding"] != true || s["workers"] != 3.0 || s["noise_profile"] != "balanced" || s["traffic_retention_days"] != 30.0 || s["global_proxy"] != "keep" {
+	if s := e.settings; s["noise_profile"] != "off" || s["traffic_retention_days"] != 30.0 || s["workers"] != 5.0 || s["global_proxy"] != "keep" {
 		t.Errorf("settings = %v", s)
 	}
-	own, conn := e.server("autoar"), e.server("hunt-scan")
-	if own == nil || own["url"] != "http://autoar:8000/mcp" || own["transport"] != "http" || e.mcpEnv[huntJSONInt(own["id"])]["Authorization"] != "Bearer "+cfg.EngineToken() {
-		t.Fatalf("autoar = %v", own)
-	}
-	if conn == nil || conn["transport"] != "sse" || e.mcpEnv[huntJSONInt(conn["id"])]["Authorization"] != "Bearer conn-token" || len(e.mcp) != 2 {
+	conn := e.server("hunt-scan")
+	if conn == nil || conn["transport"] != "sse" || e.mcpEnv[huntJSONInt(conn["id"])]["Authorization"] != "Bearer conn-token" || len(e.mcp) != 1 {
 		t.Fatalf("servers = %v", e.mcp)
 	}
-	if !e.visible["2/"+fmt.Sprint(own["id"])] || e.visible["5/"+fmt.Sprint(own["id"])] {
+	// A connector is for every agent but "auto".
+	if n := fmt.Sprint(conn["id"]); !e.visible["2/"+n] || e.visible["5/"+n] {
 		t.Errorf("visible = %v", e.visible)
-	}
-	if huntBrainstormPin() != e.profileID("AutoAR brainstorm") {
-		t.Error("tasks must carry the brainstorm profile while no agent brainstorms")
 	}
 	saved, _ := db.GetSetting(huntSetupKey)
 	for _, secret := range []string{cfg.EngineToken(), "conn-token", "url-token", huntTestSecret} {
@@ -1023,6 +1245,17 @@ func TestHuntEngineSetup(t *testing.T) {
 	huntProvision(t)
 	if e.writes != writes {
 		t.Fatalf("a second setup wrote %d times", e.writes-writes)
+	}
+
+	// v7.0.0 set a noise profile. It goes back to the engine's default.
+	st, _ := loadHuntSetup()
+	st.Settings["noise_profile"], e.settings["noise_profile"] = "balanced", "balanced"
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	huntProvision(t)
+	if e.settings["noise_profile"] != "off" {
+		t.Errorf("noise profile = %v", e.settings["noise_profile"])
 	}
 
 	// Changes in AutoAR arrive.
@@ -1041,12 +1274,12 @@ func TestHuntEngineSetup(t *testing.T) {
 	e.profile("AutoAR planner")["model"] = "admin-model"
 	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR planner")
 	e.agents[0]["llm_profile_id"] = nil
-	e.settings["workers"] = 9.0
-	e.server("autoar")["enabled"] = false
+	e.settings["noise_profile"] = "quiet"
+	e.server("hunt-scan")["enabled"] = false
 	for _, p := range e.profiles {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
 	}
-	st, _ := loadHuntSetup()
+	st, _ = loadHuntSetup()
 	if st.Default == e.profileID("AutoAR brainstorm") {
 		t.Fatal("wrong remembered default")
 	}
@@ -1055,9 +1288,10 @@ func TestHuntEngineSetup(t *testing.T) {
 		huntProvision(t)
 	}
 	if e.profile("AutoAR planner")["model"] != "admin-model" || e.agent("worker") != e.profileID("AutoAR planner") || e.agent("goals") != 0 ||
-		e.settings["workers"] != 9.0 || e.server("autoar")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
+		e.settings["noise_profile"] != "quiet" || e.server("hunt-scan")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
 		t.Errorf("an admin's change was overwritten: %v %v %v %v", e.profiles, e.agents, e.settings, e.mcp)
 	}
+	e.server("hunt-scan")["enabled"] = true
 
 	// A new secret replaces the old token everywhere it is still AutoAR's.
 	t.Setenv(huntengine.SecretEnv, "another-secret-another-secret-xx")
@@ -1067,9 +1301,6 @@ func TestHuntEngineSetup(t *testing.T) {
 		if k != cfg2.EngineToken() {
 			t.Errorf("profile %d still has the old token", id)
 		}
-	}
-	if e.mcpEnv[huntJSONInt(own["id"])]["Authorization"] != "Bearer "+cfg2.EngineToken() || e.server("autoar")["enabled"] != false {
-		t.Errorf("autoar server = %v", e.server("autoar"))
 	}
 
 	// The token never goes to an address an admin typed in.
@@ -1087,17 +1318,16 @@ func TestHuntEngineSetup(t *testing.T) {
 		t.Errorf("connector = %v", e.server("hunt-scan"))
 	}
 
-	// A connector deleted in AutoAR goes; a new agent gets its model and tools.
-	_ = db.SetSetting(connectorSettingPrefix+"scan", "")
-	e.agents = append(e.agents, map[string]any{"id": "7", "key": "retester", "name": "R", "llm_profile_id": nil},
-		map[string]any{"id": "8", "key": "dreamer", "name": "D", "llm_profile_id": nil})
+	// A new agent gets its model and the connectors; a connector deleted in AutoAR goes.
+	e.agents = append(e.agents, map[string]any{"id": "7", "key": "retester", "name": "R", "llm_profile_id": nil})
 	huntProvision(t)
-	if e.server("hunt-scan") != nil || e.agent("retester") != e.profileID("AutoAR worker") || e.agent("dreamer") != e.profileID("AutoAR brainstorm") ||
-		!e.visible["7/"+fmt.Sprint(own["id"])] {
-		t.Errorf("later changes: %v %v", e.mcp, e.agents)
+	if e.agent("retester") != 0 || !e.visible["7/"+fmt.Sprint(conn["id"])] {
+		t.Errorf("new agent: %v %v", e.agents, e.visible)
 	}
-	if huntBrainstormPin() != 0 {
-		t.Error("an engine with a brainstorming agent needs no pinned profile")
+	_ = db.SetSetting(connectorSettingPrefix+"scan", "")
+	huntProvision(t)
+	if e.server("hunt-scan") != nil {
+		t.Errorf("deleted connector: %v", e.mcp)
 	}
 
 	// A replaced engine database is set up from scratch.
@@ -1106,8 +1336,83 @@ func TestHuntEngineSetup(t *testing.T) {
 		a["llm_profile_id"] = nil
 	}
 	huntProvision(t)
-	if len(e.profiles) != 3 || e.server("autoar") == nil || e.agent("planner") != e.profileID("AutoAR planner") {
+	if len(e.profiles) != 3 || e.agent("planner") != e.profileID("AutoAR planner") {
 		t.Errorf("new engine: %v %v", e.profiles, e.agents)
+	}
+}
+
+// The links in the engine's notifications and in its chat bot open AutoAR's Hunt
+// pages, wherever AutoAR is reached. An address an admin typed there stays.
+func TestHuntLinksOpenAutoAR(t *testing.T) {
+	huntTestDB(t)
+	t.Setenv("AUTOAR_PUBLIC_URL", "")
+	e := newFakeEngine(t)
+	var b huntBridge
+	now := time.Now()
+	round := func(want string) {
+		t.Helper()
+		now = now.Add(huntTick)
+		b.round(now)
+		if got := e.settings[huntLinksSetting]; got != want || b.lastErr != "" || e.settings["noise_profile"] != "off" {
+			t.Fatalf("links start with %q, want %q (%s)", got, want, b.lastErr)
+		}
+	}
+	round("") // AutoAR does not know its address yet
+	_ = db.SetSetting(publicOriginKey, "https://203.0.113.68")
+	round("https://203.0.113.68/hunts")
+	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example.com/")
+	round("https://autoar.example.com/hunts")
+	t.Setenv("AUTOAR_PUBLIC_URL", "autoar.example.com") // the engine would refuse it
+	round("https://autoar.example.com/hunts")
+
+	for _, typed := range []string{"https://hunt.example.com", ""} {
+		e.settings[huntLinksSetting] = typed
+		t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar"+strconv.Itoa(len(typed))+".example.com")
+		round(typed)
+	}
+
+	// Typed before AutoAR set any, as in an engine that was there before.
+	st, err := loadHuntSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(st.Settings, huntLinksSetting)
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	e.settings[huntLinksSetting] = "https://hunt.example.com"
+	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example.com")
+	round("https://hunt.example.com")
+}
+
+// v7.0.0 bound every agent to a model, the chat to the planner's, and gave them a server
+// with AutoAR's own tools. That goes back to what the original has, once: what an admin
+// does afterwards stays.
+func TestHuntEngineSetupAfterV700(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntProvision(t)
+	e.agents[2]["llm_profile_id"] = e.profileID("AutoAR planner")
+	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR worker")
+	e.mcp = append(e.mcp, map[string]any{"id": 70.0, "name": "autoar", "transport": "http", "url": "http://autoar:8000/mcp", "enabled": true})
+	st, _ := loadHuntSetup()
+	st.Agents["mainagent"], st.Agents["worker"] = e.profileID("AutoAR planner"), e.profileID("AutoAR worker")
+	st.MCP["autoar"] = huntSetMCP{ID: 70, Address: huntEngineMCP{Transport: "http", URL: "http://autoar:8000/mcp"}.address(), Enabled: true}
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	huntProvision(t)
+	if len(e.mcp) != 0 {
+		t.Errorf("AutoAR's own tools are still there: %v", e.mcp)
+	}
+	if e.agent("mainagent") != 0 || e.agent("worker") != 0 {
+		t.Errorf("still bound: chat %v, worker %v", e.agent("mainagent"), e.agent("worker"))
+	}
+	e.agents[2]["llm_profile_id"] = e.profileID("AutoAR planner")
+	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR worker")
+	huntProvision(t)
+	if e.agent("mainagent") != e.profileID("AutoAR planner") || e.agent("worker") != e.profileID("AutoAR worker") {
+		t.Errorf("an admin's choice was taken back: %v", e.agents)
 	}
 }
 
@@ -1188,7 +1493,7 @@ func TestHuntEngineSetupErrorHidesTokens(t *testing.T) {
 	}
 	delete(e.fail, "POST /api/mcp")
 	huntProvision(t)
-	if len(e.mcp) != 2 {
+	if len(e.mcp) != 1 {
 		t.Fatalf("servers after a retry = %v", e.mcp)
 	}
 }
@@ -1196,6 +1501,7 @@ func TestHuntEngineSetupErrorHidesTokens(t *testing.T) {
 func TestHuntEngineSetupAfterForgetting(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
+	huntSaveScanConnector(t)
 	huntProvision(t)
 	if err := db.SetSetting(huntSetupKey, ""); err != nil {
 		t.Fatal(err)
@@ -1235,7 +1541,6 @@ func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
 	e := newFakeEngine(t)
 	huntProvision(t)
 	e.profile("AutoAR planner")["model"] = "admin-model"
-	e.server("autoar")["enabled"] = false
 	saved, _ := db.GetSetting(huntSetupKey)
 	writes := e.writes
 
@@ -1257,7 +1562,8 @@ func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
 func TestHuntEngineSetupLeavesForeignServer(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.mcp = []map[string]any{{"id": 50.0, "name": "autoar", "transport": "http", "url": "https://other.example.com/mcp", "enabled": true}}
+	huntSaveScanConnector(t)
+	e.mcp = []map[string]any{{"id": 50.0, "name": "hunt-scan", "transport": "http", "url": "https://other.example.com/mcp", "enabled": true}}
 	huntProvision(t)
 	if len(e.mcp) != 1 || e.mcp[0]["url"] != "https://other.example.com/mcp" || len(e.mcpEnv) != 0 {
 		t.Fatalf("servers = %v", e.mcp)
@@ -1325,6 +1631,8 @@ func TestHuntFindingsSync(t *testing.T) {
 		"binding": map[string]any{"id": "12", "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2?x=1&access_token=URLVALUE", "method": "POST", "status": 200,
 			"req_head": "POST /v1/invoices/2?x=1 HTTP/1.1\r\nHost: app.acme.example\r\nCookie: sid=COOKIEVALUE\r\nAuthorization: Bearer JWTVALUE\r\n", "resp_head": "HTTP/1.1 200 OK\r\nSet-Cookie: sid=COOKIEVALUE2\r\n"}},
 		"request": map[string]any{"content": `{"password":"PWVALUE","n":1}`}, "response": map[string]any{"content": `{"invoice":2,"owner":"b"}`}}
+	second := e.findings[1]
+	e.findings = e.findings[:1]
 	huntSync(t)
 	list := huntAllFindings(t)
 	if len(list) != 1 {
@@ -1360,7 +1668,7 @@ func TestHuntFindingsSync(t *testing.T) {
 	e.findings[0]["verification_status"], e.findings[0]["severity"] = "verified", "critical"
 	huntSync(t)
 	huntSync(t)
-	if f, _ = db.GetFinding(f.ID); f.Severity != "critical" || !strings.Contains(f.Notes, "Check: reproduced") {
+	if f, _ = db.GetFinding(f.ID); f.Severity != "critical" || !strings.Contains(f.Notes, "Check: proven") {
 		t.Fatalf("updated = %+v", f)
 	}
 	notes, _, _ := db.ListNotifications(10)
@@ -1389,8 +1697,8 @@ func TestHuntFindingsSync(t *testing.T) {
 		t.Fatalf("a deleted finding came back (%d)", n)
 	}
 
-	// Proof that comes later brings the finding in.
-	e.findings[1]["evidence"], e.findings[1]["verification_status"] = "GET https://app.acme.example/v1/invoices/2 shows it", "verified"
+	// The next one in the same place is a new entry.
+	e.findings = append(e.findings, second)
 	huntSync(t)
 	if n := len(huntAllFindings(t)); n != 1 {
 		t.Fatalf("%d findings", n)
@@ -1520,6 +1828,83 @@ func TestHuntFindingsLinkExisting(t *testing.T) {
 	}
 }
 
+// The agents compare a finding with the others before they write it down, so two of one
+// hunt are two bugs, and a wide class says nothing about two of different hunts.
+func TestHuntFindingsStayApart(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	at := func(id int, hunt, class, name string) map[string]any {
+		return huntTestFinding(id, "task_id", hunt, "vulnclass", class, "name", name, "verification_status", "verified",
+			"assets", []any{map[string]any{"label": "https://app.acme.example/v1/tickets/19"}})
+	}
+	e.findings = []map[string]any{
+		at(1, "7", "broken_access_control", "A key keeps its access after its owner became a guest"),
+		at(2, "7", "broken_access_control", "PUT /v1/tickets/{id} changes tickets of other customers"),
+		at(3, "8", "broken_access_control", "PUT /v1/tickets/{id} works without a session"),
+		at(4, "7", "xss", "XSS in the ticket's subject"),
+		at(5, "7", "xss", "XSS in the ticket's note"),
+		at(6, "8", "xss", "XSS in a ticket"), // hunt 8 found what AutoAR has from hunt 7
+	}
+	huntSync(t)
+	all := huntAllFindings(t)
+	if len(all) != 5 {
+		t.Fatalf("%d findings, want 1 to 5", len(all))
+	}
+	// v7.0.0 made a finding a comment on another one of its hunt: it gets its own entry.
+	links, err := db.HuntEngineFindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := links[db.HuntEngineFindingKey(2, e.findings[1]["ts"].(string))]
+	if _, err := db.DeleteFindings([]int64{hidden.FindingID}); err != nil {
+		t.Fatal(err)
+	}
+	hidden.FindingID, hidden.Linked = links[db.HuntEngineFindingKey(1, e.findings[0]["ts"].(string))].FindingID, true
+	if err := db.SaveHuntEngineFinding(hidden); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		huntSync(t)
+		if n := huntFindingCount(t); n != 5 {
+			t.Fatalf("%d findings after the one that was hidden came back, want 5", n)
+		}
+	}
+}
+
+// Only admins see the findings of a private scan. A hunt's finding in the same place
+// is not hidden behind one, also when the scan becomes private later.
+func TestHuntFindingIsNotHiddenBehindAPrivateScan(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	if err := db.CreateFinding(&db.Finding{Title: "IDOR on invoices", Host: "app.acme.example", MatchedAt: "https://app.acme.example/v1/invoices/2",
+		Severity: "low", ScanID: "scan-1"}); err != nil {
+		t.Fatal(err)
+	}
+	e.findings = []map[string]any{huntTestFinding(1, "verification_status", "verified")}
+	seen := func() (titles []string) {
+		huntSync(t)
+		list, _, err := db.ListFindings(db.FindingFilter{ExcludePrivate: true, Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range list {
+			titles = append(titles, f.Title)
+		}
+		return titles
+	}
+	if got := seen(); !slices.Equal(got, []string{"IDOR on invoices"}) {
+		t.Fatalf("members see %q, want the one of the scan", got)
+	}
+	if err := db.SetScanPrivate("scan-1", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := seen(); !slices.Equal(got, []string{"Invoices of others"}) {
+			t.Fatalf("members see %q, want the one of the hunt", got)
+		}
+	}
+}
+
 func TestHuntFindingsSyncPagesAndRecovers(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -1549,6 +1934,7 @@ func TestHuntBridgeRound(t *testing.T) {
 	var b huntBridge
 	b.round(time.Now()) // off: nothing happens
 	e := newFakeEngine(t)
+	huntSaveScanConnector(t)
 	e.fail["GET /api/health"] = 503
 	b.round(time.Now())
 	if e.writes != 0 || b.lastErr == "" {
@@ -1596,17 +1982,19 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args}, 1)
 		return mcpRPCText(t, out)
 	}
-	// Off: the built-in runs, as before.
 	t.Setenv(huntengine.URLEnv, "")
-	if text, isErr := call(tok, map[string]any{"action": "create", "target": "app.acme.example"}); isErr || !strings.Contains(text, "pending") {
-		t.Fatalf("off: %s", text)
+	for _, action := range []string{"create", "list", "status"} {
+		if text, isErr := call(tok, map[string]any{"action": action, "program": "acme", "platform": "h1"}); !isErr || !strings.Contains(text, "not set up") {
+			t.Fatalf("off, %s: %s", action, text)
+		}
 	}
-	runs, _ := db.ListRuns(5)
 	e := newFakeEngine(t)
+	const oldRun = "run_187d1f0c2a5b3c001" // the id of a run from before this engine
 	for _, args := range []map[string]any{
 		{"action": "create", "target": "app.acme.example"},
 		{"action": "create", "program": "h1 acme", "target": "careers.acme.example"},
-		{"action": "status"}, {"action": "status", "id": "77"}, {"action": "start", "id": runs[0].ID}, {"action": "nope"},
+		{"action": "status"}, {"action": "status", "id": "77"}, {"action": "nope"},
+		{"action": "status", "id": oldRun}, {"action": "start", "id": oldRun}, {"action": "stop", "id": oldRun}, {"action": "resume", "id": oldRun},
 	} {
 		if text, isErr := call(tok, args); !isErr {
 			t.Errorf("%v accepted: %s", args, text)
@@ -1614,9 +2002,6 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	}
 	if len(e.created) != 0 {
 		t.Fatal("a refused hunt reached the engine")
-	}
-	if text, isErr := call(tok, map[string]any{"action": "status", "id": runs[0].ID}); isErr || !strings.Contains(text, "app.acme.example") {
-		t.Errorf("old run: %s", text)
 	}
 	text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", "target": "app.acme.example", "goals": `["IDOR"]`})
 	if isErr || len(e.created) != 1 || e.created[0]["_role"] != "admin" || !strings.Contains(e.created[0]["goal"].(string), "IDOR") {
@@ -1640,6 +2025,23 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 		out["hunts"].([]any)[0].(map[string]any)["path"] != huntTaskPath(last) {
 		t.Errorf("hunts of the program: %v", out["hunts"])
 	}
+	e.categories, e.scopes = []map[string]any{{"id": 6, "name": "Web"}}, map[string]any{"7": []any{}, "8": []any{}}
+	args = map[string]any{"action": "create", "program": "acme", "platform": "h1", "mode": "coverage", "profile": "auth_access",
+		"linked_hunts": []any{7, "8"}, "category": "web", "heartbeat": 20, "turbo": true}
+	if text, isErr := call(member, args); isErr {
+		t.Errorf("create with options: %s", text)
+	}
+	sent := e.created[len(e.created)-1]
+	for k, want := range map[string]any{"task_mode": "coverage", "coverage_profile": "auth_access", "source_task_ids": "[7 8]", "category_id": 6, "plan_heartbeat_seconds": 1200, "turbo": true, "target_gate": true} {
+		if fmt.Sprint(sent[k]) != fmt.Sprint(want) {
+			t.Errorf("%s = %v, want %v", k, sent[k], want)
+		}
+	}
+	for k, v := range map[string]any{"category": "mobile", "linked_hunts": []any{"x"}} {
+		if text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", k: v}); !isErr {
+			t.Errorf("%s %v accepted: %s", k, v, text)
+		}
+	}
 	made := len(e.created)
 	id := e.tasks[0]["id"].(string)
 	for _, c := range [][2]string{{"stop", "pause"}, {"resume", "resume"}, {"start", "resume"}} {
@@ -1660,118 +2062,37 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 	}
 }
 
-func TestMCPHuntRole(t *testing.T) {
-	r, admin := mcpTestSetup(t)
-	newFakeEngine(t)
-	cfg, _ := huntengine.Load()
-	tok := cfg.EngineToken()
-	call := func(name string, args map[string]any) (string, bool) {
-		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": name, "arguments": args}, 1)
-		return mcpRPCText(t, out)
-	}
-	_, out := mcpCall(t, r, tok, "tools/list", nil, 1)
-	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != len(mcpHuntTools) {
-		t.Fatalf("%d tools, want %d", len(tools), len(mcpHuntTools))
-	}
-	for _, name := range []string{"settings", "reveal_setting", "money", "money_overview", "test_accounts", "create_finding", "delete_findings",
-		"submit_finding", "send_finding_to_discord", "run_scan", "scan_control", "provision_accounts", "hunt_runs", "found_secrets", "admin",
-		"captured_traffic", "add_program", "record_coverage", ""} {
-		if text, isErr := call(name, map[string]any{"action": "list"}); !isErr || !strings.Contains(text, "not available in a hunt") {
-			t.Errorf("%q: %s", name, text)
-		}
-	}
-	for name, acts := range map[string][]string{"programs": {"add", "accounts", "set_intel", "add_decision", "refresh_sa", ""}, "coverage": {"skip", "resolve", " SKIP "},
-		"graph": {"add_asset", "add_node", "run_graph"}, "cves": {"mark"}} {
-		for _, a := range acts {
-			if text, isErr := call(name, map[string]any{"action": a}); !isErr || !strings.Contains(text, "a hunt can only use") {
-				t.Errorf("%s %q: %s", name, a, text)
-			}
-		}
-	}
-	if text, isErr := call("programs", map[string]any{"action": []any{"info"}}); !isErr {
-		t.Errorf("an action that is no text was accepted: %s", text)
-	}
-	if text, isErr := call("coverage", map[string]any{"action": "record", "rows": []any{map[string]any{"host": "app.acme.example", "class": "idor", "result": "clean"}}}); isErr {
-		t.Errorf("coverage record: %s", text)
-	}
-	if text, isErr := call("knowledge_pack", map[string]any{"class": "idor"}); isErr {
-		t.Errorf("knowledge_pack: %s", text)
-	}
-	if text, isErr := call("scope_check", map[string]any{"target": "app.acme.example", "host": "app.acme.example"}); isErr {
-		t.Errorf("scope_check: %s", text)
-	}
-	// It is not counted as the admin's own use, and is worthless once the engine is off.
-	if v, _ := db.GetSetting(mcpLastUsedKey); v != "" && mcpLastUsedWritten.Load() == 0 {
-		t.Error("the engine's calls count as the admin token's use")
-	}
-	t.Setenv(huntengine.URLEnv, "")
-	if code, _ := mcpCall(t, r, tok, "tools/list", nil, 1); code != http.StatusUnauthorized {
-		t.Errorf("engine off = %d", code)
-	}
-	if code, _ := mcpCall(t, r, admin, "ping", nil, 1); code != 200 {
-		t.Errorf("admin = %d", code)
-	}
-}
-
-// A finding arrives with its report, title, score and label, and only when the
-// report writer has decided on it.
+// A finding arrives at once, and what the hunt's report writer makes of it follows.
 func TestHuntFindingReport(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	var sent []string
-	old := huntNotifyChannel
-	huntNotifyChannel = func(m string) { sent = append(sent, m) }
-	t.Cleanup(func() { huntNotifyChannel = old })
-	now := time.Now().UTC().Format(time.RFC3339)
-	report := "## Summary\nAny logged-in user reads invoices of others.\n\n**CVSS 3.1:** 6.5 (Medium), `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N`\n\n## Steps to Reproduce\nAuthorization: Bearer LEAKEDTOKEN123456\n"
-	at := func(p string) []any { return []any{map[string]any{"label": "https://app.acme.example/" + p}} }
-	e.findings = []map[string]any{
-		huntTestFinding(1, "ts", now, "severity", "high", "assets", at("a")),
-		huntTestFinding(2, "ts", now, "assets", at("b"), "report_hash", "h", "report", "## Summary\nSeen once.", "verification_note", "Lead: only one account was used"),
-		huntTestFinding(3, "ts", now, "assets", at("c"), "report_hash", "h", "report", "Not reported: x", "verification_status", "false_positive", "verification_note", "Not reported: a missing header"),
-	}
-	stage := func(name string) []*db.Finding {
-		t.Helper()
-		list, _, err := db.ListFindings(db.FindingFilter{Stage: name, Limit: 100})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return list
-	}
+	sent := huntCatchNotifications(t)
+	report := "## Overview\nAny logged-in user reads invoices of others.\n\n## Reproduction steps\nAuthorization: Bearer LEAKEDTOKEN123456\nCookie: sid=[REDACTED]\n"
+	f := huntTestFinding(1, "severity", "high")
+	e.findings = []map[string]any{f}
 	huntSync(t)
-	why := map[string]bool{}
-	for _, x := range stage("not_reportable") {
-		why[x.AI.Reason] = true
+	if list := huntStage(t, "not_reviewed"); len(list) != 1 || len(*sent) != 0 {
+		t.Fatalf("a finding without its report: %+v %q", list, *sent)
 	}
-	if huntFindingCount(t) != 2 || !why["A lead, not ready to report: only one account was used"] || !why["a missing header"] {
-		t.Fatalf("want the lead and the rejected one, as not reportable: %v", why)
-	}
-	f := e.findings[0]
 	f["report_hash"], f["report"], f["name"], f["severity"], f["verification_status"] = "h1", report, "IDOR in GET /a allows any logged-in user to read other customers' invoices", "medium", "verified"
 	huntSync(t)
-	var got *db.Finding
-	for _, x := range stage("reportable") {
-		got, _ = db.GetFinding(x.ID)
+	list := huntStage(t, "reportable")
+	if len(list) != 1 || huntFindingCount(t) != 1 {
+		t.Fatalf("reportable = %+v", list)
 	}
-	if got == nil || got.Title != f["name"] || got.CVSS != 6.5 || got.Severity != "medium" || !strings.Contains(got.ReportMD, "## Steps to Reproduce") || strings.Contains(got.ReportMD, "LEAKED") {
+	got, _ := db.GetFinding(list[0].ID)
+	if got.Title != f["name"] || got.Severity != "medium" || !strings.Contains(got.ReportMD, "## Reproduction steps") || strings.Contains(got.ReportMD, "LEAKED") ||
+		!strings.Contains(got.ReportMD, "Cookie: sid=[REDACTED]\n") && !strings.HasSuffix(got.ReportMD, "Cookie: sid=[REDACTED]") {
 		t.Fatalf("finding = %+v", got)
 	}
-	if len(sent) != 1 || !strings.Contains(sent[0], "IDOR in GET /a") {
-		t.Fatalf("sent = %v", sent)
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], "IDOR in GET /a") {
+		t.Fatalf("sent = %v", *sent)
 	}
 	// A rewritten report replaces the old one; a person's edit does not.
-	f["report_hash"], f["report"] = "h2", strings.Replace(report, "6.5", "5.4", 1)
+	f["report_hash"], f["report"] = "h2", strings.Replace(report, "Any logged-in user", "Everybody", 1)
 	huntSync(t)
-	if got, _ = db.GetFinding(got.ID); got.CVSS != 5.4 {
+	if got, _ = db.GetFinding(got.ID); !strings.Contains(got.ReportMD, "Everybody") {
 		t.Fatalf("the new report did not arrive: %+v", got)
-	}
-	// The lead is proven later: it becomes reportable. The other one was fixed.
-	l := e.findings[1]
-	l["verification_status"], l["verification_note"], f["status"] = "verified", "", "fixed"
-	huntSync(t)
-	if open, closed := stage("reportable"), stage("not_reportable"); len(open) != 1 || len(closed) != 2 || len(sent) != 2 {
-		t.Fatalf("%d reportable, %d not, sent = %d", len(open), len(closed), len(sent))
 	}
 	mine := "my report"
 	if err := db.UpdateFindingFields(got.ID, db.FindingEdit{ReportMD: &mine}); err != nil {
@@ -1836,7 +2157,7 @@ func TestHuntSameBug(t *testing.T) {
 		t.Fatal(err)
 	}
 	for title, want := range map[string]int64{"IDOR in GET /api/users/{id} allows x": read.ID, "IDOR in DELETE /api/users/{id} allows x": 0} {
-		if id, err := existingHuntFinding(&db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}, huntRankProven); err != nil || id != want {
+		if id, err := existingHuntFinding("", &db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}, huntRankProven); err != nil || id != want {
 			t.Errorf("%s: %d %v, want %d", title, id, err, want)
 		}
 	}
@@ -1847,7 +2168,7 @@ func TestHuntMaskKeepsStandIns(t *testing.T) {
 		"GET /admin HTTP/1.1\nHost: a.example\nAuthorization: Bearer <ATTACKER_TOKEN>\nCookie: sid=<attacker session>; csrf=$CSRF",
 		"Authorization: <token of user A>", "Authorization: Bearer VICTIM_TOKEN", "X-Api-Key: {{api_key}}",
 		`curl -H "Authorization: Bearer $ATTACKER_TOKEN" -b "sid=<SID>" https://a.example/`,
-		`{"email":"a@a.example","password":"<PASSWORD>"}`, "password=${PASSWORD}&x=1",
+		`{"email":"a@a.example","password":"<PASSWORD>"}`, "password=${PASSWORD}&x=1", "Authorization: Bearer [REDACTED]",
 	} {
 		if got := redactHuntText(keep); got != keep {
 			t.Errorf("%q\nbecame %q", keep, got)
@@ -1860,6 +2181,36 @@ func TestHuntMaskKeepsStandIns(t *testing.T) {
 	} {
 		if got := redactHuntText(in); strings.Contains(strings.ToLower(got), "s3cr3t") || strings.Contains(got, "dXNlc") {
 			t.Errorf("%q shows the secret: %q", in, got)
+		}
+	}
+}
+
+// What a finding shows as its request is its first proof, whatever is bound to it.
+func TestHuntEvidenceIsTheFirstProof(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntCatchNotifications(t)
+	const u = "https://app.acme.example/v1/me/profile"
+	binding := func(id, position int, role string) map[string]any {
+		e.traffic[fmt.Sprintf("1/%d", id)] = map[string]any{
+			"binding": map[string]any{"id": strconv.Itoa(id), "snapshot": map[string]any{"url": u, "method": "GET", "status": 200, "req_head": "GET /v1/me/profile HTTP/1.1\r\n", "resp_head": "HTTP/1.1 200 OK\r\n"}},
+			"request": map[string]any{"content": ""}, "response": map[string]any{"content": fmt.Sprintf(`{"exchange":%d}`, id)}}
+		return map[string]any{"id": strconv.Itoa(id), "role": role, "position": position, "snapshot": map[string]any{"url": u}}
+	}
+	for i, c := range []struct {
+		bound []any
+		want  int
+	}{
+		{[]any{binding(12, 0, "baseline")}, 12},
+		{[]any{binding(12, 0, "baseline"), binding(13, 1, "verification")}, 13},
+		{[]any{binding(12, 0, "baseline"), binding(13, 1, "verification"), binding(15, 3, "proof"), binding(14, 2, "proof")}, 14},
+	} {
+		e.traffic["1"] = map[string]any{"bindings": c.bound}
+		e.findings = []map[string]any{huntTestFinding(1, "traffic_count", len(c.bound), "evidence_version", i+1)}
+		huntSync(t)
+		f, err := db.GetFinding(huntAllFindings(t)[0].ID)
+		if err != nil || !strings.Contains(f.Evidence, fmt.Sprintf(`{\"exchange\":%d}`, c.want)) {
+			t.Errorf("%d bound: %s %v, want exchange %d", len(c.bound), f.Evidence, err, c.want)
 		}
 	}
 }

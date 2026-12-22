@@ -1,7 +1,7 @@
 package db
 
 // The merged Findings pipeline: scan hits become findings (keyed by fkey),
-// the AI review lives in ai_triage under the same key and is joined on read.
+// their judgement lives in ai_triage under the same key and is joined on read.
 
 import (
 	"encoding/json"
@@ -66,6 +66,33 @@ func RecordScanFinding(f *Finding) (created bool, err error) {
 	}
 	f.LastSeen = now
 	return true, CreateFinding(f)
+}
+
+// NewScanFindings returns the findings a scan was the first to see, of medium
+// severity and up: the worst first, at most limit of them, how many there are
+// and the highest id. Left out are those up to id after, and one that was
+// labelled "Not reportable" before and is back.
+func NewScanFindings(scanID string, after int64, limit int) (worst []*Finding, total int, last int64, err error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	// source names the scan that created the finding; scan_id is the latest one.
+	from := findingFrom + `WHERE f.source = ? AND f.id > ? AND LOWER(f.severity) IN ('critical', 'high', 'medium')
+		AND (` + findingStageExpr() + `) <> 'not_reportable'`
+	if err := c.query(`SELECT COUNT(*), COALESCE(MAX(f.id), 0)`+from, func(r rowScanner) error { return r.Scan(&total, &last) }, "scan:"+scanID, after); err != nil {
+		return nil, 0, 0, err
+	}
+	err = c.query(`SELECT `+findingCols+`, `+findingAICols+from+`
+		ORDER BY CASE LOWER(f.severity) WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END, f.id LIMIT ?`,
+		func(r rowScanner) error {
+			f, err := scanFinding(r, false)
+			if err == nil {
+				worst = append(worst, f)
+			}
+			return err
+		}, "scan:"+scanID, after, limit)
+	return worst, total, last, err
 }
 
 // ValidReportRef accepts a platform report id ("H1#2401337") or an http(s)
@@ -223,8 +250,8 @@ func DueFindingReminders(now int64, limit int) ([]*Finding, error) {
 	return rows, err
 }
 
-// SetFindingFKey links a finding (e.g. a manual one sent for AI review) to
-// the ai_triage key its review is stored under.
+// SetFindingFKey links a finding to the ai_triage key its judgement is stored
+// under.
 func SetFindingFKey(id int64, fkey string) error {
 	c, _, err := findingDB()
 	if err != nil {
@@ -233,9 +260,9 @@ func SetFindingFKey(id int64, fkey string) error {
 	return c.exec(`UPDATE findings SET fkey = ? WHERE id = ?`, fkey, id)
 }
 
-// SetFindingVerdict records the operator's verdict for a finding. Findings the
-// AI never reviewed get a minimal review row (status "human") so the label
-// joins like any other.
+// SetFindingVerdict records the operator's verdict for a finding. Findings
+// without a judgement get a minimal row (status "human") so the label joins like
+// any other.
 func SetFindingVerdict(f *Finding, verdict string) error {
 	if f.FKey == "" {
 		return fmt.Errorf("finding %d has no scan key", f.ID)
@@ -251,7 +278,7 @@ func SetFindingVerdict(f *Finding, verdict string) error {
 	})
 }
 
-// DeleteFindings removes findings by id. Their AI reviews stay cached, so a
+// DeleteFindings removes findings by id. Their judgements stay stored, so a
 // later scan that sees the same hit re-creates it with the label intact.
 func DeleteFindings(ids []int64) (int, error) {
 	if len(ids) == 0 {
@@ -348,24 +375,13 @@ func DeleteStaleFalsePositives(before int64) ([]int64, error) {
 	return ids, err
 }
 
-// FindingFacets counts findings per AI label and per status (optionally for
-// one scan) for the filter chips.
+// FindingFacets counts findings for the tabs and the program filter of the
+// Findings page (optionally for one scan).
 type FindingFacets struct {
 	Total     int            `json:"total"`
-	AI        map[string]int `json:"ai"`
-	Stages    map[string]int `json:"stages"` // the four Findings labels, closed findings included
-	Status    map[string]int `json:"status"`
-	Platforms map[string]int `json:"platforms"`
-	Programs  []ProgramFacet `json:"programs"` // most findings first, at most 300
-	// Targets is the hunted domains with findings — each host folded to its
-	// root domain. Not filled here: the public-suffix helper lives in
-	// internal/utils, which imports this package, so the API layer attaches it
-	// (see attachTargetFacets).
-	Targets   []TargetFacet `json:"targets"`
-	NoProgram int           `json:"no_program"` // findings without a program
-	Reported  int           `json:"reported"`   // findings with a report link
-	RemindDue int           `json:"remind_due"` // findings whose reminder has come due
-	Closed    int           `json:"closed"`     // rejected / dup / wontfix (hidden when HideClosed)
+	Stages    map[string]int `json:"stages"`     // the four Findings labels, closed findings included
+	Programs  []ProgramFacet `json:"programs"`   // most findings first, at most 300
+	NoProgram int            `json:"no_program"` // findings without a program
 }
 
 // ProgramFacet is one program and how many findings it has.
@@ -375,13 +391,6 @@ type ProgramFacet struct {
 	Count    int    `json:"count"`
 }
 
-// TargetFacet is one target (the root domain of a finding's host) and how many
-// findings it has.
-type TargetFacet struct {
-	Target string `json:"target"`
-	Count  int    `json:"count"`
-}
-
 // NoProgram is the FindingFilter.Program value for "no program".
 const NoProgram = "__none__"
 
@@ -389,9 +398,8 @@ func GetFindingFacets(scanID string) (FindingFacets, error) {
 	return GetFindingFacetsOpts(scanID, false)
 }
 
-// GetFindingFacetsOpts is GetFindingFacets over the dashboard's view: with
-// hideClosed the counts leave out rejected / dup / wontfix findings (Closed
-// still reports how many there are, for the "show closed" toggle).
+// GetFindingFacetsOpts is GetFindingFacets that can leave rejected / dup /
+// wontfix findings out of the total and the programs.
 func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error) {
 	return GetFindingFacetsView(scanID, hideClosed, false)
 }
@@ -399,7 +407,7 @@ func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error)
 // GetFindingFacetsView is GetFindingFacetsOpts that can also leave out the
 // findings of private scans (a member's view).
 func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (FindingFacets, error) {
-	out := FindingFacets{AI: map[string]int{}, Status: map[string]int{}, Platforms: map[string]int{}, Programs: []ProgramFacet{}}
+	out := FindingFacets{Stages: map[string]int{}, Programs: []ProgramFacet{}}
 	c, _, err := findingDB()
 	if err != nil {
 		return out, err
@@ -411,47 +419,26 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 	if excludePrivate {
 		scope += " AND NOT (" + privateScanFindingsCond + ")"
 	}
-	if err := c.query(`SELECT COUNT(*) FROM findings f WHERE `+scope+` AND f.status IN (`+closedStatusList+`)`, func(r rowScanner) error {
-		var n int64
-		err := r.Scan(&n)
-		out.Closed = int(n)
-		return err
-	}, args...); err != nil {
-		return out, err
-	}
 	where := scope
 	if hideClosed {
 		where += ` AND f.status NOT IN (` + closedStatusList + `)`
 	}
-	v := "(" + findingEffectiveVerdict + ")"
-	sum := func(cond string) string {
-		return `CAST(COALESCE(SUM(CASE WHEN ` + cond + ` THEN 1 ELSE 0 END), 0) AS BIGINT)`
-	}
-	var total, rep, tp, likely, review, fp, unrev, errs int64
-	err = c.query(`SELECT COUNT(*), `+
-		sum(findingReportableCond)+`, `+
-		sum(v+` = 'true_positive'`)+`, `+sum(v+` = 'likely'`)+`, `+sum(v+` = 'needs_manual_review'`)+`, `+
-		sum(v+` = 'false_positive'`)+`, `+
-		sum(findingUnreviewedCond)+`, `+
-		sum(findingAIErrorCond)+
-		findingFrom+`WHERE `+where, func(r rowScanner) error {
-		return r.Scan(&total, &rep, &tp, &likely, &review, &fp, &unrev, &errs)
-	}, args...)
-	if err != nil {
+	if err := c.query(`SELECT COUNT(*) FROM findings f WHERE `+where, func(r rowScanner) error {
+		var n int64
+		err := r.Scan(&n)
+		out.Total = int(n)
+		return err
+	}, args...); err != nil {
 		return out, err
 	}
-	out.Total = int(total)
-	out.AI = map[string]int{"reportable": int(rep), "true_positive": int(tp), "likely": int(likely),
-		"needs_manual_review": int(review), "false_positive": int(fp), "unreviewed": int(unrev), "error": int(errs)}
 	// The four Findings labels: one SUM per stage. A label shows its closed
 	// findings too (see findingWhere), so they are counted whatever hideClosed says.
 	sExpr := "(" + findingStageExpr() + ")"
-	out.Stages = map[string]int{}
 	cols := make([]string, len(FindingStages))
 	dst := make([]any, len(FindingStages))
 	vals := make([]int64, len(FindingStages))
 	for i, k := range FindingStages {
-		cols[i] = sum(sExpr + ` = '` + k + `'`)
+		cols[i] = `CAST(COALESCE(SUM(CASE WHEN ` + sExpr + ` = '` + k + `' THEN 1 ELSE 0 END), 0) AS BIGINT)`
 		dst[i] = &vals[i]
 	}
 	if err := c.query(`SELECT `+strings.Join(cols, `, `)+findingFrom+`WHERE `+scope, func(r rowScanner) error {
@@ -462,20 +449,7 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 	for i, k := range FindingStages {
 		out.Stages[k] = int(vals[i])
 	}
-	err = c.query(`SELECT f.status, COUNT(*) FROM findings f WHERE `+where+` GROUP BY f.status`,
-		func(r rowScanner) error {
-			var st string
-			var n int64
-			if err := r.Scan(&st, &n); err != nil {
-				return err
-			}
-			out.Status[st] = int(n)
-			return nil
-		}, args...)
-	if err != nil {
-		return out, err
-	}
-	// Programs (and their platforms) for the program filter.
+	// Programs for the program filter.
 	err = c.query(`SELECT f.platform, f.program, COUNT(*) FROM findings f WHERE `+where+`
 		GROUP BY f.platform, f.program ORDER BY COUNT(*) DESC, f.program LIMIT 301`, func(r rowScanner) error {
 		var platform, program string
@@ -487,32 +461,11 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 			out.NoProgram += int(n)
 			return nil
 		}
-		out.Platforms[platform] += int(n)
 		if len(out.Programs) < 300 {
 			out.Programs = append(out.Programs, ProgramFacet{Platform: platform, Program: program, Count: int(n)})
 		}
 		return nil
 	}, args...)
-	if err != nil {
-		return out, err
-	}
-	err = c.query(`SELECT COUNT(*) FROM findings f WHERE `+where+` AND f.report_ref <> ''`, func(r rowScanner) error {
-		var n int64
-		err := r.Scan(&n)
-		out.Reported = int(n)
-		return err
-	}, args...)
-	if err != nil {
-		return out, err
-	}
-	// Reminders that have come due. Not a label — it cuts across all four — so
-	// the page shows it as its own reminder chip next to them.
-	err = c.query(`SELECT COUNT(*) FROM findings f WHERE `+where+` AND f.remind_at > 0 AND f.remind_at <= ?`, func(r rowScanner) error {
-		var n int64
-		err := r.Scan(&n)
-		out.RemindDue = int(n)
-		return err
-	}, append(append([]any{}, args...), time.Now().UTC().Unix())...)
 	return out, err
 }
 
@@ -544,43 +497,6 @@ func HostOf(s string) string {
 		s = h
 	}
 	return strings.ToLower(s)
-}
-
-// FindingHostCounts counts findings per host over the same scope as
-// GetFindingFacetsOpts. The API layer folds these into root domains for the
-// Targets facet.
-func FindingHostCounts(scanID string, hideClosed bool) (map[string]int, error) {
-	return FindingHostCountsView(scanID, hideClosed, false)
-}
-
-// FindingHostCountsView is FindingHostCounts that can leave out private scans.
-func FindingHostCountsView(scanID string, hideClosed, excludePrivate bool) (map[string]int, error) {
-	out := map[string]int{}
-	c, _, err := findingDB()
-	if err != nil {
-		return out, err
-	}
-	where, args := "1=1", []any{}
-	if scanID != "" {
-		where, args = "f.scan_id = ?", []any{scanID}
-	}
-	if hideClosed {
-		where += ` AND f.status NOT IN (` + closedStatusList + `)`
-	}
-	if excludePrivate {
-		where += " AND NOT (" + privateScanFindingsCond + ")"
-	}
-	err = c.query(`SELECT LOWER(f.host), COUNT(*) FROM findings f WHERE `+where+` AND f.host <> '' GROUP BY LOWER(f.host)`,
-		func(r rowScanner) error {
-			var h string
-			var n int64
-			if err := r.Scan(&h, &n); err != nil {
-				return err
-			}
-			out[h] = int(n)
-			return nil
-		}, args...)
-	return out, err
 }
 
 // ProgramOf maps a scope label ("hackerone acme", "bc foo (paused)") to the
@@ -659,7 +575,7 @@ func MergeTriageIntoFindings() (created, linked int, err error) {
 	}
 	// One finding per remaining verdict.
 	for offset := 0; ; offset += 500 {
-		recs, err := ListTriage(TriageFilter{Limit: 500, Offset: offset})
+		recs, err := ListTriage(500, offset)
 		if err != nil {
 			return created, linked, err
 		}
@@ -835,6 +751,13 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 			resPoc = strings.TrimSpace(*e.PocRef)
 		}
 		if err := CheckPoCGate(resSeverity, resStatus, resEvidence, resPoc); err != nil {
+			return err
+		}
+	}
+	// The severity shown is the review's when it has one (findingSeverityExpr):
+	// an edit goes there too, or it would never show.
+	if e.Severity != nil && cur.AI != nil {
+		if err := c.exec(`UPDATE ai_triage SET ai_severity = ? WHERE id = ?`, strings.ToLower(strings.TrimSpace(*e.Severity)), cur.FKey); err != nil {
 			return err
 		}
 	}

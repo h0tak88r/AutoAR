@@ -51,6 +51,8 @@ func ArgvPrefixOf(tokens []string) []string { return tokens[:argvPrefixLen(token
 type argvWord struct {
 	Value   string
 	Literal bool
+	Start   int // byte offset in the command line
+	End     int // byte offset just past the word
 }
 
 var (
@@ -115,6 +117,8 @@ func ParseSimpleCommand(command string) ([]argvWord, error) {
 		if !ok {
 			return nil, errors.New("the command contains an expansion or a substitution")
 		}
+		word.Start = int(w.Pos().Offset())
+		word.End = int(w.End().Offset())
 		words = append(words, word)
 	}
 	if argvWrappers[path.Base(words[0].Value)] {

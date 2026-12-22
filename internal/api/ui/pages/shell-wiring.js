@@ -25,36 +25,31 @@
  }
  });
 
- // Expandable nav groups (Programs & Assets, Mobile, Security Lab, System): the head toggles
- // its submenu, and the open/closed choice is remembered across reloads.
+ // Expandable nav groups (Programs & Assets, Mobile, Security Lab, System, and the ones
+ // inside Hunt): the head toggles its submenu, and that choice is remembered across
+ // reloads. A group nobody touched starts as index.html has it.
  const GROUPS_KEY = 'autoar.sidebar.groups';
- const saveGroupState = () => {
- const m = {};
- document.querySelectorAll('.nav-group-head').forEach((h) => { if (h.id) m[h.id] = h.classList.contains('expanded'); });
- try { localStorage.setItem(GROUPS_KEY, JSON.stringify(m)); } catch (e) { /* ignore */ }
- };
  let savedGroups = {};
  try { savedGroups = JSON.parse(localStorage.getItem(GROUPS_KEY) || '{}'); } catch (e) { /* ignore */ }
+ const setExpanded = (head, on) => {
+ head.classList.toggle('expanded', on);
+ head.setAttribute('aria-expanded', on ? 'true' : 'false');
+ };
 
  document.querySelectorAll('.nav-group-head').forEach((head) => {
- if (savedGroups[head.id]) {
- head.classList.add('expanded');
- head.setAttribute('aria-expanded', 'true');
- }
+ if (head.id in savedGroups) setExpanded(head, savedGroups[head.id]);
  bindActivate(head, () => {
  const sidebar = document.getElementById('app-sidebar');
  // In icon-only (collapsed) mode the submenu is hidden, so expand the sidebar
  // first — otherwise the grouped views would be unreachable. Then open the group.
- if (sidebar && sidebar.classList.contains('collapsed')) {
+ const collapsed = !!sidebar && sidebar.classList.contains('collapsed');
+ if (collapsed) {
  sidebar.classList.remove('collapsed');
  try { localStorage.setItem('autoar.sidebar.collapsed', 'false'); } catch (e) { /* ignore */ }
- head.classList.add('expanded');
- head.setAttribute('aria-expanded', 'true');
- } else {
- const expanded = head.classList.toggle('expanded');
- head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
  }
- saveGroupState();
+ savedGroups[head.id] = collapsed || !head.classList.contains('expanded');
+ setExpanded(head, savedGroups[head.id]);
+ try { localStorage.setItem(GROUPS_KEY, JSON.stringify(savedGroups)); } catch (e) { /* ignore */ }
  });
  });
 

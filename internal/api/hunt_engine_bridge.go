@@ -42,9 +42,13 @@ func apiHuntEngineProgram(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "The program's scope could not be read."})
 		return
 	}
+	from, at := "", int64(0) // nothing for a program that was added by hand
+	if p.source != "" && !p.readAt.IsZero() {
+		from, at = platformName(p.source), p.readAt.Unix()
+	}
 	c.JSON(http.StatusOK, gin.H{"platform": p.id.Platform, "handle": p.id.Handle, "name": p.Name, "url": p.URL,
-		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "policy_notes": p.Notes,
-		"hunts": p.hunts(c.Request.Context())})
+		"in_scope": huntAssetNames(p.In), "out_of_scope": huntAssetNames(p.Out), "scope_from": from, "scope_read_at": at,
+		"policy_notes": p.pageNotes(), "limits": huntLimits, "hunts": p.hunts(c.Request.Context())})
 }
 
 // hunts lists the engine's tasks for the program, as far as they still exist.
@@ -99,12 +103,12 @@ func apiHuntEngineCreateTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "The request is not valid."})
 		return
 	}
-	id, herr := createHuntTask(c.Request.Context(), firstNonEmptyStr(currentUsername(c), "admin"), huntRoleOf(c), in)
+	id, note, herr := createHuntTask(c.Request.Context(), firstNonEmptyStr(currentUsername(c), "admin"), huntRoleOf(c), in)
 	if herr != nil {
 		c.JSON(herr.Status, gin.H{"error": herr.Message})
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"id": id, "path": huntTaskPath(id)})
+	c.JSON(http.StatusCreated, gin.H{"id": id, "path": huntTaskPath(id), "note": note})
 }
 
 func huntRoleOf(c *gin.Context) string {
@@ -132,7 +136,7 @@ type huntStatus struct {
 	Paused           int               `json:"paused"`
 	PendingApprovals int               `json:"pending_approvals"`
 	Agents           []huntStatusAgent `json:"agents"`
-	OldRuns          int               `json:"old_runs"`
+	Models           string            `json:"models"` // what the hunts do without, in the words for the caller's role
 }
 
 const (
@@ -154,7 +158,12 @@ func huntStatusReset() {
 }
 
 func apiHuntEngineStatus(c *gin.Context) {
-	c.JSON(http.StatusOK, huntEngineStatus())
+	notePublicOrigin(c)
+	st := huntEngineStatus()
+	if gw := huntLLM.Load(); gw != nil && st.Enabled {
+		st.Models = gw.Trouble(huntRoleOf(c) == huntengine.RoleAdmin)
+	}
+	c.JSON(http.StatusOK, st)
 }
 
 // huntEngineStatus asks the engine at most once per huntStatusTTL; callers that
@@ -171,9 +180,6 @@ func huntEngineStatus() huntStatus {
 		return huntStatusVal
 	}
 	st := huntStatus{Agents: []huntStatusAgent{}}
-	if runs, rerr := db.ListRuns(1000); rerr == nil {
-		st.OldRuns = len(runs)
-	}
 	switch {
 	case errors.Is(err, huntengine.ErrOff):
 	case err != nil:
@@ -310,6 +316,9 @@ func StartHuntEngineBridge() {
 			var b huntBridge
 			for {
 				b.round(time.Now())
+				if err := tellHuntCallbacks(time.Now()); err != nil {
+					b.report("callbacks", err)
+				}
 				time.Sleep(huntTick)
 			}
 		}()

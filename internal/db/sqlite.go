@@ -2805,14 +2805,14 @@ func (s *SQLiteDB) catalogSourceCount(source string) (int, error) {
 // The conditional upsert is atomic across processes sharing the file: it
 // only overwrites an EXPIRED lease, so RowsAffected==0 means someone else
 // holds it. A holder that dies leaves a lease that simply expires.
-func (s *SQLiteDB) tryCatalogSyncLock(owner string, ttl time.Duration) (func(), bool, error) {
-	now := time.Now().Unix()
+func (s *SQLiteDB) tryCatalogSyncLock(source, owner string, ttl time.Duration) (func(), bool, error) {
+	now, key := time.Now().Unix(), catalogSyncLockKey+source
 	val := fmt.Sprintf("%d|%s", now+int64(ttl/time.Second), owner)
 	res, err := s.db.Exec(`
 		INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
 		WHERE CAST(substr(settings.value, 1, instr(settings.value, '|') - 1) AS INTEGER) < ?
-	`, catalogSyncLockKey, val, now)
+	`, key, val, now)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2820,7 +2820,7 @@ func (s *SQLiteDB) tryCatalogSyncLock(owner string, ttl time.Duration) (func(), 
 		return nil, false, nil
 	}
 	release := func() {
-		_, _ = s.db.Exec(`DELETE FROM settings WHERE key = ? AND value = ?`, catalogSyncLockKey, val)
+		_, _ = s.db.Exec(`DELETE FROM settings WHERE key = ? AND value = ?`, key, val)
 	}
 	return release, true, nil
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
+	"github.com/andybalholm/brotli"
 )
 
 const (
@@ -119,7 +120,7 @@ func TestDecodeEvidenceBodyIdentityAndNoHeaderUnchanged(t *testing.T) {
 func TestDecodeEvidenceBodyUnknownEncodingFails(t *testing.T) {
 	raw := gzipBody(t, []byte(decodeHTML))
 	for _, head := range []string{
-		"HTTP 200\nContent-Encoding: br\n",
+		"HTTP 200\nContent-Encoding: zstd\n",
 		"HTTP 200\nContent-Encoding: gzip, br\n",
 		"HTTP 200\nContent-Encoding: gzip\nContent-Encoding: zstd\n",
 	} {
@@ -228,9 +229,64 @@ func TestDecodeBoundResponseBadGzipIsAnError(t *testing.T) {
 	if bb, err := readBoundResponse(store, snap); err == nil {
 		t.Fatalf("truncated gzip: got %+v, want an error", bb)
 	}
-	store, snap = decodeSnapshot(t, "HTTP 200\nContent-Encoding: br\n", raw)
+	store, snap = decodeSnapshot(t, "HTTP 200\nContent-Encoding: zstd\n", raw)
 	if bb, err := readBoundResponse(store, snap); err == nil || !strings.Contains(err.Error(), "unsupported content-encoding") {
-		t.Fatalf("br: got %+v err=%v, want unsupported content-encoding", bb, err)
+		t.Fatalf("zstd: got %+v err=%v, want unsupported content-encoding", bb, err)
+	}
+}
+
+func brotliBody(t *testing.T, data []byte) []byte {
+	return compressBody(t, func(w io.Writer) io.WriteCloser { return brotli.NewWriter(w) }, data)
+}
+
+func TestDecodeEvidenceBodyBrotli(t *testing.T) {
+	const head = "HTTP 200\nContent-Type: text/html\nContent-Encoding: br\n"
+	body := strings.Repeat(decodeHTML, 200)
+	raw := brotliBody(t, []byte(body))
+	if len(raw) >= len(body)/2 {
+		t.Fatalf("fixture is not compressed: %d bytes in, %d bytes out", len(body), len(raw))
+	}
+	out, truncated, err := decodeEvidenceBody(head, raw, verificationReadCap)
+	if err != nil || truncated || !bytes.Equal(out, []byte(body)) {
+		t.Fatalf("br decode: len=%d truncated=%v err=%v", len(out), truncated, err)
+	}
+	if !strings.Contains(normalizeEvidenceText(string(out)), normalizeEvidenceText(decodeQuote)) {
+		t.Fatalf("quote %q not found in decoded brotli body", decodeQuote)
+	}
+
+	// Size cap enforces truncation consistently with gzip/deflate.
+	const limit = 1000
+	plain := []byte(strings.Repeat("0123456789", 500))
+	out, truncated, err = decodeEvidenceBody(head, brotliBody(t, plain), limit)
+	if err != nil || !truncated || len(out) != limit || !bytes.Equal(out, plain[:limit]) {
+		t.Fatalf("br over limit: len=%d truncated=%v err=%v, want %d bytes truncated", len(out), truncated, err, limit)
+	}
+	out, truncated, err = decodeEvidenceBody(head, brotliBody(t, plain[:limit]), limit)
+	if err != nil || truncated || len(out) != limit {
+		t.Fatalf("br at limit: len=%d truncated=%v err=%v, want %d bytes not truncated", len(out), truncated, err, limit)
+	}
+
+	// Corrupt/truncated brotli fails closed with no bytes returned.
+	if out, _, err := decodeEvidenceBody(head, raw[:len(raw)/2], verificationReadCap); err == nil || out != nil {
+		t.Fatalf("truncated br: out=%d bytes err=%v, want error and nil bytes", len(out), err)
+	}
+	if out, _, err := decodeEvidenceBody(head, gzipBody(t, []byte(decodeHTML)), verificationReadCap); err == nil || out != nil {
+		t.Fatalf("gzip bytes declared as br: out=%d bytes err=%v, want error and nil bytes", len(out), err)
+	}
+
+	// Empty body with br header stays empty without error.
+	if out, truncated, err := decodeEvidenceBody(head, nil, verificationReadCap); err != nil || truncated || len(out) != 0 {
+		t.Fatalf("empty br: out=%q truncated=%v err=%v", out, truncated, err)
+	}
+
+	// End-to-end readBoundResponse finds quotes inside br HTML.
+	store, snap := decodeSnapshot(t, head, brotliBody(t, []byte(decodeHTML)))
+	bb, err := readBoundResponse(store, snap)
+	if err != nil || bb.nonText || bb.truncated {
+		t.Fatalf("readBoundResponse br: bb=%+v err=%v", bb, err)
+	}
+	if !quoteInBodies(normalizeEvidenceText(decodeQuote), []boundBody{bb}) {
+		t.Fatalf("quote %q not found in decoded br bound response %q", decodeQuote, bb.text)
 	}
 }
 

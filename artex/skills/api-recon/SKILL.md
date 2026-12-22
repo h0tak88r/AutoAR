@@ -1,13 +1,11 @@
 ---
 name: api-recon
-description: Map the API of a single-page application whose routes cannot be read from its pages and scripts. Not needed when curl and one read of each script already show them.
+description: Invoke this skill when collecting a website's API endpoints.
 ---
 
 # API Recon (frontend API reconnaissance)
 
 Under an **authorized** engagement, discover as completely as possible: **backend APIs** (paths, methods, parameters, response bodies), **frontend routes**, and **UI feature trigger points** (tabs, modals, table actions, etc.).
-
-When the task has test accounts, sign in with them: they are the operator's own, and a signed-in session shows more than any stub. The stub method below is for an application there is no account for.
 
 ---
 

@@ -1,0 +1,263 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/wire"
+	actool "github.com/Autumn-27/norma/tool"
+)
+
+type fakeTransportRecorder struct {
+	fakeWireRecorder
+	mu        sync.Mutex
+	transport []string
+}
+
+func (f *fakeTransportRecorder) ObserveTransportError(taskID, method, rawURL string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.transport = append(f.transport, fmt.Sprintf("%s|%s|%s", taskID, method, rawURL))
+}
+
+func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	rawOne := "GET /one HTTP/1.1\r\nHost: internal.router\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n"
+	rawTwo := "GET /two HTTP/1.1\r\nHost: internal.router\r\n\r\n"
+	type wireRead struct {
+		data []byte
+		err  error
+	}
+	got := make(chan wireRead, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, len(rawOne)+len(rawTwo))
+		_, rerr := io.ReadFull(conn, buf)
+		got <- wireRead{data: buf, err: rerr}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none"+
+			"HTTP/1.1 201 Created\r\nContent-Length: 3\r\n\r\ntwo")
+		<-time.After(150 * time.Millisecond)
+	}()
+
+	rec := &fakeWireRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	base := "http://" + ln.Addr().String()
+	in, _ := json.Marshal(map[string]any{
+		"requests": []map[string]any{
+			{"url": base + "/one", "raw_wire": rawOne},
+			{"url": base + "/two", "raw_wire": rawTwo},
+		},
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil || res.IsError {
+		t.Fatalf("RawHTTP sequence failed: err=%v res=%s", err, res.Flatten())
+	}
+	var out struct {
+		Count     int `json:"count"`
+		Responses []struct {
+			Status     int    `json:"status"`
+			Body       string `json:"body"`
+			ExchangeID string `json:"exchange_id"`
+		} `json:"responses"`
+		ExchangeIDs []string `json:"exchange_ids"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatalf("output not JSON: %q (%v)", res.Flatten(), err)
+	}
+	if out.Count != 2 || len(out.Responses) != 2 || len(out.ExchangeIDs) != 2 {
+		t.Fatalf("summary = %+v", out)
+	}
+	if out.Responses[0].Status != 200 || out.Responses[0].Body != "one" || out.Responses[1].Status != 201 || out.Responses[1].Body != "two" {
+		t.Fatalf("responses = %+v", out.Responses)
+	}
+	if len(rec.exchanges) != 2 || rec.exchanges[0].URL != base+"/one" || rec.exchanges[1].URL != base+"/two" {
+		t.Fatalf("recorded = %+v", rec.exchanges)
+	}
+	if !strings.Contains(string(rec.exchanges[0].RequestHead), "Host: internal.router\r\n") || rec.exchanges[0].Method != "GET" {
+		t.Fatalf("recorded first request = %+v head=%q", rec.exchanges[0], rec.exchanges[0].RequestHead)
+	}
+	read := <-got
+	if read.err != nil {
+		t.Fatalf("server read sequence: %v", read.err)
+	}
+	if gotBytes := string(read.data); gotBytes != rawOne+rawTwo {
+		t.Fatalf("server received %q, want %q", gotBytes, rawOne+rawTwo)
+	}
+}
+
+func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	received := make(chan []byte, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		data, _ := io.ReadAll(conn)
+		received <- data
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	}()
+	rec := &fakeWireRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	raw := "GET /weird%%32%65 HTTP/1.1\nHost: internal.router\nTransfer-Encoding\t: chunked\n\n"
+	in, _ := json.Marshal(map[string]any{
+		"url":      "http://" + ln.Addr().String() + "/weird",
+		"raw_wire": raw,
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil || res.IsError {
+		t.Fatalf("RawHTTP raw_wire failed: err=%v res=%s", err, res.Flatten())
+	}
+	if got := string(<-received); got != raw {
+		t.Fatalf("server received %q, want %q", got, raw)
+	}
+	if len(rec.exchanges) != 1 || rec.exchanges[0].Method != "GET" {
+		t.Fatalf("recorded = %+v", rec.exchanges)
+	}
+}
+
+func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
+	rec := &fakeWireRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	requests := make([]map[string]any, 5)
+	for i := range requests {
+		requests[i] = map[string]any{"url": "http://127.0.0.1:1/x", "method": "GET"}
+	}
+	in, _ := json.Marshal(map[string]any{"requests": requests})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "1..4") || len(rec.exchanges) != 0 {
+		t.Fatalf("result = isError=%v %s rec=%d", res.IsError, res.Flatten(), len(rec.exchanges))
+	}
+}
+
+func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
+	rec := &fakeWireRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	in, _ := json.Marshal(map[string]any{
+		"requests":   []map[string]any{{"url": "http://127.0.0.1:1/x", "method": "GET"}},
+		"timeout_ms": 100,
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "not both") {
+		t.Fatalf("result = isError=%v %s", res.IsError, res.Flatten())
+	}
+}
+
+func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
+	rec := &fakeWireRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	in, _ := json.Marshal(map[string]any{
+		"mode": "h2_single_packet",
+		"requests": []map[string]any{
+			{"url": "http://127.0.0.1:1/a", "raw_wire": "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"},
+			{"url": "http://127.0.0.1:1/b", "raw_wire": "GET /b HTTP/1.1\r\nHost: x\r\n\r\n"},
+		},
+	})
+	res, err := NewToolSet(nil, "worker").raceHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "raw_wire is not supported in h2_single_packet mode") {
+		t.Fatalf("result = isError=%v %s", res.IsError, res.Flatten())
+	}
+}
+
+func TestRecordingWireURLUsesRawTargetPath(t *testing.T) {
+	req := wire.RawHTTPRequest{
+		URL:     "http://app.example.test:8080/declared",
+		RawWire: []byte("POST /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
+	}
+	head, _, _, err := req.BuildRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recordingWireURL(req, head); got != "http://app.example.test:8080/actual/path?q=1" {
+		t.Fatalf("recording URL = %q", got)
+	}
+	doubleSlash := wire.RawHTTPRequest{
+		URL:     "http://app.example.test:8080/declared",
+		RawWire: []byte("GET //actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
+	}
+	head, _, _, err = doubleSlash.BuildRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recordingWireURL(doubleSlash, head); got != "http://app.example.test:8080//actual/path?q=1" {
+		t.Fatalf("double-slash recording URL = %q", got)
+	}
+}
+
+func TestRawHTTPToolNotifiesTransportFailureWithRawTarget(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	rec := &fakeTransportRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	in, _ := json.Marshal(map[string]any{
+		"url":      "http://" + addr + "/declared",
+		"raw_wire": "GET /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n",
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("closed-port RawHTTP should fail: %s", res.Flatten())
+	}
+	want := "7|GET|http://" + addr + "/actual/path?q=1"
+	if len(rec.transport) != 1 || rec.transport[0] != want {
+		t.Fatalf("transport notifications = %v, want %q", rec.transport, want)
+	}
+}
+
+func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	rec := &fakeTransportRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	in, _ := json.Marshal(map[string]any{"method": "GET", "url": "http://" + addr + "/down"})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("closed-port RawHTTP should fail: %s", res.Flatten())
+	}
+	if len(rec.transport) != 1 || !strings.HasPrefix(rec.transport[0], "7|GET|http://"+addr+"/down") {
+		t.Fatalf("transport notifications = %v", rec.transport)
+	}
+}

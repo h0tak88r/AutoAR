@@ -1,6 +1,8 @@
 import type { UserRole } from "@/lib/types";
 
-const APPROVALS = new Set(["/system/intercept", "/system/intercept/approvals"]);
+// The parts of /system that members use too. They decide approvals, and only read
+// the agents, skills, tools and interception rules.
+const SHARED = ["/system/agents", "/system/skills", "/system/tools", "/system/intercept"];
 
 // isAdmin decides whether a control only an admin may use is offered. An unknown
 // role (still loading) counts as a member.
@@ -9,12 +11,11 @@ export function isAdmin(role: UserRole | undefined): boolean {
 }
 
 // isAdminPage reports whether a page holds the engine's settings or stored
-// secrets. Members use every other page, the approvals included.
+// secrets. Members open every other page.
 export function isAdminPage(pathname: string): boolean {
   const path = pathname.replace(/\/+$/, "");
-  // Asset sync sets up and reads an MCP server, which is configuration.
-  if (path === "/function/sync") return true;
-  return (path === "/system" || path.startsWith("/system/")) && !APPROVALS.has(path);
+  const under = (parent: string) => path === parent || path.startsWith(`${parent}/`);
+  return under("/system") && !SHARED.some(under);
 }
 
 // canOpen answers for a menu entry. An unknown role (still loading) counts as a

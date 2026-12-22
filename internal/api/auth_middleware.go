@@ -78,6 +78,7 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		}
 		c.Set("auth_sub", sub)
 		c.Set("auth_role", role)
+		c.Set("auth_program", madeForProgram(raw))
 		if role == roleAdmin {
 			// AI calls made while serving this request may use the admin's own
 			// Claude Code plan (brain.WithAdmin). Open no-auth mode never does.
@@ -119,8 +120,7 @@ func isMutatingMethod(m string) bool {
 // whatever the method: Settings (and what only its tabs use: users, audit,
 // backups, MCP tokens, AI providers and spend, system health and limits,
 // notification tests), Money Management, and the stored secrets (platform
-// logins, program test credentials, test accounts on targets, the keys targets
-// leaked, revealed keys).
+// logins, program test credentials, test accounts on targets, revealed keys).
 // Every other AutoAR feature is open to members.
 var memberAdminOnlyPrefixes = []string{
 	"/api/settings/",
@@ -138,7 +138,6 @@ var memberAdminOnlyPrefixes = []string{
 	"/api/money",
 	"/api/credentials",
 	"/api/test-accounts", // the hunter's own logins on targets (passwords)
-	"/api/found-secrets", // keys and tokens that targets leaked
 	"/api/accounts",
 	"/api/config/reveal",
 	"/api/proxies",         // outbound proxy pool: endpoints carry proxy credentials (geo-routing)
@@ -167,10 +166,8 @@ func memberPrivateTarget(c *gin.Context) bool {
 	case strings.HasPrefix(p, "/api/findings/:id"):
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		return err == nil && id > 0 && db.FindingIsPrivate(id)
-	case strings.HasPrefix(p, "/api/scans/:id"), p == "/api/triage/scans/:id":
+	case strings.HasPrefix(p, "/api/scans/:id"):
 		return db.IsScanPrivate(c.Param("id"))
-	case strings.HasPrefix(p, "/api/triage/item/:id"):
-		return triageItemPrivate(c.Param("id"))
 	case strings.Contains(p, ":scan_id"):
 		return db.IsScanPrivate(c.Param("scan_id"))
 	}
@@ -188,10 +185,4 @@ func requireAdmin() gin.HandlerFunc {
 		}
 		c.Next()
 	}
-}
-
-// triageItemPrivate reports whether a triage verdict belongs to a private scan.
-func triageItemPrivate(id string) bool {
-	r, err := db.GetTriage(id)
-	return err == nil && r != nil && db.IsScanPrivate(r.ScanID)
 }

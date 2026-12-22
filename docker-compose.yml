@@ -9,6 +9,29 @@
 # Optional hunt engine (profile: hunt) — needs its own database and three settings
 # in .env first, see docs/HUNT_ENGINE.md:
 #   docker compose --profile hunt up -d --build
+# Its optional helpers (profiles: ghidra, jepa) are in the same guide.
+
+# What those helpers have in common. They read what targets sent, so they hold no
+# rights; only the engine reaches them, and they reach nothing (networks, below).
+x-hunt-helper: &hunt-helper
+    read_only: true
+    cap_drop:
+        - ALL
+    security_opt:
+        - no-new-privileges:true
+    pids_limit: 256
+    logging:
+        driver: json-file
+        options:
+            max-size: "10m"
+            max-file: "3"
+
+x-jepa: &jepa
+    <<: *hunt-helper
+    build:
+        context: ./artex
+        dockerfile: Dockerfile.jepa
+    image: ${ARTEX_JEPA_IMAGE:-artex-jepa:local}
 
 services:
 
@@ -177,10 +200,55 @@ services:
             - ARTEX_SANDBOX=off
             # "off" lets hunts run without the scope guard: not advised.
             - ARTEX_SCOPE_GUARD=${AUTOAR_HUNT_SCOPE_GUARD:-on}
-            # Hosts every hunt may reach besides its scope, with their sub-domains
-            # (callback servers). An empty value allows none.
-            - ARTEX_SCOPE_ALLOW_HOSTS=${AUTOAR_HUNT_ALLOW_HOSTS-oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me}
+            # Hosts every hunt may reach besides its scope, with their sub-domains.
+            - ARTEX_SCOPE_ALLOW_HOSTS=${AUTOAR_HUNT_ALLOW_HOSTS:-}
             - ARTEX_MAX_BROWSERS=${AUTOAR_HUNT_MAX_BROWSERS:-6}
+            # Switches of the original engine under its own names, set in .env.
+            # docs/HUNT_ENGINE.md says what they do. Without them: its defaults.
+            - ARTEX_TAMPER_HOOKS_ENABLED
+            - ARTEX_TASK_BUDGET_TOKENS
+            - ARTEX_TASK_BUDGET_TURNS
+            - ARTEX_TASK_BUDGET_COST
+            - ARTEX_INTENT_BUDGET_TOKENS
+            - ARTEX_INTENT_BUDGET_TURNS
+            - ARTEX_INTENT_BUDGET_COST
+            - ARTEX_RSI_LESSONS
+            - ARTEX_NOTIFY_PRIVATE_ENDPOINTS
+            - ARTEX_LLM_PRIVATE_ENDPOINTS
+            - ARTEX_ARCHIVE_STORAGE
+            - ARTEX_ARCHIVE_S3_ENDPOINT
+            - ARTEX_ARCHIVE_S3_REGION
+            - ARTEX_ARCHIVE_S3_BUCKET
+            - ARTEX_ARCHIVE_S3_PREFIX
+            - ARTEX_ARCHIVE_S3_ACCESS_KEY_ID
+            - ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY
+            - ARTEX_ARCHIVE_S3_SESSION_TOKEN
+            - ARTEX_ARCHIVE_S3_PATH_STYLE
+            - ARTEX_ARCHIVE_S3_SSE
+            - ARTEX_ARCHIVE_S3_KMS_KEY_ID
+            - OTEL_EXPORTER_OTLP_ENDPOINT
+            - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+            - OTEL_EXPORTER_OTLP_HEADERS
+            - OTEL_EXPORTER_OTLP_TRACES_HEADERS
+            - OTEL_RESOURCE_ATTRIBUTES
+            - OTEL_SERVICE_NAME
+            - OTEL_SDK_DISABLED
+            - OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT
+            - OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT
+            - ARTEX_OTEL_CAPTURE_REASONING
+            - ARTEX_GHIDRA_URL
+            - ARTEX_GHIDRA_API_KEY
+            # The token turns the world model on.
+            - ARTEX_JEPA_TOKEN
+            - ARTEX_JEPA_URL=${ARTEX_JEPA_TOKEN:+http://jepa:8790}
+            - ARTEX_JEPA_MODE=${ARTEX_JEPA_MODE:-${ARTEX_JEPA_TOKEN:+shadow}}
+            - ARTEX_JEPA_RECORD=${ARTEX_JEPA_RECORD:-${ARTEX_JEPA_TOKEN:+true}}
+            - ARTEX_JEPA_TIMEOUT
+            - ARTEX_JEPA_TAU_SURPRISE
+            - ARTEX_JEPA_TAU_UNCERTAIN
+        networks:
+            - default
+            - hunt-helpers
         volumes:
             - hunt-data:/app/data
             - hunt-keys:/app/keys
@@ -216,6 +284,83 @@ services:
                 max-size: "10m"
                 max-file: "3"
 
+    # Ghidra, for the engine's ghidra_* tools (--profile ghidra). It analyses one file
+    # at a time and never runs it. The image exists for amd64 only.
+    ghidra:
+        <<: *hunt-helper
+        image: biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3a8448d8ed969079b452306e806f36079c3ddd298f4a618d6e2f1442d
+        container_name: autoar-ghidra
+        profiles:
+            - ghidra
+        restart: unless-stopped
+        environment:
+            - MAX_CONCURRENT_ANALYSES=1
+            - MAX_UPLOAD_SIZE=536870912
+        networks:
+            - hunt-helpers
+        volumes:
+            - ghidra-data:/data/ghidra_projects
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=512m
+            - /var/tmp:rw,noexec,nosuid,size=128m
+            - /home/ghidra:rw,nosuid,size=128m,uid=10001,gid=10001,mode=0700
+        mem_limit: 4g
+        cpus: 2.0
+
+    # The engine's world model (--profile jepa). It learns from recorded requests.
+    jepa:
+        <<: *jepa
+        container_name: autoar-jepa
+        profiles:
+            - jepa
+        restart: unless-stopped
+        environment:
+            - ARTEX_JEPA_TOKEN=${ARTEX_JEPA_TOKEN:-}
+        networks:
+            - hunt-helpers
+        volumes:
+            - jepa-model:/data/jepa:ro
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=64m
+        mem_limit: 2g
+        cpus: 1.0
+
+    # Trains it once: docker compose run --rm jepa-train. No network. Only root may
+    # read the recordings, and the group 10002, which is jepa's, the result.
+    jepa-train:
+        <<: *jepa
+        profiles:
+            - jepa-train
+        user: "0:10002"
+        network_mode: none
+        entrypoint:
+            - sh
+            - -c
+            - 'python -m jepa_service.train --data /hunt/jepa --out /data/jepa/model.safetensors "$$@" && { eval_only=0; for a in "$$@"; do case "$$a" in --) break ;; --eval-only|--eval-only=*) eval_only=1; break ;; esac; done; [ "$$eval_only" -eq 1 ] || chmod 0640 /data/jepa/model.safetensors; }'
+            - jepa-train
+        command: []
+        volumes:
+            - hunt-data:/hunt:ro
+            - jepa-model:/data/jepa
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=512m
+        mem_limit: 4g
+        cpus: 2.0
+
+    # Or downloads a published model once:
+    # docker compose run --rm jepa-fetch --url https://... --sha256 ...
+    jepa-fetch:
+        <<: *jepa
+        profiles:
+            - jepa-fetch
+        network_mode: bridge
+        entrypoint: ["python", "-m", "jepa_service.fetch_weights", "--out", "/data/jepa/model.safetensors"]
+        command: []
+        volumes:
+            - jepa-model:/data/jepa
+        mem_limit: 512m
+        cpus: 1.0
+
     # Optional PostgreSQL for self-hosted stacks (use with --profile localdb)
     postgres:
         image: postgres:16-alpine
@@ -244,11 +389,20 @@ services:
             retries: 10
             start_period: 10s
 
+networks:
+    # The hunt engine and its helpers. No way out, and the host has no address in it.
+    hunt-helpers:
+        internal: true
+        driver_opts:
+            com.docker.network.bridge.inhibit_ipv4: "true"
+
 volumes:
     results-data:
     autoar-pgdata:
     hunt-data:
     hunt-keys:
+    ghidra-data:
+    jepa-model:
 # Usage Examples:
 #
 # 1. Run API Server (default):

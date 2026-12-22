@@ -38,7 +38,7 @@ type wafResult struct {
 // scope check now returns "in" for it.
 func wafScopeIn(t *testing.T, host string) {
 	t.Helper()
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "wafprog", Asset: host, AssetType: "URL", InScope: true},
 	}); err != nil {
 		t.Fatalf("seed scope: %v", err)
@@ -207,6 +207,9 @@ func TestWAFBypassNoWAF(t *testing.T) {
 func TestWAFBypassMemberAllowed(t *testing.T) {
 	r, _ := mcpTestSetup(t)
 	_, memberTok := mcpMemberIssue(t, "waf-member")
+	was := mcpMemberDial
+	mcpMemberDial = nil // the test's server is on this machine
+	defer func() { mcpMemberDial = was }()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		val := req.URL.Query().Get("q")

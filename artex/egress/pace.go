@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,19 +33,74 @@ func MarkProxyURL(raw string) string {
 	return u.String()
 }
 
+// OwnerUser marks the proxy URL of a WebFetch with the hunt or chat it runs for: the
+// recording proxy then puts on its requests what the program demands (OwnerProxyURL).
+const OwnerUser = "artex-owner"
+
+// taskUser is traffic.TaskMarkerUser. Its password is "<task id>.<signature>".
+const taskUser = "artex-task"
+
+// OwnerProxyURL returns the recording proxy's URL raw with the hunt or chat that uses
+// it. A URL that carries the signed mark of a task keeps it, so that the exchange is
+// recorded for the task too. raw is returned unchanged when neither is known.
+func OwnerProxyURL(raw, taskID string, conversationID int64) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	var owner string
+	switch signed, _ := u.User.Password(); {
+	case u.User.Username() == taskUser:
+		owner = signed
+	case u.User != nil:
+	case taskID != "":
+		owner = "task-" + taskID
+	case conversationID > 0:
+		owner = "chat-" + strconv.FormatInt(conversationID, 10)
+	}
+	if owner == "" {
+		return raw
+	}
+	u.User = url.UserPassword(OwnerUser, owner)
+	return u.String()
+}
+
+// OwnerOf is the owner in the credentials of an OwnerProxyURL, or "".
+func OwnerOf(proxyAuthorization string) string {
+	if user, owner := markerOf(proxyAuthorization); user == OwnerUser {
+		return owner
+	}
+	return ""
+}
+
+// ParseOwner splits what OwnerOf returned.
+func ParseOwner(owner string) (taskID string, conversationID int64) {
+	if raw, ok := strings.CutPrefix(owner, "chat-"); ok {
+		conversationID, _ = strconv.ParseInt(raw, 10, 64)
+		return "", conversationID
+	}
+	taskID, _, _ = strings.Cut(strings.TrimPrefix(owner, "task-"), ".")
+	return taskID, 0
+}
+
 // IsPaceMarker reports whether a Proxy-Authorization value is Basic
 // credentials for PaceUser.
 func IsPaceMarker(proxyAuthorization string) bool {
+	user, _ := markerOf(proxyAuthorization)
+	return user == PaceUser
+}
+
+func markerOf(proxyAuthorization string) (user, pass string) {
 	scheme, enc, ok := strings.Cut(strings.TrimSpace(proxyAuthorization), " ")
 	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return false
+		return "", ""
 	}
 	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
 	if err != nil {
-		return false
+		return "", ""
 	}
-	user, _, _ := strings.Cut(string(dec), ":")
-	return user == PaceUser
+	user, pass, _ = strings.Cut(string(dec), ":")
+	return user, pass
 }
 
 // Wait paces one request to hostKey under the current profile. See

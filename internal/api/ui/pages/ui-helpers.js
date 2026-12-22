@@ -193,8 +193,8 @@
  // uiConfirm replaces window.confirm(): an in-page dialog that resolves to
  // true/false. Native confirm() is suppressed in embedded browsers (the
  // desktop app's browser pane returns false at once, without a dialog), which
- // made every guarded action — bulk delete, AI review, scan deletion — do
- // nothing there. The first line of the message is the title, the rest the
+ // made every guarded action — bulk delete, scan deletion — do nothing
+ // there. The first line of the message is the title, the rest the
  // body. Destructive actions (delete/remove/stop/rotate/clear/replace) start
  // focused on Cancel and show a red confirm button.
  function uiConfirm(message, opts = {}) {

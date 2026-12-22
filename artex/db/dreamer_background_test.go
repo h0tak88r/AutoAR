@@ -374,7 +374,7 @@ func TestDreamerWritebackPublication(t *testing.T) {
 		t.Fatal(claim, err)
 	}
 	invalid := []DreamerWriteback{writebacks[0], writebacks[1]}
-	invalid[0].Kind = KindGoal
+	invalid[0].Kind = KindHint
 	ok, err := d.PublishDreamerPass(ctx, *claim, 0, strings.Repeat("c", 64), payload, invalid)
 	if ok || err == nil {
 		t.Fatal("invalid writeback published", ok, err)

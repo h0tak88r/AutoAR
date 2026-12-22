@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -300,6 +301,9 @@ func (s *slot) refused(host string, port int, protocol string, why error, backgr
 func (s *slot) refusalsSince(t time.Time) []Refusal {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for c := range s.live {
+		s.noteSilent(c)
+	}
 	var out []Refusal
 	for _, r := range s.refusals {
 		if !r.Time.Before(t) {
@@ -351,6 +355,7 @@ type target struct {
 	host string // the name the agent used, or the address
 	port int
 	addr netip.Addr // fixed address, or the zero value: resolve host
+	auth string     // the Proxy-Authorization of the program, which names the command it belongs to
 }
 
 func (t target) String() string { return net.JoinHostPort(t.host, strconv.Itoa(t.port)) }
@@ -395,14 +400,10 @@ func (s *slot) pace(ctx context.Context, host string) error {
 // record opens a connection to the recording proxy for t. Whatever the proxy
 // connects to for it is opened here: ready, the connection to t that exists
 // already, or another allowed host a request in it names. ready has taken a
-// turn, which its first request uses. failed hears why a host was not reached.
-func (s *slot) record(ctx context.Context, t target, ready net.Conn, failed func(dialFailure)) (net.Conn, error) {
-	return s.recordTo(ctx, t, ready, false, failed)
-}
-
-// recordTo is record; with only set, the connection leads to t and nowhere else,
-// as that of a program that connected to t by itself. An error closes ready.
-func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool, failed func(dialFailure)) (net.Conn, error) {
+// turn, which its first request uses. failed hears why a host was not reached. With
+// only set, the connection leads to t and nowhere else, as that of a program that
+// connected to t by itself. An error closes ready.
+func (s *slot) record(ctx context.Context, t target, ready net.Conn, only bool, failed func(dialFailure)) (net.Conn, error) {
 	taken := false
 	defer func() {
 		if !taken && ready != nil {
@@ -420,7 +421,7 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 	}
 	var mu sync.Mutex
 	paid := ready != nil
-	gate := func(ctx context.Context, u *url.URL) (int, string) {
+	gate := func(ctx context.Context, u *url.URL, h http.Header) (int, string) {
 		if err := s.checkRequest(u); err != nil {
 			return http.StatusForbidden, err.Error()
 		}
@@ -433,9 +434,12 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 				return http.StatusTooManyRequests, err.Error()
 			}
 		}
+		if err := intercept.Identify(ctx, s.taskID(), s.owner.ConversationID, h); err != nil {
+			return http.StatusTooManyRequests, err.Error()
+		}
 		return 0, ""
 	}
-	release, err := rec.PinTask(ctx, c.LocalAddr(), s.taskID(), func(ctx context.Context, _, to string, _ func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	release, err := rec.PinTask(ctx, c.LocalAddr(), s.taskID(), t.auth, func(ctx context.Context, _, to string, _ func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 		host, ps, err := net.SplitHostPort(to)
 		if err != nil {
 			return nil, err
@@ -509,6 +513,16 @@ func (s *slot) taskID() string {
 		return ""
 	}
 	return strconv.FormatInt(id, 10)
+}
+
+// deletes asks the delete rule about a request that the recording proxy does not take
+// apart. It returns why the request may not be sent, or "".
+func (s *slot) deletes(method string, u *url.URL, h http.Header) string {
+	rec := s.recorder()
+	if rec == nil {
+		return ""
+	}
+	return rec.CheckRequest(s.taskID(), method, u, h, nil)
 }
 
 // recorded releases its pin when it closes.
@@ -613,7 +627,7 @@ func (t target) addrString() string {
 // recordTunnel is a tunnel to t through the recording proxy over ready.
 func (s *slot) recordTunnel(t target, ready net.Conn) (net.Conn, error) {
 	return s.connectRecorder(t, func(ctx context.Context) (net.Conn, error) {
-		return s.recordTo(ctx, t, ready, true, func(dialFailure) {})
+		return s.record(ctx, t, ready, true, func(dialFailure) {})
 	})
 }
 
@@ -777,7 +791,7 @@ func (s *slot) serveProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		hostport, port = r.URL.Host, 80
 	}
-	t := target{host: strings.Trim(hostport, "[]"), port: port}
+	t := target{host: strings.Trim(hostport, "[]"), port: port, auth: r.Header.Get("Proxy-Authorization")}
 	if h, ps, err := net.SplitHostPort(hostport); err == nil {
 		n, err := strconv.ParseUint(ps, 10, 16)
 		if err != nil || n == 0 {
@@ -838,7 +852,19 @@ func (s *slot) dialFailed(w http.ResponseWriter, t target, err error) {
 		decision = sandbox.EgressDecisionResolveFailed
 	}
 	s.log(t.host, t.port, "", "http-proxy", decision, 0)
+	// Programs drop the text of a refused CONNECT and show a bare 502, which reads as
+	// the host's own answer. The note after the command says whose it is.
+	s.mu.Lock()
+	s.unreached(t, reason(err))
+	s.mu.Unlock()
 	http.Error(w, fmt.Sprintf("%s is in scope but could not be reached: %v", t, err), http.StatusBadGateway)
+}
+
+// unreached keeps why t, which is in scope, gave no answer. s.mu is held.
+func (s *slot) unreached(t target, why string) {
+	if len(s.refusals) <= maxRefusals {
+		s.refusals[t.String()+" (unreached)"] = Refusal{Time: time.Now(), Host: clean(t.host), Port: t.port, Reason: why, Unreached: true}
+	}
 }
 
 // forward sends one plain HTTP request on. from is the connection of a program
@@ -856,7 +882,7 @@ func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target, from *p
 	if s.recorder() != nil {
 		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: s.g.cfg.ProxyAddr.String()})
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return s.recordTo(ctx, t, from.take(), from != nil, func(f dialFailure) { failed.Store(&f) })
+			return s.record(ctx, t, from.take(), from != nil, func(f dialFailure) { failed.Store(&f) })
 		}
 	} else {
 		if err := s.checkRequest(out.URL); err != nil {

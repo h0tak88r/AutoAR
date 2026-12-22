@@ -655,7 +655,6 @@ func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 			// Intentionally NO cleanup: the staged templates are the scan's
 			// durable record (rescan input + retrievable from the dashboard).
 			return runGlobalNucleiScanOpts(scanID, dir, globalScanOpts{
-				Sandbox: true, // unreviewed community YAML: no local network / files
 				// Disk-truth mass-FP tally once the sweep ends (any exit path):
 				// flag + announce templates over the corpus-scaled threshold.
 				OnFinish: func(totalHosts int) {
@@ -673,9 +672,6 @@ func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 
 // globalScanOpts tunes runGlobalNucleiScanOpts for automated runs.
 type globalScanOpts struct {
-	// Sandbox builds every batch engine with local network/file access
-	// restricted (auto-runs of templates nobody reviewed).
-	Sandbox bool
 	// OnFinish, when set, runs once the sweep ends (any exit path after the
 	// host dump) with the number of hosts targeted.
 	OnFinish func(totalHosts int)

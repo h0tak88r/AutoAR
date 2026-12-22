@@ -37,7 +37,7 @@ import { dashboardPageReducer, initialDashboardPageState } from "./_state/dashbo
 // ── chart constants ───────────────────────────────────────────────────────────
 
 const dailyTrendConfig = {
-  input: { label: t("Input"), color: "hsl(217 91% 60%)" },
+  input: { label: t("Input (uncached)"), color: "hsl(217 91% 60%)" },
   output: { label: t("Output"), color: "hsl(263 70% 60%)" },
   cacheRead: { label: t("Cache read"), color: "hsl(160 60% 45%)" },
 } satisfies ChartConfig;
@@ -454,7 +454,11 @@ export default function DashboardPage() {
     return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date: date.slice(5), ...v }));
   }, [usageStats, tokenDays, tokenTab, profileIdByName, defaultProfileId]);
 
-  const dailyTokenData = tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld;
+  // The parts of a bar add up, so they must not overlap: input includes what came from the cache.
+  const dailyTokenData = (tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld).map((d) => ({
+    ...d,
+    input: d.input - d.cacheRead,
+  }));
 
   // activity kind label
   function kindLabel(a: Activity): string {
@@ -610,7 +614,7 @@ export default function DashboardPage() {
                           "New: from the llm_usage metering ledger, exact per call and including aborted runs; only covers data since it was enabled",
                         )
                       : t(
-                          "Old: from activity stats (includes earlier hunts); aborted runs are not counted and it cannot break down by model",
+                          "Old: from activity stats (includes historical hunts); aborted runs are not counted and it cannot break down by model",
                         )
                   }
                   className={cn(
@@ -757,7 +761,7 @@ export default function DashboardPage() {
 
           {/* Right: daily bar chart */}
           <div className="flex min-h-0 flex-col">
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex gap-3 text-[9px] text-muted-foreground">
                 {(["input", "output", "cacheRead"] as const).map((k) => (
                   <span key={k} className="flex items-center gap-1">
@@ -1185,7 +1189,7 @@ export default function DashboardPage() {
 
             {activeProfile && (
               <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-[10px] text-muted-foreground">{t("Default model")}</div>
+                <div className="text-[10px] text-muted-foreground">{t("Active model")}</div>
                 <span className="font-mono text-[10px]">{activeProfile.model}</span>
               </div>
             )}

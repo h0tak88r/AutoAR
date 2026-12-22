@@ -83,10 +83,15 @@ func TruncateRunes(s string, max int) string {
 // handle quotes inside attributes, comments, and self-closing tags — complexity
 // out of proportion to the benefit.
 func TruncateHTML(s string, max int) string {
-	if max <= 0 || len([]rune(s)) <= max {
+	runes := []rune(s)
+	if max <= 0 || len(runes) <= max {
 		return s
 	}
-	cut := TruncateRunes(s, max)
+	suffix := ellipsis
+	if max <= 1 {
+		suffix = ""
+	}
+	cut := string(runes[:max-utf8.RuneCountInString(suffix)])
 	// If the tail is a fragment starting with `<` (no `>` after the last `<`),
 	// back off to before the `<`.
 	if lt := strings.LastIndex(cut, "<"); lt >= 0 && !strings.Contains(cut[lt:], ">") {
@@ -99,7 +104,7 @@ func TruncateHTML(s string, max int) string {
 	if amp := strings.LastIndex(cut, "&"); amp >= 0 && !strings.Contains(cut[amp:], ";") {
 		cut = cut[:amp]
 	}
-	return cut
+	return cut + suffix
 }
 
 // packItemCount computes how many items fit **wholly** within the budget, so

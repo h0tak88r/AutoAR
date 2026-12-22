@@ -61,7 +61,9 @@ func (p *PostgresDB) Init() error {
 
 	// Test connection
 	if err := p.pool.Ping(p.ctx); err != nil {
-		return fmt.Errorf("failed to ping database: %v", err)
+		p.pool.Close()
+		p.pool = nil
+		return fmt.Errorf("failed to ping database: %w", err)
 	}
 
 	if os.Getenv("AUTOAR_SILENT") != "true" {
@@ -2776,19 +2778,20 @@ func (p *PostgresDB) catalogSourceCount(source string) (int, error) {
 	return n, err
 }
 
-// catalogSyncAdvisoryKey is the pg_advisory_lock id for catalog syncs.
-const catalogSyncAdvisoryKey int64 = 0x4175746f415201 // "AutoAR" + 0x01
+// catalogSyncAdvisoryKey is the first of the two pg_advisory_lock ids for
+// catalog syncs; the second is the source.
+const catalogSyncAdvisoryKey int32 = 0x41415201 // "AAR" + 0x01
 
 // tryCatalogSyncLock takes a session-level advisory lock on a dedicated pool
 // connection held until release. If the holder process dies, its session —
 // and the lock — end with it; nothing to expire (ttl unused).
-func (p *PostgresDB) tryCatalogSyncLock(owner string, ttl time.Duration) (func(), bool, error) {
+func (p *PostgresDB) tryCatalogSyncLock(source, owner string, ttl time.Duration) (func(), bool, error) {
 	conn, err := p.pool.Acquire(p.ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	var ok bool
-	if err := conn.QueryRow(p.ctx, `SELECT pg_try_advisory_lock($1)`, catalogSyncAdvisoryKey).Scan(&ok); err != nil {
+	if err := conn.QueryRow(p.ctx, `SELECT pg_try_advisory_lock($1, hashtext($2))`, catalogSyncAdvisoryKey, source).Scan(&ok); err != nil {
 		conn.Release()
 		return nil, false, err
 	}
@@ -2797,7 +2800,7 @@ func (p *PostgresDB) tryCatalogSyncLock(owner string, ttl time.Duration) (func()
 		return nil, false, nil
 	}
 	release := func() {
-		_, _ = conn.Exec(p.ctx, `SELECT pg_advisory_unlock($1)`, catalogSyncAdvisoryKey)
+		_, _ = conn.Exec(p.ctx, `SELECT pg_advisory_unlock($1, hashtext($2))`, catalogSyncAdvisoryKey, source)
 		conn.Release()
 	}
 	return release, true, nil

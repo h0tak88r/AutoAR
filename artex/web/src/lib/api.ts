@@ -70,6 +70,7 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  LLMModelLimits,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -87,6 +88,7 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  RunBrowser,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -198,7 +200,12 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
 // autoar calls AutoAR's own API (path without /api) and returns its JSON.
 async function autoar<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) return mockHandle<T>(init?.method ?? "GET", `/autoar${path}`, init?.body ?? null);
-  return (await sendJSON(autoarFetch, path, init)).json();
+  const r = await sendJSON(autoarFetch, path, init);
+  // As http() does for /tasks: the form may have switched the hunt's target gate off.
+  if (typeof window !== "undefined" && path === "/hunt/engine/tasks") {
+    window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+  }
+  return r.json();
 }
 
 // sseUrl builds the URL of an SSE stream; path starts with /api/. Streams are
@@ -235,6 +242,11 @@ export function sseUrl(path: string): string {
 
 export function openSSE(path: string): SSEStream {
   return new SSEStream(sseUrl(path), getToken, goToLogin);
+}
+
+// browserQuery names the browser of a run in the /browser requests; "" is the shared one.
+export function browserQuery(id: string): string {
+  return id ? `?id=${encodeURIComponent(id)}` : "";
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -322,6 +334,64 @@ export type TaskEgressView = {
   entries_truncated: boolean;
 };
 
+// World model (jepa) view of a task: the panel-wide service status plus this task's counters,
+// calibration and latest surprises (newest first, at most 20). Always 200; mode "off" is the default.
+export type TaskJepaCounters = {
+  observed: number;
+  advised: number;
+  pruned_noop: number;
+  pruned_block: number;
+  surprises: number;
+  suppressed: number;
+};
+
+export type TaskJepaStatus = {
+  mode: string;
+  recording: boolean;
+  service: string;
+  last_error?: string;
+  failures: number;
+  model?: string;
+  trained: boolean;
+  timeout_ms: number;
+  transitions_written: number;
+  transitions_dropped: number;
+  exchanges_dropped: number;
+  totals: TaskJepaCounters;
+};
+
+export type TaskJepaCalibration = {
+  compared: number;
+  noop_hit: number;
+  noop_miss: number;
+  noop_false: number;
+  block_hit: number;
+  block_miss: number;
+  block_false: number;
+  uncertainty_sum: number;
+  surprise_sum: number;
+};
+
+export type TaskJepaSurprise = {
+  id: number;
+  created_at: string;
+  asset_id: number | null;
+  actor: string;
+  endpoint: string;
+  exchange_id: string;
+  code: string;
+  surprise: number;
+  uncertainty: number;
+  node_id: number | null;
+};
+
+export type TaskJepaView = {
+  status: TaskJepaStatus;
+  counters: TaskJepaCounters;
+  calibration: TaskJepaCalibration;
+  surprises: TaskJepaSurprise[];
+};
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -342,6 +412,7 @@ export const api = {
       };
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
+      scope_guard?: boolean; // hunts are kept to their scope below the agents
     }>("/health"),
   targetGatePosture: (signal?: AbortSignal) =>
     http<{
@@ -367,16 +438,12 @@ export const api = {
       in_scope: arr(r.in_scope),
       out_of_scope: arr(r.out_of_scope),
       policy_notes: arr(r.policy_notes),
+      limits: arr(r.limits),
     })),
   huntTestAccounts: (handle: string, signal?: AbortSignal) =>
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/test-accounts?${new URLSearchParams({ program: handle })}`, {
       signal,
     }).then((r) => arr(r.accounts)),
-  createHuntTask: (input: HuntTaskInput) =>
-    autoar<{ id: string | number; path: string }>("/hunt/engine/tasks", {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>
@@ -385,27 +452,31 @@ export const api = {
       active: r.active ?? "",
     })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
-  createTask: (input: {
-    name?: string;
-    categoryId?: number;
-    description: string;
-    goal: string;
-    llmProfileIds?: number[];
-    llmRotate?: boolean;
-    sourceTaskIds?: string[];
-    companyIds?: number[];
-    timeoutSeconds?: number;
-    seedFirstIntent?: boolean;
-    planHeartbeatSeconds?: number;
-    coverageEnabled?: boolean;
-    taskMode?: "goal" | "coverage";
-    coverageProfile?: CoverageProfile;
-    interceptRules?: AssetInterceptRuleInput[];
-    credentials?: TaskCredentialInput[];
-    targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
-    turbo?: boolean; // omitted = off
-  }) =>
-    post<Task>("/tasks", {
+  // With a program the request goes to AutoAR, which adds the scope and the hunting rules.
+  createTask: (
+    input: {
+      name?: string;
+      categoryId?: number;
+      description: string;
+      goal: string;
+      llmProfileIds?: number[];
+      llmRotate?: boolean;
+      sourceTaskIds?: string[];
+      companyIds?: number[];
+      timeoutSeconds?: number;
+      seedFirstIntent?: boolean;
+      planHeartbeatSeconds?: number;
+      coverageEnabled?: boolean;
+      taskMode?: "goal" | "coverage";
+      coverageProfile?: CoverageProfile;
+      interceptRules?: AssetInterceptRuleInput[];
+      credentials?: TaskCredentialInput[];
+      targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
+      turbo?: boolean; // omitted = off
+    },
+    program?: HuntTaskInput,
+  ) => {
+    const body = {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,
@@ -424,7 +495,13 @@ export const api = {
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
-    }),
+      ...program,
+    };
+    type Created = { id: string; path?: string };
+    return program
+      ? autoar<Created>("/hunt/engine/tasks", { method: "POST", body: JSON.stringify(body) })
+      : post<Created>("/tasks", body);
+  },
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
@@ -448,11 +525,11 @@ export const api = {
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
   createTaskTemplate: (
-    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">,
+    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules" | "program">,
   ) => post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
-    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">>,
+    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules" | "program">>,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number, llmRotate?: boolean) =>
@@ -480,12 +557,16 @@ export const api = {
       deadline_at: number;
       remaining_seconds: number;
     }>(`/tasks/${id}/extend`, { seconds }),
-  // ---- shared browser (Function → Browser) ----
-  browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
+  // ---- the browsers of the runs, and the shared browser (Function → Browser) ----
+  runBrowsers: () =>
+    get<{ shared: boolean; items: RunBrowser[] }>("/browser/list").then((r) => ({ ...r, items: arr(r.items) })),
+  browserStatus: (id: string) =>
+    get<SharedBrowserStatus>(`/browser/status${browserQuery(id)}`).then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
-  browserControl: (action: SharedBrowserAction, target?: string) =>
-    post<SharedBrowserStatus>("/browser/control", { action, target: target ?? "" }),
-  browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
+  browserControl: (id: string, action: SharedBrowserAction, target?: string) =>
+    post<SharedBrowserStatus>(`/browser/control${browserQuery(id)}`, { action, target: target ?? "" }),
+  browserInput: (id: string, events: SharedBrowserInput[]) =>
+    post<void>(`/browser/input${browserQuery(id)}`, { events }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
@@ -548,7 +629,7 @@ export const api = {
       pct: number | null;
       by_type: { type: string; total: number; tested: number }[];
       // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
-      gaps?: { kind: string; surface?: string; risk_area: string }[];
+      gaps?: { kind: string; surface?: string; risk_area: string; vector?: string }[];
       completeness?: { complete: boolean; state: string; caveat: string };
       frontier?: CoverageFrontierReport;
     }>(`/tasks/${id}/coverage`),
@@ -613,6 +694,8 @@ export const api = {
   taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
+  taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
@@ -1149,6 +1232,21 @@ export const api = {
     URL.revokeObjectURL(objectUrl);
     return { exported, matched, truncated, truncatedReason };
   },
+  // The browser extension that records a tab into Traffic, and the token it signs in with.
+  downloadTrafficExtension: async () => {
+    if (MOCK) return;
+    const r = await apiFetch("/traffic/extension");
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "artex-extension.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  signInToken: () => autoar<{ token: string }>("/auth/token", { method: "POST" }),
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),
@@ -1404,7 +1502,7 @@ export const api = {
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
   fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
-    post<{ ok: boolean; error?: string; models?: string[] }>("/llm/models", {
+    post<{ ok: boolean; error?: string; models?: string[]; limits?: Record<string, LLMModelLimits> }>("/llm/models", {
       provider,
       base_url,
       api_key,
@@ -1424,10 +1522,11 @@ export const api = {
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
   createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
     post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
-  updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
+  updateConversation: (id: number, input: { title?: string; pinned?: boolean; turbo?: boolean }) =>
     patch<Conversation>(`/conversations/${id}`, input),
   renameConversation: (id: number, title: string) => patch<Conversation>(`/conversations/${id}`, { title }),
   pinConversation: (id: number, pinned: boolean) => patch<Conversation>(`/conversations/${id}`, { pinned }),
+  setConversationTurbo: (id: number, turbo: boolean) => patch<Conversation>(`/conversations/${id}`, { turbo }),
   updateConversationProfile: (id: number, llm_profile_id: number | null) =>
     patch<{ ok: boolean }>(`/conversations/${id}/profile`, { llm_profile_id }),
   deleteConversation: (id: number) => del<{ deleted: number }>(`/conversations/${id}`),
@@ -1497,8 +1596,6 @@ export const api = {
   previewAgentPrompt: (key: string, template: string, sample?: Record<string, string>) =>
     post<{ rendered: string; error?: string }>(`/agents/${key}/prompt/preview`, { template, sample }),
   getAgentVisibility: (key: string) => get<{ mcp: number[]; skill: string[] }>(`/agents/${key}/visibility`),
-  setAgentVisibility: (key: string, mcp: number[], skill: string[]) =>
-    put<{ ok: boolean }>(`/agents/${key}/visibility`, { mcp, skill }),
 
   // ---- tools (built-in tool catalog) ----
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),

@@ -23,6 +23,20 @@ func getDashboardUI(t *testing.T, target string) *httptest.ResponseRecorder {
 	return w
 }
 
+// A link to a page that is gone serves the dashboard, whose router
+// (viewForPath in ui/pages/router-core.js) opens what replaced it.
+func TestOldPageLinksServeTheDashboard(t *testing.T) {
+	newMemberPagesEnv(t)
+	r := SetupAPI()
+	for _, p := range []string{"/hunt-runs", "/ui/hunt", "/ui/hunt/?run=run_1", "/ui/graph/", "/leaked-keys", "/leaked-keys?id=2"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="view-hunt-engine"`) {
+			t.Errorf("GET %s = %d", p, w.Code)
+		}
+	}
+}
+
 func TestDashboardSecurityHeaders(t *testing.T) {
 	w := getDashboardUI(t, "/ui")
 	h := w.Header()

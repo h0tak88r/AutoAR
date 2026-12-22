@@ -191,6 +191,64 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
       port: 53
 {{- end -}}
 
+{{/* NetworkPolicy peers for every address except the cloud metadata endpoints
+     and the cluster and API server CIDRs, and their NAT64 forms. No
+     IPv4-mapped except under ::/0: the API server rejects it, and mapped
+     addresses leave the pod as IPv4, where the first block applies. */}}
+{{- define "artex.publicBlocks" -}}
+{{- $v4 := list "169.254.0.0/16" "100.100.100.200/32" "168.63.129.16/32" -}}
+{{- $v6 := list "fe80::/10" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" -}}
+{{- range splitList "," (include "artex.clusterCIDRs" .) -}}
+{{- if contains ":" . -}}{{- $v6 = append $v6 . -}}{{- else -}}{{- $v4 = append $v4 . -}}{{- end -}}
+{{- end -}}
+{{- range $v4 -}}{{- $v6 = append $v6 (include "artex.nat64" .) -}}{{- end -}}
+- ipBlock:
+    cidr: 0.0.0.0/0
+    except: {{ toJson (uniq $v4) }}
+- ipBlock:
+    cidr: ::/0
+    except: {{ toJson (uniq $v6) }}
+{{- end -}}
+
+{{/* NetworkPolicy peers of the weights download: public addresses only.
+     artex.publicBlocks would not do: it leaves the panel every private range
+     outside the cluster, where a model server or a database may live, and a
+     download needs none. The IPv4 block excepts what the internet rule of a
+     task's egress proxy excepts ("denied" of artex.sandboxRanges: the private,
+     shared, loopback, link-local, metadata, multicast and reserved ranges, the
+     cluster and API server CIDRs, sandbox.proxyDeniedCIDRs). The IPv6 block
+     excepts loopback, link-local, the unique local addresses (fc00::/7, where
+     the metadata endpoints are), the cluster's IPv6 CIDRs, the NAT64 form of
+     each IPv4 range, and the whole local-use NAT64 prefix (64:ff9b:1::/48,
+     RFC 8215): the chart cannot tell which of its addresses stand for a
+     private one. */}}
+{{- define "artex.jepaFetchBlocks" -}}
+{{- $v4 := (include "artex.sandboxRanges" . | fromJson).denied -}}
+{{- $v6 := list "::1/128" "fe80::/10" "fc00::/7" "64:ff9b:1::/48" -}}
+{{- range splitList "," (include "artex.clusterCIDRs" .) -}}
+{{- if contains ":" . -}}{{- $v6 = append $v6 . -}}{{- end -}}
+{{- end -}}
+{{- range $v4 -}}{{- $v6 = append $v6 (include "artex.nat64" .) -}}{{- end -}}
+- ipBlock:
+    cidr: 0.0.0.0/0
+    except: {{ toJson $v4 }}
+- ipBlock:
+    cidr: ::/0
+    except: {{ toJson (uniq $v6) }}
+{{- end -}}
+
+{{/* Non-empty when the world model sidecar is enabled with a checkpoint to
+     download (jepa.weights). */}}
+{{- define "artex.jepaWeights" -}}
+{{- $w := .Values.jepa.weights -}}
+{{- if and .Values.jepa.enabled (or $w.url $w.sha256) -}}
+{{- if not (and $w.url $w.sha256) -}}
+{{- fail "jepa.weights needs both url and sha256: a download is installed only when its SHA-256 matches" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* imagePullSecrets of the chart's own pods; task pods never get one. */}}
 {{- define "artex.pullSecrets" -}}
 {{- with .Values.images.pullSecrets -}}

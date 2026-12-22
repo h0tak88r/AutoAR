@@ -166,16 +166,16 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		}
 	}
 	guarded, seesURLs := i.guardDecides(toolName)
-	text := input
+	text := withoutCallbacks(toolName, input)
 	if guarded && scope.ConversationID > 0 {
-		hunt, err := i.targets.Hunt(db.TargetScopeRef{ConversationID: scope.ConversationID})
+		alone, err := i.guardedChat(db.TargetScopeRef{ConversationID: scope.ConversationID})
 		if err != nil {
 			return nil, TargetResult{Code: TargetGateUnavailable, Reason: "scope: " + err.Error()}
 		}
-		if hunt == 0 {
-			// Nothing is approved beforehand here, and the guard refuses for good what
+		if alone {
+			// Little is approved beforehand here, and the guard refuses for good what
 			// nobody approved. So the command asks for the hosts it talks to.
-			guarded, seesURLs, text = false, false, addressed(toolName, input)
+			guarded, seesURLs = false, false
 		}
 	}
 	if seesURLs {
@@ -335,6 +335,20 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if c.workerCommand && !c.direct && !DirectHop(c.ctx) {
 		for _, key := range i.workerCommandExemptions(c.ctx, c.ref) {
 			ex.derived[key] = true
+		}
+	}
+	alone, err := i.guardedChat(c.ref)
+	if err != nil {
+		return c.block(TargetGateUnavailable, "gate_unavailable", first, "scope: "+err.Error())
+	}
+	if alone {
+		// The guard knows no stored exemption, so nobody would be asked for a host it refuses.
+		lets := i.guardLets(c.ref.ConversationID)
+		ex.stored = nil
+		for _, t := range targets {
+			if lets(t.Host, t.Port) {
+				ex.derived[db.TargetKey(t.Host, t.Port)] = true
+			}
 		}
 	}
 	grants, err := i.targets.EgressGrants(c.ref)

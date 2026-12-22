@@ -46,6 +46,61 @@ func TestNormalizeTaskModeAndCoverage(t *testing.T) {
 	}
 }
 
+func TestAndroidCoverageProfileClasses(t *testing.T) {
+	_, _, classes, err := NormalizeTaskModeAndCoverage("coverage", "android_apk", nil)
+	if err != nil {
+		t.Fatalf("android_apk profile failed: %v", err)
+	}
+	got := map[string]bool{}
+	for _, c := range classes {
+		got[c] = true
+	}
+	for _, want := range []string{
+		AndroidRiskExportedComponent,
+		AndroidRiskDeeplink,
+		AndroidRiskProviderAccess,
+		AndroidRiskInsecureConfig,
+		AndroidRiskHardcodedSecret,
+		AndroidRiskInsecureLogging,
+		AndroidRiskInsecureStorage,
+		AndroidRiskWeakCrypto,
+		AndroidRiskWebview,
+		AndroidRiskNativeCode,
+		"route_discovery",
+		"authn_authz",
+		"idor_bola",
+		"injection",
+		"ssrf",
+		"business_logic",
+		"misconfig",
+	} {
+		if !got[want] {
+			t.Errorf("android_apk profile missing %q: %v", want, classes)
+		}
+	}
+}
+
+func TestWithoutAndroidOnlyRiskAreasDropsAllAndroidClasses(t *testing.T) {
+	in := []string{
+		AndroidRiskExportedComponent,
+		AndroidRiskDeeplink,
+		AndroidRiskProviderAccess,
+		AndroidRiskInsecureConfig,
+		AndroidRiskHardcodedSecret,
+		AndroidRiskInsecureLogging,
+		AndroidRiskInsecureStorage,
+		AndroidRiskWeakCrypto,
+		AndroidRiskWebview,
+		AndroidRiskNativeCode,
+		"route_discovery",
+		"sqli",
+	}
+	got := withoutAndroidOnlyRiskAreas(in)
+	if len(got) != 2 || got[0] != "route_discovery" || got[1] != "sqli" {
+		t.Fatalf("withoutAndroidOnlyRiskAreas = %v, want [route_discovery sqli]", got)
+	}
+}
+
 func TestFrontierStateForOutcome(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -305,10 +360,22 @@ func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t
 	defer d.DeleteTask(task.ID)
 	as := d.Assets()
 
-	// SeedFrontierSurfaces must strip URL credentials and collapse mixed-case hosts.
+	// SeedFrontierSurfaces is scope-safe and uses the stored normalized asset label:
+	// create the declared subdomain scope and the endpoint asset, then pass it twice.
+	if _, err := as.AddOperatorScope(task.ID, "subdomain", "api.example.test", "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{
+		URL:    "https://alice:TopSecret@API.example.test/search",
+		Method: "GET",
+		TaskID: task.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	added, _, err := as.SeedFrontierSurfaces(task.ID, []*Asset{
-		{ID: 1, URL: "https://alice:TopSecret@API.example.test/search"},
-		{ID: 1, URL: "https://api.example.test/search"},
+		{ID: assetID, URL: "https://alice:TopSecret@API.example.test/search"},
+		{ID: assetID, URL: "https://api.example.test/search"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -375,5 +442,198 @@ func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t
 	}
 	if !foundUnscopedIDOR {
 		t.Fatalf("actor-labeled clean record must NOT close actor='' cell on actor-scoped risk area: %+v", rep.TopUncovered)
+	}
+}
+
+func TestBuildFrontierSummaryStaticVsDeviceOpen(t *testing.T) {
+	cells := []FrontierCell{
+		{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "deeplink", State: FrontierStateUntested},
+		{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "exported_activity", State: FrontierStateUntested},
+		{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "device_only", State: FrontierStateUntested, RequiresDevice: true},
+	}
+	rep := BuildFrontierSummary(TaskModeCoverage, "", []string{"authn_bypass"}, cells, 10)
+	if rep.OpenCount != 3 || rep.StaticOpenCount != 2 || rep.DeviceOpenCount != 1 || rep.BlockingOpenCount() != 2 {
+		t.Fatalf("counts = open %d static %d device %d blocking %d", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.BlockingOpenCount())
+	}
+	if rep.BlockingOpenCountForDevice(false) != 2 || rep.BlockingOpenCountForDevice(true) != 3 {
+		t.Fatalf("BlockingOpenCountForDevice(false)=%d (true)=%d, want 2 and 3", rep.BlockingOpenCountForDevice(false), rep.BlockingOpenCountForDevice(true))
+	}
+	if rep.TopUncovered[0].RequiresDevice || rep.TopUncovered[1].RequiresDevice {
+		t.Fatalf("static cells must rank before a device-required cell: %+v", rep.TopUncovered)
+	}
+	if !strings.Contains(rep.TopUncovered[0].String(), "[vector=deeplink]") {
+		t.Fatalf("vector missing from cell string: %q", rep.TopUncovered[0].String())
+	}
+	if !strings.Contains(rep.TopUncovered[2].String(), "[device]") {
+		t.Fatalf("device marker missing from cell string: %q", rep.TopUncovered[2].String())
+	}
+}
+
+func TestBuildFrontierSummaryRunningStaticBeatsUntestedDevice(t *testing.T) {
+	cells := []FrontierCell{
+		{Surface: "com.example/.Act1", RiskArea: "authn_bypass", Vector: "dev_v1", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act2", RiskArea: "authn_bypass", Vector: "dev_v2", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act3", RiskArea: "authn_bypass", Vector: "dev_v3", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act4", RiskArea: "authn_bypass", Vector: "dev_v4", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act5", RiskArea: "authn_bypass", Vector: "dev_v5", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act6", RiskArea: "authn_bypass", Vector: "dev_v6", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.StaticEntry", RiskArea: "exported_component", Vector: "deeplink", State: FrontierStateRunning},
+	}
+	rep := BuildFrontierSummary(TaskModeCoverage, "", []string{"authn_bypass", "exported_component"}, cells, 5)
+	if rep.OpenCount != 7 || rep.StaticOpenCount != 1 || rep.DeviceOpenCount != 6 || rep.BlockingOpenCount() != 1 {
+		t.Fatalf("counts = open %d static %d device %d blocking %d", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.BlockingOpenCount())
+	}
+	if len(rep.TopUncovered) != 5 {
+		t.Fatalf("len(TopUncovered) = %d, want 5", len(rep.TopUncovered))
+	}
+	first := rep.TopUncovered[0]
+	if first.RequiresDevice || first.State != FrontierStateRunning || first.Surface != "com.example/.StaticEntry" || first.Vector != "deeplink" {
+		t.Fatalf("running static cell must rank first ahead of untested device cells, got %+v", rep.TopUncovered)
+	}
+}
+
+func TestFrontierVectorActorDeviceAndLedgerPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("frontier android prereqs", "vector actor device", TaskCreateOptions{
+		TaskMode:            TaskModeCoverage,
+		CoverageRiskClasses: []string{"exported_component", "authn_bypass"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+
+	added, _, err := as.SeedCoverageFrontier(task.ID, []frontierSurface{
+		{Surface: "com.example/.MainActivity", Vector: "deeplink"},
+		{Surface: "com.example/.MainActivity", Vector: "exported_activity"},
+		{Surface: "com.example/.MainActivity", Vector: "device_only", RequiresDevice: true},
+	}, []string{"exported_component"}, "")
+	if err != nil || added != 3 {
+		t.Fatalf("generic seed added=%d err=%v", added, err)
+	}
+	// An app caller identity is just an actor string; the actor-scoped cell is
+	// seeded explicitly for the package that calls the component.
+	added, _, err = as.SeedCoverageFrontier(task.ID, []frontierSurface{
+		{Surface: "com.example/.MainActivity", Vector: "deeplink"},
+	}, []string{"authn_bypass"}, "app:com.attacker")
+	if err != nil || added != 1 {
+		t.Fatalf("app caller seed added=%d err=%v", added, err)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TotalCount != 4 || rep.OpenCount != 4 || rep.StaticOpenCount != 3 || rep.DeviceOpenCount != 1 {
+		t.Fatalf("seeded frontier = %+v", rep)
+	}
+
+	// Closing one vector must not close the other vector on the same surface.
+	if err := as.RecordCoverage(task.ID, CoverageEntry{
+		Surface:  "com.example/.MainActivity",
+		RiskArea: "exported_component",
+		Vector:   "deeplink",
+		Actor:    "app:com.attacker",
+		Outcome:  OutcomeNoIssueFound,
+		Evidence: "fact#1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := as.CoverageLedger(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger.Entries) != 1 || ledger.Entries[0].Vector != "deeplink" || ledger.Entries[0].Actor != "app:com.attacker" {
+		t.Fatalf("ledger entry = %+v", ledger.Entries)
+	}
+	rep, err = as.CoverageFrontierSummary(task.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.TopUncovered {
+		if c.RiskArea == "exported_component" && c.Vector == "deeplink" {
+			t.Fatalf("deeplink cell stayed open: %+v", rep.TopUncovered)
+		}
+	}
+	if rep.StaticOpenCount != 2 || rep.DeviceOpenCount != 1 {
+		t.Fatalf("after deeplink close: %+v", rep)
+	}
+
+	// The app-caller cell closes only for the matching actor and vector.
+	if err := as.RecordCoverage(task.ID, CoverageEntry{
+		Surface:  "com.example/.MainActivity",
+		RiskArea: "authn_bypass",
+		Vector:   "deeplink",
+		Actor:    "app:com.attacker",
+		Outcome:  OutcomeNoIssueFound,
+		Evidence: "fact#2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Waiving the last static cell with its vector leaves only the device-required cell.
+	waived, err := as.WaiveFrontierCells(task.ID, []FrontierKey{{
+		Surface:  "com.example/.MainActivity",
+		RiskArea: "exported_component",
+		Vector:   "exported_activity",
+	}}, "static analysis complete", "tester")
+	if err != nil || waived != 1 {
+		t.Fatalf("waive vector cell = %d, %v", waived, err)
+	}
+	rep, err = as.CoverageFrontierSummary(task.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.BlockingOpenCount() != 0 {
+		t.Fatalf("static blocking open = %d, want 0 (%+v)", rep.BlockingOpenCount(), rep.TopUncovered)
+	}
+	if rep.DeviceOpenCount != 1 || rep.OpenCount != 1 {
+		t.Fatalf("expected only the device-required cell open: %+v", rep)
+	}
+}
+
+func TestSeedFrontierSurfacesDeclaredScopePG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("frontier scope", "scope-safe seeding", TaskCreateOptions{
+		TaskMode:            TaskModeCoverage,
+		CoverageRiskClasses: []string{"injection"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	inID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/in", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://outside.example.org/out", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, _, err := as.SeedFrontierSurfaces(task.ID, []*Asset{{ID: inID}, {ID: outID}})
+	if err != nil || added != 1 {
+		t.Fatalf("SeedFrontierSurfaces = %d, %v; want only the declared-scope asset seeded", added, err)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OpenCount != 1 || rep.TopUncovered[0].Surface != "https://api.example.test/in" {
+		t.Fatalf("seeded cells = %+v", rep.TopUncovered)
+	}
+	added, _, err = as.SeedFrontierSurfaces(task.ID, []*Asset{{ID: outID}})
+	if err != nil || added != 0 {
+		t.Fatalf("out-of-scope seed added=%d err=%v", added, err)
 	}
 }

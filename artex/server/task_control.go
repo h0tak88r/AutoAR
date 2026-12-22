@@ -97,28 +97,42 @@ func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, er
 }
 
 func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error) (taskControlResult, error) {
+	return s.applyTaskControlWithCauseCheck(t, action, pauseCause, nil)
+}
+
+// applyTaskControlWithCauseCheck is applyTaskControlWithCause with an optional
+// check executed after acquiring concMu and before any pause is authorized.
+// Target-health uses it to revalidate its outage and execution generation at
+// the final control boundary.
+func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCause error, check func() error) (taskControlResult, error) {
 	if t == nil {
-		return taskControlResult{}, fmt.Errorf("hunt not found")
+		return taskControlResult{}, fmt.Errorf("task not found")
 	}
 	out := taskControlResult{ID: t.ID}
 	switch action {
 	case "pause":
 		s.concMu.Lock()
 		defer s.concMu.Unlock()
+		if check != nil {
+			if err := check(); err != nil {
+				return out, err
+			}
+		}
 		current, exists := s.m.Task(t.ID)
 		if !exists || current != t || s.engine.IsDeleting(t.ID) {
-			return out, fmt.Errorf("hunt is being deleted, control unavailable")
+			return out, fmt.Errorf("task is being deleted, control unavailable")
 		}
 		if !s.engine.beginTaskOperation(t.ID) {
-			return out, fmt.Errorf("hunt is being deleted, control unavailable")
+			return out, fmt.Errorf("task is being deleted, control unavailable")
 		}
 		defer s.engine.decInflight(t.ID)
 		lifecycle := t.lifecycleSnapshot()
 		if isTerminalStatus(lifecycle.Status) {
-			return out, fmt.Errorf("cannot pause a hunt in a terminal state")
+			return out, fmt.Errorf("cannot pause a task in a terminal state")
 		}
-		if lifecycle.Paused && !t.localPauseIncomplete {
-			return out, fmt.Errorf("hunt is already paused")
+		takeOver := lifecycle.Paused && lifecycle.PauseReason == captureOffPause
+		if lifecycle.Paused && !t.localPauseIncomplete && !takeOver {
+			return out, fmt.Errorf("task is already paused")
 		}
 		wasQueued := lifecycle.Queued
 		wasEnginePaused := s.engine.IsPaused(t.ID)
@@ -132,6 +146,8 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		var persistErr error
 		if !lifecycle.Paused {
 			persistErr = s.m.ApplyTaskPause(t.ID)
+		} else if takeOver {
+			persistErr = s.m.keepTaskPaused(t.ID)
 		}
 		if persistErr != nil {
 			// A failed local cleanup keeps the pause in place until a retry
@@ -148,7 +164,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
 		out.Paused, out.Status = true, "paused"
 		if cleanupErr != nil {
-			return out, fmt.Errorf("hunt paused; retry pause to finish local process cleanup: %w", cleanupErr)
+			return out, fmt.Errorf("task paused; retry pause to finish local process cleanup: %w", cleanupErr)
 		}
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
@@ -176,21 +192,21 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		defer s.concMu.Unlock()
 		current, exists := s.m.Task(t.ID)
 		if !exists || current != t || s.engine.IsDeleting(t.ID) {
-			return out, fmt.Errorf("hunt is being deleted, control unavailable")
+			return out, fmt.Errorf("task is being deleted, control unavailable")
 		}
 		if !s.engine.beginTaskOperation(t.ID) {
-			return out, fmt.Errorf("hunt is being deleted, control unavailable")
+			return out, fmt.Errorf("task is being deleted, control unavailable")
 		}
 		defer s.engine.decInflight(t.ID)
 		lifecycle := t.lifecycleSnapshot()
 		if isTerminalStatus(lifecycle.Status) {
-			return out, fmt.Errorf("a terminal hunt cannot resume planning")
+			return out, fmt.Errorf("a terminal task cannot resume planning")
 		}
 		if t.localPauseIncomplete {
 			return out, errLocalPauseIncomplete
 		}
 		if lifecycle.Paused {
-			return out, fmt.Errorf("hunt was paused meanwhile, resume it instead")
+			return out, fmt.Errorf("task was paused meanwhile, resume it instead")
 		}
 		// A queued task keeps its Engine pause: it is the admission barrier,
 		// lifted when the task is dequeued.
@@ -330,13 +346,13 @@ func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
 	for _, parsed := range taskIDs {
 		item := batchControlItem{ID: parsed.id}
 		if !parsed.valid {
-			item.Error = "bad hunt id"
+			item.Error = "bad task id"
 			items = append(items, item)
 			continue
 		}
 		t, ok := s.m.Task(parsed.id)
 		if !ok {
-			item.Error = "hunt not found"
+			item.Error = "task not found"
 			items = append(items, item)
 			continue
 		}

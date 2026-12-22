@@ -110,15 +110,3 @@ func assertCapturedResultUsage(t *testing.T, activities []db.Activity, input, ou
 		t.Fatalf("result activity count=%d, activities=%+v", results, activities)
 	}
 }
-
-func TestToolResultSummarySkipsTheFence(t *testing.T) {
-	for in, want := range map[string]string{
-		"<<<UNTRUSTED_OUTPUT 0f3a>>>>\nHTTP/1.1 200 OK\nbody\n<<<END_UNTRUSTED_OUTPUT 0f3a>>>>": "HTTP/1.1 200 OK",
-		"plain\nsecond": "plain",
-		"":              "",
-	} {
-		if got := firstLine(withoutFence(in), 200); got != want {
-			t.Errorf("summary of %q = %q, want %q", in, got, want)
-		}
-	}
-}

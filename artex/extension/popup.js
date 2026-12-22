@@ -7,23 +7,27 @@ async function refreshState() {
     ? `● Recording tab ${st.tabId}`
     : "○ Not recording");
   lines.push(`ingested: ${st.ingested} · queued: ${st.queued} · failed: ${st.failed}`);
-  if (st.lastError) lines.push(st.lastError);
   $("status").textContent = lines.join("\n");
-  $("error").textContent = st.capturing ? "" : (st.lastError || "");
+  $("error").textContent = st.lastError || "";
 }
 
+const save = () => chrome.storage.local.set({
+  serverUrl: $("serverUrl").value.trim(),
+  token: $("token").value.trim(),
+});
+
+// Chrome closes this window when its reader goes back to the page for the second value.
+$("serverUrl").addEventListener("input", save);
+$("token").addEventListener("input", save);
+
 $("save").addEventListener("click", async () => {
-  await chrome.storage.local.set({
-    serverUrl: $("serverUrl").value.trim(),
-    token: $("token").value.trim(),
-  });
+  await save();
   $("save").textContent = "Saved ✓";
   setTimeout(() => ($("save").textContent = "Save settings"), 1200);
 });
 
 $("start").addEventListener("click", async () => {
-  const out = await chrome.runtime.sendMessage({ type: "start" });
-  if (out && out.ok === false) $("error").textContent = out.error || "failed to start";
+  await chrome.runtime.sendMessage({ type: "start" });
   refreshState();
 });
 

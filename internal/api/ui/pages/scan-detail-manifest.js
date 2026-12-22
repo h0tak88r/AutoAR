@@ -185,7 +185,7 @@
  return `
  <div class="modern-card pipe-card" style="margin-bottom:20px">
  <div class="card-header" style="cursor:pointer" onclick="const b=this.nextElementSibling; b.style.display=b.style.display==='none'?'block':'none'">
- <div class="card-title"><span class="card-title-icon"></span>Execution Pipeline</div>
+ <div class="card-title">Execution Pipeline</div>
  <div class="pipe-summary" id="scan-manifest-summary">${esc(summary)}</div>
  </div>
  <div class="card-body pipe-body" id="scan-manifest-pipe" style="display:block">

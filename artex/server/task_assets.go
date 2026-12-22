@@ -24,7 +24,7 @@ func writeTaskAssetError(w http.ResponseWriter, err error) {
 func (s *Server) attachTaskAssets(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, http.StatusNotFound, "hunt not found")
+		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTaskAssetRequestBytes)
@@ -70,7 +70,7 @@ func (s *Server) attachTaskAssets(w http.ResponseWriter, r *http.Request) {
 func (s *Server) detachTaskAsset(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, http.StatusNotFound, "hunt not found")
+		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	assetID, ok := pathInt(r, "assetID")
@@ -85,7 +85,7 @@ func (s *Server) detachTaskAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !detached {
-		writeErr(w, http.StatusNotFound, "asset is not associated with this hunt")
+		writeErr(w, http.StatusNotFound, "asset is not associated with this task")
 		return
 	}
 	task.Notify()
@@ -95,7 +95,7 @@ func (s *Server) detachTaskAsset(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskIntentAssets(w http.ResponseWriter, r *http.Request) {
 	task, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, http.StatusNotFound, "hunt not found")
+		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	taskID, _ := parseTaskID(task.ID)

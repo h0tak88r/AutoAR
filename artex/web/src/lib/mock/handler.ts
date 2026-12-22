@@ -1135,10 +1135,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return D.huntProgramDetail(program);
   }
   if (path === "/autoar/hunt/engine/test-accounts") return { accounts: D.huntTestAccounts };
+  if (path === "/autoar/auth/token") return { token: "mock-demo" };
   if (path === "/autoar/hunt/engine/tasks" && m === "POST") {
     const created = route("POST", "/tasks", ["tasks"], new URLSearchParams(), {
       name: b.name,
-      description: b.instructions || String(b.handle ?? ""),
+      description: b.description || b.instructions || String(b.handle ?? ""),
       goal: b.goal,
     }) as Task;
     return { id: created.id, path: `/function/tasks/detail/?id=${encodeURIComponent(created.id)}` };
@@ -1395,7 +1396,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const name = normalizedTemplateName(b.name);
     const description = String(b.description ?? "").trim();
     const goal = String(b.goal ?? "").trim();
-    if (!name || !description || !goal) throw new Error("fill in the template name, description and goal");
+    if (!name || !(description || b.program) || !goal) {
+      throw new Error("fill in the template name, description and goal");
+    }
     if (
       mockTaskTemplates.some((template) => normalizedTemplateName(template.name).toLowerCase() === name.toLowerCase())
     ) {
@@ -1407,6 +1410,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       name,
       description,
       goal,
+      program: b.program as TaskTemplate["program"],
       created_at: now,
       updated_at: now,
     };
@@ -1419,7 +1423,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const name = typeof b.name === "string" ? normalizedTemplateName(b.name) : template.name;
     const description = typeof b.description === "string" ? b.description.trim() : template.description;
     const goal = typeof b.goal === "string" ? b.goal.trim() : template.goal;
-    if (!name || !description || !goal) throw new Error("fill in the template name, description and goal");
+    if (!name || !(description || b.program) || !goal) {
+      throw new Error("fill in the template name, description and goal");
+    }
     if (
       mockTaskTemplates.some(
         (item) => item.id !== template.id && normalizedTemplateName(item.name).toLowerCase() === name.toLowerCase(),
@@ -1430,6 +1436,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     template.name = name;
     template.description = description;
     template.goal = goal;
+    template.program = b.program as TaskTemplate["program"];
     template.updated_at = new Date().toISOString();
     mockTaskTemplates.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id);
     return template;
@@ -1518,17 +1525,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "PUT") {
       if (typeof b.enabled !== "boolean" || typeof b.revision !== "string") throw new ApiError("Invalid settings", 400);
       if (current.enabled !== b.enabled) {
-        if (current.revision !== b.revision) throw new ApiError("Brainstormer settings changed", 409);
+        if (current.revision !== b.revision) throw new ApiError("Dreamer settings changed", 409);
         current = { enabled: b.enabled, revision: String(Number(current.revision) + 1) };
         mockDreamerSettings.set(seg[1], current);
       }
     }
     return { ...current, passes_today: 0, input_tokens: 0, output_tokens: 0 };
   }
-  // Must match explicitly: the read fallback below answers [] for a path ending in s.
+  // Must match explicitly: the Overview tab cannot show the [] or {} of the read fallback below.
   if (seg[0] === "tasks" && seg[2] === "egress" && m === "GET") {
     return { domains: [], cidrs: [], entries: [], allow_rule_count: 0 };
   }
+  if (seg[0] === "tasks" && seg[2] === "jepa" && m === "GET") return D.worldModel;
   if (seg[0] === "tasks" && seg[2] === "llm" && m === "PUT") {
     const ids = [...((b.llm_profile_ids as number[] | undefined) ?? [])];
     const activeID = typeof b.active_llm_profile_id === "number" ? b.active_llm_profile_id : ids[0];
@@ -2346,8 +2354,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/llm/answered") {
     const session = q.get("session") ?? "";
     if (!session) throw new ApiError("missing session", 400);
-    if (/^(conv-|planner$|main(-s\d+)?$)/.test(session)) return { model: "claude-opus-5-6" };
-    return { model: session.startsWith("worker-i") ? D.mockWorkerModel : "" };
+    if (session === "planner") return { model: "claude-opus-5-6" };
+    return { model: /^(conv-|main|worker-i)/.test(session) ? D.mockWorkerModel : "" };
   }
   if (path === "/exploration/graph") return D.explorationGraph;
   // Broadcast board: same semantics as the backend /exploration/nodes — paginated by creation order (ts + id in the mock),
@@ -2464,12 +2472,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── LLM ──
-  if (path === "/llm/records" && m === "GET") {
-    const records = mockLLMRecords.filter(
-      (r) => r.session_id.includes(q.get("session") ?? "") && (!q.get("model") || r.model === q.get("model")),
-    );
-    return { records, total: records.length };
-  }
+  if (path === "/llm/records" && m === "GET") return { records: mockLLMRecords, total: mockLLMRecords.length };
   if (path === "/llm/records" && m === "DELETE") return { deleted: 0 };
   if (path === "/llm/records/tasks") {
     const counts = new Map<string, number>();

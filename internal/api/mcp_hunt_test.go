@@ -360,3 +360,91 @@ func TestMCPFoundSecretHiddenInEveryField(t *testing.T) {
 		}
 	}
 }
+
+// A list shows no value and no usable piece of one, however the text beside it
+// writes the value and wherever that text was cut.
+func TestMCPFoundSecretsListHidesEveryForm(t *testing.T) {
+	withTestSQLite(t)
+	odd := "Zm9v/YmFy+cX V4!" + strings.Repeat("q=", 8)
+	long := "eyJ" + strings.Repeat("Qx/9", 1100)
+	upper := url.QueryEscape(odd)
+	lower := strings.NewReplacer("%2F", "%2f", "%2B", "%2b", "%3D", "%3d").Replace(upper)
+	for name, in := range map[string]db.FoundSecret{
+		"upper case":    {Secret: odd, Location: "https://a.example/f?sig=" + upper},
+		"lower case":    {Secret: odd, Location: "https://b.example/f?sig=" + lower},
+		"browser":       {Secret: odd, Location: "https://c.example/f?sig=" + strings.NewReplacer("+", "%20", "%21", "!").Replace(upper)},
+		"cut location":  {Secret: long, Location: "https://d.example/cb#id_token=" + long},
+		"cut, encoded":  {Secret: long, Location: "https://e.example/cb?t=" + strings.ToLower(url.QueryEscape("/")) + strings.ReplaceAll(url.QueryEscape(long), "%2F", "%2f")},
+		"cut elsewhere": {Secret: long, Access: strings.Repeat("a", 1500) + long, Note: strings.Repeat("n", 3000) + " " + long, Location: "x"},
+		"cut name":      {Secret: long, Name: "Token " + long, Location: "y"},
+	} {
+		if in.Name == "" {
+			in.Name = name
+		}
+		in.Host = strings.ReplaceAll(strings.ReplaceAll(name, ",", ""), " ", "-") + ".example"
+		id, _, err := db.AddFoundSecret(in)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		list, _ := mcpToolText(t, mcpCallTool("found_secrets", map[string]any{"action": "list", "target": in.Host}))
+		target, err := db.GetFoundSecret(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, piece := range []string{"YmFy", "qq", "q%3", "Qx/9Qx", "Qx%2f9Qx", "Qx%2F9Qx"} {
+			if strings.Contains(list+foundSecretTarget(target), piece) {
+				t.Errorf("%s: the list shows %q: %.400s", name, piece, list)
+			}
+		}
+		if !strings.Contains(list, `\u003cthe value\u003e`) {
+			t.Errorf("%s: nothing is hidden: %.400s", name, list)
+		}
+	}
+	// A whole text that ends like the value begins is not cut.
+	id, _, err := db.AddFoundSecret(db.FoundSecret{Name: "Stripe key", Host: "f.example", Secret: "sk_test_" + strings.Repeat("q", 12), Note: "It begins with sk_test_"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := db.GetFoundSecret(id); redactFoundSecret(s).Note != "It begins with sk_test_" {
+		t.Errorf("note = %q", redactFoundSecret(s).Note)
+	}
+}
+
+// Who edits a text starts from the masked one. What the mask stands for is kept.
+func TestMCPFoundSecretEditKeepsWhatWasHidden(t *testing.T) {
+	withTestSQLite(t)
+	const mask = "<the value>"
+	words := "Sign in at /admin/ as admin, the admin panel is open"
+	odd := "Zm9v/YmFy+cXV4cXV4"
+	long := "eyJ" + strings.Repeat("Qx/9", 900)
+	for _, c := range []struct {
+		name, secret, note string
+		edit               func(shown string) string
+		want               string
+	}{
+		{"a sentence more", "admin", words, func(s string) string { return s + " Tried 22 Dec." }, words + " Tried 22 Dec."},
+		{"a word less", "admin", words, func(s string) string { return strings.Replace(s, "Sign in", "Log in", 1) }, strings.Replace(words, "Sign in", "Log in", 1)},
+		{"encoded", odd, "GET /f?sig=" + url.QueryEscape(odd), func(s string) string { return "Works: " + s }, "Works: GET /f?sig=" + url.QueryEscape(odd)},
+		{"nothing", odd, "X-Key: " + odd, func(s string) string { return s }, "X-Key: " + odd},
+		{"written by hand", odd, "Send it as a header", func(string) string { return "Send " + mask + " as a header" }, "Send " + mask + " as a header"},
+		{"emptied", "admin", words, func(string) string { return "" }, ""},
+		{"no room for the value", long, "X-Key: " + long + strings.Repeat("n", 300), func(s string) string { return s + strings.Repeat("m", 200) },
+			"X-Key: " + mask + strings.Repeat("n", 300) + strings.Repeat("m", 200)},
+	} {
+		id, _, err := db.AddFoundSecret(db.FoundSecret{Kind: "password", Name: "Login of admin", Host: strings.ReplaceAll(c.name, " ", "-") + ".example", Secret: c.secret, Note: c.note})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := db.GetFoundSecret(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := redactFoundSecret(s)
+		if text, isErr := mcpToolText(t, mcpCallTool("found_secrets", map[string]any{"action": "update", "id": float64(id), "note": c.edit(shown.Note), "name": shown.Name})); isErr {
+			t.Errorf("%s: %s", c.name, text)
+		}
+		if s, _ = db.GetFoundSecret(id); s.Note != c.want || s.Name != "Login of admin" {
+			t.Errorf("%s: %q is now %.200q, want %.200q", c.name, s.Name, s.Note, c.want)
+		}
+	}
+}

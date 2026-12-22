@@ -80,7 +80,7 @@ func Configured() bool { return Token() != "" && DatabaseID() != "" }
 // ErrNotConfigured is returned when a fetch is attempted with no token or no
 // database id — the normal state on a deployment that does not use the
 // platform, so callers treat it as "nothing to fetch", not a failure.
-var ErrNotConfigured = fmt.Errorf("bugbounty.sa: set %s and %s in Settings ▸ Platforms & Keys", TokenEnvKey, DatabaseEnvKey)
+var ErrNotConfigured = fmt.Errorf("bugbounty.sa: set %s and %s in the server environment", TokenEnvKey, DatabaseEnvKey)
 
 // notionClient is the HTTP client for one fetch.
 var notionClient = &http.Client{Timeout: 30 * time.Second}

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"maps"
 	"os"
 	"sort"
 	"strconv"
@@ -245,7 +246,7 @@ var (
 type catalogSourceStore interface {
 	replaceCatalogSource(source string, progs []CatalogSourceProgram) error
 	catalogSourceCount(source string) (int, error)
-	tryCatalogSyncLock(owner string, ttl time.Duration) (release func(), ok bool, err error)
+	tryCatalogSyncLock(source, owner string, ttl time.Duration) (release func(), ok bool, err error)
 }
 
 // ReplaceCatalogSource atomically swaps every row of one catalog source
@@ -278,12 +279,65 @@ func ReplaceCatalogSource(source string, progs []CatalogSourceProgram) error {
 }
 
 // CatalogProgramsBySource returns every program for a source, keyed by handle.
-// Used by the catalog sync to detect status changes before a replace.
 func CatalogProgramsBySource(source string) (map[string]CatalogProgram, error) {
 	if err := Init(); err != nil {
 		return nil, err
 	}
 	return dbInstance.CatalogProgramsBySource(source)
+}
+
+// SaveCatalogProgram stores one program of a synced source with its complete
+// host-level scope. It writes nothing when the catalog already says the same.
+func SaveCatalogProgram(p CatalogProgram, domains []CatalogDomain) error {
+	if p.Status == "" {
+		p.Status = "active"
+	}
+	prev, err := catalogProgramAt(p.Source, p.Handle)
+	if err != nil {
+		return err
+	}
+	if prev != nil {
+		p.ID, p.Handle, p.UpdatedAt = prev.ID, prev.Handle, prev.UpdatedAt // the stored spelling: the key is case-sensitive
+	}
+	if prev == nil || *prev != p {
+		if p.ID, err = UpsertCatalogProgram(p); err != nil {
+			return err
+		}
+	}
+	stored, err := CatalogDomainsOf(p.ID)
+	if err != nil {
+		return err
+	}
+	have, want := map[string]bool{}, map[string]bool{}
+	for _, d := range stored {
+		have[d.Domain] = d.InScope
+	}
+	for _, d := range domains {
+		if d.Domain != "" {
+			want[d.Domain] = d.InScope
+		}
+	}
+	if maps.Equal(have, want) {
+		return nil
+	}
+	return ReplaceCatalogDomains(p.ID, domains)
+}
+
+// DeleteCatalogProgram removes one program of a source and its scope; a program
+// that is not there is not an error.
+func DeleteCatalogProgram(source, handle string) error {
+	p, err := catalogProgramAt(source, handle)
+	if err != nil || p == nil {
+		return err
+	}
+	if err := ReplaceCatalogDomains(p.ID, nil); err != nil {
+		return err
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`DELETE FROM bbp_catalog_programs WHERE id = ?`, p.ID)
 }
 
 // CatalogSourceCount returns how many programs a source currently holds.
@@ -297,20 +351,20 @@ func CatalogSourceCount(source string) (int, error) {
 	return 0, nil
 }
 
-const catalogSyncLockKey = "catalog_sync_lock"
+const catalogSyncLockKey = "catalog_sync_lock:"
 
-// TryCatalogSyncLock takes the cross-process catalog-sync lock: a session
-// advisory lock on Postgres (released automatically if the holder dies), a
-// settings-row lease expiring after ttl on SQLite. ok=false means another
-// process is syncing. release must be called when done.
-func TryCatalogSyncLock(ttl time.Duration) (release func(), ok bool, err error) {
+// TryCatalogSyncLock takes the cross-process sync lock of one catalog source: a
+// session advisory lock on Postgres (released automatically if the holder dies),
+// a settings-row lease expiring after ttl on SQLite. ok=false means another
+// process is syncing that source. release must be called when done.
+func TryCatalogSyncLock(source string, ttl time.Duration) (release func(), ok bool, err error) {
 	if err := Init(); err != nil {
 		return nil, false, err
 	}
 	if s, isStore := dbInstance.(catalogSourceStore); isStore {
 		host, _ := os.Hostname()
 		owner := host + ":" + strconv.Itoa(os.Getpid()) + ":" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		return s.tryCatalogSyncLock(owner, ttl)
+		return s.tryCatalogSyncLock(source, owner, ttl)
 	}
 	return func() {}, true, nil
 }

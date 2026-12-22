@@ -83,7 +83,7 @@ func TestBulkScanEnqueuesInScopeSkipsOutAndPaused(t *testing.T) {
 	asset := func(handle, a, typ string, in bool) db.ProgramScopeAsset {
 		return db.ProgramScopeAsset{Platform: "cantina", Handle: handle, Asset: a, AssetType: typ, InScope: in}
 	}
-	if err := db.ReplaceProgramScopeInventory("cantina", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("cantina", []db.ProgramScopeAsset{
 		asset("prog-a", "app.alpha.com", "URL", true),    // → alpha.com
 		asset("prog-a", "api.alpha.com", "URL", true),    // → alpha.com (dedup)
 		asset("prog-a", "*.beta.com", "WILDCARD", true),  // → beta.com
@@ -129,7 +129,7 @@ func TestBulkScanProgramFilter(t *testing.T) {
 	withTestSQLite(t)
 	got := stubDockerScan(t)
 
-	if err := db.ReplaceProgramScopeInventory("h1", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
 		{Platform: "h1", Handle: "prog-a", Asset: "alpha.com", AssetType: "URL", InScope: true},
 		{Platform: "h1", Handle: "prog-b", Asset: "bravo.com", AssetType: "URL", InScope: true},
 	}); err != nil {
@@ -157,7 +157,7 @@ func TestBulkScanRespectsConcurrencyCap(t *testing.T) {
 	bulkScanMaxTargets = 2
 	t.Cleanup(func() { bulkScanMaxTargets = orig })
 
-	if err := db.ReplaceProgramScopeInventory("cantina", []db.ProgramScopeAsset{
+	if err := replaceProgramScopes("cantina", []db.ProgramScopeAsset{
 		{Platform: "cantina", Handle: "p", Asset: "one.com", AssetType: "URL", InScope: true},
 		{Platform: "cantina", Handle: "p", Asset: "two.com", AssetType: "URL", InScope: true},
 		{Platform: "cantina", Handle: "p", Asset: "three.com", AssetType: "URL", InScope: true},

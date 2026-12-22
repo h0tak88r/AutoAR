@@ -105,12 +105,14 @@ def main():
                 if nxt not in seen:
                     seen.add(nxt); q.append((nxt, d + 1))
 
-    with open(os.path.join(args.outdir, "forms.txt"), "w") as fh:
+    with open(os.path.join(args.outdir, "forms.txt"), "w", encoding="utf-8") as fh:
         for k in sorted(forms):
             ps = ", ".join(sorted(forms[k]))
             fh.write(f"{k}  [{ps}]\n")
-    open(os.path.join(args.outdir, "links.txt"), "w").write("\n".join(sorted(links)))
-    open(os.path.join(args.outdir, "api_inline.txt"), "w").write("\n".join(sorted(inline)))
+    with open(os.path.join(args.outdir, "links.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(sorted(links)))
+    with open(os.path.join(args.outdir, "api_inline.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(sorted(inline)))
 
     print(f"[+] crawled {n} pages (cap {args.max}, depth {args.depth})")
     print(f"[+] forms (endpoints): {len(forms)}  -> forms.txt")

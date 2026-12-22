@@ -48,9 +48,6 @@ func TestRenderNoiseProfileTable(t *testing.T) {
 			}
 		}
 	}
-	if got := renderNoiseProfile(egress.Profiles["balanced"]); !strings.Contains(got, "up to 10 requests to one host pass at the same moment once nothing was sent to it for 2 seconds") {
-		t.Errorf("nothing about race tests in:\n%s", got)
-	}
 }
 
 // The default must stay identical: with no profile the block is empty and none of
@@ -72,6 +69,9 @@ func TestPromptBuildersNoiseBlock(t *testing.T) {
 	// The block follows the current profile, not the environment.
 	t.Setenv("ARTEX_NOISE_PROFILE", "aggressive")
 	egress.SetProfile(egress.Profile{Name: "off"})
+	// Nor does the pace that the scope guard keeps while the profile is off.
+	egress.SetFallback(egress.Profiles["balanced"])
+	t.Cleanup(func() { egress.SetFallback(egress.Profile{}) })
 	for name, build := range builders {
 		if got := build(); strings.Contains(got, noiseProfileHeader) {
 			t.Errorf("%s with profile off contains the noise block", name)

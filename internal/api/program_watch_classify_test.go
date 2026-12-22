@@ -3,8 +3,8 @@ package api
 import "testing"
 
 func TestClassifyWatch(t *testing.T) {
-	live := ProgramSummary{Platform: "h1", Handle: "finnair_bbp", SubmissionState: "open",
-		LatestTarget: "www.finnair.com", ScopeTargets: 14}
+	live := ProgramSummary{Platform: "h1", Handle: "acme_bbp", SubmissionState: "open",
+		LatestTarget: "www.example.com", ScopeTargets: 14}
 
 	cases := []struct {
 		name            string
@@ -23,7 +23,7 @@ func TestClassifyWatch(t *testing.T) {
 			LatestTarget: "a.com", ScopeTargets: 3}, "anything", true, watchSkip, true},
 		{"first sighting = new scope", live, "", false, watchNewScope, false},
 		{"fingerprint changed = new scope", live, programWatchFingerprint(ProgramSummary{Platform: "h1",
-			Handle: "finnair_bbp", LatestTarget: "new.finnair.com", ScopeTargets: 15}), true, watchNewScope, false},
+			Handle: "acme_bbp", LatestTarget: "new.example.com", ScopeTargets: 15}), true, watchNewScope, false},
 		{"same fingerprint = asset touched", live, programWatchFingerprint(live), true, watchAssetTouched, false},
 	}
 	for _, tc := range cases {
@@ -37,12 +37,12 @@ func TestClassifyWatch(t *testing.T) {
 	}
 }
 
-// The Finnair case: an already-in-scope asset is edited — LatestTarget and
+// An already-in-scope asset is edited — LatestTarget and
 // ScopeTargets are identical, only the timestamp moved. Old gate: suppressed.
 // New classification: watchAssetTouched ([EDIT] notice), never [NEW].
-func TestClassifyWatchFinnairAssetEdit(t *testing.T) {
-	before := ProgramSummary{Platform: "h1", Handle: "finnair_bbp", SubmissionState: "open",
-		LatestTarget: "www.finnair.com", ScopeTargets: 14, LatestTargetUpdatedAt: "2026-09-10T10:27:47Z"}
+func TestClassifyWatchAssetEdit(t *testing.T) {
+	before := ProgramSummary{Platform: "h1", Handle: "acme_bbp", SubmissionState: "open",
+		LatestTarget: "www.example.com", ScopeTargets: 14, LatestTargetUpdatedAt: "2026-09-10T10:27:47Z"}
 	after := before
 	after.LatestTargetUpdatedAt = "2026-10-05T10:45:00Z"
 

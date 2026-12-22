@@ -103,7 +103,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				// take over, instead of a private headless one (sharedbrowser.go). A
 				// hunt's run has a browser of its own: a shared one has no scope.
 				dial, shared, own := m, false, usesRunBrowser(m)
-				if browser != nil && isSharedBrowserMCP(m) && !own && !agent.NetworkGuarded() {
+				if browser != nil && isSharedBrowserMCP(m) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue
@@ -113,14 +113,16 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					if revoke != nil {
 						browserRevokes = append(browserRevokes, revoke)
 					}
+					if dial == nil {
+						// Explicit headed configuration failed; do not fall back to the
+						// stock headless browser MCP.
+						continue
+					}
 					usedSharedBrowser = usedSharedBrowser || shared
-				}
-				if agent.NetworkGuarded() && isSharedBrowserMCP(m) {
-					dial = guardedBrowserMCP(m)
 				}
 				var cl mcpClient
 				if own {
-					cl, err = newRunBrowser(ctx, m, priv), nil
+					cl, err = newRunBrowser(ctx, m, priv, browserHolder, browserLabel), nil
 				} else if shared {
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned
 					// client: it can only reach the run's authenticated loopback CDP
@@ -137,11 +139,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				closers = append(closers, cl)
 				ts, err := cl.Tools(ctx)
 				if err != nil {
-					logMCPFailure(m.Name, "tools/list", err)
-					_ = pg.UpdateMCPHealth(m.ID, false, "tools/list: "+err.Error())
+					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
 					continue
 				}
 				_ = pg.UpdateMCPHealth(m.ID, true, "")
+				if shared {
+					ts = filterSharedBrowserTools(ts)
+				}
+				syncMCPToolCache(pg.SaveMCPTools, m, ts)
 				for _, t := range ts {
 					// MCP tools return target-influenced content (browser pages, remote
 					// analyses). Flag it in the description (cached prompt + on-demand
@@ -297,9 +302,17 @@ func seedPrompts(pg *db.DB) {
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
 // and default params get injected. MCP/skill/host tools have no row and pass through.
-func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
-	agent.SetFindingTrafficBindingEnabled(func() bool { return pg.GetBool(settingAgentTrafficBinding, false) })
-	agent.SetTrafficCaptureEnabled(func() bool { return pg.GetBool(settingTrafficCapture, false) })
+func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled ...func() bool) {
+	agent.SetFindingTrafficBindingEnabled(func() bool {
+		return boolSettingOrFailClosed(pg, settingAgentTrafficBinding, defaultAgentTrafficBinding)
+	})
+	captureOn := func() bool {
+		return boolSettingOrFailClosed(pg, settingTrafficCapture, defaultTrafficCapture)
+	}
+	if len(trafficEnabled) > 0 && trafficEnabled[0] != nil {
+		captureOn = trafficEnabled[0]
+	}
+	agent.SetTrafficCaptureEnabled(captureOn)
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.

@@ -67,14 +67,17 @@ func (s *Server) canReapTaskSandbox(taskID string) bool {
 // MCP containers, and per-task network once a terminal task becomes quiescent.
 // Workspace files on disk are preserved; a later chat or revive recreates the
 // worker on demand. In AutoAR mode, which has no sandbox, it stops the local
-// processes the task's agents left running.
+// processes the task's agents left running, and lost reports are written again.
 func (s *Server) releaseFinishedTaskSandbox(taskID string) {
 	if s == nil {
 		return
 	}
 	release := s.releaseTaskSandboxWhenQuiet
 	if s.autoar != nil && s.sandboxMode == sandbox.ModeOff {
-		release = s.stopFinishedTaskProcesses
+		release = func(ctx context.Context, taskID string) {
+			s.stopFinishedTaskProcesses(ctx, taskID)
+			s.reportsAgain()
+		}
 	} else if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
 		return
 	}

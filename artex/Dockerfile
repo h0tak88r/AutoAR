@@ -47,10 +47,11 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
     ARTEX_REVISION="${ARTEX_REVISION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
-# The nmap of commands behind the scope guard (guardBinDir in server/scopeguard.go).
+# The nmap of commands behind the scope guard (guardBinDir in server/scopeguard.go), and
+# the program of the skill android-surface, which ARTEX keeps in its worker image.
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
-    go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
+    go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/artex-nmap ./cmd/artex-android-surface
 
 # ------------------------------------------------------- third-party tools ---
 # Web-recon toolbox (drost-community take 1, #100): pinned release binaries, staged
@@ -304,6 +305,53 @@ RUN set -eux; \
       sh -c 'playwright-cli open https://localhost:8443/ && playwright-cli close' > out; \
     cat out; if grep -q '### Error' out; then exit 1; fi; kill $server; \
     find /tmp -mindepth 1 -delete
+# bbot, the program of the skill bbot-recon (blacklanternsecurity/bbot, AGPL-3.0; a
+# program of its own, not linked code). Own venv to isolate it from the image python,
+# installed from a fully hashed lock (requirements-bbot.lock, 60 packages, generated for
+# CPython 3.12). Module dependencies are preinstalled (--install-all-deps) so scans never
+# need pip at runtime, which the scope guard would refuse. The lock pins the base
+# install; bbot's module extras are still resolved by --install-all-deps. The two
+# modules that guess passwords are left out, and its Chromium is the one above.
+#
+# orjson <= 3.13.0 is unpatched (CVE-2026-111182, CVE-2026-111186,
+# CVE-2026-111189). Trail of Bits' meteorjson fork keeps the 3.13 API and fixes
+# the reported flaws; meteorjson-orjson installs a .pth import hook so bbot's
+# `import orjson` resolves to meteorjson. orjson itself is removed after bbot's
+# own dependency install; the assertion below fails the build if the hook is not
+# in effect.
+#
+# bbot keeps its tools and downloads in the home of its user. Here that is
+# /opt/bbot/home, and /usr/local/bin/bbot is a wrapper that starts an agent's home with
+# them. The dry run fetches the lists some modules want at each start.
+ARG BBOT_VERSION=3.1.0
+COPY requirements-bbot.lock requirements-bbot-meteorjson.lock /tmp/
+RUN set -eux; \
+    python -m venv /opt/bbot; \
+    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
+    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot-meteorjson.lock; \
+    /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
+    modules="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')/modules"; \
+    rm "$modules/legba.py" "$modules/medusa.py"; \
+    if [ "${TARGETARCH:-amd64}" = "arm64" ]; then sed -i 's/linux-x64/linux-arm64/g' "$modules/retirejs.py"; fi; \
+    export HOME=/opt/bbot/home PIP_NO_CACHE_DIR=1; \
+    mkdir -p "$HOME/.bbot/tools"; \
+    ln -s /root/.cache/ms-playwright/chromium-*/chrome-linux* "$HOME/.bbot/tools/chrome-linux"; \
+    /opt/bbot/bin/bbot -y --install-all-deps; \
+    /opt/bbot/bin/pip uninstall -y orjson; \
+    /opt/bbot/bin/python -c 'import orjson, meteorjson; assert orjson is meteorjson, orjson.__file__'; \
+    /opt/bbot/bin/bbot --dry-run -y --no-deps -c interactsh_disable=true -t example.com \
+      -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs; \
+    printf '%s\n' '#!/bin/sh' 'from=/opt/bbot/home' \
+      'if [ ! -d "$HOME/.bbot" ]; then' \
+      '  mkdir -p "$HOME/.bbot/tools" "$HOME/.cache"' \
+      '  ln -s $from/.bbot/tools/* "$HOME/.bbot/tools/"' \
+      '  cp -r $from/.bbot/cache "$HOME/.bbot/"' \
+      '  cp -r $from/.cache/* "$HOME/.cache/"' \
+      'fi' 'exec /opt/bbot/bin/bbot "$@"' > /usr/local/bin/bbot; \
+    chmod 0755 /usr/local/bin/bbot; \
+    cd "$HOME"; rm -rf .npm .ansible /var/lib/apt/lists/*; \
+    cd .bbot; rm -rf cache/depsinstaller tools/sudo_askpass.py logs scans temp; \
+    find /tmp -mindepth 1 -delete
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
@@ -316,6 +364,7 @@ RUN groupadd --gid 10001 artex-exec \
 # Binary compiled from source in the build stage above.
 COPY --from=build /out/artex /app/artex
 COPY --from=build /out/artex-nmap /app/guard-bin/nmap
+COPY --from=build /out/artex-android-surface /usr/local/bin/
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
@@ -328,6 +377,15 @@ RUN chmod 0711 /app \
 # agent process runs as the executor and must not regain root through one, even
 # when the container runs without compose's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+# An agent starts bbot as an ordinary user, behind the scope guard: nothing may be left to fetch.
+RUN --network=none set -eux; \
+    setpriv --reuid nobody --regid nogroup --clear-groups env -i PATH="$PATH" HOME=/tmp/home \
+      bbot --dry-run -y --no-deps --no-color -c interactsh_disable=true -t example.com \
+      -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs > /tmp/bbot-dry.log 2>&1 || true; \
+    cat /tmp/bbot-dry.log; \
+    grep -q 'Setup succeeded' /tmp/bbot-dry.log; \
+    if grep -qE 'Installing|ERRR|CRIT' /tmp/bbot-dry.log; then exit 1; fi; \
+    find /tmp -mindepth 1 -delete
 COPY skills/ /app/skills/
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.

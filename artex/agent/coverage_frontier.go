@@ -5,12 +5,14 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 const (
 	coverageFrontierField       = "coverage_frontier"
 	plannerFrontierTopUncovered = 10
 	plannerFrontierGatePreview  = 5
+	workerFrontierTopUncovered  = 25
 )
 
 func (t *ToolSet) loadCoverageFrontier(topN int) (*db.CoverageFrontierReport, error) {
@@ -22,6 +24,69 @@ func (t *ToolSet) loadCoverageFrontier(topN int) (*db.CoverageFrontierReport, er
 	}
 	_, _, _ = t.as.RefreshFrontierFromTaskAssets(t.taskID)
 	return t.as.CoverageFrontierSummary(t.taskID, topN)
+}
+
+func (t *ToolSet) loadWorkerCoverageFrontier(topN int) (*db.CoverageFrontierReport, error) {
+	if t.frontierSummaryFn != nil {
+		return t.frontierSummaryFn(t.taskID)
+	}
+	if t.as == nil || t.taskID <= 0 {
+		return nil, nil
+	}
+	return t.as.CoverageFrontierSummary(t.taskID, topN)
+}
+
+// workerCoverageFrontierBlock returns a concise, bounded, untrusted-data-framed
+// block of the task's seeded open frontier cells for a worker prompt in coverage
+// mode. In goal mode, when coverage is disabled, or when no open frontier cells
+// exist, it returns "" so non-coverage tasks incur zero prompt overhead.
+func (t *ToolSet) workerCoverageFrontierBlock(env dataEnvelope) string {
+	if t.coverageDisabled {
+		return ""
+	}
+	rep, err := t.loadWorkerCoverageFrontier(workerFrontierTopUncovered)
+	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage || len(rep.TopUncovered) == 0 {
+		return ""
+	}
+	return renderWorkerCoverageFrontier(rep, env)
+}
+
+func renderWorkerCoverageFrontier(rep *db.CoverageFrontierReport, env dataEnvelope) string {
+	if rep == nil || rep.TaskMode != db.TaskModeCoverage || len(rep.TopUncovered) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(rep.TopUncovered))
+	for _, c := range rep.TopUncovered {
+		parts := []string{
+			"surface=" + c.Surface,
+			"risk_area=" + c.RiskArea,
+		}
+		if c.Vector != "" {
+			parts = append(parts, "vector="+c.Vector)
+		}
+		if c.Actor != "" {
+			parts = append(parts, "actor="+c.Actor)
+		}
+		line := "- " + strings.Join(parts, " | ")
+		if c.RequiresDevice {
+			line += " [device]"
+		}
+		lines = append(lines, line)
+	}
+	var b strings.Builder
+	if rep.DeviceOpenCount > 0 {
+		fmt.Fprintf(&b, "\n\n[Seeded open coverage frontier cells (reference for record_coverage; static open %d, device %d / total %d)]:\n",
+			rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount)
+	} else {
+		fmt.Fprintf(&b, "\n\n[Seeded open coverage frontier cells (reference for record_coverage; open %d / total %d)]:\n",
+			rep.OpenCount, rep.TotalCount)
+	}
+	b.WriteString("Stay on your assigned intent. When calling record_coverage for any cell below, reuse its exact seeded surface, risk_area, vector, and actor verbatim instead of inventing custom variants. Cells marked [device] require runtime device/emulator evidence.\n")
+	b.WriteString(env.wrap(coverageFrontierField, strings.Join(lines, "\n")))
+	if rem := rep.OpenCount - len(rep.TopUncovered); rem > 0 {
+		fmt.Fprintf(&b, "\n- and %d more open frontier cells", rem)
+	}
+	return b.String()
 }
 
 // coverageFrontierBlock returns the planner's Active-SLAM frontier block when
@@ -42,6 +107,10 @@ func (t *ToolSet) coverageFrontierBlock(wrapup bool, env dataEnvelope) string {
 }
 
 func renderCoverageFrontier(rep *db.CoverageFrontierReport, wrapup bool, env dataEnvelope) string {
+	return renderCoverageFrontierForDevice(rep, wrapup, env, sandbox.ADBDeviceConfigured())
+}
+
+func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool, env dataEnvelope, hasDevice bool) string {
 	if rep == nil || rep.TaskMode != db.TaskModeCoverage {
 		return ""
 	}
@@ -64,12 +133,34 @@ func renderCoverageFrontier(rep *db.CoverageFrontierReport, wrapup bool, env dat
 	}
 	var b strings.Builder
 	if wrapup {
-		fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): %d uncovered blind spot(s) remaining out of %d total (%s).]\n", rep.OpenCount, rep.TotalCount, stateSummary)
+		if rep.DeviceOpenCount > 0 && hasDevice {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): open %d (static %d, device %d) / total %d (%s).]\n", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else if rep.DeviceOpenCount > 0 {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): static open %d (device %d) / total %d (%s).]\n", rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): %d uncovered blind spot(s) remaining out of %d total (%s).]\n", rep.OpenCount, rep.TotalCount, stateSummary)
+		}
 	} else {
-		fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d / total %d (%s); task completion requires 0 uncovered cells or operator waiver]", rep.OpenCount, rep.TotalCount, stateSummary)
+		if rep.DeviceOpenCount > 0 && hasDevice {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d (static %d, device %d) / total %d (%s); task completion requires 0 uncovered cells (ADB device configured) or operator waiver]", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else if rep.DeviceOpenCount > 0 {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): static open %d (device %d) / total %d (%s); static-phase completion requires 0 static open cells or operator waiver]", rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d / total %d (%s); task completion requires 0 uncovered cells or operator waiver]", rep.OpenCount, rep.TotalCount, stateSummary)
+		}
 		if len(rep.RiskClasses) > 0 {
 			fmt.Fprintf(&b, " risk_classes=[%s]", strings.Join(rep.RiskClasses, ", "))
 		}
+	}
+	if rep.DeviceOpenCount > 0 {
+		if hasDevice {
+			fmt.Fprintf(&b, "\n%d open cell(s) require a device and count toward task completion because an ADB device is configured; if the device is unavailable, have an operator waive them.", rep.DeviceOpenCount)
+		} else {
+			fmt.Fprintf(&b, "\n%d open cell(s) require a device and do not count toward the static-phase completion stop.", rep.DeviceOpenCount)
+		}
+	}
+	if rep.CandidatesOmitted {
+		fmt.Fprintf(&b, "\n(candidate enumeration stopped at the %d-cell cap; scope-declared candidates beyond the cap are not represented)", db.MaxFrontierCellsPerTask)
 	}
 	if len(rep.TopUncovered) == 0 {
 		return b.String()
@@ -94,18 +185,32 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rep == nil || rep.TaskMode != db.TaskModeCoverage || rep.OpenCount == 0 {
+	if rep == nil || rep.TaskMode != db.TaskModeCoverage {
+		return "", nil
+	}
+	hasDevice := sandbox.ADBDeviceConfigured()
+	blocking := rep.BlockingOpenCountForDevice(hasDevice)
+	if blocking == 0 {
+		if rep.CandidatesOmitted {
+			return "coverage mode candidate enumeration was capped; candidates beyond the cap are not represented, so completion cannot be claimed from the open count alone", nil
+		}
 		return "", nil
 	}
 	preview := make([]string, 0, len(rep.TopUncovered))
 	for _, c := range rep.TopUncovered {
+		if c.RequiresDevice && !hasDevice {
+			continue
+		}
 		preview = append(preview, c.String())
 	}
+	if len(preview) == 0 {
+		return fmt.Sprintf("coverage mode requires 0 uncovered frontier cells (%d remaining); cover them via record_coverage or have an operator waive them", blocking), nil
+	}
 	detail := strings.Join(preview, "; ")
-	if rem := rep.OpenCount - len(preview); rem > 0 {
+	if rem := blocking - len(preview); rem > 0 {
 		detail += fmt.Sprintf(" (+%d more)", rem)
 	}
-	return fmt.Sprintf("coverage mode requires 0 uncovered frontier cells (%d remaining: %s); cover them via record_coverage or have an operator waive them", rep.OpenCount, detail), nil
+	return fmt.Sprintf("coverage mode requires 0 uncovered frontier cells (%d remaining: %s); cover them via record_coverage or have an operator waive them", blocking, detail), nil
 }
 
 // coverageFrontierOpen returns the number of uncovered frontier cells of a
@@ -115,5 +220,16 @@ func (t *ToolSet) coverageFrontierOpen() (int, error) {
 	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage {
 		return 0, err
 	}
-	return rep.OpenCount, nil
+	return rep.BlockingOpenCountForDevice(sandbox.ADBDeviceConfigured()), nil
+}
+
+// coverageFrontierCandidatesOmitted reports whether a coverage-mode
+// ingestion stopped enumerating candidates at the cap, so stored rows do not
+// cover the whole candidate set.
+func (t *ToolSet) coverageFrontierCandidatesOmitted() (bool, error) {
+	rep, err := t.loadCoverageFrontier(1)
+	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage {
+		return false, err
+	}
+	return rep.CandidatesOmitted, nil
 }

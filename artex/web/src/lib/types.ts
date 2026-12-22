@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
-export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
+export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
   id: string;
@@ -75,6 +75,7 @@ export interface TaskTemplate {
   goal: string;
   category_id?: number | null; // preset category; null/absent = none
   intercept_rules?: AssetInterceptRuleInput[]; // preset task-level interception/allow rules
+  program?: HuntProgramRef | null; // the AutoAR program it is for
   created_at: string;
   updated_at: string;
 }
@@ -356,10 +357,12 @@ export type FrontierCellState = "untested" | "running" | "verified_clean" | "vul
 export interface FrontierKey {
   surface: string;
   risk_area: string;
+  vector?: string;
   actor?: string;
 }
 
 export interface FrontierCell extends FrontierKey {
+  requires_device?: boolean;
   state: FrontierCellState | string;
   asset_id?: number;
   intent_id?: number;
@@ -375,6 +378,8 @@ export interface CoverageFrontierReport {
   coverage_risk_classes: string[];
   counts_by_state: Record<string, number>;
   open_count: number;
+  static_open_count?: number;
+  device_open_count?: number;
   total_count: number;
   capped?: boolean;
   top_uncovered: FrontierCell[];
@@ -420,7 +425,7 @@ export interface TaskScopeRow {
   domain?: string;
   net?: string;
   value?: string;
-  source: "auto" | "agent" | "manual";
+  source: "auto" | "agent" | "manual" | "turbo";
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
@@ -840,6 +845,8 @@ export interface Conversation {
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;
+  target_gate?: boolean;
+  turbo?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1131,7 +1138,10 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
-  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, off by default; does not affect manual binding
+  // PUT response only, when traffic_capture was sent: whether the browser MCP row took the change
+  // ("skipped": there is no browser row). The flag is saved either way.
+  browser_sync?: "ok" | "failed" | "skipped";
+  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, on by default; does not affect manual binding
   llm_record: boolean; // LLM recording switch (off by default); when off no LLM calls are recorded
   // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -1282,6 +1292,11 @@ export type LLMPolicyInput = Pick<
   LLMProfile,
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
+
+export interface LLMModelLimits {
+  context_window?: number;
+  max_output_tokens?: number;
+}
 
 export interface LLMProfile {
   id: string;
@@ -2045,17 +2060,32 @@ export interface SharedBrowserTab {
 export interface SharedBrowserStatus {
   enabled: boolean;
   running: boolean;
+  // True when the shared browser runs headed (ARTEX_BROWSER_HEADED plus DISPLAY).
+  headed: boolean;
   error?: string;
   tabs: SharedBrowserTab[];
   viewed: string;
   // The operator holds control; the agent's browser tools wait.
   operator: boolean;
+  // Who that is, for the browser of a run.
+  operator_name?: string;
   // Label of the agent run driving the browser, empty when idle.
   agent: string;
   profile_scope?: string;
   captcha?: { kind: string; url: string; since: string };
   width: number;
   height: number;
+}
+
+// RunBrowser is a browser that a run has open, as GET /api/browser/list names it.
+export interface RunBrowser {
+  id: string;
+  name: string; // of the hunt or the chat
+  agent: string;
+  title: string;
+  url: string;
+  operator: boolean;
+  operator_name?: string;
 }
 
 export type SharedBrowserAction =
@@ -2104,6 +2134,8 @@ export interface HuntProgram {
   paused: boolean;
 }
 
+export type HuntProgramRef = Pick<HuntProgram, "platform" | "handle" | "name">;
+
 export interface HuntProgramDetail {
   platform: string;
   handle: string;
@@ -2111,7 +2143,10 @@ export interface HuntProgramDetail {
   url: string;
   in_scope: string[];
   out_of_scope: string[];
+  scope_from: string; // the platform the scope was read from; empty for a program added by hand
+  scope_read_at: number; // Unix seconds
   policy_notes: string[];
+  limits: string[]; // the standard ones; a hunt can have others
 }
 
 export interface HuntTestAccount {
@@ -2122,16 +2157,15 @@ export interface HuntTestAccount {
   note: string;
 }
 
-// Empty targets means every in-scope asset of the program.
+// What a hunt on a program has besides the fields of every hunt. Empty targets means
+// every in-scope asset of the program.
 export interface HuntTaskInput {
-  name: string;
-  goal: string;
   platform: string;
   handle: string;
   targets: string[];
   instructions: string;
+  limits: string[];
   test_account_ids: number[];
   workers: number;
-  timeout_minutes: number;
   blind: boolean;
 }

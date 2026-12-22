@@ -169,7 +169,6 @@ func pocScanLaunchSweep(cve string, cvss float64, t pdcpTemplate) (string, bool)
 		RunScanInProcessWithCommand(scanID, "nuclei", "poc-scan-bridge", command, func() error {
 			fnRan.Store(true)
 			return runGlobalNucleiScanOpts(scanID, dir, globalScanOpts{
-				Sandbox: true,
 				OnFinish: func(totalHosts int) {
 					utils.GuardedRun("poc-scan-bridge:quantify", func() { suspectFPQuantify(scanID, totalHosts, revs) })
 				},

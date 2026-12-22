@@ -30,7 +30,7 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
 
 ## Before requesting the download
 1. Prefer approaches that need no third-party code (the tools already in the image: nuclei, httpx,
-   ffuf, sqlmap, katana, dalfox, subfinder, playwright; or a short script you write yourself).
+   ffuf, sqlmap, katana, dalfox, bbot, playwright; or a short script you write yourself).
 2. If you still need it, state in plain text, before the call: the exact URL, why you need it, and
    what you expect it to do.
 

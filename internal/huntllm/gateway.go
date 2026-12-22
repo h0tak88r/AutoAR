@@ -2,7 +2,10 @@ package huntllm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,9 +37,15 @@ const maxBody = 25 << 20
 
 // Gateway answers the engine's model calls. Create it with New.
 type Gateway struct {
-	// Notify tells AutoAR's users that a Claude agent runs on the worker model.
-	// It is called at most once an hour.
+	// Notify tells AutoAR's users that a Claude agent runs on the worker model for a
+	// passing reason. It is called at most once an hour.
 	Notify func(title, body string)
+	// Tell reports an outage once; key is "<provider id or Workers>/<what>". Only the
+	// body names a provider. When Tell returns false, the next call that meets the outage
+	// reports it again.
+	// Recovered is called when that provider answers again.
+	Tell      func(key, title, body string) bool
+	Recovered func(id string)
 
 	provider    func(id string) (brain.Provider, bool)
 	callLimit   time.Duration // one call, retries included
@@ -52,6 +61,10 @@ type Gateway struct {
 	paused     map[string]pause     // provider id, or "claude" + model
 	dropped    map[string]stringSet // provider id -> request fields it rejects
 	notifiedAt time.Time
+	told       stringSet // keys of Tell, until the provider answers
+	well       stringSet // providers that answered last time
+	outSince   time.Time // since when no worker model answers
+	allOut     bool      // that is an outage by now
 }
 
 type stringSet map[string]bool
@@ -70,6 +83,8 @@ func New() *Gateway {
 		now:         time.Now,
 		paused:      map[string]pause{},
 		dropped:     map[string]stringSet{},
+		told:        stringSet{},
+		well:        stringSet{},
 	}
 }
 
@@ -79,16 +94,18 @@ type pause struct {
 	until  time.Time
 	key    string
 	reason string
+	kind   string
 }
 
-func (g *Gateway) pauseFor(id, key, reason string, d time.Duration) {
+func (g *Gateway) pauseFor(id, key string, f *failure) pause {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	until := g.now().Add(d)
+	until := g.now().Add(f.pause)
 	if p := g.paused[id]; p.key == key && p.until.After(until) {
-		return
+		return p
 	}
-	g.paused[id] = pause{until: until, key: key, reason: reason}
+	g.paused[id] = pause{until: until, key: key, reason: f.reason, kind: f.kind}
+	return g.paused[id]
 }
 
 func (g *Gateway) pausedNow(id, key string) (pause, bool) {
@@ -96,7 +113,6 @@ func (g *Gateway) pausedNow(id, key string) (pause, bool) {
 	defer g.mu.Unlock()
 	p, ok := g.paused[id]
 	if !ok || p.key != key || !g.now().Before(p.until) {
-		delete(g.paused, id)
 		return pause{}, false
 	}
 	return p, true
@@ -109,6 +125,7 @@ type request struct {
 	stream  bool
 	usage   bool // the client asked for a usage chunk
 	feature string
+	session string // the same for every call of one conversation
 }
 
 func parseRequest(raw []byte) (*request, error) {
@@ -134,6 +151,9 @@ func parseRequest(raw []byte) (*request, error) {
 		return nil, errors.New("model is missing or not a model id")
 	}
 	req.model, req.stream, req.usage = head.Model, head.Stream, head.Options.IncludeUsage
+	// A conversation only grows, so its first two messages name it.
+	start := sha256.Sum256(bytes.Join([][]byte{head.Messages[0], head.Messages[min(1, len(head.Messages)-1)]}, nil))
+	req.session = "autoar-" + hex.EncodeToString(start[:8])
 	return req, nil
 }
 
@@ -145,6 +165,9 @@ func (r *request) body(model string, drop stringSet) ([]byte, error) {
 		if !drop[k] {
 			out[k] = v
 		}
+	}
+	if drop[reasoningField] {
+		out["messages"], _ = withReasoning(out["messages"])
 	}
 	name, err := json.Marshal(model)
 	if err != nil {
@@ -165,15 +188,16 @@ func marshal(v any) ([]byte, error) {
 	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
-// callError ends a call with an HTTP status. Its text goes to the engine and
-// must not contain secrets.
+// callError ends a call with an HTTP status. msg goes to the engine, which shows it
+// to everybody who can open the hunt: no provider, no account, no plan. detail has
+// them, for AutoAR's log. Neither holds secrets.
 type callError struct {
-	status     int
-	msg        string
-	retryAfter time.Duration
+	status      int
+	msg, detail string
+	retryAfter  time.Duration
 }
 
-func (e *callError) Error() string { return e.msg }
+func (e *callError) Error() string { return cmp.Or(e.detail, e.msg) }
 
 // ChatCompletions serves POST /chat/completions. The caller has checked the
 // engine's token.
@@ -218,6 +242,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		defer stop()
 		why, err = g.claude(ctx, req, out)
 		if err == nil && why == "" {
+			g.answered(g.claudeKey(), brain.ClaudeCodeID, brain.ClaudeCodeID+"/"+req.model)
 			return
 		}
 	}
@@ -234,20 +259,35 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	case ctx.Err() != nil:
 		out.fail(&callError{status: http.StatusGatewayTimeout, msg: fmt.Sprintf("no model answered within %s", g.callLimit)})
 	default:
-		var ce *callError
-		if why != "" && errors.As(err, &ce) {
-			both := *ce
-			both.msg = req.model + " did not answer: " + why + ". " + ce.msg
-			err = &both
+		if why != "" {
+			why = req.model + " did not answer: " + why + ". "
 		}
-		log.Printf("[hunt-llm] task %q, %s: %v", clip(r.Header.Get(HeaderTask), 40), req.feature, err)
+		log.Printf("[hunt-llm] task %q, %s: %s%v", clip(r.Header.Get(HeaderTask), 40), req.feature, why, err)
 		out.fail(err)
 	}
 }
 
-// notifyFallback reports, at most once an hour, that the plan did not answer.
+// notifyFallback reports that the plan did not answer: once when that lasts, like
+// a usage limit, else at most once an hour.
 func (g *Gateway) notifyFallback(req *request, why string) {
 	log.Printf("[hunt-llm] %s: %s answered by the worker model: %s", req.feature, req.model, why)
+	const title = "Hunt planner is running on the worker model"
+	_, _, worker := Models()
+	body := fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", req.model, why, worker)
+	switch id, off := g.claudePaused(req.model); {
+	case id != "" && off.reason == why:
+		what := off.kind
+		if what == BadKey {
+			body += " Save a new token in Settings, AI Providers."
+		} else if off.until.Sub(g.now()) > 24*time.Hour {
+			what = "week" // a longer limit is news even after a short one
+		}
+		g.tell(id, what, title, body)
+		return
+	case brain.ClaudeCodeReady() != nil:
+		g.tell(brain.ClaudeCodeID, "setup", title, body)
+		return
+	}
 	g.mu.Lock()
 	now := g.now()
 	due := g.notifiedAt.IsZero() || now.Sub(g.notifiedAt) >= time.Hour
@@ -256,9 +296,7 @@ func (g *Gateway) notifyFallback(req *request, why string) {
 	}
 	g.mu.Unlock()
 	if due && g.Notify != nil {
-		_, _, worker := Models()
-		g.Notify("Hunt planner is running on the worker model",
-			fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", req.model, why, worker))
+		g.Notify(title, body)
 	}
 }
 
@@ -287,7 +325,7 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	for _, s := range workerChain {
+	for _, s := range workerChain() {
 		p, ok := g.provider(s.provider)
 		if !ok || !p.Configured() {
 			continue

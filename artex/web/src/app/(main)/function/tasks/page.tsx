@@ -47,6 +47,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { ProgramPicker } from "@/components/program-picker";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -127,7 +128,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { appPath } from "@/lib/autoar";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
-import { formatBytes, formatTokens, huntName } from "@/lib/format";
+import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { canOpen, isAdmin } from "@/lib/roles";
@@ -137,6 +138,7 @@ import type {
   CoverageProfile,
   DeleteTaskOptions,
   DeleteTaskResult,
+  HuntProgramRef,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -147,8 +149,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
-import { ProgramPicker } from "./_components/program-picker";
-import { ProgramTaskFields } from "./_components/program-task-fields";
+import { ProgramAccounts, ProgramRules, ProgramScope } from "./_components/program-task-fields";
 import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
@@ -160,7 +161,6 @@ import {
 import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
 import {
   initialProgramTaskState,
-  MAX_TIMEOUT_MIN,
   MAX_WORKERS,
   programTaskInput,
   programTaskReducer,
@@ -808,7 +808,7 @@ export default function TasksPage() {
         <Card>
           <CardContent className="flex flex-col gap-4 px-0 pt-6">
             <div className="flex flex-wrap items-center gap-2 px-4 lg:px-6">
-              <div className="relative w-full sm:max-w-xs">
+              <div className="relative w-full sm:w-auto sm:min-w-52 sm:max-w-xs sm:flex-1">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   placeholder={t("Search description / goal / ID")}
@@ -924,19 +924,21 @@ export default function TasksPage() {
                   <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
                 </>
               )}
-              {canOpen("/system/settings", role) && <ConcurrencySettingsDialog />}
-              <CategoryManagementSheet
-                categories={categories}
-                tasks={tasks}
-                onChanged={refreshCategoriesAndTasks}
-                onTaskMoved={applyTaskCategoryMove}
-              />
-              <CreateTaskSheet
-                tasks={tasks}
-                categories={categories}
-                onCreated={refreshCategoriesAndTasks}
-                onCategoriesChanged={refreshCategoriesAndTasks}
-              />
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                {canOpen("/system/settings", role) && <ConcurrencySettingsDialog />}
+                <CategoryManagementSheet
+                  categories={categories}
+                  tasks={tasks}
+                  onChanged={refreshCategoriesAndTasks}
+                  onTaskMoved={applyTaskCategoryMove}
+                />
+                <CreateTaskSheet
+                  tasks={tasks}
+                  categories={categories}
+                  onCreated={refreshCategoriesAndTasks}
+                  onCategoriesChanged={refreshCategoriesAndTasks}
+                />
+              </div>
             </div>
 
             {tasks.length === 0 ? (
@@ -999,7 +1001,7 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead className="text-right">{t("Token")}</TableHead>
-                    <TableHead className="right-0 z-10 bg-card sm:sticky text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+                    <TableHead className="right-0 z-10 bg-card text-right sm:sticky shadow-[-1px_0_0_0_hsl(var(--border))]">
                       {t("Actions")}
                     </TableHead>
                   </TableRow>
@@ -1325,7 +1327,8 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="right-0 z-10 bg-card sm:sticky text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      {/* The row's colour under the mouse, but solid: the columns behind must not shine through the buttons. */}
+      <TableCell className="right-0 z-10 bg-card text-right sm:sticky shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))]">
         <div className="flex items-center justify-end gap-0.5">
           <Button
             size="icon"
@@ -1420,7 +1423,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
       <Link
         href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
         className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        title={huntName(task)}
+        title={task.name?.trim() ? task.name : task.description}
       >
         {task.name?.trim() ? task.name : <span className="text-muted-foreground">{t("Unnamed")}</span>}
       </Link>
@@ -1965,13 +1968,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     <TableCell className="max-w-sm">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="truncate font-medium">
-                          {huntName({
-                            id: archive.task_id,
-                            name: archive.task_name,
-                            description: archive.task_description,
-                          })}
+                          {archive.task_name || archive.task_description || t("Hunt #{id}", { id: archive.task_id })}
                         </span>
-                        <span className="truncate text-muted-foreground text-xs">#{archive.task_id}</span>
+                        <span className="truncate text-muted-foreground text-xs">
+                          #{archive.task_id} · {archive.task_description}
+                        </span>
                       </div>
                     </TableCell>
                     <TableCell>
@@ -2254,6 +2255,7 @@ function DeleteTaskDialog({
     }
   };
 
+  const label = task.name?.trim() ? task.name : task.description;
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
@@ -2265,10 +2267,12 @@ function DeleteTaskDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t("Delete hunt #{id}?", { id: task.id })}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            {t(
-              "“{description}” will be permanently deleted together with its execution records and exploration graph.",
-              { description: huntName(task) },
-            )}
+            {label
+              ? t(
+                  "“{description}” will be permanently deleted together with its execution records and exploration graph.",
+                  { description: label.length > 80 ? `${label.slice(0, 80)}…` : label },
+                )
+              : t("This hunt will be permanently deleted together with its execution records and exploration graph.")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <DeleteOptionFields idPrefix={task.id} options={options} onOptionsChange={setOptions} disabled={deleting} />
@@ -2479,9 +2483,9 @@ function SourceTaskPicker({
   return (
     <Combobox
       items={taskIDs}
-      itemToStringValue={(taskID) => {
+      itemToStringLabel={(taskID) => {
         const task = tasksByID.get(taskID);
-        return task ? `${task.id} ${huntName(task)} ${task.goal}` : taskID;
+        return task ? `${task.id} ${task.name || task.description} ${task.goal}` : taskID;
       }}
       multiple
       value={value}
@@ -2511,7 +2515,7 @@ function SourceTaskPicker({
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-sm">
-                      #{taskID} · {task ? huntName(task) : t("Unknown hunt")}
+                      #{taskID} · {task?.name || task?.description || t("Unknown hunt")}
                     </p>
                     {task?.goal && <p className="truncate text-muted-foreground text-xs">{task.goal}</p>}
                   </div>
@@ -2593,7 +2597,7 @@ function CategoryPicker({
   return (
     <Combobox
       items={categoryIDs}
-      itemToStringValue={(id) => byID.get(id)?.name ?? id}
+      itemToStringLabel={(id) => byID.get(id)?.name ?? id}
       multiple
       value={selectedIDs}
       onValueChange={(next: string[]) => {
@@ -2692,7 +2696,7 @@ function CompanyPicker({
   return (
     <Combobox
       items={companyIDs}
-      itemToStringValue={(companyID) => {
+      itemToStringLabel={(companyID) => {
         const company = companiesByID.get(companyID);
         return company ? `${company.name} ${companyScopeSummary(company)}` : companyID;
       }}
@@ -2807,11 +2811,11 @@ function DraggableCategoryTask({ task, disabled, moving }: { task: Task; disable
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0">
           <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`} className="truncate hover:underline">
-            {huntName(task)}
+            {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
           </Link>
         </ItemTitle>
         <ItemDescription className="line-clamp-1">
-          #{task.id} · {task.goal}
+          #{task.id} · {task.description}
         </ItemDescription>
       </ItemContent>
       <ItemActions>
@@ -2828,7 +2832,9 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
         <GripVerticalIcon className="size-4 text-muted-foreground" />
       </ItemMedia>
       <ItemContent className="min-w-0">
-        <ItemTitle className="w-full min-w-0 truncate">{huntName(task)}</ItemTitle>
+        <ItemTitle className="w-full min-w-0 truncate">
+          {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
+        </ItemTitle>
         <ItemDescription className="line-clamp-1">#{task.id}</ItemDescription>
       </ItemContent>
     </Item>
@@ -3224,8 +3230,25 @@ function CreateTaskSheet({
   const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
   // With a program chosen the task goes through AutoAR, which adds the scope and the hunting rules.
   const [programTask, dispatchProgram] = React.useReducer(programTaskReducer, initialProgramTaskState);
+  const { program } = programTask;
   const { role } = useCurrentUser();
   const router = useRouter();
+
+  // Without the scope guard only the target gate keeps a program's hunt to its scope.
+  const [scopeGuard, setScopeGuard] = React.useState(true);
+  React.useEffect(() => {
+    api
+      .health()
+      .then((health) => setScopeGuard(health.scope_guard !== false))
+      .catch(() => undefined);
+  }, []);
+  const gateLocked = program !== null && !scopeGuard;
+
+  function chooseProgram(next: HuntProgramRef | null) {
+    dispatchProgram({ type: "programChosen", program: next });
+    // A person decides about the approvals of a program's hunt, unless they switch Turbo on.
+    if (!next !== !program) dispatch({ type: "formFieldChanged", patch: { turbo: !next } });
+  }
 
   // AutoAR's Programs page opens this page with a program: start the form with it.
   React.useEffect(() => {
@@ -3241,14 +3264,9 @@ function CreateTaskSheet({
       .then((detail) => {
         dispatchProgram({
           type: "programChosen",
-          program: {
-            platform: detail.platform,
-            handle: detail.handle,
-            name: detail.name,
-            in_scope: detail.in_scope.length,
-            paused: false,
-          },
+          program: { platform: detail.platform, handle: detail.handle, name: detail.name },
         });
+        dispatch({ type: "formFieldChanged", patch: { turbo: false } });
         dispatch({ type: "openChanged", open: true });
       })
       .catch((e) => toast.error(t("Could not load the scope: {error}", { error: (e as Error).message })));
@@ -3294,39 +3312,20 @@ function CreateTaskSheet({
     }
   }
 
-  async function createProgramTask() {
-    const { input, problem } = programTaskInput(programTask);
-    if (!input) {
+  async function createTask() {
+    const { input: programInput, problem } = programTaskInput(programTask);
+    if (problem) {
       toast.error(
         {
-          goal: t("Please fill in the goal"),
           scope: t("This program's scope is not loaded"),
           targets: t("Tick at least one asset"),
           workers: t("Workers must be a whole number from 1 to {max}, or empty", { max: MAX_WORKERS }),
-          timeout: t("The time limit must be whole minutes, at most {max}, or empty", { max: MAX_TIMEOUT_MIN }),
         }[problem],
       );
       return;
     }
-    dispatch({ type: "request/started", key: "create" });
-    try {
-      const created = await api.createHuntTask(input);
-      toast.success(t("Hunt created"));
-      dispatchProgram({ type: "taskCreated" });
-      dispatch({ type: "openChanged", open: false });
-      onCreated();
-      const path = appPath(created.path);
-      if (path) router.push(path);
-    } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "create" });
-    }
-  }
-
-  async function createTask() {
-    if (!description.trim() || !goal.trim()) {
-      toast.error(t("Please fill in the description and goal"));
+    if (!goal.trim() || (!program && !description.trim())) {
+      toast.error(program ? t("Please fill in the goal") : t("Please fill in the description and goal"));
       return;
     }
     if (sourceTaskIDs.length > MAX_SOURCE_TASKS) {
@@ -3337,39 +3336,45 @@ function CreateTaskSheet({
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
-      await api.createTask({
-        name: name.trim(),
-        categoryId: categoryID,
-        description: description.trim(),
-        goal: goal.trim(),
-        llmProfileIds: llmProfileIDs.map(Number),
-        llmRotate,
-        sourceTaskIds: sourceTaskIDs,
-        companyIds: companyIDs,
-        timeoutSeconds: timeoutSec,
-        seedFirstIntent,
-        planHeartbeatSeconds: heartbeatSec,
-        coverageEnabled,
-        taskMode: taskMode === "coverage" ? "coverage" : undefined,
-        coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
-        targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
-        turbo, // always sent explicitly because the server defaults omitted turbo to true
-        interceptRules: interceptRules
-          .map((r) => ({ ...r, pattern: r.pattern.trim() }))
-          .filter((r) => r.pattern !== ""),
-        credentials: credentials
-          .map((c) => ({
-            domain: c.domain.trim(),
-            username: c.username.trim(),
-            password: c.password,
-            note: c.note?.trim() ?? "",
-          }))
-          .filter((c) => c.domain !== "" && c.username !== ""),
-      });
+      const created = await api.createTask(
+        {
+          name: name.trim(),
+          categoryId: categoryID,
+          description: description.trim(),
+          goal: goal.trim(),
+          llmProfileIds: llmProfileIDs.map(Number),
+          llmRotate,
+          sourceTaskIds: sourceTaskIDs,
+          companyIds: companyIDs,
+          timeoutSeconds: timeoutSec,
+          seedFirstIntent,
+          planHeartbeatSeconds: heartbeatSec,
+          coverageEnabled,
+          taskMode: taskMode === "coverage" ? "coverage" : undefined,
+          coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
+          targetGate: gateLocked || targetGateMode === "auto" ? undefined : targetGateMode === "on",
+          turbo: turbo && !gateLocked, // always sent explicitly because the server defaults omitted turbo to true
+          interceptRules: interceptRules
+            .map((r) => ({ ...r, pattern: r.pattern.trim() }))
+            .filter((r) => r.pattern !== ""),
+          credentials: credentials
+            .map((c) => ({
+              domain: c.domain.trim(),
+              username: c.username.trim(),
+              password: c.password,
+              note: c.note?.trim() ?? "",
+            }))
+            .filter((c) => c.domain !== "" && c.username !== ""),
+        },
+        programInput,
+      );
       toast.success(t("Hunt created"));
       dispatch({ type: "taskCreated" });
+      dispatchProgram({ type: "taskCreated" });
       draftIdRef.current = "";
       onCreated();
+      const path = appPath(created.path);
+      if (path) router.push(path);
     } catch (e) {
       toast.error(t("Create failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -3399,27 +3404,22 @@ function CreateTaskSheet({
         </SheetHeader>
 
         <div className="flex-1 overflow-y-auto p-6">
-          <div className="mb-5 border-b pb-5">
-            <ProgramPicker
-              program={programTask.program}
-              onChange={(program) => dispatchProgram({ type: "programChosen", program })}
-            />
-          </div>
-          {programTask.program && (
-            <ProgramTaskFields
-              key={`${programTask.program.platform}/${programTask.program.handle}`}
-              state={programTask}
-              dispatch={dispatchProgram}
-              admin={role === "admin"}
-            />
-          )}
-          <div className={programTask.program ? "hidden" : "grid gap-5"}>
+          <div className="grid gap-5 *:min-w-0">
+            <ProgramPicker program={program} onChange={chooseProgram} />
+            {program && (
+              <ProgramScope
+                key={`${program.platform}/${program.handle}`}
+                state={programTask}
+                dispatch={dispatchProgram}
+              />
+            )}
             <TaskTemplateControls
               drafts={templateDrafts}
               description={description}
               goal={goal}
               categoryID={categoryID}
               interceptRules={interceptRules}
+              program={program}
               selectedTemplateID={selectedTemplateID}
               onSelectedTemplateIDChange={(id) =>
                 dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
@@ -3434,6 +3434,7 @@ function CreateTaskSheet({
                     interceptRules: template.intercept_rules ?? [],
                   },
                 });
+                if (template.program) chooseProgram(template.program);
               }}
               portalContainer={sheetContentRef}
             />
@@ -3441,7 +3442,7 @@ function CreateTaskSheet({
               <Label htmlFor="name">{t("Name (optional)")}</Label>
               <Input
                 id="name"
-                placeholder={t("A name you recognize, e.g. Acme shop: access control")}
+                placeholder={t("A recognizable name for the hunt, e.g. Acme website penetration test")}
                 value={name}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />
@@ -3462,7 +3463,7 @@ function CreateTaskSheet({
               </FieldDescription>
             </Field>
             <div className="grid gap-2">
-              <Label htmlFor="description">{t("Description")}</Label>
+              <Label htmlFor="description">{program ? t("Description (optional)") : t("Description")}</Label>
               <Textarea
                 id="description"
                 className="min-h-32"
@@ -3540,7 +3541,7 @@ function CreateTaskSheet({
               />
               <FieldDescription>
                 {t(
-                  'When the hunt is created, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
+                  'On hunt creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
                 )}
               </FieldDescription>
             </Field>
@@ -3558,25 +3559,29 @@ function CreateTaskSheet({
                 )}
               </FieldDescription>
             </Field>
-            <Field>
-              <FieldLabel htmlFor="llm-profiles">{t("LLM config chain")}</FieldLabel>
-              <TaskLLMProfileChain
-                profiles={profiles}
-                value={llmProfileIDs}
-                rotate={llmRotate}
-                onRotateChange={(rotate) => dispatch({ type: "formFieldChanged", patch: { llmRotate: rotate } })}
-                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { llmProfileIDs: ids } })}
-                inputId="llm-profiles"
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>
-                {t(
-                  "Reorder profiles to choose worker rotation order or failover priority. Saving the chain resets exhausted profiles.",
-                )}
-              </FieldDescription>
-            </Field>
+            {program && <ProgramRules state={programTask} dispatch={dispatchProgram} />}
+            {admin && (
+              <Field>
+                <FieldLabel htmlFor="llm-profiles">{t("LLM config chain")}</FieldLabel>
+                <TaskLLMProfileChain
+                  profiles={profiles}
+                  value={llmProfileIDs}
+                  rotate={llmRotate}
+                  onRotateChange={(rotate) => dispatch({ type: "formFieldChanged", patch: { llmRotate: rotate } })}
+                  onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { llmProfileIDs: ids } })}
+                  inputId="llm-profiles"
+                  portalContainer={sheetContentRef}
+                />
+                <FieldDescription>
+                  {t(
+                    "Reorder profiles to choose worker rotation order or failover priority. Saving the chain resets exhausted profiles.",
+                  )}
+                </FieldDescription>
+              </Field>
+            )}
             <Field>
               <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
+              {program && admin && <ProgramAccounts state={programTask} dispatch={dispatchProgram} />}
               <div className="grid gap-2">
                 {credentials.map((c, i) => (
                   <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
@@ -3666,6 +3671,23 @@ function CreateTaskSheet({
                     )}
                   </p>
                 </div>
+                {program && (
+                  <div className="grid gap-2">
+                    <Label htmlFor="program-task-workers">{t("Workers (optional)")}</Label>
+                    <Input
+                      id="program-task-workers"
+                      type="number"
+                      min={1}
+                      max={MAX_WORKERS}
+                      className="w-40"
+                      placeholder={t("Empty = default")}
+                      value={programTask.workers}
+                      onChange={(e) =>
+                        dispatchProgram({ type: "fieldChanged", field: "workers", value: e.target.value })
+                      }
+                    />
+                  </div>
+                )}
                 <div className="grid gap-2">
                   <Label htmlFor="heartbeat-min">{t("planner heartbeat (minutes)")}</Label>
                   <Input
@@ -3751,6 +3773,7 @@ function CreateTaskSheet({
                       <NativeSelectOption value="web_api">{t("Web / API")}</NativeSelectOption>
                       <NativeSelectOption value="auth_access">{t("Auth & Access")}</NativeSelectOption>
                       <NativeSelectOption value="recon_surface">{t("Recon Surface")}</NativeSelectOption>
+                      <NativeSelectOption value="android_apk">{t("Android APK")}</NativeSelectOption>
                     </NativeSelect>
                     <p className="text-muted-foreground text-xs">
                       {t("Risk classes: {classes}", {
@@ -3764,7 +3787,8 @@ function CreateTaskSheet({
                   <NativeSelect
                     id="target-gate-mode"
                     className="w-72"
-                    value={targetGateMode}
+                    disabled={gateLocked}
+                    value={gateLocked ? "auto" : targetGateMode}
                     onChange={(e) =>
                       dispatch({
                         type: "formFieldChanged",
@@ -3781,7 +3805,13 @@ function CreateTaskSheet({
                       'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the hunt links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the hunt overview.',
                     )}
                   </p>
-                  {targetGateMode === "off" &&
+                  {gateLocked && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      {t("The scope guard is off, so the gate stays on and Turbo off for a hunt on a program.")}
+                    </p>
+                  )}
+                  {!program &&
+                    targetGateMode === "off" &&
                     interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
                         {t(
@@ -3795,7 +3825,8 @@ function CreateTaskSheet({
                     <Switch
                       id="task-turbo"
                       aria-describedby="task-turbo-note"
-                      checked={turbo}
+                      disabled={gateLocked}
+                      checked={turbo && !gateLocked}
                       onCheckedChange={(checked) => dispatch({ type: "formFieldChanged", patch: { turbo: checked } })}
                     />
                     <Label htmlFor="task-turbo">{t("Turbo mode (accept approvals automatically)")}</Label>
@@ -3815,7 +3846,7 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={programTask.program ? createProgramTask : createTask} disabled={creating || uploading}>
+          <Button onClick={createTask} disabled={creating || uploading}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}
           </Button>

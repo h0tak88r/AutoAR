@@ -20,6 +20,7 @@ import (
 type SandboxClient interface {
 	Health(ctx context.Context) (sandbox.HealthResponse, error)
 	Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 	Kill(ctx context.Context, taskID string) (sandbox.KillResponse, error)
 	Delete(ctx context.Context, taskID string) (sandbox.DeleteResponse, error)
 }
@@ -31,7 +32,14 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 	if !ok {
 		return
 	}
-	log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
+	if errors.Is(runnerErr, context.DeadlineExceeded) {
+		// A runner transport timeout says nothing about the task deadline:
+		// the caller skips this callback once the task context is done, so a
+		// deadline from the runner means the runner is unavailable.
+		log.Printf("[sandbox] runner transport timeout for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
+	} else {
+		log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
+	}
 	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable); err != nil {
 		log.Printf("[sandbox] task %s pause: %v", taskID, err)
 	}
@@ -166,7 +174,8 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 }
 
 // readTaskScope reads the scope of a task and its block and allow rules. With
-// openAllowed an allow rule opens its host like an approved scope row does.
+// openAllowed an allow rule opens its host like an approved scope row does. Without
+// it only what a person approved counts, so not what Turbo did for them.
 func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.SandboxRunInfo, taskRules, error) {
 	var rules taskRules
 	info := agent.SandboxRunInfo{
@@ -227,7 +236,7 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
-	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false`, tid); err == nil {
+	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false AND ($2 OR source='manual')`, tid, openAllowed); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var kind, dom, netStr, val string

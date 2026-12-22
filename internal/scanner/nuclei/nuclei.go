@@ -694,23 +694,14 @@ func scanRequestHeaders() []string {
 	return []string{"User-Agent: " + ua}
 }
 
-// RunOptions tunes RunGlobalTemplateWithOptions.
-type RunOptions struct {
-	// Sandbox builds the engine with nuclei's sandbox: connections to local /
-	// private networks blocked (-lna) and local file access off. Set for every
-	// AUTO-run of a template no human reviewed (template watcher, race pass) —
-	// a hostile community template must never reach the box's own network.
-	Sandbox bool
-}
-
 // RunGlobalTemplate runs one template path/ID/dir over a target file. ctx should
 // be the owning scan's context so UI cancel/timeout actually stops the engine.
+//
+// The engine always runs in nuclei's sandbox: connections to local / private
+// networks blocked (-lna) and local file access off. A template names its own
+// hosts, and it comes from the community or from any member of the team: it
+// must never read what only the box itself can reach.
 func RunGlobalTemplate(ctx context.Context, targetFile, templatePath, outPath string, threads int, onResult func(event *nucleiOutput.ResultEvent)) error {
-	return RunGlobalTemplateWithOptions(ctx, targetFile, templatePath, outPath, threads, RunOptions{}, onResult)
-}
-
-// RunGlobalTemplateWithOptions is RunGlobalTemplate with engine options.
-func RunGlobalTemplateWithOptions(ctx context.Context, targetFile, templatePath, outPath string, threads int, ro RunOptions, onResult func(event *nucleiOutput.ResultEvent)) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -773,9 +764,7 @@ func RunGlobalTemplateWithOptions(ctx context.Context, targetFile, templatePath,
 			TemplatePayloadConcurrency:    25,
 			ProbeConcurrency:              max(1, min(threads, 50)),
 		}),
-	}
-	if ro.Sandbox {
-		sdkOpts = append(sdkOpts, nucleiSDK.WithSandboxOptions(false, true))
+		nucleiSDK.WithSandboxOptions(false, true),
 	}
 	engine, err := buildEngine(ctx, templatePath, sdkOpts...)
 	if err != nil {

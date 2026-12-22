@@ -832,7 +832,7 @@
         font-size: 11px;
         color: var(--text-muted);
         font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        white-space: nowrap;
+        text-align: right;
       }
 
       .money-table-wrap { overflow-x: auto; }

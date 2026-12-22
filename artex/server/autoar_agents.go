@@ -29,7 +29,7 @@ type workingAgent struct {
 	Since    time.Time `json:"since"`             // when that began
 }
 
-// workerQuestion is what a worker asked a person. It waits for the answer.
+// workerQuestion is what a worker asked a person, or what the whole hunt waits for.
 type workerQuestion struct {
 	Key  string `json:"key"` // session key of the Sessions tab
 	Text string `json:"text"`
@@ -189,7 +189,11 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	questions := []workerQuestion{}
 	for _, q := range open {
-		questions = append(questions, workerQuestion{Key: "intent:" + strconv.FormatInt(q.IntentID, 10), Text: hide(q.Question)})
+		key := "main:0" // of the whole hunt: its main agent takes the answer
+		if q.IntentID > 0 {
+			key = "intent:" + strconv.FormatInt(q.IntentID, 10)
+		}
+		questions = append(questions, workerQuestion{Key: key, Text: hide(q.Question)})
 	}
 	answer := map[string]any{"agents": out, "status": status, "questions": questions}
 	if at := s.engine.modelRetryAt(t.ID); !halted && !at.IsZero() {

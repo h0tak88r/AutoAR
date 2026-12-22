@@ -16,7 +16,7 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
 
 Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
 """
-import sys, os, re, ssl, json, urllib.request, urllib.parse
+import sys, os, re, ssl, json, hashlib, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
@@ -31,6 +31,36 @@ def fetch(url, binary=False):
     except Exception as e:
         code = getattr(e, "code", 0)
         return "", code
+
+# Legacy Windows device names (CON, NUL, COM1...). On Windows 10 and Windows Server
+# they are reserved with or without an extension: open("NUL.js", "wb") opens the
+# null device instead of creating a file. Windows 11 relaxed this for names with
+# an extension, but the script can run on either.
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL",
+                    *(f"COM{i}" for i in range(1, 10)),
+                    *(f"LPT{i}" for i in range(1, 10))}
+
+def local_js_name(url):
+    """Local filename for a downloaded .js chunk, or None if it is not a .js file.
+
+    All chunks share one folder, so the name keeps the URL path
+    (/shop/main.js -> shop_main-<hash>.js) and ends with a short hash of the full
+    URL: the same filename on another path, host or query gets its own file.
+
+    The name comes from the target's HTML/JS, so it is untrusted: path separators
+    and other unsafe characters become "_", long paths are cut, and a reserved
+    Windows device name gets a "_" prefix so it lands in a normal file.
+    """
+    path = urllib.parse.urlparse(url).path
+    if not path.endswith(".js"):
+        return None
+    name = path.strip("/").removesuffix(".js")
+    name = re.sub(r"[^A-Za-z0-9._ -]", "_", name)[-150:]
+    stem = name.split(".", 1)[0].rstrip(" ")
+    if stem.upper() in WINDOWS_RESERVED:
+        name = "_" + name
+    url_hash = hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"{name}-{url_hash}.js"
 
 def origin_of(u):
     p = urllib.parse.urlparse(u)
@@ -120,7 +150,8 @@ def main():
 
     print(f"[*] entry: {base}")
     html, status = fetch(base)
-    open(os.path.join(outdir, "index.html"), "w").write(html)
+    with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(html)
     origin = origin_of(base)
 
     # initial scripts from HTML
@@ -133,8 +164,8 @@ def main():
 
     have = {}  # url -> local path
     def dl(url):
-        fn = os.path.basename(urllib.parse.urlparse(url).path)
-        if not fn.endswith(".js"): return None
+        fn = local_js_name(url)
+        if fn is None: return None
         lp = os.path.join(jsdir, fn)
         if url in have: return have[url]
         data, st = fetch(url, binary=True)
@@ -189,7 +220,8 @@ def main():
 
     def dump(name, items):
         path = os.path.join(outdir, name)
-        open(path, "w").write("\n".join(sorted(items)))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted(items)))
         return path
     dump("api_static.txt", api)
     dump("paths_other.txt", other)

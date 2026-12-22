@@ -2,10 +2,12 @@ package traffic
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -68,6 +70,39 @@ func TestMaybePassthroughFlagsHostOnce(t *testing.T) {
 	}
 	if !tr.tunneling("target.test") {
 		t.Fatal("a fresh passthrough mark must tunnel")
+	}
+}
+
+func TestFingerprintFailureDoesNotMarkHostForPassthrough(t *testing.T) {
+	tr := &Traffic{}
+	cc := &mproxy.ClientConn{Id: uuid.New()}
+	wantErr := errors.New("malformed HTTP response")
+	reported := make(chan error, 1)
+	tr.routes.Store(cc.Id, &upstreamRoute{bypassRewrites: true, reportOriginFailure: func(err error) { reported <- err }})
+	u, _ := url.Parse("https://target.test/")
+	f := &mproxy.Flow{
+		Id:          uuid.New(),
+		ConnContext: &mproxy.ConnContext{ClientConn: cc},
+		Request:     &mproxy.Request{Method: http.MethodGet, URL: u, Header: http.Header{}},
+	}
+
+	s := &sink{t: tr}
+	s.Requestheaders(f)
+	tr.connClosed(cc)
+	s.RequestError(f, wantErr)
+	select {
+	case got := <-reported:
+		if !errors.Is(got, wantErr) {
+			t.Fatalf("reported fingerprint failure = %v, want %v", got, wantErr)
+		}
+	default:
+		t.Fatal("late fingerprint failure was not reported after disconnect")
+	}
+	if tr.tunneling("target.test") {
+		t.Fatal("fingerprint origin failure marked the host for shared passthrough")
+	}
+	if _, ok := tr.fingerprintFlows.Load(keyOf(f)); ok {
+		t.Fatal("fingerprint flow marker leaked after RequestError")
 	}
 }
 

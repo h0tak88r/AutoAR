@@ -518,12 +518,32 @@ func (s *CompanyStore) RecomputeAttribution() error {
 // aborting the statement, so without this they would silently never receive a
 // network-based company. Callers surface the warning and it is always logged.
 func recomputeAttributionTx(tx *sql.Tx) (string, error) {
-	// Only derived rows are cleared. Historical rows migrated without provenance
+	// Only derived rows are cleared, and only when their current company no
+	// longer owns them by scope. Historical rows migrated without provenance
 	// are marked explicit by schema.sql, which is the non-destructive default.
+	// Preserving a still-matching owner keeps a task-scoped assignment stable
+	// when two companies declare overlapping scope rules (for example a fresh
+	// company reusing an IP from an earlier run): the deterministic tie-break
+	// below only fills rows that have no valid owner.
 	if _, err := tx.Exec(`
-UPDATE assets
+UPDATE assets a
 SET company_id = NULL, company_source = 'scope'
-WHERE company_source = 'scope'`); err != nil {
+WHERE a.company_source = 'scope'
+  AND (a.company_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM company_scope cs
+      WHERE cs.company_id = a.company_id AND cs.approved_by_operator
+        AND (
+          (cs.kind = 'domain' AND a.type IN ('root_domain','subdomain','service','endpoint')
+             AND a.root_domain IS NOT NULL AND a.root_domain = cs.domain)
+       OR (cs.kind IN ('ip','cidr') AND a.type IN ('ip','subdomain','service','endpoint')
+             AND a.ip IS NOT NULL AND cs.net >>= try_inet(a.ip))
+       OR (cs.kind = 'icp' AND (COALESCE(a.icp,'') <> '' OR COALESCE(a.app_icp,'') <> '')
+             AND (
+               lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = cs.value
+               OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = cs.value
+             ))
+        )
+  ))`); err != nil {
 		return "", err
 	}
 
@@ -532,7 +552,7 @@ WHERE company_source = 'scope'`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind = 'domain' AND a.root_domain = cs.domain
+    JOIN company_scope cs ON cs.approved_by_operator AND cs.kind = 'domain' AND a.root_domain = cs.domain
     WHERE a.company_id IS NULL
       AND a.type IN ('root_domain','subdomain','service','endpoint')
       AND a.root_domain IS NOT NULL
@@ -550,7 +570,7 @@ WHERE a.id = matched.asset_id`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(a.ip)
+    JOIN company_scope cs ON cs.approved_by_operator AND cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(a.ip)
     WHERE a.company_id IS NULL
       AND a.type IN ('ip','subdomain','service','endpoint')
       AND a.ip IS NOT NULL
@@ -568,7 +588,7 @@ WHERE a.id = matched.asset_id`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind = 'icp'
+    JOIN company_scope cs ON cs.approved_by_operator AND cs.kind = 'icp'
       AND (
         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = cs.value
         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = cs.value
@@ -744,12 +764,59 @@ type companyScopeQueryer interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
+// resolveCompanyForTaskWithICP resolves insert-time ownership for an asset
+// written on behalf of taskID. When the task is explicitly associated with one
+// or more approved companies whose scope matches the asset, one of those
+// companies wins over the global tie-break (lowest company id): this lets a
+// task created with a fresh company claim its own seed and writes even when its
+// IP:port was used by a company from an earlier run. Returns (nil, nil) when
+// no task-scoped company matches; callers then fall back to the global lookup.
+func resolveCompanyForTaskWithICP(q companyScopeQueryer, taskID int64, rootDomain, ipStr, icp string) (*int64, error) {
+	if taskID <= 0 {
+		return nil, nil
+	}
+	ip := ""
+	if ipStr != "" && net.ParseIP(ipStr) != nil {
+		ip = ipStr
+	}
+	icpNorm := NormalizeICP(icp)
+	if rootDomain == "" && ip == "" && icpNorm == "" {
+		return nil, nil
+	}
+	var cid int64
+	err := q.QueryRow(`
+SELECT cs.company_id
+FROM task_scope ts
+JOIN company_scope cs ON cs.company_id = ts.company_id AND cs.approved_by_operator
+WHERE ts.task_id = $1
+  AND ts.kind = 'company'
+  AND ts.company_id IS NOT NULL
+  AND ts.approved_by_operator = true
+  AND (
+       ($2 <> '' AND cs.kind = 'domain' AND cs.domain = $2)
+    OR ($3 <> '' AND cs.kind IN ('ip','cidr') AND cs.net >>= try_inet($3))
+    OR ($4 <> '' AND cs.kind = 'icp' AND cs.value = $4)
+  )
+ORDER BY
+  CASE WHEN $3 <> '' AND cs.kind IN ('ip','cidr') THEN masklen(cs.net) ELSE 0 END DESC,
+  CASE WHEN $2 <> '' AND cs.kind = 'domain' THEN length(cs.domain) ELSE 0 END DESC,
+  cs.company_id
+LIMIT 1`, taskID, rootDomain, ip, icpNorm).Scan(&cid)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &cid, nil
+}
+
 func resolveCompanyWithICP(q companyScopeQueryer, rootDomain, ipStr, icp string) (*int64, error) {
 	if rootDomain != "" {
 		var cid int64
 		err := q.QueryRow(`
 SELECT company_id FROM company_scope
-WHERE kind = 'domain'
+WHERE approved_by_operator AND kind = 'domain'
   AND domain = $1
 ORDER BY length(domain) DESC, company_id
 LIMIT 1`, rootDomain).Scan(&cid)
@@ -765,7 +832,7 @@ LIMIT 1`, rootDomain).Scan(&cid)
 			var cid int64
 			err := q.QueryRow(`
 SELECT company_id FROM company_scope
-WHERE kind IN ('ip','cidr')
+WHERE approved_by_operator AND kind IN ('ip','cidr')
   AND net >>= $1::inet
 ORDER BY masklen(net) DESC, company_id
 LIMIT 1`, ipStr).Scan(&cid)
@@ -781,7 +848,7 @@ LIMIT 1`, ipStr).Scan(&cid)
 		var cid int64
 		err := q.QueryRow(`
 SELECT company_id FROM company_scope
-WHERE kind = 'icp' AND value = $1
+WHERE approved_by_operator AND kind = 'icp' AND value = $1
 ORDER BY company_id
 LIMIT 1`, normalized).Scan(&cid)
 		if err == nil {

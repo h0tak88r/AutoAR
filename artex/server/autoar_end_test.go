@@ -3,7 +3,12 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,80 +45,72 @@ SELECT $1,'intent','done','planner',jsonb_build_object('summary','check '||g),cl
 	}
 }
 
-func addFact(t *testing.T, e *Engine, task *Task) {
-	t.Helper()
-	if _, err := e.m.pg.Exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,origin,payload,created_at) VALUES($1,'fact','confirmed','work#1','{"summary":"seen"}',clock_timestamp())`, task.ExpID); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestHuntEndsWhenChecksBringNothingNew(t *testing.T) {
-	e, task, _ := endTestHunt(t)
-	addChecks(t, e, task, huntIdleChecks+5)
-	addFact(t, e, task)
-	addChecks(t, e, task, huntIdleChecks-1)
-	if e.huntOver(context.Background(), task) {
-		t.Fatal("ended although a check brought something new")
-	}
-	addChecks(t, e, task, 1)
-	if !e.huntOver(context.Background(), task) || e.m.TaskStatus(task.ID) != "done" {
-		t.Fatalf("did not end, status %q", e.m.TaskStatus(task.ID))
-	}
-	if note := lastNote(t, e, task); !strings.HasPrefix(note, "Finished: the last 40 checks brought nothing new.") {
-		t.Fatalf("note %q", note)
-	}
-	// Started again by a person, it gets a fresh allowance.
+// The most checks of one run: the hunt says so where people look, and goes on for as
+// many again when a person resumes it.
+func TestHuntCanBeResumedAfterTheMostChecks(t *testing.T) {
+	e, task, id := endTestHunt(t)
+	s := newAdmissionTestServer(e.m, nil)
+	e = s.engine
 	if err := e.m.SetTaskStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
+	addChecks(t, e, task, huntMaxChecks-1)
 	if e.huntOver(context.Background(), task) {
-		t.Fatal("ended again at once")
+		t.Fatal("stopped before the limit")
+	}
+	insertNode(t, e.m, id, "intent", "open", "")
+	if !e.huntOver(context.Background(), task) {
+		t.Fatal("goes on after the limit")
+	}
+	want := "Paused: 1000 checks are the most one run of a hunt makes. Resume it for another 1000."
+	if lc := task.lifecycleSnapshot(); !lc.Paused || lc.PauseReason != want || lastNote(t, e, task) != want {
+		t.Fatalf("paused %v, status %q, reason %q, note %q", lc.Paused, lc.Status, lc.PauseReason, lastNote(t, e, task))
+	}
+	qs, err := e.m.pg.OperatorQuestions(context.Background(), operatorQuestionLead, 0)
+	if err != nil || !slices.ContainsFunc(qs, func(q db.OperatorQuestion) bool { return q.TaskID == id && q.Question == want }) {
+		t.Fatalf("AutoAR is not told: %+v %v", qs, err)
+	}
+	if out, err := s.applyTaskControl(task, "resume"); err != nil || out.Paused {
+		t.Fatalf("resume: %+v %v", out, err)
+	}
+	if e.huntOver(context.Background(), task) {
+		t.Fatal("stopped again at once")
 	}
 }
 
-func TestHuntEndsWithoutIdeas(t *testing.T) {
+// Planning goes on by itself while no model answers. A planner that has no more ideas
+// waits for a person, as in the original.
+func TestHuntPlansAgainWhenTheModelWorks(t *testing.T) {
 	ctx := context.Background()
+	stalled := (&agent.PlanningNoProgressError{}).Error()
+	if !strings.HasPrefix(stalled, planStalled) {
+		t.Fatalf("a round without progress says %q", stalled)
+	}
 	for _, tc := range []struct {
-		name, reason, paused, status, note string
-		state                              string
-		failures                           int
-		personWork, noChecks               bool
+		name, reason, paused, state string
+		failures                    int
 	}{
-		{name: "nothing usable", noChecks: true, state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "created", paused: "Paused: the planning model gave no usable answer"},
-		{name: "no ideas", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "done", note: "Finished: the planner has no more checks"},
-		{name: "says that nothing is left", state: "needs_attention", reason: agent.PlanningNothingLeft + "All tested.", status: "done", note: "Finished: nothing useful is left to test. All tested. Goals"},
-		{name: "nothing left but a person's part", state: "needs_attention", reason: agent.PlanningNothingLeft + "All tested.", personWork: true, status: "created", paused: "Paused: everything else is done, and 1 checks"},
-		{name: "a check waits for a person", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", personWork: true, status: "created", paused: "Paused: everything else is done, and 1 checks"},
-		{name: "refused", state: "needs_attention", reason: planStalled + "provider refused the request; terminal=completed.", status: "created", paused: "Paused: the planning model declined"},
-		{name: "cut off", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=timeout.", status: "created", paused: "Paused: planning was cut off 3 times"},
-		{name: "provider down for an hour", state: "needs_attention", reason: "503 unavailable", failures: 5, status: "created"},
-		{name: "provider down for a day", state: "needs_attention", reason: "503 unavailable", failures: 51, status: "created", paused: "Paused: planning has failed for 24 hours. Last error: 503 unavailable."},
-		{name: "a stalled round is tried again first", state: "stalled", reason: planStalled + "terminal=completed.", status: "created"},
+		{name: "down for an hour", reason: "503 unavailable", failures: 5, state: "retrying"},
+		{name: "down for a day", reason: "503 unavailable", failures: 51, state: "needs_attention", paused: "Paused: planning has failed for 24 hours. Last error: 503 unavailable."},
+		{name: "no ideas", reason: stalled, failures: 3, state: "needs_attention"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, task, _ := endTestHunt(t)
-			if !tc.noChecks {
-				addChecks(t, e, task, 1)
+			snap, err := task.Store.PlanningSnapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if tc.personWork {
-				insertNode(t, e.m, mustTaskID(t, task.ID), "intent", "paused", "")
-			}
-			if _, err := e.m.pg.Exec(`INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures) VALUES($1,$2,$3,$5,$4)`, task.ExpID, tc.state, tc.reason, max(tc.failures, 3), mustSnapshot(t, task).Fingerprint); err != nil {
+			if _, err := e.m.pg.Exec(`INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures) VALUES($1,'needs_attention',$2,$3,$4)`, task.ExpID, tc.reason, snap.Fingerprint, tc.failures); err != nil {
 				t.Fatal(err)
 			}
 			e.huntStuck(ctx, task)
 			lc := task.lifecycleSnapshot()
-			if got := e.m.TaskStatus(task.ID); got != tc.status || lc.Paused != (tc.paused != "") || !strings.HasPrefix(lc.PauseReason, tc.paused) {
-				t.Fatalf("status %q paused %v reason %q", got, lc.Paused, lc.PauseReason)
+			p, err := task.Store.PlanningProgress(ctx)
+			if err != nil || p.State != tc.state || lc.Paused != (tc.paused != "") || !strings.HasPrefix(lc.PauseReason, tc.paused) {
+				t.Fatalf("%+v paused %v %q (%v)", p, lc.Paused, lc.PauseReason, err)
 			}
-			if !strings.HasPrefix(lastNote(t, e, task), tc.note) {
-				t.Fatalf("note %q", lastNote(t, e, task))
-			}
-			if tc.name == "provider down for an hour" {
-				p, _ := task.Store.PlanningProgress(ctx)
-				if p.NextCheck == nil || time.Until(*p.NextCheck) < 29*time.Minute || p.State != "retrying" {
-					t.Fatalf("no later try: %+v", p)
-				}
+			if tc.state == "retrying" && (p.NextCheck == nil || time.Until(*p.NextCheck) < 29*time.Minute) {
+				t.Fatalf("no later try: %+v", p)
 			}
 		})
 	}
@@ -150,6 +147,161 @@ func TestModelOutageHoldsTheHunt(t *testing.T) {
 	e.outage("1").ok = now.Add(48 * time.Hour)
 	if again, _, _ = e.modelFailed("1", 10, now.Add(49*time.Hour)); again {
 		t.Fatal("a check only it fails on is tried for ever")
+	}
+}
+
+// A model answers again: the hunts that wait for one go on at once and no other is
+// disturbed. A hunt that a person resumes goes on at once too.
+func TestModelsBackEndsTheWait(t *testing.T) {
+	e, held, _ := endTestHunt(t)
+	planning, _ := resumeTestTask(t, e.m)
+	silent, _ := resumeTestTask(t, e.m)
+	paused, _ := resumeTestTask(t, e.m)
+	e.modelFailed(held.ID, 1, time.Now())
+	e.modelFailed(paused.ID, 1, time.Now())
+	e.paused.Store(paused.ID, true)
+	plan := func(task *Task, state, reason string) {
+		t.Helper()
+		if _, err := e.m.pg.Exec(`INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at) VALUES($1,$2,$3,'f',2,now()+interval '30 minutes')`, task.ExpID, state, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan(planning, "retrying", "openai: status 503")
+	plan(silent, "stalled", planStalled+"open_goals=1 ready=0 running=0; terminal=completed")
+	state := func(task *Task) string {
+		p, err := task.Store.PlanningProgress(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.State
+	}
+
+	rec := httptest.NewRecorder()
+	s := &Server{m: e.m, engine: e, ctx: context.Background()}
+	s.autoarModelsBack(rec, httptest.NewRequest("POST", "/api/autoar/models-back", nil))
+	s.resumeWG.Wait()
+	if rec.Code != 200 || e.modelHeld(held.ID) || state(planning) != "" {
+		t.Fatalf("still waits: %s, held %v, planner %q", rec.Body, e.modelHeld(held.ID), state(planning))
+	}
+	if state(silent) != "stalled" || !e.modelHeld(paused.ID) {
+		t.Fatalf("disturbed: planner %q, paused hunt held %v", state(silent), e.modelHeld(paused.ID))
+	}
+	// Going on does not forget which check failed.
+	if _, seen := e.outage(held.ID).first[1]; !seen {
+		t.Fatal("a check only it fails on starts from nothing")
+	}
+	e.Resume(paused)
+	e.ResumePlanning(paused)
+	if e.modelHeld(paused.ID) {
+		t.Fatal("a resumed hunt still waits")
+	}
+}
+
+// A hunt that starts while no model answers waits for one instead of failing. A person
+// can pause it meanwhile, and it goes on when the models are back, also when they go
+// away again as soon as the goals are written down.
+func TestHuntStartedInAnOutageWaits(t *testing.T) {
+	skipWithoutDSN(t)
+	defer func(w []time.Duration) { huntOutageWaits = w }(huntOutageWaits)
+	huntOutageWaits = []time.Duration{time.Hour}
+	var up, wrote atomic.Bool
+	var asked atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if !up.Load() || wrote.Swap(true) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"No AI model is available right now."}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"goal-1","type":"function","function":{"name":"set_goals","arguments":"{\"goals\":[{\"text\":\"Review the shop\"}]}"}}]},"finish_reason":"tool_calls"}]}`))
+	}))
+	defer gateway.Close()
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	t.Cleanup(restoreConcurrencySetting(t, m))
+	if err := m.SetConcurrency(false, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	s.allowLoopbackModels, s.engine.unattended = true, true
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	once := db.RetryRule{Attempts: -1}
+	pid, err := m.pg.SaveProfile(&db.LLMProfile{Name: "outage", Format: "openai", BaseURL: gateway.URL + "/v1", Model: "m", APIKey: "test-key",
+		Retry: db.RetryOverride{Connect: once, Empty: once, Stream: once}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pg.DeleteProfile(pid) })
+	task, err := m.CreateTaskWithOptions("outage", "Review the shop", db.TaskCreateOptions{LLMProfileIDs: []int64{pid}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	waits := func() bool { return s.engine.modelHeld(task.ID) }
+
+	if _, err := s.admitTask(task, "bootstrap"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the hunt to wait", waits)
+	if note, st := lastNote(t, s.engine, task), m.TaskStatus(task.ID); st != "running" ||
+		note != "No model answers. The hunt waits and tries again in 60 min. Last error: No AI model is available right now." {
+		t.Fatalf("status %q, note %q", st, note)
+	}
+	before := asked.Load()
+	if _, err := s.applyTaskControl(task, "pause"); err != nil {
+		t.Fatal(err)
+	}
+	quiet, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	if err := s.waitTaskQuiescent(quiet, task.ID); err != nil {
+		t.Fatalf("a paused hunt still waits: %v", err)
+	}
+	if st := m.TaskStatus(task.ID); st != "running" || !task.lifecycleSnapshot().Paused || asked.Load() != before {
+		t.Fatalf("paused by a person: status %q, %+v, asked %d and %d times", st, task.lifecycleSnapshot(), before, asked.Load())
+	}
+	if _, err := s.applyTaskControl(task, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "another try after the resume", func() bool { return asked.Load() > before && waits() })
+	if s.engine.Started(task.ID) {
+		t.Fatal("runs without goals")
+	}
+
+	up.Store(true)
+	s.autoarModelsBack(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/autoar/models-back", nil))
+	waitUntil(t, "the hunt to go on", func() bool { return s.engine.Started(task.ID) })
+	if goals, err := task.Store.ListByKind(db.KindGoal, 10); err != nil || len(goals) != 1 || m.TaskStatus(task.ID) != "running" {
+		t.Fatalf("status %q, goals %+v %v", m.TaskStatus(task.ID), goals, err)
+	}
+}
+
+// Waiting helps only when no model answers.
+func TestGoalsThatFailOtherwiseDoNotWait(t *testing.T) {
+	e, task, _ := endTestHunt(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, cause := range []error{
+		errors.New("hunt has empty goal"),
+		fmt.Errorf("%w after retry", agent.ErrGoalDecompositionContract),
+		fmt.Errorf("goal decomposition failed: %w", errors.New("openai: status 400: bad request")),
+	} {
+		if e.holdGoals(ctx, task, cause) || e.modelHeld(task.ID) {
+			t.Errorf("waits after: %v", cause)
+		}
+	}
+	// After a day without a model the hunt is paused like any other.
+	e.modelFailed(task.ID, 0, time.Now().Add(-huntOutageMax))
+	down := fmt.Errorf("goal decomposition failed: %w", errors.New("openai: status 503: down"))
+	if e.holdGoals(e.execContextFor(ctx, task.ID), task, down) {
+		t.Error("tries for ever")
+	}
+	if l := task.lifecycleSnapshot(); !l.Paused || !strings.HasPrefix(l.PauseReason, "Paused: no model has answered for 24 hours. Last error: ") {
+		t.Errorf("not paused: %+v", l)
 	}
 }
 
@@ -198,5 +350,85 @@ func TestAutoarUpdatesTellAboutAPausedHunt(t *testing.T) {
 	}
 	if q := asked(); len(q) != 0 {
 		t.Fatalf("a pause by a person is told: %+v", q)
+	}
+}
+
+// A hunt with nothing left but a wait says so to the operator, once while nothing is
+// new, and not while a check can still run or already asks.
+func TestAutoarUpdatesTellWhatAHuntWaitsFor(t *testing.T) {
+	e, task, id := endTestHunt(t)
+	ctx := context.Background()
+	asked := func(of int64) (out []db.OperatorQuestion) {
+		t.Helper()
+		qs, err := e.m.pg.OperatorQuestions(ctx, operatorQuestionLead, of)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range qs {
+			if q.TaskID == id {
+				out = append(out, q)
+			}
+		}
+		return out
+	}
+	wait := func(reason string) {
+		t.Helper()
+		snap, err := task.Store.PlanningSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := time.Now().Add(10 * time.Minute)
+		if err := task.Store.SavePlanningProgress(ctx, snap, "waiting", reason, &next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait("The console needs the second-factor code.")
+	first := asked(0)
+	if len(first) != 1 || first[0].Question != "The console needs the second-factor code." || first[0].IntentID != 0 || len(asked(id)) != 1 {
+		t.Fatalf("questions %+v, of the hunt %+v", first, asked(id))
+	}
+	wait("Still no code for the console.")
+	if q := asked(0); len(q) != 1 || q[0].ID != first[0].ID {
+		t.Fatalf("the same wait is told again: %+v", q)
+	}
+	intent, err := task.Store.AddIntent(map[string]any{"summary": "another check"}, 0, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := asked(0); len(q) != 0 {
+		t.Fatalf("a check is waiting to run: %+v", q)
+	}
+	if _, err := e.m.pg.Exec(`UPDATE exploration_nodes SET state='done' WHERE id=$1`, intent); err != nil {
+		t.Fatal(err)
+	}
+	wait("The billing sign-in has a captcha.")
+	if q := asked(0); len(q) != 1 || q[0].ID == first[0].ID {
+		t.Fatalf("a new wait is not told: %+v", q)
+	}
+	if err := e.m.SetTaskStatus(task.ID, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	if q, page := asked(0), asked(id); len(q)+len(page) != 0 {
+		t.Fatalf("a hunt that has ended waits for an answer: %+v, on its page %+v", q, page)
+	}
+}
+
+// AutoAR writes what it knows about the program into the description of a hunt, so the
+// report carries the hunt's name.
+func TestReportIsNamedAfterTheHunt(t *testing.T) {
+	e, task, _ := endTestHunt(t)
+	s := newAdmissionTestServer(e.m, nil)
+	heading := func() string {
+		w := httptest.NewRecorder()
+		s.getReport(w, httptest.NewRequest(http.MethodGet, "/api/report?task="+task.ID, nil))
+		first, _, _ := strings.Cut(w.Body.String(), "\n")
+		return first
+	}
+	if got := heading(); got != "# Penetration Test Report — resume after a restart" {
+		t.Fatalf("without a name: %q", got)
+	}
+	task.Name = "Tickets and settings"
+	if got := heading(); got != "# Penetration Test Report — Tickets and settings" {
+		t.Fatalf("with a name: %q", got)
 	}
 }

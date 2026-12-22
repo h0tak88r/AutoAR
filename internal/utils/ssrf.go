@@ -76,10 +76,10 @@ func ValidatePublicHTTPURL(raw string) error {
 	return nil
 }
 
-// publicDialControl is a net.Dialer Control hook. It runs for every connection
+// PublicDialControl is a net.Dialer Control hook. It runs for every connection
 // attempt with the already-resolved address, so it rejects non-public IPs even
 // when the hostname was public at ValidatePublicHTTPURL time.
-func publicDialControl(_, address string, _ syscall.RawConn) error {
+func PublicDialControl(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("ssrf guard: bad dial address %q: %w", address, err)
@@ -151,7 +151,7 @@ func newPublicTransport(tr *http.Transport, proxyFunc func(*http.Request) (*url.
 		}
 		return u, err
 	}
-	guarded := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: publicDialControl}
+	guarded := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: PublicDialControl}
 	proxyDialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if _, isProxy := proxies.Load(addr); isProxy {
@@ -169,11 +169,11 @@ func newPublicTransport(tr *http.Transport, proxyFunc func(*http.Request) (*url.
 //
 // The SSRF-guarded transport is additionally wrapped by the process-wide noise
 // governor (noisegov), so every outbound request this client makes — the "http"
-// hunt capability's requests, the triage PoC replayer, and the JS/API/URL
-// monitors — is per-host rate-limited, in-flight capped, jittered, and backed
-// off on 429/503. Governance sits below the redirect handling, so each redirect
-// hop is throttled too. Loopback/private hosts are not governed (and are also
-// refused by the SSRF guard), so local development is unaffected.
+// hunt capability's requests and the JS/API/URL monitors — is per-host
+// rate-limited, in-flight capped, jittered, and backed off on 429/503.
+// Governance sits below the redirect handling, so each redirect hop is throttled
+// too. Loopback/private hosts are not governed (and are also refused by the SSRF
+// guard), so local development is unaffected.
 func NewPublicHTTPClient(timeout time.Duration) *http.Client {
 	return newPublicHTTPClient(timeout, NewPublicTransport())
 }

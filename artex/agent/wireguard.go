@@ -1,0 +1,232 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	actool "github.com/Autumn-27/norma/tool"
+
+	"github.com/Autumn-27/artex/wire"
+)
+
+// RawHTTP and RaceHTTP dial past the recording proxy, which checks what every other
+// request deletes, adds what the program demands of each one and keeps the rate. With
+// the scope guard on it is asked for the same before one of them sends anything.
+type guardedWire struct{ actool.CoreTool }
+
+func (t guardedWire) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if g := networkGuard.Load(); g != nil {
+		checked, err := g.checkWire(ctx, t.Name(), in)
+		if err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		in = checked
+	}
+	return t.CoreTool.Call(ctx, in, tc)
+}
+
+// wireAsk is one request of a call and how often the call sends it.
+type wireAsk struct {
+	in    *rawHTTPInput
+	times int
+}
+
+// checkWire asks Send for every request of a call and returns the input with the
+// headers Send put on them.
+func (g *NetworkGuard) checkWire(ctx context.Context, tool string, raw json.RawMessage) (json.RawMessage, error) {
+	var asks []wireAsk
+	var call any
+	origin := ""
+	if tool == "RaceHTTP" {
+		in := &raceHTTPInput{}
+		if err := json.Unmarshal(raw, in); err != nil {
+			return nil, fmt.Errorf("invalid %s input: %w", tool, err)
+		}
+		call = in
+		rounds := max(in.Rounds, 1)
+		for i := range in.Requests {
+			asks = append(asks, wireAsk{&in.Requests[i], rounds})
+		}
+		if in.Single != nil {
+			asks = append(asks, wireAsk{in.Single, in.Count * rounds})
+		}
+		if in.BetweenRounds != nil {
+			asks = append(asks, wireAsk{in.BetweenRounds, rounds - 1})
+		}
+	} else {
+		in := &rawHTTPInput{}
+		if err := json.Unmarshal(raw, in); err != nil {
+			return nil, fmt.Errorf("invalid %s input: %w", tool, err)
+		}
+		call = in
+		if p := in.DesyncProbe; p != nil {
+			if p.Carrier == nil || p.Smuggled == nil || p.Follower == nil {
+				return raw, nil // the tool refuses it
+			}
+			n := len(p.Variants)
+			if n == 0 {
+				n = len(wire.DefaultDesyncVariants)
+			}
+			origin = p.Carrier.URL
+			asks = append(asks, wireAsk{p.Carrier, n}, wireAsk{p.Smuggled, n}, wireAsk{p.Follower, n + 1})
+		} else if len(in.Requests) > 0 {
+			for i := range in.Requests {
+				asks = append(asks, wireAsk{&in.Requests[i], 1})
+			}
+		} else {
+			asks = append(asks, wireAsk{in, 1})
+		}
+	}
+	total := 0
+	for i := range asks {
+		asks[i].times = max(asks[i].times, 1)
+		total += asks[i].times
+	}
+	if total > wire.MaxRaceTotalRequests {
+		return nil, fmt.Errorf("%s: one call may send %d requests, these are %d", tool, wire.MaxRaceTotalRequests, total)
+	}
+	for _, a := range asks {
+		if err := g.askWire(ctx, a, origin, total); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(call)
+}
+
+func (g *NetworkGuard) askWire(ctx context.Context, a wireAsk, origin string, total int) error {
+	req := a.in.toRequest()
+	if strings.TrimSpace(req.URL) == "" {
+		req.URL = origin
+	}
+	req.AllowArbitraryHost = true // Send decides on the host a request names
+	head, body, _, err := req.BuildRequest()
+	if err != nil {
+		return err
+	}
+	for i, p := range wireRequestsIn(string(head) + string(body)) {
+		var sent http.Header
+		for range a.times {
+			sent = p.header.Clone()
+			if err := g.Send(ctx, p.method, p.url(req.URL), sent, p.body, total); err != nil {
+				return err
+			}
+		}
+		if i == 0 {
+			a.in.putHeaders(p.header, sent)
+		}
+	}
+	return nil
+}
+
+// wireRequest is a request as a server reads it from raw bytes.
+type wireRequest struct {
+	method, target string
+	header         http.Header
+	body           []byte
+}
+
+var wireRequestLine = regexp.MustCompile(`(?m)^[!-~]+[ \t]+[!-~]+[ \t]+HTTP/[0-9.]+[ \t]*\r?$`)
+
+// wireRequestsIn returns the request raw starts with, and those hidden in its body: a
+// smuggled request is a request too.
+func wireRequestsIn(raw string) []wireRequest {
+	starts := []int{0}
+	for _, m := range wireRequestLine.FindAllStringIndex(raw, -1) {
+		if m[0] > 0 {
+			starts = append(starts, m[0])
+		}
+	}
+	var out []wireRequest
+	for i, start := range starts {
+		end := len(raw)
+		if i+1 < len(starts) {
+			end = starts[i+1]
+		}
+		line, rest, _ := strings.Cut(raw[start:end], "\n")
+		r := wireRequest{header: http.Header{}}
+		if f := strings.Fields(line); len(f) > 0 {
+			r.method = f[0]
+			if len(f) > 1 {
+				r.target = f[1]
+			}
+		}
+		for rest != "" {
+			line, rest, _ = strings.Cut(rest, "\n")
+			if line = strings.TrimRight(line, "\r"); line == "" {
+				break
+			}
+			if name, value, ok := strings.Cut(line, ":"); ok {
+				r.header.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+			}
+		}
+		r.body = []byte(rest)
+		if strings.Contains(strings.ToLower(strings.Join(r.header["Transfer-Encoding"], ",")), "chunked") {
+			if b, _ := io.ReadAll(httputil.NewChunkedReader(strings.NewReader(rest))); len(b) > 0 {
+				r.body = b
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// url is the address of the request on the host of origin. A target with a host of its
+// own names that one, as a Host header does.
+func (r wireRequest) url(origin string) string {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil {
+		return origin
+	}
+	t, err := url.Parse(r.target)
+	switch {
+	case err != nil:
+		t = &url.URL{Path: r.target}
+	case t.IsAbs() && t.Host != "":
+		r.header.Set("Host", t.Host)
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: t.Path, RawPath: t.RawPath, RawQuery: t.RawQuery}).String()
+}
+
+// putHeaders writes on the request what Send changed: before is what it was given.
+func (in *rawHTTPInput) putHeaders(before, after http.Header) {
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		if slices.Equal(before[name], after[name]) {
+			continue
+		}
+		value := after.Get(name)
+		same := func(n string) bool { return strings.EqualFold(strings.TrimSpace(n), name) }
+		if in.RawWire == "" {
+			in.Headers = append(slices.DeleteFunc(in.Headers, func(h wire.Header) bool { return same(h.Name) }), wire.Header{Name: name, Value: value})
+			continue
+		}
+		first, rest, ok := strings.Cut(in.RawWire, "\n")
+		if !ok {
+			continue // not even a whole request line
+		}
+		end := "\n"
+		if strings.HasSuffix(first, "\r") {
+			end = "\r\n"
+		}
+		head := first + "\n" + name + ": " + value + end
+		for rest != "" {
+			line, after, _ := strings.Cut(rest, "\n")
+			if strings.TrimRight(line, "\r") == "" {
+				break
+			}
+			if n, _, _ := strings.Cut(line, ":"); !same(n) {
+				head += rest[:len(rest)-len(after)]
+			}
+			rest = after
+		}
+		in.RawWire = head + rest
+	}
+}
