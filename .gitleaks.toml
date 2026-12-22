@@ -106,6 +106,17 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Made-up keys in a tool, a skill or a prompt that members must not see"
+condition = "AND"
+targetRules = ["curl-auth-header", "curl-auth-user", "jwt"]
+paths = [ '''^artex/server/autoar_typed_keys_test\.go$''' ]
+regexes = [
+  '''^acme2026!$''',
+  '''^bot:let/me/in$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U$''',
+]
+
+[[allowlists]]
 description = "Fake token the hunt texts must redact"
 condition = "AND"
 targetRules = ["curl-auth-header"]
