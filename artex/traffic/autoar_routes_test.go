@@ -157,6 +157,32 @@ $.ajax({url: base + "/invites", data: d, method: "POST"});`
 	}
 }
 
+// A document's template joins what was sent to each of its instances, and a last
+// placeholder in a surface means a name when nothing else was requested.
+func TestTaskRoutesJoinTemplates(t *testing.T) {
+	tr, _ := openTraffic(t)
+	recordFor(tr, "7",
+		sentRequest{method: "GET", path: "/api/orgs/acme/tickets/1"},
+		sentRequest{method: "PATCH", path: "/api/orgs/other/tickets/2"},
+		sentRequest{method: "GET", path: "/api/orgs/acme"},
+		sentRequest{method: "GET", path: "/api/v1/users/1"},
+		sentRequest{method: "GET", path: "/api/v2/users/1"},
+	)
+	facts := []string{`{"summary":"GET/PATCH /api/orgs/{slug}/tickets/{id}, PATCH /api/orgs/{slug}, then DELETE /tickets/{id} in the script. PATCH /api/orgs/acme/tickets/1 gave 403. Docs: GET /api/{version}/users/{id}"}`}
+	for _, path := range []string{"/api/orgs/{org}/tickets/{id}", "/api/orgs/acme/tickets/{id}"} {
+		if r := routeOf(t, tr, path, facts...); r.Sent["GET"] != 1 || r.Sent["PATCH"] != 1 || strings.Join(r.Missing(), " ") != "DELETE" {
+			t.Errorf("%s: %+v", path, r)
+		}
+	}
+	if r := routeOf(t, tr, "/api/orgs/{org}", facts...); r.Sent["GET"] != 1 || strings.Join(r.Missing(), " ") != "PATCH" {
+		t.Errorf("%+v", r)
+	}
+	rs, _ := tr.TaskRoutes(context.Background(), 7, facts)
+	if len(rs) != 5 {
+		t.Errorf("routes: %+v", rs)
+	}
+}
+
 func TestTaskRoutesPathsAndLimits(t *testing.T) {
 	for _, c := range []struct {
 		pattern, path string

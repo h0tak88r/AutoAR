@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -242,18 +243,9 @@ func (l *routeLog) learn(k knownMethod) {
 
 // result joins what was sent with what is known.
 func (l *routeLog) result(facts []string) []Route {
-	out := map[routeKey]*Route{}
 	hosts := map[string]bool{}
-	for k, r := range l.routes {
-		c := Route{Host: r.Host, Path: r.Path, Sent: map[string]int{}, LetIn: r.LetIn, who: map[string]bool{}}
-		for m, n := range r.Sent {
-			c.Sent[m] = n
-		}
-		for w := range r.who {
-			c.who[l.who.name(w)] = true
-		}
-		c.countAccounts()
-		out[k], hosts[k.host] = &c, true
+	for k := range l.routes {
+		hosts[k.host] = true
 	}
 	known := map[knownMethod]bool{}
 	for k := range l.known {
@@ -269,13 +261,42 @@ func (l *routeLog) result(facts []string) []Route {
 			known[k] = true
 		}
 	}
+	templates := map[routeKey]bool{}
+	for k := range known {
+		if !k.partial && strings.Contains(k.path, "{id}") {
+			templates[routeKey{k.host, k.path}] = true
+		}
+	}
+
+	out := map[routeKey]*Route{}
+	for k, r := range l.routes {
+		k.path = templateOf(k, templates)
+		c := out[k]
+		if c == nil {
+			c = &Route{Host: k.host, Path: k.path, Sent: map[string]int{}, who: map[string]bool{}}
+			out[k] = c
+		}
+		for m, n := range r.Sent {
+			c.Sent[m] += n
+		}
+		for w := range r.who {
+			c.who[l.who.name(w)] = true
+		}
+		c.LetIn = c.LetIn || r.LetIn
+	}
 	requested := make([]*Route, 0, len(out))
 	for _, r := range out {
+		r.countAccounts()
 		requested = append(requested, r)
 	}
 	for k := range known {
+		if !k.partial {
+			k.path = templateOf(routeKey{k.host, k.path}, templates)
+		}
 		fits := k.routes(requested)
-		if len(fits) == 0 && k.host != "" && !k.partial {
+		// "/tickets/{id}" in a note is short for a longer path when one ends so.
+		short := slices.ContainsFunc(requested, func(r *Route) bool { return r.Path != k.path && strings.HasSuffix(r.Path, k.path) })
+		if len(fits) == 0 && k.host != "" && !k.partial && !short {
 			key := routeKey{k.host, k.path}
 			if out[key] == nil {
 				out[key] = &Route{Host: k.host, Path: k.path, Sent: map[string]int{}}
@@ -298,6 +319,31 @@ func (l *routeLog) result(facts []string) []Route {
 		return strings.Compare(a.Path, b.Path)
 	})
 	return list
+}
+
+// templateOf is the widest path of the documents and notes a path belongs to:
+// "/orgs/acme/users" is "/orgs/{id}/users". Two versions of an API stay apart.
+func templateOf(k routeKey, templates map[routeKey]bool) string {
+	best, most := k.path, strings.Count(k.path, "{id}")
+	for t := range templates {
+		n := strings.Count(t.path, "{id}")
+		if t.host == k.host && (n > most || n == most && t.path < best) && pathFits(t.path, k.path, false) && !hidesVersion(t.path, k.path) {
+			best, most = t.path, n
+		}
+	}
+	return best
+}
+
+var apiVersion = regexp.MustCompile(`^v[0-9]+$`)
+
+func hidesVersion(template, path string) bool {
+	parts := strings.Split(path, "/")
+	for i, s := range strings.Split(template, "/") {
+		if s == "{id}" && apiVersion.MatchString(parts[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Route) countAccounts() {
@@ -329,29 +375,33 @@ func (r Route) WithAccounts(n int, unsure bool) Route {
 func FindRoute(routes []Route, host, path string) (Route, bool) {
 	path = routePath(path)
 	out := Route{Host: host, Path: path, Sent: map[string]int{}, who: map[string]bool{}}
-	found := false
-	for _, lastAny := range []bool{false, true} {
+	fits := func(lastAny bool) (some []Route, requested bool) {
 		for _, r := range routes {
-			if (host != "" && r.Host != host) || !pathFits(path, r.Path, lastAny) {
-				continue
+			if (host == "" || r.Host == host) && (pathFits(path, r.Path, lastAny) || pathFits(r.Path, path, false)) {
+				some = append(some, r)
+				requested = requested || len(r.Sent) > 0
 			}
-			found = true
-			for m, n := range r.Sent {
-				out.Sent[m] += n
-			}
-			for w := range r.who {
-				out.who[w] = true
-			}
-			out.Known = append(out.Known, r.Known...)
-			out.LetIn = out.LetIn || r.LetIn
 		}
-		if found {
-			break
+		return some, requested
+	}
+	// "/orgs/{org}" means "/orgs/acme" too when no "/orgs/7" was requested.
+	some, requested := fits(false)
+	if !requested {
+		some, _ = fits(true)
+	}
+	for _, r := range some {
+		for m, n := range r.Sent {
+			out.Sent[m] += n
 		}
+		for w := range r.who {
+			out.who[w] = true
+		}
+		out.Known = append(out.Known, r.Known...)
+		out.LetIn = out.LetIn || r.LetIn
 	}
 	out.countAccounts()
 	out.Known = sortMethods(out.Known)
-	return out, found
+	return out, len(some) > 0
 }
 
 // pathFits compares two paths of routePath. A placeholder of pattern stands for any

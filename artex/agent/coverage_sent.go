@@ -221,6 +221,7 @@ func renderRoutes(routes []traffic.Route, entries []db.CoverageEntry, env dataEn
 		}
 	}
 	var open, unread, noRow []string
+	first := 0
 	for _, r := range routes {
 		if staticPath.MatchString(r.Path) || r.Path == "/" {
 			continue
@@ -237,7 +238,16 @@ func renderRoutes(routes []traffic.Route, entries []db.CoverageEntry, env dataEn
 			_, ok := traffic.FindRoute([]traffic.Route{r}, x.host, x.path)
 			return ok
 		}) {
-			noRow = append(noRow, name(r))
+			if r.Path == "/login" || r.Path == "/logout" {
+				continue
+			}
+			// Pages say less than objects and changes.
+			if strings.Contains(r.Path, "{id}") || slices.ContainsFunc(r.Methods(), traffic.IsWrite) {
+				noRow = slices.Insert(noRow, first, name(r))
+				first++
+			} else {
+				noRow = append(noRow, name(r))
+			}
 		}
 	}
 	open = append(open, unread...)

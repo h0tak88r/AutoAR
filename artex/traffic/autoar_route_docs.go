@@ -32,7 +32,7 @@ func (k knownMethod) routes(requested []*Route) []*Route {
 			return out
 		}
 	}
-	if !k.partial && k.host != "" || strings.Trim(strings.ReplaceAll(k.path, "{id}", ""), "/") == "" {
+	if strings.Trim(strings.ReplaceAll(k.path, "{id}", ""), "/") == "" {
 		return nil
 	}
 	for _, r := range requested {
