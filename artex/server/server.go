@@ -4619,15 +4619,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.TrafficCapture != nil {
-		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		s.stopUnrecorded()
-		s.resumeRecorded()
-		changed = true
-	}
 	if req.ProxyCheckURL != nil {
 		// Read per check, so no rebuild: it only changes what the next check
 		// fetches. The store error is logged, not returned: it is about a
@@ -4669,6 +4660,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true
 	}
+	// After the other fields: one that is refused must not leave the hunts paused.
+	if req.TrafficCapture != nil {
+		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		s.stopUnrecorded()
+		changed = true
+	}
 	if changed {
 		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).
 		s.cfgMu.Lock()
@@ -4679,7 +4679,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 500, err.Error())
 				return
 			}
+		} else {
+			s.invalidateTaskAgents()
 		}
+		s.resumeRecorded() // not before: they would run on with agents that have no proxy
 	}
 	if err := s.m.pg.SetSettingsAtomic(r.Context(), notifications); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

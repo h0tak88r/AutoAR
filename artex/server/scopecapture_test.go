@@ -146,3 +146,49 @@ func TestCaptureStaysAChoiceElsewhere(t *testing.T) {
 		}
 	}
 }
+
+// The agents built while capture was off have no proxy. The hunts go on with new ones
+// only, and stay as they are when the request changes nothing.
+func TestHuntsResumeWithRebuiltAgents(t *testing.T) {
+	g := newGateServer(t)
+	g.s.autoar, g.s.scopeGuard = testAutoARMode(""), &scopeguard.Guard{}
+	g.s.engine.guardProblem = g.s.guardProblem
+	was := g.m.TrafficEnabled()
+	t.Cleanup(func() { _ = g.m.SetTrafficEnabled(was) })
+	if err := g.m.SetTrafficEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	put := func(body string) int {
+		req := signAs(httptest.NewRequest("PUT", "/api/settings", strings.NewReader(body)), "root", "admin", time.Now())
+		rec := httptest.NewRecorder()
+		g.s.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, model := range []bool{true, false} {
+		g.s.cfgMu.Lock()
+		g.s.llmOn, g.s.llmCfg = model, agent.ConfigFrom("openai", "m", "http://127.0.0.1:9", "not-a-key", "")
+		g.s.cfgMu.Unlock()
+		if err := g.m.SetTrafficEnabled(false); err != nil {
+			t.Fatal(err)
+		}
+		task := g.newTask(t, db.TaskCreateOptions{})
+		if err := g.m.ApplyTaskAdmission(task.ID, "created", "running", false, "resume", false); err != nil {
+			t.Fatal(err)
+		}
+		g.s.stopUnrecorded()
+		if code := put(`{"traffic_capture":true,"global_proxy":"gopher://x"}`); code != http.StatusBadRequest || g.m.TrafficEnabled() {
+			t.Errorf("model %v: a refused request: status %d, capture %v", model, code, g.m.TrafficEnabled())
+		}
+		old := g.s.agentsForTask(task)
+		g.s.taskAgentMu.Lock() // the old agents cannot be dropped while it is held
+		done := make(chan int, 1)
+		go func() { done <- put(`{"traffic_capture":true}`) }()
+		time.Sleep(500 * time.Millisecond)
+		early := !task.lifecycleSnapshot().Paused
+		g.s.taskAgentMu.Unlock()
+		if code := <-done; code != http.StatusOK || early || task.lifecycleSnapshot().Paused || g.s.agentsForTask(task) == old {
+			t.Errorf("model %v: status %d, resumed too early %v, still paused %v, old agents %v",
+				model, code, early, task.lifecycleSnapshot().Paused, g.s.agentsForTask(task) == old)
+		}
+	}
+}
