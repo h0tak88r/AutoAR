@@ -61,7 +61,7 @@ func New() *Gateway {
 		wholeBody:   5 * time.Minute,
 		idle:        2 * time.Minute,
 		keepAlive:   10 * time.Second,
-		waitOut:     pauseTransient,
+		waitOut:     2 * time.Minute, // covers a per-minute rate limit
 		now:         time.Now,
 		paused:      map[string]pause{},
 		dropped:     map[string]stringSet{},
