@@ -10,7 +10,7 @@ import (
 // task's model.
 func (d *DB) EnsureDreamerAgent() error {
 	_, err := d.Exec(`INSERT INTO agents(key,name,description,role,builtin,enabled)
-VALUES ('dreamer','Brainstormer','Reviews a running task in the background and suggests what was missed.','dreamer',true,true)
+VALUES ('dreamer','Brainstormer','Reviews a running task in the background and suggests what was missed.','planner',true,true)
 ON CONFLICT (key) DO NOTHING`)
 	return err
 }

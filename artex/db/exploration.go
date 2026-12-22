@@ -451,6 +451,12 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // expires. A crashed server never ran its deferred cell cleanup, so release
 // unfinished cells of exactly the reclaimed intents in the same statement.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
+	return s.ResetSilentIntents(IntentClaimTTL)
+}
+
+// ResetSilentIntents is ResetRunningIntents for claims without a heartbeat in
+// the last silence. Below IntentClaimHeartbeatInterval it takes over live claims.
+func (s *ExplorationStore) ResetSilentIntents(silence time.Duration) (int64, error) {
 	var n int64
 	err := s.db.QueryRow(`WITH reclaimed AS (
     UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
@@ -462,7 +468,7 @@ func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
     WHERE task_id=(SELECT id FROM tasks WHERE exploration_id=$1)
       AND state='running' AND intent_id IN (SELECT id FROM reclaimed)
 )
-SELECT count(*) FROM reclaimed`, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
+SELECT count(*) FROM reclaimed`, s.expID, silence.Seconds()).Scan(&n)
 	return n, err
 }
 

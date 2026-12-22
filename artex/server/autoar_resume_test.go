@@ -102,14 +102,15 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 	}
 	intent := insertNode(t, m, runningID, "intent", "running", "")
 
+	// Claimed a moment before the crash: the claim itself has not expired.
+	if _, err := m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now(), unclaim_token='dead' WHERE id=$1`, intent); err != nil {
+		t.Fatal(err)
+	}
+
 	s, stop := boot()
 	defer stop()
 	if s.engine.Started(running.ID) {
 		t.Fatal("the task started before the delay")
-	}
-	var state string
-	if err := m.pg.QueryRow(`SELECT state FROM exploration_nodes WHERE id=$1`, intent).Scan(&state); err != nil || state != "open" {
-		t.Fatalf("intent of the dead process is %q (%v), want open", state, err)
 	}
 	task, _ := m.Task(pausedInWait.ID)
 	if _, err := s.applyTaskControl(task, "pause"); err != nil {
@@ -117,6 +118,10 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 	}
 	if !waitStarted(s, running.ID, 5*time.Second) {
 		t.Fatal("the running task did not resume")
+	}
+	var state string
+	if err := m.pg.QueryRow(`SELECT state FROM exploration_nodes WHERE id=$1`, intent).Scan(&state); err != nil || state != "open" {
+		t.Fatalf("intent of the dead process is %q (%v), want open", state, err)
 	}
 	s.resumeWG.Wait()
 	for name, id := range map[string]string{"paused before the restart": paused.ID, "paused while it waited": pausedInWait.ID} {
@@ -137,8 +142,8 @@ func TestRestartLoopPausesTheTask(t *testing.T) {
 		s.resumeWG.Wait()
 		got, _ := m.Task(task.ID)
 		state := got.lifecycleSnapshot()
-		if s.engine.Started(task.ID) == state.Paused {
-			t.Fatalf("started=%v paused=%v", s.engine.Started(task.ID), state.Paused)
+		if s.engine.IsPaused(task.ID) != state.Paused || (!state.Paused && !s.engine.Started(task.ID)) {
+			t.Fatalf("started=%v enginePaused=%v paused=%v", s.engine.Started(task.ID), s.engine.IsPaused(task.ID), state.Paused)
 		}
 		return state
 	}
@@ -152,7 +157,7 @@ func TestRestartLoopPausesTheTask(t *testing.T) {
 		func() { insertNode(t, m, id, "fact", "confirmed", "") },
 		func() { insertNode(t, m, id, "intent", "done", "now()") },
 		func() {
-			if _, err := m.pg.AddFinding(0, id, "resume", "x", "low", "s", "p", "worker", nil); err != nil {
+			if _, err := m.pg.AddFinding(id, 0, "resume", "x", "low", "s", "p", "worker", nil); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -240,5 +245,53 @@ func TestStartedByIsStored(t *testing.T) {
 	m.LoadExisting()
 	if loaded, _ := m.Task(task.ID); loaded == nil || loaded.StartedBy != "alice" || loaded.StartedByRole != "admin" {
 		t.Fatalf("after a restart: %+v", loaded)
+	}
+}
+
+// The dreamer runs on the profile bound to its agent, else on the task's.
+func TestDreamerUsesItsAgentsProfile(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	for range 2 { // every start runs it
+		if err := m.pg.EnsureDreamerAgent(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM agents WHERE key='dreamer'`) })
+	var own, bound int64
+	for name, id := range map[string]*int64{"task": &own, "dreamer": &bound} {
+		if err := m.pg.QueryRow(`INSERT INTO llm_profiles(name,format,model) VALUES ($1,'openai','m') RETURNING id`, "dreamer-test-"+name).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, *id) })
+	}
+	task, err := m.CreateTaskWithOptions("dreamer", "goal", db.TaskCreateOptions{LLMProfileIDs: []int64{own}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
+	if _, err := m.pg.Exec(`UPDATE tasks SET status='running' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	profile := func() int64 {
+		t.Helper()
+		got, _, err := m.pg.DreamerModel(context.Background(), id)
+		if err != nil || got == nil {
+			t.Fatalf("no profile: %v", err)
+		}
+		return got.ID
+	}
+	if got := profile(); got != own {
+		t.Fatalf("unbound: profile %d, want the task's %d", got, own)
+	}
+	if err := m.pg.SetAgentLLMProfile("dreamer", &bound); err != nil {
+		t.Fatal(err)
+	}
+	if got := profile(); got != bound {
+		t.Fatalf("bound: profile %d, want %d", got, bound)
 	}
 }

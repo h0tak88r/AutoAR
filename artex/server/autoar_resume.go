@@ -31,6 +31,7 @@ func (s *Server) resumeTasksLater(tasks []*Task) {
 	for _, t := range tasks {
 		s.pendingResume.Store(t.ID, true)
 	}
+	boot := time.Now()
 	s.resumeWG.Add(1)
 	go func() {
 		defer s.resumeWG.Done()
@@ -42,13 +43,14 @@ func (s *Server) resumeTasksLater(tasks []*Task) {
 			case <-time.After(wait):
 			}
 			wait = autoResumeSpread
-			s.autoResume(t)
+			s.autoResume(t, boot)
 		}
 	}()
 }
 
 // autoResume starts one task unless something else happened to it meanwhile.
-func (s *Server) autoResume(t *Task) {
+// boot is when this server started.
+func (s *Server) autoResume(t *Task, boot time.Time) {
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
 	// Gone when a resume, a rerun or the queue started the task already.
@@ -75,6 +77,14 @@ func (s *Server) autoResume(t *Task) {
 			go s.reconcileConcurrency()
 			return
 		}
+	}
+	// A live worker beats every IntentClaimHeartbeatInterval, less than the delay.
+	// A claim silent since the start belongs to the stopped server, so its
+	// intent need not wait for the claim to expire.
+	if n, err := t.Store.ResetSilentIntents(time.Since(boot)); err != nil {
+		log.Printf("[autoar] task %s: reopen the intents of the stopped server: %v", t.ID, err)
+	} else if n > 0 {
+		log.Printf("[autoar] task %s: %d intent(s) of the stopped server are open again", t.ID, n)
 	}
 	mode := s.resumeAdmissionMode(t)
 	if mode != "bootstrap" && !hasWork(t) {
