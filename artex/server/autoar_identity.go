@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/mcphttp"
 )
@@ -52,7 +51,8 @@ type autoarMode struct {
 	planLimits sync.Map // task id -> the limit on planning calls its last note named
 	// callbackHost is the public host of the callback addresses (autoar_callbacks.go).
 	callbackHost atomic.Pointer[string]
-	reports      reportTries // the report writer's refused and repeated runs (autoar_report.go)
+	// callbackAttrs keeps what an agent created a callback address for, by address id.
+	callbackAttrs sync.Map
 }
 
 // AutoARFromEnv reads AutoAR mode from the environment. The option does nothing
@@ -82,8 +82,6 @@ func (a *autoarMode) start(s *Server) {
 	if a == nil {
 		return
 	}
-	agent.SetHuntingRules(true)
-	intercept.SetHuntLeases(true)
 	mcphttp.SetTrustedOrigin(a.origin)
 	if s.ctx != nil { // tests start a bare Server
 		go reapOrphans(s.ctx) // agent commands run as children of this process

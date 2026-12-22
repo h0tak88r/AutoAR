@@ -54,6 +54,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { useAnsweredModel } from "@/hooks/use-answered-model";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
@@ -63,6 +65,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
+import { isAdmin } from "@/lib/roles";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -512,6 +515,7 @@ function ChatView({
   const turboOn = conv.turbo ?? true;
   const [turboBusy, setTurboBusy] = React.useState(false);
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const answeredModel = useAnsweredModel(`conv-${conv.id}`);
 
   async function toggleTurbo(next: boolean) {
     if (turboBusy) return;
@@ -776,6 +780,15 @@ function ChatView({
         )}
         {agent?.description && (
           <span className="text-muted-foreground min-w-0 truncate text-xs">{agent.description}</span>
+        )}
+        {answeredModel && (
+          <Badge
+            variant="outline"
+            className="max-w-52 shrink-0 font-mono font-normal"
+            title={t("Answered by {model}", { model: answeredModel })}
+          >
+            <span className="truncate">{answeredModel}</span>
+          </Badge>
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
@@ -1141,13 +1154,18 @@ export default function ChatPage() {
       .catch(() => {
         /* Agent metadata is optional for rendering an existing conversation. */
       });
+  }, []);
+  // Only an admin may read the profiles.
+  const admin = isAdmin(useCurrentUser().role);
+  React.useEffect(() => {
+    if (!admin) return;
     api
       .llmProfiles()
       .then((items) => dispatch({ type: "catalogChanged", patch: { profiles: items } }))
       .catch(() => {
         /* The conversation remains usable without profile labels. */
       });
-  }, []);
+  }, [admin]);
 
   // One list poll supplies runtime state for all sidebar rows, including the
   // unselected ones. Await completion so slow requests do not overlap.

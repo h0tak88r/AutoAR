@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,20 +13,12 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// In AutoAR mode nobody watches a hunt, so it has to end or pause by itself and
-// say why. Upstream leaves it "running" when the planner has no more ideas or no
-// model answers, plans for ever when the planner never stops, and parks a check
-// that loops until a person looks at it.
+// Nobody watches a hunt, so AutoAR gives it one hard ceiling, and it waits by itself
+// while no model answers. Everything else about its end is upstream's.
 const (
-	huntMaxChecks  = 1000           // checks of one run; days of work for several workers
-	huntIdleChecks = 40             // finished checks in a row without anything new
-	huntOutageMax  = 24 * time.Hour // without a model, or waiting for something
-	huntPlanRetry  = 30 * time.Minute
-
-	// Empty planning rounds in a row that end a hunt with something open, and the
-	// wait between those after the first db.MaxPlanningFailures.
-	huntSilentRounds = 6
-	huntSilentRetry  = 5 * time.Minute
+	huntMaxChecks = 1000           // checks of one run; days of work for several workers
+	huntOutageMax = 24 * time.Hour // without a model
+	huntPlanRetry = 30 * time.Minute
 
 	// planStalled starts the reason of a planning round that added nothing (agent.PlanningNoProgressError).
 	planStalled = "planning made no dispatchable progress: "
@@ -147,109 +138,36 @@ func (e *Engine) pauseHunt(t *Task, reason string) {
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason})
 }
 
-// finishHunt ends the hunt and stops what still runs in it.
-func (e *Engine) finishHunt(t *Task, reason string) {
-	won, err := e.m.SetTaskStatusGuarded(t.ID, "done", "")
-	if err != nil || !won {
-		log.Printf("[autoar] task %s: finish: won=%v err=%v", t.ID, won, err)
-		return
-	}
-	e.cancelExec(t.ID, agent.AbortGoalMet)
-	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason, Metadata: db.EndNote})
-}
-
-// huntOver ends a hunt that ran into a limit. It is asked before every planning round.
+// huntOver settles a hunt that used up its checks. It is asked before every planning round.
 func (e *Engine) huntOver(ctx context.Context, t *Task) bool {
-	run, err := t.Store.HuntRun(ctx)
+	n, err := t.Store.ChecksOfRun(ctx)
 	if err != nil {
-		log.Printf("[autoar] task %s: read the progress: %v", t.ID, err)
+		log.Printf("[autoar] task %s: count the checks: %v", t.ID, err)
 		return false
 	}
-	switch {
-	case run.Idle >= huntIdleChecks:
-		e.finishHunt(t, fmt.Sprintf("Finished: the last %d checks brought nothing new. Add a goal or a hint to go on in another direction.", run.Idle))
-	case run.Checks >= huntMaxChecks:
-		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Metadata: db.EndNote,
-			Summary: fmt.Sprintf("Stopped after %d checks, the most one run of a hunt makes. Resume it for another %d.", run.Checks, huntMaxChecks)})
-		e.settleTask(ctx, t, false)
-	default:
+	if n < huntMaxChecks {
 		return false
 	}
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Metadata: db.EndNote,
+		Summary: fmt.Sprintf("Stopped after %d checks, the most one run of a hunt makes. Resume it for another %d.", n, huntMaxChecks)})
+	e.settleTask(ctx, t, false)
 	return true
 }
 
-// huntStuck looks at how the last planning round ended. Upstream gives up after
-// a few failed rounds and leaves the hunt running with nothing to do.
+// huntStuck keeps planning alive while no model answers. Upstream gives up after a
+// few failed rounds and waits for a person; a round that only added nothing
+// (planStalled) still does.
 func (e *Engine) huntStuck(ctx context.Context, t *Task) {
 	p, err := t.Store.PlanningProgress(ctx)
-	if err != nil || e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
+	if err != nil || p.State != "needs_attention" || strings.HasPrefix(p.Reason, planStalled) ||
+		e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
 		return
 	}
-	waiting := func() int {
-		n, err := t.Store.OpenPersonWork(ctx)
-		if err != nil {
-			log.Printf("[autoar] task %s: what waits for a person: %v", t.ID, err)
-		}
-		return n
-	}
-	if p.State == "waiting" {
-		if at, err := t.Store.LastCheckChange(ctx); err == nil && time.Since(at) > huntOutageMax {
-			e.pauseHunt(t, "Paused: the hunt has waited 24 hours without a new check. "+huntError(fmt.Errorf("It waits for: %s", p.Reason)))
-		}
+	if time.Duration(p.Failures-db.MaxPlanningFailures)*huntPlanRetry >= huntOutageMax {
+		e.pauseHunt(t, "Paused: planning has failed for 24 hours. Last error: "+huntError(errors.New(p.Reason))+" Resume the hunt when the models work again.")
 		return
 	}
-	if p.State != "needs_attention" {
-		return
-	}
-	stalled, over := strings.HasPrefix(p.Reason, planStalled), strings.HasPrefix(p.Reason, agent.PlanningNothingLeft)
-	silent := stalled && strings.Contains(p.Reason, "terminal=completed") && !strings.Contains(p.Reason, "provider refused the request")
-	if silent || over {
-		// Something came in after the round read the hunt: it goes on with that.
-		now, err := t.Store.PlanningSnapshot(ctx)
-		if err != nil || e.isSettling(t.ID) {
-			return
-		}
-		if now.Fingerprint != p.Fingerprint {
-			t.Notify()
-			return
-		}
-	}
-	switch {
-	case stalled && strings.Contains(p.Reason, "provider refused the request"):
-		e.pauseHunt(t, "Paused: the planning model declined to work on this hunt. Reword the goal, or choose another planner model in Settings, then resume.")
-	case silent || over:
-		if nodes, err := t.Store.Stats(); err == nil && nodes["intent"] == 0 {
-			e.pauseHunt(t, "Paused: the planning model gave no usable answer three times, so no check was made. Look at the planner model in Settings, then resume.")
-			return
-		}
-		if n := waiting(); n > 0 {
-			e.pauseHunt(t, fmt.Sprintf("Paused: everything else is done, and %d checks or approvals wait for you.", n))
-			return
-		}
-		if over {
-			e.finishHunt(t, "Finished: nothing useful is left to test. "+huntError(errors.New(strings.TrimPrefix(p.Reason, agent.PlanningNothingLeft)))+" Goals that are still open were not reached.")
-			return
-		}
-		// A planner that only stays silent has not said that it is done.
-		leads, err := t.Store.OpenLeads(ctx)
-		if len(leads) > 0 && p.Failures < huntSilentRounds {
-			if err := t.Store.RetryPlanningAt(ctx, time.Now().Add(huntSilentRetry)); err != nil {
-				log.Printf("[autoar] task %s: plan the next planning round: %v", t.ID, err)
-			}
-			return
-		}
-		note := "Finished: the planner has no more checks to add. Goals that are still open were not reached."
-		if err == nil && len(leads) > 0 {
-			note += " Never planned: " + huntError(errors.New(strings.Join(leads, "; ")))
-		}
-		e.finishHunt(t, note)
-	case stalled && p.Failures >= db.MaxPlanningFailures:
-		e.pauseHunt(t, "Paused: planning was cut off "+strconv.Itoa(p.Failures)+" times without a new check. Look at the planner model in Settings, then resume.")
-	case time.Duration(p.Failures-db.MaxPlanningFailures)*huntPlanRetry >= huntOutageMax:
-		e.pauseHunt(t, "Paused: planning has failed for 24 hours. Last error: "+huntError(fmt.Errorf("%s", p.Reason))+" Resume the hunt when the models work again.")
-	default:
-		if err := t.Store.RetryPlanningAt(ctx, time.Now().Add(huntPlanRetry)); err != nil {
-			log.Printf("[autoar] task %s: plan the next planning round: %v", t.ID, err)
-		}
+	if err := t.Store.RetryPlanningAt(ctx, time.Now().Add(huntPlanRetry)); err != nil {
+		log.Printf("[autoar] task %s: plan the next planning round: %v", t.ID, err)
 	}
 }

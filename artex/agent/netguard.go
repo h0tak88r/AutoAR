@@ -3,11 +3,16 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -23,6 +28,10 @@ type NetworkGuard struct {
 	// input and the output of the tool: a host that did not answer is news only to the
 	// worker whose command names it, not to the others of the hunt.
 	Refused func(ctx context.Context, since time.Time, call string) string
+	// Send is asked before a request of RawHTTP or RaceHTTP goes out, one of total that its
+	// call sends without a pause (wireguard.go). It puts on h what the program demands and
+	// waits for the hunt's rate. An error means: send nothing.
+	Send func(ctx context.Context, method, url string, h http.Header, body []byte, total int) error
 }
 
 var networkGuard atomic.Pointer[NetworkGuard]
@@ -67,16 +76,25 @@ func noteRefusals(ctx context.Context, start time.Time, in json.RawMessage, res 
 	return res
 }
 
-// networkGuardBlock tells an agent what a refusal of the scope guard looks like.
+// networkGuardBlock tells an agent about the network its commands are in.
 func networkGuardBlock() string {
 	if !NetworkGuarded() {
 		return ""
 	}
-	return `[Scope guard: on. Set by the operator, not a target fact.]
-Every connection and every DNS lookup of your commands is checked against the scope of this hunt, whatever program makes it and however it connects. A host out of scope is refused before anything is sent to it. You see an HTTP 403 with the header X-Artex-Refused, a failed TLS handshake, a closed connection or a refused DNS answer, and the result of your command names the host.
-A refusal is final. Do not repeat the request, do not look for another way to the host, and do not report the refusal as behavior of the target. Go on with what is in scope.
-Deleting is checked too: while traffic is recorded, a request that deletes (DELETE, a method override, a path such as /delete) passes only for what this hunt created itself on that host or what is known to belong to one of its test accounts. Read it with its owner's session first, or create one, then delete that id. A change of something that an answer shows to be a stranger's is refused as well. Hold yourself to the same rule where no check can see it: a change of state that removes data, a WebSocket message, a request of another tool.
-A 429 with the header X-Artex-Refused comes from the rate limit of this hunt, not from the target: lower the rate and the number of threads of your tool.
-A program that connects by itself, without the proxy of the environment, is always connected to the guard first. A plain "connected" is therefore no proof of an open port: wait for data from the server, or use nmap or curl.
-`
+	var b strings.Builder
+	b.WriteString(`[Network: a scope guard is on. Operator setting, not a target fact.]
+Commands and tools reach the hosts in scope only. For any other host you get an HTTP 403 with the header X-Artex-Refused, a failed TLS handshake, a closed connection or a refused DNS answer, and the result of the command names the host. That is the guard's answer, not the target's, and it is final.
+A request that deletes something passes only for what this task created or what is known to belong to its test accounts: read it with its owner's session first.
+The guard answers every connection first, so a plain "connected" does not prove an open port: use nmap or curl, or wait for data.
+`)
+	if p := egress.CurrentProfile(); p.RPS > 0 {
+		fmt.Fprintf(&b, "At most %s requests a second go to one host. A 429 with the header X-Artex-Refused is this limit, not the target: use fewer threads and a lower rate.",
+			strconv.FormatFloat(p.RPS, 'f', -1, 64))
+		if p.Burst > 1 {
+			fmt.Fprintf(&b, " Up to %d requests leave at the same moment when nothing was sent to the host for %s seconds.",
+				min(p.Burst, 10), strconv.FormatFloat(float64(p.Burst)/p.RPS, 'f', -1, 64))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }

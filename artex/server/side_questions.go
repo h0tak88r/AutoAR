@@ -234,7 +234,7 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return p, false
 	}
 	pt, err := s.m.pg.GetTask(id)
@@ -243,7 +243,7 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 		return p, false
 	}
 	if pt == nil || s.engine.IsDeleting(t.ID) {
-		writeErr(w, 409, "hunt is archived or being deleted")
+		writeErr(w, 409, "task is archived or being deleted")
 		return p, false
 	}
 	p.TaskID, p.ExplorationID = id, t.ExpID
@@ -356,7 +356,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 	s.side.commands.Lock()
 	defer s.side.commands.Unlock()
 	if p.TaskID > 0 && s.engine.IsDeleting(strconv.FormatInt(p.TaskID, 10)) {
-		writeErr(w, 409, "hunt is being archived or deleted")
+		writeErr(w, 409, "task is being archived or deleted")
 		return
 	}
 	if existing, err := s.m.pg.ExistingSideRequest(r.Context(), key, in.ClientID); err != nil {

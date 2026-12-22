@@ -40,7 +40,7 @@ func (e *Engine) coverageFrontierOpen(t *Task) (bool, error) {
 func (s *Server) taskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	as := s.m.Assets()
@@ -78,7 +78,7 @@ type waiveCoverageFrontierReq struct {
 func (s *Server) waiveTaskCoverageFrontier(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	as := s.m.Assets()

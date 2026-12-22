@@ -2,10 +2,9 @@ package db
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"fmt"
-	"log"
-	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -140,145 +139,75 @@ WHERE paused AND pause_reason<>'' AND deleted_at IS NULL AND archived_at IS NULL
 	return out, paused.Err()
 }
 
-// LeakedSecret is a key, token or password a target leaked.
+// LeakedSecret is a credential of a target that an agent wrote on an asset: an
+// entry of the "auth" list of insert_assets.
 type LeakedSecret struct {
-	ID       int64  `json:"id"`
 	TaskID   int64  `json:"task_id"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
+	Kind     string `json:"kind"` // the entry's "type", as the agent wrote it
 	Location string `json:"location"`
 	Login    string `json:"login"`
 	Secret   string `json:"secret"`
-	Note     string `json:"note"`
-	Reach    string `json:"reach"`  // one of the Reach values
-	Opened   string `json:"opened"` // what it gave access to
 }
 
-// What is known about the use of a leaked value.
-const (
-	ReachNotTried = "not_tried"
-	ReachOpens    = "opens"
-	ReachRefused  = "refused"
-	ReachPublic   = "public" // a client key that opens only what the page itself shows
+// authLogin and authSecret are the names agents give the two halves of a credential,
+// likeliest first. The tool names only type, username and password.
+var (
+	authLogin  = []string{"username", "user", "login", "email", "account", "key_id", "access_key_id", "client_id"}
+	authSecret = []string{"password", "secret", "token", "value", "key", "api_key", "access_token", "secret_key", "secret_access_key", "client_secret", "private_key", "cookie", "jwt"}
 )
 
-// What RecordLeakedSecret did with a value.
-const (
-	LeakStored  = "stored"
-	LeakUpdated = "updated" // there before, now with what it opens
-	LeakKnown   = "known"
-	LeakPublic  = "public" // not stored
-)
-
-var leakHost = regexp.MustCompile(`(?i)https?://([^/\s"'()<>?#]+)`)
-
-// leakPlace is the host a value was found on, or the place as written.
-func leakPlace(location string) string {
-	if m := leakHost.FindStringSubmatch(location); m != nil {
-		return strings.ToLower(m[1])
-	}
-	return strings.ToLower(strings.TrimSpace(location))
-}
-
-// RecordLeakedSecret stores one, encrypted like the test accounts' passwords. A
-// task keeps one row per value and host. When a later call knows what the value
-// opens, the row gets a new id, so that AutoAR reads it again.
-func (d *DB) RecordLeakedSecret(ctx context.Context, in LeakedSecret) (string, error) {
-	if in.Reach == "" {
-		in.Reach = ReachNotTried
-	}
-	tx, err := d.BeginTx(ctx, nil)
+// LeakedSecrets lists those on the assets that changed after the time after, in
+// microseconds since 1970, and the time to continue from. An asset comes again
+// whenever it is seen again. The passwords of the tasks' own test accounts are left
+// out. more is set when limit was reached.
+func (d *DB) LeakedSecrets(ctx context.Context, after int64, limit int) (out []LeakedSecret, next int64, more bool, err error) {
+	out, next = []LeakedSecret{}, after
+	// The last seconds are left for the next call, as in CoverageUpdates.
+	rows, err := d.QueryContext(ctx, `
+SELECT COALESCE(task_ids[cardinality(task_ids)],0), COALESCE(url,domain,ip,''), array_to_json(auth)::text, (extract(epoch FROM updated_at)*1000000)::bigint
+FROM assets WHERE cardinality(auth)>0 AND updated_at>to_timestamp($1/1000000.0) AND updated_at<now()-interval '5 seconds'
+ORDER BY updated_at, id LIMIT $2`, after, limit)
 	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	// Two workers often read the same script at the same time.
-	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, in.TaskID); err != nil {
-		return "", err
-	}
-	old, err := sameLeak(ctx, tx, in)
-	if err != nil {
-		return "", err
-	}
-	done := LeakStored
-	switch {
-	case old == nil && in.Reach == ReachPublic:
-		return LeakPublic, nil
-	case old != nil && (in.Reach == ReachNotTried || old.Reach == in.Reach || old.Reach == ReachOpens):
-		return LeakKnown, nil
-	case old != nil:
-		done = LeakUpdated
-		in.Kind, in.Name, in.Location, in.Login = old.Kind, old.Name, old.Location, old.Login
-		if in.Note == "" {
-			in.Note = old.Note
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM leaked_secrets WHERE id=$1`, old.ID); err != nil {
-			return "", err
-		}
-	}
-	sealed, err := sealSecret(colLeaked, in.Secret)
-	if err != nil {
-		return "", err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO leaked_secrets(task_id,kind,name,location,login,secret,note,reach,opened) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		in.TaskID, in.Kind, in.Name, in.Location, in.Login, sealed, in.Note, in.Reach, in.Opened); err != nil {
-		return "", err
-	}
-	return done, tx.Commit()
-}
-
-// sameLeak is the row of the task with the same value from the same host. The
-// values are encrypted, so they are compared here.
-func sameLeak(ctx context.Context, tx *sql.Tx, in LeakedSecret) (*LeakedSecret, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,name,location,login,secret,note,reach,opened FROM leaked_secrets WHERE task_id=$1 ORDER BY id`, in.TaskID)
-	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	defer rows.Close()
+	n := 0
 	for rows.Next() {
 		var l LeakedSecret
-		if err := rows.Scan(&l.ID, &l.Kind, &l.Name, &l.Location, &l.Login, &l.Secret, &l.Note, &l.Reach, &l.Opened); err != nil {
-			return nil, err
+		var raw string
+		if err := rows.Scan(&l.TaskID, &l.Location, &raw, &next); err != nil {
+			return nil, 0, false, err
 		}
-		if l.Secret, err = openSecret(colLeaked, l.Secret); err != nil {
-			return nil, err
+		n++
+		var auth []map[string]any
+		if err := json.Unmarshal([]byte(raw), &auth); err != nil {
+			continue // not a list of objects
 		}
-		if l.Secret == in.Secret && leakPlace(l.Location) == leakPlace(in.Location) {
-			return &l, nil
+		for _, a := range auth {
+			l.Kind, l.Login, l.Secret = authField(a, "type"), authField(a, authLogin...), authField(a, authSecret...)
+			if l.Secret != "" {
+				out = append(out, l)
+			}
 		}
 	}
-	return nil, rows.Err()
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return out, next, n == limit, err
+	}
+	own, err := d.TaskSecrets(ctx)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	out = slices.DeleteFunc(out, func(l LeakedSecret) bool {
+		return slices.ContainsFunc(own, func(s TaskSecret) bool { return s.Password == l.Secret })
+	})
+	return out, next, n == limit, nil
 }
 
-// LeakedSecrets returns those after the one with id after, and the id to
-// continue from, like CoverageUpdates: only the ones older than age. A value that
-// cannot be decrypted is left out, or it would hold up all later ones.
-func (d *DB) LeakedSecrets(ctx context.Context, after int64, age time.Duration, limit int) ([]LeakedSecret, int64, error) {
-	var last int64
-	if err := d.QueryRowContext(ctx, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM leaked_secrets_id_seq`).Scan(&last); err != nil {
-		return nil, 0, err
-	}
-	if after > last || after < 0 {
-		after = 0
-	}
-	rows, err := d.QueryContext(ctx, `SELECT id,task_id,kind,name,location,login,secret,note,reach,opened FROM leaked_secrets
-WHERE id>$1 AND created_at <= now()-make_interval(secs => $2) ORDER BY id LIMIT $3`, after, age.Seconds(), limit)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	out := []LeakedSecret{}
-	for rows.Next() {
-		var l LeakedSecret
-		if err := rows.Scan(&l.ID, &l.TaskID, &l.Kind, &l.Name, &l.Location, &l.Login, &l.Secret, &l.Note, &l.Reach, &l.Opened); err != nil {
-			return nil, 0, err
+func authField(a map[string]any, names ...string) string {
+	for _, n := range names {
+		if v, ok := a[n].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
-		after = l.ID
-		if l.Secret, err = openSecret(colLeaked, l.Secret); err != nil {
-			log.Printf("[autoar] leaked secret %d of task %d stays here: %v", l.ID, l.TaskID, err)
-			continue
-		}
-		out = append(out, l)
 	}
-	return out, after, rows.Err()
+	return ""
 }

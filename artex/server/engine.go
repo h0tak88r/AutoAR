@@ -99,6 +99,7 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 type Engine struct {
 	statefulGuardOnce sync.Once
 	statefulGuard     *intercept.StatefulTargetGuard
+	guardProblem      func() string // Server.guardProblem; nil: no guard
 	sandboxClient     SandboxClient
 	sandboxMode       string
 	sandboxDataDir    string
@@ -163,6 +164,8 @@ type Engine struct {
 	stamped      sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
 	inflight     sync.Map // taskID -> *int64, count of in-flight planner.Plan + worker.Execute (for drain)
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
+	outages      sync.Map // taskID -> *huntOutage, AutoAR mode only (autoar_end.go)
+	unattended   bool     // AutoAR mode: a hunt ends or pauses by itself (autoar_end.go)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
 
 	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
@@ -480,6 +483,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.outages.Delete(taskID)
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
 	e.timeoutMu.Delete(taskID)
@@ -1078,6 +1082,14 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if problem := e.scopeProblem(); problem != "" {
+		log.Printf("[scope] refusing to start task %s: %s", t.ID, problem)
+		// A task that is paused already needs no second reason: opening its page comes here too.
+		if _, was := e.paused.Swap(t.ID, true); !was && t.Store != nil {
+			_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: "Not started: " + problem})
+		}
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
@@ -1105,7 +1117,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
 		})
 	}
-	workers := e.m.Workers()
+	workers := e.m.taskWorkers(t)
 	e.deleteMu.RLock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.RUnlock()
@@ -1222,6 +1234,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	armRecovery := func() {
 		recovery.Stop()
 		recoveryC = nil
+		if e.unattended {
+			e.huntStuck(ctx, t)
+		}
 		if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
 			return
 		}
@@ -1307,6 +1322,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				}
 			}
 			return // the goalless branch never enters planner.Plan
+		}
+		if e.unattended && e.huntOver(ctx, t) {
+			return
 		}
 		// Run budget (off by default): no worker affordable any more → the forced
 		// wrap-up (once) instead of a normal round.
@@ -1552,6 +1570,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 				return
 			}
 			continue // task timeout settlement in progress: claim no new intents (running ones settle themselves; the coordinator waits for them to drain)
+		}
+		if e.modelHeld(t.ID) {
+			if sleepCtx(ctx, 1000*time.Millisecond) {
+				return
+			}
+			continue // no model answers: try again later (autoar_end.go)
 		}
 		if e.budgetBlocksClaim(t.ID) {
 			if sleepCtx(ctx, 1000*time.Millisecond) {
@@ -2000,6 +2024,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	if err != nil {
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
+	}
+	if e.unattended && !hasChatMessage {
+		if !retryableWorkerModelError(reason, err) {
+			e.modelAnswered(t.ID)
+		} else if e.holdForModel(t, intent.ID, token, err) {
+			e.touch(t.ID)
+			return true
+		}
 	}
 	// Terminal routing: errors are blocked; interrupted or incomplete work is
 	// exhausted; only a normal completion that persisted output is done.

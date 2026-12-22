@@ -302,7 +302,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	}
 	taskID := r.PathValue("taskID")
 	if taskID == "" {
-		writeErr(w, 400, "bad hunt id")
+		writeErr(w, 400, "bad task id")
 		return
 	}
 	q := r.URL.Query()
@@ -589,11 +589,11 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskPinScope(w http.ResponseWriter, r *http.Request) (db.TargetScopeRef, bool) {
 	id, ok := pathInt(r, "id")
 	if !ok || id <= 0 {
-		writeErr(w, 400, "bad hunt id")
+		writeErr(w, 400, "bad task id")
 		return db.TargetScopeRef{}, false
 	}
 	if _, ok := s.m.Task(strconv.FormatInt(id, 10)); !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return db.TargetScopeRef{}, false
 	}
 	return db.TargetScopeRef{TaskID: id}, true

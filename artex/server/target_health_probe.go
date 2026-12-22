@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +97,10 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 	// every Check instead of reusing a startup snapshot.
 	info := taskSandboxRunInfo(s.m.pg, s.m.dir, taskID)
 	pctx := agent.WithSandboxRunInfo(ctx, info)
+	if agent.NetworkGuarded() {
+		id, _ := strconv.ParseInt(taskID, 10, 64)
+		pctx = agent.WithRunInfo(pctx, agent.RunInfo{TaskID: id})
+	}
 	pol := agent.SandboxEgressPolicy(pctx)
 	if pol == nil {
 		return false
@@ -137,7 +142,7 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 		dctx = intercept.WithTargetScope(dctx, scope)
 		return gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
 	}
-	return probeTargetLivenessWithDial(ctx, ev.Host, scheme, dial, waitProbeSpacing)
+	return probeTargetLivenessWithDial(intercept.WithTargetScope(ctx, scope), ev.Host, scheme, dial, waitProbeSpacing)
 }
 
 // probeTargetGateAllowed applies the task's Target Gate (when enabled) to the
@@ -295,7 +300,13 @@ func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivene
 		c = tc
 	}
 	hostHeader := net.JoinHostPort(host, strconv.Itoa(port))
-	if _, err := io.WriteString(c, "HEAD / HTTP/1.0\r\nHost: "+hostHeader+"\r\nConnection: close\r\n\r\n"); err != nil {
+	var own strings.Builder // what the program demands of every request
+	h := http.Header{}
+	task, _ := intercept.TargetScopeFromContext(ctx)
+	if err := errors.Join(intercept.Identify(ctx, task.TaskID, 0, h), h.Write(&own)); err != nil {
+		return 0
+	}
+	if _, err := io.WriteString(c, "HEAD / HTTP/1.0\r\nHost: "+hostHeader+"\r\n"+own.String()+"Connection: close\r\n\r\n"); err != nil {
 		return 0
 	}
 	line, err := bufio.NewReader(io.LimitReader(c, maxProbeStatusLineBytes)).ReadString('\n')

@@ -107,7 +107,7 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 		}
 	}
 	if term.Err != nil {
-		fmt.Fprintf(&b, "- **Underlying error**: `%s`\n", PlainError(term.Err.Error()))
+		fmt.Fprintf(&b, "- **Underlying error**: `%v`\n", term.Err)
 	}
 	if aborted && strings.TrimSpace(term.Text) != "" {
 		b.WriteString("- **Partial output generated before cancellation**:\n\n")

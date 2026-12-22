@@ -18,13 +18,6 @@ AND created_at>(SELECT COALESCE(max(created_at),'-infinity') FROM activity WHERE
 	return n, err
 }
 
-// LastCheckChange is when a check of the hunt was last added or finished.
-func (s *ExplorationStore) LastCheckChange(ctx context.Context) (time.Time, error) {
-	var at time.Time
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(max(GREATEST(created_at,completed_at)),now()) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent'`, s.expID).Scan(&at)
-	return at, err
-}
-
 // RetryPlanningAt lets a hunt that gave up planning try again at next.
 func (s *ExplorationStore) RetryPlanningAt(ctx context.Context, next time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE planner_progress SET state='retrying',next_check_at=$2,updated_at=now() WHERE exploration_id=$1 AND state='needs_attention'`, s.expID, next)

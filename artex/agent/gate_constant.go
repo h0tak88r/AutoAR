@@ -20,12 +20,9 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
-// A check of a web hunt sends up to 10 requests to one address, and most get the
-// same answer when there is no bug: that is a result, not a loop. ARTEX counts 5
-// and 8 inputs, which cut such checks off before they had written their result.
 const (
-	gateConstantDefaultN     = 25
-	sweepLoopDefaultOffset   = 15
+	gateConstantDefaultN     = 5
+	sweepLoopDefaultOffset   = 3
 	gateConstantMaxInputsLog = 20
 )
 

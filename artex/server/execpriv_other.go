@@ -32,6 +32,8 @@ func makeRunHome(string, scopeguard.Owner) error { return errExecUnsupported }
 
 func shareBrowserDir(ExecPrivilege, string) error { return nil }
 
+func makeBrowserFiles(ExecPrivilege, scopeguard.Owner) (string, error) { return "", errExecUnsupported }
+
 func shareRestoredTaskDir(p ExecPrivilege, taskDir string) error { return nil }
 
 func shareRestoredSpillDir(p ExecPrivilege, dir string) error { return nil }

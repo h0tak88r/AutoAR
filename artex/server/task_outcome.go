@@ -14,12 +14,12 @@ import (
 func (s *Server) taskOutcome(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeErr(w, 400, "invalid hunt id")
+		writeErr(w, 400, "invalid task id")
 		return
 	}
 	outcome, err := s.m.PG().TaskOutcome(r.Context(), id)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if err != nil {

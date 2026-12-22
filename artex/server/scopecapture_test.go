@@ -20,8 +20,8 @@ func TestNothingRunsWithoutTrafficCapture(t *testing.T) {
 	g.s.engine.guardProblem = g.s.guardProblem
 	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
 	was := g.m.TrafficEnabled()
-	t.Cleanup(func() { _ = g.m.SetTrafficEnabled(was) })
-	if err := g.m.SetTrafficEnabled(true); err != nil {
+	t.Cleanup(func() { _, _ = g.m.SetTrafficEnabled(was) })
+	if _, err := g.m.SetTrafficEnabled(true); err != nil {
 		t.Fatal(err)
 	}
 	do := func(method, path, body string) (int, string) {
@@ -65,7 +65,7 @@ func TestNothingRunsWithoutTrafficCapture(t *testing.T) {
 	if l := done.lifecycleSnapshot(); l.Paused || l.Status != "done" {
 		t.Errorf("a finished hunt changed: %+v", l)
 	}
-	if context.Cause(chat) != agent.AbortCaptureOff {
+	if context.Cause(chat) != abortCaptureOff {
 		t.Errorf("a running chat goes on: %v", context.Cause(chat))
 	}
 	if _, err := g.s.scopePolicy(owner, nil); err == nil || !strings.Contains(err.Error(), "traffic capture is off") {
@@ -154,8 +154,8 @@ func TestHuntsResumeWithRebuiltAgents(t *testing.T) {
 	g.s.autoar, g.s.scopeGuard = testAutoARMode(""), &scopeguard.Guard{}
 	g.s.engine.guardProblem = g.s.guardProblem
 	was := g.m.TrafficEnabled()
-	t.Cleanup(func() { _ = g.m.SetTrafficEnabled(was) })
-	if err := g.m.SetTrafficEnabled(false); err != nil {
+	t.Cleanup(func() { _, _ = g.m.SetTrafficEnabled(was) })
+	if _, err := g.m.SetTrafficEnabled(false); err != nil {
 		t.Fatal(err)
 	}
 	put := func(body string) int {
@@ -168,7 +168,7 @@ func TestHuntsResumeWithRebuiltAgents(t *testing.T) {
 		g.s.cfgMu.Lock()
 		g.s.llmOn, g.s.llmCfg = model, agent.ConfigFrom("openai", "m", "http://127.0.0.1:9", "not-a-key", "")
 		g.s.cfgMu.Unlock()
-		if err := g.m.SetTrafficEnabled(false); err != nil {
+		if _, err := g.m.SetTrafficEnabled(false); err != nil {
 			t.Fatal(err)
 		}
 		task := g.newTask(t, db.TaskCreateOptions{})

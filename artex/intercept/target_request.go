@@ -218,6 +218,9 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	// decision a click takes. A request it does not decide (a merged human-only
 	// ask, or the mode switched off in between) is waited on as usual.
 	turbo := scope.turbo()
+	if i.scopeGuarded() {
+		turbo = nil // the scope guard opens a host only when a person approved it
+	}
 	turboOn := turbo != nil && turbo()
 	if turboOn {
 		for _, w := range waiters {

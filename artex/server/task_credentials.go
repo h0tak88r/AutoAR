@@ -30,12 +30,12 @@ func taskCredentialDTO(c db.TaskCredential) map[string]any {
 func (s *Server) taskCredentialTaskID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return 0, false
 	}
 	id, err := strconv.ParseInt(t.ID, 10, 64)
 	if err != nil || id <= 0 {
-		writeErr(w, 500, "hunt id is not numeric")
+		writeErr(w, 500, "task id is not numeric")
 		return 0, false
 	}
 	return id, true

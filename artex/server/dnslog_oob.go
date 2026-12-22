@@ -66,6 +66,7 @@ func (s *Server) startDNSLogWatcher() {
 				return
 			case <-ticker.C:
 				s.pollDNSLogOnce(serviceCtx)
+				s.pollCallbacks(serviceCtx)
 			}
 		}
 	}()

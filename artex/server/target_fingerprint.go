@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -133,7 +134,10 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	sanitizedURL := cleanRoot.String()
 
 	var sandboxPolicy *sandbox.EgressPolicy
-	if agent.SandboxRequired() {
+	if agent.EgressEnforced() {
+		if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+			reqCtx = agent.WithRunInfo(reqCtx, agent.RunInfo{TaskID: id}) // for the scope guard
+		}
 		if _, ok := agent.SandboxRunInfoFromContext(reqCtx); !ok {
 			if s.m != nil && s.m.pg != nil {
 				info, infoErr := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, t.ID)
@@ -192,9 +196,6 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, sanitizedURL, nil)
 	if err != nil {
-		return nil, 0, err
-	}
-	if err := intercept.IdentifyRequest(req); err != nil {
 		return nil, 0, err
 	}
 	resp, err := client.Do(req)
@@ -477,6 +478,10 @@ func (s *fingerprintUpstreamError) load() (dialErr, verificationErr error) {
 func (t *fingerprintProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	errorState := &fingerprintUpstreamError{}
 	req = req.Clone(context.WithValue(req.Context(), fingerprintUpstreamErrorKey{}, errorState))
+	// What the program demands of every request, also of one after a redirect.
+	if err := intercept.IdentifyRequest(req); err != nil {
+		return nil, err
+	}
 	resp, err := t.Transport.RoundTrip(req)
 	upstreamErr, verificationErr := errorState.load()
 	if verificationErr != nil {

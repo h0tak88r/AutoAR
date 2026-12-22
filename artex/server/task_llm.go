@@ -65,7 +65,7 @@ type taskLLMError struct {
 
 func (e *taskLLMError) Error() string {
 	if e.chainExhausted {
-		return fmt.Sprintf("hunt %s LLM profile chain exhausted: %v", e.taskID, e.cause)
+		return fmt.Sprintf("task %s LLM profile chain exhausted: %v", e.taskID, e.cause)
 	}
 	return e.cause.Error()
 }
@@ -247,7 +247,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	}
 	prov, cfg, id, ok := r.s.globalProviderWithProfile()
 	if !ok {
-		return sel, fmt.Errorf("hunt %s has no available fallback LLM provider: %w", r.taskID, agent.ErrGoalDecompositionNoProvider)
+		return sel, fmt.Errorf("task %s has no available fallback LLM provider: %w", r.taskID, agent.ErrGoalDecompositionNoProvider)
 	}
 	sel.provider, sel.retry = prov, cfg.Retry
 	sel.healthProfileID = healthIDFor(prov, id)
@@ -1012,9 +1012,9 @@ func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *int64) db.
 	if nextID != nil {
 		next = s.llmAuditProfile(*nextID)
 	}
-	summary := fmt.Sprintf("user manually switched the hunt LLM from %s to %s", llmAuditProfileLabel(previous), llmAuditProfileLabel(next))
+	summary := fmt.Sprintf("user manually switched the task LLM from %s to %s", llmAuditProfileLabel(previous), llmAuditProfileLabel(next))
 	metadata, _ := json.Marshal(llmActivityMetadata{LLMTransition: llmTransitionAudit{
-		Mode: "manual", Reason: "user manually switched the hunt LLM", Previous: previous, Next: next,
+		Mode: "manual", Reason: "user manually switched the task LLM", Previous: previous, Next: next,
 	}})
 	return s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "llm_switch", Summary: summary, Detail: summary, Metadata: metadata})
 }

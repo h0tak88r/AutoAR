@@ -38,6 +38,13 @@ func (i *Interceptor) SetNetworkGuarded(f func() bool) {
 	i.mu.Unlock()
 }
 
+func (i *Interceptor) scopeGuarded() bool {
+	i.mu.RLock()
+	f := i.networkGuarded
+	i.mu.RUnlock()
+	return f != nil && f()
+}
+
 // SetGuardLets installs the function that tells what the scope guard lets the commands
 // of a chat reach now.
 func (i *Interceptor) SetGuardLets(f func(conversationID int64) func(host string, port int) bool) {

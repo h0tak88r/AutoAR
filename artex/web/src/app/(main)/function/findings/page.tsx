@@ -1212,11 +1212,9 @@ export default function FindingsPage() {
                                 ? t("{name} (hunt #{id})", { name: group.task_name, id: group.task_id })
                                 : t("Hunt #{id}", { id: group.task_id })}
                           </CardTitle>
-                          {!group.task_name && (
-                            <CardDescription className="truncate" title={group.task_description}>
-                              {group.task_description || t("Source hunt unavailable")}
-                            </CardDescription>
-                          )}
+                          <CardDescription className="truncate" title={group.task_description}>
+                            {group.task_description || t("Source hunt unavailable")}
+                          </CardDescription>
                         </div>
                       </button>
                       <div className="flex flex-wrap items-center gap-2">

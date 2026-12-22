@@ -136,7 +136,7 @@ function SidePanel({
                 <EmptyHeader>
                   <EmptyTitle>{t("Ask a question anytime")}</EmptyTitle>
                   <EmptyDescription>
-                    {t("Answered from the agent's own context while it keeps working.")}
+                    {t("Answered from the current agent's context while the main hunt keeps running.")}
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>

@@ -211,7 +211,7 @@ export function FindingsTable({
 
   return (
     /* Fixed column widths keep expanded content from stretching the table; narrow screens scroll horizontally inside the table only. */
-    <Table className="min-w-[80rem] table-fixed">
+    <Table className="min-w-[68rem] table-fixed">
       <TableHeader>
         <TableRow>
           <TableHead className="w-8">
@@ -379,19 +379,10 @@ export function FindingsTable({
                   <div className="flex items-center gap-1">
                     {retest ? (
                       <Button asChild size="sm" variant="ghost">
-                        {retest.waits_for?.length ? (
-                          <Link
-                            href="/system/intercept"
-                            title={t("Waits for your approval of {what}", { what: retest.waits_for.join(", ") })}
-                          >
-                            {t("Pending approval")}
-                          </Link>
-                        ) : (
-                          <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
-                            <Spinner data-icon="inline-start" />
-                            {t("Retesting")}
-                          </Link>
-                        )}
+                        <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
+                          <Spinner data-icon="inline-start" />
+                          {t("Retesting")}
+                        </Link>
                       </Button>
                     ) : null}
                     {!retest && f.finding_id && !f.inherited ? (

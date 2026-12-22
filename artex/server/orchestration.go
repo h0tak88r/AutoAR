@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -199,7 +198,6 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 	reg["set_constraints"] = wrTool("set_constraints", sc.Description(), sc.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetConstraintsTool)
 	})
-	s.addRetestAccounts(reg)
 	return reg
 }
 
@@ -298,7 +296,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
-				a.Description = "Unnamed hunt"
+				a.Description = "Unnamed task"
 			}
 			if strings.TrimSpace(a.Goal) == "" {
 				return actool.Errorf("goal is required"), nil
@@ -507,19 +505,15 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 // own task may write it, inherited findings stay read-only, and an unknown
 // caller task fails closed.
 func (s *Server) toolUpdateFindingReport() actool.CoreTool {
-	properties := map[string]any{
-		"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
-		"report":           strParam("full report text, Markdown format"),
-		"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
-		"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
-		"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
-	}
-	if s.autoar != nil {
-		maps.Copy(properties, bountyReportProperties())
-	}
 	return wrTool("update_finding_report",
 		"Write/update the [detailed report] of a registered vulnerability (full Markdown text, replaces the old content wholesale). Pass as finding_id the id report_finding returned (the number in \"finding recorded: <id>\"). A report should cover: vulnerability overview, impact and harm, reproduction steps, evidence/PoC, and fix recommendations.",
-		objSchema(properties, "finding_id", "report"),
+		objSchema(map[string]any{
+			"finding_id":       map[string]any{"type": "integer", "description": "target vulnerability id (the id returned by report_finding)"},
+			"report":           strParam("full report text, Markdown format"),
+			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
+			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
+			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
 				EvidenceVersion *int64          `json:"evidence_version"`
@@ -527,17 +521,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
-				bountyReportInput
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
 			if nodeID <= 0 {
 				return actool.Errorf("invalid finding_id"), nil
-			}
-			if own, err := s.reportTarget(ctx, nodeID); err != nil {
-				return actool.Errorf(err.Error()), nil
-			} else if own != nil {
-				nodeID = ptrInt64(own.NodeID)
 			}
 			poe := 0
 			if a.PoELevel != nil {
@@ -567,9 +555,6 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
-			}
-			if s.autoar != nil {
-				return s.saveBountyReport(ctx, finding, nodeID, a.Report, a.EvidenceVersion, a.bountyReportInput, poe, a.EvidenceQuotes)
 			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
@@ -619,9 +604,7 @@ func (s *Server) seedOrchestrationTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		bindings := autoAgents
 		if t.Name() == "bind_finding_traffic" {
-			// Workers too: the planner sends one when the reporter left a finding
-			// without its traffic.
-			bindings = json.RawMessage(`["reporter","worker"]`)
+			bindings = json.RawMessage(`["reporter"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
@@ -632,7 +615,7 @@ func (s *Server) seedOrchestrationTools() {
 			// health visibility is for the executors too, not just the platform agent
 			bindings = json.RawMessage(`["auto","worker","pentest"]`)
 		}
-		if t.Name() == "ask_operator" || t.Name() == "record_leaked_secret" {
+		if t.Name() == "ask_operator" {
 			// operator input requests are an executor concern (captcha/OTP walls)
 			bindings = json.RawMessage(`["worker","pentest"]`)
 		}
@@ -1179,20 +1162,17 @@ func (s *Server) seedWorkerReadToolsUnbind() {
 // still get them — fresh DBs already have them via WorkerTools()/the pentest
 // catalog seed. A user who deliberately unbinds them is not overridden.
 func (s *Server) seedTaskCredentialBindings() {
-	bind := func(flag string, agentKeys ...string) {
-		if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
-			return
-		}
-		for _, agentKey := range agentKeys {
-			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"save_task_credential", "list_task_credentials"}); err != nil {
-				log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
-				return // flag not set; retried on next startup
-			}
-		}
-		_ = s.m.pg.SetSetting(flag, "true")
+	const flag = "task_credential_bindings_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
 	}
-	bind("task_credential_bindings_v1", "worker", "pentest")
-	bind("task_credential_retester_v1", db.FindingRetestAgentKey) // addRetestAccounts
+	for _, agentKey := range []string{"worker", "pentest"} {
+		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"save_task_credential", "list_task_credentials"}); err != nil {
+			log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
+			return // flag not set; retried on next startup
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
 }
 
 // healListTaskCredentialsSchema repairs the list_task_credentials row seeded by

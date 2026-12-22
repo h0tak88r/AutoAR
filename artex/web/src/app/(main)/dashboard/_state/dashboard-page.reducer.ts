@@ -35,9 +35,7 @@ export type DashboardLive = {
 
 /** Slow-poll sources (every 15s): traffic, assets and mostly static system config. */
 export type DashboardSystem = {
-  /** The newest exchanges only; trafficCount is how many there are. */
   traffic: TrafficExchange[];
-  trafficCount: number;
   assetCounts: Record<string, number>;
   agents: Agent[];
   mcpServers: MCPServer[];
@@ -81,7 +79,6 @@ export const initialDashboardPageState: DashboardPageState = {
   },
   system: {
     traffic: [],
-    trafficCount: 0,
     assetCounts: {},
     agents: [],
     mcpServers: [],

@@ -4383,7 +4383,7 @@ export const llmRecords = [
   {
     id: 1,
     ts: T("2026-11-03T02:10:02Z"),
-    model: "deepseek-v4.1-flash",
+    model: "claude-opus-4-8",
     profile_name: "Default",
     session_id: "exp1-worker-i12",
     task_id: "t-001",
@@ -4398,7 +4398,7 @@ export const llmRecords = [
   {
     id: 2,
     ts: T("2026-11-03T02:11:40Z"),
-    model: "claude-opus-5-6",
+    model: "claude-opus-4-8",
     profile_name: "Default",
     session_id: "exp1-planner",
     task_id: "t-001",
@@ -4413,7 +4413,7 @@ export const llmRecords = [
   {
     id: 3,
     ts: T("2026-11-03T02:15:20Z"),
-    model: "deepseek-v4.1-flash",
+    model: "claude-opus-4-8",
     profile_name: "Default",
     session_id: "exp1-worker-i18",
     task_id: "t-001",
@@ -4428,7 +4428,7 @@ export const llmRecords = [
   {
     id: 4,
     ts: T("2026-11-03T02:16:05Z"),
-    model: "deepseek-v4.1-flash",
+    model: "claude-opus-4-8",
     profile_name: "Default",
     session_id: "exp1-worker-i18",
     task_id: "t-001",

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { EngineCredit } from "@/components/engine-credit";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -85,7 +86,7 @@ export default function SystemSettingsPage() {
     mutationFn: (n: number) => api.setSettings({ workers: n }),
     onSuccess: (s) => {
       apply(s);
-      toast.success(t("Saved the concurrent worker agent count (applies to tasks started afterwards)"));
+      toast.success(t("Saved the concurrent worker agent count (applies to hunts started afterwards)"));
     },
     onError: saveFailed,
   });
@@ -343,6 +344,7 @@ export default function SystemSettingsPage() {
       <div>
         <h1 className="text-xl font-semibold tracking-tight">{t("System settings")}</h1>
         <p className="text-muted-foreground text-sm">{t("Global runtime switches")}</p>
+        <EngineCredit className="mt-1" />
       </div>
       {!loaded && settingsQuery.isError && (
         <ReadErrorNotice error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
@@ -365,10 +367,8 @@ export default function SystemSettingsPage() {
                 "When enabled, every agent's HTTP traffic is stored in full through the recording proxy, and agents are injected with the traffic_search / traffic_get tools and proxy configuration (the prompt includes proxy notes).",
               )}
               <br />
-              {rich(
-                t(
-                  "On by default. When off no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
-                ),
+              {t(
+                "Leave it on. While it is off, requests inside TLS cannot be checked against the scope: hunts pause until it is on again, and chats stop.",
               )}
             </CardDescription>
           </CardHeader>
@@ -388,9 +388,7 @@ export default function SystemSettingsPage() {
             </div>
             {loaded && !trafficCapture && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-                {t(
-                  "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
-                )}
+                {t("Traffic capture is off: no hunt, chat or retest runs until it is on again.")}
               </p>
             )}
           </CardContent>
@@ -540,7 +538,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  'When enabled, each task\'s <b>operation constraints</b> (the allow/deny entries maintained under "Operation constraints" in the task overview) are spliced into the corresponding agent\'s system prompt to bound the exploration scope (e.g. "only test the current port", "no brute forcing").',
+                  'When enabled, each hunt\'s <b>operation constraints</b> (the allow/deny entries maintained under "Operation constraints" in the hunt overview) are spliced into the corresponding agent\'s system prompt to bound the exploration scope (e.g. "only test the current port", "no brute forcing").',
                 ),
               )}
               <br />
@@ -590,7 +588,7 @@ export default function SystemSettingsPage() {
               <br />
               {rich(
                 t(
-                  "<b>noa context compaction</b>: the model actively compacts long conversation history (norma v0.4.0). When enabled, the four agent types integrated into the platform (<b>planner / worker / main agent / chat</b>) switch to noa-managed context in place of the built-in compaction, and the pre-compaction originals are archived under the task working directory for later review. Switching takes effect immediately (for runs started afterwards) without rebuilding agents; when disabled, the built-in compaction is restored immediately.",
+                  "<b>noa context compaction</b>: the model actively compacts long conversation history (norma v0.4.0). When enabled, the four agent types integrated into the platform (<b>planner / worker / main agent / chat</b>) switch to noa-managed context in place of the built-in compaction, and the pre-compaction originals are archived under the hunt working directory for later review. Switching takes effect immediately (for runs started afterwards) without rebuilding agents; when disabled, the built-in compaction is restored immediately.",
                 ),
               )}
             </CardDescription>
@@ -901,7 +899,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  "The number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to tasks started afterwards</b>; running tasks are unaffected.",
+                  "The number of worker agents running concurrently per hunt (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to hunts started afterwards</b>; running hunts are unaffected.",
                 ),
               )}
             </CardDescription>
@@ -932,7 +930,7 @@ export default function SystemSettingsPage() {
             </CardTitle>
             <CardDescription>
               {t(
-                "Shared by the main-agent chat inputs on the chat page and task details; takes effect immediately on selection, no saving needed.",
+                "Shared by the main-agent chat inputs on the chat page and hunt details; takes effect immediately on selection, no saving needed.",
               )}
               <br />
               {rich(
@@ -1020,6 +1018,11 @@ function DNSLogCard() {
         <CardTitle>DNSLog (Interactsh)</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        <p className="text-muted-foreground text-xs">
+          {t(
+            "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.",
+          )}
+        </p>
         {error && <p role="alert">{error}</p>}
         {!saved && (
           <Button variant="outline" disabled={busy} onClick={load}>

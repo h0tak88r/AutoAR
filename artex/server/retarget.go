@@ -20,7 +20,7 @@ import (
 func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL string) (*db.RetargetResult, int, error) {
 	t, ok := s.m.Task(taskID)
 	if !ok {
-		return nil, 0, fmt.Errorf("hunt %s not found", taskID)
+		return nil, 0, fmt.Errorf("task %s not found", taskID)
 	}
 	idNum, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil {
@@ -62,7 +62,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",
-			Summary: fmt.Sprintf("Hunt retargeted from %s to %s (%d stale intent(s) stopped)", res.OldHost, res.NewHost, staleCount),
+			Summary: fmt.Sprintf("Task retargeted from %s to %s (%d stale intent(s) stopped)", res.OldHost, res.NewHost, staleCount),
 		})
 	}
 	t.Notify()
@@ -75,7 +75,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 func (s *Server) retargetTaskHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := s.m.Task(id); !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	var req struct {
@@ -99,7 +99,7 @@ func (s *Server) retargetTaskHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.engine != nil {
 		if !s.engine.beginTaskOperation(id) {
-			writeErr(w, 409, "hunt is being deleted")
+			writeErr(w, 409, "task is being deleted")
 			return
 		}
 		defer s.engine.decInflight(id)

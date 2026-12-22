@@ -155,7 +155,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	taskID := strconv.FormatInt(job.TaskID, 10)
 	if !s.beginTaskDelete(taskID) {
-		return errors.New("hunt is already undergoing another archive or delete operation")
+		return errors.New("task is already undergoing another archive or delete operation")
 	}
 	committed := false
 	defer func() {
@@ -167,7 +167,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	drainCtx, cancel := context.WithTimeout(s.ctx, taskDeleteDrainTimeout)
 	defer cancel()
 	if err := s.waitTaskQuiescent(drainCtx, taskID); err != nil {
-		return errors.New("hunt still has running agents; pause it before retrying the archive")
+		return errors.New("task still has running agents; pause it before retrying the archive")
 	}
 	if err := s.drainTaskSideQuestions(drainCtx, taskID); err != nil {
 		return err
@@ -211,7 +211,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		return err
 	}
 	if snapshot.ExplorationID != task.ExplorationID {
-		return errors.New("the hunt's exploration record changed during the archive snapshot")
+		return errors.New("the task's exploration record changed during the archive snapshot")
 	}
 	if s.m.traffic != nil && len(snapshot.Hosts) > 0 {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "snapshot_traffic", 38)
@@ -422,7 +422,7 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	}
 	if len(warnings) > 0 {
 		if _, err := s.m.pg.Exploration(snapshot.ExplorationID).AppendActivity(pgdb.Activity{
-			Worker: "system", Kind: "system", Summary: "hunt restore completed, but some associations were degraded", Detail: strings.Join(warnings, "\n"),
+			Worker: "system", Kind: "system", Summary: "task restore completed, but some associations were degraded", Detail: strings.Join(warnings, "\n"),
 		}); err != nil {
 			log.Printf("[task-archive] persist restore warnings for task %d: %v", job.TaskID, err)
 		}
@@ -549,7 +549,7 @@ func (s *Server) getTaskArchive(w http.ResponseWriter, r *http.Request) {
 func (s *Server) queueTaskArchive(w http.ResponseWriter, r *http.Request) {
 	id, ok := canonicalTaskID(r.PathValue("id"))
 	if !ok {
-		writeErr(w, 400, "invalid hunt id")
+		writeErr(w, 400, "invalid task id")
 		return
 	}
 	numeric, _ := strconv.ParseInt(id, 10, 64)
@@ -604,14 +604,14 @@ func (s *Server) queueTaskArchivesBatch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if len(parsed) > 100 {
-		writeErr(w, 400, "at most 100 hunts can be processed at once")
+		writeErr(w, 400, "at most 100 tasks can be processed at once")
 		return
 	}
 	ids := make([]string, 0, len(parsed))
 	items := make([]archiveBatchItem, 0, len(parsed))
 	for _, item := range parsed {
 		if !item.valid {
-			items = append(items, archiveBatchItem{ID: item.id, Error: "invalid hunt id"})
+			items = append(items, archiveBatchItem{ID: item.id, Error: "invalid task id"})
 			continue
 		}
 		ids = append(ids, item.id)

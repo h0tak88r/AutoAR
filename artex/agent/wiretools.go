@@ -65,7 +65,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 	if WireRecorderFrom(ctx) == nil {
 		return tools
 	}
-	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool())
+	return append(tools, guardedWire{tsx.rawHTTPTool()}, guardedWire{tsx.raceHTTPTool()})
 }
 
 type wireRecorderKey struct{}

@@ -539,7 +539,7 @@ func TestSpawnedTaskStarter(t *testing.T) {
 }
 
 func TestAutoARStartSetsTheGlobals(t *testing.T) {
-	t.Cleanup(func() { agent.SetHuntingRules(false); mcphttp.SetTrustedOrigin(nil) })
+	t.Cleanup(func() { mcphttp.SetTrustedOrigin(nil) })
 	(*autoarMode)(nil).start(&Server{}) // upstream mode changes nothing
 	testAutoARMode("http://api:8000").start(&Server{})
 }

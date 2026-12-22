@@ -253,7 +253,7 @@ func (t *ToolSet) checkActiveLeaseForNewIntent(it intentItem) error {
 	if !intentLooksMutating(it.Summary) {
 		return nil
 	}
-	if it.WaitForLease || intercept.HuntLeases() { // its worker waits for its turn by itself
+	if it.WaitForLease {
 		return nil
 	}
 	taskIDStr := strconv.FormatInt(t.taskID, 10)

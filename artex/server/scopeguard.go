@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,8 +20,10 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
+	"golang.org/x/net/publicsuffix"
 )
 
 // The scope guard (package scopeguard) lets every process of a hunt reach the
@@ -209,6 +213,9 @@ func (s *Server) startScopeGuard() {
 			o := guardOwner(agent.RunInfoFrom(ctx))
 			return s.refusals(ctx, asked, o, refusalsFor(g.Refusals(o, since), call)) + deletes.note(s.huntOf(o), since)
 		},
+		Send: func(ctx context.Context, method, url string, h http.Header, body []byte, total int) error {
+			return s.checkRaw(ctx, guardOwner(agent.RunInfoFrom(ctx)), agent.SandboxEgressPolicy(ctx), method, url, h, body, total)
+		},
 	})
 }
 
@@ -231,6 +238,55 @@ const guardPaceLimit = 30 * time.Second
 
 func guardPace(ctx context.Context, host string) error {
 	return egress.WaitWithin(ctx, host, guardPaceLimit)
+}
+
+// checkRaw does what the recording proxy does with a request, for one of a tool that dials
+// past it: it checks the address, the host the request names and what it deletes, puts on
+// what the program demands and waits for its turn. total is what the call sends at once.
+func (s *Server) checkRaw(ctx context.Context, o scopeguard.Owner, p *sandbox.EgressPolicy, method, rawURL string, h http.Header, body []byte, total int) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if err := p.CheckURL(ctx, rawURL); err != nil {
+		return err
+	}
+	if p.BlockedURL != nil {
+		if why, hit := p.BlockedURL(rawURL); hit {
+			return fmt.Errorf("egress denied: the address %s is %s", u.Path, why)
+		}
+	}
+	if named := (&url.URL{Host: h.Get("Host")}).Hostname(); !strings.EqualFold(named, u.Hostname()) && publicName(named) {
+		if err := p.CheckName(ctx, named, sandbox.AnyPort); err != nil {
+			return fmt.Errorf("the Host header: %w", err)
+		}
+	}
+	hunt, task := s.huntOf(o), ""
+	if hunt > 0 {
+		task = strconv.FormatInt(hunt, 10)
+		if id, err := s.requestIdentity(hunt); err == nil && id.PerSecond > 0 && float64(total) > max(id.PerSecond, 1) {
+			return fmt.Errorf("not sent: the program allows %g requests a second for the whole hunt, and this call sends %d without a pause", id.PerSecond, total)
+		}
+	}
+	if tr := s.m.Traffic(); tr != nil {
+		if why := tr.CheckRequest(task, method, u, h, body); why != "" {
+			return errors.New(why)
+		}
+	}
+	if err := intercept.Identify(ctx, task, o.ConversationID, h); err != nil {
+		return err
+	}
+	return guardPace(ctx, u.Hostname())
+}
+
+// publicName reports whether host is a name or an address of the Internet. Any other, such
+// as admin.internal, can only be a virtual host of the server the request goes to.
+func publicName(host string) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().IsGlobalUnicast() && !a.Unmap().IsPrivate()
+	}
+	suffix, icann := publicsuffix.PublicSuffix(strings.Trim(strings.ToLower(host), "."))
+	return icann || strings.Contains(suffix, ".")
 }
 
 // scopePolicy is what o may reach now: the scope the operator approved and the

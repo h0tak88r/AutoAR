@@ -798,7 +798,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           ) : (
             <p className="text-muted-foreground text-sm">
               {t(
-                "No operation constraints yet. They are extracted automatically from the description/goal when the hunt is created; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
+                "No operation constraints yet. They are extracted automatically from the description/goal at hunt creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
               )}
             </p>
           )}
@@ -1516,7 +1516,7 @@ function TaskJepaCard({ taskId }: { taskId: string }) {
     [t("Surprises"), counters.surprises],
     [t("Surprises filtered out"), counters.suppressed],
   ];
-  if (status.recording) cells.push([t("Transitions written (all tasks)"), status.transitions_written]);
+  if (status.recording) cells.push([t("Transitions written (all hunts)"), status.transitions_written]);
   const dropping = status.recording && (status.transitions_dropped > 0 || status.exchanges_dropped > 0);
 
   const compared = calibration.compared;

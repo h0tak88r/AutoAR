@@ -576,7 +576,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	if tc != nil {
 		root = tc.WorkingDir
 	}
-	f, err := openScanOutputInBase(t.workBase, root, a.Path)
+	f, err := openScanOutputFor(ctx, t.workBase, root, a.Path)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}

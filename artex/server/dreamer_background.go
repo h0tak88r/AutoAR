@@ -86,11 +86,11 @@ func (s *Server) dreamerTaskActive(t *Task) bool {
 func (s *Server) taskDreamerSettings(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeErr(w, 400, "invalid hunt id")
+		writeErr(w, 400, "invalid task id")
 		return
 	}
 	if _, ok := s.m.Task(i64s(id)); !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	if r.Method == http.MethodPut {
@@ -205,12 +205,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		}
 	}()
 	defer func() { cancel(); <-done }()
-	brainstorm := agent.HuntingRulesOn()
-	takeSnapshot := s.dreamerSnapshot
-	if brainstorm {
-		takeSnapshot = s.brainstormSnapshot
-	}
-	snapshot, processed, err := takeSnapshot(ctx, t)
+	snapshot, processed, err := s.dreamerSnapshot(ctx, t)
 	claim.ActivityIDs = processed
 	next := claim.Cursor
 	for _, id := range processed {
@@ -240,7 +235,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	// Lists the pass among the agents at work and counts it with the calls of the task.
 	provider = llmrec.Wrap(provider, s.m.pg, cfg.Model, profile.Name, "", "", func() bool { return false })
 	call := llmrec.WithWorker(llmrec.WithTaskID(s.taskModelCaller(ctx, t.ID, "dreamer"), t.ID), "dreamer")
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, Brainstorm: brainstorm}).Reflect(call, snapshot)
+	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(call, snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
 	if ctx.Err() != nil || !valid() {
 		return
@@ -256,98 +251,8 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	}
 	input, _ := json.Marshal(snapshot.Sources)
 	hash := sha256.Sum256(input)
-	records := dreamerWritebacks(result)
-	if brainstorm {
-		records = brainstormHints(result)
-	}
-	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, records))
-	if code == "" && brainstorm && len(result.Proposals) > 0 {
-		ideas := make([]string, len(result.Proposals))
-		for i, p := range result.Proposals {
-			ideas[i] = p.Text
-		}
-		t.NotifyHint(dreamerOrigin, ideas)
-	}
+	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, dreamerWritebacks(result)))
 }
-
-const dreamerOrigin = "dreamer"
-
-// brainstormHints hands the ideas to the planner. As intents they would go
-// straight to a worker, past the planner's check for work already done.
-func brainstormHints(review *agent.DreamerReview) []db.DreamerWriteback {
-	out := make([]db.DreamerWriteback, 0, len(review.Proposals))
-	for _, p := range review.Proposals {
-		out = append(out, db.DreamerWriteback{Kind: db.KindHint, Payload: map[string]any{"summary": p.Text, "text": p.Text}})
-	}
-	return out
-}
-
-// brainstormSnapshot is what a brainstorming pass gets to read: the state of the
-// hunt, not its last log lines. It is empty, and costs no model call, while no
-// worker has recorded a fact or finding since the last pass.
-func (s *Server) brainstormSnapshot(ctx context.Context, t *Task) (agent.DreamerSnapshot, []int64, error) {
-	id, err := strconv.ParseInt(t.ID, 10, 64)
-	if err != nil {
-		return agent.DreamerSnapshot{}, nil, err
-	}
-	out := agent.DreamerSnapshot{TaskID: id, Status: "running"}
-	// Fail closed, as in dreamerSnapshot: no credentials, no model call.
-	creds, err := s.m.pg.TaskCredentialsContext(ctx, id)
-	if err != nil {
-		return out, nil, err
-	}
-	var secrets []string
-	for _, c := range creds {
-		if c.Password != "" {
-			secrets = append(secrets, c.Password)
-		}
-	}
-	seen, err := s.m.pg.UnseenDreamerActivity(ctx, id, t.ExpID)
-	if err != nil {
-		return out, nil, err
-	}
-	nodes, err := s.m.pg.BrainstormNodes(ctx, id, t.ExpID)
-	if err != nil || len(nodes) == 0 {
-		return out, seen, err
-	}
-	limits, err := t.Store.ListConstraints()
-	if err != nil {
-		return out, nil, err
-	}
-	// What is forbidden or reported already comes first: a big program's list of
-	// hosts alone is longer than the block.
-	var rules strings.Builder
-	for _, kind := range []string{"deny", "allow"} {
-		for _, c := range limits {
-			if c.Kind == kind {
-				rules.WriteString(c.Kind + ": " + c.Text + "\n")
-			}
-		}
-	}
-	out.Limits = chatbridge.SafeText(rules.String(), secrets, brainstormLimitsRunes)
-	for _, n := range nodes {
-		text := n.Text
-		for _, secret := range secrets {
-			text = strings.ReplaceAll(text, secret, chatbridge.Redacted)
-		}
-		text = chatbridge.SafeText(text, secrets, brainstormNodeRunes)
-		if text == "" {
-			continue
-		}
-		next := append(out.Sources, agent.DreamerSource{TaskID: id, Kind: "fact", ID: n.ID, Origin: n.Label,
-			RecordedAt: n.CreatedAt.Format(time.RFC3339Nano), Text: text})
-		if raw, _ := json.Marshal(next); len(raw) > 24*1024 || len(next) > 64 {
-			break // the facts come last, newest first: the oldest ones are left out
-		}
-		out.Sources = next
-	}
-	return out, seen, nil
-}
-
-const (
-	brainstormNodeRunes   = 1000
-	brainstormLimitsRunes = 8000
-)
 
 // dreamerWritebacks routes each candidate of a published review to its
 // write-back, chosen when the lead is produced from the candidate's own kind:

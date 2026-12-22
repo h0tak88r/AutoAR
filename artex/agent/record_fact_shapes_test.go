@@ -54,7 +54,7 @@ func TestRecordFactShapesReplay(t *testing.T) {
 	}
 	shapes := []shape{
 		{"published: one item", `{"facts":[` + item(1) + `]}`, true, 1, ""},
-		{"published: two items", `{"facts":[` + item(4) + `,` + item(5) + `]}`, true, 2, ""},
+		{"published: two items", `{"facts":[` + item(1) + `,` + item(2) + `]}`, true, 2, ""},
 		{"published: item with its own intent_id and alias", `{"facts":[{"summary":"alias","tested_asset_ids":["` + a2 + `"],"intent_id":` + iid + `}]}`, true, 1, ""},
 		{"legacy batch: top-level intent_id", `{"intent_id":` + iid + `,"facts":[` + item(3) + `]}`, true, 1, ""},
 		{"legacy single", `{"summary":"single fact","confidence":"inferred","asset_ids":[` + a2 + `]}`, true, 1, ""},

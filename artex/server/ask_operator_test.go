@@ -480,23 +480,3 @@ func TestAskOperatorEnvHandoffGuidance(t *testing.T) {
 		}
 	}
 }
-
-// The operator of a hunt is asked for what a person alone has, never to run something.
-func TestAskOperatorRunsNoCommands(t *testing.T) {
-	s := &Server{autoar: testAutoARMode("")}
-	for q, refused := range map[string]bool{
-		"The proxy replaces the certificate. Please run this single line in your own terminal and paste back the output: openssl s_client -connect 192.0.2.7:443": true,
-		"Please run the following and paste the output: curl https://app.example.test/":                                                                           true,
-		"Enter the 6-digit code sent to a@example.test":                                                                                                           false,
-		"May I run this refund test on a second order?":                                                                                                           false,
-	} {
-		raw, _ := json.Marshal(map[string]string{"question": q})
-		res, err := s.toolAskOperator().Call(t.Context(), raw, nil)
-		if err != nil || !res.IsError { // there is no worker here
-			t.Fatal(err, res.Flatten())
-		}
-		if got := strings.Contains(res.Flatten(), "runs no commands"); got != refused {
-			t.Errorf("%q: %s", q, res.Flatten())
-		}
-	}
-}

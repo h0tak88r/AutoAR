@@ -11,6 +11,10 @@ import (
 // inside TLS would be neither checked nor paced nor recorded.
 const captureOffProblem = "traffic capture is off, so the scope guard cannot read what is sent inside TLS. An admin switches it on in the hunt engine under System Settings → Traffic capture."
 
+// abortCaptureOff ends the runs that an admin's switch leaves without a recording.
+var abortCaptureOff = agent.Causef("capture_off", "Traffic capture was switched off",
+	"An admin switched traffic capture off. Without it the requests inside TLS are neither checked nor paced nor recorded, so running hunts are paused and chats are stopped until it is on again")
+
 const captureOffPause = "Paused: " + captureOffProblem + " The hunt goes on by itself after that."
 
 // captureMissing reports whether the scope guard is up but cannot read inside TLS.
@@ -48,7 +52,7 @@ func (s *Server) stopUnrecorded() {
 	s.concMu.Unlock()
 	s.chatMu.Lock()
 	for _, cancel := range s.chatCancel {
-		cancel(agent.AbortCaptureOff)
+		cancel(abortCaptureOff)
 	}
 	s.chatMu.Unlock()
 }
@@ -60,7 +64,7 @@ func (s *Server) pauseUnrecorded() {
 		if l := t.lifecycleSnapshot(); l.Paused || isTerminalStatus(l.Status) || s.engine.IsDeleting(t.ID) {
 			continue
 		}
-		if err := s.engine.pause(t.ID, agent.AbortCaptureOff); err != nil {
+		if err := s.engine.pause(t.ID, abortCaptureOff); err != nil {
 			t.localPauseIncomplete = true // as in applyTaskControl
 		}
 		if err := s.m.applyTaskPause(t.ID, captureOffPause); err != nil {

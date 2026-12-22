@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -122,8 +123,8 @@ type TaskSecret struct {
 
 // TaskSecrets returns the passwords of every task's test accounts, with the ones
 // that were changed or deleted since: recorded commands and traffic keep them.
-// What a target leaked is a secret too, and so is a token in the note of an account:
-// one with a password and a token has no other place for it.
+// So are the values that release 7.0 stored as leaked by a target, and a token in the
+// note of an account: one with a password and a token has no other place for it.
 func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	rows, err := d.QueryContext(ctx, `
 		SELECT task_id, username, password, note FROM task_credentials WHERE password <> '' OR note <> ''
@@ -153,14 +154,23 @@ func (d *DB) TaskSecrets(ctx context.Context) ([]TaskSecret, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	leaked, _, err := d.LeakedSecrets(ctx, 0, 0, 10000)
+	leaked, err := d.QueryContext(ctx, `SELECT task_id, login, secret FROM leaked_secrets`)
 	if err != nil {
 		return nil, err
 	}
-	for _, l := range leaked {
-		out = append(out, TaskSecret{TaskID: l.TaskID, Username: l.Login, Password: l.Secret})
+	defer leaked.Close()
+	for leaked.Next() {
+		var l TaskSecret
+		if err := leaked.Scan(&l.TaskID, &l.Username, &l.Password); err != nil {
+			return nil, err
+		}
+		if l.Password, err = openSecret(colLeaked, l.Password); err != nil {
+			log.Printf("[autoar] a leaked secret of task %d cannot be read: %v", l.TaskID, err)
+			continue
+		}
+		out = append(out, l)
 	}
-	return out, nil
+	return out, leaked.Err()
 }
 
 var (

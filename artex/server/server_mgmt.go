@@ -236,7 +236,7 @@ func (s *Server) abortTaskDelete(taskID string) {
 func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	id, ok := canonicalTaskID(r.PathValue("id"))
 	if !ok {
-		writeErr(w, http.StatusBadRequest, "invalid hunt id")
+		writeErr(w, http.StatusBadRequest, "invalid task id")
 		return
 	}
 	var opts DeleteTaskOptions
@@ -245,7 +245,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.beginTaskDelete(id) {
-		writeErr(w, http.StatusConflict, "hunt is being deleted")
+		writeErr(w, http.StatusConflict, "task is being deleted")
 		return
 	}
 	deleted := false
@@ -261,7 +261,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	drainCtx, cancelDrain := context.WithTimeout(r.Context(), taskDeleteDrainTimeout)
 	defer cancelDrain()
 	if err := s.waitTaskQuiescent(drainCtx, id); err != nil {
-		writeErr(w, http.StatusConflict, "hunt still has running agents; deletion cancelled")
+		writeErr(w, http.StatusConflict, "task still has running agents; deletion cancelled")
 		return
 	}
 
@@ -271,7 +271,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.releaseTaskSandbox(r.Context(), id); err != nil {
 		slog.Warn("[task-delete] sandbox cleanup failed", "task_id", id, "err", err)
-		writeErr(w, http.StatusServiceUnavailable, "sandbox cleanup failed; retry hunt deletion when the runner is available")
+		writeErr(w, http.StatusServiceUnavailable, "sandbox cleanup failed; retry task deletion when the runner is available")
 		return
 	}
 	result, err := s.m.DeleteTask(id, opts)
@@ -932,7 +932,7 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 	if key == "dnslog" {
 		tool := s.dnslogTool()
 		schema, _ := json.Marshal(tool.InputSchema())
-		if err := pg.UpsertToolForce(key, tool.Description(), schema, s.dnslogAgents()); err != nil {
+		if err := pg.UpsertToolForce(key, tool.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -2369,7 +2369,7 @@ func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, db.ErrActiveLLMProfileDelete):
 			writeErr(w, 409, "the currently active LLM profile cannot be deleted; activate another profile first")
 		case errors.Is(err, db.ErrLLMProfileReferencesChanged):
-			writeErr(w, 409, "the LLM profile is being modified by a hunt or session; retry")
+			writeErr(w, 409, "the LLM profile is being modified by a task or session; retry")
 		case errors.Is(err, context.DeadlineExceeded):
 			writeErr(w, 409, "timed out waiting for LLM profile references to be released; retry")
 		case errors.Is(err, db.ErrLLMProfileNotFound):

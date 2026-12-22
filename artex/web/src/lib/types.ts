@@ -817,7 +817,6 @@ export interface ActiveFindingRetest {
   finding_id: string;
   conversation_id: number;
   status: "pending" | "running";
-  waits_for?: string[]; // hosts and tools it asks a person to approve
 }
 
 export interface FindingRetest {
@@ -833,7 +832,6 @@ export interface FindingRetest {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
-  waits_for?: string[]; // hosts and tools it asks a person to approve, while it runs
 }
 
 export interface Conversation {

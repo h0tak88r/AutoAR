@@ -22,10 +22,8 @@ type planningWait struct {
 	Reason string  `json:"reason"`
 }
 type planningOutcome struct {
-	mu          sync.Mutex
-	wait        *planningWait
-	nothingLeft string // the planner's reason to end the hunt (planner_idle.go)
-	warned      bool   // it was shown what is still open in this round
+	mu   sync.Mutex
+	wait *planningWait
 }
 
 func (o *planningOutcome) set(w planningWait) { o.mu.Lock(); defer o.mu.Unlock(); o.wait = &w }
@@ -131,8 +129,6 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		return false, "", err
 	}
 	var reason string
-	question := &idleQuestion{}
-	ctx = context.WithValue(ctx, idleQuestionKey{}, question)
 	for attempt := 0; attempt < 2; attempt++ {
 		var met bool
 		met, reason, err = p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
@@ -150,8 +146,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			break
 		}
 		var empty *PlanningNoProgressError
-		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 || question.asked.Load() {
-			break // asked in the round itself: a second one would read the same again
+		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 {
+			break
 		}
 		if emit != nil {
 			emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Empty planning round detected; retrying once with the observed queue and tool failures", Detail: err.Error()})
@@ -191,14 +187,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		}
 	}
 	snap.Fingerprint = start.Fingerprint
-	why := PlainError(err.Error())
 	var saveErr error
 	if state == "retrying" {
 		// A provider, storage or timeout error: the store schedules the backoff
 		// from the failures already recorded, then needs_attention.
-		saveErr = ts.RecordPlanningRetry(ctx, snap, why, now)
+		saveErr = ts.RecordPlanningRetry(ctx, snap, err.Error(), now)
 	} else {
-		saveErr = ts.SavePlanningProgress(ctx, snap, state, why, nextPtr)
+		saveErr = ts.SavePlanningProgress(ctx, snap, state, err.Error(), nextPtr)
 	}
 	if saveErr != nil {
 		return false, reason, errors.Join(err, saveErr)
@@ -209,7 +204,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			return false, reason, errors.Join(err, readErr)
 		}
 		raw, _ := json.Marshal(progress)
-		emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Planning " + progress.State + ": goal unfinished and no executable work; " + why, Detail: string(raw)})
+		emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Planning " + progress.State + ": goal unfinished and no executable work; " + err.Error(), Detail: string(raw)})
 	}
 	return false, reason, err
 }
@@ -246,9 +241,6 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 			return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
-	}
-	if why := tools.planningOutcome.over(); why != "" {
-		return ts.SavePlanningProgress(ctx, after, "needs_attention", PlanningNothingLeft+why, nil)
 	}
 	detail := fmt.Sprintf("open_goals=%d ready=%d running=%d; terminal=%s. No valid wait was registered. Use add_intent for a useful non-duplicate authorized step, or report_planning_wait with existing prerequisite IDs. Do not mark unmet goals complete.", after.OpenGoals, after.Ready, after.Running, terminal)
 	if uncovered > 0 {

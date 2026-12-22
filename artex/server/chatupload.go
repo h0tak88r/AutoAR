@@ -84,11 +84,11 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	if taskScoped {
 		t := s.m.ResolveTask(id)
 		if t == nil {
-			writeErr(w, 404, "hunt not found")
+			writeErr(w, 404, "task not found")
 			return
 		}
 		if !s.engine.beginTaskOperation(id) {
-			writeErr(w, http.StatusConflict, "Hunt is being deleted; cannot upload attachments")
+			writeErr(w, http.StatusConflict, "Task is being deleted; cannot upload attachments")
 			return
 		}
 		defer s.engine.decInflight(id)

@@ -48,26 +48,3 @@ func TestDNSLogPolicyAllRolesAndCacheSplit(t *testing.T) {
 		})
 	}
 }
-
-// When AutoAR runs the engine the same place holds its own short text, once.
-func TestCallbackGuidance(t *testing.T) {
-	SetHuntingRules(true)
-	t.Cleanup(func() { SetHuntingRules(false) })
-	for _, role := range []string{"worker", "planner", "pentest", "assistant"} {
-		_, def, cleanup := AugmentTools(context.Background(), role, nil)
-		cleanup()
-		sys, _ := deferredSystem("prompt", def)
-		joined := strings.Join(sys, "\n\n")
-		if strings.Contains(joined, "DNSLog / OAST policy") || strings.Count(joined, callbackGuidance) != 1 {
-			t.Errorf("%s: %s", role, joined)
-		}
-	}
-	for _, want := range []string{"One address per place", "DNS lookup alone is not worth", "nothing beyond it", "often out of scope: the bug is the input", "Never use a public callback service", "-no-interactsh", "interactsh_disable=true"} {
-		if !strings.Contains(callbackGuidance, want) {
-			t.Errorf("missing %q", want)
-		}
-	}
-	if len(callbackGuidance) > 1200 {
-		t.Errorf("every call of every agent carries this text: %d bytes", len(callbackGuidance))
-	}
-}

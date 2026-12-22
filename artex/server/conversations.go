@@ -17,6 +17,8 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/sidequestion"
 )
 
@@ -232,12 +234,13 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 // removeConversationSpill removes the command-output spill directory of a deleted
-// conversation's chat session (<data>/spill/sessions/conv-<id>).
+// conversation's chat session (<data>/spill/sessions/conv-<id>) and its home.
 func (s *Server) removeConversationSpill(id int64) {
 	dir := agent.SessionSpillDir(s.m.dir, s.convBusyKey(id))
 	if err := os.RemoveAll(dir); err != nil {
 		log.Printf("[conv %d] remove the spill directory %s: %v", id, dir, err)
 	}
+	removeRunHome(scopeguard.Owner{ConversationID: id})
 }
 
 const maxConversationDeleteBatch = 100
@@ -340,7 +343,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.chatMasker(r, c.ID), items)), "cursor": cursor, "running": running, "hasMore": false})
 		return
 	}
 
@@ -357,7 +360,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.chatMasker(r, c.ID), items)), "cursor": cursor, "running": running, "hasMore": hasMore})
 }
 
 // convMessageLimit clamps a page size. Missing or invalid values use def; the
@@ -389,7 +392,7 @@ func (s *Server) pgConversationMsgDetail(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"detail": detail})
+	writeJSON(w, 200, map[string]any{"detail": s.chatMasker(r, c.ID).Replace(detail)})
 }
 
 // pgStopConversation aborts the in-flight run for one conversation (manual stop —
@@ -484,7 +487,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
-	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
+	s.runConversation(c, requestStarter(r), composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -492,8 +495,9 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 // (each conversation is independent → parallel). Steps stream to
 // conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
 // busyKey clears when the run ends (best-effort in-flight marker).
-func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMessage ...string) {
+func (s *Server) runConversation(c *db.Conversation, by starter, msg, busyKey string, userMessage ...string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	ctx = withStarter(ctx, by)
 	// Only the human-message handler supplies this field, before adding the
 	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
 	if len(userMessage) == 1 {
@@ -515,7 +519,7 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
-	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
+	ctx = withStarter(agent.WithSourceTasks(ctx, sourceTaskIDs), s.sourceTasksStarter(sourceTaskIDs))
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
@@ -555,6 +559,14 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				log.Printf("[conv %d] seal retest: %v", c.ID, err)
 			}
 			return
+		}
+		if r != nil {
+			// After the turn nobody waits for what it asked a person to approve.
+			defer func() {
+				if err := s.m.pg.CloseRetestRequests(c.ID); err != nil {
+					log.Printf("[conv %d] close the approval requests of an ended retest: %v", c.ID, err)
+				}
+			}()
 		}
 		if r != nil && r.Status == "pending" {
 			defer func() {
@@ -618,9 +630,15 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		WaitBound:      intercept.DefaultTargetWaitBound,
 		Interceptor:    s.m.interceptor,
 	})
+	// The ledger lists this chat's calls under its agent, and under the task that
+	// triggered it, so the task's usage includes its report writer.
+	gctx = llmrec.WithWorker(gctx, c.AgentKey)
+	if tasks := agent.SourceTasksFrom(ctx); len(tasks) == 1 {
+		gctx = llmrec.WithTaskID(gctx, strconv.FormatInt(tasks[0], 10))
+	}
 	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped by the user"
 	// step, so skip the raw-error entry — only surface genuine failures.
-	if _, err := ca.Chat(gctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
+	if _, err := ca.Chat(s.chatModelCaller(gctx, c.AgentKey), c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,

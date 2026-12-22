@@ -246,7 +246,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             </code>
             {finding.inherited && finding.source_task_id && (
               <Badge variant="outline" className="h-auto max-w-full whitespace-normal">
-                {t("Source task #{id} · read-only", { id: finding.source_task_id })}
+                {t("Source hunt #{id} · read-only", { id: finding.source_task_id })}
               </Badge>
             )}
           </div>
@@ -265,14 +265,16 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
               <Link
                 href={`/function/tasks/detail?id=${encodeURIComponent(finding.task_id)}`}
                 className="inline-flex min-w-0 @2xl:max-w-[50%] max-w-full items-center gap-1 text-primary hover:underline"
-                title={finding.task_description}
+                title={finding.task_name || finding.task_description}
               >
-                <span className="sr-only">{t("Task")} </span>
-                <span className="truncate">{finding.task_description || `#${finding.task_id}`}</span>
+                <span className="sr-only">{t("Hunt")} </span>
+                <span className="truncate">
+                  {finding.task_name || finding.task_description || `#${finding.task_id}`}
+                </span>
                 <ArrowUpRightIcon className="size-3 shrink-0" />
               </Link>
             ) : (
-              <span>{t("— (task deleted)")}</span>
+              <span>{t("— (hunt deleted)")}</span>
             )}
             <span>
               {t("Found at")}{" "}

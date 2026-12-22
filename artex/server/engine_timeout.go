@@ -391,9 +391,9 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool) {
 	if budget {
 		endReason = db.EndReasonBudget
 		if t.Store != nil {
-			summary := "Hunt run budget exhausted: forced wrap-up done, hunt stopped (final state " + status + ")"
+			summary := "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"
 			if hardBudget {
-				summary = "Hunt run budget exhausted beyond wrap-up reserve: skipped final planner round, hunt stopped (final state " + status + ")"
+				summary = "Task run budget exhausted beyond wrap-up reserve: skipped final planner round, task stopped (final state " + status + ")"
 			}
 			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 		}

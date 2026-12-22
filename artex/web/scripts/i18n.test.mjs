@@ -92,36 +92,20 @@ test("saved Chinese preference wins and sets the document and Intl locale", asyn
   assert.equal(api.intlLocale, "zh-CN");
   assert.equal(document.documentElement.lang, "zh-CN");
   assert.equal(api.t("Language"), "语言");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 个任务");
-  assert.equal(api.t("Task #{id}"), "任务 #{id}");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 个任务");
+  assert.equal(api.t("Hunt #{id}"), "任务 #{id}");
   assert.equal(api.t("constructor"), "constructor");
   assert.equal(api.t("toString"), "toString");
   assert.equal(api.t("__proto__"), "__proto__");
-  assert.equal(api.t("{count} tasks", Object.create({ count: 3 })), "{count} 个任务");
+  assert.equal(api.t("{count} hunts", Object.create({ count: 3 })), "{count} 个任务");
 });
 
-test("Chinese browser tags, fallback languages, invalid preferences and blocked storage", async () => {
-  for (const tag of ["zh", "zh-CN", "zh-SG", "zh-Hans-CN", "ZH-cn"]) {
-    assert.equal((await load({ languages: [tag] })).api.locale, "zh-CN");
+test("without a saved choice the pages are in English, whatever the browser language", async () => {
+  for (const tag of ["zh-CN", "zh-TW", "pt-BR", "fr-FR", "es-ES", "id-ID", "tr-TR", "vi", "en-GB", "de-DE"]) {
+    assert.equal((await load({ languages: [tag], language: tag })).api.locale, "en");
+    assert.equal((await load({ saved: "invalid", languages: [tag] })).api.locale, "en");
+    assert.equal((await load({ blocked: true, languages: [tag] })).api.locale, "en");
   }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "zh-CN"] })).api.locale, "zh-CN");
-  assert.equal((await load({ blocked: true, languages: ["zh-CN"] })).api.locale, "zh-CN");
-  assert.equal((await load({ languages: null, language: "zh-CN" })).api.locale, "zh-CN");
-  assert.equal((await load({ languages: [], language: "zh-CN" })).api.locale, "en");
-  assert.equal((await load({ languages: ["de-DE"] })).api.locale, "en");
-});
-
-test("Traditional Chinese browser tags use the Taiwan dictionary", async () => {
-  for (const tag of ["zh-TW", "zh-Hant", "zh-Hant-TW", "ZH-hk", "zh-MO", "zh-Hant-HK"]) {
-    const { api, document } = await load({ languages: ["de-DE", tag] });
-    assert.equal(api.locale, "zh-TW");
-    assert.equal(api.intlLocale, "zh-TW");
-    assert.equal(document.documentElement.lang, "zh-TW");
-    assert.equal(api.t("Language"), "語言");
-    assert.equal(api.t("{count} tasks", { count: 3 }), "3 個任務");
-  }
-  assert.equal((await load({ languages: ["zh-Hans-TW"] })).api.locale, "zh-CN");
-  assert.equal((await load({ saved: "zh-CN", languages: ["zh-TW"] })).api.locale, "zh-CN");
   assert.equal((await load({ saved: "zh-TW", languages: ["zh-CN"] })).api.locale, "zh-TW");
 });
 
@@ -131,20 +115,10 @@ test("saved Brazilian Portuguese preference wins and sets the document and Intl 
   assert.equal(api.intlLocale, "pt-BR");
   assert.equal(document.documentElement.lang, "pt-BR");
   assert.equal(api.t("Language"), "Idioma");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tarefas");
-  assert.equal(api.t("Task #{id}", { id: 7 }), "Tarefa #7");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 tarefas");
+  assert.equal(api.t("Hunt #{id}", { id: 7 }), "Tarefa #7");
   assert.equal(api.t("constructor"), "constructor");
   assert.equal(api.t("__proto__"), "__proto__");
-});
-
-test("Portuguese browser tags, fallback languages and blocked storage", async () => {
-  for (const tag of ["pt", "pt-BR", "pt-PT", "PT-br"]) {
-    assert.equal((await load({ languages: [tag] })).api.locale, "pt-BR");
-  }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "pt-BR"] })).api.locale, "pt-BR");
-  assert.equal((await load({ blocked: true, languages: ["pt-BR"] })).api.locale, "pt-BR");
-  assert.equal((await load({ languages: null, language: "pt-BR" })).api.locale, "pt-BR");
-  assert.equal((await load({ languages: [], language: "pt-BR" })).api.locale, "en");
 });
 
 test("saved French preference wins and sets the document and Intl locale", async () => {
@@ -153,20 +127,10 @@ test("saved French preference wins and sets the document and Intl locale", async
   assert.equal(api.intlLocale, "fr-FR");
   assert.equal(document.documentElement.lang, "fr");
   assert.equal(api.t("Language"), "Langue");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tâches");
-  assert.equal(api.t("Task #{id}", { id: 7 }), "Tâche #7");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 tâches");
+  assert.equal(api.t("Hunt #{id}", { id: 7 }), "Tâche #7");
   assert.equal(api.t("constructor"), "constructor");
   assert.equal(api.t("__proto__"), "__proto__");
-});
-
-test("French browser tags, fallback languages and blocked storage", async () => {
-  for (const tag of ["fr", "fr-FR", "fr-CA", "fr-BE", "FR-ch"]) {
-    assert.equal((await load({ languages: [tag] })).api.locale, "fr");
-  }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "fr-FR"] })).api.locale, "fr");
-  assert.equal((await load({ blocked: true, languages: ["fr-FR"] })).api.locale, "fr");
-  assert.equal((await load({ languages: null, language: "fr-FR" })).api.locale, "fr");
-  assert.equal((await load({ languages: [], language: "fr-FR" })).api.locale, "en");
 });
 
 test("saved Spanish preference wins and sets the document and Intl locale", async () => {
@@ -175,20 +139,10 @@ test("saved Spanish preference wins and sets the document and Intl locale", asyn
   assert.equal(api.intlLocale, "es-ES");
   assert.equal(document.documentElement.lang, "es");
   assert.equal(api.t("Language"), "Idioma");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tareas");
-  assert.equal(api.t("Task #{id}", { id: 7 }), "Tarea #7");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 tareas");
+  assert.equal(api.t("Hunt #{id}", { id: 7 }), "Tarea #7");
   assert.equal(api.t("constructor"), "constructor");
   assert.equal(api.t("__proto__"), "__proto__");
-});
-
-test("Spanish browser tags, fallback languages and blocked storage", async () => {
-  for (const tag of ["es", "es-ES", "es-AR", "es-MX", "es-419", "ES-co"]) {
-    assert.equal((await load({ languages: [tag] })).api.locale, "es");
-  }
-  assert.equal((await load({ saved: "invalid", languages: ["de-DE", "es-AR"] })).api.locale, "es");
-  assert.equal((await load({ blocked: true, languages: ["es-MX"] })).api.locale, "es");
-  assert.equal((await load({ languages: null, language: "es-ES" })).api.locale, "es");
-  assert.equal((await load({ languages: [], language: "es-ES" })).api.locale, "en");
 });
 
 test("existing English and Turkish preferences and formatting are preserved", async () => {
@@ -199,7 +153,6 @@ test("existing English and Turkish preferences and formatting are preserved", as
   assert.equal(turkish.locale, "tr");
   assert.equal(turkish.intlLocale, "tr-TR");
   assert.equal(turkish.t("Language"), "Dil");
-  assert.equal((await load({ languages: ["tr-TR"] })).api.locale, "tr");
 });
 
 test("switching to Spanish persists the locale and reloads once", async () => {
@@ -258,5 +211,5 @@ test("a dictionary that fails to load leaves the UI in English", async () => {
   assert.equal(api.locale, "fr");
   assert.equal(document.documentElement.lang, "en");
   assert.equal(api.t("Language"), "Language");
-  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tasks");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 hunts");
 });

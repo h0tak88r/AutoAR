@@ -449,7 +449,7 @@ func shouldShortCircuitSourceIngest(prior sourceSurfaceIngestMeta, matched, cove
 // identity, then walks and reads files exclusively through that handle so
 // containment validation, directory traversal, and file reads share the same
 // root and executor permissions without TOCTOU races.
-func extractSourceDirInBase(base, workingDir, rel string, opts sourceintel.ExtractOptions) (*sourceintel.Surface, error) {
+func extractSourceDirInBase(ctx context.Context, base, workingDir, rel string, opts sourceintel.ExtractOptions) (*sourceintel.Surface, error) {
 	if strings.TrimSpace(rel) == "" {
 		return nil, errors.New("source_dir is empty")
 	}
@@ -468,7 +468,7 @@ func extractSourceDirInBase(base, workingDir, rel string, opts sourceintel.Extra
 
 	var surf *sourceintel.Surface
 	var err error
-	idErr := RunAsFileToolIdentity(func() {
+	idErr := RunAsRunIdentity(ctx, func() {
 		var w *workRoot
 		if strings.TrimSpace(base) != "" {
 			w, err = openWorkRoot(base, workingDir)
@@ -586,7 +586,7 @@ func (t *ToolSet) runIngestSourceSurface(ctx context.Context, in json.RawMessage
 	return t.runIngestSourceSurfaceWithBackend(ctx, in, tc, &toolSetSourceBackend{t: t})
 }
 
-func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.RawMessage, tc *actool.ToolContext, backend sourceIngestBackend) (actool.Result, error) {
+func (t *ToolSet) runIngestSourceSurfaceWithBackend(ctx context.Context, in json.RawMessage, tc *actool.ToolContext, backend sourceIngestBackend) (actool.Result, error) {
 	var a struct {
 		TargetHost  string `json:"target_host"`
 		SurfaceJSON string `json:"surface_json"`
@@ -642,7 +642,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 			return actool.Errorf(err.Error()), nil
 		}
 	case strings.TrimSpace(a.Path) != "":
-		f, openErr := openScanOutputInBase(t.workBase, workingDir, a.Path)
+		f, openErr := openScanOutputFor(ctx, t.workBase, workingDir, a.Path)
 		if openErr != nil {
 			return actool.Errorf(openErr.Error()), nil
 		}
@@ -659,7 +659,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 			return actool.Errorf(err.Error()), nil
 		}
 	default:
-		surf, err = extractSourceDirInBase(t.workBase, workingDir, a.SourceDir, sourceintel.ExtractOptions{
+		surf, err = extractSourceDirInBase(ctx, t.workBase, workingDir, a.SourceDir, sourceintel.ExtractOptions{
 			RootHint: filepath.ToSlash(filepath.Clean(a.SourceDir)),
 		})
 		if err != nil {

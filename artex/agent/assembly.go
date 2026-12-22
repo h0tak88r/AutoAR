@@ -90,9 +90,6 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	def.DNSLogGuidance = dnslogGuidance
-	if HuntingRulesOn() {
-		def.DNSLogGuidance = callbackGuidance
-	}
 	for i, t := range out {
 		out[i] = guardPanic(t)
 	}
@@ -101,10 +98,6 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 
 // This policy reaches all roles, even when dnslog is disabled or unbound.
 const dnslogGuidance = "\n\n**DNSLog / OAST policy**: Use the dnslog tool and the operator-configured global platform for callback allocation and polling. Never choose a public callback service or silently fall back to one. If the tool is unavailable, disabled, or fails, report the blocker and continue non-OAST checks; ask the operator to configure DNSLog or bind the tool. Do not invent callback domains or expose service credentials. For scanners, disable automatic OAST registration (Nuclei: -no-interactsh; BBOT: -c interactsh_disable=true); do not launch a separate Interactsh client with its public defaults. Use the allocated domain only within the authorized assessment. A callback is evidence to correlate with the test, not automatic vulnerability confirmation."
-
-// callbackGuidance takes its place when AutoAR runs the engine: the tool then works
-// without an operator's server (server/autoar_callbacks.go).
-const callbackGuidance = "\n\n**Callbacks (dnslog tool)**: Some bugs show only by a request from the target: blind SSRF, XXE, command injection, blind XSS on a page only staff opens. Get an address with dnslog create, send it, then poll it. One address per place tested, with a note (host, parameter, what a hit proves): the hit then names the request that caused it. Blind XSS can fire hours later: record the id as a fact before you stop. The page it runs on is often out of scope: the bug is the input that took the script, so report that with report_finding and leave the page alone. The hit is the whole proof: never have a file, a cookie or command output sent along, and fetch nothing beyond it. A DNS lookup alone is not worth a report. A feature made to fetch URLs (webhook, import, preview) fetches yours too: the bug there is an internal address it reaches. Never use a public callback service; when the tool refuses, go on with other checks. Scanners: Nuclei -no-interactsh, BBOT -c interactsh_disable=true."
 
 // guardPanic turns a panicking tool handler into an ordinary tool error. The
 // harness runs each tool on its own goroutine, so a panic inside a handler can't

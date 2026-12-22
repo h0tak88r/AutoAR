@@ -68,7 +68,6 @@ func (s *Server) askForHost(a *scopeAsks, o scopeguard.Owner, r scopeguard.Refus
 			return
 		}
 		scope = t.targetScope(0)
-		scope.Turbo = nil // the guard takes a person's approval only
 	}
 	_, rules, err := readTaskScope(s.m.PG(), s.m.dir, id, false)
 	if err != nil {

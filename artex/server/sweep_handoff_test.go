@@ -19,8 +19,6 @@ import (
 // record a planner-visible gate_constant fact, emit an OPERATOR INPUT REQUESTED
 // handoff activity, and settle the intent as paused (not a silent pause).
 func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T) {
-	t.Setenv("ARTEX_GATE_CONSTANT_N", "5")
-	t.Setenv("ARTEX_SWEEP_LOOP_N", "8")
 	skipWithoutDSN(t)
 
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

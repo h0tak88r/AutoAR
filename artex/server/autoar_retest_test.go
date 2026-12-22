@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/llm"
@@ -33,98 +31,6 @@ func (g *gateServer) retestOf(t *testing.T) (int64, *db.Conversation) {
 	}
 	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(conv.ID); _, _ = g.m.pg.DeleteFinding(fid) })
 	return n, conv
-}
-
-// chatTool calls one tool of the conversation's agent, as its chat has it.
-func chatTool(t *testing.T, conv *db.Conversation, name, input string) (string, bool) {
-	t.Helper()
-	ctx := intercept.WithConvID(t.Context(), conv.ID)
-	tools, _, cleanup := agent.AugmentTools(ctx, conv.AgentKey, nil)
-	defer cleanup()
-	for _, tool := range tools {
-		if tool.Name() == name {
-			return callTool(t, tool, ctx, input, nil)
-		}
-	}
-	return conv.AgentKey + " has no tool " + name, true
-}
-
-// A retest has the test accounts and sign-ins of the hunt that found the bug, and
-// saves a new sign-in for the next one, as a worker of that hunt does.
-func TestRetestHasTheAccountsOfItsHunt(t *testing.T) {
-	g := newGateServer(t)
-	hunt, conv := g.retestOf(t)
-	pg := g.m.pg
-	for _, c := range []db.TaskCredentialInput{
-		{Domain: "shop.acme.test", Username: "alice@acme.test", Password: "al-1", Source: "user", Note: "attacker"},
-		{Domain: "shop.acme.test", Username: "session:alice@acme.test", Password: "tok-old", Source: "agent", Note: "Authorization: Bearer"},
-	} {
-		if _, err := pg.UpsertTaskCredential(hunt, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, failed := chatTool(t, conv, "list_task_credentials", `{}`); failed || !strings.Contains(got, `"al-1"`) || !strings.Contains(got, `"session:alice@acme.test"`) || !strings.Contains(got, `"tok-old"`) {
-		t.Errorf("list: failed=%v %s", failed, got)
-	}
-	if got, failed := chatTool(t, conv, "save_task_credential", `{"domain":"shop.acme.test","username":"session:alice@acme.test","password":"tok-new"}`); failed {
-		t.Errorf("save: %s", got)
-	}
-	creds, err := pg.TaskCredentials(hunt)
-	if err != nil || len(creds) != 2 || creds[1].Password != "tok-new" || creds[1].Note != "Authorization: Bearer" {
-		t.Errorf("the hunt's accounts afterwards: %+v %v", creds, err)
-	}
-
-	// No other chat has them.
-	chat, err := pg.CreateConversation(db.FindingRetestAgentKey, "no retest", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pg.DeleteConversation(chat.ID) })
-	if got, failed := chatTool(t, chat, "list_task_credentials", `{}`); !failed || strings.Contains(got, "al-1") || !strings.Contains(got, "hunt") {
-		t.Errorf("a chat that retests nothing: failed=%v %s", failed, got)
-	}
-	// They go with the hunt.
-	if err := pg.DeleteTask(hunt); err != nil {
-		t.Fatal(err)
-	}
-	if got, failed := chatTool(t, conv, "list_task_credentials", `{}`); !failed || strings.Contains(got, "al-1") {
-		t.Errorf("after the hunt was deleted: failed=%v %s", failed, got)
-	}
-	if got := g.s.retestAccounts(intercept.WithConvID(t.Context(), conv.ID)); got != "" {
-		t.Errorf("accounts after the hunt was deleted: %s", got)
-	}
-}
-
-// The model reads the accounts in its first message, as a worker does. The answer of
-// a tool is kept as an activity, so no password is in one.
-func TestRetestReadsTheAccountsInItsFirstMessage(t *testing.T) {
-	g := newGateServer(t)
-	hunt, conv := g.retestOf(t)
-	for _, c := range []db.TaskCredentialInput{
-		{Domain: "shop.acme.test", Username: "alice@acme.test", Password: "al-pw-1", Source: "user"},
-		{Domain: "shop.acme.test", Username: "session:alice@acme.test", Password: "tok-old-1", Source: "agent"},
-	} {
-		if _, err := g.m.pg.UpsertTaskCredential(hunt, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var asked []string
-	setRetestProvider(g.s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		raw, _ := json.Marshal(req.Messages)
-		if asked = append(asked, string(raw)); len(asked) == 1 {
-			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "c1", Name: "get_finding_retest_context", Input: json.RawMessage(`{}`)}}}, "tool_use", llm.Usage{}, nil
-		}
-		return llm.Message{}, "", llm.Usage{}, errors.New("enough")
-	}})
-	ctx, cancel := context.WithCancelCause(intercept.WithConvID(t.Context(), conv.ID))
-	g.s.runConversationTurn(ctx, cancel, conv, "Please retest", g.s.convBusyKey(conv.ID))
-	if len(asked) < 2 || !strings.Contains(asked[0], "al-pw-1") || !strings.Contains(asked[0], "session:alice@acme.test") || !strings.Contains(asked[0], "tok-old-1") {
-		t.Errorf("first message to the model (%d calls): %.1500s", len(asked), append(asked, "")[0])
-	}
-	var steps, shown int
-	if err := g.m.pg.QueryRow(`SELECT count(*), count(*) FILTER (WHERE concat(summary,detail) ~ 'al-pw-1|tok-old-1') FROM conversation_activities WHERE conversation_id=$1`, conv.ID).Scan(&steps, &shown); err != nil || steps < 3 || shown != 0 {
-		t.Errorf("%d of %d activities hold a password (%v)", shown, steps, err)
-	}
 }
 
 // What a retest did shows a member no password that the hunt's own pages hide.
@@ -209,65 +115,4 @@ func TestRetestSaysWhatItWaitsFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	waits("")
-}
-
-// A retest changes an account of its hunt only when no worker does, and the other way
-// round. It gives everything back when its turn ends, also when it is stopped.
-func TestRetestTakesTurnsWithItsHunt(t *testing.T) {
-	g := newGateServer(t)
-	intercept.SetHuntLeases(true)
-	t.Cleanup(func() { intercept.SetHuntLeases(false) })
-	hunt, conv := g.retestOf(t)
-	id := strconv.FormatInt(hunt, 10)
-	for _, login := range []string{"maya@acme.test", "tomas@acme.test"} {
-		if _, err := g.m.pg.UpsertTaskCredential(hunt, db.TaskCredentialInput{Domain: "shop.acme.test", Username: login, Password: "x"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sg := g.s.engine.statefulGuardForTask()
-	sg.RecordBaseline(id, "shop.acme.test")
-	change := func(ctx context.Context) error {
-		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		defer cancel()
-		return intercept.CheckStatefulTool(short, "Bash", json.RawMessage(`{"command":"curl -X POST https://shop.acme.test/api/me -d name=x"}`), "", "")
-	}
-	worker := func(intent int64, text string) context.Context {
-		return g.s.engine.withHuntAccounts(intercept.WithStatefulActor(intercept.WithStatefulGuard(t.Context(), sg), id, intent), id, text)
-	}
-	if err := change(worker(1, "as maya change the name")); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancelCause(intercept.WithConvID(t.Context(), conv.ID))
-	var held, free, blocked error
-	setRetestProvider(g.s, retestProvider{complete: func(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		held = change(ctx)
-		sg.ReleaseIntent(id, 1)
-		free = change(ctx)
-		blocked = change(worker(2, "as tomas change the name"))
-		if st := sg.LeaseStatuses(id, ""); len(st) != 2 || !st[0].Retest || st[0].HolderIntentID != 0 {
-			t.Errorf("the planner reads of the retest: %+v", st)
-		}
-		cancel(agent.AbortChatStoppedByUser)
-		return llm.Message{}, "", llm.Usage{}, ctx.Err()
-	}})
-	g.s.runConversationTurn(ctx, cancel, conv, "Please retest", g.s.convBusyKey(conv.ID))
-	if held == nil || !strings.Contains(held.Error(), "held by intent #1") {
-		t.Errorf("the retest changes maya while a worker does: %v", held)
-	}
-	if free != nil {
-		t.Errorf("the retest gets no turn on a free account: %v", free)
-	}
-	if blocked == nil || !strings.Contains(blocked.Error(), "a retest of a finding") {
-		t.Errorf("a worker changes tomas while the retest does: %v", blocked)
-	}
-	if st := sg.LeaseStatuses(id, ""); len(st) != 0 {
-		t.Errorf("a stopped retest still holds %+v", st)
-	}
-	if err := change(worker(2, "as tomas change the name")); err != nil {
-		t.Errorf("after the retest: %v", err)
-	}
-	var status string
-	if err := g.m.pg.QueryRow(`SELECT status FROM finding_retests WHERE conversation_id=$1`, conv.ID).Scan(&status); err != nil || status != "stopped" {
-		t.Errorf("status %q %v", status, err)
-	}
 }

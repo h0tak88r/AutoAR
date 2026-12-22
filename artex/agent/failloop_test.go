@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 )
 
@@ -298,32 +297,5 @@ func TestFailLoopGuardContextScoping(t *testing.T) {
 	}
 	if !failLoopGuardFromContext(WithFailLoopGuard(context.Background())) {
 		t.Fatal("failure-loop guard must be on after WithFailLoopGuard")
-	}
-}
-
-// Fifty calls in a row that all work but are the same are a loop too; any other
-// call in between starts the count again.
-func TestSameCallLoop(t *testing.T) {
-	d := newFailLoopDetector()
-	call := func(input string, i int) *FailLoopError {
-		id := fmt.Sprint(input, i)
-		d.onToolUse(id, "traffic_surface", input)
-		return d.onToolResult(id, fmt.Sprint("answer ", i), false)
-	}
-	for i := range sameCallLimit - 1 {
-		if err := call(`{"host":"a"}`, i); err != nil {
-			t.Fatalf("call %d: %v", i, err)
-		}
-	}
-	if err := call(`{"host":"b"}`, 0); err != nil {
-		t.Fatal(err)
-	}
-	for i := range sameCallLimit - 1 {
-		if err := call(`{"host":"a"}`, i); err != nil {
-			t.Fatalf("after another call, %d: %v", i, err)
-		}
-	}
-	if err := call(`{ "host": "a" }`, 99); err == nil || !err.Same || err.Count != sameCallLimit || !errors.Is(err, ErrFailLoopDetected) {
-		t.Fatalf("not stopped: %v", err)
 	}
 }

@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -195,12 +193,6 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		bodies = append(bodies, bb)
 	}
-	// What a blind bug shows arrives at a callback address, not in the answer.
-	callbacks, err := s.callbackProof(ctx, finding, tr.Bindings, "")
-	if err != nil {
-		return db.VerificationNotAssessed, "callbacks unreadable: " + err.Error()
-	}
-	bodies = append(bodies, boundBody{text: callbacks.text})
 	for _, q := range checked {
 		nq := normalizeEvidenceText(q)
 		if nq != "" && quoteInBodies(nq, bodies) {
@@ -216,7 +208,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 				return db.VerificationNotAssessed, "quote not found within read cap of bound evidence"
 			}
 		}
-		return db.VerificationUnverified, strings.Join(append([]string{"quote not found in bound evidence: " + shortQuote(q)}, callbacks.missing...), "; ")
+		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
 	}
 	return db.VerificationVerified, ""
 }
@@ -257,11 +249,7 @@ func (s *Server) seedFindingVerificationSchema() {
 	if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 		return
 	}
-	names := []string{"poe_level", "evidence_quotes"}
-	if s.autoar != nil {
-		names = slices.AppendSeq(names, maps.Keys(bountyReportProperties()))
-	}
-	for _, name := range names {
+	for _, name := range []string{"poe_level", "evidence_quotes"} {
 		if len(properties[name]) == 0 {
 			continue
 		}

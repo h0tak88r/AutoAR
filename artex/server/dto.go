@@ -398,9 +398,8 @@ type FindingDTO struct {
 	ReportState string `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
 	Summary     string `json:"summary"`
 	Evidence    string `json:"evidence"`
-	ReportHash  string `json:"report_hash"`                      // changes with the report; "" without one
-	ReportProof int64  `json:"report_proof_id,string,omitempty"` // the traffic binding the report quotes
-	Report      string `json:"report,omitempty"`                 // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	ReportHash  string `json:"report_hash"`      // changes with the report; "" without one
+	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -552,7 +551,6 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Summary:     f.Summary,
 		Evidence:    f.Evidence,
 		ReportHash:  f.ReportHash,
-		ReportProof: f.ReportProofID,
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
 	}

@@ -24,13 +24,9 @@ var ErrFailLoopDetected = errors.New("failure loop detected")
 type FailLoopError struct {
 	Tool  string
 	Count int
-	Same  bool // the calls did not fail, there was just nothing else in between
 }
 
 func (e *FailLoopError) Error() string {
-	if e.Same {
-		return fmt.Sprintf("%v: %s was called %d times in a row with identical input", ErrFailLoopDetected, e.Tool, e.Count)
-	}
 	return fmt.Sprintf("%v: %s returned the same error %d times for identical input; stop retrying that call, change approach, or escalate via ask_operator",
 		ErrFailLoopDetected, e.Tool, e.Count)
 }
@@ -63,10 +59,6 @@ func failLoopRepeatThreshold() int {
 	return envIntInRange("ARTEX_FAILLOOP_REPEAT", failLoopDefaultRepeat, 2, 100)
 }
 
-// sameCallLimit is how many times in a row a run may make the same call, whatever
-// it returns. Waiting for a slow command takes fewer.
-const sameCallLimit = 50
-
 type failCall struct {
 	tool  string
 	input string
@@ -86,8 +78,6 @@ type failCall struct {
 type failLoopDetector struct {
 	pending map[string]failCall // toolUseID -> call signature
 	fails   map[string]int      // tool+input+error signature -> failure count
-	last    failCall            // the latest call
-	row     int                 // how many times in a row it was made
 }
 
 func newFailLoopDetector() *failLoopDetector {
@@ -99,12 +89,7 @@ func (d *failLoopDetector) onToolUse(toolUseID, toolName, inputJSON string) {
 		return
 	}
 	tool, input := canonicalFailIdentity(toolName, inputJSON)
-	call := failCall{tool: tool, input: input}
-	d.pending[toolUseID] = call
-	if call != d.last {
-		d.last, d.row = call, 0
-	}
-	d.row++
+	d.pending[toolUseID] = failCall{tool: tool, input: input}
 }
 
 // onToolResult records the outcome of a pending call and returns a
@@ -119,9 +104,6 @@ func (d *failLoopDetector) onToolResult(toolUseID, output string, isError bool) 
 	delete(d.pending, toolUseID)
 	if !ok {
 		return nil
-	}
-	if d.row >= sameCallLimit && call == d.last {
-		return &FailLoopError{Tool: call.tool, Count: d.row, Same: true}
 	}
 	if isError && strings.Contains(output, WorkerBudgetWrapup) {
 		// The harness's budget wrap-up refusal (hook-prepended

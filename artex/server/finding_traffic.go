@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -122,16 +120,16 @@ func (s *Server) findingTrafficAccess(w http.ResponseWriter, r *http.Request, wr
 	if taskID := r.URL.Query().Get("context_task"); taskID != "" {
 		task := s.m.ResolveTask(taskID)
 		if task == nil {
-			writeErr(w, 404, "context hunt not found")
+			writeErr(w, 404, "context task not found")
 			return 0, false
 		}
 		_, inherited, allowed := findingProvenanceInTask(task, f.TaskID)
 		if !allowed {
-			writeErr(w, 404, "finding not available in hunt context")
+			writeErr(w, 404, "finding not available in task context")
 			return 0, false
 		}
 		if write && inherited {
-			writeErr(w, 403, "inherited findings are read-only; modify them in the source hunt")
+			writeErr(w, 403, "inherited findings are read-only; modify them in the source task")
 			return 0, false
 		}
 	}
@@ -396,20 +394,6 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 			id, bid := parseProfileID(a.FindingID), parseProfileID(a.BindingID)
 			if err := s.agentFindingTrafficAccess(ctx, id, false); err != nil {
 				return actool.Errorf(err.Error()), nil
-			}
-			if len(a.BindingID) == 0 && s.autoar != nil {
-				f, err := s.m.pg.GetFinding(id)
-				if err != nil || f == nil {
-					return actool.Errorf(cmp.Or(err, db.ErrFindingNotFound).Error()), nil
-				}
-				text, seen, err := s.reportMaterial(ctx, f)
-				if err != nil {
-					return actool.Errorf(err.Error()), nil
-				}
-				if ids, _ := ctx.Value(reportFindingsKey{}).([]int64); slices.Contains(ids, id) {
-					s.autoar.reports.read(id, seen.version, seen.checks)
-				}
-				return actool.Text(text), nil
 			}
 			if len(a.BindingID) == 0 {
 				list, err := s.m.pg.GetFindingTraffic(ctx, id)

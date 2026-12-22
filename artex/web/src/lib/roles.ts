@@ -12,8 +12,6 @@ export function isAdmin(role: UserRole | undefined): boolean {
 // secrets. Members use every other page, the approvals included.
 export function isAdminPage(pathname: string): boolean {
   const path = pathname.replace(/\/+$/, "");
-  // Asset sync sets up and reads an MCP server, which is configuration.
-  if (path === "/function/sync") return true;
   return (path === "/system" || path.startsWith("/system/")) && !APPROVALS.has(path);
 }
 

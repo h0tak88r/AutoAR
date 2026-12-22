@@ -121,6 +121,25 @@ func makeRunHome(home string, o scopeguard.Owner) error {
 	return addAccount(uid, home)
 }
 
+// makeBrowserFiles makes the directory for what a browser of the run o saves. The run
+// reads there and only the browser writes: at home the directory could be replaced by a
+// link to another place the browser may write to.
+func makeBrowserFiles(browser ExecPrivilege, o scopeguard.Owner) (string, error) {
+	base := ownBase.Load()
+	if base == nil {
+		return "", errors.New("the folders of the hunts are not prepared")
+	}
+	kind := "tasks"
+	if o.ConversationID > 0 {
+		kind = "sessions"
+	}
+	dir := filepath.Join(*base, "spill", kind, o.ID(), "browser")
+	if err := makeOwnDir(*base, dir, ownParentMode|os.ModeSetgid); err != nil {
+		return "", err
+	}
+	return dir, os.Chown(dir, int(browser.UID), -1)
+}
+
 // prepareRunOwners gives the folders on disk to their hunts and chats, in the
 // first start after an update or with the guard, and has new ones made that way.
 func prepareRunOwners(p ExecPrivilege, dataDir string) error {

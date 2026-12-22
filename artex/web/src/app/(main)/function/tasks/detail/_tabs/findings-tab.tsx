@@ -255,7 +255,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
         ))}
         {items.length === 0 && (
           <p className="px-4 py-8 text-center text-muted-foreground text-sm">
-            {t("No confirmed findings yet for this task or its directly linked tasks.")}
+            {t("No confirmed findings yet for this hunt or its directly linked hunts.")}
           </p>
         )}
       </CardContent>

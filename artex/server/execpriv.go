@@ -78,7 +78,10 @@ func (p ExecPrivilege) forOwner(o scopeguard.Owner) ExecPrivilege {
 		if gid, err := g.GID(o); err == nil {
 			p.NetGID = gid
 			p.UID, _ = o.UID()
-			if !o.Browser { // it needs none of the hunt's files, and has a directory of its own
+			if o.Browser { // it saves files for the run, and has a home of its own (run_browser.go)
+				o.Browser = false
+				p.FileGID, _ = o.UID()
+			} else {
 				p.FileGID, p.SourceGID = p.UID, sourceGID(o)
 				p.Home = runHome(o)
 			}

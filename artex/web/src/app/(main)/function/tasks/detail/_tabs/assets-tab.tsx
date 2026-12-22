@@ -126,7 +126,7 @@ function SourceCell({ asset }: { asset: Asset }) {
   const source = firstText([asset.task_source], "legacy");
   const summary = firstText(
     [asset.task_source_summary],
-    t("Taken over from an earlier hunt's assets; no more detailed source information"),
+    t("Migrated from a historical hunt's asset association; no more detailed source information"),
   );
   return (
     <Tooltip>

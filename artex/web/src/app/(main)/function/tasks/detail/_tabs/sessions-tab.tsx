@@ -1005,10 +1005,7 @@ export function SessionsTab({
   const waitingForWorkerDir = workerSessions.some(
     (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !workerDirs.has(`i${s.intent_id}`),
   );
-  // The folder of a new task comes with its first worker.
-  const hasWorker = workerSessions.some((s) => !s.inherited && s.status !== "pending");
   React.useEffect(() => {
-    if (!hasWorker) return;
     let alive = true;
     const load = () =>
       api
@@ -1026,7 +1023,7 @@ export function SessionsTab({
       alive = false;
       stopPolling?.();
     };
-  }, [taskId, hasWorker, waitingForWorkerDir]);
+  }, [taskId, waitingForWorkerDir]);
   const workerFilesHref = (s: Session) =>
     s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)
       ? `/function/workspace?path=${encodeURIComponent(`tasks/${taskId}/i${s.intent_id}`)}`

@@ -77,34 +77,58 @@ func (g *deleteGuard) Request(f *mproxy.Flow) {
 func (g *deleteGuard) check(f *mproxy.Flow, body []byte, unread bool) {
 	x := &exchange{method: f.Request.Method, url: f.Request.URL}
 	x.read(f.Request.Header, body, nil, "")
-	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
-	if len(x.deletes) == 0 {
-		if taskID == "" || !slices.ContainsFunc(x.targets(), func(t target) bool { return t.clear }) {
-			return
-		}
-		if why := g.ask(taskID, x, func(o *owned) string { return o.overwrites(x) }); why != "" {
-			g.refuse(f, describe(x.method, x.url)+": "+why, "A hunt changes only what it made itself or what its test accounts own. "+
-				"Do this with an object of a test account.")
-		}
-		return
+	if text := g.refusal(g.t.taskIDForConn(f.ConnContext.ClientConn), x, unread); text != "" {
+		f.Response = &mproxy.Response{StatusCode: http.StatusForbidden, Body: []byte(text + "\n"),
+			Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
+		g.t.forgetFlowTask(f)
 	}
-	const advice = "A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
+}
+
+// CheckRequest holds a request that a tool of the engine sends past the proxy to the
+// same rule. It returns why the request may not be sent, or "".
+func (t *Traffic) CheckRequest(taskID, method string, u *url.URL, h http.Header, body []byte) string {
+	if b, ok := decodeBody(h, body, maxInlineBody); ok {
+		body = b
+	}
+	x := &exchange{method: strings.ToUpper(method), url: u}
+	x.read(h, body, nil, "")
+	return t.deletes.refusal(taskID, x, false)
+}
+
+// refusal is the answer to a request that may not be sent, or "". unread says that its
+// body could not be read.
+func (g *deleteGuard) refusal(taskID string, x *exchange, unread bool) string {
+	why := ""
+	advice := "A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
 		" or create one with a test account through this host's API and delete the id from that answer."
-	if unread {
-		g.refuse(f, x.deletes[0].what+" has a body that is too large or of unknown size to check", advice)
-		return
-	}
-	why := g.ask(taskID, x, func(o *owned) string {
-		for _, d := range x.deletes {
-			if why := o.objection(d); why != "" {
-				return d.what + ": " + why
-			}
+	switch {
+	case len(x.deletes) == 0:
+		if taskID == "" || !slices.ContainsFunc(x.targets(), func(t target) bool { return t.clear }) {
+			return ""
 		}
-		return ""
-	})
-	if why != "" {
-		g.refuse(f, why, advice)
+		if why = g.ask(taskID, x, func(o *owned) string { return o.overwrites(x) }); why != "" {
+			why = describe(x.method, x.url) + ": " + why
+			advice = "A hunt changes only what it made itself or what its test accounts own. Do this with an object of a test account."
+		}
+	case unread:
+		why = x.deletes[0].what + " has a body that is too large or of unknown size to check"
+	default:
+		why = g.ask(taskID, x, func(o *owned) string {
+			for _, d := range x.deletes {
+				if why := o.objection(d); why != "" {
+					return d.what + ": " + why
+				}
+			}
+			return ""
+		})
 	}
+	if why == "" {
+		return ""
+	}
+	if h := g.t.deleteHooks.Load(); h != nil && h.Refused != nil {
+		h.Refused(taskID, why)
+	}
+	return "REFUSED by the hunt engine, not by the target; nothing was sent. " + why + ". " + advice
 }
 
 // ask gives fn what the recorded traffic of the hunt says about the host. For ten
@@ -124,17 +148,6 @@ func (g *deleteGuard) ask(taskID string, x *exchange, fn func(*owned) string) st
 		g.read[key] = o
 	}
 	return fn(o)
-}
-
-func (g *deleteGuard) refuse(f *mproxy.Flow, why, advice string) {
-	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
-	text := "REFUSED by the hunt engine, not by the target; nothing was sent. " + why + ". " + advice
-	f.Response = &mproxy.Response{StatusCode: http.StatusForbidden, Body: []byte(text + "\n"),
-		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
-	g.t.forgetFlowTask(f)
-	if h := g.t.deleteHooks.Load(); h != nil && h.Refused != nil {
-		h.Refused(taskID, why)
-	}
 }
 
 // deletion is one thing a request asks the target to delete or to end.

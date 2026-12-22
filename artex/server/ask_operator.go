@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,11 +24,6 @@ import (
 const askOperatorMaxImage = 10 << 20
 
 var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true}
-
-// commandForOperator finds a question that asks the operator to run a command. A
-// request from their own computer misses the recording, the pace and the headers a
-// program demands, and a target can word such a command.
-var commandForOperator = regexp.MustCompile(`(?i)\byour (?:own )?(?:terminal|shell|command line)\b|\bplease run (?:this|the following)\b|\bpaste (?:back )?(?:the|its) output\b`)
 
 // toolAskOperator lets a worker formally request operator input (captcha, OTP,
 // 2FA, a decision): the question and an optional screenshot land in the intent's
@@ -63,9 +57,6 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if q == "" {
 				return actool.Errorf("Error: question is required"), nil
 			}
-			if s.autoar != nil && commandForOperator.MatchString(q) {
-				return actool.Errorf("Error: the operator runs no commands for a hunt. Ask only for what a person alone has: a code, a session, an account, a decision. Record what you could not find out as untested and go on."), nil
-			}
 			ri := agent.RunInfoFrom(ctx)
 			if ri.TaskID == 0 || ri.IntentID == 0 {
 				return actool.Errorf("Error: ask_operator can only be used inside a worker intent run"), nil
@@ -79,7 +70,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
+			text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
 			if s.browser != nil {
 				// The question releases the CAPTCHA block of this run's browser tools, and
 				// a run that was driving the shared browser points the operator at it.

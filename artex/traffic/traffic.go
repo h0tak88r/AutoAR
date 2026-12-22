@@ -325,7 +325,8 @@ type Traffic struct {
 	// replaced by SetTamperHooks. Nil when ARTEX_TAMPER_HOOKS_ENABLED is off or
 	// no hooks are enabled.
 	tamperHooks atomic.Pointer[HookSet]
-	// deleteHooks connect the check of deleting requests (deletes.go).
+	// deletes checks what deletes something, connected by deleteHooks (deletes.go).
+	deletes     *deleteGuard
 	deleteHooks atomic.Pointer[DeleteHooks]
 	// observer receives each exchange recorded for a task (observer.go). Nil
 	// when nobody observes.
@@ -487,7 +488,8 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
-	p.AddAddon(&deleteGuard{t: t}) // after the sink: it sees what the rewrite rules leave
+	t.deletes = &deleteGuard{t: t}
+	p.AddAddon(t.deletes) // after the sink: it sees what the rewrite rules leave
 	p.AddAddon(&lastAnswer{})
 	t.proxy = p
 	t.causal.Store(NewCausalAnalyzer())

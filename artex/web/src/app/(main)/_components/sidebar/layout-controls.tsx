@@ -2,6 +2,7 @@
 
 import { type ReactNode, useEffect, useId, useState } from "react";
 
+import { EngineCredit } from "@/components/engine-credit";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
@@ -20,8 +21,7 @@ import {
 } from "@/lib/preferences/layout-utils";
 import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
-import { THEME_PRESET_OPTIONS, type ThemeMode, type ThemePreset } from "@/lib/preferences/theme";
-import { applyThemePreset } from "@/lib/preferences/theme-utils";
+import { saveTheme, THEME_OPTIONS, type Theme } from "@/lib/preferences/theme";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 // The preferences panel. It has no button of its own: the sidebar profile menu
@@ -52,11 +52,8 @@ export function LayoutControls({
       })
       .catch(() => setVersion(""));
   }, [open, version]);
-  const themeMode = usePreferencesStore((s) => s.themeMode);
-  const resolvedThemeMode = usePreferencesStore((s) => s.resolvedThemeMode);
-  const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
-  const themePreset = usePreferencesStore((s) => s.themePreset);
-  const setThemePreset = usePreferencesStore((s) => s.setThemePreset);
+  const theme = usePreferencesStore((s) => s.theme);
+  const setTheme = usePreferencesStore((s) => s.setTheme);
   const contentLayout = usePreferencesStore((s) => s.contentLayout);
   const setContentLayout = usePreferencesStore((s) => s.setContentLayout);
   const navbarStyle = usePreferencesStore((s) => s.navbarStyle);
@@ -68,16 +65,10 @@ export function LayoutControls({
   const font = usePreferencesStore((s) => s.font);
   const setFont = usePreferencesStore((s) => s.setFont);
 
-  const onThemePresetChange = (preset: ThemePreset) => {
-    applyThemePreset(preset);
-    setThemePreset(preset);
-    void persistPreference("theme_preset", preset);
-  };
-
-  const onThemeModeChange = (mode: ThemeMode | "") => {
-    if (!mode) return;
-    setThemeMode(mode);
-    void persistPreference("theme_mode", mode);
+  const onThemeChange = (next: Theme | "") => {
+    if (!next) return;
+    setTheme(next);
+    saveTheme(next);
   };
 
   const onContentLayoutChange = (layout: ContentLayout | "") => {
@@ -116,8 +107,6 @@ export function LayoutControls({
   };
 
   const handleRestore = () => {
-    onThemePresetChange(PREFERENCE_DEFAULTS.theme_preset);
-    onThemeModeChange(PREFERENCE_DEFAULTS.theme_mode);
     onContentLayoutChange(PREFERENCE_DEFAULTS.content_layout);
     onNavbarStyleChange(PREFERENCE_DEFAULTS.navbar_style);
     onSidebarStyleChange(PREFERENCE_DEFAULTS.sidebar_variant);
@@ -167,33 +156,6 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor={`${id}-preset`} className="font-medium text-xs">
-                {t("Theme Preset")}
-              </Label>
-              <Select value={themePreset} onValueChange={onThemePresetChange}>
-                <SelectTrigger id={`${id}-preset`} size="sm" className="w-full text-xs">
-                  <SelectValue placeholder={t("Preset")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {THEME_PRESET_OPTIONS.map((preset) => (
-                      <SelectItem key={preset.value} className="text-xs" value={preset.value}>
-                        <span
-                          className="size-2.5 rounded-full"
-                          style={{
-                            backgroundColor:
-                              (resolvedThemeMode ?? "light") === "dark" ? preset.primary.dark : preset.primary.light,
-                          }}
-                        />
-                        {preset.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1">
               <Label htmlFor={`${id}-font`} className="font-medium text-xs">
                 {t("Fonts")}
               </Label>
@@ -215,7 +177,7 @@ export function LayoutControls({
 
             <div className="space-y-1">
               <div id={`${id}-mode`} className="select-none font-medium text-xs leading-none">
-                {t("Theme Mode")}
+                {t("Theme")}
               </div>
               <ToggleGroup
                 aria-labelledby={`${id}-mode`}
@@ -223,18 +185,14 @@ export function LayoutControls({
                 spacing={0}
                 variant="outline"
                 type="single"
-                value={themeMode}
-                onValueChange={onThemeModeChange}
+                value={theme}
+                onValueChange={onThemeChange}
               >
-                <ToggleGroupItem value="light" aria-label={t("Light")}>
-                  {t("Light")}
-                </ToggleGroupItem>
-                <ToggleGroupItem value="dark" aria-label={t("Dark")}>
-                  {t("Dark")}
-                </ToggleGroupItem>
-                <ToggleGroupItem value="system" aria-label={t("System")}>
-                  {t("System")}
-                </ToggleGroupItem>
+                {THEME_OPTIONS.map(({ value, label }) => (
+                  <ToggleGroupItem key={value} value={value} aria-label={label}>
+                    {label}
+                  </ToggleGroupItem>
+                ))}
               </ToggleGroup>
             </div>
 
@@ -333,8 +291,9 @@ export function LayoutControls({
               {t("Restore Defaults")}
             </Button>
           </div>
+          <EngineCredit className="border-t pt-3 text-center" />
           {version && (
-            <p className="border-t pt-3 text-center font-medium text-muted-foreground text-xs tabular-nums">
+            <p className="text-center font-medium text-muted-foreground text-xs tabular-nums">
               {t("Version · {version}", { version })}
             </p>
           )}

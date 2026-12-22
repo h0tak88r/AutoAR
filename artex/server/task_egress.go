@@ -51,11 +51,11 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tid, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || tid <= 0 {
-		writeErr(w, 400, "invalid hunt id")
+		writeErr(w, 400, "invalid task id")
 		return
 	}
 	if _, ok := s.m.Task(id); !ok {
-		writeErr(w, 404, "hunt not found")
+		writeErr(w, 404, "task not found")
 		return
 	}
 	resp := taskEgressResponse{

@@ -658,17 +658,20 @@ func (s *Server) dnslogTool() actool.CoreTool {
 		if err != nil {
 			return actool.Errorf("DNSLog configuration unavailable; do not use a public service"), nil
 		}
+		attr := dnslogAttribution{
+			TaskID:       ri.TaskID,
+			IntentID:     ri.IntentID,
+			Target:       req.Target,
+			Param:        req.Param,
+			PayloadClass: req.PayloadClass,
+			Note:         req.Note,
+		}
+		if s.autoarCallbacks(cfg, req.ID) {
+			return s.callbackTool(ctx, req.Action, req.ID, attr)
+		}
 		var result any
 		switch req.Action {
 		case "create":
-			attr := dnslogAttribution{
-				TaskID:       ri.TaskID,
-				IntentID:     ri.IntentID,
-				Target:       req.Target,
-				Param:        req.Param,
-				PayloadClass: req.PayloadClass,
-				Note:         req.Note,
-			}
 			result, err = s.dnslogService.CreateWithAttribution(ctx, owner, cfg, attr)
 		case "poll":
 			var events []json.RawMessage
