@@ -61,7 +61,7 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 	m.traffic = tr
-	s := &Server{m: m, autoar: testAutoARMode(""), ctx: t.Context(),
+	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode(""), ctx: t.Context(),
 		side: &sideQuestionState{pending: map[string]sidequestion.Snapshot{}, latest: map[string]sidequestion.Snapshot{}, seen: map[string][2]int64{}, runs: map[string]sideRun{}, done: make(chan struct{})}}
 	task, id := resumeTestTask(t, m)
 	secret := fmt.Sprintf("Hunter2-&%d", time.Now().UnixNano())
@@ -126,6 +126,24 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = m.pg.DeleteFindingsByTask(id) })
+	var asset int64
+	if err := m.pg.QueryRow(`INSERT INTO assets(type,domain,root_domain) VALUES ('subdomain',$1,'example.test') RETURNING id`, fmt.Sprintf("s%d.example.test", id)).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM assets WHERE id=$1`, asset) })
+	if _, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": quoted}, 1, "confirmed", "worker", []int64{asset}); err != nil {
+		t.Fatal(err)
+	}
+	for q, row := range map[string]int64{
+		`INSERT INTO finding_retests(finding_id,notes,snapshot,evidence) VALUES ($2,'','{}',$1)`: finding,
+		`UPDATE conversations SET title=$1 WHERE id=$2`:                                          conv.ID,
+		`UPDATE tasks SET description=$1 WHERE id=$2`:                                            id, // an agent can write one, with spawn_task
+	} {
+		if _, err := m.pg.Exec(q, quoted, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task.Description = quoted
 	h := s.Handler()
 	get := func(role, path string) (int, string) {
 		w := httptest.NewRecorder()
@@ -154,12 +172,18 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		fmt.Sprintf("/api/exploration/findings/%d", finding),
 		"/api/exploration/findings/export?scope=all&format=json",
 		"/api/exploration/findings/export?scope=all&format=md-single",
+		"/api/exploration/findings/stats",
+		fmt.Sprintf("/api/exploration/findings/%d/retests", finding),
 		"/api/exploration/graph?task=" + task.ID,
 		"/api/exploration/nodes?kind=fact&task=" + task.ID,
 		"/api/exploration/intents?task=" + task.ID,
+		"/api/tasks",
+		"/api/tasks/" + task.ID,
 		"/api/tasks/" + task.ID + "/goals",
+		fmt.Sprintf("/api/tasks/%s/asset-refs?asset_id=%d", task.ID, asset),
 		"/api/report?task=" + task.ID,
 		"/api/chat/mentions?task=" + task.ID,
+		"/api/conversations",
 		fmt.Sprintf("/api/conversations/%d/messages", conv.ID),
 		fmt.Sprintf("/api/conversations/%d/messages/%d", conv.ID, step),
 		fmt.Sprintf("/api/conversations/%d/side-questions", conv.ID),
