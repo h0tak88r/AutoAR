@@ -471,7 +471,7 @@ func TestHuntEngineScopeRules(t *testing.T) {
 	for _, r := range [][3]string{
 		{"allow", "domain_suffix", "acme.com"}, {"allow", "exact_domain", "one.third.com"}, {"allow", "domain_suffix", "sixth.com"}, {"allow", "exact_ip", "192.0.2.4"},
 		{"block", "exact_domain", "careers.acme.com"}, {"block", "domain_suffix", "internal.acme.com"},
-		{"block", "fuzzy_url", "://acme.com"}, {"block", "fuzzy_url", "://third.com"}, {"block", "fuzzy_url", ".fifth.com"},
+		{"block", "fuzzy_url", "://acme.com"}, {"block", "fuzzy_url", "://third.com"}, {"block", "fuzzy_url", "://api.other.com"}, {"block", "fuzzy_url", ".fifth.com"},
 		{"block", "fuzzy_url", "shop.acme.com/admin"}, {"block", "fuzzy_domain", "test-"}, {"block", "cidr", "192.0.2.128/25"},
 	} {
 		if !has(r[0], r[1], r[2]) {
