@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,6 +191,122 @@ func TestHuntsResumeWithRebuiltAgents(t *testing.T) {
 		if code := <-done; code != http.StatusOK || early || task.lifecycleSnapshot().Paused || g.s.agentsForTask(task) == old {
 			t.Errorf("model %v: status %d, resumed too early %v, still paused %v, old agents %v",
 				model, code, early, task.lifecycleSnapshot().Paused, g.s.agentsForTask(task) == old)
+		}
+	}
+}
+
+// The capture switch is no one's decision about a hunt: after it every hunt is where
+// it was, with the same check and the same place in the queue, also when the engine
+// restarted in between. What a person pauses meanwhile stays paused.
+func TestCaptureSwitchKeepsChecksQueueAndHand(t *testing.T) {
+	if !taskExecutionPaused(agent.AbortCaptureOff) {
+		t.Error("a check the switch cuts off is not open again")
+	}
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	first, was := m, m.TrafficEnabled()
+	t.Cleanup(func() { first.Close() })
+	t.Cleanup(restoreConcurrencySetting(t, first))
+	t.Cleanup(func() { _ = first.SetTrafficEnabled(was) })
+	for _, err := range []error{m.SetConcurrency(true, 2), m.SetTrafficEnabled(true)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := func(m *Manager) *Server {
+		s := newAdmissionTestServer(m, nil)
+		s.autoar, s.scopeGuard = testAutoARMode(""), &scopeguard.Guard{}
+		s.engine.guardProblem = s.guardProblem
+		return s
+	}
+	s, pg := server(m), m.pg // m changes with the restarts below
+	var ids []string
+	for range 6 {
+		task, err := m.CreateTask("switch", "goal", nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := strconv.ParseInt(task.ID, 10, 64)
+		t.Cleanup(func() { _ = pg.DeleteTask(id) })
+		ids = append(ids, task.ID)
+	}
+	// Number 4 waits longer than number 2 and 3; 0 and 1 run; a person pauses number 5 later.
+	for _, i := range []int{0, 1} {
+		if err := m.ApplyTaskAdmission(ids[i], "created", "running", false, "resume", false); err != nil {
+			t.Fatal(err)
+		}
+		s.engine.started.Store(ids[i], true)
+	}
+	for _, i := range []int{4, 2, 3, 5} {
+		if err := m.EnqueueTask(ids[i], "resume"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	where := func(m *Manager) (run, wait []string) {
+		type place struct {
+			i  string
+			at int64
+		}
+		var q []place
+		for i, id := range ids {
+			task, _ := m.Task(id)
+			switch l := task.lifecycleSnapshot(); {
+			case l.Queued:
+				q = append(q, place{strconv.Itoa(i), l.QueuedAt})
+			case !l.Paused:
+				run = append(run, strconv.Itoa(i))
+			}
+		}
+		slices.SortFunc(q, func(a, b place) int { return cmp.Compare(a.at, b.at) })
+		for _, p := range q {
+			wait = append(wait, p.i)
+		}
+		return run, wait
+	}
+	for round, restart := range []string{"", "while it is off", "before they went on"} {
+		if err := m.SetTrafficEnabled(false); err != nil {
+			t.Fatal(err)
+		}
+		s.stopUnrecorded()
+		if run, wait := where(m); len(run)+len(wait) != 0 {
+			t.Fatalf("round %d, capture off: %v run and %v wait", round, run, wait)
+		}
+		if round == 0 {
+			byHand, _ := m.Task(ids[5])
+			if _, err := s.applyTaskControl(byHand, "pause"); err != nil {
+				t.Errorf("a person pauses what the switch paused: %v", err)
+			}
+		}
+		if restart == "before they went on" {
+			if err := m.SetTrafficEnabled(true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if restart != "" {
+			if m, err = NewManager(t.TempDir(), ""); err != nil {
+				t.Fatal(err)
+			}
+			next := m
+			t.Cleanup(func() { next.Close() })
+			s = server(m)
+			s.restoreTaskRuntimes()
+			s.resumeWG.Wait()
+		}
+		if restart != "before they went on" {
+			if err := m.SetTrafficEnabled(true); err != nil {
+				t.Fatal(err)
+			}
+			s.resumeRecorded()
+		}
+		run, wait := where(m)
+		if got := strings.Join(run, " ") + " | " + strings.Join(wait, " "); got != "0 1 | 4 2 3" {
+			t.Errorf("round %d: running and waiting are %q, want 0 1 | 4 2 3", round, got)
+		}
+		if byHand, _ := m.Task(ids[5]); !byHand.lifecycleSnapshot().Paused {
+			t.Errorf("round %d: the hunt a person paused goes on", round)
 		}
 	}
 }

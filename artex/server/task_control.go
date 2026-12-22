@@ -117,7 +117,8 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if isTerminalStatus(lifecycle.Status) {
 			return out, fmt.Errorf("cannot pause a hunt in a terminal state")
 		}
-		if lifecycle.Paused && !t.localPauseIncomplete {
+		takeOver := lifecycle.Paused && lifecycle.PauseReason == captureOffPause
+		if lifecycle.Paused && !t.localPauseIncomplete && !takeOver {
 			return out, fmt.Errorf("hunt is already paused")
 		}
 		wasQueued := lifecycle.Queued
@@ -132,6 +133,8 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		var persistErr error
 		if !lifecycle.Paused {
 			persistErr = s.m.ApplyTaskPause(t.ID)
+		} else if takeOver {
+			persistErr = s.m.keepTaskPaused(t.ID)
 		}
 		if persistErr != nil {
 			// A failed local cleanup keeps the pause in place until a retry

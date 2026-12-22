@@ -456,7 +456,7 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 		s.engine.Run(s.ctx, t)
 	}
-	if len(later) > 0 {
+	if s.autoar != nil {
 		s.resumeTasksLater(later)
 	}
 }
