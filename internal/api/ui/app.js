@@ -9,19 +9,9 @@
 const APP_CONFIG_STATE = window.AppConfigState || {};
 // ── Utilities ─────────────────────────────────────────────────────────────────
 
-// ModuleRegistry: central lookup for page modules. Pages register via
-// ModuleRegistry.register('Key', { methods... }) or the legacy window['Key']
-// assignment — both work. callPageMethod uses it, so the 170+ forwarding
-// stubs below can be removed gradually as pages register directly.
-const ModuleRegistry = {
-  _m: {},
-  register(key, mod) { this._m[key] = mod; window[key] = mod; },
-  get(key) { return this._m[key] || window[key]; },
-};
-window.ModuleRegistry = ModuleRegistry;
-
+// Pages register themselves as window['Key'] = { methods... }.
 function callPageMethod(pageKey, name, args = [], fallback) {
-  const mod = ModuleRegistry.get(pageKey);
+  const mod = window[pageKey];
   const fn = mod && typeof mod[name] === 'function' ? mod[name] : null;
   return fn ? fn(...args) : fallback;
 }
