@@ -81,7 +81,7 @@ var (
 	graphQLRe    = regexp.MustCompile(`(?i)/graphql/?(?:["'\s?#;)\\]|$)`)
 	// Headers and bodies name other addresses, which are not the request's own.
 	requestValueRe = regexp.MustCompile(`(?:^|\s)(?:-H|--header|-e|--referer|-d|--data[\w-]*|--json|-F|--form[\w-]*)[\s=]*(?:\\"[^"]*"|"[^"]*"|'[^']*'|\S+)`)
-	otherChangeRe  = regexp.MustCompile(`(?i)\b(?:PUT|PATCH|DELETE)\b|\.(?:put|patch|delete)\s*\(`)
+	otherChangeRe  = regexp.MustCompile(`(?i)(?:\b|-\w*X)(?:PUT|PATCH|DELETE)\b|\.(?:put|patch|delete)\s*\(`)
 )
 
 // onlyAsks reports whether every changing request in text only signs in or only
