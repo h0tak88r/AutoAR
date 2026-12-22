@@ -13,6 +13,9 @@
 // other port is reported inconclusive, never closed or filtered. Raw SYN, UDP,
 // ICMP and other raw-packet modes are refused: the worker cannot send raw
 // packets. A run is bounded in connections, in flight, per probe and in total.
+//
+// The engine image has it too (/app/guard-bin/nmap) for commands behind the scope
+// guard, where a direct connection always succeeds up to the guard.
 package main
 
 import (
@@ -52,7 +55,7 @@ var (
 
 const supportedHelp = "Supported: -sT -Pn -n -6 -p <ports> -oN <file> -oX <file> --open --reason -v -d -T<0-5> --max-rate <n> --max-retries <n> --unprivileged, and IP address or host name targets."
 
-const bypassNote = "Do not run /usr/bin/nmap instead: the worker has no direct route, so its filtered or net-unreach results are inconclusive, not evidence."
+const bypassNote = "Do not run /usr/bin/nmap instead: its connections cannot leave directly either, so the port states it prints are not evidence."
 
 // rawModes are the nmap options that need raw packets or ICMP.
 var rawModes = map[string]string{
@@ -366,7 +369,12 @@ func loadServices(path string) (map[int]string, []int) {
 }
 
 func proxyAddr(getenv func(string) string) (string, error) {
-	raw := strings.TrimSpace(getenv("ALL_PROXY"))
+	// The hunt engine without worker containers: its scope guard speaks SOCKS5 on
+	// the address of the recording proxy, which ALL_PROXY names as an HTTP proxy.
+	raw := strings.TrimSpace(getenv("ARTEX_SCAN_PROXY"))
+	if raw == "" {
+		raw = strings.TrimSpace(getenv("ALL_PROXY"))
+	}
 	if raw == "" {
 		raw = strings.TrimSpace(getenv("all_proxy"))
 	}

@@ -34,6 +34,9 @@ const (
 // artex __artex-exec-drop <uid> <gid>[,<group>] -- <command> <args...>.
 const execDropArg = "__artex-exec-drop"
 
+// envScanProxy names the scope guard as a SOCKS5 proxy, for its nmap.
+const envScanProxy = "ARTEX_SCAN_PROXY"
+
 // ExecPrivilege is the identity agent processes run under. The zero value is
 // disabled: children keep the server's identity, which is the state before this
 // change and is logged as such.

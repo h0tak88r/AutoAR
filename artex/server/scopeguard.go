@@ -36,6 +36,11 @@ const (
 	defaultScopeAllowHosts = "oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me"
 )
 
+// guardBinDir comes first on the PATH of commands behind the guard. It holds an
+// nmap that asks the guard for each connection: a direct connection always
+// succeeds up to the guard, so the stock nmap calls every port open.
+const guardBinDir = "/app/guard-bin"
+
 // scopeGuardFor is the running guard, for the places that start agent processes.
 var scopeGuardFor atomic.Pointer[scopeguard.Guard]
 
@@ -145,6 +150,9 @@ func (s *Server) startScopeGuard() {
 				return nil
 			}
 			env := []string{envExecNetGID + "=" + execIDString(gid)}
+			if _, err := os.Stat(filepath.Join(guardBinDir, "nmap")); err == nil {
+				env = append(env, envScanProxy+"=socks5h://"+g.ProxyAddr().String(), "PATH="+guardBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
 			if !s.m.TrafficEnabled() {
 				// Otherwise the variables name the recording proxy already.
 				for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
