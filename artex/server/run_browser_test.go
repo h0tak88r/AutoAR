@@ -26,7 +26,7 @@ func TestRunBrowserRefusalNote(t *testing.T) {
 
 func TestRunBrowserStartsNothingAfterItsRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	b := newRunBrowser(ctx, &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{})
+	b := newRunBrowser(ctx, &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{}, "", "")
 	cancel()
 	res, err := b.call(context.Background(), "mcp__browser__browser_navigate", nil, nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "this run is over") {
@@ -38,7 +38,7 @@ func TestRunBrowserStartsNothingAfterItsRun(t *testing.T) {
 }
 
 func TestRunBrowserFailedStartGivesItsPlaceBack(t *testing.T) {
-	b := newRunBrowser(context.Background(), &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{})
+	b := newRunBrowser(context.Background(), &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{}, "", "")
 	defer b.Close()
 	start := time.Now()
 	res, _ := b.call(context.Background(), "mcp__browser__browser_navigate", nil, nil)
@@ -56,7 +56,7 @@ func TestRunBrowserReportsNoOldRefusals(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	before := time.Now()
-	if b := newRunBrowser(ctx, &db.MCPServer{Name: "browser"}, ExecPrivilege{}); b.noted.Before(before) {
+	if b := newRunBrowser(ctx, &db.MCPServer{Name: "browser"}, ExecPrivilege{}, "", ""); b.noted.Before(before) {
 		t.Errorf("the first answer lists every refusal since %v", b.noted)
 	}
 }

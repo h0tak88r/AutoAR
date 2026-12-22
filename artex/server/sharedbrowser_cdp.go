@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,6 +86,9 @@ type cdpConn struct {
 	tr      cdpTransport
 	writeMu sync.Mutex
 	nextID  atomic.Int64
+	// root is the session for browser-level commands. Empty is the connection
+	// itself; in a run's browser that one is Playwright's.
+	root string
 
 	mu        sync.Mutex
 	pending   map[int64]chan cdpReply
@@ -340,7 +344,7 @@ func (c *cdpConn) Call(ctx context.Context, sessionID, method string, params any
 	if params != nil {
 		msg["params"] = params
 	}
-	if sessionID != "" {
+	if sessionID = cmp.Or(sessionID, c.root); sessionID != "" {
 		msg["sessionId"] = sessionID
 	}
 	raw, err := json.Marshal(msg)
@@ -377,7 +381,7 @@ func (c *cdpConn) Send(sessionID, method string, params any) {
 	if params != nil {
 		msg["params"] = params
 	}
-	if sessionID != "" {
+	if sessionID = cmp.Or(sessionID, c.root); sessionID != "" {
 		msg["sessionId"] = sessionID
 	}
 	raw, err := json.Marshal(msg)

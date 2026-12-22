@@ -152,7 +152,7 @@ var routeClasses = map[perm.Perm][]string{
 		"POST /api/browser/control",
 		"POST /api/browser/input",
 		"POST /api/browser/start",
-		"GET /api/browser/status",
+		"GET /api/browser/list", "GET /api/browser/status",
 		"GET /api/browser/stream",
 		"POST /api/chat",
 		"GET /api/chat/mentions",

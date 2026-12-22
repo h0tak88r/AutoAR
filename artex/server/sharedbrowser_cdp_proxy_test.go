@@ -76,14 +76,14 @@ func TestSharedBrowserCDPDisconnect(t *testing.T) {
 			case "revoke":
 				revoke()
 			case "operator":
-				b.SetOperator(true)
-				b.SetOperator(false)
+				_ = b.SetOperator("", true)
+				_ = b.SetOperator("", false)
 			case "close":
 				b.cdpProxy.Close()
 			case "input":
-				_ = b.Input(context.Background(), []sbInput{{Kind: "key"}})
+				_ = b.Input(context.Background(), "", []sbInput{{Kind: "key"}})
 			case "navigate":
-				_ = b.Navigate(context.Background(), "back", "")
+				_ = b.Navigate(context.Background(), "", "back", "")
 			}
 			requireProxyClosed(t, first)
 			requireProxyClosed(t, second)
@@ -167,7 +167,7 @@ func TestSharedBrowserCDPConcurrentShutdown(t *testing.T) {
 	ws := openProxyWS(t, ep, nil)
 	var wg sync.WaitGroup
 	wg.Go(revoke)
-	wg.Go(func() { b.SetOperator(true) })
+	wg.Go(func() { _ = b.SetOperator("", true) })
 	wg.Go(b.cdpProxy.Close)
 	wg.Go(func() { b.conn.broadcastRawEvent([]byte(`{"method":"Page.screencastFrame"}`)) })
 	wg.Wait()

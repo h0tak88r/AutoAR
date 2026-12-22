@@ -424,11 +424,11 @@ func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
 	_ = ws.Close()
 
 	// 4. Operator take-over blocks even a valid token with 403 Forbidden.
-	b.SetOperator(true)
+	_ = b.SetOperator("", true)
 	if _, resp, err := websocket.DefaultDialer.Dial(ep, nil); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("operator-locked WS dial: err=%v resp=%v, want 403", err, resp)
 	}
-	b.SetOperator(false)
+	_ = b.SetOperator("", false)
 
 	// 5. Revoking the token immediately rejects subsequent connects with 401.
 	revoke()
@@ -449,7 +449,7 @@ func TestSharedBrowserConfigurableOperatorLockTimeout(t *testing.T) {
 	})
 
 	// Operator takes control; blocked for 4m59s, automatically released at 5m.
-	b.SetOperator(true)
+	_ = b.SetOperator("", true)
 	now = now.Add(4*time.Minute + 59*time.Second)
 	if r := b.AgentGate(ctx, "t1/i1", "x", "browser_snapshot"); !strings.Contains(r, "taken over") {
 		t.Fatalf("operator lock should still hold before timeout, got %q", r)
@@ -497,11 +497,11 @@ func TestAgentGateLeaseAndOperator(t *testing.T) {
 		t.Fatalf("released lease: %s", r)
 	}
 	// Operator control refuses every agent call, reading ones included.
-	b.SetOperator(true)
+	_ = b.SetOperator("", true)
 	if r := b.AgentGate(ctx, "t1/i1", "x", "browser_snapshot"); !strings.Contains(r, "taken over") {
 		t.Fatalf("operator control must refuse agents, got %q", r)
 	}
-	b.SetOperator(false)
+	_ = b.SetOperator("", false)
 	if r := b.AgentGate(ctx, "t1/i1", "x", "browser_click"); r != "" {
 		t.Fatalf("hand back should let the agent continue: %s", r)
 	}
