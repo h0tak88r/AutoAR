@@ -114,10 +114,15 @@ func (s *Server) startScopeGuard() {
 	scopeGuardFor.Store(g)
 	if g == nil {
 		agent.SetNetworkGuard(nil)
+		egress.SetFallback(egress.Profile{})
 		return
 	}
-	if egress.CurrentProfile().RPS <= 0 {
-		// Bounty programs expect a limit. The setting can change it, not remove it.
+	// Bounty programs expect a limit. The setting can change it, not remove it, for
+	// commands and for the engine's own HTTP tools alike: they share one queue.
+	pace, _ := egress.ProfileByName("balanced")
+	pace.CacheTTL, pace.MaxRetries = 0, 0 // a limit and no more
+	egress.SetFallback(pace)
+	if egress.ConfiguredProfile().RPS <= 0 {
 		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")
 	}
 	never := scopeguard.Never(s.ownAddrs()...)
@@ -181,16 +186,7 @@ func (s *Server) startScopeGuard() {
 // client gets a 429: it runs far more threads than the rate can serve.
 const guardPaceLimit = 30 * time.Second
 
-// fallbackPace is the rate while no noise profile is set.
-var fallbackPace = func() *egress.Governor {
-	p, _ := egress.ProfileByName("balanced")
-	return egress.New(p)
-}()
-
 func guardPace(ctx context.Context, host string) error {
-	if egress.CurrentProfile().RPS <= 0 {
-		return fallbackPace.WaitWithin(ctx, host, guardPaceLimit)
-	}
 	return egress.WaitWithin(ctx, host, guardPaceLimit)
 }
 

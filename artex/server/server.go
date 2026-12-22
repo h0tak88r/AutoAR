@@ -4348,7 +4348,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"notify_summary_max_runes": limits.SummaryRunes,
 		"notify_assets_max_shown":  limits.AssetsShown,
 		// Effective target noise profile (off by default): the stored setting, else ARTEX_NOISE_PROFILE.
-		"noise_profile": egress.CurrentProfile().Name,
+		"noise_profile": egress.ConfiguredProfile().Name,
 	}
 }
 

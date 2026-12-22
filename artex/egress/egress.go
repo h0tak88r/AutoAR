@@ -101,6 +101,31 @@ var (
 // last, or, before any SetProfile, one built from the environment on first use.
 // WebFetch, the http custom tools and the enrich probe resolve it per request.
 func Current() *Governor {
+	g := configured()
+	if f := fallback.Load(); f != nil && g.off() {
+		return f
+	}
+	return g
+}
+
+// fallback replaces a governor that is off (SetFallback).
+var fallback atomic.Pointer[Governor]
+
+// SetFallback sets the profile that applies while the noise profile is off; one
+// that is off itself ends that. The scope guard uses it: nothing a hunt sends may
+// go out without a limit.
+func SetFallback(p Profile) {
+	if p.RPS <= 0 {
+		fallback.Store(nil)
+		return
+	}
+	fallback.Store(New(p))
+}
+
+// ConfiguredProfile is the noise profile as it was set, whatever the fallback.
+func ConfiguredProfile() Profile { return configured().p }
+
+func configured() *Governor {
 	if g := current.Load(); g != nil {
 		return g
 	}
