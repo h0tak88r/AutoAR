@@ -50,6 +50,13 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		s.paced.Store(id, struct{}{})
 	}
 	f.Request.Header.Del("Proxy-Authorization")
+	// "Connection: close" is meant for this proxy, which ends the client's connection after
+	// the answer. Passed on, it lets the target end the other one, and when its answer does
+	// not say so, go-mitmproxy (v1.9.5) closes the client's side before the answer is
+	// written. A list that names headers is a test of its own and goes out as it is.
+	if v := f.Request.Header["Connection"]; len(v) == 1 && strings.EqualFold(strings.TrimSpace(v[0]), "close") {
+		f.Request.Header.Del("Connection")
+	}
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		// The guard decided on the CONNECT that opened its connection. One inside
 		// that asks the target to connect to another host.
