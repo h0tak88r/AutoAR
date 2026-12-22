@@ -2642,7 +2642,7 @@ func (t *ToolSet) addHint() actool.CoreTool {
 
 // killWorkTool lets the planner terminate a single running work (by intent id).
 func (t *ToolSet) killWorkTool() actool.CoreTool {
-	return t.writeExpTool("kill_work", "Terminate a running intent (work). Used to stop off-track/meaningless exploration; the terminated intent is marked stopped and won't be re-claimed automatically. Check what it's doing with get_worker_output before deciding.",
+	return t.writeExpTool("kill_work", "Terminate a running intent (work), or withdraw one that still waits. Used to stop off-track/meaningless exploration; the terminated intent is marked stopped and won't be re-claimed automatically. Check what it's doing with get_worker_output before deciding.",
 		obj(map[string]any{"intent_id": idp("the id of the intent to terminate (= the work handle)")}, "intent_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.killWork == nil {
@@ -2659,6 +2659,13 @@ func (t *ToolSet) killWorkTool() actool.CoreTool {
 			node, err := t.ts.GetNode(id)
 			if err != nil || node == nil || node.Kind != db.KindIntent {
 				return actool.Errorf("intent_id must be an intent of this task (related-task intents are read-only)"), nil
+			}
+			if node.State == "open" { // it waits: no work to stop, only to withdraw
+				if ok, err := t.ts.CompareAndSetIntentState(id, "open", "stopped"); err != nil {
+					return actool.Result{}, err
+				} else if ok {
+					return actool.Text(fmt.Sprintf("intent %d withdrawn; no worker had started it", id)), nil
+				}
 			}
 			if err := t.killWork(id); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -2996,7 +3003,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.networkAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
@@ -3023,6 +3030,10 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
 	}
+	if huntingRulesOn.Load() {
+		tools = append(tools, t.reportNothingLeft())
+	}
+	return tools
 }
 
 // leaseStatus reports the live per-host mutation leases held within this task

@@ -22,8 +22,10 @@ type planningWait struct {
 	Reason string  `json:"reason"`
 }
 type planningOutcome struct {
-	mu   sync.Mutex
-	wait *planningWait
+	mu          sync.Mutex
+	wait        *planningWait
+	nothingLeft string // the planner's reason to end the hunt (planner_idle.go)
+	warned      bool   // it was shown what is still open in this round
 }
 
 func (o *planningOutcome) set(w planningWait) { o.mu.Lock(); defer o.mu.Unlock(); o.wait = &w }
@@ -129,6 +131,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		return false, "", err
 	}
 	var reason string
+	question := &idleQuestion{}
+	ctx = context.WithValue(ctx, idleQuestionKey{}, question)
 	for attempt := 0; attempt < 2; attempt++ {
 		var met bool
 		met, reason, err = p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
@@ -146,8 +150,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			break
 		}
 		var empty *PlanningNoProgressError
-		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 {
-			break
+		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 || question.asked.Load() {
+			break // asked in the round itself: a second one would read the same again
 		}
 		if emit != nil {
 			emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Empty planning round detected; retrying once with the observed queue and tool failures", Detail: err.Error()})
@@ -235,6 +239,9 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 			return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
+	}
+	if why := tools.planningOutcome.over(); why != "" {
+		return ts.SavePlanningProgress(ctx, after, "needs_attention", PlanningNothingLeft+why, nil)
 	}
 	detail := fmt.Sprintf("open_goals=%d ready=%d running=%d; terminal=%s. No valid wait was registered. Use add_intent for a useful non-duplicate authorized step, or report_planning_wait with existing prerequisite IDs. Do not mark unmet goals complete.", after.OpenGoals, after.Ready, after.Running, terminal)
 	if uncovered > 0 {

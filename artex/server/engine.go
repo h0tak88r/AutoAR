@@ -115,6 +115,7 @@ type Engine struct {
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
+	planned      sync.Map // taskID -> plannedSupply (autoar_supply.go)
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
@@ -1061,7 +1062,8 @@ func resetPlannerTimer(timer *time.Timer, d time.Duration) {
 
 // quietSkipEdge reports whether an edge-triggered planning round should be
 // dropped (#79): the open-goal set is unchanged since the last completed round
-// AND active work exists (open or running intents). Fails open (false) on any
+// AND active work exists (open or running intents) AND the workers have enough of
+// it or nothing is new (workersShort). Fails open (false) on any
 // store error: when in doubt, plan, preserving the pre-quiet-mode behavior.
 func (e *Engine) quietSkipEdge(t *Task) bool {
 	fp, err := t.Store.OpenGoalFingerprint()
@@ -1072,7 +1074,7 @@ func (e *Engine) quietSkipEdge(t *Task) bool {
 		return false
 	}
 	active, err := t.Store.HasRunnableOrRunningIntent()
-	return err == nil && active
+	return err == nil && active && !e.workersShort(t)
 }
 
 // plannerGateContext tags a planning round's context for the target gate: the
@@ -1217,14 +1219,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		// quiet-mode (#79): an edge round is redundant while work is in flight
 		// and the open-goal set is unchanged since the last completed round —
-		// there is no new decision for the plan to make. Drain the triggers so
-		// they do not accumulate and let the heartbeat supervise; the next edge
-		// after a goal opens or closes, or once the frontier drains and all
-		// workers are idle, plans for real.
+		// there is no new decision for the plan to make. The triggers wait for the
+		// next real round, which has to hear what changed; it comes with the next
+		// edge that leaves the workers short of work (workersShort), after a goal
+		// opens or closes, or with the heartbeat.
 		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) {
-			t.drainTriggers()
 			edgeSkipped = true
-			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
+			log.Printf("[planner] task %s quiet: enough work in flight or nothing new, goals unchanged, edge round skipped", t.ID)
 			return
 		}
 		if src == "heartbeat" && t.PlanQuietMode && idleHeartbeat(edgeSkipped, lastRoundEnd, interval, time.Now()) && e.quietSkipEdge(t) {
@@ -1250,6 +1251,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
+		changes := triggers
+		supply, supplyOK := e.supplyBefore(ectx, t)
 		if src == "recovery" {
 			if state, err := t.Store.PlanningProgress(ectx); err == nil && state.State == "stalled" {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
@@ -1258,10 +1261,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), ledger, false), t.ID)
 		resets := t.planResets.Load()
+		pctx = agent.WithWorkerCount(pctx, e.m.taskWorkers(t))
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
 		lastRoundEnd, edgeSkipped = time.Now(), false
+		if ectx.Err() == nil && supplyOK {
+			var empty *agent.PlanningNoProgressError
+			e.supplyPlanned(ctx, t, supply, changes, err != nil && !errors.As(err, &empty))
+		}
 		// A Resume during this round cleared the recovery state, and the
 		// round's failure may have written it back afterwards. The operator's
 		// reset wins: clear it again and plan once more.
@@ -1694,6 +1702,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		log.Printf("[worker %s] task %s intent #%d paused", name, t.ID, intent.ID)
 		e.touch(t.ID)
+		e.pausedDirection(t)
 		return true
 	}
 	if action == "cancel" {
@@ -1730,7 +1739,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				Summary: "(autonomous pivot: value sweep loop detected; intent exhausted so planner can switch approach)",
 			})
 			e.touch(t.ID)
-			t.Notify()
+			t.NotifyDone(intent.ID)
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
@@ -1756,7 +1765,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				Summary: "(autonomous pivot: repeated poll loop detected; intent exhausted so planner can switch approach)",
 			})
 			e.touch(t.ID)
-			t.Notify()
+			t.NotifyDone(intent.ID)
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
@@ -1794,7 +1803,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				Summary: summary,
 			})
 			e.touch(t.ID)
-			t.Notify()
+			t.NotifyDone(intent.ID)
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)

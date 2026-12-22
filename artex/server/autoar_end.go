@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -22,6 +23,11 @@ const (
 	huntIdleChecks = 40             // finished checks in a row without anything new
 	huntOutageMax  = 24 * time.Hour // without a model, or waiting for something
 	huntPlanRetry  = 30 * time.Minute
+
+	// Empty planning rounds in a row that end a hunt with something open, and the
+	// wait between those after the first db.MaxPlanningFailures.
+	huntSilentRounds = 6
+	huntSilentRetry  = 5 * time.Minute
 
 	// planStalled starts the reason of a planning round that added nothing (agent.PlanningNoProgressError).
 	planStalled = "planning made no dispatchable progress: "
@@ -187,11 +193,23 @@ func (e *Engine) huntStuck(ctx context.Context, t *Task) {
 	if p.State != "needs_attention" {
 		return
 	}
-	stalled := strings.HasPrefix(p.Reason, planStalled)
+	stalled, over := strings.HasPrefix(p.Reason, planStalled), strings.HasPrefix(p.Reason, agent.PlanningNothingLeft)
+	silent := stalled && strings.Contains(p.Reason, "terminal=completed") && !strings.Contains(p.Reason, "provider refused the request")
+	if silent || over {
+		// Something came in after the round read the hunt: it goes on with that.
+		now, err := t.Store.PlanningSnapshot(ctx)
+		if err != nil || e.isSettling(t.ID) {
+			return
+		}
+		if now.Fingerprint != p.Fingerprint {
+			t.Notify()
+			return
+		}
+	}
 	switch {
 	case stalled && strings.Contains(p.Reason, "provider refused the request"):
 		e.pauseHunt(t, "Paused: the planning model declined to work on this hunt. Reword the goal, or choose another planner model in Settings, then resume.")
-	case stalled && strings.Contains(p.Reason, "terminal=completed"):
+	case silent || over:
 		if nodes, err := t.Store.Stats(); err == nil && nodes["intent"] == 0 {
 			e.pauseHunt(t, "Paused: the planning model gave no usable answer three times, so no check was made. Look at the planner model in Settings, then resume.")
 			return
@@ -200,7 +218,23 @@ func (e *Engine) huntStuck(ctx context.Context, t *Task) {
 			e.pauseHunt(t, fmt.Sprintf("Paused: everything else is done, and %d checks or approvals wait for you.", n))
 			return
 		}
-		e.finishHunt(t, "Finished: the planner has no more checks to add. Goals that are still open were not reached.")
+		if over {
+			e.finishHunt(t, "Finished: nothing useful is left to test. "+huntError(errors.New(strings.TrimPrefix(p.Reason, agent.PlanningNothingLeft)))+" Goals that are still open were not reached.")
+			return
+		}
+		// A planner that only stays silent has not said that it is done.
+		leads, err := t.Store.OpenLeads(ctx)
+		if len(leads) > 0 && p.Failures < huntSilentRounds {
+			if err := t.Store.RetryPlanningAt(ctx, time.Now().Add(huntSilentRetry)); err != nil {
+				log.Printf("[autoar] task %s: plan the next planning round: %v", t.ID, err)
+			}
+			return
+		}
+		note := "Finished: the planner has no more checks to add. Goals that are still open were not reached."
+		if err == nil && len(leads) > 0 {
+			note += " Never planned: " + huntError(errors.New(strings.Join(leads, "; ")))
+		}
+		e.finishHunt(t, note)
 	case stalled && p.Failures >= db.MaxPlanningFailures:
 		e.pauseHunt(t, "Paused: planning was cut off "+strconv.Itoa(p.Failures)+" times without a new check. Look at the planner model in Settings, then resume.")
 	case time.Duration(p.Failures-db.MaxPlanningFailures)*huntPlanRetry >= huntOutageMax:

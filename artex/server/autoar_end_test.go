@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -80,6 +81,8 @@ func TestHuntEndsWithoutIdeas(t *testing.T) {
 	}{
 		{name: "nothing usable", noChecks: true, state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "created", paused: "Paused: the planning model gave no usable answer"},
 		{name: "no ideas", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "done", note: "Finished: the planner has no more checks"},
+		{name: "says that nothing is left", state: "needs_attention", reason: agent.PlanningNothingLeft + "All tested.", status: "done", note: "Finished: nothing useful is left to test. All tested. Goals"},
+		{name: "nothing left but a person's part", state: "needs_attention", reason: agent.PlanningNothingLeft + "All tested.", personWork: true, status: "created", paused: "Paused: everything else is done, and 1 checks"},
 		{name: "a check waits for a person", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", personWork: true, status: "created", paused: "Paused: everything else is done, and 1 checks"},
 		{name: "refused", state: "needs_attention", reason: planStalled + "provider refused the request; terminal=completed.", status: "created", paused: "Paused: the planning model declined"},
 		{name: "cut off", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=timeout.", status: "created", paused: "Paused: planning was cut off 3 times"},
@@ -95,7 +98,7 @@ func TestHuntEndsWithoutIdeas(t *testing.T) {
 			if tc.personWork {
 				insertNode(t, e.m, mustTaskID(t, task.ID), "intent", "paused", "")
 			}
-			if _, err := e.m.pg.Exec(`INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures) VALUES($1,$2,$3,'x',$4)`, task.ExpID, tc.state, tc.reason, max(tc.failures, 3)); err != nil {
+			if _, err := e.m.pg.Exec(`INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures) VALUES($1,$2,$3,$5,$4)`, task.ExpID, tc.state, tc.reason, max(tc.failures, 3), mustSnapshot(t, task).Fingerprint); err != nil {
 				t.Fatal(err)
 			}
 			e.huntStuck(ctx, task)

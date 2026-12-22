@@ -47,6 +47,15 @@ upstream v0.7.2.
   one closed (`server/autoar_duplicates.go`). The next test of a lead goes to the planner as a hint.
 - **Models shown:** the ledger of model calls keeps the model each reply names and the session (migration `0038`).
   `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that answered a session last.
+- **Planning rounds:** upstream plans again only when every worker is idle or the heartbeat fires (10 minutes). Here a
+  round also starts when less than one direction per two workers is left in reserve and something new came in: a direction
+  ended, a hint, a finding (`server/autoar_supply.go`). The planner is told how many directions fit, one per free worker
+  and one in reserve for each, and which waiting ones are older than the newest result; `kill_work` withdraws those. A
+  round that ends without a direction while a worker is free is asked once, in the same conversation, with what
+  `add_intent` really did and what is still open (`agent/planner_idle.go`). What changed since a skipped or failed round
+  is told to the next one.
+- **End of a hunt:** the planner ends it with `report_nothing_left`. Empty rounds alone end it after 3 when nothing is
+  open, and after 6 when hints, follow-ups, directions cut short or untouched hosts were never planned.
 - **Planning calls:** the goals, planner and dreamer calls say how many of them Claude has answered for the task. AutoAR
   limits that number, and the task gets a note when the worker model takes over.
 - **Prompts:** a fixed block of hunting rules follows the prompts of the goals, planner, worker, main and chat agents

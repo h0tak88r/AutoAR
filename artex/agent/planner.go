@@ -61,6 +61,8 @@ type Planner struct {
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
 	todoMu sync.Mutex
 	todos  map[int64]*actool.TodoStore
+	// askedLeads is what the planner was last asked about per task (planner_idle.go).
+	askedLeads map[int64]string
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
@@ -600,6 +602,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if err != nil {
 		return false, "", err
 	}
+	supply, err := ts.WorkSupply(ctx)
+	if err != nil {
+		return false, "", err
+	}
 	// cold-digest §2.3/§7: advance this task's planner-round counter, maintain the
 	// cold_since_round stamps, and (if a threshold is hit) kick off background
 	// compaction. Synchronous part is cheap (a few queries); the LLM compaction
@@ -653,6 +659,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Task budget (off by default, see budget.go): the remaining-budget line, and on
 	// the forced wrap-up round the budget wrap-up instruction. Empty without a budget.
 	situational += plannerBudgetBlock(ctx)
+	if !tc.Final && !budgetRoundFrom(ctx).WrapUp {
+		situational += plannerWorkersBlock(ctx, ts)
+	}
 	// Coverage ledger (coverage-only): compact line each round; capped gap list on a
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
 	budgetRound := budgetRoundFrom(ctx)
@@ -726,6 +735,15 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	opts.Hooks = wrapPlannerBudgetHooks(opts.Hooks, budgetRound)
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	var refusals []string // what add_intent refused in this round
+	if !tc.Final && !budgetRound.WrapUp {
+		opts.Hooks = idleHooks{opts.Hooks, func(ctx context.Context) string {
+			if observedProvider.refused.Load() {
+				return ""
+			}
+			return p.idleQuestionText(ctx, ts, tsx, supply, refusals, env)
+		}}
+	}
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
 	opts.SessionID = fmt.Sprintf("exp%d-planner", ts.ID())
@@ -770,6 +788,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 					detail = truncOutput(r.Detail, 2000)
 				}
 				toolErrors = append(toolErrors, r.Tool+": "+detail)
+				if r.Tool == "add_intent" {
+					refusals = append(refusals, detail)
+				}
 			}
 			if emit != nil {
 				r.Worker = "planner" // planner activity has no intent_id (it generates them)
