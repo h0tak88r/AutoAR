@@ -271,26 +271,22 @@ func TestStartedByIsStored(t *testing.T) {
 	}
 }
 
-// The dreamer runs on the profile bound to its agent, else on the task's.
-func TestDreamerUsesItsAgentsProfile(t *testing.T) {
+// The Dreamer runs on the profile AutoAR keeps for it, else on the task's.
+func TestDreamerUsesAutoARsProfile(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { m.Close() })
-	for range 2 { // every start runs it
-		if err := m.pg.EnsureDreamerAgent(); err != nil {
+	add := func(name string) (id int64) {
+		t.Helper()
+		if err := m.pg.QueryRow(`INSERT INTO llm_profiles(name,format,model) VALUES ($1,'openai','m') RETURNING id`, name).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+		return id
 	}
-	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM agents WHERE key='dreamer'`) })
-	var own, bound int64
-	for name, id := range map[string]*int64{"task": &own, "dreamer": &bound} {
-		if err := m.pg.QueryRow(`INSERT INTO llm_profiles(name,format,model) VALUES ($1,'openai','m') RETURNING id`, "dreamer-test-"+name).Scan(id); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, *id) })
-	}
+	own := add("dreamer-test")
 	task, err := m.CreateTaskWithOptions("dreamer", "goal", db.TaskCreateOptions{LLMProfileIDs: []int64{own}})
 	if err != nil {
 		t.Fatal(err)
@@ -309,13 +305,10 @@ func TestDreamerUsesItsAgentsProfile(t *testing.T) {
 		return got.ID
 	}
 	if got := profile(); got != own {
-		t.Fatalf("unbound: profile %d, want the task's %d", got, own)
+		t.Fatalf("without AutoAR's: profile %d, want the task's %d", got, own)
 	}
-	if err := m.pg.SetAgentLLMProfile("dreamer", &bound); err != nil {
-		t.Fatal(err)
-	}
-	if got := profile(); got != bound {
-		t.Fatalf("bound: profile %d, want %d", got, bound)
+	if kept := add(db.DreamerProfile); profile() != kept {
+		t.Fatalf("profile %d, want AutoAR's %d", profile(), kept)
 	}
 }
 

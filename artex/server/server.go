@@ -363,8 +363,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[retester] seed: %v", err)
 		}
 		if s.autoar != nil {
-			if err := m.pg.EnsureDreamerAgent(); err != nil {
-				log.Printf("[dreamer] seed the agent row: %v", err)
+			prompts := agent.BuiltinPromptSeeds()
+			prompts["reporter"], prompts[db.FindingRetestAgentKey] = agent.ReporterDefaultPrompt, agent.RetesterDefaultPrompt
+			if err := m.pg.SetUpAutoAR(prompts); err != nil {
+				log.Printf("[autoar] set up the agents: %v", err)
 			}
 			s.engine.unattended = true
 		}

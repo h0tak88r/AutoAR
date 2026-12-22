@@ -5,15 +5,6 @@ import (
 	"time"
 )
 
-// EnsureDreamerAgent adds an agent row for the Dreamer, so its model can be chosen
-// like any other agent's. Without the row it runs on the task's model.
-func (d *DB) EnsureDreamerAgent() error {
-	_, err := d.Exec(`INSERT INTO agents(key,name,description,role,builtin,enabled)
-VALUES ('dreamer','Dreamer','Goes over the records of a running task in the background and adds facts and open intents that were overlooked.','planner',true,true)
-ON CONFLICT (key) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description`)
-	return err
-}
-
 // RecordAutoResume notes that a restart is about to resume a task. It returns
 // false, and notes nothing, when that already happened limit times within
 // window and the task has no fact, finding or finished intent since then.

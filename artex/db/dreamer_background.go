@@ -35,9 +35,11 @@ type DreamerClaim struct {
 	ModelRevision int64
 }
 
-// An agent row with the key "dreamer" (EnsureDreamerAgent) and a bound profile
-// comes before the task's own model.
-const dreamerProfileID = `COALESCE((SELECT llm_profile_id FROM agents WHERE key='dreamer'),t.active_llm_profile_id,t.llm_profile_id,(SELECT id FROM llm_profiles WHERE is_default LIMIT 1))`
+// DreamerProfile is the name of the profile AutoAR keeps for the Dreamer. It comes
+// before the task's own model.
+const DreamerProfile = "AutoAR brainstorm"
+
+const dreamerProfileID = `COALESCE((SELECT id FROM llm_profiles WHERE name='` + DreamerProfile + `'),t.active_llm_profile_id,t.llm_profile_id,(SELECT id FROM llm_profiles WHERE is_default LIMIT 1))`
 
 // DreamerModel reads a concrete stored profile only for a currently active task.
 // All reads honor the pass deadline; it never starts or repairs a task chain.
