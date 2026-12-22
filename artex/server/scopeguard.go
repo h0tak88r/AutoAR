@@ -130,6 +130,11 @@ func (s *Server) startScopeGuard() {
 	if egress.ConfiguredProfile().RPS <= 0 {
 		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")
 	}
+	// The logs name the hosts of every hunt.
+	audit := filepath.Join(s.m.dir, "egress-audit")
+	if err := errors.Join(os.MkdirAll(audit, 0o700), os.Chmod(audit, 0o700)); err != nil {
+		log.Printf("[scope] close the connection logs to agents: %v", err)
+	}
 	removeLeftBrowserDirs() // the guard's start has ended their processes
 	sourceHunt.Store(s.m.PG().RetestSourceTask)
 	never := scopeguard.Never(s.ownAddrs()...)

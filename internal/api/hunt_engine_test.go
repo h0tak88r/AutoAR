@@ -814,6 +814,12 @@ func TestHuntEngineCreateFails(t *testing.T) {
 	if code, out, _ := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "refused") {
 		t.Errorf("engine refusal = %d %v", code, out)
 	}
+	e.mu.Lock()
+	e.fail["POST /api/tasks"] = 503 // no hunt may start now: the reason says what to do
+	e.mu.Unlock()
+	if code, out, _ := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 503 || !strings.Contains(fmt.Sprint(out["error"]), "refused") {
+		t.Fatalf("no hunt may start: %d %v", code, out)
+	}
 	e.srv.Close()
 	if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 502 || strings.Contains(raw, "127.0.0.1") {
 		t.Errorf("engine down = %d %s", code, raw)
