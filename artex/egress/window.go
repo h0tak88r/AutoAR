@@ -20,10 +20,14 @@ type Window struct {
 	waiting int
 }
 
+// windowSlack makes the span a little longer than asked for: requests do not reach the
+// target as evenly as they leave, and programs often write "below" a rate.
+const windowSlack = 1.05
+
 // NewWindow allows perSecond requests a second.
 func NewWindow(perSecond float64) *Window {
 	n := math.Max(1, math.Floor(perSecond))
-	return &Window{rate: perSecond, max: int(n), span: time.Duration(n / perSecond * float64(time.Second))}
+	return &Window{rate: perSecond, max: int(n), span: time.Duration(n / perSecond * windowSlack * float64(time.Second))}
 }
 
 // Wait returns when the next request may go out. It fails at once when that is
