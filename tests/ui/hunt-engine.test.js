@@ -237,10 +237,24 @@ test('the address, title and menu follow the frame without new history entries',
   h.route('/function/findings/?q=1', 'Findings');
   assert.equal(h.address(), '/hunts/function/findings/?q=1');
   assert.equal(h.pushes.length, 0);
-  assert.equal(h.els['topbar-title'].textContent, 'Hunt findings', 'a page of the menu has the name the menu gives it');
+  assert.equal(h.els['topbar-title'].textContent, 'Hunt findings');
   assert.equal(h.document.title, 'Hunt findings - AutoAR');
   assert.equal(h.item('Hunt findings').classList.contains('active'), true);
   assert.equal(h.item('Hunts').classList.contains('active'), false);
+});
+
+test('every page of the menu is called what the menu calls it', async () => {
+  const h = await opened();
+  const title = () => [h.els['topbar-title'].textContent, h.document.title];
+  for (const el of h.menu) {
+    const name = [el.dataset.label, `${el.dataset.label} - AutoAR`];
+    el.click();
+    assert.deepEqual(title(), name, 'before the page is there');
+    h.route(`${el.dataset.huntPath}?page=2`, "ARTEX's name");
+    assert.deepEqual(title(), name);
+  }
+  h.route('/function/findings/detail/?id=45', 'Finding #45');
+  assert.deepEqual(title(), ['Finding #45', 'Finding #45 - AutoAR']);
 });
 
 test('a menu click moves the loaded frame instead of reloading it', async () => {
