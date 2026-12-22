@@ -200,7 +200,7 @@ func (s *Server) startScopeGuard() {
 		},
 		Refused: func(ctx context.Context, since time.Time) string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
-			return asked.note(o, g.Refusals(o, since)) + deletes.note(s.huntOf(o), since)
+			return s.refusals(ctx, asked, o, g.Refusals(o, since)) + deletes.note(s.huntOf(o), since)
 		},
 	})
 }

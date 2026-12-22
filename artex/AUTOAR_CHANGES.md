@@ -123,8 +123,8 @@ upstream v0.7.2.
 - **Retention:** in AutoAR mode the hourly sweep also caps recorded traffic at 10 GB of bodies and trims logs and hunts that
   ended 30 days ago (`server/autoar_retention.go`, `traffic/autoar_cap.go`).
 - **Text checks behind the guard:** a Bash or shell call is no longer read for target hosts, since the guard decides on the
-  connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request nobody waits
-  for (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
+  connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request, which a
+  hunt does not wait for and a retest does (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
 - **Deletions:** the recording proxy decides on each request that deletes (`traffic/deletes.go`); a hunt deletes what it made
   itself and what an answer it recorded names as owned by a declared test account, by login or by user id
   (`traffic/delete_owner.go`). The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording

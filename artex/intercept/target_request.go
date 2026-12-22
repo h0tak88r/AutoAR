@@ -491,6 +491,24 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 	}
 }
 
+// AwaitTargetRequest waits up to the wait bound of scope for the decision on the open
+// request id, for a call that was refused elsewhere and left it open. It returns
+// "allowed" or "denied", or "" while nobody has decided.
+func (i *Interceptor) AwaitTargetRequest(ctx context.Context, scope TargetScope, id int64) string {
+	if scope.WaitBound > 0 {
+		ReleaseTurns(ctx)
+	}
+	bound := time.NewTimer(scope.WaitBound)
+	defer bound.Stop()
+	switch st := i.awaitTarget(ctx, id, bound.C, nil, scope.Enabled, nil); st {
+	case "allowed":
+		return st
+	case waitElapsed, waitCancelled:
+		return ""
+	}
+	return "denied"
+}
+
 // settleMerged closes a merged row on behalf of its creating call, which is
 // leaving, and wakes the calls attached to it. It reports whether the row was
 // still open; a merged row closed this way never pins.
