@@ -20,8 +20,7 @@ import (
 var mcpFindingIDTools = map[string]bool{
 	"get_finding": true, "update_finding": true, "set_finding_label": true, "set_finding_reminder": true,
 	"retest_finding":          true,
-	"send_finding_to_discord": true, "write_finding_report": true, "review_findings": true,
-	"ai_review_finding": true, "sync_platform_reports": true,
+	"send_finding_to_discord": true, "write_finding_report": true,
 	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
 }
 

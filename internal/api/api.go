@@ -617,8 +617,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/report", apiGenerateFindingReport)
 		apiGroup.PATCH("/findings/:id/report", apiSaveFindingReport)
 		apiGroup.GET("/findings/:id", apiGetFinding)
-		apiGroup.POST("/findings/:id/ai-review", apiFindingAIReview)
-		apiGroup.POST("/findings/:id/verdict", apiFindingVerdict)
 		apiGroup.POST("/findings/:id/notify", apiFindingNotify)
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
@@ -922,9 +920,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
-		// AI triage of scan findings + Discord reporting (internal/triage).
-		registerTriageRoutes(apiGroup)
-
 		// AI provider management (Settings ▸ AI Providers) — admin only.
 		apiGroup.GET("/ai/providers", requireAdmin(), apiAIProviders)
 		apiGroup.GET("/ai/models", requireAdmin(), apiAIModels)

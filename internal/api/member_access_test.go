@@ -36,8 +36,6 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/report-templates"},
 		{"POST", "/api/bxss/payloads"},
 		{"POST", "/api/scope-autopilot/config"},
-		{"POST", "/api/triage/scans/:id"},
-		{"POST", "/api/triage/config"},
 		{"GET", "/api/notifications"},
 		{"GET", "/api/programs/accounts"},
 		{"POST", "/api/programs/intel"},
@@ -88,19 +86,17 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 // "members can't click it" bug this list replaced.
 func TestRequireAdminRoutesAreSettingsMoneyOrSecrets(t *testing.T) {
 	route := regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE)\("([^"]+)",\s*(?:auth,\s*)?requireAdmin\(\)`)
-	for _, f := range []string{"api.go", "triage_api.go"} {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
+	src, err := os.ReadFile("api.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range route.FindAllStringSubmatch(string(src), -1) {
+		p := m[2]
+		if !strings.HasPrefix(p, "/api") {
+			p = "/api" + p
 		}
-		for _, m := range route.FindAllStringSubmatch(string(src), -1) {
-			p := m[2]
-			if !strings.HasPrefix(p, "/api") {
-				p = "/api" + p
-			}
-			if !memberAdminOnlyPath(m[1], p) {
-				t.Errorf("%s: %s %s is requireAdmin but not Settings, Money or a secret — open it to members", f, m[1], p)
-			}
+		if !memberAdminOnlyPath(m[1], p) {
+			t.Errorf("%s %s is requireAdmin but not Settings, Money or a secret — open it to members", m[1], p)
 		}
 	}
 }
@@ -110,11 +106,8 @@ func TestRequireAdminRoutesAreSettingsMoneyOrSecrets(t *testing.T) {
 // them.
 func TestMemberBulkActionsSkipPrivateScans(t *testing.T) {
 	env := newMemberPagesEnv(t)
-	// The real auth chain and handler, wired as api.go does. Not SetupAPI():
-	// route registration starts the process-wide triage worker, which would
-	// drain triageQ under TestTriagePollerWatermark.
 	gin.SetMode(gin.TestMode)
-	r := gin.New()
+	r := gin.New() // the real auth chain and handler, wired as api.go does
 	r.Group("/api", supabaseJWTAuth()).POST("/findings/bulk-delete", apiFindingsBulkDelete)
 	pub := &db.Finding{Title: "shared bug", Host: "a.example.com", ScanID: "scan-shared", Severity: "high"}
 	priv := &db.Finding{Title: "private bug", Host: "b.example.com", ScanID: "scan-private", Severity: "high"}

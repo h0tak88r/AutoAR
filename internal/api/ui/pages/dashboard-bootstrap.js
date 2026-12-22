@@ -40,7 +40,7 @@ function applyRoleNav(me) {
  'nav-group-system', 'nav-section-workspace', 'nav-programs', 'discovered-assets-panel'].forEach((id) => show(document.getElementById(id), true));
  // Re-show the views an earlier build hid from members, then hide the
  // member-hidden ones for a non-admin.
- ['targets', 'cve-radar', 'ports', 'triage', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
+ ['targets', 'cve-radar', 'ports', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
  // Pinned entries are copies, drawn before the role was known.
  if (window.SidebarCustomize) window.SidebarCustomize.renderPinned();

@@ -42,10 +42,10 @@ function setup() {
 
 test('confirm button resolves true, cancel and Escape resolve false', async () => {
   let s = setup();
-  let p = s.win.uiConfirm('Run the AI review on 3 findings?\n\nEach uses one unit of the daily AI budget.');
+  let p = s.win.uiConfirm('Rescan 3 targets?\n\nEach starts a new scan.');
   const ov = s.getOverlay();
-  assert.ok(ov.innerHTML.includes('Run the AI review on 3 findings?'));
-  assert.ok(ov.innerHTML.includes('Each uses one unit'));
+  assert.ok(ov.innerHTML.includes('Rescan 3 targets?'));
+  assert.ok(ov.innerHTML.includes('Each starts a new scan'));
   assert.ok(ov.innerHTML.includes('btn-primary'), 'non-destructive → primary button');
   assert.equal(s.doc.activeElement, s.yes, 'non-destructive focuses Confirm');
   ov.handlers.click({ target: s.yes });

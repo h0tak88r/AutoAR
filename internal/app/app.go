@@ -135,6 +135,9 @@ func StartAPI() error {
 	// (both DB backends; targets and schedule live in the DB).
 	api.StartPortMonitor()
 
+	// Finished scans go into Findings.
+	api.StartFindingsImport()
+
 	// One-shot total reset of the program-scope monitor state. A prior build mis-parsed
 	// Intigriti program handles as the literal "/detail" segment, collapsing every IT
 	// program into a single bucket and flooding Discord with false "new asset" alerts.

@@ -420,9 +420,9 @@ func apiProgramAccountsCheck(c *gin.Context) {
 	c.JSON(http.StatusOK, buildProgramAccountsCard(platform, handle, probe))
 }
 
-// findingProgramRef reads a finding's platform + program handle. The AI review's
-// scope_program ("ywh acme") is the fallback for a finding whose own program
-// column was never filled.
+// findingProgramRef reads a finding's platform + program handle. The
+// scope_program stored with its judgement ("ywh acme") is the fallback for a
+// finding whose own program column was never filled.
 func findingProgramRef(idStr string) (platform, handle string, err error) {
 	id, perr := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
 	if perr != nil || id <= 0 {

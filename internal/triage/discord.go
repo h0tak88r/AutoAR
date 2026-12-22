@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -17,39 +16,46 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
-// DiscordMessage renders the alert text for a reportable verdict. Every value
-// that came from the target, the template or the model is escaped, so a
-// hostile page can't inject mentions or masked links into the channel.
-func DiscordMessage(rec *db.TriageRecord, cfg Config) string {
-	sev := rec.AISeverity
-	if sev == "" || sev == "unknown" {
-		sev = rec.Severity
+// DiscordMessage is the text for one finding. base is AutoAR's own address for
+// the link ("" = not known). What comes from a target or a template is escaped,
+// so a hostile page can't put mentions or masked links into the channel.
+func DiscordMessage(f *db.Finding, report bool, base string) string {
+	severity, program := f.Severity, ""
+	if f.AI != nil && f.AI.Severity != "" && f.AI.Severity != "unknown" {
+		severity = f.AI.Severity // a review's goes first, as on the Findings page
 	}
-	esc := utils.DiscordEscapeTrunc
+	if f.Program != "" {
+		program = strings.TrimSpace(f.Platform + " " + f.Program)
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "**AI-validated finding** — %s · %s %d%%\n",
-		strings.ToUpper(sev), strings.ReplaceAll(rec.Verdict, "_", " "), rec.Confidence)
-	fmt.Fprintf(&b, "**%s**\n", esc(rec.Title, 150))
-	fmt.Fprintf(&b, "Host: %s\n", esc(rec.Host, 200))
-	fmt.Fprintf(&b, "Matched: %s\n", esc(rec.MatchedAt, 300))
-	fmt.Fprintf(&b, "Template: %s\n", esc(rec.TemplateID, 120))
-	switch rec.Scope {
-	case "in":
-		fmt.Fprintf(&b, "Scope: IN SCOPE — %s\n", esc(rec.ScopeProgram, 120))
-	default:
-		b.WriteString("Scope: UNVERIFIED — check the program before filing\n")
+	fmt.Fprintf(&b, "**%s**\n", utils.DiscordEscapeTrunc(f.Title, 150))
+	for _, l := range []struct {
+		name, text string
+		max        int
+	}{
+		{"Severity", severity, 20},
+		{"Host", f.Host, 200},
+		{"Program", program, 120},
+		{"Address", f.MatchedAt, 300},
+		{"Template", f.TemplateID, 120},
+	} {
+		if l.text != "" {
+			fmt.Fprintf(&b, "%s: %s\n", l.name, utils.DiscordEscapeTrunc(l.text, l.max))
+		}
 	}
-	fmt.Fprintf(&b, "Why: %s\n", esc(rec.Reason, 600))
-	if cfg.DashboardURL != "" {
-		fmt.Fprintf(&b, "Dashboard: %s/findings?id=%s · scan %s/scans/%s\n",
-			cfg.DashboardURL, url.QueryEscape(rec.ID), cfg.DashboardURL, url.PathEscape(rec.ScanID))
+	if base != "" {
+		b.WriteString(findingLink(f, base) + "\n")
 	}
-	b.WriteString("Draft report attached — review and confirm scope before submitting.")
-	out := b.String()
-	if r := []rune(out); len(r) > 1900 {
-		out = string(r[:1900]) + "…"
+	if report {
+		b.WriteString("Report attached.")
 	}
-	return out
+	return b.String()
+}
+
+// findingLink is a finding's page in AutoAR; the brackets keep Discord from
+// adding a preview.
+func findingLink(f *db.Finding, base string) string {
+	return fmt.Sprintf("<%s/findings?id=%d>", base, f.ID)
 }
 
 // PostDiscord sends content plus an optional file attachment to a webhook,
@@ -105,7 +111,7 @@ func PostDiscord(ctx context.Context, webhookURL, content, fileName string, file
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return fmt.Errorf("discord returned HTTP %d: %s", resp.StatusCode, clip(strings.TrimSpace(string(raw)), 200))
+			return fmt.Errorf("discord returned HTTP %d: %.200s", resp.StatusCode, strings.TrimSpace(string(raw)))
 		}
 		return nil
 	}
@@ -114,13 +120,10 @@ func PostDiscord(ctx context.Context, webhookURL, content, fileName string, file
 
 var discordClient = &http.Client{Timeout: 30 * time.Second}
 
-// NotifyDiscord is the production Notify dep: it posts to the findings
-// channel (WEBHOOK_FINDINGS, falling back to the monitor webhook).
-func NotifyDiscord(ctx context.Context, rec *db.TriageRecord, cfg Config) error {
-	report := rec.ReportMD
-	if report == "" {
-		report = "(no report body)"
-	}
-	return PostDiscord(ctx, utils.PurposeWebhookURL("findings"), DiscordMessage(rec, cfg),
-		"report-"+rec.ID+".md", []byte(report))
+// NotifyDiscord posts a finding to the findings channel (WEBHOOK_FINDINGS,
+// falling back to the monitor webhook), with its report as a file when it has one.
+func NotifyDiscord(ctx context.Context, f *db.Finding, report, base string) error {
+	report = strings.TrimSpace(report)
+	return PostDiscord(ctx, utils.PurposeWebhookURL("findings"), DiscordMessage(f, report != "", base),
+		fmt.Sprintf("report-%d.md", f.ID), []byte(report))
 }

@@ -167,10 +167,8 @@ func memberPrivateTarget(c *gin.Context) bool {
 	case strings.HasPrefix(p, "/api/findings/:id"):
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		return err == nil && id > 0 && db.FindingIsPrivate(id)
-	case strings.HasPrefix(p, "/api/scans/:id"), p == "/api/triage/scans/:id":
+	case strings.HasPrefix(p, "/api/scans/:id"):
 		return db.IsScanPrivate(c.Param("id"))
-	case strings.HasPrefix(p, "/api/triage/item/:id"):
-		return triageItemPrivate(c.Param("id"))
 	case strings.Contains(p, ":scan_id"):
 		return db.IsScanPrivate(c.Param("scan_id"))
 	}
@@ -188,10 +186,4 @@ func requireAdmin() gin.HandlerFunc {
 		}
 		c.Next()
 	}
-}
-
-// triageItemPrivate reports whether a triage verdict belongs to a private scan.
-func triageItemPrivate(id string) bool {
-	r, err := db.GetTriage(id)
-	return err == nil && r != nil && db.IsScanPrivate(r.ScanID)
 }

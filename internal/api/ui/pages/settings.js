@@ -139,7 +139,7 @@
  </div>
  <nav class="settings-nav" role="tablist" aria-label="Settings sections">
  ${navBtn('platforms', 'Platforms &amp; Keys', 'Accounts, recon &amp; provider keys')}
- ${navBtn('ai', 'AI Providers', 'Models, triage &amp; reporting')}
+ ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
  ${navBtn('notifications', 'Notifications', 'Discord channels &amp; mute')}
  ${navBtn('timeouts', 'Scans & Timeouts', 'Parallel scans, phase ceilings')}
  ${navBtn('users', 'Users', 'Dashboard accounts &amp; password')}
@@ -281,7 +281,7 @@
  <div class="settings-section" data-tab="ai">
  <div class="settings-section-header"> AI Providers</div>
  <div class="settings-section-description">
- One provider handles every AI feature (finding validation, reports, monitor suggestions).
+ One provider handles every AI feature (the AI agent, reports, CVE Radar, monitor suggestions).
  The official <strong>DeepSeek API</strong> is the default; the others are optional alternatives.
  Keys are stored in the database and never sent back to the browser.
  </div>
@@ -540,7 +540,7 @@
  <div class="settings-section" data-tab="notifications">
  <div class="settings-section-header"> Notifications</div>
  <div class="settings-section-description">
- Route alerts to separate Discord channels: scans &amp; hits, monitoring, new scopes, and AI findings. Each falls back to the Monitor Webhook below when unset. Tick <strong>Mute</strong> to silence a channel completely — no posts, and no fallback.
+ Route alerts to separate Discord channels: scans &amp; hits, monitoring, new scopes, and findings. Each falls back to the Monitor Webhook below when unset. Tick <strong>Mute</strong> to silence a channel completely — no posts, and no fallback.
  </div>
  <div class="settings-section-body">
  ${cfg.webhook_mute_all ? `
@@ -555,18 +555,6 @@
  <div class="settings-hint">Kill switch for every Discord channel at once — nothing is posted anywhere while this is on. Per-channel settings below are kept and take over again when you turn it off.</div>
  </div>
  <div class="settings-control"><label class="mute-toggle" title="Silence every channel"><input type="checkbox" ${cfg.webhook_mute_all ? 'checked' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_mute_all', this.checked, 'All notifications')"> Mute all</label></div>
- </div>
- <div class="settings-item" id="notify-findings-item">
- <div class="settings-label">
- <div class="settings-title">Send reportable findings to Discord</div>
- <div class="settings-hint">Master switch for AI-triage posts: when off, no reportable finding is auto-posted to the AI Findings webhook below. Also toggleable from the Discord chip on the <a href="/findings">Findings</a> page.</div>
- </div>
- <div class="settings-control">
- <label class="switch" title="Post reportable findings to the AI Findings channel">
- <input type="checkbox" id="notify-findings-toggle" disabled><span class="switch-slider"></span>
- </label>
- <span class="settings-note" id="notify-findings-note">checking…</span>
- </div>
  </div>
  <div class="settings-subgroup">Channel routing</div>
  <div class="settings-item">
@@ -607,14 +595,14 @@
  </div>
  <div class="settings-item">
  <div class="settings-label">
- <div class="settings-title"> AI Findings Webhook</div>
- <div class="settings-hint">Validated findings &amp; AI triage verdicts. ${whBadge(cfg.webhook_findings_muted || cfg.webhook_mute_all, cfg.webhook_findings_set)}</div>
+ <div class="settings-title"> Findings Webhook</div>
+ <div class="settings-hint">One message per finished scan with its new findings of medium severity and up, and the findings you send from the Findings page. ${whBadge(cfg.webhook_findings_muted || cfg.webhook_mute_all, cfg.webhook_findings_set)}</div>
  </div>
  <div class="settings-control">
- <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_findings_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_findings_muted', this.checked, 'AI-findings')"> Mute</label>
+ <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_findings_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_findings_muted', this.checked, 'Findings')"> Mute</label>
  <input type="text" id="webhook-findings-input" value="" placeholder="${cfg.webhook_findings_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_findings', 'webhook-findings-input', 'AI-findings webhook')">Save</button>
- <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('findings', 'AI-findings', this)">Test</button>
+ <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_findings', 'webhook-findings-input', 'Findings webhook')">Save</button>
+ <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('findings', 'Findings', this)">Test</button>
  </div>
  </div>
  <div class="settings-item">
@@ -764,42 +752,8 @@
  loadAuditLog();
  // Populate the AI Providers tab (admin-only provider registry), async.
  loadAIProviders();
- // Wire the "Send reportable findings to Discord" master toggle (Notifications).
- loadNotifyToggle();
  // Live system health (System tab) — its own call so a slow probe never blocks.
  loadHealthPanel();
- }
-
- // The notify master switch in the Notifications tab. Its value lives in the AI
- // triage config, so it's fetched/saved separately from the webhook URL fields.
- async function loadNotifyToggle() {
- const el = document.getElementById('notify-findings-toggle');
- if (!el) return;
- const note = document.getElementById('notify-findings-note');
- const say = (t) => { if (note) note.textContent = t; };
- let cfg;
- try { cfg = await window.apiFetch('/api/triage/config'); }
- catch (e) {
- // Used to leave a dead grey checkbox with no explanation, which reads as a
- // broken page rather than a permission boundary.
- const denied = /40[13]/.test(e && e.message ? e.message : '');
- say(denied ? 'Admins only — ask an admin to change this.' : `Unavailable: ${(e && e.message) || 'triage config could not be loaded'}`);
- el.closest('.settings-item')?.classList.add('is-unavailable');
- return;
- }
- el.checked = !!cfg.notify;
- el.disabled = false;
- say('');
- el.addEventListener('change', async () => {
- el.disabled = true;
- try {
- await window.apiPost('/api/triage/config', { notify: el.checked });
- window.showToast('success', `Discord ${el.checked ? 'on' : 'off'}`, el.checked ? 'Reportable findings will be posted to the Discord findings webhook.' : 'Findings will no longer be auto-posted to Discord.');
- } catch (e) {
- el.checked = !el.checked; // revert on failure
- window.showToast('error', 'Not saved', e.message || String(e));
- } finally { el.disabled = false; }
- });
  }
 
  // ── Multi-account manager (Platforms & Keys tab) ──────────────────────────
@@ -1694,13 +1648,9 @@
  const host = document.getElementById('ai-providers-panel');
  if (!host) return;
  try {
- const [data, triageCfg] = await Promise.all([
- window.apiFetch('/api/ai/providers'),
- window.apiFetch('/api/triage/config').catch(() => null),
- ]);
+ const data = await window.apiFetch('/api/ai/providers');
  renderAIProviders(host, data || {});
  renderHuntModels(host, data && data.hunt_models);
- if (triageCfg) renderTriageConfig(host, triageCfg);
  } catch (e) {
  host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
  }
@@ -1722,7 +1672,7 @@
  const id = escValue(p.id);
  const tags = [
  p.active ? '<span class="badge badge-done">active</span>' : '',
- p.admin_only ? '<span class="badge badge-running" title="Used only for AI you start yourself as an admin: AI review, validate, report, manual triage, agent chat. Members, MCP and background jobs keep the providers above.">admin only</span>' : '',
+ p.admin_only ? '<span class="badge badge-running" title="Used only for AI you start yourself as an admin: reports and the agent chat. Members, MCP and background jobs keep the providers above.">admin only</span>' : '',
  p.fallback ? `<span class="badge badge-running">fb ${fallbackIds.indexOf(p.id) + 1}</span>` : '',
  badge(p.key_set, 'key', 'no key'),
  ].join(' ');
@@ -1809,66 +1759,6 @@
  try {
  await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }));
  window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default'}. New hunts use it within a minute.`);
- } catch (e) {
- window.showToast('error', 'Save failed', e.message || String(e));
- }
- }
-
- // AI triage policy (internal/triage) — appended under the provider rows.
- function renderTriageConfig(host, cfg) {
- const check = (id, on, label, hint) => `
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">${label}</div><div class="settings-hint">${hint}</div></div>
- <div class="settings-control"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}></div>
- </div>`;
- const num = (id, val, label, hint, min, max) => `
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">${label}</div><div class="settings-hint">${hint}</div></div>
- <div class="settings-control"><input type="number" id="${id}" min="${min}" max="${max}" value="${escValue(val)}" class="form-control premium-input" style="max-width:120px"></div>
- </div>`;
- const sevOpts = ['low', 'medium', 'high', 'critical']
- .map((v) => `<option value="${v}" ${cfg.min_severity === v ? 'selected' : ''}>${v}</option>`).join('');
- const section = document.createElement('div');
- section.id = 'ai-triage-config';
- section.innerHTML = `
- <div class="settings-section-header" style="margin-top:18px"> AI Triage &amp; Discord reporting</div>
- <div class="settings-section-description">After each scan finishes, its vulnerability hits are recorded in Findings and the active provider reviews the ones at or above the minimum severity (most severe first). A finding is marked reportable only when the AI calls it a true/likely positive with enough confidence, it meets the severity bar, and its host isn't out of scope or in a paused program. Reportable findings are posted to the <strong>Findings</strong> webhook (Notifications tab) with a draft report attached. Results: <a href="/findings">Findings</a>.</div>
- ${check('tri-auto', cfg.auto_after_scan, 'Auto-triage finished scans', 'Race-pass scans jump the queue. Scans finished before this was enabled are not back-filled.')}
- ${check('tri-inscope', cfg.require_in_scope, 'Only report hosts matched to an in-scope program', 'Off: hosts with no catalog match are still reported, marked "scope unverified". Out-of-scope and paused programs are never reported.')}
- ${check('tri-replay', cfg.replay, 'Safe re-check', 'One GET to the matched URL, only for hits that were GET requests (SSRF-guarded), so the AI sees whether it still reproduces.')}
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Minimum severity</div><div class="settings-hint">Findings below this are not triaged or reported.</div></div>
- <div class="settings-control"><select id="tri-minsev" class="form-control premium-input" style="max-width:160px">${sevOpts}</select></div>
- </div>
- ${num('tri-minconf', cfg.min_confidence, 'Minimum confidence %', 'The AI\'s confidence needed to report.', 0, 100)}
- ${num('tri-daily', cfg.daily_limit, 'Daily AI call limit', 'Hard cap on triage calls per UTC day.', 1, 5000)}
- ${num('tri-perscan', cfg.max_per_scan, 'Max AI calls per scan', 'Big sweeps are capped; most severe first.', 1, 500)}
- ${num('tri-samples', cfg.samples_per_template, 'False-positive samples per template', 'After this many confident false positives from one template in a scan, its other hits are skipped.', 1, 20)}
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Dashboard URL</div><div class="settings-hint">Optional, e.g. https://autoar.example.com — adds links to Discord alerts.</div></div>
- <div class="settings-control"><input type="text" id="tri-dashurl" value="${escValue(cfg.dashboard_url || '')}" placeholder="https://…" class="form-control premium-input"></div>
- </div>
- <div class="settings-item"><div class="settings-label"></div><div class="settings-control"><button class="btn btn-primary" type="button" id="tri-save">Save triage settings</button></div></div>`;
- host.appendChild(section);
- section.querySelector('#tri-save').addEventListener('click', (e) => saveTriageConfig(e.currentTarget));
- }
-
- async function saveTriageConfig(btn) {
- const val = (id) => document.getElementById(id);
- const payload = {
- auto_after_scan: val('tri-auto').checked,
- require_in_scope: val('tri-inscope').checked,
- replay: val('tri-replay').checked,
- min_severity: val('tri-minsev').value,
- min_confidence: Number(val('tri-minconf').value) || 0,
- daily_limit: Number(val('tri-daily').value) || 1,
- max_per_scan: Number(val('tri-perscan').value) || 1,
- samples_per_template: Number(val('tri-samples').value) || 1,
- dashboard_url: val('tri-dashurl').value.trim(),
- };
- try {
- await withBusy(btn, 'Saving…', () => window.apiPost('/api/triage/config', payload));
- window.showToast('success', 'Saved', 'AI triage settings updated.');
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }
@@ -2752,8 +2642,6 @@
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
- 'triage.config': 'updated AI triage settings', 'triage.scan': 'queued AI triage', 'triage.notify': 'sent finding to Discord',
- 'triage.verdict': 'overrode AI verdict',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 

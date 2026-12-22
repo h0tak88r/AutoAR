@@ -41,7 +41,7 @@ type hostProgram struct {
 	Via      string // catalog entry or root name it came from
 }
 
-// Label is "platform handle", the form Findings and triage use.
+// Label is "platform handle", the form Findings use.
 func (p hostProgram) Label() string { return strings.TrimSpace(p.Platform + " " + p.Program) }
 
 // Seams for tests.
@@ -188,7 +188,7 @@ var programPageURL = map[string]string{
 }
 
 // attachProgramURLs links each finding's program to its real page. A finding
-// without a program uses the AI review's scope_program ("h1 sea").
+// without a program uses the scope_program stored with its judgement ("h1 sea").
 func attachProgramURLs(rows ...*db.Finding) {
 	type key struct{ platform, program string }
 	want := map[*db.Finding]key{}

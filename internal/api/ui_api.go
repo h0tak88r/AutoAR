@@ -1633,16 +1633,13 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	scanned := ck.Scanned
 	// Incremental Findings import: a full corpus-wide sweep runs for hours, and
 	// until it COMPLETED its hits lived only in the per-hit Discord alerts — the
-	// Findings tab stayed empty until the final auto-triage import. With this on
+	// Findings tab stayed empty until the final import. With this on
 	// (setting sweep_incremental_import, default 1) the sweep re-imports its own
 	// output as batches finish, so hits land in Findings within minutes. It
 	// reuses the normal import path (same fkey dedup via the unique index), so
 	// the completion import adds only what's new and never doubles a row. The
 	// artifact is indexed once; every import re-reads the live JSONL to its
 	// current EOF, so re-indexing the growing file each batch is unnecessary.
-	// AI review is left to the completion import to keep mid-sweep cost down
-	// (the pending-job OR-merge in enqueueTriage upgrades AI:false→true when the
-	// completion job arrives, so the review is never skipped).
 	incrementalImport := !targeted && db.GetSettingInt("sweep_incremental_import", 1) != 0
 	indexedForImport := false
 	var lastIncImport time.Time
@@ -1670,7 +1667,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		muteSuspects(i + 1)
 
 		// Land hits in Findings as the sweep runs (throttled so a burst of tiny
-		// batches can't hammer the single triage worker).
+		// batches can't hammer the single import worker).
 		if incrementalImport && matches.Load() > 0 && time.Since(lastIncImport) >= incImportEvery {
 			if !indexedForImport {
 				if _, err := utils.IndexExistingResultFile(scanID, outPath); err == nil {
@@ -1678,7 +1675,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 				}
 			}
 			if indexedForImport {
-				enqueueTriage(triageJob{ScanID: scanID, Reason: "sweep-incremental", AI: false}, false)
+				queueScanImport(scanImport{ScanID: scanID, Reason: "sweep-incremental"}, false)
 				lastIncImport = time.Now()
 				stdLog(scanID, "[INFO] Incremental Findings import queued after batch %d/%d (%d hit(s) so far)", i+1, len(batchFiles), matches.Load())
 			}

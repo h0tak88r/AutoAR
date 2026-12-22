@@ -408,15 +408,12 @@
  <div class="scan-detail-desc" id="scan-detail-desc" hidden></div>
  </div>
  <div class="view-head-actions">
- <!-- Five of these were tinted a different colour inline, so the row read as
-      five unrelated priorities. Colour is reserved for the destructive one;
-      Send to Findings is the action worth leading with. -->
+ <!-- Colour is reserved for the destructive one. -->
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-edit-btn" style="display:none" title="Edit title and description">Edit</button>
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-export-csv-btn">Export CSV</button>
  <button type="button" class="scan-control-btn-r2" id="scan-detail-r2-btn" style="display:none;min-width:108px">Browse R2</button>
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-rescan-btn" style="display:none" onclick="document.getElementById('scan-detail-rescan-btn')._rescan && document.getElementById('scan-detail-rescan-btn')._rescan()">Rescan</button>
  <button type="button" class="btn btn-ghost btn-sm is-danger" id="scan-detail-delete-btn">Delete</button>
- <button type="button" class="btn btn-primary btn-sm" id="scan-detail-triage-btn" style="display:none" title="Record this scan's vulnerability hits in Findings and have the AI review them">Send to Findings</button>
  </div>
  </div><!-- /view-header -->
  <div id="scan-detail-container">
@@ -859,12 +856,6 @@
  </div><!-- /view-ports -->
 
 
-
-
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: AI Triage -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
 
 
 

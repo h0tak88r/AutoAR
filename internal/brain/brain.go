@@ -49,7 +49,7 @@ type Options struct {
 	// response_format, Gemini responseMimeType). The prompt must still describe
 	// the object — and, for DeepSeek, mention "json".
 	JSON bool
-	// Feature labels the call in usage metering (triage, agent, report, …).
+	// Feature labels the call in usage metering (agent, report, …).
 	Feature string
 	// Tools declares functions the model may call natively (OpenAI-style
 	// function calling). Providers that support it get them as "tools" (and

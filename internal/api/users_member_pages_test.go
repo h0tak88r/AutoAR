@@ -14,9 +14,7 @@ import (
 
 // v5.59.0: members see every dashboard page except Money Management (and only
 // the Users tab of Settings). These tests run through the real router and the
-// real auth middleware. SetupAPI starts the process-wide triage worker, which
-// drains triageQ for every test that runs later, so this file sorts after
-// triage_api_test.go (next to users_security_test.go, which does the same).
+// real auth middleware.
 
 type memberPagesEnv struct {
 	admin, member, member2 string
@@ -72,8 +70,6 @@ func TestMemberReadsOpenedPages(t *testing.T) {
 		"/api/bxss/payloads",
 		"/api/bxss/reports",
 		"/api/bxss/callbacks",
-		"/api/triage",
-		"/api/triage/status",
 		"/api/ports",
 		"/api/subdomains/discovered",
 		"/api/digest/preview",
@@ -135,7 +131,6 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 		{http.MethodPost, "/api/report-templates"},
 		{http.MethodPost, "/api/bxss/payloads"},
 		{http.MethodDelete, "/api/bxss/reports/abc"},
-		{http.MethodPost, "/api/triage/item/abc/verdict"},
 		{http.MethodPost, "/api/programs/sa/refresh"},
 		{http.MethodPost, "/api/scope-autopilot/config"},
 		{http.MethodPost, "/api/pocday/CVE-2026-1234/approve"},
@@ -246,47 +241,6 @@ func TestMemberTaskHidesPrivateFindings(t *testing.T) {
 	decodeJSON(t, w.Body.Bytes(), &list)
 	if len(list.Tasks[0].FindingIDs) != 3 {
 		t.Errorf("admin view = %v", list.Tasks[0].FindingIDs)
-	}
-}
-
-// Triage rows from a private scan are not in a member's list and are 404.
-func TestMemberTriageHidesPrivateScans(t *testing.T) {
-	env := newMemberPagesEnv(t)
-	r := SetupAPI()
-	for _, rec := range []*db.TriageRecord{
-		{ID: "tri-shared", ScanID: "scan-shared", Title: "shared hit", Host: "a.example.com", Verdict: "likely", Status: "done"},
-		{ID: "tri-private", ScanID: "scan-private", Title: "private hit", Host: "b.example.com", Verdict: "likely", Status: "done"},
-	} {
-		if err := db.UpsertTriage(rec); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := db.SetScanPrivate("scan-private", "adm", true); err != nil {
-		t.Fatal(err)
-	}
-	ids := func(tok string) []string {
-		var out struct {
-			Items []db.TriageRecord `json:"items"`
-		}
-		w := req(t, r, http.MethodGet, "/api/triage", tok, nil)
-		decodeJSON(t, w.Body.Bytes(), &out)
-		var got []string
-		for _, it := range out.Items {
-			got = append(got, it.ID)
-		}
-		return got
-	}
-	if got := ids(env.member); len(got) != 1 || got[0] != "tri-shared" {
-		t.Errorf("member triage list = %v", got)
-	}
-	if got := ids(env.admin); len(got) != 2 {
-		t.Errorf("admin triage list = %v", got)
-	}
-	if w := req(t, r, http.MethodGet, "/api/triage/item/tri-private", env.member, nil); w.Code != http.StatusNotFound {
-		t.Errorf("member GET private triage item = %d, want 404", w.Code)
-	}
-	if w := req(t, r, http.MethodGet, "/api/triage/item/tri-shared", env.member, nil); w.Code != http.StatusOK {
-		t.Errorf("member GET shared triage item = %d, want 200", w.Code)
 	}
 }
 

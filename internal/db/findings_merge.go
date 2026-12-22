@@ -1,7 +1,7 @@
 package db
 
 // The merged Findings pipeline: scan hits become findings (keyed by fkey),
-// the AI review lives in ai_triage under the same key and is joined on read.
+// their judgement lives in ai_triage under the same key and is joined on read.
 
 import (
 	"encoding/json"
@@ -223,8 +223,8 @@ func DueFindingReminders(now int64, limit int) ([]*Finding, error) {
 	return rows, err
 }
 
-// SetFindingFKey links a finding (e.g. a manual one sent for AI review) to
-// the ai_triage key its review is stored under.
+// SetFindingFKey links a finding to the ai_triage key its judgement is stored
+// under.
 func SetFindingFKey(id int64, fkey string) error {
 	c, _, err := findingDB()
 	if err != nil {
@@ -233,9 +233,9 @@ func SetFindingFKey(id int64, fkey string) error {
 	return c.exec(`UPDATE findings SET fkey = ? WHERE id = ?`, fkey, id)
 }
 
-// SetFindingVerdict records the operator's verdict for a finding. Findings the
-// AI never reviewed get a minimal review row (status "human") so the label
-// joins like any other.
+// SetFindingVerdict records the operator's verdict for a finding. Findings
+// without a judgement get a minimal row (status "human") so the label joins like
+// any other.
 func SetFindingVerdict(f *Finding, verdict string) error {
 	if f.FKey == "" {
 		return fmt.Errorf("finding %d has no scan key", f.ID)
@@ -251,7 +251,7 @@ func SetFindingVerdict(f *Finding, verdict string) error {
 	})
 }
 
-// DeleteFindings removes findings by id. Their AI reviews stay cached, so a
+// DeleteFindings removes findings by id. Their judgements stay stored, so a
 // later scan that sees the same hit re-creates it with the label intact.
 func DeleteFindings(ids []int64) (int, error) {
 	if len(ids) == 0 {
@@ -659,7 +659,7 @@ func MergeTriageIntoFindings() (created, linked int, err error) {
 	}
 	// One finding per remaining verdict.
 	for offset := 0; ; offset += 500 {
-		recs, err := ListTriage(TriageFilter{Limit: 500, Offset: offset})
+		recs, err := ListTriage(500, offset)
 		if err != nil {
 			return created, linked, err
 		}

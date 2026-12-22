@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -20,7 +21,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
-	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/cspgadget"
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -90,17 +90,17 @@ var mcpCurlProp = strProp("a ready-to-run curl that reproduces the finding — s
 
 var mcpTools = []mcpTool{
 	{Name: "list_findings",
-		Description: "List findings (the merged Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/... plus manual ones) with the AI review joined as `ai` (verdict, confidence, severity, reason, reportable, scope, human_verdict). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_stage. Finer detail lives on its own axis: how sure the AI was (`ai`), the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and the reminder (`remind=due`).",
+		Description: "List findings (the Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/..., what hunts found, and manual ones). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_label. Finer detail lives on its own axis: the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and the reminder (`remind=due`). `ai` on a finding is a stored judgement: the hunt's that found it, a person's (human_verdict), or an old AI review's.",
 		InputSchema: obj(map[string]any{
 			"stage":    strProp("label: not_reviewed | reportable | reported | not_reportable (the four partition the list)"),
 			"status":   strProp("filter by raw workflow status"),
-			"ai":       strProp("AI label: reportable | true_positive | likely | needs_manual_review | false_positive | unreviewed | error"),
+			"ai":       strProp("stored judgement (`ai`): reportable | true_positive | likely | needs_manual_review | false_positive | unreviewed | error"),
 			"module":   strProp("source module: nuclei, zerodays, misconfig, dns-takeover, exposure, ..."),
 			"scan_id":  strProp("only findings from this scan"),
 			"target":   strProp("host filter: one host or domain and everything under it — \"example.com\" also returns findings on api.example.com. A URL, *.example.com or host:port is reduced to the hostname"),
 			"host":     strProp("alias of target"),
-			"q":        strProp("free text matched against every field of the finding and its AI review — title, host, program, platform, status, module, template, CVE, matched URL, notes, scan id, the model's reason and the drafted report (raw scanner evidence is excluded — short queries match its random tokens by accident). Several words all have to appear, but each may be in a different field"),
-			"severity": strProp("critical | high | medium | low | info (the AI's severity when it has one)"),
+			"q":        strProp("free text matched against every field of the finding — title, host, program, platform, status, module, template, CVE, matched URL, notes, scan id, the stored judgement and the report (raw scanner evidence is excluded — short queries match its random tokens by accident). Several words all have to appear, but each may be in a different field"),
+			"severity": strProp("critical | high | medium | low | info"),
 			"platform": strProp("h1 | bc | ywh | it | bizone | sa | other"),
 			"program":  strProp("program handle (e.g. alibaba, or \"h1 alibaba\"), case-insensitive; __none__ = findings with no program. Each row's program / platform / program_match (in, out, paused, related, guess) says which program the host belongs to"),
 			"report":   strProp("1 = only findings with a report link, 0 = only findings without one"),
@@ -116,7 +116,7 @@ var mcpTools = []mcpTool{
 		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to the monitoring Discord channel. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. Read-only — configure it on the dashboard.",
 		InputSchema: obj(nil)},
 	{Name: "get_finding",
-		Description: "Load one finding by id, with its scanner evidence and the AI review (incl. the AI's draft report).",
+		Description: "Load one finding by id, with its evidence and report.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
 	{Name: "retest_finding",
 		Description: "Re-run a finding's stored PoC: replay its captured request / curl (falling back to the matched URL as a GET), compare the new response against the stored evidence signal (the extracted match tokens, else the stored status code), and record a timestamped verdict — still_reproducible | fixed | cannot_confirm — with a reproduction count (attempts N, reproduced M). The original evidence is never overwritten; each retest is appended to the finding's retest history, and reproduction_count accrues the reproduced count. A finding that no longer reproduces from an active state is auto-moved to the fixed state. Use after a program says it patched, or before re-submitting a stale finding. Replays go through the SSRF-guarded client; attempts are capped.",
@@ -125,10 +125,9 @@ var mcpTools = []mcpTool{
 			"max_attempts": intProp("how many times to replay the PoC (default 3, max 10)"),
 		}, "id")},
 	{Name: "import_scan_findings",
-		Description: "Pull a finished scan's vulnerability hits into Findings now (queued). ai_review=true (default) also has the AI review medium+ hits; include_info also imports info-level nuclei detections.",
+		Description: "Pull a scan's vulnerability hits into Findings now (queued). A finished scan is imported on its own; use this for one that is still running or that was missed. include_info also imports info-level nuclei detections.",
 		InputSchema: obj(map[string]any{
 			"scan_id":      strProp("scan id"),
-			"ai_review":    map[string]any{"type": "boolean", "description": "run the AI review after import (default true)"},
 			"include_info": map[string]any{"type": "boolean", "description": "also import info-level detections"},
 		}, "scan_id")},
 	{Name: "create_finding",
@@ -162,7 +161,7 @@ var mcpTools = []mcpTool{
 				"items": map[string]any{"type": "object", "properties": map[string]any{"name": strProp("collaborator"), "split": map[string]any{"type": "number", "description": "percent of the bounty"}}}},
 		}, "id")},
 	{Name: "delete_findings",
-		Description: "Permanently delete findings (and their AI review). Pass `ids` for an explicit set, OR the list filters to delete everything they match — e.g. {\"stage\":\"not_reportable\"} clears the not-reportable pile, {\"scan_id\":\"...\"} drops one scan's hits. At least one filter is required; there is no delete-everything. A later scan that sees the same hit recreates it; manual findings are gone for good.",
+		Description: "Permanently delete findings. Pass `ids` for an explicit set, OR the list filters to delete everything they match — e.g. {\"stage\":\"not_reportable\"} clears the not-reportable pile, {\"scan_id\":\"...\"} drops one scan's hits. At least one filter is required; there is no delete-everything. A later scan that sees the same hit recreates it; manual findings are gone for good.",
 		InputSchema: obj(map[string]any{
 			"ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids (max 1000); omit to delete by filter"},
 			"stage":    strProp("delete every finding with this label: not_reviewed | reportable | reported | not_reportable"),
@@ -175,7 +174,7 @@ var mcpTools = []mcpTool{
 			"q":        strProp("delete every finding matching this free-text search"),
 		})},
 	{Name: "send_finding_to_discord",
-		Description: "Post a finding with its report (stored report, else the AI draft) to the Discord findings channel.",
+		Description: "Post a finding, with its report when it has one, to the Discord findings channel.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
 	{Name: "set_finding_reminder",
 		Description: "Set or clear a revisit reminder on a finding (e.g. a CVE a program only accepts 30-90 days after publication). days>0 schedules it that many days out (capped at 365); days=0 clears it. When due, it posts to the findings Discord and the dashboard notification bell, then clears. A reminder is its own axis — it does not change the finding's label; list_findings remind=due selects the ones that have come due.",
@@ -203,10 +202,10 @@ var mcpTools = []mcpTool{
 		Description: "Is a host in scope, and for which program? (in/out/paused/unknown).",
 		InputSchema: obj(map[string]any{"host": strProp("hostname or URL")}, "host")},
 	{Name: "write_finding_report",
-		Description: "Generate (or return the stored) submission-report draft for a finding — uses the AI review's draft when there is one, else writes ONLY from platform evidence (gaps stay [NOT PROVIDED]). regenerate=true writes a fresh one. Editing/saving via the Findings page; the platform never submits.",
+		Description: "Return a finding's report, or write one with AI ONLY from platform evidence (gaps stay [NOT PROVIDED]). regenerate=true writes a fresh one. Editing/saving via the Findings page; the platform never submits.",
 		InputSchema: obj(map[string]any{
 			"id":         intProp("finding id"),
-			"regenerate": map[string]any{"type": "boolean", "description": "ignore the stored report and AI draft"},
+			"regenerate": map[string]any{"type": "boolean", "description": "ignore the stored report"},
 		}, "id")},
 	{Name: "clientside_results",
 		Description: "What a client-side scan (run_scan type=clientside) found: JS files ranked as leads (a DOM XSS source and sink in the same file first, third-party hosts flagged), masked JS secrets, counts per pattern class (DOM XSS sources/sinks/flows, open-redirect sinks, postMessage listeners and '*' targets, prototype pollution, eval/new Function, credentials in storage), then the rows. Candidates only — trace each flow in the JS before calling it a bug.",
@@ -289,23 +288,22 @@ var mcpTools = []mcpTool{
 		})},
 
 	{Name: "set_finding_label",
-		Description: "Move one or many findings. Normal use is `label` — the four the dashboard shows: not_reviewed | reportable | reported | not_reportable. For the states the labels don't expose, set the raw `status` (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and/or operator `verdict` (true_positive|likely|needs_manual_review|needs_more_impact|false_positive) directly. The reminder is a separate axis (set_finding_reminder). Replaces set_finding_stage / update_finding_status / set_finding_verdict / bulk_update_findings.",
+		Description: "Move one or many findings. Normal use is `label` — the four the dashboard shows: not_reviewed | reportable | reported | not_reportable. For the states the labels don't expose, set the raw `status` (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and/or the `verdict` (true_positive|likely|needs_manual_review|needs_more_impact|false_positive) directly. The reminder is a separate axis (set_finding_reminder). Replaces set_finding_stage / update_finding_status / set_finding_verdict / bulk_update_findings.",
 		InputSchema: obj(map[string]any{
 			"id":         intProp("one finding id"),
 			"ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "many finding ids (max 1000)"},
 			"label":      strProp("not_reviewed | reportable | reported | not_reportable"),
 			"status":     strProp("raw workflow status (escape hatch for drafted/approved/resolved/...)"),
-			"verdict":    strProp("operator verdict (escape hatch): true_positive|likely|needs_manual_review|needs_more_impact|false_positive, or empty to clear"),
+			"verdict":    strProp("your judgement (escape hatch): true_positive|likely|needs_manual_review|needs_more_impact|false_positive; label=not_reviewed clears it"),
 			"report_ref": strProp("platform report id/URL, when status records a submission"),
 			"notes":      strProp("free note"),
 		})},
-	{Name: "review_findings",
-		Description: "Have the AI look at findings, sync platform reports, or list submissions. action=ai: the quick model review of ONE finding now (id; uses one unit of the daily budget). action=sync: pull submitted reports from all configured H1/YWH accounts and import them as findings (no args needed). action=submissions: list tracked platform submissions (optional platform, status filters; members do not see bounty amounts).",
+	{Name: "submissions",
+		Description: "Your reports on the platforms. action=list: the tracked submissions (optional platform, status filters; members do not see bounty amounts). action=sync: pull submitted reports from all configured H1/YWH accounts and import them as findings (no args needed).",
 		InputSchema: obj(map[string]any{
-			"action":   strProp("ai | sync | submissions"),
-			"id":       intProp("finding id (action=ai)"),
-			"platform": strProp("h1 | bc | ywh filter (action=submissions)"),
-			"status":   strProp("status filter (action=submissions)"),
+			"action":   strProp("list | sync"),
+			"platform": strProp("h1 | bc | ywh filter (action=list)"),
+			"status":   strProp("status filter (action=list)"),
 		}, "action")},
 	{Name: "money",
 		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due).",
@@ -543,6 +541,9 @@ func mcpJSON(v any) string {
 	return string(b)
 }
 
+// findingVerdicts are the judgements set_finding_label takes besides the labels.
+var findingVerdicts = []string{"true_positive", "likely", "needs_manual_review", "needs_more_impact", "false_positive"}
+
 // mcpAliases collapses a family of single-purpose tools into one
 // action-dispatched tool. The handler bodies below are unchanged and still
 // keyed by their original names — only the ADVERTISED surface shrinks, so a
@@ -599,9 +600,8 @@ var mcpAliases = map[string]map[string]string{
 		"ssrf": "ssrf_payloads", "xss": "xss_payloads", "dorks": "recon_dorks",
 		"takeover": "takeover_fingerprints", "keyhack": "keyhack_search",
 	},
-	"review_findings": {
-		"ai": "ai_review_finding", "sync": "sync_platform_reports",
-		"submissions": "list_submissions",
+	"submissions": {
+		"list": "list_submissions", "sync": "sync_platform_reports",
 	},
 	"money": {
 		"overview": "money_overview", "sync": "money_sync", "accounts": "money_accounts",
@@ -675,7 +675,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "list_findings":
 		limit := getInt("limit", 50)
 		platform, program := getStr("platform"), getStr("program")
-		// "h1 alibaba" is the label form the dashboard and triage show.
+		// "h1 alibaba" is the label form the dashboard shows.
 		if program != db.NoProgram && strings.Contains(program, " ") {
 			if pl, pr := db.ProgramOf(program); pl != "other" {
 				program = pr
@@ -813,9 +813,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	// set_finding_label is the one way to move findings: the four labels for
 	// normal use, with the raw status/verdict fields as escape hatches for the
 	// states the labels deliberately don't expose (drafted, approved, a
-	// specific operator verdict). One id or many; the old per-field tools
-	// (set_finding_stage / update_finding_status / set_finding_verdict /
-	// bulk_update_findings) are still the handlers underneath.
+	// specific verdict). One id or many; of the old per-field tools,
+	// set_finding_stage / update_finding_status / bulk_update_findings still
+	// answer.
 	case "set_finding_label":
 		ids := mcpIDs(args["ids"])
 		if id := int64(getInt("id", 0)); id != 0 {
@@ -847,8 +847,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 				if err != nil || f == nil {
 					return mcpErr(fmt.Errorf("finding %d not found", id))
 				}
-				if !findingVerdicts[verdict] {
-					return mcpErr(fmt.Errorf("verdict must be true_positive, likely, needs_manual_review, needs_more_impact, false_positive or empty"))
+				if !slices.Contains(findingVerdicts, verdict) {
+					return mcpErr(fmt.Errorf("verdict must be one of %s", strings.Join(findingVerdicts, ", ")))
 				}
 				if err := db.SetFindingVerdict(f, verdict); err != nil {
 					return mcpErr(err)
@@ -1290,14 +1290,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if rec, err := db.GetScan(id); err != nil || rec == nil {
 			return mcpErr(fmt.Errorf("scan not found"))
 		}
-		withAI := true
-		if v, ok := args["ai_review"].(bool); ok {
-			withAI = v
-		}
 		info, _ := args["include_info"].(bool)
-		withAI = withAI && brain.Available()
-		enqueueTriage(triageJob{ScanID: id, Reason: "mcp import", AI: withAI, IncludeInfo: info}, true)
-		return mcpText(fmt.Sprintf("queued import of %s (ai_review=%v include_info=%v)", id, withAI, info))
+		queueScanImport(scanImport{ScanID: id, Reason: "mcp import", IncludeInfo: info}, true)
+		return mcpText(fmt.Sprintf("queued import of %s (include_info=%v)", id, info))
 	case "sync_platform_reports":
 		results := syncPlatformReports()
 		return mcpText(mcpJSON(results))
@@ -1502,44 +1497,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		return mcpText(mcpJSON(map[string]any{"ok": true, "created": created, "accounts": len(accts)}))
-	case "ai_review_finding":
-		f, err := db.GetFinding(int64(getInt("id", 0)))
-		if err != nil {
-			return mcpErr(err)
-		}
-		if !brain.Available() {
-			return mcpErr(fmt.Errorf("no AI provider key configured"))
-		}
-		tf, err := findingForReview(f)
-		if err != nil {
-			return mcpErr(err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		defer cancel()
-		if _, err := triageEngine.ReviewOne(ctx, loadTriageConfig(), tf, true); err != nil {
-			return mcpErr(err)
-		}
-		out, _ := db.GetFinding(f.ID)
-		return mcpText(mcpJSON(out))
-	case "set_finding_verdict":
-		f, err := db.GetFinding(int64(getInt("id", 0)))
-		if err != nil {
-			return mcpErr(err)
-		}
-		v := getStr("verdict")
-		if !findingVerdicts[v] {
-			return mcpErr(fmt.Errorf("verdict must be true_positive, likely, needs_manual_review, needs_more_impact, false_positive or empty"))
-		}
-		if f.FKey == "" {
-			if _, err := findingForReview(f); err != nil {
-				return mcpErr(err)
-			}
-		}
-		if err := db.SetFindingVerdict(f, v); err != nil {
-			return mcpErr(err)
-		}
-		return mcpText("verdict recorded")
-
 	case "actionable_cves":
 		recs, err := db.ActionableCVEs(getInt("limit", 20))
 		if err != nil {
