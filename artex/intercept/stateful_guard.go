@@ -156,6 +156,8 @@ type StatefulActor struct {
 	TaskID   string
 	IntentID int64
 	Accounts []string // the test accounts of a hunt this run works with; see lanes
+	// Uses returns the accounts a command sends something as, nil when it does not show.
+	Uses func(command string) []string
 }
 
 func WithStatefulGuard(ctx context.Context, g *StatefulTargetGuard) context.Context {
@@ -696,7 +698,7 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	hosts = lanes(hosts, actor.Accounts)
+	hosts = lanes(hosts, actor.accountsOf(string(input)+renderedText))
 	acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, hosts, actor.IntentID)
 	if !acquired && huntLeases.Load() {
 		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts, huntLeaseWait)

@@ -46,14 +46,25 @@ func (l mutationLease) blocks(now time.Time, ttl time.Duration) bool {
 // laneSep stands between the host and the account in the name of a lease.
 const laneSep = " as "
 
-// WithStatefulAccounts names the test accounts the run on ctx works with.
-func WithStatefulAccounts(ctx context.Context, accounts []string) context.Context {
+// WithStatefulAccounts names the test accounts the run on ctx works with. uses may be nil.
+func WithStatefulAccounts(ctx context.Context, accounts []string, uses func(command string) []string) context.Context {
 	a, ok := StatefulActorFromContext(ctx)
 	if !ok {
 		return ctx
 	}
-	a.Accounts = accounts
+	a.Accounts, a.Uses = accounts, uses
 	return context.WithValue(ctx, statefulActorKey{}, a)
+}
+
+// accountsOf returns the accounts whose turn a command needs. The direction of a run
+// also names those whose data must only stay closed, so what the command shows counts first.
+func (a StatefulActor) accountsOf(command string) []string {
+	if a.Uses != nil {
+		if used := a.Uses(command); len(used) > 0 {
+			return used
+		}
+	}
+	return a.Accounts
 }
 
 // lanes returns the leases a run needs to change something on hosts: one for each

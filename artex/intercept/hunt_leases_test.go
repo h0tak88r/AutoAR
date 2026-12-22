@@ -154,7 +154,7 @@ func TestHuntTurnsArePerAccount(t *testing.T) {
 	g := NewStatefulTargetGuard()
 	g.RecordBaseline("1", "shop.acme.test")
 	run := func(intent int64, accounts ...string) context.Context {
-		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts)
+		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts, nil)
 	}
 	input := json.RawMessage(`{"command":"curl -X POST http://shop.acme.test/api/orders -d a=1"}`)
 	change := func(ctx context.Context) error {

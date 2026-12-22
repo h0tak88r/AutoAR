@@ -168,6 +168,15 @@ var (
 	noteHost = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(/|$)`)
 )
 
+// Secrets are what signs the account in: its password and the tokens in its note.
+func (c TaskCredential) Secrets() []string {
+	out := noteTokens(c.Note)
+	if c.Password != "" {
+		out = append(out, c.Password)
+	}
+	return out
+}
+
 // noteTokens are the words of a note that look like a key: long, with letters and
 // digits, and no address.
 func noteTokens(note string) []string {
