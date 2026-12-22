@@ -19,18 +19,23 @@ import (
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
 var mcpHuntRunsTool = mcpTool{
 	Name:        "hunt_runs",
-	Description: "Autonomous Hunt Runs: the operator-supervised engine that drives one scope-bound audit of a target. action=create (create a new run; requires target; optionally set program, platform, instructions, scope, budget_tool_calls, goals; set start=true to launch immediately) | list (recent runs, each with its status and whether it is live) | status (one run by id: status, budget used/total, node counts, and — when the run paused for operator take-over — the latest operator-needed message) | start (launch a created or paused run in the background) | stop (pause a running run; resumable) | resume (continue a run that paused itself on a bot-challenge/CAPTCHA, AFTER a human has solved the challenge manually in a browser). The engine and the agent NEVER solve or bypass a bot-challenge — when a run is operator_needed a human solves it, then resume continues the run.",
+	Description: "Autonomous Hunt Runs: the operator-supervised engine that drives one scope-bound audit of a target. action=create (create a new run; requires target; optionally set program, platform, instructions, scope, budget_tool_calls, goals; set start=true to launch immediately) | list (recent runs, each with its status and whether it is live) | status (one run by id: status, budget used/total, node counts, and — when the run paused for operator take-over — the latest operator-needed message) | start (launch a created or paused run in the background) | stop (pause a running run; resumable) | resume (continue a run that paused itself on a bot-challenge/CAPTCHA, AFTER a human has solved the challenge manually in a browser). The engine and the agent NEVER solve or bypass a bot-challenge — when a run is operator_needed a human solves it, then resume continues the run. When AutoAR Hunt (the embedded engine) is set up, every action works on its hunts instead: create needs platform + program, checks each target against that program's scope and starts at once.",
 	InputSchema: obj(map[string]any{
 		"action":            strProp("create | list | status | start | stop | resume"),
 		"id":                strProp("run id (status | start | stop | resume)"),
 		"limit":             intProp("max rows (action=list; default 50, max 200)"),
-		"target":            strProp("target host or URL (action=create; required)"),
-		"program":           strProp("program handle (action=create)"),
-		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create)"),
+		"name":              strProp("name of the hunt (action=create, AutoAR Hunt only)"),
+		"goal":              strProp("what to achieve (action=create, AutoAR Hunt only; default: bugs with demonstrated impact)"),
+		"target":            strProp("target host or URL (action=create; required, but with AutoAR Hunt optional: empty = everything in scope)"),
+		"targets":           strArrProp("several targets (action=create, AutoAR Hunt only)"),
+		"timeout_minutes":   intProp("time limit, 0=none (action=create, AutoAR Hunt only)"),
+		"program":           strProp("program handle (action=create; required with AutoAR Hunt)"),
+		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create; required with AutoAR Hunt)"),
 		"instructions":      strProp("hunt instructions for the planner (action=create)"),
 		"scope":             strProp("scope description or in-scope list (action=create)"),
 		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500)"),
@@ -44,13 +49,19 @@ func init() {
 	mcpRoleTools["hunt_runs"] = mcpHuntRuns
 }
 
-// mcpHuntRuns handles the hunt_runs tool. Every role on the allowlist that
-// already gated the call can do the same (as on the dashboard); only admins see
-// tokens and passwords typed into a run's text.
+// mcpHuntRuns handles the hunt_runs tool. With the embedded hunt engine set up it
+// works on the engine's tasks (mcpHuntEngineRuns); otherwise on the built-in Hunt
+// Runs. Every role on the allowlist that already gated the call can do the same (as
+// on the dashboard); only admins see tokens and passwords typed into a run's text.
 func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 	_ = db.Init()
 	action := strings.ToLower(argStr(args, "action"))
 	id := strings.TrimSpace(argStr(args, "id"))
+	if huntengine.Enabled() {
+		if res := mcpHuntEngineRuns(role, actor, action, id, args); res != nil {
+			return res
+		}
+	}
 	switch action {
 	case "create":
 		target := strings.TrimSpace(argStr(args, "target"))

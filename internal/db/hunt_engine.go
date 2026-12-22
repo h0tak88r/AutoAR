@@ -1,0 +1,266 @@
+package db
+
+// Links between the embedded hunt engine and AutoAR: which engine finding is
+// which AutoAR finding, and which program an engine task was started for.
+//
+// The engine numbers its rows from 1 again when its database is replaced, so a
+// finding is identified by its engine id and its creation time together.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// HuntEngineFinding is the link for one engine finding.
+type HuntEngineFinding struct {
+	EngineID      int64
+	EngineCreated string // the engine's creation time, as it reports it
+	FindingID     int64  // 0 = claimed, the AutoAR finding is not written yet
+	// Linked marks a finding AutoAR already had: it is never changed by the sync.
+	Linked bool
+	// State identifies the engine-side values last copied over.
+	State string
+	// Fields is the hash of the AutoAR finding right after the last copy. A
+	// different hash later means somebody changed it in AutoAR.
+	Fields    string
+	Notified  bool
+	CreatedAt int64
+	SyncedAt  int64
+}
+
+// HuntEngineTask records the program an engine task was created for.
+type HuntEngineTask struct {
+	TaskID    int64
+	Platform  string
+	Handle    string
+	StartedBy string
+	CreatedAt int64
+}
+
+var huntEngineSchema = []string{
+	`CREATE TABLE IF NOT EXISTS hunt_engine_findings (
+		engine_id BIGINT NOT NULL,
+		engine_created TEXT NOT NULL DEFAULT '',
+		finding_id BIGINT NOT NULL DEFAULT 0,
+		linked INTEGER NOT NULL DEFAULT 0,
+		state TEXT NOT NULL DEFAULT '',
+		fields TEXT NOT NULL DEFAULT '',
+		notified INTEGER NOT NULL DEFAULT 0,
+		created_at BIGINT NOT NULL DEFAULT 0,
+		synced_at BIGINT NOT NULL DEFAULT 0,
+		PRIMARY KEY (engine_id, engine_created)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_hunt_engine_findings_finding ON hunt_engine_findings(finding_id)`,
+	`CREATE TABLE IF NOT EXISTS hunt_engine_tasks (
+		task_id BIGINT PRIMARY KEY,
+		platform TEXT NOT NULL DEFAULT '',
+		handle TEXT NOT NULL DEFAULT '',
+		started_by TEXT NOT NULL DEFAULT '',
+		created_at BIGINT NOT NULL DEFAULT 0
+	)`,
+}
+
+var (
+	huntEngineMu      sync.Mutex
+	huntEngineReadyOn DB
+)
+
+func huntEngineDB() (triageConn, error) {
+	if err := Init(); err != nil {
+		return nil, err
+	}
+	var c triageConn
+	switch d := dbInstance.(type) {
+	case *PostgresDB:
+		c = pgTriage{p: d}
+	case *SQLiteDB:
+		c = sqliteTriage{s: d}
+	default:
+		return nil, fmt.Errorf("hunt engine: unsupported backend %T", dbInstance)
+	}
+	huntEngineMu.Lock()
+	defer huntEngineMu.Unlock()
+	if huntEngineReadyOn == dbInstance {
+		return c, nil
+	}
+	for _, q := range huntEngineSchema {
+		if err := c.exec(q); err != nil {
+			return nil, fmt.Errorf("hunt engine schema: %w", err)
+		}
+	}
+	huntEngineReadyOn = dbInstance
+	return c, nil
+}
+
+// HuntEngineFindings returns every link, keyed by HuntEngineFindingKey.
+func HuntEngineFindings() (map[string]HuntEngineFinding, error) {
+	c, err := huntEngineDB()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]HuntEngineFinding{}
+	err = c.query(`SELECT engine_id, engine_created, finding_id, linked, state, fields, notified, created_at, synced_at
+		FROM hunt_engine_findings`, func(r rowScanner) error {
+		var m HuntEngineFinding
+		var linked, notified int
+		if err := r.Scan(&m.EngineID, &m.EngineCreated, &m.FindingID, &linked, &m.State, &m.Fields, &notified,
+			&m.CreatedAt, &m.SyncedAt); err != nil {
+			return err
+		}
+		m.Linked, m.Notified = linked != 0, notified != 0
+		out[HuntEngineFindingKey(m.EngineID, m.EngineCreated)] = m
+		return nil
+	})
+	return out, err
+}
+
+// HuntEngineFindingKey identifies one engine finding. It is also the fkey of the
+// AutoAR finding made from it, so one engine finding is never added twice.
+func HuntEngineFindingKey(engineID int64, created string) string {
+	return "hunt-engine:" + strconv.FormatInt(engineID, 10) + ":" + created
+}
+
+// SaveHuntEngineFinding inserts or replaces one link.
+func SaveHuntEngineFinding(m HuntEngineFinding) error {
+	if m.EngineID <= 0 {
+		return errors.New("hunt engine: a finding link needs the engine's id")
+	}
+	c, err := huntEngineDB()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Unix()
+	return c.exec(`INSERT INTO hunt_engine_findings
+		(engine_id, engine_created, finding_id, linked, state, fields, notified, created_at, synced_at)
+		VALUES (?,?,?,?,?,?,?,?,?)
+		ON CONFLICT (engine_id, engine_created) DO UPDATE SET finding_id = excluded.finding_id, linked = excluded.linked,
+			state = excluded.state, fields = excluded.fields, notified = excluded.notified, synced_at = excluded.synced_at`,
+		m.EngineID, m.EngineCreated, m.FindingID, boolInt(m.Linked), m.State, m.Fields, boolInt(m.Notified), now, now)
+}
+
+// SaveHuntEngineTask records the program of an engine task. A reused id (the
+// engine's database was replaced) takes the new program.
+func SaveHuntEngineTask(t HuntEngineTask) error {
+	c, err := huntEngineDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`INSERT INTO hunt_engine_tasks (task_id, platform, handle, started_by, created_at) VALUES (?,?,?,?,?)
+		ON CONFLICT (task_id) DO UPDATE SET platform = excluded.platform, handle = excluded.handle,
+			started_by = excluded.started_by, created_at = excluded.created_at`,
+		t.TaskID, t.Platform, t.Handle, t.StartedBy, time.Now().UTC().Unix())
+}
+
+// GetHuntEngineTask returns the recorded program of a task; ok is false for a
+// task AutoAR did not create.
+func GetHuntEngineTask(id int64) (t HuntEngineTask, ok bool, err error) {
+	c, err := huntEngineDB()
+	if err != nil {
+		return t, false, err
+	}
+	err = c.query(`SELECT task_id, platform, handle, started_by, created_at FROM hunt_engine_tasks WHERE task_id = ?`,
+		func(r rowScanner) error {
+			ok = true
+			return r.Scan(&t.TaskID, &t.Platform, &t.Handle, &t.StartedBy, &t.CreatedAt)
+		}, id)
+	return t, ok, err
+}
+
+// HuntFindingFields hashes what a person can change on a finding. Program and
+// owner are left out: AutoAR fills those in by itself.
+func HuntFindingFields(f *Finding) string {
+	h := sha256.New()
+	for _, s := range []string{f.Title, f.CVE, f.Host, f.Severity, strconv.FormatFloat(f.CVSS, 'f', -1, 64), f.Status,
+		f.ReportRef, f.PocRef, f.Notes, f.ReportMD, f.MatchedAt, f.Evidence} {
+		fmt.Fprintf(h, "%d:%s;", len(s), s)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// UpdateHuntFinding writes severity, notes and evidence to a finding made by the
+// sync, only while it still is what the sync left there (fields is that hash).
+// It returns the new hash, or ok=false when somebody changed the finding.
+func UpdateHuntFinding(id int64, fields, severity, notes, evidence string) (newFields string, ok bool, err error) {
+	cur, err := GetFinding(id)
+	if err != nil {
+		return "", false, err
+	}
+	if HuntFindingFields(cur) != fields {
+		return "", false, nil
+	}
+	evidence = clipText(evidence, MaxFindingEvidence)
+	if err := CheckPoCGate(severity, cur.Status, evidence, cur.PocRef); err != nil {
+		return "", false, err
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return "", false, err
+	}
+	// The WHERE repeats the check for an edit that lands in between.
+	err = c.query(`UPDATE findings SET severity = ?, notes = ?, evidence = ?, updated_at = ?
+		WHERE id = ? AND title = ? AND severity = ? AND status = ? AND notes = ? AND updated_at = ? RETURNING id`,
+		func(r rowScanner) error { ok = true; return r.Scan(&id) },
+		severity, notes, evidence, time.Now().UTC().Unix(),
+		id, cur.Title, cur.Severity, cur.Status, cur.Notes, cur.UpdatedAt)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	after, err := GetFinding(id)
+	if err != nil {
+		return "", true, err
+	}
+	return HuntFindingFields(after), true, nil
+}
+
+// FindingsOnHost returns the findings on exactly this host, oldest first. The
+// caller compares class and URL.
+func FindingsOnHost(host string) ([]*Finding, error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return nil, nil
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []*Finding
+	err = c.query(`SELECT id, title, host, module, template_id, matched_at, fkey, notes FROM findings
+		WHERE LOWER(host) = ? OR LOWER(matched_at) = ? OR LOWER(matched_at) LIKE ? ESCAPE '!' OR LOWER(matched_at) LIKE ? ESCAPE '!'
+		ORDER BY id LIMIT 5000`,
+		func(r rowScanner) error {
+			f := &Finding{}
+			if err := r.Scan(&f.ID, &f.Title, &f.Host, &f.Module, &f.TemplateID, &f.MatchedAt, &f.FKey, &f.Notes); err != nil {
+				return err
+			}
+			out = append(out, f)
+			return nil
+		}, host, host, "http://"+likeEscape(host)+"%", "https://"+likeEscape(host)+"%")
+	return out, err
+}
+
+// ListProgramOutOfScopeAssets returns what a program excludes, from the synced
+// scope inventory.
+func ListProgramOutOfScopeAssets(platform, handle string) ([]ProgramScopeAsset, error) {
+	c, err := programScopeAssetsDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []ProgramScopeAsset
+	err = c.query(`SELECT `+programScopeAssetCols+` FROM program_scope_assets
+		WHERE platform = ? AND lower(handle) = ? AND in_scope = 0 AND present = 1
+		ORDER BY type_class, asset LIMIT 5000`,
+		func(r rowScanner) error {
+			a, err := scanProgramScopeAsset(r)
+			if err == nil {
+				out = append(out, a)
+			}
+			return err
+		}, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
+	return out, err
+}

@@ -23,6 +23,32 @@ func TestMCPEveryToolClassified(t *testing.T) {
 		if mcpMemberTools[tl.Name] == admin {
 			t.Errorf("tool %q must be in exactly one of mcpMemberTools / mcpAdminOnlyTools", tl.Name)
 		}
+		// The hunt engine's role gets its own decision for every tool.
+		_, hunt := mcpHuntTools[tl.Name]
+		_, refused := mcpHuntRefused[tl.Name]
+		if admin && (hunt || refused) {
+			t.Errorf("admin-only tool %q must not be listed for the hunt engine", tl.Name)
+		}
+		if !admin && hunt == refused {
+			t.Errorf("tool %q must be in exactly one of mcpHuntTools / mcpHuntRefused", tl.Name)
+		}
+		if acts := mcpAliases[tl.Name]; hunt && mcpHuntTools[tl.Name] != nil && acts != nil {
+			for _, a := range mcpHuntTools[tl.Name] {
+				if acts[a] == "" {
+					t.Errorf("the hunt engine's list names %s action %q, which does not exist", tl.Name, a)
+				}
+			}
+		}
+	}
+	for name := range mcpHuntTools {
+		if !advertised[name] {
+			t.Errorf("the hunt engine's list names %q, which is not an advertised tool", name)
+		}
+	}
+	for name := range mcpHuntRefused {
+		if !advertised[name] {
+			t.Errorf("mcpHuntRefused names %q, which is not an advertised tool", name)
+		}
 	}
 	for name := range mcpMemberTools {
 		if !advertised[name] {

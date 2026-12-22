@@ -25,14 +25,14 @@ import (
 
 const huntTestSecret = "0123456789abcdef0123456789abcdef"
 
-// fakeEngine records what reaches the engine and answers with handler.
-type fakeEngine struct {
+// proxiedEngine records what reaches the engine and answers with handler.
+type proxiedEngine struct {
 	*httptest.Server
 	mu   sync.Mutex
 	reqs []*http.Request
 }
 
-func (f *fakeEngine) last(t *testing.T) *http.Request {
+func (f *proxiedEngine) last(t *testing.T) *http.Request {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -42,14 +42,14 @@ func (f *fakeEngine) last(t *testing.T) *http.Request {
 	return f.reqs[len(f.reqs)-1]
 }
 
-func (f *fakeEngine) count() int {
+func (f *proxiedEngine) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.reqs)
 }
 
 // huntProxyEnv starts a fake engine and AutoAR's /hunt routes in front of it.
-func huntProxyEnv(t *testing.T, handler http.HandlerFunc) (*fakeEngine, *httptest.Server, map[string]string) {
+func huntProxyEnv(t *testing.T, handler http.HandlerFunc) (*proxiedEngine, *httptest.Server, map[string]string) {
 	t.Helper()
 	setupUsersTestDB(t)
 	mustCreateUser(t, "adm", "adm-pass-12", roleAdmin)
@@ -57,7 +57,7 @@ func huntProxyEnv(t *testing.T, handler http.HandlerFunc) (*fakeEngine, *httptes
 	adm, _ := issueLocalJWTWithRole("adm", roleAdmin)
 	mbr, _ := issueLocalJWTWithRole("mbr", roleMember)
 
-	f := &fakeEngine{}
+	f := &proxiedEngine{}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.reqs = append(f.reqs, r.Clone(r.Context()))
