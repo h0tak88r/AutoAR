@@ -620,14 +620,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/ai-review", apiFindingAIReview)
 		apiGroup.POST("/findings/:id/verdict", apiFindingVerdict)
 		apiGroup.POST("/findings/:id/notify", apiFindingNotify)
-		apiGroup.GET("/findings/:id/submit", apiFindingSubmitPreview)
-		apiGroup.POST("/findings/:id/submit", apiFindingSubmit)
-		// One-click API submission to YWH / Bugcrowd / Intigriti. Open to members
-		// like its HackerOne sibling above (dashboard users file their own
-		// reports); the hard gate is confirm=true — it never auto-submits. The
-		// MCP surface of this (submit_finding) is admin-only so member agent
-		// tokens can't file on the operator's behalf.
-		apiGroup.POST("/findings/:id/submit-api", apiFindingSubmitAPI)
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
 		apiGroup.POST("/findings/:id/collab", apiSetFindingCollab)

@@ -22,8 +22,7 @@ var mcpFindingIDTools = map[string]bool{
 	"retest_finding":          true,
 	"send_finding_to_discord": true, "write_finding_report": true, "review_findings": true,
 	"ai_review_finding": true, "validate_findings": true, "sync_platform_reports": true,
-	"submit_finding": true,
-	"tasks":          true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
+	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
 }
 
 // mcpMemberPrivateGuard refuses a member's call that names a private scan or

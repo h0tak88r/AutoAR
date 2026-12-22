@@ -238,7 +238,6 @@ func buildAuthEngine() *gin.Engine {
 		apiGroup.POST("/scans/bulk-delete", ok) // scan launch/control is allowed; bulk delete is not
 		apiGroup.POST("/findings", ok)          // shared Findings tab: members may add
 		apiGroup.GET("/findings/:id", ok)
-		apiGroup.POST("/findings/:id/submit", ok) // the admin's platform accounts: admin only
 		apiGroup.POST("/findings/bulk-delete", ok)
 		apiGroup.POST("/ai/agent/chat", ok)
 		apiGroup.GET("/scans/:id", ok)
@@ -323,8 +322,8 @@ func TestMemberCanLaunchScans(t *testing.T) {
 			t.Errorf("member POST %s = %d, want 200", path, w.Code)
 		}
 	}
-	// Bulk management and submitting are theirs too (not the role gate).
-	for _, path := range []string{"/api/scans/bulk-delete", "/api/findings/bulk-delete", "/api/findings/7/submit"} {
+	// Bulk management is theirs too (not the role gate).
+	for _, path := range []string{"/api/scans/bulk-delete", "/api/findings/bulk-delete"} {
 		if w := req(t, r, http.MethodPost, path, memberTok, map[string]string{}); w.Code == http.StatusForbidden {
 			t.Errorf("member POST %s = 403, want it open", path)
 		}

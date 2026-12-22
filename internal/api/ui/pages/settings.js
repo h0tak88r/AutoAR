@@ -824,7 +824,7 @@
  help: 'Your portal login, kept here so it is with your other accounts. Nothing is fetched with it: the programs are added through the ASM MCP programs tool.' },
  { id: 'cantina', name: 'Cantina', fields: ['token'],
  labels: { token: 'API key (Bearer)' },
- help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). Sync reports pulls the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list or one-click submit API, so only report sync uses this key.' },
+ help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). Sync reports pulls the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list API, so only report sync uses this key.' },
  ];
  // Friendly placeholders for account fields. Kept short: a long placeholder is
  // cut off in the narrow add-form inputs (the "optional" used to be hidden).
