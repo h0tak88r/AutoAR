@@ -437,11 +437,17 @@ function FindingDetailInner() {
   );
 }
 
+// Another finding starts a new page: nothing of the one before may stay above buttons
+// that already act on the id in the address.
+function FindingDetail() {
+  return <FindingDetailInner key={useSearchParams().get("id") ?? ""} />;
+}
+
 // useSearchParams must sit under a Suspense boundary for static export.
 export default function FindingDetailPage() {
   return (
     <React.Suspense fallback={null}>
-      <FindingDetailInner />
+      <FindingDetail />
     </React.Suspense>
   );
 }

@@ -60,17 +60,23 @@ export function AgentsStrip({
 }) {
   const agents = answer?.agents ?? [];
   const status = answer?.status ?? taskStatus;
+  const noConnection = stale && (
+    <span role="status" className="truncate text-amber-600 dark:text-amber-400">
+      {t("No connection. This is the last known state.")}
+    </span>
+  );
   if (agents.length === 0) {
     const running = status === "running";
     return (
       <div
         role="status"
         className={cn(
-          "flex shrink-0 items-center justify-center rounded-xl border border-dashed px-4 text-center text-muted-foreground text-sm",
+          "flex shrink-0 flex-col items-center justify-center rounded-xl border border-dashed px-4 text-center text-muted-foreground text-sm",
           running ? cn(ROW, "mt-6") : "py-2.5",
         )}
       >
-        {answer ? idleReason(status, stuck) : t("Loading…")}
+        {answer ? idleReason(status, stuck) : stale ? t("Failed to load") : t("Loading…")}
+        {answer && noConnection}
       </div>
     );
   }
@@ -80,11 +86,7 @@ export function AgentsStrip({
         <span className="truncate">
           {agents.length === 1 ? t("1 agent at work") : t("{count} agents at work", { count: agents.length })}
         </span>
-        {stale && (
-          <span role="status" className="truncate text-amber-600 dark:text-amber-400">
-            {t("No connection. This is the last known state.")}
-          </span>
-        )}
+        {noConnection}
       </div>
       <ul className="-mx-1 flex gap-3 overflow-x-auto px-1 [scrollbar-width:thin]">
         {agents.map((agent) => (

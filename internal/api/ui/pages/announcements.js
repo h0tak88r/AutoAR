@@ -36,8 +36,11 @@
   const FOLD_CHARS = 480;
   const FOLD_LINES = 6;
 
-  const S = { q: '', platform: '', program: '', unreadOnly: false, offset: 0, list: null, status: null, error: '', open: new Set() };
+  const fresh = () => ({ q: '', platform: '', program: '', unreadOnly: false, offset: 0, list: null, status: null, statusError: false, error: '', open: new Set() });
+  const S = fresh();
   let ui = null; // the page's fixed nodes
+  let shown = []; // the cards on the page: [id, node]
+  let session = 0; // a new sign-in ignores answers meant for the previous one
   let loadSeq = 0;
   let pollTimer = null;
   let searchTimer = null;
@@ -134,9 +137,18 @@
 
   async function loadStatus() {
     const was = !!(S.status && S.status.syncing);
-    try { S.status = await window.apiFetch('/api/announcements/status'); } catch (e) { return; } // the list shows the error
-    renderStatus();
+    const mine = session;
+    let status = null;
+    try { status = await window.apiFetch('/api/announcements/status'); } catch (e) { /* asked again below */ }
+    if (mine !== session) return;
     clearTimeout(pollTimer);
+    S.statusError = !status;
+    if (status) S.status = status;
+    renderStatus();
+    if (!status) {
+      if (active()) pollTimer = setTimeout(loadStatus, 15000);
+      return;
+    }
     if (S.status.syncing && active()) pollTimer = setTimeout(loadStatus, 4000);
     if (was && !S.status.syncing) loadList();
   }
@@ -164,11 +176,14 @@
 
   function render() {
     if (!build()) return;
+    const focused = document.activeElement;
+    const held = focused && shown.find(([, node]) => node.contains(focused));
     renderFilters();
     renderStatus();
     const l = S.list;
     ui.subtitle.textContent = l ? `${Number(l.unread) || 0} unread` : 'News from the bug bounty platforms about their programs';
     ui.readAll.disabled = !l || !l.unread;
+    shown = [];
     if (S.error) {
       ui.list.replaceChildren(empty('Could not load announcements', S.error));
       ui.pager.replaceChildren();
@@ -176,8 +191,12 @@
     }
     const items = (l && l.items) || [];
     const filtered = S.q.trim() || S.platform || S.program || S.unreadOnly;
-    ui.list.replaceChildren(...(items.length ? items.map(card)
+    shown = items.map((a) => [a.id, card(a)]);
+    ui.list.replaceChildren(...(items.length ? shown.map(([, node]) => node)
       : [filtered ? empty('Nothing matches', 'Change the search or the filters.') : empty('No announcements yet', 'They appear here after the first sync.')]));
+    // The cards are new nodes: give the keyboard its place back.
+    const again = held && shown.find(([id]) => id === held[0]);
+    if (again) (again[1].querySelector(focused.tagName === 'A' ? 'a' : 'button') || again[1]).focus({ preventScroll: true });
     const total = (l && l.total) || 0;
     const go = (d) => () => {
       // Ones read on this page have left the unread list, so what follows moved up.
@@ -213,7 +232,7 @@
       }));
     }
     if (!a.read) actions.push(button('Mark read', 'btn-ghost', () => markRead(a)));
-    return h('article', { class: 'ann-item' + (a.read ? '' : ' unread') },
+    return h('article', { class: 'ann-item' + (a.read ? '' : ' unread'), tabindex: '-1' },
       h('div', { class: 'ann-meta' },
         a.read ? null : h('span', { class: 'ann-new' }, 'Unread'),
         program && (link ? h('a', { href: link, target: '_blank', rel: 'noopener noreferrer', title: `Open on ${platform}` }, program) : h('strong', {}, program)),
@@ -242,13 +261,14 @@
     const st = S.status;
     ui.sync.disabled = !st || !!st.syncing || !st.has_account;
     ui.sync.textContent = st && st.syncing ? 'Syncing…' : 'Sync now';
-    if (!st) { ui.status.replaceChildren(); return; }
+    const lost = S.statusError ? [h('div', { class: 'is-error' }, 'Could not read the sync status. Trying again soon.')] : [];
+    if (!st) { ui.status.replaceChildren(...lost); return; }
     if (!st.has_account) {
-      ui.status.replaceChildren(h('div', {}, 'No Bugcrowd account is saved. An admin can add one in Settings.'));
+      ui.status.replaceChildren(h('div', {}, 'No Bugcrowd account is saved. An admin can add one in Settings.'), ...lost);
       return;
     }
     const ago = typeof window.timeAgo === 'function' ? window.timeAgo : (d) => new Date(d).toLocaleString();
-    const rows = [h('div', {}, st.last_sync ? `Last sync ${ago(st.last_sync * 1000)}. ` : 'Not synced yet. ', `Runs every ${Number(st.every_minutes) || 30} minutes.`)];
+    const rows = [...lost, h('div', {}, st.last_sync ? `Last sync ${ago(st.last_sync * 1000)}. ` : 'Not synced yet. ', `Runs every ${Number(st.every_minutes) || 30} minutes.`)];
     if (st.error) rows.push(h('div', { class: 'is-error' }, `The last sync had a problem: ${st.error}`));
     (st.accounts || []).forEach((a) => {
       const name = `${PLATFORM[a.platform] || a.platform} ${a.account}`;
@@ -263,8 +283,22 @@
 
   async function loadAnnouncementsPage() {
     if (!build()) return;
+    if (!S.list) ui.list.replaceChildren(empty('Loading…', ''));
     await Promise.all([loadList(), loadStatus()]);
   }
 
+  // The next user of this tab has their own read marks.
+  function clearSessionState() {
+    session++;
+    loadSeq++;
+    clearTimeout(pollTimer);
+    clearTimeout(searchTimer);
+    Object.assign(S, fresh());
+    shown = [];
+    if (ui) ui.root.replaceChildren();
+    ui = null;
+  }
+
+  window.AnnouncementsPage = { clearSessionState };
   window.loadAnnouncementsPage = loadAnnouncementsPage;
 })();
