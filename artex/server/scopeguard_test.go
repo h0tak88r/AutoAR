@@ -132,3 +132,36 @@ func TestRefusalNote(t *testing.T) {
 		t.Errorf("got %q", n)
 	}
 }
+
+// A chat agent has the same tools as a hunt's: without the guard it must not run either.
+func TestNoChatWithoutScopeGuard(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"chat","goal":"`+gateTestGoal+`"}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
+	c, err := g.m.pg.CreateConversation("chat", "scope", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(c.ID) })
+
+	g.s.scopeGuardProblem = "the scope guard could not be set up: no nft"
+	if g.s.resolveChatAgent(c) != nil {
+		t.Error("a chat got an agent")
+	}
+	if why := g.s.chatUnavailableReason(); !strings.Contains(why, "scope guard") {
+		t.Errorf("reason = %q", why)
+	}
+	task, ok := g.m.Task(id)
+	if !ok {
+		t.Fatal("no task")
+	}
+	if _, _, err := g.s.startTaskChat(task, taskChatTurn{Message: "hello"}); err == nil || !strings.Contains(err.Error(), "scope guard") {
+		t.Errorf("a message to the hunt's agent: %v", err)
+	}
+	g.s.scopeGuardProblem = ""
+	if g.s.resolveChatAgent(c) == nil {
+		t.Error("a chat got no agent although the guard is up")
+	}
+}

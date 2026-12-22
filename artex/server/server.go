@@ -768,6 +768,9 @@ func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 
 // picked a valid profile still got rejected with "LLM not configured" when no global
 // config was active.
 func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
+	if s.scopeGuardProblem != "" {
+		return nil // its commands would run unguarded
+	}
 	ca := s.chatAgentRef()
 	if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
 		if pa := s.chatAgentForProfile(*eff); pa != nil {
@@ -802,6 +805,9 @@ func (s *Server) globalEngineLLM() globalEngineLLM {
 // knows whether to add a config, activate one, or pick one for this conversation
 // — rather than a flat "not configured" that hides which of those it is.
 func (s *Server) chatUnavailableReason() string {
+	if s.scopeGuardProblem != "" {
+		return "cannot start chat: " + s.scopeGuardProblem
+	}
 	if s.m.pg != nil {
 		if profiles, err := s.m.pg.ListProfiles(); err == nil && len(profiles) == 0 {
 			return "No LLM configured yet: go to System → LLM Profiles to add one"
@@ -4912,6 +4918,9 @@ var (
 // one it answers with the rule handler and returns mode "rule" and the reply.
 // It fails with errTaskChatDeleting or errTaskChatBusy.
 func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, err error) {
+	if s.scopeGuardProblem != "" {
+		return "", "", errors.New("cannot start chat: " + s.scopeGuardProblem)
+	}
 	agentMessage := turn.AgentMessage
 	if agentMessage == "" {
 		agentMessage = turn.Message
