@@ -1781,12 +1781,16 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			if ferr != nil && strings.TrimSpace(ferr.Tool) != "" {
 				subject = ferr.Tool
 			}
+			summary := "(autonomous pivot: failure loop on " + subject + "; intent exhausted so planner can switch approach)"
+			if ferr != nil && ferr.Same {
+				summary = fmt.Sprintf("The check made the same %s call %d times in a row and was ended, so that the planner tries another way.", subject, ferr.Count)
+			}
 			e.emitActivity(t, db.Activity{
 				NodeID:  &intent.ID,
 				Worker:  name,
 				Kind:    "result",
 				IsError: false,
-				Summary: "(autonomous pivot: failure loop on " + subject + "; intent exhausted so planner can switch approach)",
+				Summary: summary,
 			})
 			e.touch(t.ID)
 			t.Notify()
@@ -2025,7 +2029,11 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 	if ferr != nil && ferr.Tool != "" {
 		subject = fmt.Sprintf("the %q tool call", ferr.Tool)
 	}
-	q := "Repeated identical failure detected: " + subject + " kept returning the same error for the same input, so retrying it again cannot change the outcome. Please reply with guidance to continue (skip that call, change approach, or confirm the intent is complete)."
+	what := "Repeated identical failure detected: " + subject + " kept returning the same error for the same input, so retrying it again cannot change the outcome."
+	if ferr != nil && ferr.Same {
+		what = fmt.Sprintf("Loop detected: %s was made %d times in a row with the same input.", subject, ferr.Count)
+	}
+	q := what + " Please reply with guidance to continue (skip that call, change approach, or confirm the intent is complete)."
 	text := operatorQuestionLead + q + " (this intent is pausing; reply here to resume it with your answer)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID

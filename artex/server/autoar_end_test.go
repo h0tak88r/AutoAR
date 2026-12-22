@@ -76,17 +76,22 @@ func TestHuntEndsWithoutIdeas(t *testing.T) {
 		name, reason, paused, status, note string
 		state                              string
 		failures                           int
-		personWork                         bool
+		personWork, noChecks               bool
 	}{
+		{name: "nothing usable", noChecks: true, state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "created", paused: "Paused: the planning model gave no usable answer"},
 		{name: "no ideas", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", status: "done", note: "Finished: the planner has no more checks"},
 		{name: "a check waits for a person", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=completed.", personWork: true, status: "created", paused: "Paused: everything else is done, and 1 checks"},
 		{name: "refused", state: "needs_attention", reason: planStalled + "provider refused the request; terminal=completed.", status: "created", paused: "Paused: the planning model declined"},
+		{name: "cut off", state: "needs_attention", reason: planStalled + "open_goals=1; terminal=timeout.", status: "created", paused: "Paused: planning was cut off 3 times"},
 		{name: "provider down for an hour", state: "needs_attention", reason: "503 unavailable", failures: 5, status: "created"},
 		{name: "provider down for a day", state: "needs_attention", reason: "503 unavailable", failures: 51, status: "created", paused: "Paused: planning has failed for 24 hours. Last error: 503 unavailable."},
 		{name: "a stalled round is tried again first", state: "stalled", reason: planStalled + "terminal=completed.", status: "created"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, task, _ := endTestHunt(t)
+			if !tc.noChecks {
+				addChecks(t, e, task, 1)
+			}
 			if tc.personWork {
 				insertNode(t, e.m, mustTaskID(t, task.ID), "intent", "paused", "")
 			}
@@ -162,5 +167,33 @@ func TestHoldForModelReopensTheCheck(t *testing.T) {
 	}
 	if note := lastNote(t, e, task); note != "No model answers. The hunt waits and tries again in 1 minutes. Last error: 502 no provider answered." {
 		t.Fatalf("note %q", note)
+	}
+}
+
+// AutoAR tells the operator about a hunt that paused itself, once per pause.
+func TestAutoarUpdatesTellAboutAPausedHunt(t *testing.T) {
+	e, task, id := endTestHunt(t)
+	asked := func() (out []db.OperatorQuestion) {
+		t.Helper()
+		qs, err := e.m.pg.OperatorQuestions(context.Background(), operatorQuestionLead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range qs {
+			if q.TaskID == id {
+				out = append(out, q)
+			}
+		}
+		return out
+	}
+	e.pauseHunt(task, "Paused: no model has answered for 24 hours.")
+	if q := asked(); len(q) != 1 || q[0].Question != "Paused: no model has answered for 24 hours." || q[0].Task != task.Name || q[0].ID == "" || q[0].ID != asked()[0].ID {
+		t.Fatalf("questions %+v", q)
+	}
+	if _, err := e.m.pg.Exec(`UPDATE tasks SET pause_reason='' WHERE id=$1`, id); err != nil { // paused by a person
+		t.Fatal(err)
+	}
+	if q := asked(); len(q) != 0 {
+		t.Fatalf("a pause by a person is told: %+v", q)
 	}
 }

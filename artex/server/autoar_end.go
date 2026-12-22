@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -191,11 +192,17 @@ func (e *Engine) huntStuck(ctx context.Context, t *Task) {
 	case stalled && strings.Contains(p.Reason, "provider refused the request"):
 		e.pauseHunt(t, "Paused: the planning model declined to work on this hunt. Reword the goal, or choose another planner model in Settings, then resume.")
 	case stalled && strings.Contains(p.Reason, "terminal=completed"):
+		if nodes, err := t.Store.Stats(); err == nil && nodes["intent"] == 0 {
+			e.pauseHunt(t, "Paused: the planning model gave no usable answer three times, so no check was made. Look at the planner model in Settings, then resume.")
+			return
+		}
 		if n := waiting(); n > 0 {
 			e.pauseHunt(t, fmt.Sprintf("Paused: everything else is done, and %d checks or approvals wait for you.", n))
 			return
 		}
 		e.finishHunt(t, "Finished: the planner has no more checks to add. Goals that are still open were not reached.")
+	case stalled && p.Failures >= db.MaxPlanningFailures:
+		e.pauseHunt(t, "Paused: planning was cut off "+strconv.Itoa(p.Failures)+" times without a new check. Look at the planner model in Settings, then resume.")
 	case time.Duration(p.Failures-db.MaxPlanningFailures)*huntPlanRetry >= huntOutageMax:
 		e.pauseHunt(t, "Paused: planning has failed for 24 hours. Last error: "+huntError(fmt.Errorf("%s", p.Reason))+" Resume the hunt when the models work again.")
 	default:

@@ -71,7 +71,13 @@ func (s *Server) runTrafficRetention(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	s.sweepTrafficRetention(time.Now())
+	sweep := func(now time.Time) {
+		s.sweepTrafficRetention(now)
+		if s.autoar != nil {
+			s.sweepAutoAR(ctx, now, huntTrafficMax)
+		}
+	}
+	sweep(time.Now())
 	ticker := time.NewTicker(trafficRetentionInterval)
 	defer ticker.Stop()
 	for {
@@ -79,7 +85,7 @@ func (s *Server) runTrafficRetention(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			s.sweepTrafficRetention(now)
+			sweep(now)
 		}
 	}
 }

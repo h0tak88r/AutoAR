@@ -892,7 +892,7 @@ func TestHuntEngineSetup(t *testing.T) {
 			t.Errorf("%s runs on %v, want %s", key, e.agent(key), prof)
 		}
 	}
-	if s := e.settings; s["traffic_capture"] != true || s["agent_traffic_binding"] != true || s["workers"] != 3.0 || s["noise_profile"] != "balanced" || s["global_proxy"] != "keep" {
+	if s := e.settings; s["traffic_capture"] != true || s["agent_traffic_binding"] != true || s["workers"] != 3.0 || s["noise_profile"] != "balanced" || s["traffic_retention_days"] != 30.0 || s["global_proxy"] != "keep" {
 		t.Errorf("settings = %v", s)
 	}
 	own, conn := e.server("autoar"), e.server("hunt-scan")

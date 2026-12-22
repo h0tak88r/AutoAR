@@ -59,18 +59,19 @@ WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT
 	return out, after, rows.Err()
 }
 
-// OperatorQuestion is an intent that stands still until a person answers it.
+// OperatorQuestion is an intent, or a whole hunt, that stands still until a person acts.
 type OperatorQuestion struct {
 	ID       string    `json:"id"` // new for every question
 	TaskID   int64     `json:"task_id"`
 	Task     string    `json:"task"`
-	IntentID int64     `json:"intent_id"`
+	IntentID int64     `json:"intent_id"` // 0: the whole hunt, which paused itself
 	Question string    `json:"question"`
 	At       time.Time `json:"at"`
 }
 
 // OperatorQuestions lists the open questions of the tasks that are not finished,
-// or of one of them. prefix is what the text of such a question starts with.
+// and why a hunt paused itself. With taskID it lists the questions of that task
+// alone. prefix is what the text of a question starts with.
 func (d *DB) OperatorQuestions(ctx context.Context, prefix string, taskID int64) ([]OperatorQuestion, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT q.id, t.id, t.name, n.id, q.summary, q.created_at
@@ -93,7 +94,24 @@ WHERE n.kind='intent' AND n.state='paused' AND ($2::bigint=0 OR t.id=$2) ORDER B
 		q.ID = fmt.Sprintf("%d-%d", q.TaskID, id)
 		out = append(out, q)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || taskID != 0 {
+		return out, err
+	}
+	paused, err := d.QueryContext(ctx, `SELECT id, name, pause_reason, COALESCE(paused_at,created_at) FROM tasks
+WHERE paused AND pause_reason<>'' AND deleted_at IS NULL AND archived_at IS NULL AND status NOT IN ('done','failed') ORDER BY id LIMIT 200`)
+	if err != nil {
+		return nil, err
+	}
+	defer paused.Close()
+	for paused.Next() {
+		var q OperatorQuestion
+		if err := paused.Scan(&q.TaskID, &q.Task, &q.Question, &q.At); err != nil {
+			return nil, err
+		}
+		q.ID = fmt.Sprintf("%d-p%d", q.TaskID, q.At.Unix())
+		out = append(out, q)
+	}
+	return out, paused.Err()
 }
 
 // LeakedSecret is a key, token or password a target leaked.

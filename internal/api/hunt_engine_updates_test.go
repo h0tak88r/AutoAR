@@ -62,12 +62,12 @@ func TestHuntCoverageSync(t *testing.T) {
 	huntUpdates(t)
 	cells := huntCells(t)
 	for key, want := range map[string]string{
-		"shop.example/api/orders/{id} idor":        db.CoverageFinding,
-		"app.acme.example/api/login sqli": db.CoverageClean,
-		"app.acme.example/search xss":              db.CoveragePartial,
-		"app.acme.example/pay race":                db.CoverageSkipped,
-		"app.acme.example/up file-upload":          db.CoveragePartial,
-		"elsewhere.test/x xss":                     db.CoverageClean,
+		"shop.example/api/orders/{id} idor": db.CoverageFinding,
+		"app.acme.example/api/login sqli":   db.CoverageClean,
+		"app.acme.example/search xss":       db.CoveragePartial,
+		"app.acme.example/pay race":         db.CoverageSkipped,
+		"app.acme.example/up file-upload":   db.CoveragePartial,
+		"elsewhere.test/x xss":              db.CoverageClean,
 	} {
 		c := cells[key]
 		if c == nil || c.Result != want {
