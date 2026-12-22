@@ -25,6 +25,9 @@ const (
 	huntKnownRootsMax     = 10
 	// A clean result this old says little about today's application.
 	huntKnownCoverageAge = 120 * 24 * time.Hour
+	// Checking every host of a big program against a long scope takes many
+	// seconds. The list is a help, so it stops with what it has by then.
+	huntKnownHostsTime = 2 * time.Second
 )
 
 // huntKnown is the record of one program, as lines of text.
@@ -88,13 +91,17 @@ func (p *huntProgram) known(targets []string) huntKnown {
 			}
 		}
 	}
+	until := time.Now().Add(huntKnownHostsTime)
 	for _, root := range roots {
 		subs, err := db.ListLiveSubdomains(root)
 		note("hosts", err)
 		// Answers with a page first: a wall of 403 and 404 hosts is the least use.
 		slices.SortStableFunc(subs, func(a, b db.SubdomainStatus) int { return huntHostRank(a) - huntHostRank(b) })
 		for _, s := range subs {
-			if len(k.Hosts) >= huntKnownHostsMax || p.verdict(s.Subdomain) != "in" || !huntTargetsCover(targets, s.Subdomain) {
+			if len(k.Hosts) >= huntKnownHostsMax || time.Now().After(until) {
+				break
+			}
+			if p.verdict(s.Subdomain) != "in" || !huntTargetsCover(targets, s.Subdomain) {
 				continue
 			}
 			line := s.Subdomain
