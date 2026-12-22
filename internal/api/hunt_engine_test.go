@@ -1659,6 +1659,26 @@ func TestHuntFindingReport(t *testing.T) {
 	}
 }
 
+// AutoAR stopped, or its database failed, between the finding and its report.
+func TestHuntFindingGetsItsReportAfterACrash(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	old := huntNotifyChannel
+	huntNotifyChannel = func(string) {}
+	t.Cleanup(func() { huntNotifyChannel = old })
+	at := "2026-12-01T00:00:00Z"
+	half := &db.Finding{Title: "Invoices of others", Host: "app.acme.example", FKey: db.HuntEngineFindingKey(1, at)}
+	if err := db.CreateFinding(half); err != nil {
+		t.Fatal(err)
+	}
+	e.findings = []map[string]any{huntTestFinding(1, "ts", at, "report_hash", "h", "report", "## Summary\nSeen.")}
+	huntSync(t)
+	huntSync(t)
+	if f, err := db.GetFinding(half.ID); err != nil || !strings.Contains(f.ReportMD, "Seen.") || huntFindingCount(t) != 1 {
+		t.Fatalf("report = %q, %v", f.ReportMD, err)
+	}
+}
+
 func TestHuntSameBug(t *testing.T) {
 	for in, want := range map[string]string{"idor (BOLA) - broken object-level authorization on profile read": "idor", "Stored XSS that allows account takeover": "xss",
 		"Broken Object Level Authorization": "idor", "SQL Injection": "sqli", "weird new thing": "weird-new-thing"} {

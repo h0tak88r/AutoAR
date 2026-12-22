@@ -195,16 +195,21 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 			return err
 		}
 		id = rec.ID
-		if rec.ReportMD != "" { // the insert has no column for it
-			if err := db.UpdateFindingReport(id, rec.ReportMD); err != nil {
-				return err
-			}
-		}
 	}
 	labelHuntFinding(f, rec)
 	stored, err := db.GetFinding(id)
 	if err != nil {
 		return err
+	}
+	// The insert has no column for the report. Also for a finding from before a
+	// crash, which can be here without it.
+	if rec.ReportMD != "" && stored.ReportMD == "" {
+		if err := db.UpdateFindingReport(id, rec.ReportMD); err != nil {
+			return err
+		}
+		if stored, err = db.GetFinding(id); err != nil {
+			return err
+		}
 	}
 	m.FindingID, m.Fields = id, db.HuntFindingFields(stored)
 	m.Notified = f.confirmed()
