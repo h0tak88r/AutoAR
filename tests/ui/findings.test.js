@@ -325,9 +325,9 @@ test('a status or severity picked on a pill is saved, and a refusal is said in p
   const refused = 'PoC required: high severity needs evidence';
   const no = await page({ answers: { 'POST /api/findings/5/stage': { finding: finding(), warnings: [`status: ${refused}`] }, 'PATCH /api/findings/5': new Error(refused) } });
   await no.pick('[data-fx-set="status"]', 'reportable');
-  assert.equal(no.toasts.at(-1), 'error | Not changed | Reportable, High and Critical need proof: write down what you found first.');
+  assert.equal(no.toasts.at(-1), 'error | Not changed | Reportable, High and Critical need proof: write what you found in the report and save it.');
   await no.pick('[data-fx-set="severity"]', 'high');
-  assert.equal(no.toasts.at(-1), 'error | Not saved | Reportable, High and Critical need proof: write down what you found first.');
+  assert.equal(no.toasts.at(-1), 'error | Not saved | Reportable, High and Critical need proof: write what you found in the report and save it.');
   assert.equal(no.$('[data-fx-set="severity"]').value, 'medium');
 });
 
@@ -610,7 +610,7 @@ test('Add finding, Import scan, Bulk add and Sync reports send what was filled i
   assert.ok(p.$('#view-findings').inert);
   p.fill({ title: ' SSRF ', host: 'https://app.example.com/x', program: 'h1 acme', severity: 'high', text: 'What I saw' });
   await p.submit();
-  assert.equal(p.text('.ff-err'), 'Reportable, High and Critical need proof: write down what you found first.');
+  assert.equal(p.text('.ff-err'), 'Reportable, High and Critical need proof: write what you found in the report and save it.');
   refuse = false;
   await p.submit();
   assert.deepEqual(p.sent('POST /api/findings').at(-1)[1], { title: 'SSRF', host: 'app.example.com', platform: 'h1', program: 'acme', severity: 'high', status: 'discovered', source: 'manual', notes: 'What I saw', evidence: 'What I saw' });

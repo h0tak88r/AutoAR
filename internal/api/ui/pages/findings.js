@@ -50,7 +50,7 @@
   // The server wants proof before a finding is Reportable, High or Critical.
   function plain(e) {
     const msg = String((e && e.message) || e);
-    return msg.includes('PoC required') ? 'Reportable, High and Critical need proof: write down what you found first.' : msg;
+    return msg.includes('PoC required') ? 'Reportable, High and Critical need proof: write what you found in the report and save it.' : msg;
   }
   // paint replaces a part of the page and leaves the focus on the same control.
   function paint(box, html) {
