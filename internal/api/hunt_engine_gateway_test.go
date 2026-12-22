@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -252,7 +253,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 func TestHuntModelSettings(t *testing.T) {
 	setupUsersTestDB(t)
 	t.Chdir(t.TempDir())
-	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv}
+	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv}
 	for _, k := range keys {
 		t.Setenv(k, "")
 		if !persistedEnvSet[k] || revealableEnvKey(k) {
@@ -289,6 +290,11 @@ func TestHuntModelSettings(t *testing.T) {
 	for v, want := range map[string]int{"0": 0, "30": 30, "": huntllm.DefaultPlanMaxCalls} {
 		if code := post(`{"hunt_planner_max_calls":"` + v + `"}`); code != http.StatusOK || huntllm.PlanMaxCalls() != want {
 			t.Errorf("limit %q = %d, %d", v, code, huntllm.PlanMaxCalls())
+		}
+	}
+	for _, on := range []bool{true, false} {
+		if code := post(fmt.Sprintf(`{"hunt_opencode_go":%v}`, on)); code != http.StatusOK || huntllm.UsesOpenCodeGo() != on {
+			t.Errorf("OpenCode Go %v = %d, %v", on, code, huntllm.UsesOpenCodeGo())
 		}
 	}
 	post(`{"hunt_planner_model":"default"}`)

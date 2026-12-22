@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,6 +125,7 @@ type request struct {
 	stream  bool
 	usage   bool // the client asked for a usage chunk
 	feature string
+	session string // the same for every call of one conversation
 }
 
 func parseRequest(raw []byte) (*request, error) {
@@ -148,6 +151,9 @@ func parseRequest(raw []byte) (*request, error) {
 		return nil, errors.New("model is missing or not a model id")
 	}
 	req.model, req.stream, req.usage = head.Model, head.Stream, head.Options.IncludeUsage
+	// A conversation only grows, so its first two messages name it.
+	start := sha256.Sum256(bytes.Join([][]byte{head.Messages[0], head.Messages[min(1, len(head.Messages)-1)]}, nil))
+	req.session = "autoar-" + hex.EncodeToString(start[:8])
 	return req, nil
 }
 
@@ -319,7 +325,7 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	for _, s := range workerChain {
+	for _, s := range workerChain() {
 		p, ok := g.provider(s.provider)
 		if !ok || !p.Configured() {
 			continue

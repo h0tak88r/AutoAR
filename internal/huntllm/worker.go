@@ -20,13 +20,21 @@ import (
 
 type step struct{ provider, model string }
 
-// workerChain is tried in order. OpenCode Go is left out on purpose: its terms
-// limit it to coding agents (opencode.ai/docs/console/go, "Where can I use it?").
-var workerChain = []step{
+// paidPerCall are the providers of the workers that bill every call.
+var paidPerCall = []step{
 	{"openrouter", "deepseek/deepseek-v4.1-flash-1214"},
 	{"commandcode", "deepseek/deepseek-v4.1-flash"},
 	{"opencode", "deepseek-v4.1-flash"},
 	{"deepseek", "deepseek-flash"},
+}
+
+// workerChain is tried in order. The OpenCode Go plan, once switched on, comes
+// first: it is paid for already.
+func workerChain() []step {
+	if !UsesOpenCodeGo() {
+		return paidPerCall
+	}
+	return append([]step{{"opencode-go", "deepseek-v4.1-flash"}}, paidPerCall...)
 }
 
 const (
@@ -80,7 +88,7 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 	var refused *callError
 	var lost []stopped
 	var retry time.Duration
-	for _, s := range workerChain {
+	for _, s := range workerChain() {
 		p, ok := g.provider(s.provider)
 		if !ok {
 			continue
@@ -198,7 +206,7 @@ func (g *Gateway) send(ctx context.Context, p brain.Provider, model string, req 
 		return passing("connection failed: " + clip(p.Scrub(err.Error()), 200))
 	}
 
-	resp, err := p.OpenChat(callCtx, body, req.stream)
+	resp, err := p.WithSession(req.session).OpenChat(callCtx, body, req.stream)
 	if err != nil {
 		return "", netFailure(err)
 	}

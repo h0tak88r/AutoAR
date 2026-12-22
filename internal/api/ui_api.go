@@ -332,6 +332,7 @@ type UpdateSettingsBody struct {
 	HuntBrainstormModel *string `json:"hunt_brainstorm_model,omitempty"`
 	HuntWorkerModel     *string `json:"hunt_worker_model,omitempty"`
 	HuntPlannerMaxCalls *string `json:"hunt_planner_max_calls,omitempty"`
+	HuntOpenCodeGo      *bool   `json:"hunt_opencode_go,omitempty"`
 	// Scan phase timeouts (seconds; 0 = unlimited, omit to keep current)
 	TimeoutZerodays  *int `json:"timeout_zerodays,omitempty"`
 	TimeoutNuclei    *int `json:"timeout_nuclei,omitempty"`
@@ -726,6 +727,13 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel(huntllm.BrainstormModelEnv, body.HuntBrainstormModel)
 	saveModel(huntllm.WorkerModelEnv, body.HuntWorkerModel)
 	saveModel(huntllm.PlanMaxCallsEnv, body.HuntPlannerMaxCalls)
+	if v := body.HuntOpenCodeGo; v != nil {
+		on := ""
+		if *v {
+			on = "on"
+		}
+		saveEnvSetting(huntllm.OpenCodeGoEnv, on)
+	}
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
 	// immediately in this process via os.Setenv (fallback for non-DB reads).

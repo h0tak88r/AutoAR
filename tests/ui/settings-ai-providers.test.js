@@ -29,13 +29,13 @@ const providers = {
   ],
 };
 
-async function renderPanel() {
+async function renderPanel(data = providers) {
   const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
   const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
     state: {},
     showToast: () => {},
-    apiFetch: async (url) => (url === '/api/ai/providers' ? providers : null),
+    apiFetch: async (url) => (url === '/api/ai/providers' ? data : null),
   };
   const document = {
     getElementById: (id) => (id === 'ai-providers-panel' ? host : null),
@@ -86,4 +86,6 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="50" placeholder="200"/);
   assert.doesNotMatch(html, /made_up/);
   assert.equal((html.match(/data-hunt-model=/g) || []).length, 3);
+  assert.match(html, /id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" >/);
+  assert.match(await renderPanel({ ...providers, hunt_opencode_go: true }), /id="ai-hunt-opencode-go"[^>]* checked>/);
 });

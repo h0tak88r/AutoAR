@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/version"
 )
 
 // Message is one chat turn. Role is "system", "user" or "assistant".
@@ -114,6 +116,9 @@ type Provider struct {
 	cli       bool              // runs the local claude CLI instead of an HTTP API
 }
 
+// sessionHeader names the conversation for OpenCode Go.
+const sessionHeader = "x-opencode-session"
+
 // providers is the registry, in the order the Settings page lists them.
 var providers = []Provider{
 	{
@@ -145,7 +150,9 @@ var providers = []Provider{
 	{
 		// OpenCode Go subscription: its key also serves the "-free" models.
 		// The gateway refuses requests without an x-opencode-session header
-		// (400 MissingSessionID); one id per process keeps routing stable.
+		// (400 MissingSessionID); one id per process keeps routing stable, and a
+		// hunt's conversations have their own (WithSession). It also asks clients
+		// for a name of their own.
 		ID:           "opencode-go",
 		Name:         "OpenCode Go",
 		KeyEnv:       "OPENCODE_GO_API_KEY",
@@ -154,7 +161,7 @@ var providers = []Provider{
 		KeyURL:       "https://opencode.ai/go",
 		endpoint:     "https://opencode.ai/zen/go/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/go/v1/models",
-		headers:      map[string]string{"x-opencode-session": "autoar-" + randomHex(8)},
+		headers:      map[string]string{sessionHeader: "autoar-" + randomHex(8), "User-Agent": "AutoAR/" + version.Version},
 	},
 	{
 		// Command Code's OpenAI-compatible provider API; ids ending in ":free"

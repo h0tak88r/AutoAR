@@ -80,11 +80,12 @@ func apiAIProviders(c *gin.Context) {
 			{"hunt_worker_model", worker, huntllm.DefaultWorkerModel},
 			{"hunt_planner_max_calls", strconv.Itoa(huntllm.PlanMaxCalls()), strconv.Itoa(huntllm.DefaultPlanMaxCalls)},
 		},
-		"active":          active.ID,
-		"available":       active.Configured(),
-		"chain_available": brain.Available(),
-		"fallback":        strings.Join(fallbackIDs, ","),
-		"providers":       out,
+		"hunt_opencode_go": huntllm.UsesOpenCodeGo(),
+		"active":           active.ID,
+		"available":        active.Configured(),
+		"chain_available":  brain.Available(),
+		"fallback":         strings.Join(fallbackIDs, ","),
+		"providers":        out,
 	})
 }
 

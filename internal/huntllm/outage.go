@@ -63,7 +63,7 @@ func (g *Gateway) Outages() map[string]Outage {
 			out[as] = Outage{p.kind, p.reason, p.until}
 		}
 	}
-	for _, s := range workerChain {
+	for _, s := range workerChain() {
 		if p, ok := g.provider(s.provider); ok {
 			add(p.ID, p.ID, p.Key())
 		}
@@ -106,7 +106,7 @@ func (g *Gateway) StillOut() {
 
 // Retry asks the provider again with the next call: a person has seen it work.
 func (g *Gateway) Retry(id string) {
-	worker := slices.ContainsFunc(workerChain, func(s step) bool { return s.provider == id })
+	worker := slices.ContainsFunc(workerChain(), func(s step) bool { return s.provider == id })
 	if !worker && id != brain.ClaudeCodeID {
 		return
 	}

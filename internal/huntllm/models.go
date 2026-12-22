@@ -22,6 +22,11 @@ const (
 	PlanMaxCallsEnv     = "HUNT_PLANNER_MAX_CALLS"
 	DefaultPlanMaxCalls = 500
 
+	// OpenCodeGoEnv ("on") lets the workers use the admin's OpenCode Go plan. Its
+	// documents say it is designed for coding agents (opencode.ai/docs/console/go,
+	// "Where can I use it?"), so it is off until the admin switches it on.
+	OpenCodeGoEnv = "HUNT_USE_OPENCODE_GO"
+
 	DefaultPlannerModel    = "claude-opus-5-6"
 	DefaultBrainstormModel = "claude-mythos-5-2"
 	DefaultWorkerModel     = "deepseek-v4.1-flash"
@@ -41,6 +46,11 @@ func PlanMaxCalls() int {
 		return n
 	}
 	return DefaultPlanMaxCalls
+}
+
+// UsesOpenCodeGo reports whether the workers may use the OpenCode Go plan.
+func UsesOpenCodeGo() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(OpenCodeGoEnv)), "on")
 }
 
 // ParsePlanMaxCalls reads a limit as an admin types it: a whole number from 0.

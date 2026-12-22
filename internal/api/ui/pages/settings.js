@@ -1650,7 +1650,7 @@
  try {
  const data = await window.apiFetch('/api/ai/providers');
  renderAIProviders(host, data || {});
- renderHuntModels(host, data && data.hunt_models);
+ renderHuntModels(host, data && data.hunt_models, data && data.hunt_opencode_go);
  } catch (e) {
  host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
  }
@@ -1742,7 +1742,7 @@
  hunt_worker_model: ['Workers', 'Every other agent: testing, writing up and chat.'],
  hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit.'],
  };
- function renderHuntModels(host, models) {
+ function renderHuntModels(host, models, goPlan) {
  const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);
  if (!rows.length) return;
  const section = document.createElement('div');
@@ -1757,8 +1757,14 @@
  <input type="text" id="ai-${m.field}" aria-label="${HUNT_MODELS[m.field][0]}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input ai-prov-input">
  <button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>
  </div>
- </div>`).join('')}`;
+ </div>`).join('')}
+ <div class="settings-item">
+ <div class="settings-label"><div class="settings-title">Use my OpenCode Go plan</div><div class="settings-hint">The workers then ask the plan first, and the providers that bill every call only when it does not answer. OpenCode describes the plan as made for <a href="https://opencode.ai/docs/console/go" target="_blank" rel="noopener noreferrer">coding agents</a>, so this is your decision.</div></div>
+ <div class="settings-control"><input type="checkbox" id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" ${goPlan ? 'checked' : ''}></div>
+ </div>`;
  host.appendChild(section);
+ const go = section.querySelector('#ai-hunt-opencode-go');
+ if (go) go.addEventListener('change', () => saveHuntGoPlan(go));
  section.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
  }
 
@@ -1770,6 +1776,19 @@
  await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }));
  window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default'}. New hunts use it within a minute.`);
  } catch (e) {
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
+ }
+
+ async function saveHuntGoPlan(box) {
+ const on = box.checked;
+ box.disabled = true;
+ try {
+ await saveAISetting({ hunt_opencode_go: on });
+ window.showToast('success', 'Saved', on ? 'The workers use your OpenCode Go plan first.' : 'The workers no longer use your OpenCode Go plan.');
+ } catch (e) {
+ box.checked = !on;
+ box.disabled = false;
  window.showToast('error', 'Save failed', e.message || String(e));
  }
  }

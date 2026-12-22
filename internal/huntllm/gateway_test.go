@@ -37,13 +37,13 @@ type rig struct {
 }
 
 var chainKeys = map[string]string{"openrouter": "OPENROUTER_API_KEY", "commandcode": "COMMANDCODE_API_KEY",
-	"opencode": "OPENCODE_API_KEY", "deepseek": "DEEPSEEK_API_KEY"}
+	"opencode": "OPENCODE_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "opencode-go": "OPENCODE_GO_API_KEY"}
 
 // newRig configures the providers in handlers; the others have no key.
 func newRig(t *testing.T, handlers map[string]http.HandlerFunc) *rig {
 	t.Helper()
 	r := &rig{Gateway: New(), upstream: handlers, bodies: map[string]string{}, usage: make(chan brain.Usage, 100)}
-	for _, k := range []string{PlannerModelEnv, BrainstormModelEnv, WorkerModelEnv, brain.ClaudeCodeTokenEnv} {
+	for _, k := range []string{PlannerModelEnv, BrainstormModelEnv, WorkerModelEnv, OpenCodeGoEnv, brain.ClaudeCodeTokenEnv} {
 		t.Setenv(k, "")
 	}
 	t.Setenv(brain.ClaudeCodeBinEnv, filepath.Join(t.TempDir(), "missing"))
@@ -292,6 +292,58 @@ func TestWorkerForwardsAndFailsOver(t *testing.T) {
 	}
 	if _, off := r.pausedNow("openrouter", "another-key"); off {
 		t.Fatal("a new key must end the pause")
+	}
+}
+
+// The plan is made for coding agents, so it answers only when the admin switched it
+// on. Then it is asked first, with a name for each conversation.
+func TestOpenCodeGoOnlyWhenSwitchedOn(t *testing.T) {
+	var mu sync.Mutex
+	var sessions []string
+	full := false
+	r := newRig(t, map[string]http.HandlerFunc{
+		"opencode-go": func(w http.ResponseWriter, q *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			sessions = append(sessions, q.Header.Get("x-opencode-session"))
+			if !strings.HasPrefix(q.UserAgent(), "AutoAR/") {
+				t.Errorf("the plan sees the client %q", q.UserAgent())
+			}
+			if full {
+				status(429, `{"error":{"message":"5-hour usage limit reached"}}`)(w, q)
+				return
+			}
+			status(200, okReply)(w, q)
+		},
+		"openrouter": status(200, okReply),
+	})
+	ask := func(messages string) string {
+		t.Helper()
+		a := r.post(t, "member", `{"model":"deepseek-v4.1-flash","messages":[`+messages+`]}`)
+		if a.status != 200 {
+			t.Fatalf("answer = %+v", a)
+		}
+		return a.header.Get(HeaderServedBy)
+	}
+	const one, two = `{"role":"system","content":"s"},{"role":"user","content":"a"}`, `{"role":"system","content":"s"},{"role":"user","content":"b"}`
+	if by := ask(one); by != "openrouter/deepseek/deepseek-v4.1-flash-1214" {
+		t.Errorf("switched off, %s answers", by)
+	}
+	t.Setenv(OpenCodeGoEnv, "on")
+	if by := ask(one); by != "opencode-go/deepseek-v4.1-flash" || !strings.Contains(r.bodies["opencode-go"], `"model":"deepseek-v4.1-flash"`) {
+		t.Errorf("switched on, %s answers: %s", by, r.bodies["opencode-go"])
+	}
+	ask(one + `,{"role":"assistant","content":"x"},{"role":"user","content":"y"}`)
+	ask(two)
+	if len(sessions) != 3 || sessions[0] == "" || sessions[0] != sessions[1] || sessions[0] == sessions[2] {
+		t.Errorf("sessions %q: want one name per conversation", sessions)
+	}
+	full = true
+	if by := ask(one); by != "openrouter/deepseek/deepseek-v4.1-flash-1214" {
+		t.Errorf("with the plan's limit reached, %s answers", by)
+	}
+	if o := r.Outages()["opencode-go"]; o.Kind != Limited {
+		t.Errorf("outage of the plan = %+v", o)
 	}
 }
 

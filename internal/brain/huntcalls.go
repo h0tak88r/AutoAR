@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -21,6 +22,16 @@ import (
 // WithEndpoint returns the provider with another chat endpoint (used by tests).
 func (p Provider) WithEndpoint(url string) Provider {
 	p.endpoint = url
+	return p
+}
+
+// WithSession names the conversation of the next call, for a provider that asks for
+// one: it keeps a conversation on the server that has its prompt cached.
+func (p Provider) WithSession(id string) Provider {
+	if _, asks := p.headers[sessionHeader]; asks && id != "" {
+		p.headers = maps.Clone(p.headers)
+		p.headers[sessionHeader] = id
+	}
 	return p
 }
 
