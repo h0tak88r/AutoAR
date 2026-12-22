@@ -4625,6 +4625,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.stopUnrecorded()
+		s.resumeRecorded()
 		changed = true
 	}
 	if req.ProxyCheckURL != nil {

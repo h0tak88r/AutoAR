@@ -11,6 +11,8 @@ import (
 // inside TLS would be neither checked nor paced nor recorded.
 const captureOffProblem = "traffic capture is off, so the scope guard cannot read what is sent inside TLS. An admin switches it on in the hunt engine under System Settings → Traffic capture."
 
+const captureOffPause = "Paused: " + captureOffProblem + " The hunt goes on by itself after that."
+
 // captureMissing reports whether the scope guard is up but cannot read inside TLS.
 // Only AutoAR insists on it.
 func (s *Server) captureMissing() bool {
@@ -54,7 +56,6 @@ func (s *Server) stopUnrecorded() {
 // pauseUnrecorded pauses every running or waiting hunt, with the reason. The caller
 // holds concMu.
 func (s *Server) pauseUnrecorded() {
-	const reason = "Paused: " + captureOffProblem + " Resume the hunt after that; it goes on where it stopped."
 	for _, t := range s.m.List() {
 		if l := t.lifecycleSnapshot(); l.Paused || isTerminalStatus(l.Status) || s.engine.IsDeleting(t.ID) {
 			continue
@@ -62,10 +63,26 @@ func (s *Server) pauseUnrecorded() {
 		if err := s.engine.pause(t.ID, agent.AbortCaptureOff); err != nil {
 			t.localPauseIncomplete = true // as in applyTaskControl
 		}
-		if err := s.m.applyTaskPause(t.ID, reason); err != nil {
+		if err := s.m.applyTaskPause(t.ID, captureOffPause); err != nil {
 			log.Printf("[scope] task %s: keep paused while traffic capture is off: %v", t.ID, err)
 			continue
 		}
-		s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason})
+		s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: captureOffPause})
+	}
+}
+
+// resumeRecorded starts the hunts again that pauseUnrecorded paused, once traffic
+// capture is on.
+func (s *Server) resumeRecorded() {
+	if s.autoar == nil || s.guardProblem() != "" {
+		return
+	}
+	for _, t := range s.m.List() {
+		if l := t.lifecycleSnapshot(); !l.Paused || l.PauseReason != captureOffPause {
+			continue
+		}
+		if _, err := s.applyTaskControl(t, "resume"); err != nil {
+			log.Printf("[scope] task %s: resume it now that traffic capture is on: %v", t.ID, err)
+		}
 	}
 }

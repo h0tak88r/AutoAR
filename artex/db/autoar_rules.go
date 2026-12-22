@@ -43,17 +43,18 @@ const (
 		`|-[a-zA-Z]*f[a-zA-Z]*(?:` + ruleBlank + `+-+[a-zA-Z][a-zA-Z-]*)*?` + ruleBlank + `+-+[a-zA-Z]*[rR][a-zA-Z]*` +
 		`|--recursive|--no-preserve-root)`
 	ruleSystemDir = `/(?:etc|bin|usr|boot|var|lib(?:32|64)?|sys|proc|dev|sbin|root)`
-	// The folder of all hunts, and what lies above it or directly in it.
-	ruleHuntsDir = `/app(?:/data(?:/tasks(?:/\d+)?)?)?`
+	// The folders of all hunts and chats (work, temporary files, home), and what lies
+	// above them or directly in them.
+	ruleHuntsDir = `/app(?:/data(?:/tasks(?:/\d+)?|/sessions(?:/[\w-]+)?|/exec-homes(?:/[\w-]+(?:/tmp)?)?)?)?`
 )
 
-// huntRecursiveDeletePattern lets rm -rf clean up below the folder of a hunt,
-// below /tmp and in the working directory. Any other absolute path, the home
+// huntRecursiveDeletePattern lets rm -rf clean up below the folders of a hunt or
+// chat, below /tmp and in the working directory. Any other absolute path, the home
 // directory, "..", a whole tree by variable ("$X/*") and an encoded rm, which can
 // only be meant for a target, are refused.
 var huntRecursiveDeletePattern = ruleRM + `(?:` +
 	ruleBlank + `+` + ruleRecursive + `(?:` + ruleArgs + `(?:` +
-	`/+` + ruleNotBelow("tmp/", "var/tmp/", "dev/shm/", "app/data/tasks/") +
+	`/+` + ruleNotBelow("tmp/", "var/tmp/", "dev/shm/", "app/data/tasks/", "app/data/sessions/", "app/data/exec-homes/") +
 	`|/(?:tmp|var/tmp|dev/shm)/\*?` + ruleEnd +
 	`|` + ruleHuntsDir + `/*\*?` + ruleEnd +
 	`|/[^\s;&|"']*/\.\.` + `(?:/|` + ruleEnd + `)` +
@@ -152,7 +153,7 @@ func (d *DB) seedDefaultInterceptRulesV8() error {
 	}
 	for _, u := range []struct{ name, old, new, message string }{
 		{"[built-in] Recursive force delete rm -rf", recursiveForceDeletePattern, huntRecursiveDeletePattern,
-			"Recursive delete is allowed below your own work folder and below /tmp/<name> only"},
+			"Recursive delete is allowed below your own work folder and below $TMPDIR only"},
 		{"[built-in] Delete critical system directories", `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`, huntSystemPathPattern, ""},
 		{"[built-in] Overwrite disk device dd", `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`, huntDiskWritePattern, ""},
 		{"[built-in] Shutdown / reboot", `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`, huntShutdownPattern, ""},

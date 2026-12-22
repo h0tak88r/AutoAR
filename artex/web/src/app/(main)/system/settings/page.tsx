@@ -358,10 +358,8 @@ export default function SystemSettingsPage() {
                 "When enabled, every agent's HTTP traffic is stored in full through the recording proxy, and agents are injected with the traffic_search / traffic_get tools and proxy configuration (the prompt includes proxy notes).",
               )}
               <br />
-              {rich(
-                t(
-                  "When off (default) no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
-                ),
+              {t(
+                "Leave it on. While it is off, requests inside TLS cannot be checked against the scope: hunts pause until it is on again, and chats stop.",
               )}
             </CardDescription>
           </CardHeader>
@@ -381,9 +379,7 @@ export default function SystemSettingsPage() {
             </div>
             {loaded && !trafficCapture && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-                {t(
-                  "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
-                )}
+                {t("Traffic capture is off: no hunt, chat or retest runs until it is on again.")}
               </p>
             )}
           </CardContent>

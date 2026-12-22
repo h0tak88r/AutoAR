@@ -133,8 +133,8 @@ foreign `Host` header is one you make yourself, with AutoAR's `raw_http`; agents
 Connections other than HTTP count towards the limit once each.
 
 Traffic capture must stay on in the engine (**System Settings → Traffic capture**), as AutoAR sets it. Without it the guard
-cannot read requests inside TLS, so no hunt, chat or retest starts or resumes. When an admin switches it off, running hunts
-pause with that reason and chats stop; resume them after switching it on.
+cannot read requests inside TLS, so no hunt, chat or retest starts or resumes. When an admin switches it off, running and
+queued hunts pause with that reason and chats stop. The hunts go on by themselves when it is on again.
 
 **The browser.** The agents that test (`worker`, `pentest`, `retester`) have a headless Chromium for pages that need
 JavaScript, sign-in forms and the proof that an XSS runs. They load the skill `browser` first; an agent that does not

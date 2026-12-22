@@ -115,11 +115,23 @@ func TestNothingRunsWithoutTrafficCapture(t *testing.T) {
 		t.Errorf("a hunt from before goes on: %+v", l)
 	}
 
+	byHand := g.newTask(t, db.TaskCreateOptions{})
+	if err := g.m.ApplyTaskAdmission(byHand.ID, "created", "running", false, "resume", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.applyTaskPause(byHand.ID, "paused by an admin"); err != nil {
+		t.Fatal(err)
+	}
 	if code, body := do("PUT", "/api/settings", `{"traffic_capture":true}`); code != http.StatusOK {
 		t.Fatalf("switch capture on: %d %s", code, body)
 	}
-	if code, body := do("POST", "/api/tasks/"+running.ID+"/control", `{"action":"resume"}`); code != http.StatusOK || running.lifecycleSnapshot().Paused {
-		t.Errorf("resume with capture on: %d %s", code, body)
+	for _, task := range []*Task{running, queued, old} {
+		if l := task.lifecycleSnapshot(); l.Paused && !l.Queued {
+			t.Errorf("hunt %s stays paused although capture is on again: %+v", task.ID, l)
+		}
+	}
+	if !byHand.lifecycleSnapshot().Paused || done.lifecycleSnapshot().Status != "done" {
+		t.Error("only the hunts that were paused for the capture go on")
 	}
 }
 

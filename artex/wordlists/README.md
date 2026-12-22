@@ -54,8 +54,8 @@ git-ignored / `.dockerignore`-excluded scratch space:
 
 ```bash
 # 1. content discovery (fast default: first 200 lines for a deadline-safe pass)
-head -n 200 /opt/wordlists/common.txt > /tmp/common-fast.txt
-ffuf -u https://target/FUZZ -w /tmp/common-fast.txt \
+head -n 200 /opt/wordlists/common.txt > "$TMPDIR/common-fast.txt"
+ffuf -u https://target/FUZZ -w "$TMPDIR/common-fast.txt" \
   -mc 200,301,302,307,308,401,403 -fc 404 \
   -rate 50 -t 20 -of json -o ffuf.json
 
