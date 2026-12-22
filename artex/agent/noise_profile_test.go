@@ -69,6 +69,9 @@ func TestPromptBuildersNoiseBlock(t *testing.T) {
 	// The block follows the current profile, not the environment.
 	t.Setenv("ARTEX_NOISE_PROFILE", "aggressive")
 	egress.SetProfile(egress.Profile{Name: "off"})
+	// Nor does the pace that the scope guard keeps while the profile is off.
+	egress.SetFallback(egress.Profiles["balanced"])
+	t.Cleanup(func() { egress.SetFallback(egress.Profile{}) })
 	for name, build := range builders {
 		if got := build(); strings.Contains(got, noiseProfileHeader) {
 			t.Errorf("%s with profile off contains the noise block", name)

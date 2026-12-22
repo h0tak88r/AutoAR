@@ -82,7 +82,8 @@ func networkGuardBlock() string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(`[Network: a scope guard is on. Operator setting, not a target fact.]
+	b.WriteString(`
+[Network: a scope guard is on. Operator setting, not a target fact.]
 Commands and tools reach the hosts in scope only. For any other host you get an HTTP 403 with the header X-Artex-Refused, a failed TLS handshake, a closed connection or a refused DNS answer, and the result of the command names the host. That is the guard's answer, not the target's, and it is final.
 A request that deletes something passes only for what this task created or what is known to belong to its test accounts: read it with its owner's session first.
 The guard answers every connection first, so a plain "connected" does not prove an open port: use nmap or curl, or wait for data.

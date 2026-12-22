@@ -490,8 +490,10 @@ func huntLinkBase() string {
 func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
 	// Everything else keeps the engine's own defaults.
 	want := map[string]any{
-		// 5 requests a second per host, enforced by the engine's traffic proxy.
-		"noise_profile": "balanced",
+		// The engine's own default. v7.0.0 set "balanced", which writes a page of scanning
+		// rules into the agents' prompts and answers a repeated GET from a cache. The scope
+		// guard keeps to 5 requests a second per host without it.
+		"noise_profile": "off",
 		// Findings keep their own copy of the requests that prove them.
 		"traffic_retention_days": 30}
 	if base := huntLinkBase(); base != "" {
