@@ -412,7 +412,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 /* The Hunt group is long, so it has headings of its own that fold in the same way.
    A folded head shows the approvals that wait below it. */
-.nav-group-head.expanded + #hunt-subnav { max-height: 1000px; }
+.nav-group-head.expanded + #hunt-subnav { max-height: 1600px; }
 #hunt-subnav .nav-group-head.expanded + .nav-subitems { visibility: inherit; } /* hidden with the whole group */
 .nav-subhead {
   display: flex;
