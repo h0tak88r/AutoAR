@@ -993,7 +993,7 @@ func TestHuntStartsOnlyWhenReady(t *testing.T) {
 			t.Errorf("%s has no model", a["key"])
 		}
 	}
-	if e.settings["noise_profile"] != "balanced" || len(e.created) != 2 || e.created[0]["llm_profile_ids"] != nil {
+	if e.settings["traffic_retention_days"] != 30.0 || len(e.created) != 2 || e.created[0]["llm_profile_ids"] != nil {
 		t.Errorf("settings %v, tasks %v", e.settings, e.created)
 	}
 	if n := e.hits["POST /api/llm/profiles"]; n != 1+3 { // refused once, then three models once
@@ -1034,7 +1034,7 @@ func TestHuntEngineSetup(t *testing.T) {
 			t.Errorf("%s runs on %v, want %s", key, e.agent(key), prof)
 		}
 	}
-	if s := e.settings; s["noise_profile"] != "balanced" || s["traffic_retention_days"] != 30.0 || s["workers"] != 5.0 || s["global_proxy"] != "keep" {
+	if s := e.settings; s["noise_profile"] != "off" || s["traffic_retention_days"] != 30.0 || s["workers"] != 5.0 || s["global_proxy"] != "keep" {
 		t.Errorf("settings = %v", s)
 	}
 	own, conn := e.server("autoar"), e.server("hunt-scan")
@@ -1062,6 +1062,17 @@ func TestHuntEngineSetup(t *testing.T) {
 		t.Fatalf("a second setup wrote %d times", e.writes-writes)
 	}
 
+	// v7.0.0 set a noise profile. It goes back to the engine's default.
+	st, _ := loadHuntSetup()
+	st.Settings["noise_profile"], e.settings["noise_profile"] = "balanced", "balanced"
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	huntProvision(t)
+	if e.settings["noise_profile"] != "off" {
+		t.Errorf("noise profile = %v", e.settings["noise_profile"])
+	}
+
 	// Changes in AutoAR arrive.
 	t.Setenv("HUNT_PLANNER_MODEL", "claude-opus-6")
 	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse?k=url-token","auth_token":"new-token","enabled":true}`)
@@ -1078,12 +1089,12 @@ func TestHuntEngineSetup(t *testing.T) {
 	e.profile("AutoAR planner")["model"] = "admin-model"
 	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR planner")
 	e.agents[0]["llm_profile_id"] = nil
-	e.settings["noise_profile"] = "off"
+	e.settings["noise_profile"] = "quiet"
 	e.server("autoar")["enabled"] = false
 	for _, p := range e.profiles {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
 	}
-	st, _ := loadHuntSetup()
+	st, _ = loadHuntSetup()
 	if st.Default == e.profileID("AutoAR brainstorm") {
 		t.Fatal("wrong remembered default")
 	}
@@ -1092,7 +1103,7 @@ func TestHuntEngineSetup(t *testing.T) {
 		huntProvision(t)
 	}
 	if e.profile("AutoAR planner")["model"] != "admin-model" || e.agent("worker") != e.profileID("AutoAR planner") || e.agent("goals") != 0 ||
-		e.settings["noise_profile"] != "off" || e.server("autoar")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
+		e.settings["noise_profile"] != "quiet" || e.server("autoar")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
 		t.Errorf("an admin's change was overwritten: %v %v %v %v", e.profiles, e.agents, e.settings, e.mcp)
 	}
 

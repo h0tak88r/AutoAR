@@ -142,7 +142,8 @@ the agent is told why. This needs traffic capture, so without it (**System Setti
 cannot see a deletion that looks like an ordinary change, a WebSocket message, or a body above 5 MB.
 
 **Pace.** All hunts together send 5 requests per second to one host, 10 at the same moment after a pause. The noise profile
-`quiet` (2) or `aggressive` (20) in System Settings changes that.
+`quiet` (2) or `aggressive` (20) in System Settings changes that. A noise profile also writes scanning rules into the agents'
+prompts, so it is off unless you set one, as in ARTEX.
 
 **What the policy demands of every request.** AutoAR reads a header, a User-Agent and a limit of requests per second from
 the stored policy, and the engine puts them on every request. When the policy leaves a place for your user name, AutoAR

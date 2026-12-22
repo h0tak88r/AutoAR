@@ -20,7 +20,8 @@ const noiseProfileHeader = "[Noise profile: "
 // the next prompt. What the scope guard does follows it when that is on. The text
 // is code-owned and carries no target data.
 func noiseProfileBlock() string {
-	return renderNoiseProfile(egress.CurrentProfile()) + networkGuardBlock()
+	// As it was set: the pace the scope guard keeps without one is no noise profile.
+	return renderNoiseProfile(egress.ConfiguredProfile()) + networkGuardBlock()
 }
 
 // renderNoiseProfile renders the block for one profile. It is pure: tests cover
