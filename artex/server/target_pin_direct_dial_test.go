@@ -28,7 +28,7 @@ func directDialModes() []directDialMode {
 	capture := func(on bool) func(t *testing.T, g *gateServer) {
 		return func(t *testing.T, g *gateServer) {
 			t.Helper()
-			if err := g.m.SetTrafficEnabled(on); err != nil {
+			if _, err := g.m.SetTrafficEnabled(on); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -55,7 +55,7 @@ func directDialGate(t *testing.T, mode directDialMode) (g *gateServer, task *Tas
 	if mode.withRecorder {
 		g = newGateServerWithProxy(t, recordingProxyTestAddr(t))
 		wasOn := g.m.TrafficEnabled()
-		t.Cleanup(func() { _ = g.m.SetTrafficEnabled(wasOn) })
+		t.Cleanup(func() { _, _ = g.m.SetTrafficEnabled(wasOn) })
 	} else {
 		g = newGateServer(t)
 	}

@@ -18,7 +18,7 @@ func runRetest(t *testing.T, d *DB, fid int64, verdict, summary, finish string) 
 		t.Fatalf("start retest: ok=%v err=%v", ok, err)
 	}
 	if verdict != "" {
-		if err := d.RecordFindingRetestResult(ctx, c.ID, verdict, summary, "retest evidence"); err != nil {
+		if err := d.RecordFindingRetestResult(ctx, c.ID, verdict, summary, "retest evidence", "benign control request returned 200"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -37,20 +37,20 @@ func verificationOf(t *testing.T, d *DB, fid int64) (status string, poe int, not
 	return
 }
 
-func TestRetestReproducedVerifiesUnverifiedFinding(t *testing.T) {
+func TestRetestReproducedDoesNotVerifyUnverifiedFinding(t *testing.T) {
 	d, fid := retestDB(t)
 	runRetest(t, d, fid, "reproduced", "still exploitable with the original PoC", "completed")
 	status, _, note := verificationOf(t, d, fid)
-	if status != VerificationVerified || !strings.Contains(note, "retest") || !strings.Contains(note, "reproduced") {
+	if status != VerificationUnverified || !strings.Contains(note, "retest") || !strings.Contains(note, "reproduced") || !strings.Contains(note, "verification unchanged") {
 		t.Fatalf("verification after reproduced: status=%s note=%q", status, note)
 	}
 }
 
-func TestRetestFixedVerifiesAndKeepsFixedStatus(t *testing.T) {
+func TestRetestFixedDoesNotVerifyButKeepsFixedStatus(t *testing.T) {
 	d, fid := retestDB(t)
 	runRetest(t, d, fid, "fixed", "payload now rejected, control still works", "completed")
 	status, _, note := verificationOf(t, d, fid)
-	if status != VerificationVerified || !strings.Contains(note, "retest") || !strings.Contains(note, "fixed") {
+	if status != VerificationUnverified || !strings.Contains(note, "retest") || !strings.Contains(note, "fixed") || !strings.Contains(note, "verification unchanged") {
 		t.Fatalf("verification after fixed: status=%s note=%q", status, note)
 	}
 	f, err := d.GetFinding(fid)
@@ -74,6 +74,18 @@ func TestRetestInconclusiveDoesNotDowngradeVerified(t *testing.T) {
 	}
 }
 
+func TestRetestReproducedDoesNotTouchVerified(t *testing.T) {
+	d, fid := retestDB(t)
+	if err := d.SetFindingVerification(fid, VerificationVerified, 3, "bound proof, POE L3"); err != nil {
+		t.Fatal(err)
+	}
+	runRetest(t, d, fid, "reproduced", "still exploitable with the original PoC", "completed")
+	status, poe, note := verificationOf(t, d, fid)
+	if status != VerificationVerified || poe != 3 || note != "bound proof, POE L3" {
+		t.Fatalf("verified finding after reproduced: status=%s poe=%d note=%q", status, poe, note)
+	}
+}
+
 func TestRetestFailedOrStoppedLeavesVerificationUnchanged(t *testing.T) {
 	for _, finish := range []string{"failed", "stopped"} {
 		t.Run(finish, func(t *testing.T) {
@@ -91,7 +103,7 @@ func TestRetestFailedOrStoppedLeavesVerificationUnchanged(t *testing.T) {
 	}
 }
 
-func TestRetestUpgradesFromNotAssessedAndBlocked(t *testing.T) {
+func TestRetestLeavesNotAssessedAndBlockedUnchanged(t *testing.T) {
 	for _, from := range []string{VerificationNotAssessed, VerificationBlocked} {
 		t.Run(from, func(t *testing.T) {
 			d, fid := retestDB(t)
@@ -99,8 +111,9 @@ func TestRetestUpgradesFromNotAssessedAndBlocked(t *testing.T) {
 				t.Fatal(err)
 			}
 			runRetest(t, d, fid, "reproduced", "reproduced on retest", "completed")
-			if status, _, _ := verificationOf(t, d, fid); status != VerificationVerified {
-				t.Fatalf("from %s after reproduced: status=%s", from, status)
+			status, _, note := verificationOf(t, d, fid)
+			if status != from || !strings.Contains(note, "verification unchanged") {
+				t.Fatalf("from %s after reproduced: status=%s note=%q", from, status, note)
 			}
 		})
 	}

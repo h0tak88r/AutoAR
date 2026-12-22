@@ -11,7 +11,7 @@ func TestDefaultEnabledToolsCoverExecutors(t *testing.T) {
 	for _, name := range defaultEnabledTools {
 		got[name] = true
 	}
-	for _, want := range []string{"Bash", "Write", "Edit", "MultiEdit", "ExecuteExtraTool", "Monitor"} {
+	for _, want := range []string{"Bash", "Write", "Edit", "MultiEdit", "ExecuteExtraTool", "Monitor", "set_finding_status"} {
 		if !got[want] {
 			t.Errorf("defaultEnabledTools must include %q", want)
 		}

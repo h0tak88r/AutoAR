@@ -1,14 +1,119 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
 
+func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		history   int
+		burst     int
+		followup  int
+		revoke    bool
+		emptyWake bool
+		skipped   int
+		want      int
+	}{
+		{name: "slow reader", burst: 300, want: 300},
+		{name: "during capped replay", history: 1100, burst: 300, skipped: 100, want: 1300},
+		{name: "during catch-up", burst: 300, followup: 400, want: 700},
+		{name: "beyond initial replay limit", burst: 1200, want: 1200},
+		{name: "ring wrapped", burst: 3100, skipped: 100, want: 3000},
+		{name: "logout during catch-up", burst: 300, revoke: true, want: 1},
+		{name: "logout on empty wake", history: 1, revoke: true, emptyWake: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sink := &logSinkT{cap: 3000}
+				add := func(n int) {
+					for range n {
+						sink.add(LogLine{Text: "entry"})
+					}
+				}
+				add(tc.history)
+				s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+				tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec := httptest.NewRecorder()
+				flushes := 0
+				w := &flushNotify{ResponseWriter: rec, notify: func() {
+					flushes++
+					switch flushes {
+					case 1:
+						// Hold the initial flush until the entire burst has arrived.
+						add(tc.burst)
+					case 2:
+						add(tc.followup)
+						if tc.revoke && logoutStatus(s, tok) != http.StatusNoContent {
+							t.Error("logout failed")
+						}
+						if tc.emptyWake {
+							// Simulate a notification already covered by the initial snapshot.
+							for ch := range sink.subs {
+								ch <- struct{}{}
+							}
+						}
+					}
+				}}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				req := requestWithToken("GET", "/api/logs/stream", tok).WithContext(ctx)
+				h := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					s.streamLogsFrom(w, r, sink)
+				}))
+				go h.ServeHTTP(w, req)
+				synctest.Wait()
+				if tc.revoke && len(sink.subs) != 0 {
+					t.Error("stream still subscribed after logout")
+				}
+				cancel()
+				synctest.Wait()
+
+				first := int64(logRestoreLimit + tc.skipped + 1)
+				frames := strings.Split(strings.TrimSpace(rec.Body.String()), "\n\n")
+				if len(frames) != tc.want {
+					t.Fatalf("got %d frames, want %d", len(frames), tc.want)
+				}
+				for i, frame := range frames {
+					var line LogLine
+					if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, "data: ")), &line); err != nil {
+						t.Fatal(err)
+					}
+					if line.Seq != first+int64(i) || line.Text != "entry" {
+						t.Fatalf("frame %d = %+v, want sequence %d", i, line, first+int64(i))
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestLogSinkLiveBatchAfterWrap(t *testing.T) {
+	s := &logSinkT{cap: 5}
+	for range 9 {
+		s.add(LogLine{})
+	}
+	// The first batch straddles the end of the backing slice.
+	lines, cursor := s.readWindow(0, 0, 2)
+	if len(lines) != 2 || cap(lines) != 2 || lines[0].Seq != s.seq-4 || lines[1].Seq != s.seq-3 || cursor != s.seq {
+		t.Fatalf("first batch = %+v, cap=%d, cursor=%d", lines, cap(lines), cursor)
+	}
+}
+
 func TestLogSinkUnsubscribeDuringAddDoesNotPanic(t *testing.T) {
-	s := &logSinkT{cap: 8, subs: map[chan LogLine]struct{}{}, out: io.Discard}
+	s := &logSinkT{cap: 8, out: io.Discard}
 	var wg sync.WaitGroup
 	for range 32 {
 		_, unsub := s.subscribe()

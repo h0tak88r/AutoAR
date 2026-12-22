@@ -1,20 +1,37 @@
-// Package landlock describes a kernel-enforced filesystem allowlist: a list of
-// paths with the rights a process may exercise beneath them.
+// Package landlock applies a kernel-enforced filesystem allowlist to the
+// calling thread and to everything it starts afterwards.
 //
-// A policy is an allowlist, not a deny list: a right that no rule grants is
-// denied, so an empty policy is a valid (deny-everything) policy and adding a
-// rule can only ever grant access, never take it away. Rights granted by a rule
-// accumulate with the rights granted by a rule on a parent directory, which is
-// why a policy is read as a whole rather than rule by rule: Paths reports the
-// explicit grants, Effective the effective ones, and Manifest both.
+// Landlock (Linux 5.13+) lets an unprivileged process restrict itself: rights
+// that are not granted through a path rule are denied for the restricting thread
+// and for everything it starts, including children that call setsid,
+// double-fork, escape their process group or outlive their parent. The
+// restriction cannot be lifted, and applying another policy later can only
+// narrow it further. It belongs to the thread until an exec makes it part of the
+// new program, which is why a caller that continues into exec locks the OS
+// thread first (see Restrict).
+//
+// Linux 5.13 (ABI 1) is enough to enforce a policy. ABI 2 (5.19) adds the REFER
+// right used for renames and links across directories, and ABI 3 (6.2) adds
+// TRUNCATE. Even in required mode, ABI 1 and 2 do not mediate truncation.
+// Deployments that require truncation control need ABI 3 or newer. Network rules
+// (ABI 4), device ioctls (ABI 5) and the signal/abstract-socket scopes are not
+// restricted by this package.
+//
+// This package is the mechanism: it knows nothing about what ARTEX allows. The
+// allowlist for worker commands lives in WorkerPolicy, and artex-exec-wrap is
+// what applies it to agent commands.
 package landlock
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"sort"
 	"strings"
 )
+
+// ErrUnsupported reports that the running kernel cannot enforce a policy.
+var ErrUnsupported = errors.New("landlock: not supported by this kernel (need Linux 5.13+ with CONFIG_SECURITY_LANDLOCK)")
 
 // Access is a bit set of the filesystem rights a rule grants.
 type Access uint8
@@ -56,6 +73,9 @@ func (a Access) Valid() bool {
 type Rule struct {
 	Path   string
 	Access Access
+	// WorkerPolicyWith marks extra directory grants, including ones merged
+	// into a base rule. Base rules alone may also refer to files.
+	directoryOnly bool
 }
 
 // Policy is an allowlist. Rights may come from a path or its ancestors.
@@ -72,6 +92,12 @@ func (p Policy) Validate() error {
 		}
 		if clean := path.Clean(r.Path); clean != r.Path {
 			return fmt.Errorf("landlock: rule %d path %q is not clean (want %q)", i, r.Path, clean)
+		}
+		// A caller may have edited the rule since WorkerPolicyWith built it.
+		if r.directoryOnly {
+			if _, err := ValidateGrantPath(r.Path); err != nil {
+				return err
+			}
 		}
 		if !r.Access.Valid() {
 			return fmt.Errorf("landlock: rule %d (%s) has invalid access %d", i, r.Path, r.Access)

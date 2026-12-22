@@ -1,0 +1,13 @@
+{
+ "v": 1,
+ "model": "ck-20260101-ab12cd34",
+ "trained": true,
+ "scores": [
+  {
+   "shift": 0.25,
+   "uncertainty": 0.5,
+   "p_block": 0.125,
+   "p_noop": 0.75
+  }
+ ]
+}

@@ -119,12 +119,7 @@ func telegramHTML(m Message) (string, int) {
 	var b strings.Builder
 	b.WriteString("<b>" + telegramEscape(markdownTitle(m)) + "</b>\n")
 	if m.Batch {
-		// Telegram's limit is in **characters**, so packing is measured in
-		// characters too (runeSize).
-		footer := ""
-		if m.HomeURL != "" {
-			footer = fmt.Sprintf("\n\n<a href=\"%s\">View all on the platform</a>", telegramEscapeAttr(m.HomeURL))
-		}
+		footer := telegramFooter(m.HomeURL, "View all on the platform")
 		// Each line is measured as it is written below: escaped, with its
 		// newline. Measuring the raw line let an escaped digest outgrow the
 		// budget, and TruncateHTML then cut items that were counted as sent.
@@ -137,8 +132,8 @@ func telegramHTML(m Message) (string, int) {
 		for i, it := range items {
 			b.WriteString("\n" + telegramEscape(telegramBatchLine(it, i+1, lim)))
 		}
-		b.WriteString(footer)
-		return TruncateHTML(b.String(), telegramTextLimit), kept
+		// The first item is sent even if it exceeds the packing budget.
+		return telegramFit(b.String(), footer), kept
 	}
 	if len(m.Items) == 0 {
 		return b.String(), 0
@@ -157,15 +152,43 @@ func telegramHTML(m Message) (string, int) {
 	if s := OneLine(it.Summary, lim.SummaryRunes); s != "" {
 		b.WriteString("\n<b>Summary</b>: " + telegramEscape(s))
 	}
-	if it.DetailURL != "" {
-		b.WriteString(fmt.Sprintf("\n\n<a href=\"%s\">View details</a>", telegramEscapeAttr(it.DetailURL)))
+	footer := telegramFooter(it.DetailURL, "View details")
+	return telegramFit(b.String(), footer), 1
+}
+
+// The escaped body uses only non-nested bold tags. TruncateHTML avoids
+// partial tags and entities, but a cut can still leave a complete <b> open.
+func telegramFit(body, footer string) string {
+	budget := telegramTextLimit - runeSize(footer)
+	cut := TruncateHTML(body, budget)
+	if open := strings.LastIndex(cut, "<b>"); open > strings.LastIndex(cut, "</b>") {
+		if open == 0 {
+			// The title alone exceeds the budget. Leave room to close it.
+			cut = TruncateHTML(body, budget-len("</b>")) + "</b>"
+		} else {
+			// Omit a partial field label and its leading newline.
+			cut = strings.TrimSuffix(cut[:open], "\n")
+		}
 	}
-	return TruncateHTML(b.String(), telegramTextLimit), 1
+	return cut + footer
 }
 
 // telegramReservedRunes is reserved for the message title and a possible
 // truncation notice (in characters).
 const telegramReservedRunes = 160
+
+// Keep the link whole or omit it if it would crowd out the message header.
+// Decide before packing so an omitted link doesn't displace digest items.
+func telegramFooter(url, label string) string {
+	if url == "" {
+		return ""
+	}
+	footer := fmt.Sprintf("\n\n<a href=\"%s\">%s</a>", telegramEscapeAttr(url), label)
+	if runeSize(footer) > telegramTextLimit-telegramReservedRunes {
+		return ""
+	}
+	return footer
+}
 
 // telegramBatchLine renders one entry of a digest (unescaped; the caller escapes
 // it uniformly). It is flattened to one line, so a newline in an untrusted

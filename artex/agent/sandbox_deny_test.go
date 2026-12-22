@@ -96,6 +96,8 @@ func (r *denyCaptureRunner) Exec(_ context.Context, _ string, req sandbox.ExecRe
 	return sandbox.ExecResponse{ExitCode: 0}, nil
 }
 
+func (r *denyCaptureRunner) CancelExec(context.Context, string, string) error { return nil }
+
 // TestExecInSandboxPassesRefreshedDenyRules: the exec request the runner
 // receives carries the current block set, not the one captured when the run
 // started.

@@ -62,6 +62,33 @@ func TestArchiveEndpointValidation(t *testing.T) {
 	}
 }
 
+func TestArchiveLocationRoundTripsConfiguredPrefix(t *testing.T) {
+	for _, tt := range []struct{ prefix, escaped string }{
+		{"exports/100% complete", "exports/100%25%20complete"},
+		{"exports/literal%2Ffolder", "exports/literal%252Ffolder"},
+		{"exports/資料", "exports/%E8%B3%87%E6%96%99"},
+	} {
+		t.Run(tt.prefix, func(t *testing.T) {
+			store, err := New(Config{
+				Endpoint: "https://objects.example.test", Bucket: "test",
+				AccessKey: "test-key", SecretKey: "test-secret", Prefix: tt.prefix,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const name = "/task-1-2-checksum.tar.zst"
+			location := store.URI(1, 2, "checksum")
+			key, err := store.key(location)
+			if want := tt.prefix + name; err != nil || key != want {
+				t.Fatalf("stored location %q resolves to %q, %v; want %q", location, key, err, want)
+			}
+			if want := "s3://test/" + tt.escaped + name; location != want {
+				t.Errorf("stored location %q; want %q", location, want)
+			}
+		})
+	}
+}
+
 func TestArchiveEncryptionConfiguration(t *testing.T) {
 	c := Config{Endpoint: "https://objects.example.test", Bucket: "test", AccessKey: "test", SecretKey: "test"}
 	for _, mode := range []string{"none", "invalid"} {

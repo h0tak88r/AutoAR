@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -518,5 +519,102 @@ func TestLessonWithdrawnMigrationKeepsExistingEvidence(t *testing.T) {
 		if !after[i].appliedAt.Equal(before[i].appliedAt) || after[i].checksum != before[i].checksum {
 			t.Errorf("second Open changed migration %04d: before %+v, after %+v", before[i].version, before[i], after[i])
 		}
+	}
+}
+
+func TestMigrate0040ConversationTurbo(t *testing.T) {
+	dsn := scratchDSN(t, "conv_turbo_0040")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("initial Open: %v", err)
+	}
+	task, err := d.CreateTaskWithOptions("mig40", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatalf("create task before rollback: %v", err)
+	}
+	// Reconstruct the 0039 fixture: drop conversations.turbo, restore the
+	// pre-0040 task_scope_source_check, remove version 40 from
+	// schema_migrations, and seed a pre-existing conversation row.
+	for _, q := range []string{
+		`ALTER TABLE conversations DROP COLUMN turbo`,
+		`ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check`,
+		`ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check CHECK (source IN ('auto','agent','manual'))`,
+		`DELETE FROM schema_migrations WHERE version >= 40`,
+		`INSERT INTO conversations(agent_key, title) VALUES ('auto', 'legacy pre-0040 chat')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	// Confirm the 0039 fixture lacks conversations.turbo and rejects source='turbo'.
+	var turboColCount int
+	if err := d.QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_name='conversations' AND column_name='turbo'`).Scan(&turboColCount); err != nil {
+		t.Fatalf("check pre-0040 column: %v", err)
+	}
+	if turboColCount != 0 {
+		t.Fatalf("pre-0040 fixture still has conversations.turbo column")
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'subdomain', 'pre40.example.com', 'turbo', true)`, task.ID); err == nil {
+		t.Fatalf("pre-0040 fixture unexpectedly accepted source='turbo'")
+	}
+
+	// Run the numbered migration runner directly (WITHOUT schema.sql replay)
+	// so this test verifies 0040_conversation_turbo.sql itself applies the DDL.
+	ctx := context.Background()
+	conn, err := d.DB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("acquire conn: %v", err)
+	}
+	if err := applyMigrations(ctx, conn, migrationsFS()); err != nil {
+		conn.Close()
+		t.Fatalf("applyMigrations 0039->0040: %v", err)
+	}
+	conn.Close()
+
+	var legacyTurbo bool
+	if err := d.QueryRow(`SELECT turbo FROM conversations WHERE title='legacy pre-0040 chat'`).Scan(&legacyTurbo); err != nil {
+		t.Fatalf("read legacy conversation turbo: %v", err)
+	}
+	if !legacyTurbo {
+		t.Fatal("legacy conversation did not receive turbo=true default after 0040 migration")
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'subdomain', 'mig40.example.com', 'turbo', true)`, task.ID); err != nil {
+		t.Fatalf("insert source='turbo' after 0040: %v", err)
+	}
+	before := readApplied(t, d)
+	has40 := false
+	for _, m := range before {
+		if m.version == 40 && m.name == "0040_conversation_turbo.sql" {
+			has40 = true
+			break
+		}
+	}
+	if !has40 {
+		t.Fatalf("applied migrations missing 0040_conversation_turbo.sql: %+v", before)
+	}
+	var constraintOIDBefore uint32
+	if err := d.QueryRow(`SELECT oid FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_source_check'`).Scan(&constraintOIDBefore); err != nil {
+		t.Fatalf("read task_scope_source_check oid: %v", err)
+	}
+	d.Close()
+
+	// Subsequent Open (running schema.sql) must be idempotent and skip
+	// dropping/recreating task_scope_source_check when 'turbo' is already present.
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("second Open after 0040: %v", err)
+	}
+	defer d.Close()
+	after := readApplied(t, d)
+	if len(after) != len(before) {
+		t.Fatalf("second Open changed schema_migrations count: %d vs %d", len(after), len(before))
+	}
+	var constraintOIDAfter uint32
+	if err := d.QueryRow(`SELECT oid FROM pg_constraint WHERE conrelid='task_scope'::regclass AND conname='task_scope_source_check'`).Scan(&constraintOIDAfter); err != nil {
+		t.Fatalf("read task_scope_source_check oid after Open: %v", err)
+	}
+	if constraintOIDAfter != constraintOIDBefore {
+		t.Fatalf("schema.sql recreated task_scope_source_check unconditionally: oid %d -> %d", constraintOIDBefore, constraintOIDAfter)
 	}
 }

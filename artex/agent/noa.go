@@ -58,6 +58,7 @@ func enableNoa(opts *agentcore.Options, enabled func() bool, archiveRoot, sessio
 	}
 	// Compactor overrides Compaction, but agentcore warns on every run when both are
 	// set; clear it explicitly.
+	wrapNoaToolOrder(opts)
 	opts.Compaction = nil
 	// noa can only trim what it may drop; a request whose protected part alone
 	// exceeds the window is refused here instead of by the provider.

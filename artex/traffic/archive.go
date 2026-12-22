@@ -49,6 +49,7 @@ type ArchiveExchange struct {
 	RespHead       string  `json:"resp_head"`
 	RespBody       []byte  `json:"resp_body,omitempty"`
 	RespBlob       string  `json:"resp_blob,omitempty"`
+	TaskID         string  `json:"task_id,omitempty"`
 	Rewritten      bool    `json:"rewritten,omitempty"`
 	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
 }
@@ -75,7 +76,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	// Keep a single cursor even with a one-connection pool. Aggregate the
 	// trace separately so multiple applied rules never duplicate large bodies.
 	// No applied rows give SQL NULL, while applied hooks alone give JSON [].
-	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,
+	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,COALESCE(e.task_id,''),
   b.id IS NOT NULL, COALESCE(b.req_head,''), b.req_body, COALESCE(b.req_blob,''),
   COALESCE(b.resp_head,''), b.resp_body, COALESCE(b.resp_blob,''),
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
@@ -94,7 +95,7 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 		var hasBody bool
 		var ruleIDs sql.RawBytes
 		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
-			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath,
+			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath, &item.TaskID,
 			&hasBody, &item.ReqHead, &item.ReqBody, &item.ReqBlob,
 			&item.RespHead, &item.RespBody, &item.RespBlob, &ruleIDs); err != nil {
 			return 0, err
@@ -192,7 +193,9 @@ func splitLegacyArchiveHTTP(raw []byte) (string, []byte) {
 // Version 2 archives carry per-exchange rewritten + rewrite_rule_ids and
 // reconstruct minimal applied rows in exchange_rewrites (phase='archived',
 // outcome='applied', rule_snapshot=NULL) so RewriteInfo and the rewritten list
-// filter return the same provenance without inventing a rule snapshot.
+// filter return the same provenance without inventing a rule snapshot. An
+// archive entry without a recorded task_id stays unowned; the restoring task
+// is never inferred from host membership.
 func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if t == nil {
 		return 0, nil
@@ -254,9 +257,9 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	defer tx.Rollback() //nolint:errcheck
 	var imported int64
 	for _, item := range snapshot.Exchanges {
-		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
+			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.TaskID)
 		if err != nil {
 			return imported, err
 		}

@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/landlock"
 )
 
 func TestNewKubernetesBackendValidation(t *testing.T) {
@@ -62,6 +64,7 @@ func TestNewKubernetesBackendValidation(t *testing.T) {
 func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.ClusterCIDRs = []string{"10.42.0.0/16", "10.43.0.0/16"} })
+	b.cfg.Landlock = "" // Exercise the zero value even when the constructor sets a default.
 	ctx := context.Background()
 	taskID := "Task_1"
 	h := kubeTaskHash(taskID)
@@ -110,7 +113,9 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	for _, kv := range workerBaseEnv(clusterIP) {
 		wantArgv = append(wantArgv, kv[0]+"="+kv[1])
 	}
-	wantArgv = append(wantArgv, "/usr/local/bin/artex-exec-wrap", strconv.Itoa(DefaultTimeoutMS), "--", "sh", "-c", "echo hi; echo err >&2")
+	// Literal, not landlockExecFlag: the expected argv must not be derived from
+	// the code under test.
+	wantArgv = append(wantArgv, "/usr/local/bin/artex-exec-wrap", "--landlock=enforce", strconv.Itoa(DefaultTimeoutMS), "--", "sh", "-c", "echo hi; echo err >&2")
 	if got := f.lastExec(); strings.Join(got, "\x00") != strings.Join(wantArgv, "\x00") {
 		t.Fatalf("exec argv\n got %q\nwant %q", got, wantArgv)
 	}
@@ -793,5 +798,247 @@ func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
 		if f.count("pods")+f.count("networkpolicies") != 0 {
 			t.Fatalf("%s: objects left after failed probe", tc.what)
 		}
+	}
+}
+
+// TestKubeProbePolicyRefusalIsACommandFailure pins the contract the Docker
+// backend already has: a wrapper that refuses to start because the node cannot
+// enforce the policy is a failed command (exit 126 with the diagnostic), not a
+// runner outage that would pause the task.
+func TestKubeProbePolicyRefusalIsACommandFailure(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
+	b.cfg.PodReadyTimeout = 30 * time.Second
+	f.execFn = func(pod string, _ []string) (string, string, int) {
+		if strings.HasPrefix(pod, "artex-w") {
+			return "", "artex-exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy.", 126
+		}
+		return "", "", 0
+	}
+	start := time.Now()
+	res, err := b.Exec(context.Background(), "t1", execReq("true"))
+	if err != nil {
+		t.Fatalf("policy refusal must be a command result, not an error: %v", err)
+	}
+	if res.ExitCode != 126 || !strings.Contains(res.Stderr, "cannot enforce the filesystem policy") {
+		t.Fatalf("result = %+v, want exit 126 with the cause", res)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("permanent failure took %s; it must not wait for the readiness timeout", elapsed)
+	}
+	f.mu.Lock()
+	execs := len(f.execs)
+	first := append([]string(nil), f.execs[0]...)
+	f.mu.Unlock()
+	if execs != 1 {
+		t.Fatalf("probe ran %d times, want exactly one", execs)
+	}
+	if !containsString(first, "--landlock=required") {
+		t.Fatalf("probe argv %q does not carry the configured mode", first)
+	}
+}
+
+func containsString(list []string, want string) bool {
+	for _, got := range list {
+		if got == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestKubeProbeFailsFastOnImageIncompatibility pins the image-level permanent
+// failures: an old wrapper does not accept the flag and a missing one cannot
+// start, so neither may be retried until the readiness timeout and blamed on the
+// network policy.
+func TestKubeProbeFailsFastOnImageIncompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   int
+		stderr string
+		want   string
+	}{
+		{
+			name:   "worker image predates the policy flag",
+			code:   2,
+			stderr: "usage: artex-exec-wrap <timeout_ms> -- <argv...>",
+			want:   "rebuild artex-worker",
+		},
+		{
+			name:   "worker image has no wrapper",
+			code:   127,
+			stderr: "exec: \"/usr/local/bin/artex-exec-wrap\": stat /usr/local/bin/artex-exec-wrap: no such file or directory",
+			want:   "has no artex-exec-wrap",
+		},
+		{
+			name:   "worker image has no bash",
+			code:   127,
+			stderr: "exec: \"bash\": stat bash: no such file or directory\nbash: not found",
+			want:   "cannot run the task shell",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeKubeAPI(t)
+			b := newTestKubeBackend(t, f, srv)
+			b.cfg.PodReadyTimeout = 30 * time.Second
+			f.execFn = func(pod string, _ []string) (string, string, int) {
+				if strings.HasPrefix(pod, "artex-w") {
+					return "", tc.stderr, tc.code
+				}
+				return "", "", 0
+			}
+			start := time.Now()
+			_, err := b.Exec(context.Background(), "t1", execReq("true"))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
+				t.Fatalf("permanent failure took %s; it must not wait for the readiness timeout", elapsed)
+			}
+			f.mu.Lock()
+			execs := len(f.execs)
+			f.mu.Unlock()
+			if execs != 1 {
+				t.Fatalf("probe ran %d times, want exactly one", execs)
+			}
+		})
+	}
+}
+
+// TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures is the negative case:
+// a host that cannot enforce the policy prints the wrapper's warning in every
+// successful command, so a later ordinary failure that mentions the wrapper must
+// not be classified as an incompatible image.
+func TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures(t *testing.T) {
+	const degraded = "artex-exec-wrap: WARNING: landlock policy not applied (landlock: not supported by this kernel); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.\n"
+	for _, tc := range []struct {
+		name   string
+		code   int
+		stderr string
+	}{
+		{"unrelated failure", 1, degraded + "bash: line 1: exec: /dev/tcp/x: Permission denied\n"},
+		{"unrelated usage failure", 2, degraded + "bash: usage: something else\n"},
+		{"unrelated exec failure", 126, degraded + "bash: /usr/local/bin/helper: cannot execute\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeKubeAPI(t)
+			b := newTestKubeBackend(t, f, srv)
+			// Long enough for the 500ms retry to happen at least once.
+			b.cfg.PodReadyTimeout = 2 * time.Second
+			f.execFn = func(pod string, _ []string) (string, string, int) {
+				if strings.HasPrefix(pod, "artex-w") {
+					return "", tc.stderr, tc.code
+				}
+				return "", "", 0
+			}
+			_, err := b.Exec(context.Background(), "t1", execReq("true"))
+			if err == nil {
+				t.Fatal("a failing probe must not be reported as success")
+			}
+			for _, banned := range []string{"rebuild artex-worker", "has no artex-exec-wrap", "sandbox worker cannot enforce"} {
+				if strings.Contains(err.Error(), banned) {
+					t.Fatalf("unrelated failure misclassified as %q: %v", banned, err)
+				}
+			}
+			f.mu.Lock()
+			execs := len(f.execs)
+			f.mu.Unlock()
+			if execs < 2 {
+				t.Fatalf("a transient failure must be retried (probe ran %d times)", execs)
+			}
+		})
+	}
+}
+
+// TestRunnerClientReportsKubePolicyRefusalAsCommandFailure closes the loop at
+// the HTTP boundary the panel uses: 200 with exit 126, not a 500 that
+// IsUnavailable would turn into a paused task.
+func TestRunnerClientReportsKubePolicyRefusalAsCommandFailure(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
+	b.cfg.PodReadyTimeout = 30 * time.Second
+	f.execFn = func(pod string, _ []string) (string, string, int) {
+		if strings.HasPrefix(pod, "artex-w") {
+			return "", "artex-exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel)", 126
+		}
+		return "", "", 0
+	}
+	rs, err := NewRunnerServer("tok", "test", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(rs.Handler())
+	defer hs.Close()
+	cl := NewClient(hs.URL, "tok")
+	res, err := cl.Exec(context.Background(), "t1", execReq("true"))
+	if err != nil {
+		t.Fatalf("client.Exec: %v (IsUnavailable=%v)", err, IsUnavailable(err))
+	}
+	if res.ExitCode != 126 || !strings.Contains(res.Stderr, "cannot enforce the filesystem policy") {
+		t.Fatalf("result = %+v, want exit 126 with the cause", res)
+	}
+}
+
+// TestKubeProbeRetriesTransientWrapperStartupFailures pins the other side of the
+// classifier: a resource-exhaustion fork failure and a missing bash are not the
+// same thing, and a transient one must be retried rather than reported as an
+// incompatible image.
+func TestKubeProbeRetriesTransientWrapperStartupFailures(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	b.cfg.PodReadyTimeout = 2 * time.Second
+	f.execFn = func(pod string, _ []string) (string, string, int) {
+		if strings.HasPrefix(pod, "artex-w") {
+			return "", "fork/exec /usr/local/bin/artex-exec-wrap: resource temporarily unavailable", 127
+		}
+		return "", "", 0
+	}
+	_, err := b.Exec(context.Background(), "t1", execReq("true"))
+	if err == nil {
+		t.Fatal("a failing probe must not be reported as success")
+	}
+	for _, banned := range []string{"rebuild artex-worker", "has no artex-exec-wrap", "cannot run the task shell"} {
+		if strings.Contains(err.Error(), banned) {
+			t.Fatalf("a transient fork failure was misclassified as %q: %v", banned, err)
+		}
+	}
+	f.mu.Lock()
+	execs := len(f.execs)
+	f.mu.Unlock()
+	if execs < 2 {
+		t.Fatalf("a transient failure must be retried (probe ran %d times)", execs)
+	}
+}
+
+// TestKubePolicyRefusalWithCleanupFailureIsAnOutage covers the combined failure:
+// the policy refuses, and tearing the task down also fails. That is an
+// infrastructure outage and must not be reported to the panel as a plain exit
+// 126 command result, which would hide it from the runner-availability logic.
+func TestKubePolicyRefusalWithCleanupFailureIsAnOutage(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
+	b.cfg.PodReadyTimeout = 30 * time.Second
+	f.execFn = func(pod string, _ []string) (string, string, int) {
+		if strings.HasPrefix(pod, "artex-w") {
+			// The cleanup after this failed setup cannot delete the pod.
+			f.mu.Lock()
+			f.failDelete[pod] = true
+			f.mu.Unlock()
+			return "", "artex-exec-wrap: " + landlock.RefusedNotice + ": cannot enforce the filesystem policy (landlock: not supported by this kernel)", 126
+		}
+		return "", "", 0
+	}
+	res, err := b.Exec(context.Background(), "t1", execReq("true"))
+	if err == nil {
+		t.Fatalf("a cleanup failure must be an error, got result %+v", res)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("a cleanup failure must not become a command result: %+v", res)
+	}
+	if !strings.Contains(err.Error(), "cleanup failed") {
+		t.Fatalf("err = %v, want the cleanup failure", err)
+	}
+	if errors.Is(err, ErrWorkerPolicy) {
+		t.Fatalf("a cleanup failure must not be classified as a policy refusal: %v", err)
 	}
 }

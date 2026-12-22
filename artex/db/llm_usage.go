@@ -1,9 +1,8 @@
 package db
 
 import (
-	"context"
 	"database/sql"
-	"errors"
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -19,8 +18,7 @@ type LLMUsage struct {
 	TaskID        string `json:"task_id"`        // task registry id (matches llm_records.task_id)
 	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
 	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
-	SessionID     string `json:"session_id"`     // transcript session, e.g. exp1-worker-i3
-	Model         string `json:"model"`          // the model that answered, else the configured one
+	Model         string `json:"model"`
 	ProfileName   string `json:"profile_name"`
 	LatencyMs     int    `json:"latency_ms"`
 	InputTokens   int    `json:"input_tokens"`
@@ -55,6 +53,90 @@ WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, tas
 	return tokens, turns, err
 }
 
+// UsageCostMicros computes the cost of one LLM call in micro-units (1,000,000
+// micros = 1.00 currency unit) from the profile's prices per 1M tokens.
+// InputTokens already includes cacheRead and cacheWrite; only the remaining
+// fresh input (clamped at 0) is billed at PriceInputPerM. Returns priced=false
+// when p is nil or has no positive prices configured.
+func UsageCostMicros(inputTokens, outputTokens, cacheRead, cacheWrite int64, p *LLMProfile) (micros int64, priced bool) {
+	if p == nil {
+		return 0, false
+	}
+	price := func(v float64) float64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return 0
+		}
+		return v
+	}
+	inP := price(p.PriceInputPerM)
+	outP := price(p.PriceOutputPerM)
+	crP := price(p.PriceCacheReadPerM)
+	cwP := price(p.PriceCacheWritePerM)
+	if inP == 0 && outP == 0 && crP == 0 && cwP == 0 {
+		return 0, false
+	}
+	inTok := max(inputTokens, 0)
+	outTok := max(outputTokens, 0)
+	crTok := max(cacheRead, 0)
+	cwTok := max(cacheWrite, 0)
+	freshInput := max(inTok-crTok-cwTok, 0)
+	cost := float64(freshInput)*inP +
+		float64(outTok)*outP +
+		float64(crTok)*crP +
+		float64(cwTok)*cwP
+	if cost <= 0 {
+		return 0, true
+	}
+	rounded := math.Round(cost)
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) || rounded >= float64(math.MaxInt64) {
+		return math.MaxInt64, true
+	}
+	return int64(rounded), true
+}
+
+// TaskLLMSpendWithCost returns the task's spent tokens, turns, and cost (in
+// micro-units) from a single query over llm_usage across the same worker lanes
+// as TaskLLMSpend, so all three counters observe one consistent snapshot. Each
+// call's cost is rounded to the nearest micro-unit before summing to match live
+// per-call metering in UsageCostMicros. Rows whose profile has no prices or is
+// missing contribute 0 cost while still counting toward tokens and turns.
+func (d *DB) TaskLLMSpendWithCost(taskID string) (tokens, turns, costMicros int64, err error) {
+	if d == nil || taskID == "" {
+		return 0, 0, 0, nil
+	}
+	err = d.QueryRow(`
+SELECT COALESCE(SUM(u.input_tokens::bigint + u.output_tokens::bigint), 0),
+       COUNT(*),
+       COALESCE(SUM(ROUND(
+           GREATEST(u.input_tokens::bigint - GREATEST(u.cache_read::bigint, 0) - GREATEST(u.cache_write::bigint, 0), 0)::numeric * GREATEST(COALESCE(p.price_input_per_m, 0), 0) +
+           GREATEST(u.output_tokens::bigint, 0)::numeric * GREATEST(COALESCE(p.price_output_per_m, 0), 0) +
+           GREATEST(u.cache_read::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_read_per_m, 0), 0) +
+           GREATEST(u.cache_write::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_write_per_m, 0), 0)
+       )), 0)::bigint
+FROM llm_usage u
+LEFT JOIN (
+    SELECT DISTINCT ON (name)
+           name,
+           COALESCE(price_input_per_m, 0) AS price_input_per_m,
+           COALESCE(price_output_per_m, 0) AS price_output_per_m,
+           COALESCE(price_cache_read_per_m, 0) AS price_cache_read_per_m,
+           COALESCE(price_cache_write_per_m, 0) AS price_cache_write_per_m
+    FROM llm_profiles
+    ORDER BY name, id
+) p ON p.name = u.profile_name
+WHERE u.task_id = $1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns, &costMicros)
+	return tokens, turns, costMicros, err
+}
+
+// TaskLLMSpendCostMicros returns the task's total spent cost in micro-units
+// across the same worker lanes as TaskLLMSpend, using each profile's configured
+// per-1M-token prices and rounding each row before summing. Rows whose profile
+// has no prices or is missing contribute 0.
+func (d *DB) TaskLLMSpendCostMicros(taskID string) (int64, error) {
+	_, _, micros, err := d.TaskLLMSpendWithCost(taskID)
+	return micros, err
+}
+
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
 // error (a lost metering row must never break the LLM call).
 func (d *DB) InsertLLMUsage(u *LLMUsage) error {
@@ -63,54 +145,11 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		expID = u.ExplorationID
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, session_id)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,NULLIF($12,''))`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.SessionID)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
 	return err
-}
-
-// LastModels returns the model that gave the last answer in each session of an
-// exploration, by session id. Answers from before sessions were stored are missing,
-// and the judge's do not count: it checks a session's tool calls on its own model.
-func (d *DB) LastModels(expID int64) (map[string]string, error) {
-	rows, err := d.Query(`SELECT DISTINCT ON (session_id) session_id, model FROM llm_usage
-WHERE exploration_id=$1 AND session_id IS NOT NULL AND status='ok' AND model IS NOT NULL AND worker IS DISTINCT FROM 'judge'
-ORDER BY session_id, id DESC`, expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var session, model string
-		if err := rows.Scan(&session, &model); err != nil {
-			return nil, err
-		}
-		out[session] = model
-	}
-	return out, rows.Err()
-}
-
-// LastModel returns the model that gave the last answer in one session, or "".
-// Like LastModels it leaves out the judge.
-func (d *DB) LastModel(session string) (string, error) {
-	var model string
-	err := d.QueryRow(`SELECT model FROM llm_usage
-WHERE session_id=$1 AND status='ok' AND model IS NOT NULL AND worker IS DISTINCT FROM 'judge' ORDER BY id DESC LIMIT 1`, session).Scan(&model)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return model, err
-}
-
-// PlanCalls counts the answers Claude models gave the agents that plan a task on
-// their own. A person's chat with the task does not count.
-func (d *DB) PlanCalls(ctx context.Context, taskID string) (int, error) {
-	var n int
-	err := d.QueryRowContext(ctx, `SELECT count(*) FROM llm_usage
-WHERE task_id=$1 AND model LIKE 'claude-%' AND worker IN ('goals','planner','dreamer') AND status='ok'`, taskID).Scan(&n)
-	return n, err
 }
 
 // TokenByModel aggregates a task's LLM token usage grouped by model, most-used

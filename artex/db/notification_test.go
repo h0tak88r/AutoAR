@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -310,6 +311,162 @@ func TestClaimExpiredLeaseRecovers(t *testing.T) {
 	}
 }
 
+func TestClaimExpiredFinalLease(t *testing.T) {
+	for _, mode := range []string{NotifyModeRealtime, NotifyModeDigest} {
+		t.Run(mode, func(t *testing.T) {
+			d := notifyTestDB(t)
+			ctx := t.Context()
+			ch := newTestChannel(t, d, notify.KindDingTalk, mode, "{}")
+			claim := d.ClaimRealtimeDeliveries
+			if mode == NotifyModeDigest {
+				claim = d.ClaimDigestBatch
+			}
+			enqueue := func(id int64) {
+				t.Helper()
+				addTestEvent(t, d, notify.EventFindingCreated, id, notify.Snapshot{Severity: "high"})
+				if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+					t.Fatal(err)
+				}
+			}
+			enqueue(4011)
+			var id int64
+			var finalLease time.Time
+			for attempt := 1; attempt <= MaxNotifyAttempts; attempt++ {
+				rows, err := claim(ctx, ch.ID, 10, time.Minute)
+				if err != nil || len(rows) != 1 || rows[0].Attempts != attempt {
+					t.Fatalf("claim %d: got %d rows, err=%v", attempt, len(rows), err)
+				}
+				id = rows[0].ID
+				if attempt == MaxNotifyAttempts {
+					finalLease = rows[0].NextAttemptAt
+					if active, err := claim(ctx, ch.ID, 10, time.Minute); err != nil || len(active) != 0 {
+						t.Fatalf("active final lease was reclaimed: %v, %v", active, err)
+					}
+				}
+				// Simulate a worker exiting without reporting the result of this attempt.
+				var state string
+				if err := d.QueryRow(`UPDATE notification_deliveries SET next_attempt_at=now()-interval '1 minute'
+WHERE id=$1 RETURNING state`, id).Scan(&state); err != nil || state != NotifyStateSending {
+					t.Fatalf("before lease expiry: state=%q, err=%v", state, err)
+				}
+			}
+
+			enqueue(4012)
+			got, err := claim(ctx, ch.ID, 10, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range got {
+				if row.ID == id {
+					t.Fatalf("reclaimed expired delivery on attempt %d (limit %d)", row.Attempts, MaxNotifyAttempts)
+				}
+			}
+			if len(got) != 1 || got[0].Attempts != 1 {
+				t.Fatalf("expected only the fresh delivery, got %+v", got)
+			}
+			if mode == NotifyModeDigest && (got[0].BatchID == nil || *got[0].BatchID != got[0].ID) {
+				t.Fatal("fresh digest inherited the expired delivery's batch ID")
+			}
+			var state, reason string
+			var attempts int
+			if err := d.QueryRow(`SELECT state, attempts, last_error FROM notification_deliveries WHERE id=$1`, id).Scan(&state, &attempts, &reason); err != nil {
+				t.Fatal(err)
+			}
+			if state != NotifyStateFailed || attempts != MaxNotifyAttempts || reason == "" {
+				t.Fatalf("expired final attempt: state=%s attempts=%d reason=%q", state, attempts, reason)
+			}
+			if err := d.RetryNotificationDelivery(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			// A paused worker can return after an operator has requested a resend.
+			if err := d.FailDeliveries(ctx, []int64{id}, finalLease, "late failure"); err != nil {
+				t.Fatal(err)
+			}
+			retried, err := claim(ctx, ch.ID, 10, time.Minute)
+			if err != nil || len(retried) != 1 || retried[0].ID != id || retried[0].Attempts != 1 {
+				t.Fatalf("manual resend did not restart at attempt one: %+v, %v", retried, err)
+			}
+			// Both claims now refer to the same ID in sending state. Only the
+			// new lease may finalize it, regardless of the late result.
+			if err := d.CompleteDeliveries(ctx, []int64{id}, finalLease, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.RescheduleDeliveries(ctx, []int64{id}, finalLease, time.Hour, "late retry"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.FailDeliveries(ctx, []int64{id}, finalLease, "late failure"); err != nil {
+				t.Fatal(err)
+			}
+			var lease time.Time
+			if err := d.QueryRow(`SELECT state, next_attempt_at FROM notification_deliveries WHERE id=$1`, id).Scan(&state, &lease); err != nil {
+				t.Fatal(err)
+			}
+			if state != NotifyStateSending || !lease.Equal(retried[0].NextAttemptAt) {
+				t.Fatalf("late result overwrote new claim: state=%s lease=%v", state, lease)
+			}
+		})
+	}
+}
+
+func TestDigestFinalAttemptDefersUnsentTail(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := t.Context()
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeDigest, "{}")
+	for i := range 2 {
+		addTestEvent(t, d, notify.EventFindingCreated, int64(4020+i), notify.Snapshot{Severity: "high"})
+	}
+	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE notification_deliveries SET attempts=$1 WHERE channel_id=$2`, MaxNotifyAttempts-1, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := d.ClaimDigestBatch(ctx, ch.ID, 2, time.Minute)
+	if err != nil || len(batch) != 2 {
+		t.Fatalf("digest claim: %v (%d)", err, len(batch))
+	}
+	// Use message order, even if it differs from delivery ID order.
+	ids := []int64{batch[1].ID, batch[0].ID}
+	if err := d.CompleteDeliveries(ctx, ids, batch[0].NextAttemptAt, 1); err != nil {
+		t.Fatal(err)
+	}
+	var sent bool
+	if err := d.QueryRow(`SELECT state=$1 AND sent_at IS NOT NULL FROM notification_deliveries WHERE id=$2`, NotifyStateSent, ids[0]).Scan(&sent); err != nil || !sent {
+		t.Fatalf("sent prefix was not recorded: %v", err)
+	}
+	next, err := d.ClaimDigestBatch(ctx, ch.ID, 2, time.Minute)
+	if err != nil || len(next) != 1 || next[0].ID != ids[1] || next[0].Attempts != MaxNotifyAttempts {
+		t.Fatalf("unsent tail lost its final attempt: %+v, %v", next, err)
+	}
+}
+
+func TestClaimExhaustedLeaseOnly(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := t.Context()
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, "{}")
+	addTestEvent(t, d, notify.EventFindingCreated, 4013, notify.Snapshot{Severity: "high"})
+	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	// Older dispatchers could leave rows above the limit. A claim with no
+	// remaining work must still commit the move to failed.
+	if _, err := d.Exec(`UPDATE notification_deliveries SET state=$1, attempts=$2,
+next_attempt_at=now()-interval '1 minute' WHERE channel_id=$3`, NotifyStateSending, MaxNotifyAttempts+1, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.ClaimRealtimeDeliveries(ctx, ch.ID, 1, time.Minute)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("exhausted claim returned %d rows, err=%v", len(got), err)
+	}
+	var state string
+	if err := d.QueryRow(`SELECT state FROM notification_deliveries WHERE channel_id=$1`, ch.ID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != NotifyStateFailed {
+		t.Fatalf("exhausted delivery state = %q, want failed", state)
+	}
+}
+
 func TestClaimSkipsDisabledChannel(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()
@@ -399,7 +556,7 @@ func TestDigestBatchDueAndStableBatchID(t *testing.T) {
 	for _, dl := range batch {
 		allIDs = append(allIDs, dl.ID)
 	}
-	if err := d.RescheduleDeliveries(ctx, allIDs, time.Second, "simulated failure"); err != nil {
+	if err := d.RescheduleDeliveries(ctx, allIDs, batch[0].NextAttemptAt, time.Second, "simulated failure"); err != nil {
 		t.Fatal(err)
 	}
 	// Push the lease into the past to simulate the backoff having elapsed.
@@ -432,7 +589,7 @@ func TestDeliveryStateTransitions(t *testing.T) {
 	}
 	id := got[0].ID
 
-	if err := d.RescheduleDeliveries(ctx, []int64{id}, time.Second, "network jitter"); err != nil {
+	if err := d.RescheduleDeliveries(ctx, []int64{id}, got[0].NextAttemptAt, 0, "network jitter"); err != nil {
 		t.Fatal(err)
 	}
 	var state, lastErr string
@@ -443,7 +600,11 @@ func TestDeliveryStateTransitions(t *testing.T) {
 		t.Fatalf("after reschedule should be pending with the reason recorded, got state=%s err=%q", state, lastErr)
 	}
 
-	if err := d.FailDeliveries(ctx, []int64{id}, "retries exhausted"); err != nil {
+	got, err = d.ClaimRealtimeDeliveries(ctx, ch.ID, 1, time.Minute)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("claim after reschedule: %v (%d)", err, len(got))
+	}
+	if err := d.FailDeliveries(ctx, []int64{id}, got[0].NextAttemptAt, "retries exhausted"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.QueryRow(`SELECT state FROM notification_deliveries WHERE id=$1`, id).Scan(&state); err != nil {
@@ -471,7 +632,11 @@ func TestDeliveryStateTransitions(t *testing.T) {
 	}
 
 	// A delivered delivery must not be resendable.
-	if err := d.MarkDeliveriesSent(ctx, []int64{id}); err != nil {
+	got, err = d.ClaimRealtimeDeliveries(ctx, ch.ID, 1, time.Minute)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("claim after manual retry: %v (%d)", err, len(got))
+	}
+	if err := d.CompleteDeliveries(ctx, []int64{id}, got[0].NextAttemptAt, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.RetryNotificationDelivery(ctx, id); err == nil {
@@ -673,6 +838,46 @@ func TestSetFindingStatusesWithNotify(t *testing.T) {
 	}
 	if again[0].Changed || again[0].Notified {
 		t.Fatalf("a no-op batch should neither change nor notify: %+v", again[0])
+	}
+}
+
+func TestSetFindingStatusesWithNotifyForTasksRejectsForeignBatchAtomically(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+	makeFinding := func(label string) (*Task, int64) {
+		task, err := d.CreateTask("scoped status "+label, "goal", nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+		finding, err := d.Exploration(task.ExplorationID).RecordFinding(ctx, RecordFindingInput{
+			TaskID: task.ID, Worker: "test", VulnClass: "XSS", Name: label,
+			Severity: "medium", Summary: label,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task, finding.FindingID
+	}
+	owner, ownID := makeFinding("owner")
+	_, foreignID := makeFinding("foreign")
+
+	if _, err := d.SetFindingStatusesWithNotifyForTasks(ctx, []int64{ownID, foreignID}, FindingConfirmed, []int64{owner.ID}); err == nil || !strings.Contains(err.Error(), "belongs to another task") {
+		t.Fatalf("foreign batch error = %v", err)
+	}
+	for _, id := range []int64{ownID, foreignID} {
+		var status string
+		if err := d.QueryRow(`SELECT status FROM findings WHERE id=$1`, id).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != FindingPending {
+			t.Fatalf("finding %d status = %q after rolled-back batch", id, status)
+		}
+	}
+
+	results, err := d.SetFindingStatusesWithNotifyForTasks(ctx, []int64{ownID, 999999999}, FindingConfirmed, []int64{owner.ID})
+	if err != nil || len(results) != 2 || !results[0].Changed || results[1].Found {
+		t.Fatalf("owned batch results=%+v err=%v", results, err)
 	}
 }
 
@@ -925,7 +1130,7 @@ func TestFinishFindingRetestEmitsStatusChange(t *testing.T) {
 	if ok, err := d.StartFindingRetest(ctx, rt.ID); err != nil || !ok {
 		t.Fatalf("failed to start retest: ok=%v err=%v", ok, err)
 	}
-	if err := d.RecordFindingRetestResult(ctx, *rt.ConversationID, "fixed", "Fixed", "evidence"); err != nil {
+	if err := d.RecordFindingRetestResult(ctx, *rt.ConversationID, "fixed", "Fixed", "evidence", "benign control request returned 200"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.FinishFindingRetest(rt.ID, "completed", ""); err != nil {

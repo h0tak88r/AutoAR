@@ -56,21 +56,44 @@ type CaptureChain struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
+// errCaptureHop marks failures of the recording-proxy capture hop itself. The
+// outer egress proxy logs them as EgressDecisionCaptureError so a recorder
+// outage is never attributed to the target endpoint's transport health.
+var errCaptureHop = errors.New("recording proxy capture hop failed")
+
+func captureHopWrap(err error) error {
+	return fmt.Errorf("%w: %w", errCaptureHop, err)
+}
+
 func (c *CaptureChain) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	var conn net.Conn
+	var err error
 	if c.Dial != nil {
-		return c.Dial(ctx, "tcp", c.Upstream)
+		conn, err = c.Dial(ctx, "tcp", c.Upstream)
+	} else {
+		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+		conn, err = d.DialContext(ctx, "tcp", c.Upstream)
 	}
-	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-	return d.DialContext(ctx, "tcp", c.Upstream)
+	if err != nil {
+		return nil, captureHopWrap(err)
+	}
+	return conn, nil
 }
 
 // markerPassword is the password of the capture marker:
-// <direct port>:<token>[:<task id>]. The task id is attribution only; the
-// token is what authenticates the chain.
+// <direct port>:<token>[:<task id>[:<call token>]]. The task id and call token
+// are attribution only; the token is what authenticates the chain.
 func (c *CaptureChain) markerPassword() string {
+	return c.markerPasswordFor("")
+}
+
+func (c *CaptureChain) markerPasswordFor(callToken string) string {
 	p := strconv.Itoa(c.DirectPort) + ":" + c.Token
 	if id := strings.TrimSpace(c.TaskID); isValidTaskID(id) {
 		p += ":" + id
+		if isValidHexToken(callToken) {
+			p += ":" + callToken
+		}
 	}
 	return p
 }
@@ -78,31 +101,35 @@ func (c *CaptureChain) markerPassword() string {
 // proxyURL is the recording proxy with the marker as its userinfo, which
 // net/http sends as Proxy-Authorization on a plain-HTTP request.
 func (c *CaptureChain) proxyURL() *url.URL {
-	return &url.URL{Scheme: "http", Host: c.Upstream, User: url.UserPassword(CaptureMarkerUser, c.markerPassword())}
+	return c.proxyURLFor("")
+}
+
+func (c *CaptureChain) proxyURLFor(callToken string) *url.URL {
+	return &url.URL{Scheme: "http", Host: c.Upstream, User: url.UserPassword(CaptureMarkerUser, c.markerPasswordFor(callToken))}
 }
 
 // connect opens a CONNECT tunnel to target through the recording proxy.
-func (c *CaptureChain) connect(ctx context.Context, target string) (net.Conn, error) {
+func (c *CaptureChain) connect(ctx context.Context, target, callToken string) (net.Conn, error) {
 	conn, err := c.dial(ctx, "tcp", c.Upstream)
 	if err != nil {
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	auth := base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser + ":" + c.markerPassword()))
+	auth := base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser + ":" + c.markerPasswordFor(callToken)))
 	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", target, target, auth); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, captureHopWrap(err)
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, captureHopWrap(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		conn.Close()
-		return nil, fmt.Errorf("recording proxy answered CONNECT with %s", resp.Status)
+		return nil, fmt.Errorf("%w: recording proxy answered CONNECT with %s", errCaptureHop, resp.Status)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return &bufferedConn{Conn: conn, r: br}, nil
@@ -160,27 +187,62 @@ func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
 	return strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "["), defaultPort, nil
 }
 
+func extractCallToken(proxyAuthorization string) string {
+	scheme, enc, ok := strings.Cut(strings.TrimSpace(proxyAuthorization), " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return ""
+	}
+	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
+	if err != nil {
+		return ""
+	}
+	user, pass, ok := strings.Cut(string(dec), ":")
+	if !ok || user != CallTokenUser || !isValidHexToken(pass) {
+		return ""
+	}
+	return pass
+}
+
 func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
+	callToken := extractCallToken(r.Header.Get("Proxy-Authorization"))
 	host, port, err := splitHostPortDefault(r.Host, 443)
 	if err != nil {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
 		return
 	}
+	pol, err := p.Policy.current(r.Context())
+	if err != nil {
+		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", 0)
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	addr, err := pol.Check(r.Context(), host, port, p.proto("https-connect"))
+	if err != nil {
+		http.Error(w, err.Error(), egressErrorStatus(err))
+		return
+	}
+	if pol.IsADBEndpoint(addr, port) {
+		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0)
+		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
+		return
+	}
 	var up net.Conn
-	var addr netip.Addr
 	if p.Capture != nil {
 		// The policy decides first, exactly as for a direct tunnel; only an
 		// allowed target is handed to the recording proxy.
-		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("https-connect")); err != nil {
-			http.Error(w, err.Error(), egressErrorStatus(err))
-			return
-		}
-		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
-			p.Policy.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port)), callToken); err != nil {
+			decision := EgressDecisionError
+			switch {
+			case errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled):
+				decision = EgressDecisionCancelled
+			case errors.Is(err, errCaptureHop):
+				decision = EgressDecisionCaptureError
+			}
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), decision, 0)
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-	} else if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("https-connect")); err != nil {
+	} else if up, err = pol.dialPinnedAddr(r.Context(), host, port, addr, p.proto("https-connect")); err != nil {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
@@ -199,7 +261,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	n := relayBidirectional(clientConn, buf, up)
-	p.Policy.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
+	pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
 }
 
 func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +278,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad target host", http.StatusBadRequest)
 		return
 	}
+	callToken := extractCallToken(r.Header.Get("Proxy-Authorization"))
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
 	outReq.Header.Del("Proxy-Connection")
@@ -223,7 +286,8 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var tr *http.Transport
 	var addr netip.Addr
-	if p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http") {
+	viaCapture := p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http")
+	if viaCapture {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
 		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
@@ -231,7 +295,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tr = &http.Transport{
-			Proxy:             http.ProxyURL(p.Capture.proxyURL()),
+			Proxy:             http.ProxyURL(p.Capture.proxyURLFor(callToken)),
 			DialContext:       p.Capture.dial,
 			DisableKeepAlives: true,
 		}
@@ -251,7 +315,14 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
-		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), EgressDecisionError, 0)
+		decision := EgressDecisionError
+		switch {
+		case errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled):
+			decision = EgressDecisionCancelled
+		case viaCapture:
+			decision = EgressDecisionCaptureError
+		}
+		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -349,17 +420,39 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
 
-	up, addr, err := p.Policy.DialPinned(ctx, host, port, p.proto("socks5"))
+	pol, err := p.Policy.current(ctx)
+	if err != nil {
+		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", 0)
+		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	up, addr, err := pol.DialPinned(ctx, host, port, p.proto("socks5"))
 	if err != nil {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	defer up.Close()
 
+	if pol.IsADBEndpoint(addr, port) {
+		deadline := time.Now().Add(adbControlTimeout)
+		_ = c.SetDeadline(deadline)
+		_ = up.SetDeadline(deadline)
+		if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+			return
+		}
+		n, refused := relayADBFiltered(c, br, up, pol.ADBSerial)
+		decision := "allow_adb"
+		if refused {
+			decision = "deny_adb"
+		}
+		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		return
+	}
+
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 	n := relayBidirectional(c, br, up)
-	p.Policy.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {

@@ -47,6 +47,7 @@ func (c *stubSandboxClient) Exec(ctx context.Context, taskID string, req sandbox
 	}
 	return resp, err
 }
+func (c *stubSandboxClient) CancelExec(context.Context, string, string) error { return nil }
 func (c *stubSandboxClient) Kill(_ context.Context, taskID string) (sandbox.KillResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

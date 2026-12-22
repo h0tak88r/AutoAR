@@ -125,7 +125,7 @@ export default function DashboardPage() {
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
   const { tasks, live, system, tokenView } = state;
   const { findings, stats, settings, pending, activity, convTokens } = live;
-  const { traffic, trafficCount, assetCounts, tools, llmProfiles, usageStats } = system;
+  const { traffic, assetCounts, tools, llmProfiles, usageStats } = system;
   const { version: tokenVersion, tab: tokenTab, days: tokenDays } = tokenView;
 
   // The task list is the most expensive dashboard source. Poll it independently
@@ -225,7 +225,6 @@ export default function DashboardPage() {
           type: "systemLoaded",
           system: {
             traffic: traf.exchanges ?? [],
-            trafficCount: traf.count ?? 0,
             assetCounts: counts ?? {},
             agents: agentList,
             mcpServers: mcpList,
@@ -547,7 +546,7 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <ActivityIcon className="size-3" /> {t("Traffic exchanges")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{trafficCount}</div>
+            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             {settings?.traffic_capture ? (
@@ -610,7 +609,7 @@ export default function DashboardPage() {
                           "New: from the llm_usage metering ledger, exact per call and including aborted runs; only covers data since it was enabled",
                         )
                       : t(
-                          "Old: from activity stats (includes earlier hunts); aborted runs are not counted and it cannot break down by model",
+                          "Old: from activity stats (includes historical hunts); aborted runs are not counted and it cannot break down by model",
                         )
                   }
                   className={cn(
@@ -1185,7 +1184,7 @@ export default function DashboardPage() {
 
             {activeProfile && (
               <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-[10px] text-muted-foreground">{t("Default model")}</div>
+                <div className="text-[10px] text-muted-foreground">{t("Active model")}</div>
                 <span className="font-mono text-[10px]">{activeProfile.model}</span>
               </div>
             )}

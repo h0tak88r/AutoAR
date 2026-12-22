@@ -24,7 +24,7 @@ func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 	// The canary answers itself and opens no upstream connection: its pin
 	// only counts the connections the transport pinned.
 	var pinned atomic.Int32
-	agent.SetSandboxRecordingProxy(proxy.URL, func(context.Context, net.Addr, func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
+	agent.SetSandboxRecordingProxy(proxy.URL, func(context.Context, net.Addr, string, func(context.Context, string, string, func(context.Context, string, string) (net.Conn, error)) (net.Conn, error)) (func(), error) {
 		pinned.Add(1)
 		return func() {}, nil
 	})

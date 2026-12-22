@@ -369,6 +369,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedPersistenceApprovalRules(); err != nil {
 		return fmt.Errorf("seed persistence approval rules: %w", err)
 	}
+	if err := d.seedFindingStatusApprovalRule(); err != nil {
+		return fmt.Errorf("seed finding status approval rule: %w", err)
+	}
 	if err := d.seedDefaultInterceptRulesV2(); err != nil {
 		return fmt.Errorf("seed intercept rules v2: %w", err)
 	}
@@ -436,8 +439,10 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":     {"pentest", "worker"},
-	"bounty-checks": {"pentest", "worker"},
+	"api-recon":       {"pentest", "worker"},
+	"android-surface": {"pentest", "worker"},
+	"android-device":  {"pentest", "worker"},
+	"greybox-source":  {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
@@ -546,6 +551,19 @@ const oldPythonHTTPDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.requ
 // What stays open: a verb held in a variable, and encoded text.
 const jsDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\\?['"]?\s*[:=]\s*\\?['"]DELETE\\?['"]`
 
+// oldDeleteCriticalDirsPattern is the v1 regex that left `/` unanchored, which
+// matched any absolute path (`rm /tmp/foo`, `rm -f /workspace/poc.py`,
+// `adb shell rm /data/local/tmp/frida-server`). The v8 seed rewrites rows that
+// still carry it verbatim.
+const oldDeleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
+
+// deleteCriticalDirsPattern blocks removing the root directory (`/`, `/*`) or
+// critical system trees (`/etc`, `/bin`, `/usr`, `/boot`, `/var`, `/lib`,
+// `/sys`, `/proc`, `/dev`, `/sbin`, `/root`), including repeated slashes or
+// `/./` segments, while allowing ordinary absolute paths such as `/tmp/foo`,
+// `/workspace/poc.py`, and `/data/local/tmp/...`.
+const deleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:/|\./)*(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:/|\./)*(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
+
 // oldJSDeleteMethodPattern is the v1 text that took the verb in single quotes
 // only, since a double quote reaches the rule as \"; the v6 seed rewrites a
 // row that still carries it.
@@ -582,7 +600,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Delete critical system directories",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+			pattern:  deleteCriticalDirsPattern,
 			action:   "deny",
 			message:  "Deleting critical system paths is forbidden",
 			priority: 100,
@@ -1021,4 +1039,21 @@ func (d *DB) seedDefaultInterceptRulesV6() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
+}
+
+// seedDefaultInterceptRulesV8 anchors `/` in "[built-in] Delete critical system
+// directories" in place on existing databases so ordinary absolute paths like
+// `rm /tmp/foo` or `rm -f /workspace/poc.py` are no longer hard-denied, while
+// `rm -rf /`, `rm -rf /*`, and `/etc`, `/bin`, ... stay blocked. Only rows
+// still carrying the unmodified v1 pattern are updated.
+func (d *DB) seedDefaultInterceptRulesV8() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Delete critical system directories"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		deleteCriticalDirsPattern, name, oldDeleteCriticalDirsPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v8", "done")
 }

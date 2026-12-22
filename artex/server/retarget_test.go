@@ -95,3 +95,73 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 		t.Fatalf("new host has no subdomain scope row after retarget: %+v", scopes)
 	}
 }
+
+// Retargeting 10.0.0.1 must not stop work on 10.0.0.10, which is another machine.
+func TestRetargetTaskStopsOnlyIntentsNamingTheWholeOldHost(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+
+	for _, tc := range []struct {
+		name, oldHost, newURL string
+		stale, keep           []string
+	}{
+		{"ipv4", "10.0.0.1", "http://10.0.0.5",
+			[]string{"Probe http://10.0.0.1:8080/login", "Scan 10.0.0.1."},
+			[]string{"Probe http://10.0.0.10/login", "Scan 110.0.0.1"}},
+		{"ipv6", "2001:db8::1", "http://[2001:db8::5]",
+			[]string{"Probe http://[2001:db8::1]:8080/login", "Target 2001:db8::1: scan ports"},
+			[]string{"Probe http://[2001:db8::1:7]/login"}},
+		{"domain", "example.test", "https://new.test",
+			[]string{"Poll https://EXAMPLE.test/api", "Poll https://api.example.test/v1"},
+			[]string{"Poll https://notexample.test/api", "Poll https://example.test.other.test/api"}},
+		{"repeated label", "test.test", "https://new.test",
+			[]string{"Poll https://test.test.test/v1"},
+			[]string{"Poll https://mytest.test/v1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, err := m.CreateTaskWithOptions("retarget-"+tc.name, "Test "+tc.oldHost, db.TaskCreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+			want := map[int64]string{}
+			summary := map[int64]string{}
+			for state, list := range map[string][]string{"stopped": tc.stale, "open": tc.keep} {
+				for _, text := range list {
+					id, err := task.Store.AddIntent(map[string]any{"summary": text}, 0, nil, "planner")
+					if err != nil {
+						t.Fatal(err)
+					}
+					want[id], summary[id] = state, text
+				}
+			}
+
+			_, stopped, err := s.RetargetTask(ctx, task.ID, tc.oldHost, tc.newURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stopped != len(tc.stale) {
+				t.Errorf("stopped %d intents, want %d", stopped, len(tc.stale))
+			}
+			for id, state := range want {
+				node, err := task.Store.GetNode(id)
+				if err != nil || node == nil {
+					t.Fatalf("intent %d: %v", id, err)
+				}
+				if node.State != state {
+					t.Errorf("intent %q is %s, want %s", summary[id], node.State, state)
+				}
+			}
+		})
+	}
+}

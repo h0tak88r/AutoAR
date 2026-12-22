@@ -127,7 +127,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { appPath } from "@/lib/autoar";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
-import { formatBytes, formatTokens, huntName } from "@/lib/format";
+import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { canOpen, isAdmin } from "@/lib/roles";
@@ -967,8 +967,7 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead>{t("Name")}</TableHead>
-                    {/* Left out on narrower screens, where it pushed the status out of view. */}
-                    <TableHead className="hidden 2xl:table-cell">{t("Description")}</TableHead>
+                    <TableHead>{t("Description")}</TableHead>
                     <TableHead>{t("Goal")}</TableHead>
                     <SortableTaskHead
                       field="status"
@@ -999,7 +998,7 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead className="text-right">{t("Token")}</TableHead>
-                    <TableHead className="right-0 z-10 bg-card sm:sticky text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+                    <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
                       {t("Actions")}
                     </TableHead>
                   </TableRow>
@@ -1239,7 +1238,7 @@ const TaskRow = React.memo(function TaskRow({
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
       </TableCell>
-      <TableCell className="hidden max-w-40 text-muted-foreground 2xl:table-cell">
+      <TableCell className="max-w-40 text-muted-foreground">
         <Link
           href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
           className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1325,7 +1324,7 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="right-0 z-10 bg-card sm:sticky text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
         <div className="flex items-center justify-end gap-0.5">
           <Button
             size="icon"
@@ -1420,7 +1419,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
       <Link
         href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
         className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        title={huntName(task)}
+        title={task.name?.trim() ? task.name : task.description}
       >
         {task.name?.trim() ? task.name : <span className="text-muted-foreground">{t("Unnamed")}</span>}
       </Link>
@@ -1965,13 +1964,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     <TableCell className="max-w-sm">
                       <div className="flex min-w-0 flex-col gap-0.5">
                         <span className="truncate font-medium">
-                          {huntName({
-                            id: archive.task_id,
-                            name: archive.task_name,
-                            description: archive.task_description,
-                          })}
+                          {archive.task_name || archive.task_description || t("Hunt #{id}", { id: archive.task_id })}
                         </span>
-                        <span className="truncate text-muted-foreground text-xs">#{archive.task_id}</span>
+                        <span className="truncate text-muted-foreground text-xs">
+                          #{archive.task_id} · {archive.task_description}
+                        </span>
                       </div>
                     </TableCell>
                     <TableCell>
@@ -2254,6 +2251,7 @@ function DeleteTaskDialog({
     }
   };
 
+  const label = task.name?.trim() ? task.name : task.description;
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
@@ -2265,10 +2263,12 @@ function DeleteTaskDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t("Delete hunt #{id}?", { id: task.id })}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
-            {t(
-              "“{description}” will be permanently deleted together with its execution records and exploration graph.",
-              { description: huntName(task) },
-            )}
+            {label
+              ? t(
+                  "“{description}” will be permanently deleted together with its execution records and exploration graph.",
+                  { description: label.length > 80 ? `${label.slice(0, 80)}…` : label },
+                )
+              : t("This hunt will be permanently deleted together with its execution records and exploration graph.")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <DeleteOptionFields idPrefix={task.id} options={options} onOptionsChange={setOptions} disabled={deleting} />
@@ -2481,7 +2481,7 @@ function SourceTaskPicker({
       items={taskIDs}
       itemToStringValue={(taskID) => {
         const task = tasksByID.get(taskID);
-        return task ? `${task.id} ${huntName(task)} ${task.goal}` : taskID;
+        return task ? `${task.id} ${task.name || task.description} ${task.goal}` : taskID;
       }}
       multiple
       value={value}
@@ -2511,7 +2511,7 @@ function SourceTaskPicker({
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-sm">
-                      #{taskID} · {task ? huntName(task) : t("Unknown hunt")}
+                      #{taskID} · {task?.name || task?.description || t("Unknown hunt")}
                     </p>
                     {task?.goal && <p className="truncate text-muted-foreground text-xs">{task.goal}</p>}
                   </div>
@@ -2807,11 +2807,11 @@ function DraggableCategoryTask({ task, disabled, moving }: { task: Task; disable
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0">
           <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`} className="truncate hover:underline">
-            {huntName(task)}
+            {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
           </Link>
         </ItemTitle>
         <ItemDescription className="line-clamp-1">
-          #{task.id} · {task.goal}
+          #{task.id} · {task.description}
         </ItemDescription>
       </ItemContent>
       <ItemActions>
@@ -2828,7 +2828,9 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
         <GripVerticalIcon className="size-4 text-muted-foreground" />
       </ItemMedia>
       <ItemContent className="min-w-0">
-        <ItemTitle className="w-full min-w-0 truncate">{huntName(task)}</ItemTitle>
+        <ItemTitle className="w-full min-w-0 truncate">
+          {task.name?.trim() || task.description || t("Hunt #{id}", { id: task.id })}
+        </ItemTitle>
         <ItemDescription className="line-clamp-1">#{task.id}</ItemDescription>
       </ItemContent>
     </Item>
@@ -3441,7 +3443,7 @@ function CreateTaskSheet({
               <Label htmlFor="name">{t("Name (optional)")}</Label>
               <Input
                 id="name"
-                placeholder={t("A name you recognize, e.g. Acme shop: access control")}
+                placeholder={t("A recognizable name for the hunt, e.g. Acme website penetration test")}
                 value={name}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />
@@ -3540,7 +3542,7 @@ function CreateTaskSheet({
               />
               <FieldDescription>
                 {t(
-                  'When the hunt is created, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
+                  'On hunt creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
                 )}
               </FieldDescription>
             </Field>
@@ -3751,6 +3753,7 @@ function CreateTaskSheet({
                       <NativeSelectOption value="web_api">{t("Web / API")}</NativeSelectOption>
                       <NativeSelectOption value="auth_access">{t("Auth & Access")}</NativeSelectOption>
                       <NativeSelectOption value="recon_surface">{t("Recon Surface")}</NativeSelectOption>
+                      <NativeSelectOption value="android_apk">{t("Android APK")}</NativeSelectOption>
                     </NativeSelect>
                     <p className="text-muted-foreground text-xs">
                       {t("Risk classes: {classes}", {

@@ -31,7 +31,7 @@ function innerKey(Page, query) {
 
 for (const [name, Page] of Object.entries(pages)) {
   test(`another ${name} is a new page`, () => {
-    assert.equal(innerKey(Page, "id=3"), "3");
-    assert.equal(innerKey(Page, "id=4&tab=x"), "4");
+    assert.notEqual(innerKey(Page, "id=3"), innerKey(Page, "id=4"));
+    assert.equal(innerKey(Page, "id=3"), innerKey(Page, "id=3&tab=x"));
   });
 }

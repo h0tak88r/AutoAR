@@ -108,3 +108,20 @@ test("clear resets history and its pending state, preserving filters and pause",
   assert.equal(s.filters.q, "test");
   assert.equal(s.paused, true);
 });
+
+test("live replay does not duplicate already loaded persisted history", () => {
+  const withHistory = reduce([
+    live(line(20, { db_id: 20 })),
+    { type: "olderLoaded", items: rows(18, 2), hasMore: true },
+  ]);
+  assert.equal(logsPageReducer(withHistory, { type: "lineReceived", line: line(18, { db_id: 18 }) }), withHistory);
+
+  const replayed = logsPageReducer(
+    withHistory,
+    live(line(18, { db_id: 18 }), line(19, { db_id: 19 }), line(21, { db_id: 21 }), line(22, { db_id: 21 })),
+  );
+  assert.deepEqual(
+    replayed.lines.map((entry) => entry.db_id),
+    [18, 19, 20, 21],
+  );
+});

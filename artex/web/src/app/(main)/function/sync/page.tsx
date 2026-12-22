@@ -265,7 +265,7 @@ function SyncWorkbench() {
 
   const runSync = async () => {
     if (selected.size === 0)
-      return toast.error(dimension === "project" ? t("Select at least one project") : t("Select at least one hunt"));
+      return toast.error(dimension === "project" ? t("Select at least one project") : t("Select at least one task"));
     if (chosenTypes.length === 0) return toast.error(t("Select at least one asset type"));
     dispatch({ type: "syncStarted" });
     try {
@@ -361,7 +361,7 @@ function SyncWorkbench() {
         >
           <TabsList>
             <TabsTrigger value="project">{t("By project")}</TabsTrigger>
-            <TabsTrigger value="task">{t("By hunt")}</TabsTrigger>
+            <TabsTrigger value="task">{t("By task")}</TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -396,7 +396,7 @@ function SyncWorkbench() {
             <SearchIcon className="absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               className="pl-8"
-              placeholder={dimension === "project" ? t("Search project names") : t("Search hunt names")}
+              placeholder={dimension === "project" ? t("Search project names") : t("Search task names")}
               value={search}
               onChange={(e) => dispatch({ type: "searchChanged", search: e.target.value })}
               onKeyDown={(e) => {
@@ -428,7 +428,7 @@ function SyncWorkbench() {
                     onCheckedChange={() => dispatch({ type: "allRowsToggled", ids: rows.map(idOf) })}
                   />
                 </TableHead>
-                <TableHead>{dimension === "project" ? t("Project name") : t("Hunt name")}</TableHead>
+                <TableHead>{dimension === "project" ? t("Project name") : t("Task name")}</TableHead>
                 {dimension === "project" ? (
                   <>
                     <TableHead>{t("Tag")}</TableHead>

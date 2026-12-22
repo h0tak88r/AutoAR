@@ -66,33 +66,39 @@ func seedWriteNotifyFrom(ctx context.Context) func() {
 	return nil
 }
 
-// DefaultSeedIntentBudget caps a seed intent when neither task timeout nor
-// worker runTimeout is configured, avoiding open-ended seed loops.
-const DefaultSeedIntentBudget = 180 * time.Second
+// SeedIntentBudgetFloor is the least wall-clock budget a seed intent gets when
+// 20% of the task or run budget is smaller. A seed run is a full agentic loop,
+// and one slow streamed completion can take several minutes; a cap below that
+// turns a normal seed into a task-killing deadline (#1295). The task budget and
+// half the run timeout can still clamp the seed lower.
+const SeedIntentBudgetFloor = 10 * time.Minute
 
-// SeedIntentBudget computes the capped duration (20% of the task budget, or
-// 20% of workerRunTimeout when the task has no overall timeout) for a seed intent.
-// When both taskTimeoutSeconds and workerRunTimeout are 0, it falls back to
-// DefaultSeedIntentBudget.
+// SeedIntentBudget computes the capped duration for a seed intent: 20% of the
+// task budget, or 20% of workerRunTimeout when the task has no overall timeout,
+// but never less than SeedIntentBudgetFloor. The result is never more than half
+// of workerRunTimeout, so a short run is not all seed, and never more than the
+// task budget when one is set. When both taskTimeoutSeconds and
+// workerRunTimeout are 0, it falls back to the floor so an unbounded run never
+// gets a shorter seed cap than a bounded one.
 func SeedIntentBudget(taskTimeoutSeconds int, workerRunTimeout time.Duration) time.Duration {
-	if taskTimeoutSeconds > 0 {
-		capDur := time.Duration(taskTimeoutSeconds) * time.Second / 5
-		if capDur < time.Second {
-			capDur = time.Second
-		}
-		if workerRunTimeout > 0 && workerRunTimeout < capDur {
-			return workerRunTimeout
-		}
-		return capDur
+	capDur := SeedIntentBudgetFloor
+	taskBudget := time.Duration(taskTimeoutSeconds) * time.Second
+	switch {
+	case taskTimeoutSeconds > 0:
+		capDur = taskBudget / 5
+	case workerRunTimeout > 0:
+		capDur = workerRunTimeout / 5
 	}
-	if workerRunTimeout > 0 {
-		capDur := workerRunTimeout / 5
-		if capDur < time.Second {
-			capDur = time.Second
-		}
-		return capDur
+	if capDur < SeedIntentBudgetFloor {
+		capDur = SeedIntentBudgetFloor
 	}
-	return DefaultSeedIntentBudget
+	if workerRunTimeout > 0 && capDur > workerRunTimeout/2 {
+		capDur = workerRunTimeout / 2
+	}
+	if taskTimeoutSeconds > 0 && capDur > taskBudget {
+		capDur = taskBudget
+	}
+	return capDur
 }
 
 // clampMaxDuration folds a task deadline into a run's own wall-clock budget.

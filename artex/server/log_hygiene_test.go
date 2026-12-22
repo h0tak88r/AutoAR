@@ -40,7 +40,7 @@ func (l *lockedBuffer) String() string {
 func captureLogSink(t *testing.T) (sink *logSinkT, passthrough *lockedBuffer) {
 	t.Helper()
 	passthrough = &lockedBuffer{}
-	sink = &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: passthrough}
+	sink = &logSinkT{cap: 3000, out: passthrough}
 	prevSink, prevOut := logSink, log.Writer()
 	logSink = sink
 	log.SetOutput(sink)
@@ -313,7 +313,7 @@ func TestLogsHistoryMasksCredentialsInOldRows(t *testing.T) {
 		t.Errorf("GET /api/logs/history: status=%d, want the old row with its password masked; password present=%v", rec.Code, strings.Contains(body, password))
 	}
 
-	sink := &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: &lockedBuffer{}}
+	sink := &logSinkT{cap: 3000, out: &lockedBuffer{}}
 	ctx := t.Context()
 	sink.SetDB(ctx, m.pg)
 	if got := sinkText(sink); strings.Contains(got, password) || !strings.Contains(got, "http://olduser:xxxxx@old.test:3128") {

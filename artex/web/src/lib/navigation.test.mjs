@@ -1,5 +1,6 @@
 import { findingReturnHref, NAVIGATION_EVENT, readQuery, updateQuery } from "./navigation.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 function browser(href) {
@@ -99,4 +100,15 @@ test("finding return destinations are local and preserve the task context", () =
   assert.equal(findingReturnHref(null), "/function/findings");
   assert.equal(findingReturnHref("7"), "/function/tasks/detail?id=7&tab=findings");
   assert.equal(findingReturnHref("x&tab=report"), "/function/tasks/detail?id=x%26tab%3Dreport&tab=findings");
+});
+
+test("the user navigation uses logical alignment utilities", () => {
+  const navUser = readFileSync(
+    process.env.ARTEX_NAV_USER_SOURCE ?? new URL("../app/(main)/_components/sidebar/nav-user.tsx", import.meta.url),
+    "utf8",
+  );
+  const physicalUtilities = navUser.match(/\b(?:ml|mr)-[^\s"']+|\btext-(?:left|right)\b/g) ?? [];
+  assert.deepEqual(physicalUtilities, []);
+  assert.equal(navUser.match(/\bms-auto\b/g)?.length, 1);
+  assert.equal(navUser.match(/\btext-start\b/g)?.length, 3);
 });

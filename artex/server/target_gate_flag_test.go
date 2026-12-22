@@ -742,7 +742,7 @@ func TestClaimLostEndsGateWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancelCause(intercept.WithTaskContext(context.Background(), task.ID, "work#1", nil))
 	defer cancel(nil)
-	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", intent, token, cancel)
+	stop := startClaimHeartbeat(store, 20*time.Millisecond, "work#1", intent, token, time.Now(), cancel)
 	defer stop()
 
 	scope := task.targetScope(time.Minute)

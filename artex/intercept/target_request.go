@@ -91,10 +91,10 @@ func (s TargetScope) ref() (db.TargetScopeRef, error) {
 	return ref, nil
 }
 
-// turbo returns the live Turbo flag of a task scope, and nil for a scope that
-// has no Turbo mode: a conversation, or a task scope built without the flag.
+// turbo returns the live Turbo flag of a task or conversation scope, and nil
+// when the scope names neither or carries no Turbo getter.
 func (s TargetScope) turbo() func() bool {
-	if s.TaskID == "" {
+	if s.TaskID == "" && s.ConversationID <= 0 {
 		return nil
 	}
 	return s.Turbo

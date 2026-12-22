@@ -55,18 +55,60 @@ func TestPlannerTimeBudgetRenderingAndFocusThreshold(t *testing.T) {
 	}
 }
 
+func TestSeedIntentBudgetCaps(t *testing.T) {
+	cases := []struct {
+		name               string
+		taskTimeoutSeconds int
+		workerRunTimeout   time.Duration
+		want               time.Duration
+	}{
+		{
+			name:             "short_run_capped_at_half",
+			workerRunTimeout: 500 * time.Second,
+			want:             250 * time.Second,
+		},
+		{
+			name:               "task_budget_clamps_floor",
+			taskTimeoutSeconds: 60,
+			want:               60 * time.Second,
+		},
+		{
+			name:               "task_budget_clamps_seed_cap",
+			taskTimeoutSeconds: 300,
+			workerRunTimeout:   3600 * time.Second,
+			want:               300 * time.Second,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SeedIntentBudget(tc.taskTimeoutSeconds, tc.workerRunTimeout); got != tc.want {
+				t.Fatalf("SeedIntentBudget(%d, %v) = %v, want %v", tc.taskTimeoutSeconds, tc.workerRunTimeout, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSeedIntentBudgetAndFirstWriteNotify(t *testing.T) {
-	if got := SeedIntentBudget(1000, 1200*time.Second); got != 200*time.Second {
-		t.Fatalf("SeedIntentBudget(1000, 1200s) = %v, want 200s", got)
+	if got := SeedIntentBudget(1000, 1200*time.Second); got != SeedIntentBudgetFloor {
+		t.Fatalf("SeedIntentBudget(1000, 1200s) = %v, want the floor %v", got, SeedIntentBudgetFloor)
 	}
-	if got := SeedIntentBudget(1000, 60*time.Second); got != 60*time.Second {
-		t.Fatalf("SeedIntentBudget clamped by workerTimeout = %v, want 60s", got)
+	if got := SeedIntentBudget(3600, 1200*time.Second); got != 600*time.Second {
+		t.Fatalf("SeedIntentBudget(3600, 1200s) = %v, want half the run = 600s", got)
 	}
-	if got := SeedIntentBudget(0, 500*time.Second); got != 100*time.Second {
-		t.Fatalf("SeedIntentBudget(0, 500s) = %v, want 100s", got)
+	if got := SeedIntentBudget(1000, 60*time.Second); got != 30*time.Second {
+		t.Fatalf("SeedIntentBudget(1000, 60s) = %v, want half the run = 30s", got)
 	}
-	if got := SeedIntentBudget(0, 0); got != DefaultSeedIntentBudget {
-		t.Fatalf("SeedIntentBudget(0, 0) = %v, want DefaultSeedIntentBudget (%v)", got, DefaultSeedIntentBudget)
+	if got := SeedIntentBudget(0, 500*time.Second); got != 250*time.Second {
+		t.Fatalf("SeedIntentBudget(0, 500s) = %v, want half the run = 250s", got)
+	}
+	if got := SeedIntentBudget(0, 3000*time.Second); got != 600*time.Second {
+		t.Fatalf("SeedIntentBudget(0, 3000s) = %v, want 600s", got)
+	}
+	if got := SeedIntentBudget(0, 6000*time.Second); got != 1200*time.Second {
+		t.Fatalf("SeedIntentBudget(0, 6000s) = %v, want 20%% = 1200s", got)
+	}
+	if got := SeedIntentBudget(0, 0); got != SeedIntentBudgetFloor {
+		t.Fatalf("SeedIntentBudget(0, 0) = %v, want SeedIntentBudgetFloor (%v)", got, SeedIntentBudgetFloor)
 	}
 
 	d := testDB(t)

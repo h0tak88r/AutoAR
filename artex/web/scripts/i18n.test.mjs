@@ -31,13 +31,28 @@ test("TSX checks static templates and nested calls but skips examples, methods a
 const sourceURL = new URL("../src/i18n/index.ts", import.meta.url);
 const require = createRequire(sourceURL);
 const code = ts.transpileModule(readFileSync(sourceURL, "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText;
 
-function load({ saved = null, languages = ["en-US"], language = "en-US", blocked = false, server = false } = {}) {
+async function load({
+  saved = null,
+  languages = ["en-US"],
+  language = "en-US",
+  blocked = false,
+  server = false,
+  offline = false,
+} = {}) {
   const writes = [];
   let reloads = 0;
-  const context = { exports: {}, require };
+  const dictionaries = [];
+  const context = {
+    exports: {},
+    require(path) {
+      dictionaries.push(path);
+      if (offline) throw new Error("Failed to load chunk");
+      return require(path);
+    },
+  };
   if (!server) {
     context.document = { documentElement: { lang: "en" } };
     context.window = {
@@ -60,19 +75,19 @@ function load({ saved = null, languages = ["en-US"], language = "en-US", blocked
       },
     };
   }
-  vm.runInNewContext(code, context, { filename: "i18n/index.js" });
-  return { api: context.exports, document: context.document, writes, reloads: () => reloads };
+  await vm.runInNewContext(`(async () => {${code}\n})()`, context, { filename: "i18n/index.js" });
+  return { api: context.exports, document: context.document, writes, dictionaries, reloads: () => reloads };
 }
 
-test("static export remains English and unknown keys fall back safely", () => {
-  const { api } = load({ server: true });
+test("static export remains English and unknown keys fall back safely", async () => {
+  const { api } = await load({ server: true });
   assert.equal(api.locale, "en");
   assert.equal(api.intlLocale, "en-US");
   assert.equal(api.t("Unknown {value}", { value: 3 }), "Unknown 3");
 });
 
-test("saved Chinese preference wins and sets the document and Intl locale", () => {
-  const { api, document } = load({ saved: "zh-CN", languages: ["tr-TR"] });
+test("saved Chinese preference wins and sets the document and Intl locale", async () => {
+  const { api, document } = await load({ saved: "zh-CN", languages: ["tr-TR"] });
   assert.equal(api.locale, "zh-CN");
   assert.equal(api.intlLocale, "zh-CN");
   assert.equal(document.documentElement.lang, "zh-CN");
@@ -85,17 +100,17 @@ test("saved Chinese preference wins and sets the document and Intl locale", () =
   assert.equal(api.t("{count} hunts", Object.create({ count: 3 })), "{count} 个任务");
 });
 
-test("without a saved choice the pages are in English, whatever the browser language", () => {
-  for (const tag of ["zh-CN", "zh-TW", "pt-BR", "fr-FR", "tr-TR", "vi", "en-GB", "de-DE"]) {
-    assert.equal(load({ languages: [tag], language: tag }).api.locale, "en");
-    assert.equal(load({ saved: "invalid", languages: [tag] }).api.locale, "en");
-    assert.equal(load({ blocked: true, languages: [tag] }).api.locale, "en");
+test("without a saved choice the pages are in English, whatever the browser language", async () => {
+  for (const tag of ["zh-CN", "zh-TW", "pt-BR", "fr-FR", "es-ES", "id-ID", "tr-TR", "vi", "en-GB", "de-DE"]) {
+    assert.equal((await load({ languages: [tag], language: tag })).api.locale, "en");
+    assert.equal((await load({ saved: "invalid", languages: [tag] })).api.locale, "en");
+    assert.equal((await load({ blocked: true, languages: [tag] })).api.locale, "en");
   }
-  assert.equal(load({ saved: "zh-TW", languages: ["zh-CN"] }).api.locale, "zh-TW");
+  assert.equal((await load({ saved: "zh-TW", languages: ["zh-CN"] })).api.locale, "zh-TW");
 });
 
-test("saved Brazilian Portuguese preference wins and sets the document and Intl locale", () => {
-  const { api, document } = load({ saved: "pt-BR", languages: ["tr-TR"] });
+test("saved Brazilian Portuguese preference wins and sets the document and Intl locale", async () => {
+  const { api, document } = await load({ saved: "pt-BR", languages: ["tr-TR"] });
   assert.equal(api.locale, "pt-BR");
   assert.equal(api.intlLocale, "pt-BR");
   assert.equal(document.documentElement.lang, "pt-BR");
@@ -106,8 +121,8 @@ test("saved Brazilian Portuguese preference wins and sets the document and Intl 
   assert.equal(api.t("__proto__"), "__proto__");
 });
 
-test("saved French preference wins and sets the document and Intl locale", () => {
-  const { api, document } = load({ saved: "fr", languages: ["tr-TR"] });
+test("saved French preference wins and sets the document and Intl locale", async () => {
+  const { api, document } = await load({ saved: "fr", languages: ["tr-TR"] });
   assert.equal(api.locale, "fr");
   assert.equal(api.intlLocale, "fr-FR");
   assert.equal(document.documentElement.lang, "fr");
@@ -118,9 +133,21 @@ test("saved French preference wins and sets the document and Intl locale", () =>
   assert.equal(api.t("__proto__"), "__proto__");
 });
 
-test("existing English and Turkish preferences and formatting are preserved", () => {
-  const english = load({ saved: "en", languages: ["zh-CN"] }).api;
-  const turkish = load({ saved: "tr", languages: ["zh-CN"] }).api;
+test("saved Spanish preference wins and sets the document and Intl locale", async () => {
+  const { api, document } = await load({ saved: "es", languages: ["tr-TR"] });
+  assert.equal(api.locale, "es");
+  assert.equal(api.intlLocale, "es-ES");
+  assert.equal(document.documentElement.lang, "es");
+  assert.equal(api.t("Language"), "Idioma");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 tareas");
+  assert.equal(api.t("Hunt #{id}", { id: 7 }), "Tarea #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("existing English and Turkish preferences and formatting are preserved", async () => {
+  const english = (await load({ saved: "en", languages: ["zh-CN"] })).api;
+  const turkish = (await load({ saved: "tr", languages: ["zh-CN"] })).api;
   assert.equal(english.locale, "en");
   assert.equal(english.t("Language"), "Language");
   assert.equal(turkish.locale, "tr");
@@ -128,35 +155,61 @@ test("existing English and Turkish preferences and formatting are preserved", ()
   assert.equal(turkish.t("Language"), "Dil");
 });
 
-test("switching persists the existing storage key and reloads once", () => {
-  const state = load();
+test("switching to Spanish persists the locale and reloads once", async () => {
+  const state = await load();
+  state.api.setLocale("es");
+  assert.deepEqual(state.writes, [["artex.locale", "es"]]);
+  assert.equal(state.reloads(), 1);
+});
+
+test("switching persists the existing storage key and reloads once", async () => {
+  const state = await load();
   state.api.setLocale("en");
   assert.equal(state.reloads(), 0);
   state.api.setLocale("zh-CN");
   assert.deepEqual(state.writes, [["artex.locale", "zh-CN"]]);
   assert.equal(state.reloads(), 1);
-  const blocked = load({ blocked: true });
+  const blocked = await load({ blocked: true });
   assert.doesNotThrow(() => blocked.api.setLocale("zh-CN"));
   assert.equal(blocked.reloads(), 1);
 });
 
-test("switching to Traditional Chinese persists the locale and reloads once", () => {
-  const state = load();
+test("switching to Traditional Chinese persists the locale and reloads once", async () => {
+  const state = await load();
   state.api.setLocale("zh-TW");
   assert.deepEqual(state.writes, [["artex.locale", "zh-TW"]]);
   assert.equal(state.reloads(), 1);
 });
 
-test("switching to Brazilian Portuguese persists the locale and reloads once", () => {
-  const state = load();
+test("switching to Brazilian Portuguese persists the locale and reloads once", async () => {
+  const state = await load();
   state.api.setLocale("pt-BR");
   assert.deepEqual(state.writes, [["artex.locale", "pt-BR"]]);
   assert.equal(state.reloads(), 1);
 });
 
-test("switching to French persists the locale and reloads once", () => {
-  const state = load();
+test("switching to French persists the locale and reloads once", async () => {
+  const state = await load();
   state.api.setLocale("fr");
   assert.deepEqual(state.writes, [["artex.locale", "fr"]]);
   assert.equal(state.reloads(), 1);
+});
+
+test("only the active locale's dictionary is loaded", async () => {
+  assert.deepEqual((await load({ server: true })).dictionaries, []);
+  assert.deepEqual((await load({ saved: "en", languages: ["fr-FR"] })).dictionaries, []);
+  const { LOCALES } = (await load()).api;
+  for (const { code: saved } of LOCALES.filter((l) => l.code !== "en")) {
+    const { api, dictionaries } = await load({ saved });
+    assert.deepEqual(dictionaries, [`./locales/${saved}.json`]);
+    assert.notEqual(api.t("Language"), "Language");
+  }
+});
+
+test("a dictionary that fails to load leaves the UI in English", async () => {
+  const { api, document } = await load({ saved: "fr", offline: true });
+  assert.equal(api.locale, "fr");
+  assert.equal(document.documentElement.lang, "en");
+  assert.equal(api.t("Language"), "Language");
+  assert.equal(api.t("{count} hunts", { count: 3 }), "3 hunts");
 });

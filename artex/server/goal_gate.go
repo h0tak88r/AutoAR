@@ -4,6 +4,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Ambiguity gate (ouroboros take, #99): a task goal must name a concrete target
@@ -31,12 +32,12 @@ func goalGateCheck(goal string) error {
 	if goalTargetlessRE.MatchString(g) {
 		return nil
 	}
-	if len(g) < goalMinLen {
-		return errors.New("The goal is too short: write at least 80 characters. Name the target and what counts as success. For an analysis without a target, add [targetless].")
+	if utf8.RuneCountInString(g) < goalMinLen {
+		return errors.New("goal is too short to carry a testable objective (min 80 chars): name the target and what counts as success; add the literal marker [targetless] only for genuinely target-less analysis tasks")
 	}
 	if goalURLRE.MatchString(g) || goalDomainRE.MatchString(g) ||
 		goalIPv4RE.MatchString(g) || goalLocalhostRE.MatchString(g) || goalPathRE.MatchString(g) {
 		return nil
 	}
-	return errors.New("The goal names no target: add the URL, host, IP address or path to test. For an analysis without a target, add [targetless].")
+	return errors.New("goal names no target: include the URL/host/IP/path under test (or the literal marker [targetless] for target-less analysis tasks) so workers cannot be dispatched against an unrelated asset")
 }

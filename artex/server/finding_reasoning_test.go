@@ -37,6 +37,54 @@ func TestFindingDTOReportState(t *testing.T) {
 	}
 }
 
+func TestFindingDTONameFallback(t *testing.T) {
+	// Legacy standalone DBFinding row with empty name derives from summary.
+	d := findingFromDB(&db.DBFinding{
+		ID:        163,
+		VulnClass: "intent_redirection",
+		Name:      "",
+		Summary:   "Intent redirection in oversecured.ovaa.activities.LoginActivity",
+	}, nil)
+	if d.Name != "Intent redirection in oversecured.ovaa.activities.LoginActivity" {
+		t.Fatalf("findingFromDB Name = %q", d.Name)
+	}
+	raw, _ := json.Marshal(d)
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["name"] != "Intent redirection in oversecured.ovaa.activities.LoginActivity" {
+		t.Fatalf("serialized finding missing derived name: %s", raw)
+	}
+
+	// Legacy exploration node with JSON null name falls back to summary (and title if present).
+	nodeNull := &db.Node{
+		ID:      10,
+		Kind:    db.KindFinding,
+		Payload: json.RawMessage(`{"vulnclass":"intent_redirection","name":null,"severity":"high","summary":"Intent redirection in LoginActivity"}`),
+	}
+	nd := findingDTO(nodeNull)
+	if nd.Name != "Intent redirection in LoginActivity" {
+		t.Fatalf("findingDTO null name = %q", nd.Name)
+	}
+
+	nodeTitle := &db.Node{
+		ID:      11,
+		Kind:    db.KindFinding,
+		Payload: json.RawMessage(`{"vulnclass":"intent_redirection","title":"Custom Finding Title","severity":"high","summary":"Longer summary"}`),
+	}
+	nt := findingDTO(nodeTitle)
+	if nt.Name != "Custom Finding Title" {
+		t.Fatalf("findingDTO title fallback = %q", nt.Name)
+	}
+
+	// Empty name and summary still fall back to vulnclass.
+	vc := findingFromDB(&db.DBFinding{ID: 166, VulnClass: "hardcoded_secret"}, nil)
+	if vc.Name != "hardcoded_secret" {
+		t.Fatalf("vulnclass fallback Name = %q", vc.Name)
+	}
+}
+
 // PG: the detail endpoint returns the stored fields, and the report_finding
 // schema upgrade adds both properties to an existing (customized) row without
 // overwriting it.

@@ -1665,7 +1665,7 @@ func TestLessonExtractionFailureRollsBackStatusAndRetest(t *testing.T) {
 	if _, err := d.StartFindingRetest(ctx, retest.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RecordFindingRetestResult(ctx, conv.ID, "fixed", "patched", "verified 400 on payload"); err != nil {
+	if err := d.RecordFindingRetestResult(ctx, conv.ID, "fixed", "patched", "verified 400 on payload", "benign control request returned 200"); err != nil {
 		t.Fatal(err)
 	}
 

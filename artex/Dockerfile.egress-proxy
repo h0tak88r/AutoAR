@@ -2,18 +2,42 @@
 FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY cmd/artex-egress-proxy/ ./cmd/artex-egress-proxy/
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" \
-    -o /out/artex-egress-proxy ./cmd/artex-egress-proxy
+# Fail closed if BuildKit did not supply the target architecture. An empty
+# TARGETARCH would let Go fall back to the build host architecture, which is
+# how an amd64 binary can end up in a linux/arm64 image (#1458). The
+# go version check then proves the binary really is for TARGETARCH.
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64|arm64) ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+      -ldflags="-s -w" \
+      -o /out/artex-egress-proxy ./cmd/artex-egress-proxy; \
+    go version -m /out/artex-egress-proxy | grep -q "GOARCH=${TARGETARCH}"
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 exec && useradd -u 10001 -g 10001 -d /nonexistent -s /usr/sbin/nologin exec
 COPY --from=build /out/artex-egress-proxy /usr/local/bin/artex-egress-proxy
+# The runtime stage is built for the target platform, so its dpkg
+# architecture is the architecture the entrypoint binary must match. Check
+# the ELF machine field (offset 18, little endian: amd64 is 3e00, arm64 is
+# b700) so a wrong-architecture binary fails the build instead of failing
+# at container start with exec format error (#1458).
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    machine="$(od -An -tx1 -j 18 -N 2 /usr/local/bin/artex-egress-proxy | tr -d '[:space:]')"; \
+    case "${arch}:${machine}" in \
+      amd64:3e00|arm64:b700) ;; \
+      *) echo "artex-egress-proxy architecture mismatch: image is ${arch}, ELF machine is ${machine}" >&2; exit 1 ;; \
+    esac
 USER 10001:10001
 EXPOSE 3128 1080
 ENTRYPOINT ["/usr/local/bin/artex-egress-proxy"]

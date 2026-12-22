@@ -14,10 +14,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 
+	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -98,17 +100,17 @@ func TestCaptureDirectLeg(t *testing.T) {
 	const peer = "172.30.0.7:40000"
 	tr := &Traffic{captureToken: "tok"}
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
-	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" {
-		t.Fatalf("marker from 172.30.0.7: %v task=%q, want its direct leg with no task", got, task)
+	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" || callTok != "" {
+		t.Fatalf("marker from 172.30.0.7: %v task=%q callTok=%q, want its direct leg with no task", got, task, callTok)
 	}
-	if got, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
+	if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
 		t.Fatalf("marker from the mapped form of 172.30.0.7: %v, want its direct leg", got)
 	}
-	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" {
-		t.Fatalf("attributed marker: %v task=%q, want the leg and task 42", got, task)
+	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" || callTok != "" {
+		t.Fatalf("attributed marker: %v task=%q callTok=%q, want the leg and task 42", got, task, callTok)
 	}
-	if got, task := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" {
-		t.Fatalf("invalid task id: %v task=%q, want the leg and no attribution", got, task)
+	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" || callTok != "" {
+		t.Fatalf("invalid task id: %v task=%q callTok=%q, want the leg and no attribution", got, task, callTok)
 	}
 	for _, auth := range []string{
 		"", basic("artex-pace:artex-pace"), basic("artex-capture::tok"), basic("artex-capture:0:tok"),
@@ -118,18 +120,18 @@ func TestCaptureDirectLeg(t *testing.T) {
 		basic("artex-capture:3129"), basic("artex-capture:3129:"), basic("artex-capture:3129:nope"),
 		basic("artex-capture:3129:to"), basic("artex-capture:tok:3129"),
 	} {
-		if got, _ := tr.captureDirectLeg(auth, peer); got != nil {
+		if got, _, _ := tr.captureDirectLeg(auth, peer); got != nil {
 			t.Errorf("%q: direct leg %v, want none", auth, got)
 		}
 	}
 	for _, bad := range []string{"x", "172.30.0.7", "0.0.0.0:40000", "[::]:40000"} {
-		if got, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
+		if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
 			t.Fatalf("peer %q: %v, want none", bad, got)
 		}
 	}
 	// A recording proxy without a token opens no chain, whatever the marker.
 	for _, auth := range []string{basic("artex-capture:3129"), basic("artex-capture:3129:")} {
-		if got, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
+		if got, _, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
 			t.Fatalf("no token, %q: %v, want none", auth, got)
 		}
 	}
@@ -246,7 +248,7 @@ func TestRecordViewsStampsTaskID(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.recordViews(requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}},
-		responseView{status: 200, header: http.Header{}}, nil, "42")
+		responseView{status: 200, header: http.Header{}}, nil, "42", 15)
 	var got string
 	if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges`).Scan(&got); err != nil {
 		t.Fatal(err)
@@ -303,6 +305,45 @@ func TestTaskIDSurvivesConnClose(t *testing.T) {
 	}
 	if got := tr.takeFlowTaskID(f); got != "" {
 		t.Fatalf("second take = %q, want empty", got)
+	}
+}
+
+// The clock of a flow starts after the pacing wait: time a request spent
+// queued by ARTEX itself must not be recorded as a slow target, or a paced run
+// would hand the timing oracle of traffic_blind_diff a delay of its own making.
+func TestFlowDurationExcludesPacingWait(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	// 2 req/s, burst 1, no jitter: the second request to a host waits 500 ms.
+	egress.SetProfile(egress.Profile{Name: "test", RPS: 2, Burst: 1, MaxPerHost: 1, MaxGlobal: 8})
+
+	tr, _ := openTraffic(t)
+	s := tr.proxy.Addons[0].(*sink)
+	cc := &mproxy.ClientConn{Id: uuid.New()}
+	tr.routes.Store(cc.Id, &upstreamRoute{taskID: "42", chained: true}) // a chained connection is paced
+	u, _ := url.Parse("https://paced.example/resource")
+	for i, waited := range []bool{false, true} {
+		f := &mproxy.Flow{
+			Id:          uuid.New(),
+			ConnContext: &mproxy.ConnContext{ClientConn: cc},
+			Request:     &mproxy.Request{Method: http.MethodGet, URL: u, Header: http.Header{}},
+		}
+		before := time.Now()
+		s.Requestheaders(f)
+		spent := time.Since(before)
+		if waited && spent < 300*time.Millisecond {
+			t.Fatalf("request %d was not paced (%v): the test proves nothing", i, spent)
+		}
+		// takeFlowDurationMs gives 0 for a flow with no clock too: check there is one.
+		if _, started := tr.flowStarts.Load(keyOf(f)); !started {
+			t.Fatalf("request %d: no clock was started", i)
+		}
+		if ms := tr.takeFlowDurationMs(f); ms > 200 {
+			t.Fatalf("request %d: duration %d ms after a pacing wait of %v, want the wait left out", i, ms, spent)
+		}
+		if ms := tr.takeFlowDurationMs(f); ms != 0 {
+			t.Fatalf("request %d: second take = %d, want 0", i, ms)
+		}
 	}
 }
 
@@ -363,6 +404,11 @@ func TestFlowTasksReleasedWithoutRecording(t *testing.T) {
 	if _, leaked := tr.flowTasks.Load(keyOf(wsFlow)); leaked {
 		t.Fatal("WebSocketStart leaked flowTasks entry")
 	}
+	// None of the five flows above may keep its clock either.
+	tr.flowStarts.Range(func(k, _ any) bool {
+		t.Errorf("flowStarts kept an entry for flow %v", k)
+		return true
+	})
 	var gotTaskID string
 	if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges WHERE host='example.com'`).Scan(&gotTaskID); err != nil {
 		t.Fatalf("query websocket exchange: %v", err)

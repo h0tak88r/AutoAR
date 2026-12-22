@@ -414,17 +414,69 @@ func TestEgressProxyCaptureUpstreamDownFailsClosed(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("target reached %d time(s) without the recorder", n)
 	}
-	var errs int
+	var captureErrs, targetErrs int
 	for _, e := range auditEntries(t, logFile) {
 		if e.Decision == "allow" {
 			t.Fatalf("allow logged with the recorder down: %+v", e)
 		}
 		if e.Decision == "error" {
-			errs++
+			targetErrs++
+		}
+		if e.Decision == EgressDecisionCaptureError {
+			captureErrs++
 		}
 	}
-	if errs != 2 {
-		t.Fatalf("%d error entries, want 2", errs)
+	if targetErrs != 0 || captureErrs != 2 {
+		t.Fatalf("target errors=%d capture errors=%d, want 0 and 2", targetErrs, captureErrs)
+	}
+}
+
+// A recording proxy that accepts the plain-HTTP connection and closes before
+// response headers is a capture-hop failure, not a target transport failure.
+func TestEgressProxyCapturePlainCloseAfterDialLogsCaptureError(t *testing.T) {
+	pol, logFile := captureTestPolicy(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		_ = conn.Close()
+	}()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer target.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(target.URL, "http://"))
+	leg1 := NewEgressProxy(pol)
+	leg1.Capture = &CaptureChain{Upstream: ln.Addr().String(), DirectPort: DefaultCaptureDirectPort, Token: testCaptureToken}
+	srv := httptest.NewServer(leg1)
+	defer srv.Close()
+	pu, _ := url.Parse(srv.URL)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}}
+	resp, err := client.Get("http://allowed.example:" + port + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("plain HTTP with recorder EOF: %d, want 502", resp.StatusCode)
+	}
+	var captureErrs, targetErrs int
+	for _, e := range auditEntries(t, logFile) {
+		if e.Decision == EgressDecisionCaptureError {
+			captureErrs++
+		}
+		if e.Decision == "error" {
+			targetErrs++
+		}
+	}
+	if captureErrs != 1 || targetErrs != 0 {
+		t.Fatalf("capture errors=%d target errors=%d, want 1 and 0", captureErrs, targetErrs)
 	}
 }
 
@@ -433,8 +485,104 @@ func TestCaptureMarkerPasswordTaskID(t *testing.T) {
 	if got := c.markerPassword(); got != "3129:tok:42" {
 		t.Fatalf("marker password = %q, want 3129:tok:42", got)
 	}
+	const callTok = "0123456789abcdef0123456789abcdef"
+	if got := c.markerPasswordFor(callTok); got != "3129:tok:42:"+callTok {
+		t.Fatalf("marker password with callToken = %q, want 3129:tok:42:%s", got, callTok)
+	}
+	if got := c.markerPasswordFor("not-hex"); got != "3129:tok:42" {
+		t.Fatalf("invalid callToken: marker password = %q, want 3129:tok:42", got)
+	}
 	c.TaskID = "bad/id"
 	if got := c.markerPassword(); got != "3129:tok" {
 		t.Fatalf("invalid task id: marker password = %q, want 3129:tok", got)
+	}
+	if got := c.markerPasswordFor(callTok); got != "3129:tok" {
+		t.Fatalf("invalid task id with callToken: marker password = %q, want 3129:tok", got)
+	}
+}
+
+func TestEgressProxyForwardsCallTokenAndStripsProxyAuth(t *testing.T) {
+	pol, _ := captureTestPolicy(t)
+	serve := func(h http.Handler) net.Listener {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return ln
+	}
+	direct := NewEgressProxy(pol)
+	direct.LogPrefix = "capture-"
+	directLn := serve(direct)
+	_, directPortStr, _ := net.SplitHostPort(directLn.Addr().String())
+	directPort, _ := strconv.Atoi(directPortStr)
+
+	rec := &fakeRecorder{t: t, direct: directLn.Addr().String()}
+	recLn := serve(rec)
+
+	leg1 := NewEgressProxy(pol)
+	leg1.Capture = &CaptureChain{Upstream: recLn.Addr().String(), DirectPort: directPort, Token: testCaptureToken, TaskID: "42"}
+	leg1Ln := serve(leg1)
+
+	var targetSawProxyAuth atomic.Bool
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != "" {
+			targetSawProxyAuth.Store(true)
+		}
+		_, _ = io.WriteString(w, "ok-plain")
+	}))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != "" {
+			targetSawProxyAuth.Store(true)
+		}
+		_, _ = io.WriteString(w, "ok-tls")
+	}))
+	defer secure.Close()
+	_, plainPort, _ := net.SplitHostPort(strings.TrimPrefix(plain.URL, "http://"))
+	_, securePort, _ := net.SplitHostPort(strings.TrimPrefix(secure.URL, "https://"))
+
+	const callTok = "abcdef0123456789abcdef0123456789"
+	pu, _ := url.Parse("http://" + CallTokenUser + ":" + callTok + "@" + leg1Ln.Addr().String())
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:             http.ProxyURL(pu),
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+			DisableKeepAlives: true,
+		},
+		Timeout: 10 * time.Second,
+	}
+
+	resp, err := client.Get("http://allowed.example:" + plainPort + "/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("plain status = %d", resp.StatusCode)
+	}
+	resp, err = client.Get("https://allowed.example:" + securePort + "/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("https status = %d", resp.StatusCode)
+	}
+	if targetSawProxyAuth.Load() {
+		t.Fatal("target received Proxy-Authorization header")
+	}
+
+	seen, auth := rec.requests()
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser+":"+strconv.Itoa(directPort)+":"+testCaptureToken+":42:"+callTok))
+	if len(seen) < 2 {
+		t.Fatalf("recording proxy saw %d requests, want at least 2", len(seen))
+	}
+	for i, s := range seen {
+		if auth[i] != wantAuth {
+			t.Fatalf("request %q carried Proxy-Authorization %q, want %q", s, auth[i], wantAuth)
+		}
 	}
 }

@@ -166,3 +166,43 @@ func TestReportFindingFingerprintDedupWithoutTriageClientAndComplementsTriage(t 
 		t.Fatalf("expected 4 findings after false_positive re-discovery, got %d", got)
 	}
 }
+
+func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Name:      "Admin SQLi",
+		Summary:   "GET https://[2001:db8::1]/admin?user=a is injectable",
+	}
+	sameUpper := db.RecordFindingInput{
+		VulnClass: "sqli",
+		Name:      "Re-verified admin SQLi",
+		Summary:   "Confirmed at [see https://[2001:DB8::1]/admin/?user=b]",
+	}
+	fp1 := FindingFingerprint(base)
+	fp2 := FindingFingerprint(sameUpper)
+	if fp1 == "" || fp1 != fp2 {
+		t.Fatalf("bracketed IPv6 URLs must yield identical non-empty fingerprint: fp1=%q fp2=%q", fp1, fp2)
+	}
+
+	if got := canonicalFindingAssetKey(nil, "[see https://host.example/x]"); got != "host:host.example" {
+		t.Fatalf("prose brackets must not swallow trailing ']': got %q", got)
+	}
+	if got := canonicalFindingAssetKey(nil, "[see https://[2001:db8::1]/x]"); got != "host:[2001:db8::1]" {
+		t.Fatalf("prose brackets around IPv6 URL must preserve IPv6 host: got %q", got)
+	}
+	if got := canonicalFindingAssetKey(nil, "http://[::1]:8080/api"); got != "host:[::1]:8080" {
+		t.Fatalf("IPv6 URL with port must preserve host and port: got %q", got)
+	}
+	if got := canonicalFindingAssetKey(nil, "https://[::ffff:192.0.2.1]/login"); got != "host:[::ffff:192.0.2.1]" {
+		t.Fatalf("IPv4-mapped IPv6 URL must parse host: got %q", got)
+	}
+	if got := canonicalFindingEndpointKey("GET https://[2001:db8::1]/admin?user=a"); got == "" {
+		t.Fatal("endpoint key must be extracted from bracketed IPv6 URL")
+	}
+	if got := canonicalFindingAssetKey(nil, "https://[fe80::1%25eth0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
+		t.Fatalf("IPv6 zone-ID URL must preserve host and port: got %q", got)
+	}
+	if got := canonicalFindingAssetKey(nil, "https://[fe80::1%25%65th0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
+		t.Fatalf("percent-encoded IPv6 zone-ID URL must preserve host and port: got %q", got)
+	}
+}

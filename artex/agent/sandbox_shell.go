@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -139,6 +140,10 @@ func sandboxShellContext(ctx context.Context) (SandboxRunInfo, string, error) {
 	return info, sandboxShellSocket(info.TaskID), nil
 }
 
+// One tool call can span several worker responses. Keep the warning local
+// to this call and separate from both the pane and untrusted stderr text.
+type shellDegradedKey struct{}
+
 func sandboxShellExec(ctx context.Context, argv []string, tc *actool.ToolContext, timeoutMS int) (sandbox.ExecResponse, error) {
 	workDir := ""
 	var env []string
@@ -149,7 +154,13 @@ func sandboxShellExec(ctx context.Context, argv []string, tc *actool.ToolContext
 	if timeoutMS <= 0 {
 		timeoutMS = 10000
 	}
-	return ExecInSandbox(ctx, argv, workDir, timeoutMS, env)
+	resp, err := ExecInSandbox(ctx, argv, workDir, timeoutMS, env)
+	if err == nil && strings.Contains(resp.Stderr, landlock.DegradedNotice) {
+		if flag, ok := ctx.Value(shellDegradedKey{}).(*atomic.Bool); ok {
+			flag.Store(true)
+		}
+	}
+	return resp, err
 }
 
 func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
@@ -160,11 +171,16 @@ func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, r
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
-		Run: run,
+		Run: func(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+			return run(context.WithValue(ctx, shellDegradedKey{}, new(atomic.Bool)), input, tc)
+		},
 	})
 }
 
-func sandboxShellJSON(v any) (actool.Result, error) {
+func sandboxShellJSON(ctx context.Context, v map[string]any) (actool.Result, error) {
+	if flag, ok := ctx.Value(shellDegradedKey{}).(*atomic.Bool); ok && flag.Load() {
+		v["landlock_warning"] = "Worker reported that Landlock was not applied. Filesystem confinement may be unavailable."
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return actool.Errorf("marshal: " + err.Error()), nil
@@ -474,7 +490,7 @@ func newSandboxShellOpen() actool.CoreTool {
 					res["exit_code"] = *ec
 				}
 			}
-			return sandboxShellJSON(res)
+			return sandboxShellJSON(ctx, res)
 		}
 		quietMS := clampInt(a.QuietMs, sandboxShellDefQuietMS, 250, sandboxShellMaxQuietMS)
 		waitCapMS := clampInt(a.StartupGraceMs, sandboxShellDefTimeoutMS, 500, sandboxShellMaxTimeoutMS)
@@ -496,7 +512,7 @@ func newSandboxShellOpen() actool.CoreTool {
 				res["exit_code"] = *ec
 			}
 		}
-		return sandboxShellJSON(res)
+		return sandboxShellJSON(ctx, res)
 	})
 }
 
@@ -615,7 +631,7 @@ func newSandboxShellSend() actool.CoreTool {
 
 		wait := a.Wait == nil || *a.Wait
 		if !wait {
-			return sandboxShellJSON(map[string]any{"session_id": a.SessionID, "sent": true, "running": true})
+			return sandboxShellJSON(ctx, map[string]any{"session_id": a.SessionID, "sent": true, "running": true})
 		}
 		quietMS := clampInt(a.QuietMs, sandboxShellDefQuietMS, 250, sandboxShellMaxQuietMS)
 		timeoutMS := clampInt(a.TimeoutMs, sandboxShellDefTimeoutMS, 500, sandboxShellMaxTimeoutMS)
@@ -633,7 +649,7 @@ func newSandboxShellSend() actool.CoreTool {
 		if exitC != nil {
 			res["exit_code"] = *exitC
 		}
-		return sandboxShellJSON(res)
+		return sandboxShellJSON(ctx, res)
 	})
 }
 
@@ -685,7 +701,7 @@ func newSandboxShellRead() actool.CoreTool {
 		if ec != nil {
 			res["exit_code"] = *ec
 		}
-		return sandboxShellJSON(res)
+		return sandboxShellJSON(ctx, res)
 	})
 }
 
@@ -719,7 +735,7 @@ func newSandboxShellClose() actool.CoreTool {
 		if resp.ExitCode != 0 {
 			return actool.Errorf("session not found: " + a.SessionID), nil
 		}
-		return sandboxShellJSON(map[string]any{"session_id": a.SessionID, "closed": true})
+		return sandboxShellJSON(ctx, map[string]any{"session_id": a.SessionID, "closed": true})
 	})
 }
 
@@ -737,6 +753,6 @@ func newSandboxShellList() actool.CoreTool {
 		if sessions == nil {
 			sessions = []sandboxTmuxSession{}
 		}
-		return sandboxShellJSON(map[string]any{"sessions": sessions})
+		return sandboxShellJSON(ctx, map[string]any{"sessions": sessions})
 	})
 }

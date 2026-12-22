@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -282,5 +283,15 @@ func TestGhidraJob_WaitsServerSideUntilDone(t *testing.T) {
 	}
 	if !strings.Contains(res0.Flatten(), `"status":"queued"`) || polls.Load() != 1 {
 		t.Fatalf("expected 1 instant queued poll, got polls=%d body=%s", polls.Load(), res0.Flatten())
+	}
+}
+
+func TestClipToolJSONRespectsUTF8RuneBoundary(t *testing.T) {
+	out := clipToolJSON(json.RawMessage(strings.Repeat("a", ghidraMaxToolBytes-1) + "€tail"))
+	if !utf8.ValidString(out) {
+		t.Fatalf("clipToolJSON produced invalid UTF-8")
+	}
+	if !strings.HasPrefix(out, strings.Repeat("a", ghidraMaxToolBytes-1)+"\n") {
+		t.Fatalf("expected cut cleanly before multi-byte rune, got %q", out[ghidraMaxToolBytes-5:ghidraMaxToolBytes+15])
 	}
 }

@@ -81,6 +81,27 @@ func ValidateTaskID(id string) error {
 	return nil
 }
 
+func isValidHexToken(s string) bool {
+	if len(s) < 16 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateExecID verifies an exec_id token is 16 to 64 lowercase hex characters.
+func ValidateExecID(id string) error {
+	if !isValidHexToken(id) {
+		return fmt.Errorf("%w: exec_id must be 16 to 64 lowercase hex characters", ErrBadRequest)
+	}
+	return nil
+}
+
 // IsForbiddenEnvName reports whether name matches any forbidden secret/cloud/DB pattern
 // pinned in CONTRACT.md §3: ARTEX_*, *_KEY, *_TOKEN, *_PASSWORD, *_SECRET, PG*, AWS_*, GCP_*, AZURE_*.
 func IsForbiddenEnvName(name string) bool {
@@ -165,6 +186,11 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if len(req.Argv) == 0 || strings.TrimSpace(req.Argv[0]) == "" {
 		return fmt.Errorf("%w: argv must be non-empty", ErrBadRequest)
 	}
+	if req.ExecID != "" {
+		if err := ValidateExecID(req.ExecID); err != nil {
+			return err
+		}
+	}
 	for i, arg := range req.Argv {
 		if strings.ContainsRune(arg, 0) {
 			return fmt.Errorf("%w: argv[%d] contains NUL byte", ErrBadRequest, i)
@@ -185,6 +211,25 @@ func ValidateExecRequest(req *ExecRequest) error {
 		}
 		req.Workdir = clean
 	}
+	if len(req.PathGrants) > MaxPathGrants {
+		return fmt.Errorf("%w: more than %d path grants", ErrBadRequest, MaxPathGrants)
+	}
+	seenGrant := map[string]bool{}
+	kept := req.PathGrants[:0:0]
+	for _, g := range req.PathGrants {
+		rule, err := g.LandlockRule()
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrBadRequest, err)
+		}
+		g.Path = rule.Path
+		key := g.Path + "\x00" + g.Access
+		if seenGrant[key] {
+			continue
+		}
+		seenGrant[key] = true
+		kept = append(kept, g)
+	}
+	req.PathGrants = kept
 	if len(req.ScopeDomains) > MaxScopeEntries || len(req.ScopeCIDRs) > MaxScopeEntries {
 		return fmt.Errorf("%w: more than %d scope entries", ErrBadRequest, MaxScopeEntries)
 	}
@@ -320,6 +365,9 @@ func validateCapture(c *ExecCapture) error {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
 	}) {
 		return fmt.Errorf("%w: capture token is empty or not 1 to %d characters of [A-Za-z0-9_-]", ErrBadRequest, MaxCaptureTokenBytes)
+	}
+	if c.CallToken != "" && !isValidHexToken(c.CallToken) {
+		return fmt.Errorf("%w: capture call_token must be 16 to 64 lowercase hex characters", ErrBadRequest)
 	}
 	if len(c.CACertPEM) > MaxCaptureCAPEMBytes {
 		return fmt.Errorf("%w: capture CA exceeds %d bytes", ErrBadRequest, MaxCaptureCAPEMBytes)

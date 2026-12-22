@@ -176,3 +176,70 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 		}
 	})
 }
+
+func TestWebFetchRecordingProxyAttributesTaskID(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "hello "+r.URL.Path)
+	}))
+	defer target.Close()
+
+	tr := registerRealRecordingProxy(t)
+	waitExchange := func(t *testing.T, wantURL, wantTask string) string {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var id, gotTask string
+			if err := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url=?`, wantURL).Scan(&id, &gotTask); err == nil {
+				if gotTask != wantTask {
+					t.Fatalf("exchange %s for %s has task_id=%q, want %q", id, wantURL, gotTask, wantTask)
+				}
+				return id
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for exchange %s", wantURL)
+		return ""
+	}
+
+	t.Run("sandbox_required_pin_upstream", func(t *testing.T) {
+		SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+		t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+		ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 42})
+		ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
+			TaskID:     "42",
+			ScopeCIDRs: []string{"127.0.0.1/32"},
+		})
+		wf := NewWebFetchTool(ctx, tr.ProxyAddr(), tr.CACertPath())
+		urlStr := target.URL + "/sandbox-wf"
+		res, err := wf.Call(ctx, []byte(`{"url":"`+urlStr+`"}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("WebFetch sandbox call failed: err=%v isErr=%v out=%q", err, res.IsError, res.Flatten())
+		}
+		id := waitExchange(t, urlStr, "42")
+		if ok, err := tr.ExchangeExistsForTask(context.Background(), 42, id); err != nil || !ok {
+			t.Fatalf("ExchangeExistsForTask(42, %s) = (%v, %v), want true", id, ok, err)
+		}
+		if ok, err := tr.ExchangeExistsForTask(context.Background(), 99, id); err != nil || ok {
+			t.Fatalf("ExchangeExistsForTask(99, %s) = (%v, %v), want false", id, ok, err)
+		}
+	})
+
+	t.Run("local_nonsandbox_task_proxy_url", func(t *testing.T) {
+		SetSandboxExecutor(nil)
+		ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 55})
+		wf := NewWebFetchTool(ctx, tr.ProxyAddr(), tr.CACertPath())
+		urlStr := target.URL + "/local-wf"
+		res, err := wf.Call(ctx, []byte(`{"url":"`+urlStr+`"}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("WebFetch local call failed: err=%v isErr=%v out=%q", err, res.IsError, res.Flatten())
+		}
+		id := waitExchange(t, urlStr, "55")
+		if ok, err := tr.ExchangeExistsForTask(context.Background(), 55, id); err != nil || !ok {
+			t.Fatalf("ExchangeExistsForTask(55, %s) = (%v, %v), want true", id, ok, err)
+		}
+		if ok, err := tr.ExchangeExistsForTask(context.Background(), 99, id); err != nil || ok {
+			t.Fatalf("ExchangeExistsForTask(99, %s) = (%v, %v), want false", id, ok, err)
+		}
+	})
+}

@@ -194,17 +194,23 @@ type majorFakeProvider struct {
 	err          error
 }
 
-func (p majorFakeProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	p.state.record("compress")
+func (p majorFakeProvider) Complete(_ context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.state.mu.Lock()
+	defer p.state.mu.Unlock()
+	p.state.events = append(p.state.events, "compress")
 	p.state.calls++
+	err := p.err
 	if p.state.calls == p.state.failCall {
-		p.err = errors.New("provider: status 429")
+		err = errors.New("provider: status 429")
 	}
+	// Run the test callback under the same lock so callbacks that inspect
+	// state.calls stay race-free when a batch prepares blocks concurrently.
+	// The deferred unlock releases the lock even if a callback calls t.Fatal.
 	if p.state.onComplete != nil {
 		p.state.onComplete()
 	}
-	if p.err != nil {
-		return llm.Message{}, "", llm.Usage{}, p.err
+	if err != nil {
+		return llm.Message{}, "", llm.Usage{}, err
 	}
 	msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("Consolidated summary (#10,#11).")}}
 	return msg, "end_turn", llm.Usage{}, nil
@@ -540,15 +546,17 @@ func TestMajorCompactionRevivalDuringBatch(t *testing.T) {
 	}
 
 	state.calls = 0
+	var setOpenErr error
 	state.onComplete = func() {
 		if state.calls == 2 {
-			if err := s.SetNodeState(ids[0], "open"); err != nil {
-				t.Fatal(err)
-			}
+			setOpenErr = s.SetNodeState(ids[0], "open")
 		}
 	}
 	if c.major(t.Context(), s) || state.calls != 2 {
 		t.Fatalf("expected stale batch to be rejected after two calls, got %d", state.calls)
+	}
+	if setOpenErr != nil {
+		t.Fatal(setOpenErr)
 	}
 	covered, err := s.CoveredMembers()
 	if err != nil || !maps.Equal(covered, before) {
@@ -567,14 +575,16 @@ func TestMajorCompactionChangedWhilePreparing(t *testing.T) {
 	s := guardTaskStore(t)
 	ids := addColdChain(t, s, 2, 1)
 	advanceColdRounds(t, s, 7)
+	var updateErr error
 	state := &majorFakeState{onComplete: func() {
-		if err := s.UpdateNodePayload(ids[1], json.RawMessage(`{"summary":"updated"}`)); err != nil {
-			t.Fatal(err)
-		}
+		updateErr = s.UpdateNodePayload(ids[1], json.RawMessage(`{"summary":"updated"}`))
 	}}
 	c := NewCompactor(majorFakeProvider{state: state}, "test")
 	if c.major(t.Context(), s) {
 		t.Fatal("committed a stale summary")
+	}
+	if updateErr != nil {
+		t.Fatal(updateErr)
 	}
 	if covered, err := s.CoveredMembers(); err != nil || len(covered) != 0 {
 		t.Fatalf("unexpected stale coverage: %v, %v", covered, err)

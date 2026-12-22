@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -22,6 +23,7 @@ import (
 type EvidenceExchange struct {
 	ID, URL, Method, ContentType string
 	TS                           int64
+	DurationMs                   int64
 	Status                       int
 	ReqHead, RespHead            string
 	ReqLen, RespLen              int64
@@ -37,6 +39,28 @@ func (t *Traffic) ExchangeExists(ctx context.Context, id string) (bool, error) {
 	}
 	var one int
 	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=?`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ExchangeExistsForTask reports whether id is a complete exchange in this
+// capture store owned by taskID. Zero or negative taskIDs fail closed, unowned
+// exchanges (empty or zero task_id) are rejected, and partial/incomplete wire
+// exchanges are retained for inspection but do not satisfy coverage proof.
+func (t *Traffic) ExchangeExistsForTask(ctx context.Context, taskID int64, id string) (bool, error) {
+	if t == nil || t.db == nil {
+		return false, errors.New("traffic recording store unavailable")
+	}
+	if taskID <= 0 {
+		return false, nil
+	}
+	var one int
+	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=? AND task_id=? AND incomplete=0`, id, strconv.FormatInt(taskID, 10)).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -66,8 +90,8 @@ func (t *Traffic) ReadEvidence(ctx context.Context, ids []string, consume func(E
 func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) error {
 	e := EvidenceExchange{ID: id}
 	var legacy string
-	if err := t.db.QueryRow(`SELECT ts,url,method,status,content_type,req_len,resp_len,path FROM exchanges WHERE id=?`, id).
-		Scan(&e.TS, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &legacy); err != nil {
+	if err := t.db.QueryRow(`SELECT ts,COALESCE(duration_ms,0),url,method,status,content_type,req_len,resp_len,path FROM exchanges WHERE id=?`, id).
+		Scan(&e.TS, &e.DurationMs, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &legacy); err != nil {
 		return err
 	}
 	var req, resp []byte

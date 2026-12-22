@@ -65,7 +65,7 @@ func (s *ExplorationStore) CountReadyIntents() (int, error) {
 }
 
 // HasRunnableOrRunningIntent reports whether workers can make progress now.
-// HasActiveIntent also includes delayed work and is used when deciding completion.
+// HasActiveIntent also includes delayed and paused work and is used when deciding completion.
 func (s *ExplorationStore) HasRunnableOrRunningIntent() (bool, error) {
 	var exists bool
 	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes

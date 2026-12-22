@@ -683,21 +683,15 @@ export function SessionsTab({
 
   // Load one older page (scroll-up) for a session, preserving scroll position.
   const loadEarlier = React.useCallback(
-    (key: string, viewport: () => HTMLElement | null) => {
+    (key: string, restoreAfterPrepend: () => void) => {
       const st = store[key];
       if (!st || st.loadingMore || !st.hasMore || !st.earliestSeq) return;
-      const vp = viewport();
-      const prevH = vp?.scrollHeight ?? 0;
-      const prevTop = vp?.scrollTop ?? 0;
       dispatch({ type: "sessionOlderLoadStarted", key });
       api
         .activityHistory(taskId, key, st.earliestSeq, PAGE)
         .then((r) => {
           dispatch({ type: "sessionOlderLoaded", key, items: r.items, hasMore: r.hasMore });
-          requestAnimationFrame(() => {
-            const v = viewport();
-            if (v) v.scrollTop = prevTop + (v.scrollHeight - prevH);
-          });
+          requestAnimationFrame(restoreAfterPrepend);
         })
         .catch(() => {
           dispatch({ type: "sessionOlderLoadFailed", key });
@@ -1011,10 +1005,7 @@ export function SessionsTab({
   const waitingForWorkerDir = workerSessions.some(
     (s) => !s.inherited && (s.status === "running" || s.status === "paused") && !workerDirs.has(`i${s.intent_id}`),
   );
-  // The folder of a new task comes with its first worker.
-  const hasWorker = workerSessions.some((s) => !s.inherited && s.status !== "pending");
   React.useEffect(() => {
-    if (!hasWorker) return;
     let alive = true;
     const load = () =>
       api
@@ -1032,7 +1023,7 @@ export function SessionsTab({
       alive = false;
       stopPolling?.();
     };
-  }, [taskId, hasWorker, waitingForWorkerDir]);
+  }, [taskId, waitingForWorkerDir]);
   const workerFilesHref = (s: Session) =>
     s.role === "worker" && !s.inherited && workerDirs.has(`i${s.intent_id}`)
       ? `/function/workspace?path=${encodeURIComponent(`tasks/${taskId}/i${s.intent_id}`)}`
@@ -1332,11 +1323,11 @@ export function SessionsTab({
     [approvalFocus.state, focusHistory.ready],
   );
   const handleTranscriptScroll = React.useCallback(
-    (vp: HTMLElement) => {
+    (vp: HTMLElement, restoreAfterPrepend: () => void) => {
       if (approvalFocus.state && !focusHistory.ready) return;
-      if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, viewport); // near top → older page
+      if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, restoreAfterPrepend); // near top → older page
     },
-    [approvalFocus.state, focusHistory.ready, loadEarlier, viewport],
+    [approvalFocus.state, focusHistory.ready, loadEarlier],
   );
   const { showScrollToBottom, scrollToBottom, resetToBottom, syncBottom } = useStickyBottomScroll({
     getViewport: viewport,

@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
-export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
+export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
   id: string;
@@ -356,10 +356,12 @@ export type FrontierCellState = "untested" | "running" | "verified_clean" | "vul
 export interface FrontierKey {
   surface: string;
   risk_area: string;
+  vector?: string;
   actor?: string;
 }
 
 export interface FrontierCell extends FrontierKey {
+  requires_device?: boolean;
   state: FrontierCellState | string;
   asset_id?: number;
   intent_id?: number;
@@ -375,6 +377,8 @@ export interface CoverageFrontierReport {
   coverage_risk_classes: string[];
   counts_by_state: Record<string, number>;
   open_count: number;
+  static_open_count?: number;
+  device_open_count?: number;
   total_count: number;
   capped?: boolean;
   top_uncovered: FrontierCell[];
@@ -420,7 +424,7 @@ export interface TaskScopeRow {
   domain?: string;
   net?: string;
   value?: string;
-  source: "auto" | "agent" | "manual";
+  source: "auto" | "agent" | "manual" | "turbo";
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
@@ -813,7 +817,6 @@ export interface ActiveFindingRetest {
   finding_id: string;
   conversation_id: number;
   status: "pending" | "running";
-  waits_for?: string[]; // hosts and tools it asks a person to approve
 }
 
 export interface FindingRetest {
@@ -829,7 +832,6 @@ export interface FindingRetest {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
-  waits_for?: string[]; // hosts and tools it asks a person to approve, while it runs
 }
 
 export interface Conversation {
@@ -840,6 +842,8 @@ export interface Conversation {
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;
+  target_gate?: boolean;
+  turbo?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1131,7 +1135,10 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
-  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, off by default; does not affect manual binding
+  // PUT response only, when traffic_capture was sent: whether the browser MCP row took the change
+  // ("skipped": there is no browser row). The flag is saved either way.
+  browser_sync?: "ok" | "failed" | "skipped";
+  agent_traffic_binding: boolean; // agents auto-bind traffic evidence, on by default; does not affect manual binding
   llm_record: boolean; // LLM recording switch (off by default); when off no LLM calls are recorded
   // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
@@ -1282,6 +1289,11 @@ export type LLMPolicyInput = Pick<
   LLMProfile,
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
+
+export interface LLMModelLimits {
+  context_window?: number;
+  max_output_tokens?: number;
+}
 
 export interface LLMProfile {
   id: string;
@@ -2045,6 +2057,8 @@ export interface SharedBrowserTab {
 export interface SharedBrowserStatus {
   enabled: boolean;
   running: boolean;
+  // True when the shared browser runs headed (ARTEX_BROWSER_HEADED plus DISPLAY).
+  headed: boolean;
   error?: string;
   tabs: SharedBrowserTab[];
   viewed: string;

@@ -194,6 +194,9 @@ func TestWorkerPolicyWith(t *testing.T) {
 		var matches []Access
 		for _, rule := range p.Rules {
 			if rule.Path == path {
+				if !rule.directoryOnly {
+					t.Errorf("merged grant for %s lost its directory constraint", path)
+				}
 				matches = append(matches, rule.Access)
 			}
 		}
@@ -203,5 +206,13 @@ func TestWorkerPolicyWith(t *testing.T) {
 	}
 	if _, err := WorkerPolicyWith([]Rule{{Path: "/data/x", Access: Read}}); err == nil {
 		t.Fatal("WorkerPolicyWith accepted a refused path")
+	}
+	for i := range p.Rules {
+		if p.Rules[i].Path == "/srv/datasets" {
+			p.Rules[i].Path = "/data/x"
+		}
+	}
+	if err := p.Validate(); err == nil {
+		t.Fatal("policy validation accepted a grant changed to a protected path")
 	}
 }

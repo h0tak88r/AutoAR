@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Activity timestamps deliberately do not participate: an empty model response
@@ -166,6 +168,67 @@ func (s *ExplorationStore) PlanningAllowed(ctx context.Context, now time.Time) (
 	return p.NextCheck != nil && !now.Before(*p.NextCheck), nil
 }
 
+var (
+	waitQuotedPlatformVoiceMarkers = []string{
+		"(quoted text) blocked by hook -",
+		"(quoted text) blocked by platform notice -",
+		"(quoted text) artex platform control -",
+		"(quoted text) budget reached -",
+		"(quoted text) egress proxy -",
+		"(quoted text) resource exhaustion -",
+		"(quoted text) scope guard -",
+	}
+	waitPlannerControlDirectiveRe = regexp.MustCompile(`(?i)\b(?:kill_work|report_planning_wait|running_intents|steer_work|add_intent)\b`)
+)
+
+func normalizeWaitMarkerText(s string) string {
+	runes := []rune(s)
+	isWord := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r)
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i, r := range runes {
+		if unicode.Is(unicode.Cf, r) || (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef) || r == 0x034f || r == 0x180e {
+			continue
+		}
+		if r == '*' || r == '`' || r == '~' {
+			continue
+		}
+		if r == '_' {
+			prevWord := i > 0 && isWord(runes[i-1])
+			nextWord := i+1 < len(runes) && isWord(runes[i+1])
+			if !prevWord || !nextWord {
+				continue
+			}
+		}
+		if unicode.Is(unicode.Zs, r) {
+			sb.WriteByte(' ')
+			continue
+		}
+		sb.WriteRune(unicode.ToLower(r))
+	}
+	return sb.String()
+}
+
+func factContainsDisallowedWaitMarker(fields ...string) bool {
+	for _, f := range fields {
+		if strings.TrimSpace(f) == "" {
+			continue
+		}
+		norm := normalizeWaitMarkerText(f)
+		for _, marker := range waitQuotedPlatformVoiceMarkers {
+			if strings.Contains(norm, marker) {
+				return true
+			}
+		}
+		if waitPlannerControlDirectiveRe.MatchString(norm) {
+			return true
+		}
+	}
+	return false
+}
+
 // A wait declaration must cite real, same-task prerequisites. Prose alone never
 // constitutes a wait, and exhausted work is not a prerequisite or completion.
 // This checks the existence of the blocker; its relevance is still a planning
@@ -193,6 +256,12 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			Outcome       string          `json:"outcome"`
 			Revisit       string          `json:"revisit_condition"`
 			Evidence      string          `json:"evidence"`
+			Source        string          `json:"source"`
+			Provenance    string          `json:"provenance"`
+			Summary       string          `json:"summary"`
+			Detail        string          `json:"detail"`
+			Checkpoint    string          `json:"checkpoint"`
+			TestDimension string          `json:"test_dimension"`
 		}
 		if err = json.Unmarshal(raw, &p); err != nil {
 			return time.Time{}, fmt.Errorf("invalid prerequisite metadata for %d", id)
@@ -214,6 +283,14 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			if d := time.Unix(sec, 0); d.Before(next) {
 				next = d
 			}
+		case kind == KindFact && strings.EqualFold(strings.TrimSpace(p.Source), "target_response"):
+			// What the target says does not suspend the task any more than
+			// it proves a goal: the target could have planted it.
+			return time.Time{}, fmt.Errorf("fact %d has source \"target_response\": its content comes from the target, which could have planted it, so it cannot justify waiting. Dispatch other authorized work, schedule the retry as an intent with not_before, or ask the operator", id)
+		case kind == KindFact && strings.EqualFold(strings.TrimSpace(p.Provenance), "unverified"):
+			return time.Time{}, fmt.Errorf("fact %d has provenance \"unverified\": an unverified fact cannot justify waiting. Dispatch other authorized work, corroborate the blocker from recorded tool output or operator input, or ask the operator", id)
+		case kind == KindFact && factContainsDisallowedWaitMarker(p.Summary, p.Detail, p.Evidence, p.Revisit, p.Checkpoint, p.TestDimension):
+			return time.Time{}, fmt.Errorf("fact %d contains quoted platform-voice text or internal planner control directives, so it cannot justify waiting", id)
 		case kind == KindFact && state == "confirmed" && p.Outcome == "blocked" && strings.TrimSpace(p.Revisit) != "" && strings.TrimSpace(p.Evidence) != "":
 		default:
 			return time.Time{}, fmt.Errorf("node %d is not a scheduled, paused, or evidenced blocked prerequisite", id)

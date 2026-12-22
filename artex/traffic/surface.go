@@ -66,6 +66,15 @@ type surfaceAcc struct {
 // host into deduplicated (method, url_template) route summaries. Read-only:
 // sends no network requests and emits no header/parameter values.
 func (t *Traffic) Surface(ctx context.Context, host string, limit int) (SurfaceSummary, error) {
+	return t.surface(ctx, host, limit, nil)
+}
+
+// SurfaceForTasks is Surface restricted to exchanges captured by taskIDs.
+func (t *Traffic) SurfaceForTasks(ctx context.Context, host string, limit int, taskIDs []int64) (SurfaceSummary, error) {
+	return t.surface(ctx, host, limit, taskIDs)
+}
+
+func (t *Traffic) surface(ctx context.Context, host string, limit int, taskIDs []int64) (SurfaceSummary, error) {
 	if strings.TrimSpace(host) == "" {
 		return SurfaceSummary{}, errors.New("host is required: pass a bare host, host:port, or URL")
 	}
@@ -110,6 +119,10 @@ WHERE lower(e.host) = ?`
 			args = append(args, p+"/%", p+"?%", p)
 		}
 		q += ` AND (` + strings.Join(conds, ` OR `) + `)`
+	}
+	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		q += cond
+		args = append(args, taskArgs...)
 	}
 	q += ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	args = append(args, surfaceScanLimit+1)
@@ -318,7 +331,7 @@ func sortedCappedStrings(m map[string]bool, capN int) []string {
 	return out
 }
 
-func (t *Traffic) surfaceTool() actool.CoreTool {
+func (t *Traffic) surfaceTool(scope TaskScope) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "traffic_surface",
 		Description: "Summarize already-recorded HTTP traffic for a host grouped by (method, url_template). " +
@@ -345,7 +358,11 @@ func (t *Traffic) surfaceTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
-			summary, err := t.Surface(ctx, args.Host, args.Limit)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			summary, err := t.SurfaceForTasks(ctx, args.Host, args.Limit, taskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

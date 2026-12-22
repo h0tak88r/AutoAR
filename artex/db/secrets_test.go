@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -272,6 +273,53 @@ func TestSecretsBackfillLegacyAndKeyChecks(t *testing.T) {
 	}
 	if _, err := d.Exec(deleteSecretSettings); err != nil {
 		t.Fatal(err)
+	}
+
+	// An existing key file is tightened to 0600, not only a freshly written one.
+	t.Setenv(secretKeyEnv, "")
+	dir = t.TempDir()
+	keyPath := filepath.Join(dir, secretKeyFile)
+	if err := os.WriteFile(keyPath, []byte(base64.StdEncoding.EncodeToString(testSecretKey)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keyPath, 0o644); err != nil { // the umask may already be strict
+		t.Fatal(err)
+	}
+	if err := d.InitSecrets(dir); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(keyPath); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("secret key file mode=%v want 0600", fi.Mode().Perm())
+	}
+
+	// An owner-only key file (0400, like a read-only mount) is accepted as-is:
+	// chmod would fail on such a mount, so it must not be attempted.
+	if err := os.Chmod(keyPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.InitSecrets(dir); err != nil {
+		t.Fatalf("a 0400 key file must load without chmod: %v", err)
+	}
+	if fi, err := os.Stat(keyPath); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o400 {
+		t.Fatalf("secret key file mode=%v; a 0400 key must be left as-is", fi.Mode().Perm())
+	}
+
+	// A column holding values from two keys (an interrupted rotation) fails at
+	// startup even when the first row still opens with the current key.
+	t.Setenv(secretKeyEnv, base64.StdEncoding.EncodeToString(testSecretKey))
+	other, _ = newSecretBox([]byte("ffffffffffffffffffffffffffffffff"))
+	mixed, _ := other.encrypt("llm_profiles.api_key", "sk-other-key")
+	var mixedID int64
+	if err := d.QueryRow(`INSERT INTO llm_profiles(name,format,model,api_key) VALUES ('t-sec-mixed','openai','m',$1) RETURNING id`, mixed).Scan(&mixedID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, mixedID) })
+	if err := d.InitSecrets(t.TempDir()); err == nil || !strings.Contains(err.Error(), "llm_profiles.api_key") {
+		t.Fatalf("want a key-check failure on llm_profiles.api_key, got %v", err)
 	}
 }
 

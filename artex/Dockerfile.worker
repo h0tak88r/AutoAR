@@ -31,12 +31,34 @@ RUN set -eux; \
     [ -x /out/ffuf ] || { echo "ffuf not found in ${asset}" >&2; exit 1; }; \
     rm -rf /tmp/ffuf
 COPY go.mod go.sum ./
+COPY landlock/ ./landlock/
+COPY sandbox/ ./sandbox/
+COPY internal/managementnet/ ./internal/managementnet/
+COPY internal/clihelp/ ./internal/clihelp/
+COPY android/ ./android/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
+COPY cmd/artex-adb-relay/ ./cmd/artex-adb-relay/
+COPY cmd/artex-adb-broker/ ./cmd/artex-adb-broker/
+COPY cmd/artex-adb/ ./cmd/artex-adb/
+COPY cmd/artex-android-surface/ ./cmd/artex-android-surface/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-relay ./cmd/artex-adb-relay \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG TARGETARCH
+# Keep these version/checksum values in sync with Dockerfile.mcp-rea; the
+# Dockerfile pin test checks both images carry the same platform-tools release.
+ARG ANDROID_PLATFORM_TOOLS_VERSION=37.0.3
+ARG ANDROID_PLATFORM_TOOLS_SHA256=214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1
+# Keep FRIDA_VERSION in sync with Dockerfile.mcp-rea and sandbox/rea/package-lock.json
+# so the worker Python client and REA MCP Node binding speak the same Frida protocol.
+ARG FRIDA_VERSION=17.23.2
+ARG FRIDA_TOOLS_VERSION=14.11.0
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -48,14 +70,52 @@ RUN set -eux; \
     mkdir -p /workspace /home/exec /mnt/extra; \
     chown -R 10001:10001 /workspace /home/exec; \
     chown 0:0 /mnt/extra; \
-    chmod 0755 /mnt/extra; \
-    find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+    chmod 0755 /mnt/extra
+
+# Pinned Python frida + frida-tools client for Android dynamic instrumentation.
+# Installed from a fully hash-pinned closure with --no-build-isolation so no
+# unverified package or build dependency is fetched; build-only pip/setuptools
+# packages are removed afterwards.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends python3-pip python3-setuptools python3-wheel; \
+    printf '%s\n' \
+      "frida==${FRIDA_VERSION} --hash=sha256:ea8acf6013d2cba0d6db73d4759fd37998790f92af86d34a3e49965d390960e9 --hash=sha256:c5b6c28f7c8139c88b4139187b5698e22daf2e551435fbad42904a366a36d326 --hash=sha256:d162e70cff5cf753ff7496e2403ba7608273ae7b7b1a34626b6aa1c2bee72444 --hash=sha256:6754641238c0179b3945069fc00dee26ca0e7a8139e5b3eee69c89eb4c7ecedc" \
+      "frida-tools==${FRIDA_TOOLS_VERSION} --hash=sha256:b8c772e59502be43b76df9feccadd5d342b5ca325066dd0c2384e63fa88da921" \
+      "colorama==0.4.6 --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6" \
+      "prompt-toolkit==3.0.50 --hash=sha256:9b6427eb19e479d98acff65196a307c555eb567989e6d88ebbb1b509d9779198" \
+      "wcwidth==0.2.13 --hash=sha256:3da69048e4540d84af32131829ff948f1e022c1c6bdb8d6102117aac784f6859" \
+      "pygments==2.19.1 --hash=sha256:9ea1544ad55cecf4b8242fab6dd35a93bbce657034b0611ee383099054ab6d8c" \
+      "websockets==13.1 --hash=sha256:87c6e35319b46b99e168eb98472d6c7d8634ee37750d7693656dc766395df096 --hash=sha256:308e20f22c2c77f3f39caca508e765f8725020b84aa963474e18c59accbf4c02 --hash=sha256:a9a396a6ad26130cdae92ae10c36af09d9bfe6cafe69670fd3b6da9b07b4044f" \
+      > /tmp/requirements-frida.txt; \
+    pip3 install --no-cache-dir --break-system-packages --no-build-isolation --require-hashes -r /tmp/requirements-frida.txt; \
+    rm -f /tmp/requirements-frida.txt; \
+    apt-get purge -y --auto-remove python3-pip python3-setuptools python3-wheel; \
+    rm -rf /var/lib/apt/lists/*; \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +; \
+    python3 -c 'import frida, frida_tools, sys; assert frida.__version__ == sys.argv[1], frida.__version__' "${FRIDA_VERSION}"; \
+    frida --version; \
+    frida-ps --version
 
 # artex-runner sets PYTHONPYCACHEPREFIX to this directory so Python never reads
 # a __pycache__ shipped inside /workspace. Prebuilding the system modules here
-# keeps imports from recompiling the stdlib on every run.
+# keeps imports from recompiling the stdlib and installed packages on every run.
 RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -j0 \
-      "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" /usr/lib/python3/dist-packages
+      $(python3 -c 'import os, sysconfig; dirs = [sysconfig.get_path("stdlib"), sysconfig.get_path("purelib"), sysconfig.get_path("platlib"), "/usr/lib/python3/dist-packages"]; print(" ".join(dict.fromkeys(d for d in dirs if d and os.path.isdir(d))))')
+
+# Pinned platform-tools adb client. Google publishes Linux platform-tools only
+# for amd64; on arm64 the shim stays installed and reports the missing client.
+RUN set -eux; \
+    mkdir -p /usr/local/lib/artex-adb; \
+    if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+        "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
+        -o /tmp/platform-tools.zip; \
+      echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
+      python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
+      install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
+      rm -rf /tmp/platform-tools.zip /tmp/pt; \
+    fi
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
 RUN chmod 0755 /usr/local/bin/artex-exec-wrap
@@ -64,6 +124,20 @@ RUN chmod 0755 /usr/local/bin/artex-exec-wrap
 # /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
 COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
 RUN chmod 0755 /usr/local/bin/nmap
+
+# Worker-side ADB relay: SOCKS5 CONNECT through the task egress proxy (cmd/artex-adb-relay).
+COPY --from=wrap-build /out/artex-adb-relay /usr/local/bin/artex-adb-relay
+RUN chmod 0755 /usr/local/bin/artex-adb-relay
+
+# Task-scoped ADB client shim and broker (cmd/artex-adb, cmd/artex-adb-broker).
+COPY --from=wrap-build /out/adb /usr/local/bin/adb
+RUN chmod 0755 /usr/local/bin/adb
+COPY --from=wrap-build /out/artex-adb-broker /usr/local/bin/artex-adb-broker
+RUN chmod 0755 /usr/local/bin/artex-adb-broker
+
+# Offline APK static surface extraction (cmd/artex-android-surface).
+COPY --from=wrap-build /out/artex-android-surface /usr/local/bin/artex-android-surface
+RUN chmod 0755 /usr/local/bin/artex-android-surface
 
 # Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf

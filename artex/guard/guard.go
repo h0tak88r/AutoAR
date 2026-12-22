@@ -82,13 +82,49 @@ func (g *Guard) setGate(ic *intercept.Interceptor) {
 // Hooks returns the hook registry to attach to an agent session.
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
+// Advisor is asked about a tool call once every check of the guard has let it
+// through, and may hold it back: message is then what the agent reads in place
+// of the tool result. It cannot let through a call the guard blocked. It is
+// not asked about a call that a rule, the judge or a person decided, so an
+// approval is never spent on a call that does not run.
+type Advisor func(ctx context.Context, toolName string, input []byte) (message string, hold bool)
+
+type advisorKey struct{}
+
+// WithAdvisor returns a context whose tool calls are put to a after the
+// guard's checks. A nil advisor leaves ctx as it is.
+func WithAdvisor(ctx context.Context, a Advisor) context.Context {
+	if a == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, advisorKey{}, a)
+}
+
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
-	res := g.applyIntercept(ctx, ev, cmd)
+	var decided bool
+	res := g.applyIntercept(ctx, ev, cmd, &decided)
 	if res.Decision != "block" {
-		if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
+		var err error
+		if ev.ToolName == "RawHTTP" || ev.ToolName == "RaceHTTP" {
+			// Wire tools acquire leases in their handler after batch and
+			// egress validation; the hook still enforces baselines and fails
+			// closed on invalid input so a rejected call takes no lease.
+			err = intercept.CheckStatefulBaseline(ctx, ev.ToolName, ev.Input, "", "")
+		} else {
+			err = intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", "")
+		}
+		if err != nil {
 			res = g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+		}
+	}
+	if res.Decision != "block" && !decided {
+		// Last: the advisor only ever sees a call that would run.
+		if advise, ok := ctx.Value(advisorKey{}).(Advisor); ok {
+			if msg, hold := advise(ctx, ev.ToolName, ev.Input); hold {
+				res = g.block(ev.ToolName, msg, cmd)
+			}
 		}
 	}
 	if g.targetOnly {
@@ -162,7 +198,10 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 // An ExecuteExtraTool call is decided on the tool it dispatches as well: the
 // hook never sees that tool's name, so the rules are evaluated on the inner
 // name and input, and the stricter of the wrapper and inner decisions applies.
-func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) hook.Result {
+//
+// decided is set when the call that passes was decided by a rule, the judge or
+// a person (an allow, an answered ask, an approved target request).
+func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, decided *bool) hook.Result {
 	if g.targetOnly && g.interceptor != nil {
 		// The planner and the main agent run Bash too (#124, F11): the built-in
 		// deny rules apply to them, before the target gate. User rules and the
@@ -183,11 +222,14 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 	rules := !g.targetOnly && g.interceptor != nil && g.interceptor.IsToolEnabled(ev.ToolName)
 	innerRules := !g.targetOnly && g.interceptor != nil && wrapped &&
 		(g.interceptor.IsToolEnabled(ev.ToolName) || g.interceptor.IsToolEnabled(innerTool))
-	// Persistence tools (custom tools, MCP servers, skills) always meet their built-in
-	// approval, in the target-only guard too; see intercept.MatchPersistence.
+	// Persistence tools and finding-status changes always meet their built-in
+	// human approval, in the target-only guard too and independently of the
+	// saved enabled-tools list.
 	persist := g.interceptor != nil && intercept.IsPersistenceTool(ev.ToolName)
 	innerPersist := g.interceptor != nil && wrapped && intercept.IsPersistenceTool(innerTool)
-	if !rules && !innerRules && !gated && !persist && !innerPersist {
+	findingStatus := g.interceptor != nil && intercept.IsFindingStatusTool(ev.ToolName)
+	innerFindingStatus := g.interceptor != nil && wrapped && intercept.IsFindingStatusTool(innerTool)
+	if !rules && !innerRules && !gated && !persist && !innerPersist && !findingStatus && !innerFindingStatus {
 		return hook.Result{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
@@ -199,12 +241,20 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		dec, ok := g.interceptor.MatchPersistence(innerTool, innerInput)
 		d.consider(dec, innerTool, innerInput, ok)
 	}
+	if innerFindingStatus {
+		dec, ok := g.interceptor.MatchFindingStatusApproval(innerTool, innerInput)
+		d.consider(dec, innerTool, innerInput, ok)
+	}
 	if innerRules {
 		dec, ok := g.interceptor.Match(innerTool, innerInput)
 		d.consider(dec, innerTool, innerInput, ok)
 	}
 	if persist {
 		dec, ok := g.interceptor.MatchPersistence(ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, ok)
+	}
+	if findingStatus {
+		dec, ok := g.interceptor.MatchFindingStatusApproval(ev.ToolName, ev.Input)
 		d.consider(dec, ev.ToolName, ev.Input, ok)
 	}
 	if rules {
@@ -230,6 +280,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
 		}
 	}
+	*decided = dec.Action != "" || len(unpinned) > 0
 	var ask *intercept.Decision
 	switch dec.Action {
 	case "allow":

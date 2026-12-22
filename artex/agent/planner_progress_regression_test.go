@@ -337,3 +337,171 @@ func isEmptyPlanningRound(err error) bool {
 	var empty *PlanningNoProgressError
 	return errors.As(err, &empty)
 }
+
+// A future time/window wait should be expressed as a delayed intent plus
+// report_planning_wait, so no worker spins in sleep until its run budget expires.
+func TestPlannerProgressSchedulesFutureIntentThenWaits(t *testing.T) {
+	due1 := time.Now().Add(4 * time.Minute).UTC().Truncate(time.Second)
+	due2 := due1.Add(4 * time.Minute)
+	var (
+		s           *db.ExplorationStore
+		earliestID  int64
+		firstReq    llm.CompletionRequest
+		sawFirstReq bool
+	)
+	provider := &progressProbeProvider{response: func(call int, req llm.CompletionRequest) (llm.Message, string, error) {
+		switch call {
+		case 1:
+			firstReq, sawFirstReq = req, true
+			return progressTool("add_intent", map[string]any{
+				"intents": []any{
+					map[string]any{"summary": "fixture scheduled checkpoint one", "not_before": due1.Format(time.RFC3339)},
+					map[string]any{"summary": "fixture scheduled checkpoint two", "not_before": due2.Format(time.RFC3339)},
+				},
+			}), "tool_use", nil
+		case 2:
+			nodes, err := s.ListByKind(db.KindIntent, 10)
+			if err != nil {
+				return llm.Message{}, "", err
+			}
+			if len(nodes) != 2 {
+				return llm.Message{}, "", errors.New("scheduled intents were not created")
+			}
+			ids := make([]int64, 0, len(nodes))
+			earliest := time.Time{}
+			for _, n := range nodes {
+				ids = append(ids, n.ID)
+				var p struct {
+					NotBefore string `json:"not_before"`
+				}
+				if err := json.Unmarshal(n.Payload, &p); err != nil {
+					return llm.Message{}, "", err
+				}
+				due, err := time.Parse(time.RFC3339Nano, p.NotBefore)
+				if err != nil {
+					return llm.Message{}, "", err
+				}
+				if earliest.IsZero() || due.Before(earliest) {
+					earliest = due
+					earliestID = n.ID
+				}
+			}
+			return progressTool("report_planning_wait", map[string]any{
+				"prerequisite_ids": ids,
+				"reason":           "All remaining comparison work is scheduled for a future window",
+			}), "tool_use", nil
+		default:
+			return progressText("Waiting for the scheduled work."), "end_turn", nil
+		}
+	}}
+	p, store, id := progressFixture(t, provider)
+	s = store
+	met, _, err := p.Plan(t.Context(), id, nil, s, "Produce the missing comparison", nil, nil, nil)
+	if err != nil || met {
+		t.Fatalf("met=%v err=%v", met, err)
+	}
+	if !sawFirstReq {
+		t.Fatal("provider did not capture the first planning request")
+	}
+	if sys := strings.Join(firstReq.System, "\n"); !strings.Contains(sys, "Never encode waiting as worker sleep") {
+		t.Fatal("rendered planner prompt is missing the scheduled-wait guidance")
+	}
+	descs := map[string]string{}
+	var schemaJSON strings.Builder
+	for _, tool := range firstReq.Tools {
+		descs[tool.Name] = tool.Description
+		if b, err := json.Marshal(tool.InputSchema); err == nil {
+			schemaJSON.Write(b)
+		}
+	}
+	if !strings.Contains(descs["add_intent"], "Future-scheduled work") ||
+		!strings.Contains(descs["add_intent"], "existing matching future intent") {
+		t.Fatalf("rendered add_intent description is missing scheduled-wait guidance: %q", descs["add_intent"])
+	}
+	if !strings.Contains(descs["report_planning_wait"], "existing matching future intent") ||
+		!strings.Contains(descs["report_planning_wait"], "no ready or running work remains") {
+		t.Fatalf("rendered report_planning_wait description is missing wait guidance: %q", descs["report_planning_wait"])
+	}
+	if !strings.Contains(schemaJSON.String(), "existing matching future intent") {
+		t.Fatalf("rendered tool schema is missing not_before wait guidance: %s", schemaJSON.String())
+	}
+	progress, err := s.PlanningProgress(t.Context())
+	if err != nil || progress.State != "waiting" || progress.NextCheck == nil {
+		t.Fatalf("progress=%+v err=%v, want a scheduled waiting state", progress, err)
+	}
+	if progress.NextCheck.Before(due1.Add(-time.Microsecond)) || progress.NextCheck.After(due1.Add(time.Microsecond)) {
+		t.Fatalf("next_check=%v, want earliest scheduled due %v", progress.NextCheck, due1)
+	}
+	ready, err := s.ReadyFrontier(10)
+	if err != nil || len(ready) != 0 {
+		t.Fatalf("delayed intent became ready before its not_before: ready=%v err=%v", ready, err)
+	}
+	if allowed, err := s.PlanningAllowed(t.Context(), due1.Add(-time.Second)); err != nil || allowed {
+		t.Fatalf("planner allowed before earliest due: allowed=%v err=%v", allowed, err)
+	}
+	if allowed, err := s.PlanningAllowed(t.Context(), due1.Add(time.Second)); err != nil || !allowed {
+		t.Fatalf("planner not allowed at earliest due: allowed=%v err=%v", allowed, err)
+	}
+	// Make the earliest scheduled intent due, then plan another round: it must
+	// become ready and the later scheduled intent must stay hidden.
+	d := testDB(t)
+	if _, err := d.Exec(`UPDATE exploration_nodes SET payload=jsonb_set(payload,'{not_before_unix}',to_jsonb(extract(epoch FROM now())-1)) WHERE id=$1`, earliestID); err != nil {
+		d.Close()
+		t.Fatal(err)
+	}
+	d.Close()
+	ready, err = s.ReadyFrontier(10)
+	if err != nil || len(ready) != 1 || ready[0].ID != earliestID {
+		t.Fatalf("ready=%v err=%v, want only the earliest scheduled intent %d", ready, err, earliestID)
+	}
+	met, _, err = p.Plan(t.Context(), id, nil, s, "Produce the missing comparison", nil, nil, nil)
+	if err != nil || met {
+		t.Fatalf("second round failed while scheduled work became ready: met=%v err=%v", met, err)
+	}
+	if progress, err := s.PlanningProgress(t.Context()); err != nil || progress.State != "active" {
+		t.Fatalf("progress=%+v err=%v, want active after ready work appeared", progress, err)
+	}
+}
+
+// Even if the planner tries to register a wait for a scheduled future intent,
+// existing ready work must keep the round active instead of parking the task.
+func TestPlannerProgressWaitIgnoredWhenReadyWorkExists(t *testing.T) {
+	var futureID int64
+	provider := &progressProbeProvider{response: func(call int, _ llm.CompletionRequest) (llm.Message, string, error) {
+		if call == 1 {
+			return progressTool("report_planning_wait", map[string]any{
+				"prerequisite_ids": []int64{futureID},
+				"reason":           "The future work is scheduled but another direction is ready now",
+			}), "tool_use", nil
+		}
+		return progressText("Continue the ready work."), "end_turn", nil
+	}}
+	p, s, id := progressFixture(t, provider)
+	var err error
+	futureID, err = s.AddIntent(map[string]any{
+		"summary":    "future scheduled fixture",
+		"not_before": time.Now().Add(time.Hour).Format(time.RFC3339),
+	}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyID, err := s.AddIntent(map[string]any{"summary": "ready fixture direction"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	met, _, err := p.Plan(t.Context(), id, nil, s, "Produce the missing comparison", nil, nil, nil)
+	if err != nil || met {
+		t.Fatalf("met=%v err=%v", met, err)
+	}
+	progress, err := s.PlanningProgress(t.Context())
+	if err != nil || progress.State != "active" {
+		t.Fatalf("progress=%+v err=%v, ready work must keep the planner active", progress, err)
+	}
+	ready, err := s.ReadyFrontier(10)
+	if err != nil || len(ready) != 1 || ready[0].ID != readyID {
+		t.Fatalf("ready=%v err=%v, want the ready intent %d", ready, err, readyID)
+	}
+	if allowed, err := s.PlanningAllowed(t.Context(), time.Now()); err != nil || !allowed {
+		t.Fatalf("planner was parked despite ready work: allowed=%v err=%v", allowed, err)
+	}
+}

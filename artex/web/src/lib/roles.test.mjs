@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 test("members open every page except the engine's settings", () => {
-  for (const path of ["/function/tasks/", "/function/traffic", "/chat/", "/dashboard", "/systemic"]) {
+  for (const path of [
+    "/function/tasks/",
+    "/function/traffic",
+    "/function/sync/",
+    "/chat/",
+    "/dashboard",
+    "/systemic",
+  ]) {
     assert.equal(canOpen(path, "member"), true, path);
   }
   for (const path of ["/system/intercept", "/system/intercept/", "/system/intercept/approvals/"]) {
@@ -17,7 +24,6 @@ test("members open every page except the engine's settings", () => {
     "/system/agents/detail/",
     "/system/intercept/rules/",
     "/system/intercept/assets",
-    "/function/sync/",
   ]) {
     assert.equal(isAdminPage(path), true, path);
     assert.equal(canOpen(path, "member"), false, path);

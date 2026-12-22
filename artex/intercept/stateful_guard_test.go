@@ -579,3 +579,564 @@ func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyHTTPActionADBCommandsAndCompoundMutations(t *testing.T) {
+	cases := []struct {
+		name      string
+		tool      string
+		command   string
+		rendered  string
+		wantMut   bool
+		wantHosts []string
+	}{
+		{
+			name:    "adb_am_start_https_deeplink",
+			tool:    "Bash",
+			command: `adb shell am start -a android.intent.action.VIEW -d "https://example.com/path?a=1&b=2"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_serial_am_start_custom_scheme_with_http_query",
+			tool:    "Bash",
+			command: `adb -s emulator-5554 shell am start -d "oversecured://ovaa/webview?url=http://example.com/"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_usb_flag_am_start",
+			tool:    "Bash",
+			command: `adb -d shell am start -n oversecured.ovaa/.activities.WebViewActivity -d https://example.com/`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_quoted_shell_am_start",
+			tool:    "Bash",
+			command: `adb shell "am start -a android.intent.action.VIEW -d 'https://example.com/deep'"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_broadcast",
+			tool:    "Bash",
+			command: `adb shell am broadcast -a com.example.ACTION -d https://example.com/notify`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_startservice",
+			tool:    "Bash",
+			command: `adb shell am startservice -d https://example.com/svc`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_start_foreground_service",
+			tool:    "Bash",
+			command: `adb shell am start-foreground-service -d https://example.com/fsvc`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_query",
+			tool:    "Bash",
+			command: `adb shell content query --uri content://oversecured.ovaa.provider/items`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_insert_with_url",
+			tool:    "Bash",
+			command: `adb shell content insert --uri content://oversecured.ovaa.provider/items --bind url:s:https://example.com/x`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_update_delete",
+			tool:    "Bash",
+			command: `adb shell content update --uri content://oversecured.ovaa.provider/items --bind url:s:https://example.com/x && adb shell content delete --uri content://oversecured.ovaa.provider/items --where "url='https://example.com/x'"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_logcat_dump_piped_grep",
+			tool:    "Bash",
+			command: `adb logcat -d | grep https://example.com`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_wrapped_env_timeout",
+			tool:    "Bash",
+			command: `env ANDROID_SERIAL=emulator-5554 timeout 15 adb shell am start -d https://example.com/x`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_in_cmdsubst_assignment",
+			tool:    "Bash",
+			command: `OUT=$(adb shell am start -d "https://example.com/foo")`,
+			wantMut: false,
+		},
+		{
+			name:    "direct_am_start_in_shell_send",
+			tool:    "shell_send",
+			command: `am start -a android.intent.action.VIEW -d https://example.com/direct`,
+			wantMut: false,
+		},
+		{
+			name:     "rendered_text_adb_am_start",
+			tool:     "custom_shell",
+			rendered: `adb shell am start -a android.intent.action.VIEW -d https://example.com/foo`,
+			wantMut:  false,
+		},
+		{
+			name:      "compound_adb_and_curl_body",
+			tool:      "Bash",
+			command:   `adb shell am start -d https://example.com/open && curl -d x https://example.com/api`,
+			wantMut:   true,
+			wantHosts: []string{"example.com"},
+		},
+		{
+			name:      "compound_adb_and_curl_post_different_host",
+			tool:      "Bash",
+			command:   `adb -s emulator-5554 shell am start -d https://deeplink.example.com/x && curl -X POST https://api.example.com/items`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "adb_with_nested_curl_cmdsubst",
+			tool:      "Bash",
+			command:   `adb shell am start -d "https://deeplink.example.com/$(curl -d x https://api.example.com/v1)"`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "adb_shell_running_curl_post",
+			tool:      "Bash",
+			command:   `adb shell "curl -X POST https://example.com/api -d a=1"`,
+			wantMut:   true,
+			wantHosts: []string{"example.com"},
+		},
+		{
+			name:      "httpie_post_mutation",
+			tool:      "Bash",
+			command:   `http POST https://api.example.com/items name=test`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "python_requests_post_mutation",
+			tool:      "Bash",
+			command:   `python3 -c 'import requests; requests.post("https://api.example.com/items", json={"a":1})'`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "wget_post_data_mutation",
+			tool:      "Bash",
+			command:   `wget --post-data 'a=1' https://api.example.com/items`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var input json.RawMessage
+			if tc.command != "" {
+				if tc.tool == "shell_send" {
+					input, _ = json.Marshal(map[string]string{"text": tc.command})
+				} else {
+					input, _ = json.Marshal(map[string]string{"command": tc.command})
+				}
+			}
+			hosts, mut := ClassifyHTTPAction(tc.tool, input, tc.rendered, "")
+			if mut != tc.wantMut {
+				t.Fatalf("ClassifyHTTPAction(%q): mutating = %v, want %v (hosts=%v)", tc.command+tc.rendered, mut, tc.wantMut, hosts)
+			}
+			if len(tc.wantHosts) > 0 {
+				if len(hosts) != len(tc.wantHosts) {
+					t.Fatalf("ClassifyHTTPAction(%q): hosts = %v, want %v", tc.command+tc.rendered, hosts, tc.wantHosts)
+				}
+				for i, wh := range tc.wantHosts {
+					if hosts[i] != wh {
+						t.Fatalf("ClassifyHTTPAction(%q): hosts[%d] = %q, want %q (all=%v)", tc.command+tc.rendered, i, hosts[i], wh, hosts)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+
+	adbInput, _ := json.Marshal(map[string]string{
+		"command": `adb -s emulator-5554 shell am start -a android.intent.action.VIEW -d "https://target.lab.local/open?x=1"`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", adbInput, "", ""); err != nil {
+		t.Fatalf("adb deeplink unexpectedly refused: %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "Bash", adbInput, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("adb deeplink must not record an HTTP read-only baseline for target.lab.local")
+	}
+
+	// A subsequent HTTP mutation to target.lab.local still requires a real GET baseline.
+	curlInput, _ := json.Marshal(map[string]string{
+		"command": `curl -d "x=1" https://target.lab.local/api`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", curlInput, "", ""); err == nil {
+		t.Fatal("curl mutation after adb deeplink must still require a read-only HTTP baseline")
+	}
+}
+
+func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
+	readOnlyCases := []struct {
+		name      string
+		command   string
+		wantHosts []string
+	}{
+		{
+			name:      "curl_pipe_tr_delete",
+			command:   `curl -s http://target.lab.local/ | tr -d '\r'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_cut_delimiter",
+			command:   `curl -s http://target.lab.local/ | cut -d '"' -f2`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_base64_decode",
+			command:   `curl -s http://target.lab.local/ | base64 -d`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_grep_fixed",
+			command:   `curl -s http://target.lab.local/ | grep -F admin`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_awk_field_sep",
+			command:   `curl -s http://target.lab.local/ | awk -F: '{print $1}'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "nmap_fast_mode",
+			command:   `nmap -F 10.0.0.5`,
+			wantHosts: []string{"10.0.0.5"},
+		},
+		{
+			name:      "nuclei_json_output",
+			command:   `nuclei -u http://target.lab.local --json`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpx_json_output",
+			command:   `httpx -u http://target.lab.local --json`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "bracket_dir_test_and_curl",
+			command:   `[ -d /workspace ] && curl http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "double_bracket_dir_test_and_curl",
+			command:   `[[ -d /workspace ]] && curl http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "test_dir_and_curl",
+			command:   `test -d /workspace && curl -s http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "bash_c_readonly_pipeline",
+			command:   `bash -c 'curl -s http://target.lab.local/ | tr -d "\r"'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "xargs_delim_grep_fixed",
+			command:   `curl -s http://target.lab.local/ | xargs -d '\n' grep -F admin`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "python_debug_flag_get",
+			command:   `python3 -d -c 'import requests; requests.get("https://target.lab.local/api")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "python_embedded_readonly_curl_pipe_tr",
+			command:   `python3 -c 'import os; os.system("curl -s https://target.lab.local/api | tr -d \r")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "eval_readonly_curl_pipe_tr",
+			command:   `eval "curl https://target.lab.local/api | tr -d '\r'"`,
+			wantHosts: []string{"target.lab.local"},
+		},
+	}
+	for _, tc := range readOnlyCases {
+		t.Run("readonly/"+tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+			if mutating {
+				t.Fatalf("%s: classified as mutating, want read-only (hosts=%v)", tc.command, hosts)
+			}
+			if len(tc.wantHosts) > 0 && (len(hosts) == 0 || hosts[0] != tc.wantHosts[0]) {
+				t.Fatalf("%s: hosts = %v, want %v", tc.command, hosts, tc.wantHosts)
+			}
+
+			// Guard must allow read-only pipeline without a prior baseline and record baseline.
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil {
+				t.Fatalf("%s: CheckStatefulTool blocked read-only command: %v", tc.command, err)
+			}
+			RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+			for _, h := range tc.wantHosts {
+				if !g.HasBaseline("task-1", h) {
+					t.Fatalf("%s: expected read-only baseline recorded for %s", tc.command, h)
+				}
+			}
+		})
+	}
+
+	mutatingCases := []struct {
+		name    string
+		command string
+	}{
+		{"curl_dash_d", `curl -d 'a=1' http://target.lab.local/api`},
+		{"curl_dash_F", `curl -F 'file=@payload.txt' http://target.lab.local/upload`},
+		{"curl_json", `curl --json '{"role":"admin"}' http://target.lab.local/api`},
+		{"curl_X_POST", `curl -X POST http://target.lab.local/api`},
+		{"wget_post_data", `wget --post-data 'a=1' http://target.lab.local/api`},
+		{"python_requests_post", `python3 -c 'import requests; requests.post("http://target.lab.local/api", json={"a":1})'`},
+		{"sqlmap_data", `sqlmap -u http://target.lab.local/api --data="id=1"`},
+		{"curl_d_piped_to_tr", `curl -d 'a=1' http://target.lab.local/api | tr -d '\r'`},
+		{"readonly_then_curl_post", `curl -s http://target.lab.local/ | grep -F admin && curl -X POST http://target.lab.local/api`},
+		{"timeout_httpie_post", `timeout 10 http POST http://target.lab.local/api a=1`},
+		{"xargs_curl_post", `echo id | xargs -I{} curl -X POST -d 'x=1' http://target.lab.local/{}`},
+		{"xargs_replace_no_eq_curl_post", `printf '%s\n' id | xargs --replace curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_replace_eq_curl_post", `printf '%s\n' id | xargs --replace={} curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_eof_no_eq_curl_post", `printf '%s\n' id | xargs --eof curl -X POST https://target.lab.local/api`},
+		{"bash_c_curl_d", `bash -c 'curl -d x http://target.lab.local/api'`},
+		{"python_os_system_curl_post", `python3 -c 'import os; os.system("curl -X POST https://target.lab.local/api")'`},
+		{"python_subprocess_list_curl_post", `python3 -c 'import subprocess; subprocess.run(["curl", "-X", "POST", "https://target.lab.local/api"])'`},
+		{"python_heredoc_curl_post", "python3 -d <<'EOF'\nimport os\nos.system(\"curl -X POST https://target.lab.local/api\")\nEOF"},
+		{"node_execsync_wget_post", `node -e 'require("child_process").execSync("wget --post-data a=1 https://target.lab.local/api")'`},
+		{"exec_curl_post", `exec curl -X POST https://target.lab.local/api`},
+		{"exec_flags_curl_post", `exec -a fake -c -l curl -X POST https://target.lab.local/api`},
+		{"busybox_wget_post_data", `busybox wget --post-data 'a=1' https://target.lab.local/api`},
+		{"eval_curl_post", `eval "curl -X POST https://target.lab.local/api"`},
+	}
+	for _, tc := range mutatingCases {
+		t.Run("mutating/"+tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+			if !mutating {
+				t.Fatalf("%s: classified as read-only, want mutating (hosts=%v)", tc.command, hosts)
+			}
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+				t.Fatalf("%s: expected pre-mutation baseline block, got %v", tc.command, err)
+			}
+		})
+	}
+}
+
+func TestCheckStatefulToolClassifiesWireToolRequests(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire", 7)
+
+	post := json.RawMessage(`{"method":"POST","url":"http://app.example.test/change","headers":[{"name":"Content-Length","value":"4"}],"body":"data"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", post, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+		t.Fatalf("RawHTTP POST without baseline = %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://app.example.test/"}`), "", "")
+	if err := CheckStatefulTool(ctx, "RawHTTP", post, "", ""); err != nil {
+		t.Fatalf("RawHTTP POST after baseline = %v", err)
+	}
+
+	// A mixed race with any mutating request is not read-only.
+	g2 := NewStatefulTargetGuard()
+	ctx2 := WithStatefulActor(WithStatefulGuard(context.Background(), g2), "task-wire", 8)
+	mixed := json.RawMessage(`{"mode":"last_byte_h1","requests":[{"method":"GET","url":"http://race.example.test/a"},{"method":"POST","url":"http://race.example.test/b"}]}`)
+	if err := CheckStatefulTool(ctx2, "RaceHTTP", mixed, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host race.example.test") {
+		t.Fatalf("RaceHTTP mixed without baseline = %v", err)
+	}
+}
+
+func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-shape", 7)
+
+	// A URL hidden in a header or body must not create a baseline on that host.
+	getA := json.RawMessage(`{"method":"GET","url":"http://a.example.test/","headers":[{"name":"X-Ref","value":"http://b.example.test/"}],"body":"http://b.example.test/"}`)
+	RecordStatefulReadOnly(ctx, "RawHTTP", getA, "", "")
+	if !g.HasBaseline("task-wire-shape", "a.example.test") || g.HasBaseline("task-wire-shape", "b.example.test") {
+		t.Fatalf("baselines a=%v b=%v", g.HasBaseline("task-wire-shape", "a.example.test"), g.HasBaseline("task-wire-shape", "b.example.test"))
+	}
+	postB := json.RawMessage(`{"method":"POST","url":"http://b.example.test/change"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", postB, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host b.example.test") {
+		t.Fatalf("payload host got baseline credit: %v", err)
+	}
+
+	// RawHTTP execution ignores requests; the quoted method still classifies POST.
+	rawPostWithExtra := json.RawMessage(`{"method":"POST","url":"http://c.example.test/change","requests":1}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", rawPostWithExtra, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host c.example.test") {
+		t.Fatalf("RawHTTP request-shape bypass: %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-shape", "c.example.test"); len(lease) != 0 {
+		t.Fatalf("rejected RawHTTP acquired lease: %+v", lease)
+	}
+
+	// RaceHTTP execution ignores top-level method; single.method is POST.
+	raceSinglePost := json.RawMessage(`{"single":{"method":"POST","url":"http://d.example.test/change"},"count":2,"method":1}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", raceSinglePost, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host d.example.test") {
+		t.Fatalf("RaceHTTP single-shape bypass: %v", err)
+	}
+
+	// Malformed batch shapes fail closed before acquiring anything.
+	malformed := json.RawMessage(`{"requests":[{"url":"http://e.example.test/a"},{"url":"http://e.example.test/b"}],"single":{"url":"http://e.example.test/c"}}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", malformed, "", ""); err == nil || !strings.Contains(err.Error(), "cannot verify RaceHTTP") {
+		t.Fatalf("malformed RaceHTTP classification = %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-shape", "e.example.test"); len(lease) != 0 {
+		t.Fatalf("malformed RaceHTTP acquired lease: %+v", lease)
+	}
+}
+
+func TestWireStatefulMutationHostsOnlyRequireBaselineAndLease(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-mix", 7)
+	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
+
+	mixed := json.RawMessage(`{"mode":"last_byte_h1","requests":[{"method":"POST","url":"http://a.example.test/change"},{"method":"GET","url":"http://b.example.test/read"}]}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", mixed, "", ""); err != nil {
+		t.Fatalf("mixed race on baselined mutation host rejected: %v", err)
+	}
+	statuses := g.LeaseStatuses("task-wire-mix", "")
+	if len(statuses) != 1 || statuses[0].Host != "a.example.test" {
+		t.Fatalf("leases = %+v, want only mutation host a.example.test", statuses)
+	}
+	other := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-mix", 8)
+	if err := CheckStatefulTool(other, "RawHTTP", json.RawMessage(`{"method":"POST","url":"http://a.example.test/x"}`), "", ""); err == nil || !strings.Contains(err.Error(), "mutation lease for host a.example.test") {
+		t.Fatalf("mutation host lease not enforced: %v", err)
+	}
+	// A read-only host still needs no baseline and gets no lease.
+	readOther := json.RawMessage(`{"mode":"last_byte_h1","requests":[{"method":"GET","url":"http://b.example.test/a"},{"method":"GET","url":"http://b.example.test/b"}]}`)
+	if err := CheckStatefulTool(other, "RaceHTTP", readOther, "", ""); err != nil {
+		t.Fatalf("read-only race rejected: %v", err)
+	}
+}
+
+func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-preflight", 7)
+	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
+	post := json.RawMessage(`{"method":"POST","url":"http://a.example.test/change"}`)
+	if err := CheckStatefulBaseline(ctx, "RawHTTP", post, "", ""); err != nil {
+		t.Fatalf("baseline preflight = %v", err)
+	}
+	if leases := g.LeaseStatuses("task-wire-preflight", ""); len(leases) != 0 {
+		t.Fatalf("baseline preflight acquired lease: %+v", leases)
+	}
+}
+
+func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-raw", 7)
+
+	// raw_wire without a top-level method must infer POST from the raw request
+	// line and require a baseline; a read-only raw_wire GET must not acquire a
+	// lease and must not be rejected for a vhost Host header.
+	rawPost := json.RawMessage(`{"url":"http://raw.example.test/change","raw_wire":"POST /change HTTP/1.1\r\nHost: raw.example.test\r\nContent-Length: 0\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", rawPost, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host raw.example.test") {
+		t.Fatalf("raw_wire POST without baseline = %v", err)
+	}
+	rawGet := json.RawMessage(`{"url":"http://raw.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: internal.router\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", rawGet, "", ""); err != nil {
+		t.Fatalf("read-only raw_wire GET rejected: %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-raw", "raw.example.test"); len(lease) != 0 {
+		t.Fatalf("read-only raw_wire acquired lease: %+v", lease)
+	}
+
+	// A smuggled mutating request line embedded later in raw_wire bytes must
+	// not bypass the mutation baseline just because the first line is GET.
+	smuggled := json.RawMessage(`{"url":"http://smug.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: x\r\n\r\nPOST /change HTTP/1.1\r\nHost: x\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", smuggled, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host smug.example.test") {
+		t.Fatalf("smuggled POST inside raw_wire = %v", err)
+	}
+
+	// A pipelined POST hidden after a fixed-length body on the same raw string
+	// must also require the baseline; the GET body boundary is verified, but
+	// the trailing request makes the whole payload unsafe for lease-free use.
+	bodySmuggled := json.RawMessage(`{"url":"http://body-smug.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 15\r\n\r\nGET / HTTP/1.1 POST /change HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", bodySmuggled, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host body-smug.example.test") {
+		t.Fatalf("body-hidden POST inside raw_wire = %v", err)
+	}
+
+	// Ambiguous framing (Transfer-Encoding, duplicate/mismatched Content-Length)
+	// is treated as mutating even when the visible method is GET.
+	for name, payload := range map[string]string{
+		"chunked":         "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+		"duplicate-cl":    "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n",
+		"cl-mismatch":     "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nxx",
+		"trailing-bytes":  "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nEXTRA",
+		"missing-newline": "GET / HTTP/1.1\r\nHost: x\r\n",
+	} {
+		data, _ := json.Marshal(map[string]any{"url": "http://ambig.example.test/", "raw_wire": payload})
+		if err := CheckStatefulTool(ctx, "RawHTTP", json.RawMessage(data), "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host ambig.example.test") {
+			t.Fatalf("%s ambiguous raw_wire not treated as mutating = %v", name, err)
+		}
+	}
+
+	// A custom first-line method must be retained even when the payload also
+	// carries a read-only-looking request line in a header value.
+	customMethod := json.RawMessage(`{"url":"http://custom.example.test/","raw_wire":"FOO.BAR / HTTP/1.1\r\nHost: x\r\nX-Note: GET / HTTP/1.1\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", customMethod, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host custom.example.test") {
+		t.Fatalf("custom first-line method inside raw_wire = %v", err)
+	}
+
+	// Structured requests with a body or framing headers are inspected too;
+	// a GET with a body containing a POST request must require the baseline.
+	structuredSmuggle := json.RawMessage(`{"requests":[{"method":"GET","url":"http://structured.example.test/","headers":[{"name":"Content-Length","value":"0"}],"body":"POST /change HTTP/1.1\r\nHost: structured.example.test\r\nContent-Length: 0\r\n\r\n"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", structuredSmuggle, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host structured.example.test") {
+		t.Fatalf("structured GET body smuggle = %v", err)
+	}
+
+	// A RawHTTP request sequence classifies every item: GET + raw_wire POST on
+	// one host must require the mutation baseline on that host.
+	seq := json.RawMessage(`{"requests":[
+		{"url":"http://seq.example.test/a","raw_wire":"GET /a HTTP/1.1\r\nHost: internal.router\r\n\r\n"},
+		{"url":"http://seq.example.test/b","raw_wire":"POST /b HTTP/1.1\r\nHost: internal.router\r\n\r\n"}
+	]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", seq, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host seq.example.test") {
+		t.Fatalf("sequence POST without baseline = %v", err)
+	}
+	// A read-only sequence passes without a lease.
+	seqGet := json.RawMessage(`{"requests":[
+		{"url":"http://seq2.example.test/a","method":"GET"},
+		{"url":"http://seq2.example.test/b","raw_wire":"GET /b HTTP/1.1\r\nHost: internal.router\r\n\r\n"}
+	]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", seqGet, "", ""); err != nil {
+		t.Fatalf("read-only sequence rejected: %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-raw", "seq2.example.test"); len(lease) != 0 {
+		t.Fatalf("read-only sequence acquired lease: %+v", lease)
+	}
+
+	// RaceHTTP raw_wire single infers POST too.
+	raceSingle := json.RawMessage(`{"single":{"url":"http://race-raw.example.test/change","raw_wire":"POST /change HTTP/1.1\r\nHost: x\r\n\r\n"},"count":2}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", raceSingle, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host race-raw.example.test") {
+		t.Fatalf("RaceHTTP raw_wire single without baseline = %v", err)
+	}
+}
+
+func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-custom", 7)
+	req := json.RawMessage(`{"method":"MOVE","url":"http://app.example.test/resource"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", req, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+		t.Fatalf("custom mutating method skipped baseline: %v", err)
+	}
+	if leases := g.LeaseStatuses("task-wire-custom", ""); len(leases) != 0 {
+		t.Fatalf("rejected custom method acquired lease: %+v", leases)
+	}
+}

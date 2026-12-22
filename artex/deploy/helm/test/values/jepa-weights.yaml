@@ -1,0 +1,18 @@
+# The world model sidecar from the released image, with a published checkpoint
+# to download (jepa.weights): the one-off Job, its NetworkPolicy and the
+# sidecar that waits for the file. IPv4 and IPv6 cluster CIDRs, an API server
+# on a public address and a public range tasks are kept away from: the
+# download must reach neither.
+images:
+  tag: "0.8.0"
+existingSecret: artex-secrets
+jepa:
+  enabled: true
+  weights:
+    url: https://weights.example.com/artex-jepa-base.safetensors
+    sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+sandbox:
+  clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "172.18.0.0/16", "fd00:10:42::/56"]
+  proxyDeniedCIDRs: ["198.51.100.0/24"]
+networkPolicy:
+  apiServerCIDRs: ["10.43.0.1/32", "203.0.113.2/32"]

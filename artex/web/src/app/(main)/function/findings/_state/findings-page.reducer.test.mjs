@@ -9,6 +9,16 @@ import test from "node:test";
 
 const reduce = (actions, state = createInitialFindingsPageState()) => actions.reduce(findingsPageReducer, state);
 
+test("reopening a report replaces its text, stale notice and linked traffic count as one snapshot", () => {
+  const key = "finding:1";
+  const loaded = (finding) => ({ type: "reportLoaded", key, finding });
+  const first = reduce([loaded({ report: "Original", report_stale: false, traffic_count: 0 })]);
+  const pending = reduce([{ type: "reportLoadStarted", key }], first);
+  assert.deepEqual(pending.reports[key], { status: "loading" });
+  const updated = reduce([loaded({ report: "Revised", report_stale: true, traffic_count: 2 })], pending);
+  assert.deepEqual(updated.reports[key], { status: "done", report: "Revised", report_stale: true, traffic_count: 2 });
+});
+
 test("preferences restore filters and view and mark hydration", () => {
   const s = reduce([{ type: "preferencesRestored", view: "grouped", filters: { severity: "high", sort: "time" } }]);
   assert.equal(s.view, "grouped");
