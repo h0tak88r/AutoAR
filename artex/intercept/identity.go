@@ -101,14 +101,23 @@ func Identify(ctx context.Context, taskID string, conversationID int64, h http.H
 	return (*f)(ctx, taskID, conversationID, h)
 }
 
-// IdentifyRequest is Identify for a request the engine itself sends to a target, after
-// the check of SetRequestCheck. Its context names the hunt or chat.
-func IdentifyRequest(req *http.Request) error {
+// checkRequest asks the function of SetRequestCheck about a request the engine itself
+// sends. Its context names the hunt or chat.
+func checkRequest(req *http.Request) error {
 	scope, _ := TargetScopeFromContext(req.Context())
-	if f := requestCheck.Load(); f != nil && (scope.TaskID != "" || scope.ConversationID > 0) {
-		if err := (*f)(scope.TaskID, scope.ConversationID, req); err != nil {
-			return err
-		}
+	f := requestCheck.Load()
+	if f == nil || scope.TaskID == "" && scope.ConversationID <= 0 {
+		return nil
 	}
+	return (*f)(scope.TaskID, scope.ConversationID, req)
+}
+
+// IdentifyRequest is Identify for a request the engine itself sends to a target, after
+// checkRequest. RedirectCheck asks for the addresses a target sends it on to.
+func IdentifyRequest(req *http.Request) error {
+	if err := checkRequest(req); err != nil {
+		return err
+	}
+	scope, _ := TargetScopeFromContext(req.Context())
 	return Identify(req.Context(), scope.TaskID, scope.ConversationID, req.Header)
 }
