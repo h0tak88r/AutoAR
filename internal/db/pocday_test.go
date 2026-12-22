@@ -136,58 +136,6 @@ func pocdayFingerprintContract(t *testing.T) {
 	}
 }
 
-func TestFindingValidationsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "fv.db"))
-	findingValidationContract(t)
-}
-
-func TestFindingValidationsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingValidationContract(t)
-	if c, err := findingValidationDB(); err == nil {
-		_ = c.exec(`DROP TABLE IF EXISTS finding_validations`)
-	}
-}
-
-func findingValidationContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	fvReadyOn = nil
-	if err := SaveFindingValidation(&FindingValidation{FindingID: 7, Status: "queued", QueuedAt: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveFindingValidation(&FindingValidation{FindingID: 7, Status: "done", Verdict: "true_positive", Confidence: 90,
-		Reportable: true, Evidence: "curl …", SessionID: "validate-f7-1", Steps: 4, QueuedAt: 1, FinishedAt: 9}); err != nil {
-		t.Fatal(err)
-	}
-	_ = SaveFindingValidation(&FindingValidation{FindingID: 8, Status: "running"})
-	v, err := GetFindingValidation(7)
-	if err != nil || v == nil || v.Status != "done" || !v.Reportable || v.Steps != 4 || v.SessionID != "validate-f7-1" {
-		t.Fatalf("round trip: %+v %v", v, err)
-	}
-	if none, err := GetFindingValidation(99); err != nil || none != nil {
-		t.Fatalf("missing: %+v %v", none, err)
-	}
-	m, err := FindingValidationsFor([]int64{7, 8, 9})
-	if err != nil || len(m) != 2 || m[8].Status != "running" {
-		t.Fatalf("for ids: %+v %v", m, err)
-	}
-	if busy, _ := ListFindingValidations(10, "queued", "running"); len(busy) != 1 || busy[0].FindingID != 8 {
-		t.Fatalf("busy list: %+v", busy)
-	}
-}
-
 func TestScopeAutopilotStoreSQLite(t *testing.T) {
 	t.Setenv("DB_TYPE", "sqlite")
 	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "ap.db"))

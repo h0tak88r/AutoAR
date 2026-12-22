@@ -79,7 +79,7 @@ var mcpHuntRefused = map[string]string{
 	"delete_findings":         "deletes",
 	"set_finding_label":       "changes the team's findings",
 	"set_finding_reminder":    "changes the team's findings",
-	"review_findings":         "changes the team's findings and syncs platform reports",
+	"submissions":             "the team's reports on the platforms",
 	"retest_finding":          "sends traffic outside the engine's own scope check",
 	"write_finding_report":    "reports are written by the team",
 	"send_finding_to_discord": "sends messages",
@@ -117,7 +117,7 @@ var mcpMemberTools = map[string]bool{
 	"list_findings":   true, "get_finding": true, "create_finding": true, "update_finding": true,
 	"bulk_add_findings": true, "set_finding_label": true, "set_finding_reminder": true,
 	"import_scan_findings": true, "send_finding_to_discord": true, "write_finding_report": true,
-	"review_findings": true, "retest_finding": true,
+	"submissions": true, "retest_finding": true,
 	// scans
 	"list_scans": true, "scan_detail": true, "scan_results": true, "clientside_results": true,
 	"run_scan": true, "bulk_scan": true, "scan_control": true, "scope_check": true,
@@ -152,7 +152,6 @@ var mcpAdminOnlyTools = map[string]string{
 	"admin":              "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
 	"report_templates":   "report template edits (admin-only per the dashboard policy)",
 	"fix_pr":             "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
-	"submit_finding":     "files a report to YWH/BC/Intigriti on the operator's behalf using the Settings submission token (gated, confirm-required)",
 	"captcha_solve":      "auto-solve CAPTCHAs via third-party service (uses solver API key from settings)",
 }
 

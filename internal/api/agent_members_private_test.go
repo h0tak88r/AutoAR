@@ -134,7 +134,6 @@ func TestPrivateScanFindingsHiddenFromMembers(t *testing.T) {
 		{"get_finding", map[string]any{"id": float64(priv.ID)}},
 		{"set_finding_label", map[string]any{"ids": []any{float64(pub.ID), float64(priv.ID)}, "label": "reportable"}},
 		{"scan_results", map[string]any{"scan_id": "scan-private"}},
-		{"review_findings", map[string]any{"action": "agent", "ids": []any{float64(pub.ID)}}},
 	} {
 		if res := mcpCallToolRole(mcpRoleMember, call.name, call.args); res["isError"] != true {
 			t.Errorf("member %s must be refused: %v", call.name, res)

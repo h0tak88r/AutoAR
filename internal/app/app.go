@@ -134,6 +134,9 @@ func StartAPI() error {
 	// (both DB backends; targets and schedule live in the DB).
 	api.StartPortMonitor()
 
+	// Finished scans go into Findings.
+	api.StartFindingsImport()
+
 	// One-shot total reset of the program-scope monitor state. A prior build mis-parsed
 	// Intigriti program handles as the literal "/detail" segment, collapsing every IT
 	// program into a single bucket and flooding Discord with false "new asset" alerts.
@@ -241,9 +244,6 @@ func StartAPI() error {
 		// so PoC-day can target every host running an affected product
 		// (disable: FINGERPRINT_BACKFILL=off).
 		api.StartFingerprintBackfill()
-
-		// Agent validations queued before a restart resume after boot.
-		api.StartFindingValidations()
 
 		// Findings without a program get one from the catalog (host, then
 		// its root domain), after boot and daily.

@@ -1452,6 +1452,9 @@ func validBCBriefPath(p string) bool {
 	return true
 }
 
+// h1APIBase is HackerOne's API (a var so tests can stand in for it).
+var h1APIBase = "https://api.hackerone.com"
+
 // h1StructuredScopesURL builds the H1 structured-scopes URL for a validated
 // handle (path-escaped as defense in depth).
 func h1StructuredScopesURL(handle string) string {

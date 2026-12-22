@@ -1,7 +1,7 @@
 package db
 
 // The merged Findings pipeline: scan hits become findings (keyed by fkey),
-// the AI review lives in ai_triage under the same key and is joined on read.
+// their judgement lives in ai_triage under the same key and is joined on read.
 
 import (
 	"encoding/json"
@@ -66,6 +66,33 @@ func RecordScanFinding(f *Finding) (created bool, err error) {
 	}
 	f.LastSeen = now
 	return true, CreateFinding(f)
+}
+
+// NewScanFindings returns the findings a scan was the first to see, of medium
+// severity and up: the worst first, at most limit of them, how many there are
+// and the highest id. Left out are those up to id after, and one that was
+// labelled "Not reportable" before and is back.
+func NewScanFindings(scanID string, after int64, limit int) (worst []*Finding, total int, last int64, err error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	// source names the scan that created the finding; scan_id is the latest one.
+	from := findingFrom + `WHERE f.source = ? AND f.id > ? AND LOWER(f.severity) IN ('critical', 'high', 'medium')
+		AND (` + findingStageExpr() + `) <> 'not_reportable'`
+	if err := c.query(`SELECT COUNT(*), COALESCE(MAX(f.id), 0)`+from, func(r rowScanner) error { return r.Scan(&total, &last) }, "scan:"+scanID, after); err != nil {
+		return nil, 0, 0, err
+	}
+	err = c.query(`SELECT `+findingCols+`, `+findingAICols+from+`
+		ORDER BY CASE LOWER(f.severity) WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END, f.id LIMIT ?`,
+		func(r rowScanner) error {
+			f, err := scanFinding(r, false)
+			if err == nil {
+				worst = append(worst, f)
+			}
+			return err
+		}, "scan:"+scanID, after, limit)
+	return worst, total, last, err
 }
 
 // ValidReportRef accepts a platform report id ("H1#2401337") or an http(s)
@@ -223,8 +250,8 @@ func DueFindingReminders(now int64, limit int) ([]*Finding, error) {
 	return rows, err
 }
 
-// SetFindingFKey links a finding (e.g. a manual one sent for AI review) to
-// the ai_triage key its review is stored under.
+// SetFindingFKey links a finding to the ai_triage key its judgement is stored
+// under.
 func SetFindingFKey(id int64, fkey string) error {
 	c, _, err := findingDB()
 	if err != nil {
@@ -233,9 +260,9 @@ func SetFindingFKey(id int64, fkey string) error {
 	return c.exec(`UPDATE findings SET fkey = ? WHERE id = ?`, fkey, id)
 }
 
-// SetFindingVerdict records the operator's verdict for a finding. Findings the
-// AI never reviewed get a minimal review row (status "human") so the label
-// joins like any other.
+// SetFindingVerdict records the operator's verdict for a finding. Findings
+// without a judgement get a minimal row (status "human") so the label joins like
+// any other.
 func SetFindingVerdict(f *Finding, verdict string) error {
 	if f.FKey == "" {
 		return fmt.Errorf("finding %d has no scan key", f.ID)
@@ -251,7 +278,7 @@ func SetFindingVerdict(f *Finding, verdict string) error {
 	})
 }
 
-// DeleteFindings removes findings by id. Their AI reviews stay cached, so a
+// DeleteFindings removes findings by id. Their judgements stay stored, so a
 // later scan that sees the same hit re-creates it with the label intact.
 func DeleteFindings(ids []int64) (int, error) {
 	if len(ids) == 0 {
@@ -659,7 +686,7 @@ func MergeTriageIntoFindings() (created, linked int, err error) {
 	}
 	// One finding per remaining verdict.
 	for offset := 0; ; offset += 500 {
-		recs, err := ListTriage(TriageFilter{Limit: 500, Offset: offset})
+		recs, err := ListTriage(500, offset)
 		if err != nil {
 			return created, linked, err
 		}
@@ -835,6 +862,13 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 			resPoc = strings.TrimSpace(*e.PocRef)
 		}
 		if err := CheckPoCGate(resSeverity, resStatus, resEvidence, resPoc); err != nil {
+			return err
+		}
+	}
+	// The severity shown is the review's when it has one (findingSeverityExpr):
+	// an edit goes there too, or it would never show.
+	if e.Severity != nil && cur.AI != nil {
+		if err := c.exec(`UPDATE ai_triage SET ai_severity = ? WHERE id = ?`, strings.ToLower(strings.TrimSpace(*e.Severity)), cur.FKey); err != nil {
 			return err
 		}
 	}

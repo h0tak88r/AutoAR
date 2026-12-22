@@ -17,9 +17,9 @@ const (
 )
 
 // StartFalsePositiveCleanup deletes stale operator-marked false positives,
-// shortly after boot and then hourly. Only findings whose AI-verdict override is
-// "false positive" and that have no filed report are removed; the verdict stays
-// cached, so a re-scan re-labels (and re-cleans) rather than resurfacing them.
+// shortly after boot and then hourly. Only findings a person marked "false
+// positive" and that have no filed report are removed; the mark stays stored, so
+// a re-scan re-labels (and re-cleans) rather than resurfacing them.
 func StartFalsePositiveCleanup() {
 	utils.SafeGo("findings:fp-cleanup", func() {
 		time.Sleep(3 * time.Minute)

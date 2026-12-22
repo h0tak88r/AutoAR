@@ -122,3 +122,22 @@ test('module detection covers subdomain workflow artifacts', () => {
   assert.equal(detectModuleFromFileName('wp-confusion-vulnerabilities.json'), 'wordpress-confusion');
   assert.equal(detectModuleFromFileName('depconfusion-vulnerabilities.json'), 'dependency-confusion');
 });
+
+// app.js once replaced the registry with one of its own: every table stayed empty.
+test('the results table still has its columns after app.js has run', () => {
+  const anything = () => new Proxy(function () {}, {
+    get: (_, key) => (key === Symbol.toPrimitive ? () => '' : anything()),
+    apply: () => anything(),
+  });
+  const window = {
+    document: anything(), location: { pathname: '/', search: '', hash: '' }, history: anything(),
+    addEventListener() {}, setTimeout() {}, setInterval() {}, console,
+  };
+  window.window = window;
+  const context = vm.createContext(window);
+  for (const rel of ['pages/module-registry.js', 'pages/findings-rows.js', 'app.js']) {
+    vm.runInContext(fs.readFileSync(path.join(repoRoot, 'internal/api/ui', rel), 'utf8'), context, { filename: rel });
+  }
+  const { columns } = window.ModuleRegistry.get('nuclei');
+  assert.ok(columns.length > 0);
+});

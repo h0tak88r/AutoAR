@@ -1,9 +1,11 @@
 package db
 
-// AI triage store: one row per triaged finding (see internal/triage). The table
-// is created lazily on first use rather than in InitSchema, and both backends
-// are implemented here with portable SQL (TEXT/INTEGER/BIGINT, ON CONFLICT
-// upserts) so the feature stays self-contained.
+// What was said about a finding, one row per finding key: the judgement of the
+// hunt that found it, a person's (human_verdict), and what the AI review said
+// while AutoAR had one (ai_triage is its name from then). A finding's label is
+// computed from it, see findings.go. The table is created lazily on first use
+// rather than in InitSchema, and both backends are implemented here with
+// portable SQL (TEXT/INTEGER/BIGINT, ON CONFLICT upserts).
 
 import (
 	"database/sql"
@@ -16,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// TriageRecord is one AI verdict on one scanner finding.
+// TriageRecord is the stored judgement of one finding.
 type TriageRecord struct {
 	ID           string `json:"id"` // stable finding key (hash of template + location)
 	ScanID       string `json:"scan_id"`
@@ -25,41 +27,26 @@ type TriageRecord struct {
 	Host         string `json:"host"`
 	MatchedAt    string `json:"matched_at"`
 	Severity     string `json:"severity"`    // scanner severity
-	AISeverity   string `json:"ai_severity"` // severity as assessed by the model
+	AISeverity   string `json:"ai_severity"` // the reviewer's severity; "" = the finding's own counts
 	Verdict      string `json:"verdict"`     // true_positive | likely | false_positive | needs_manual_review
 	Confidence   int    `json:"confidence"`  // 0-100
-	Reportable   bool   `json:"reportable"`  // passed the notify policy
-	Scope        string `json:"scope"`       // in | out | paused | unknown
+	Reportable   bool   `json:"reportable"`
+	Scope        string `json:"scope"` // in | out | paused | unknown
 	ScopeProgram string `json:"scope_program"`
 	Reason       string `json:"reason"`
 	ReportMD     string `json:"report_md"`
-	Evidence     string `json:"evidence"` // JSON snapshot of what the model saw
+	Evidence     string `json:"evidence"` // JSON snapshot of what the reviewer saw
 	ReplayStatus int    `json:"replay_status"`
 	Provider     string `json:"provider"`
 	Model        string `json:"model"`
-	Status       string `json:"status"` // done | error | skipped
+	Status       string `json:"status"` // done | human | error | skipped
 	Error        string `json:"error,omitempty"`
-	HumanVerdict string `json:"human_verdict"` // operator override: true_positive | false_positive | ""
+	HumanVerdict string `json:"human_verdict"` // a person's word, which wins: true_positive | false_positive | … | ""
 	NotifyNote   string `json:"notify_note"`   // why it was / wasn't sent to Discord
 	NotifiedAt   int64  `json:"notified_at"`   // unix seconds, 0 = never
 	CreatedAt    int64  `json:"created_at"`
 	UpdatedAt    int64  `json:"updated_at"`
 }
-
-// TriageFilter narrows ListTriage.
-type TriageFilter struct {
-	ScanID         string
-	Host           string
-	Verdict        string
-	ReportableOnly bool
-	// ExcludePrivate leaves out verdicts from private scans (a member's view).
-	ExcludePrivate bool
-	Limit          int
-	Offset         int
-}
-
-// privateScanTriageCond is true for a verdict that came from a private scan.
-const privateScanTriageCond = `scan_id IN (SELECT scan_id FROM private_scans)`
 
 const triageCols = `id, scan_id, template_id, title, host, matched_at, severity, ai_severity,
 	verdict, confidence, reportable, scope, scope_program, reason, report_md, evidence,
@@ -228,9 +215,9 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// UpsertTriage inserts or refreshes a verdict. A re-triage overwrites the AI
-// fields but keeps the operator's override, the notification state and the
-// original creation time.
+// UpsertTriage stores a judgement. A newer one replaces the reviewer's fields
+// but keeps a person's word, the notification state and the original creation
+// time.
 func UpsertTriage(t *TriageRecord) error {
 	c, err := triageDB()
 	if err != nil {
@@ -256,7 +243,7 @@ func UpsertTriage(t *TriageRecord) error {
 // ErrTriageNotFound is returned by GetTriage for an unknown id.
 var ErrTriageNotFound = errors.New("triage record not found")
 
-// GetTriage loads one verdict by id.
+// GetTriage loads one judgement by the finding's key.
 func GetTriage(id string) (*TriageRecord, error) {
 	c, err := triageDB()
 	if err != nil {
@@ -280,92 +267,24 @@ func GetTriage(id string) (*TriageRecord, error) {
 	return out, nil
 }
 
-// ListTriage returns verdicts newest first.
-func ListTriage(f TriageFilter) ([]*TriageRecord, error) {
+// ListTriage returns a page of the stored judgements, newest first.
+func ListTriage(limit, offset int) ([]*TriageRecord, error) {
 	c, err := triageDB()
 	if err != nil {
 		return nil, err
 	}
-	if f.Limit <= 0 || f.Limit > 500 {
-		f.Limit = 100
-	}
-	if f.Offset < 0 {
-		f.Offset = 0
-	}
-	where := []string{"1=1"}
-	var args []any
-	if f.Host != "" {
-		where = append(where, "host LIKE ?")
-		args = append(args, "%"+f.Host+"%")
-	}
-	if f.ScanID != "" {
-		where = append(where, "scan_id = ?")
-		args = append(args, f.ScanID)
-	}
-	if f.Verdict != "" {
-		where = append(where, "verdict = ?")
-		args = append(args, f.Verdict)
-	}
-	if f.ReportableOnly {
-		where = append(where, "reportable = 1")
-	}
-	if f.ExcludePrivate {
-		if _, err := privateScansDB(); err != nil {
-			return nil, err
-		}
-		where = append(where, "NOT ("+privateScanTriageCond+")")
-	}
-	args = append(args, f.Limit, f.Offset)
 	out := []*TriageRecord{}
-	err = c.query(`SELECT `+triageCols+` FROM ai_triage WHERE `+strings.Join(where, " AND ")+
-		` ORDER BY created_at DESC, id LIMIT ? OFFSET ?`, func(r rowScanner) error {
+	err = c.query(`SELECT `+triageCols+` FROM ai_triage ORDER BY created_at DESC, id LIMIT ? OFFSET ?`, func(r rowScanner) error {
 		t, err := scanTriage(r)
 		if err == nil {
 			out = append(out, t)
 		}
 		return err
-	}, args...)
+	}, limit, offset)
 	return out, err
 }
 
-// TriageCounts returns how many verdicts exist per verdict value, plus
-// "reportable" and "total".
-func TriageCounts() (map[string]int, error) {
-	return TriageCountsView(false)
-}
-
-// TriageCountsView is TriageCounts, without the verdicts from private scans
-// when excludePrivate is set (a member's view).
-func TriageCountsView(excludePrivate bool) (map[string]int, error) {
-	c, err := triageDB()
-	if err != nil {
-		return nil, err
-	}
-	where := ""
-	if excludePrivate {
-		if _, err := privateScansDB(); err != nil {
-			return nil, err
-		}
-		where = " WHERE NOT (" + privateScanTriageCond + ")"
-	}
-	out := map[string]int{}
-	err = c.query(`SELECT verdict, reportable, COUNT(*) FROM ai_triage`+where+` GROUP BY verdict, reportable`, func(r rowScanner) error {
-		var v string
-		var rep, n int64
-		if err := r.Scan(&v, &rep, &n); err != nil {
-			return err
-		}
-		out[v] += int(n)
-		out["total"] += int(n)
-		if rep != 0 {
-			out["reportable"] += int(n)
-		}
-		return nil
-	})
-	return out, err
-}
-
-// SetTriageNotified records that (and why) a verdict was sent to Discord.
+// SetTriageNotified records when (and by whom) a finding was sent to Discord.
 func SetTriageNotified(id string, at int64, note string) error {
 	c, err := triageDB()
 	if err != nil {
@@ -374,45 +293,11 @@ func SetTriageNotified(id string, at int64, note string) error {
 	return c.exec(`UPDATE ai_triage SET notified_at = ?, notify_note = ? WHERE id = ?`, at, note, id)
 }
 
-// SetTriageHumanVerdict stores the operator's override ("" clears it).
+// SetTriageHumanVerdict stores a person's word ("" clears it).
 func SetTriageHumanVerdict(id, verdict string, at int64) error {
 	c, err := triageDB()
 	if err != nil {
 		return err
 	}
 	return c.exec(`UPDATE ai_triage SET human_verdict = ?, updated_at = ? WHERE id = ?`, verdict, at, id)
-}
-
-// DeleteTriage removes verdict rows by id (bulk cleanup from the triage page).
-// Returns how many rows were deleted so the UI can confirm what it removed.
-func DeleteTriage(ids []string) (int64, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	if len(ids) > 500 {
-		ids = ids[:500]
-	}
-	c, err := triageDB()
-	if err != nil {
-		return 0, err
-	}
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		ph[i] = "?"
-		args[i] = id
-	}
-	in := strings.Join(ph, ",")
-	var n int64
-	err = c.query(`DELETE FROM ai_triage WHERE id IN (`+in+`) RETURNING 1`,
-		func(r rowScanner) error { n++; return nil }, args...)
-	if err != nil {
-		// RETURNING on DELETE needs SQLite >= 3.35 / any current Postgres;
-		// fall back to a plain delete and report the requested count.
-		if err := c.exec(`DELETE FROM ai_triage WHERE id IN (`+in+`)`, args...); err != nil {
-			return 0, err
-		}
-		return int64(len(ids)), nil
-	}
-	return n, nil
 }

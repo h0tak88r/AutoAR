@@ -189,19 +189,6 @@
  if (descEl) { descEl.textContent = u.description || ''; descEl.hidden = !u.description; }
  });
  }
- // AI Triage: only once the scan has stopped, so the model never reviews a
- // half-written result set.
- const triageDetailBtn = document.getElementById('scan-detail-triage-btn');
- if (triageDetailBtn) {
- const isActive = /running|starting|paused|cancelling/i.test(stat);
- if (!isActive && typeof window.triageScan === 'function') {
- triageDetailBtn.style.display = 'inline-flex';
- triageDetailBtn.onclick = () => window.triageScan(scanId);
- } else {
- triageDetailBtn.style.display = 'none';
- triageDetailBtn.onclick = null;
- }
- }
  const deleteDetailBtn = document.getElementById('scan-detail-delete-btn');
  if (deleteDetailBtn) {
  deleteDetailBtn.style.display = detailControl ? '' : 'none';

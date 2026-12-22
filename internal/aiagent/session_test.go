@@ -23,7 +23,7 @@ func agentTestDB(t *testing.T) {
 	t.Cleanup(func() { chatReply, toolFn = orig, origFn })
 }
 
-// Chats, validations and RunTask share the session store (run with -race).
+// Chats and RunTask share the session store (run with -race).
 func TestSessionsFromManyGoroutines(t *testing.T) {
 	agentTestDB(t)
 	var inTurn, overlaps atomic.Int32
@@ -99,7 +99,7 @@ func TestCancelEndsTheRunningCommand(t *testing.T) {
 		return brain.Reply{Text: `{"tool":"bash","args":{"command":"sleep 60 & echo $!; sleep 60"}}`}, nil
 	}
 	start := time.Now()
-	_, log, err := RunTask(ctx, "cancel-test", "sys", "go", 5, "test", Validator)
+	_, log, err := RunTask(ctx, "cancel-test", "sys", "go", 5, "test", Admin)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want cancelled", err)
 	}

@@ -64,7 +64,7 @@ func apiGenerateFindingReport(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Regenerate bool `json:"regenerate"` // ignore the stored report and the AI review's draft
+		Regenerate bool `json:"regenerate"` // ignore the stored report
 	}
 	_ = c.ShouldBindJSON(&body)
 	evidence := buildEvidencePack(f)
@@ -74,18 +74,8 @@ func apiGenerateFindingReport(c *gin.Context) {
 	}
 
 	if strings.TrimSpace(report) == "" {
-		// Prefer this finding's own AI-review draft (exact link by key); the
-		// host match is only for older manual findings with no link.
-		draft := ""
-		if !body.Regenerate {
-			if f.AI != nil && strings.TrimSpace(f.AI.ReportMD) != "" {
-				draft = f.AI.ReportMD
-			} else if f.FKey == "" {
-				draft = triageReportForHost(f.Host)
-			}
-		}
-		if draft != "" {
-			report, provider = draft, "triage-record"
+		if !body.Regenerate && f.AI != nil && strings.TrimSpace(f.AI.ReportMD) != "" {
+			report, provider = f.AI.ReportMD, "triage-record" // the draft of an AI review from before
 		} else {
 			reply, cerr := brain.Complete(c.Request.Context(), reportSpecSystem, evidence,
 				brain.Options{MaxTokens: 4096, Timeout: 3 * time.Minute, Feature: "report"})
@@ -151,23 +141,6 @@ func buildEvidencePack(f *db.Finding) string {
 	}
 	fmt.Fprintf(&b, "\nSCOPE: %s\n", mcpJSON(triageScopeFor(f.Host)))
 	return b.String()
-}
-
-// triageReportForHost finds the newest AI-triage report for a host.
-func triageReportForHost(host string) string {
-	if strings.TrimSpace(host) == "" {
-		return ""
-	}
-	rows, err := db.ListTriage(db.TriageFilter{Host: host, Limit: 5})
-	if err != nil {
-		return ""
-	}
-	for _, r := range rows {
-		if strings.TrimSpace(r.ReportMD) != "" {
-			return r.ReportMD
-		}
-	}
-	return ""
 }
 
 func parseID64(s string) (int64, error) {

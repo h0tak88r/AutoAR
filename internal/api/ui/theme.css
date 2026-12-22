@@ -54,9 +54,7 @@ html[data-theme="light"] {
  --shadow-glow-purple: 0 0 16px rgba(99, 102, 241, 0.15);
 
  --verdict-tp: #047857;
- --verdict-likely: #0284c7;
  --verdict-review: #b45309;
- --verdict-fp: #64748b;
  --verdict-error: #dc2626;
 
  /* Severity + scope ramps were only defined for dark, so light inherited
@@ -157,8 +155,7 @@ html[data-theme="light"] code, html[data-theme="light"] pre {
 }
 /* Panels that own their code background: the global light <pre> tint above
    would paint a second box inside them. */
-html[data-theme="light"] .tri-code pre,
-html[data-theme="light"] .tri-details pre { background: transparent; }
+html[data-theme="light"] .tri-code pre { background: transparent; }
 html[data-theme="light"] .agent-code { background: var(--bg-input); }
 /* Scan badges/status pills that bake dark backgrounds inline */
 html[data-theme="light"] .badge { background: var(--bg-card); }

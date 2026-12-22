@@ -1,19 +1,12 @@
-// Package triage asks the active AI provider (internal/brain) to validate
-// scanner findings, decides — with deterministic rules, not the model alone —
-// which ones are reportable, and posts those to the Discord findings channel
-// with a draft bug-bounty report attached.
-//
-// Safety model: the model only ever reads evidence. It never chooses requests
-// or commands. The one network action triage takes on its own is an optional
-// single GET replay of a hit that was already a GET, through the SSRF-guarded
-// client, so the model sees whether the issue still reproduces.
+// Package triage holds what every part of AutoAR shares about a scanner hit:
+// its form and identity, the order of the severities, the scope verdict of its
+// host, and the Discord messages about findings.
 package triage
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strings"
 )
 
@@ -38,8 +31,14 @@ type Finding struct {
 	Curl        string   `json:"curl,omitempty"`
 }
 
+// Scope is the bug-bounty program verdict for a host.
+type Scope struct {
+	Status  string // in | out | paused | unknown
+	Program string // "h1 acme"
+}
+
 // Key is the stable identity of a finding across scans: the same template
-// matching the same location is the same finding, so it is triaged once.
+// matching the same location is the same finding, so it is stored once.
 func (f Finding) Key() string {
 	first := ""
 	if len(f.Extracted) > 0 {
@@ -57,7 +56,7 @@ func (f Finding) Title() string {
 	return f.TemplateID
 }
 
-// nucleiEvent is the subset of a nuclei ResultEvent triage uses.
+// nucleiEvent is the subset of a nuclei ResultEvent AutoAR uses.
 type nucleiEvent struct {
 	TemplateID string `json:"template-id"`
 	Info       struct {
@@ -196,15 +195,3 @@ func NormalizeSeverity(s string) string {
 
 // SeverityRank orders severities (info/unknown=0 … critical=4).
 func SeverityRank(s string) int { return severityRank[NormalizeSeverity(s)] }
-
-// clip truncates s to n bytes on a rune boundary, marking the cut.
-func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	cut := n
-	for cut > 0 && (s[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return s[:cut] + fmt.Sprintf("\n…[truncated %d bytes]", len(s)-cut)
-}

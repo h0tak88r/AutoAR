@@ -21,7 +21,7 @@ type Usage struct {
 	Time             time.Time
 	Provider         string
 	Model            string
-	Feature          string // triage | agent | report | validate | monitor | test | other
+	Feature          string // agent | report | monitor | test | …, "other" when unset
 	PromptTokens     int    // all input tokens, cache hits included
 	CacheHitTokens   int    // input tokens served from the provider's prompt cache
 	CompletionTokens int    // all output tokens, reasoning included

@@ -9,9 +9,7 @@ import (
 )
 
 // The port monitor is a Monitor feature, so members use all of it like the
-// admin. This runs through the real router and auth middleware (and, like
-// users_member_pages_test.go, sorts after triage_api_test.go because SetupAPI
-// starts the process-wide triage worker).
+// admin. This runs through the real router and auth middleware.
 func TestMemberUsesThePortMonitor(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := SetupAPI()

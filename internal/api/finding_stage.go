@@ -23,7 +23,9 @@ type stageMutation struct {
 }
 
 var settableStages = map[string]stageMutation{
-	"not_reviewed":   {status: "discovered", verdict: "", setVerdict: true},
+	// The verdict keeps it there: without one, the label a review or a hunt gave
+	// would come straight back.
+	"not_reviewed":   {status: "discovered", verdict: "not_reviewed", setVerdict: true},
 	"reportable":     {status: "validated", verdict: "", setVerdict: true},
 	"reported":       {status: "submitted"},
 	"not_reportable": {status: "rejected", verdict: "false_positive", setVerdict: true},
