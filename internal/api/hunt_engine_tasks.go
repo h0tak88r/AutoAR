@@ -362,7 +362,7 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 	list("deny", "From the program's policy (quoted, follow its limits): ", p.Notes)
 	if !identity.empty() {
 		out = append(out, huntConstraint{"allow", "What the program demands of every request is done for you, on commands, browser and tools alike: " +
-			identity.words() + ". Do not add, change or look for it."})
+			identity.words() + ". Leave it out of commands and of the work you hand out: do not add, change or look for it, and do not sleep between requests for it."})
 	}
 	list("deny", "AutoAR already has these findings. Do not report them again or spend a check on them; routes next to them are worth testing: ", reported)
 	if in.Blind {
