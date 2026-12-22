@@ -175,7 +175,7 @@ func TestHuntCallbackRequest(t *testing.T) {
 		t.Fatalf("the answer gives something away: %d %q", w.Code, w.Body)
 	}
 	for _, m := range []string{"GET", "HEAD", "PUT", "OPTIONS", "PROPFIND"} {
-		if w := x.do(m, "/c/"+strings.ToUpper(v.ID), "203.0.113.7", ""); w.Code != 200 || w.Body.Len() != 0 {
+		if w := x.do(m, "/c/"+strings.ToUpper(v.ID), "203.0.113.8", ""); w.Code != 200 || w.Body.Len() != 0 {
 			t.Errorf("%s: %d %q", m, w.Code, w.Body)
 		}
 	}
@@ -245,10 +245,10 @@ func TestHuntCallbackScript(t *testing.T) {
 		t.Fatalf("pixel: %d %v", w.Code, err)
 	}
 	got := x.read(v, "chat:conv-3@5")
-	if len(got.Hits) != 2 || got.Hits[0].Kind != db.HuntHitScript || got.Hits[1].Kind != db.HuntHitPage {
-		t.Fatalf("hits: %+v", got.Hits)
+	if len(got.Hits) != 2 || got.Hits[0].Kind != db.HuntHitPage || got.Hits[1].Kind != db.HuntHitScript {
+		t.Fatalf("hits, the run of the script first: %+v", got.Hits)
 	}
-	if h := got.Hits[1]; h.Page != "https://admin.acme.test/comments" || h.UserAgent != "Chrome" || h.Path != "" || h.Headers != nil {
+	if h := got.Hits[0]; h.Page != "https://admin.acme.test/comments" || h.UserAgent != "Chrome" || h.Path != "" || h.Headers != nil {
 		t.Fatalf("where the script ran: %+v", h)
 	}
 }
@@ -266,15 +266,19 @@ func TestHuntCallbackOwnHits(t *testing.T) {
 	x.do("GET", path, "198.51.100.9", "", huntengine.OwnHitHeader+": "+ownHitForTest("other"))
 	x.do("GET", path, "172.20.0.1", "", "X-Forwarded-For: 172.20.0.4, 198.51.100.10") // the proxy adds the sender last
 	x.do("GET", path, "198.51.100.11", "", "X-Forwarded-For: 172.20.0.4")             // nobody else is believed
-	var own, from []string
+	var outside, own []string
 	for _, h := range x.read(v, "task:1@5").Hits {
-		own, from = append(own, fmt.Sprint(h.Own)), append(from, h.Source)
+		if h.Own {
+			own = append(own, h.Source)
+		} else if outside = append(outside, h.Source); own != nil {
+			t.Error("the hunt's own hits come last")
+		}
 	}
-	if got := strings.Join(own, " "); got != "true true true true false false false" {
-		t.Fatalf("own: %s (from %v)", got, from)
+	if got := strings.Join(outside, " "); got != "198.51.100.9 198.51.100.10 198.51.100.11" {
+		t.Errorf("from outside: %s", got)
 	}
-	if from[5] != "198.51.100.10" || from[6] != "198.51.100.11" {
-		t.Fatalf("sources: %v", from)
+	if got := strings.Join(own, " "); got != "172.20.0.4 203.0.113.5 172.20.0.4 198.51.100.9" {
+		t.Errorf("own: %s", got)
 	}
 }
 
@@ -305,6 +309,14 @@ func TestHuntCallbackMessages(t *testing.T) {
 	x.read(read, "task:7@5")
 	x.do("GET", "/c/"+own.ID+".js", "172.20.0.4", "")
 	tell(later, 0)
+	// What arrives after the hunt's last look is news, whatever it read before.
+	x.do("GET", "/c/"+read.ID+".gif?o=https://back.acme.test&p=/late", "203.0.113.9", "")
+	tell(later, 1)
+	if !strings.Contains(sent[0], "https://back.acme.test/late") || strings.Contains(sent[0], "GET request") {
+		t.Fatalf("message: %s", sent[0])
+	}
+	sent = nil
+	clear(huntCallbackTold)
 
 	a, b, c := x.create("task:7@5", "comment `field`"), x.create("task:7@5", ""), x.create("task:7@5", "")
 	for i := range 300 {
@@ -329,7 +341,7 @@ func TestHuntCallbackMessages(t *testing.T) {
 		t.Errorf("Discord would open the address:\n%s", sent[0])
 	}
 	list, _, err := db.ListNotifications(10)
-	if err != nil || len(list) != 2 || list[0].Link != "/blind-xss" {
+	if err != nil || len(list) != 3 || list[0].Link != "/blind-xss" {
 		t.Fatalf("notifications: %+v %v", list, err)
 	}
 
@@ -387,7 +399,7 @@ func TestHuntCallbackFlood(t *testing.T) {
 	if s := out.String(); strings.Contains(s, v.ID) || !strings.Contains(s, "/c/unknown") {
 		t.Errorf("access log:\n%s", s)
 	}
-	if got := x.read(v, "task:1@5"); len(got.Hits) != 10 || !got.More || len(got.Hits[0].Body) > huntHitBody {
+	if got := x.read(v, "task:1@5"); len(got.Hits) != 5 || !got.More || len(got.Hits[0].Body) > huntHitBody {
 		t.Errorf("%d hits kept, more=%v", len(got.Hits), got.More)
 	}
 }

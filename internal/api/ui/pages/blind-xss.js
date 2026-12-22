@@ -137,7 +137,7 @@
 
  function renderHuntCallback(cb) {
   const hits = cb.hits || [];
-  const best = hits.find(h => h.kind === 'page' && !h.own) || hits.find(h => !h.own) || hits[0] || {};
+  const best = hits[0] || {}; // the one that proves most comes first
   return `<div style="padding:8px;border-radius:6px;border:1px solid var(--border);font-size:12px;margin-bottom:4px">
    <div style="display:flex;align-items:center;gap:8px">
     <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(huntHitText(best))}">${esc(huntHitText(best))}</span>

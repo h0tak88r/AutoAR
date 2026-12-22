@@ -56,9 +56,9 @@ test('what arrived for a hunt is listed with a link to it, own tests marked', as
   const now = Math.floor(Date.now() / 1000);
   const html = await renderPage('member', undefined, { waiting: 3, callbacks: [
     { id: 'a', hunt: 'Hunt 7 (acme)', link: '/hunts/function/tasks/detail/?id=7', note: 'POST /comments, text: blind XSS <b>', last_hit: now, more: true, hits: [
-      { at: now, kind: 'script', own: true, source: '172.20.0.4' },
-      { at: now, kind: 'script', source: '203.0.113.7' },
       { at: now, kind: 'page', source: '203.0.113.7', page: 'https://admin.acme.test/x"><img src=x onerror=alert(1)>', user_agent: 'Chrome' },
+      { at: now, kind: 'script', source: '203.0.113.7' },
+      { at: now, kind: 'script', own: true, source: '172.20.0.4' },
     ] },
     { id: 'b', hunt: 'Chat 3', link: '/hunts/chat/?c=3', note: '', last_hit: now, more: false, hits: [
       { at: now, kind: 'request', own: true, source: '172.20.0.4', method: 'GET', path: '/c/b', headers: ['Accept: */*'], body: 'x' },

@@ -26,8 +26,8 @@ const (
 
 	huntCallbacksPerOwner = 500
 	huntCallbacksTotal    = 20000
-	huntHitsPerCallback   = 30 // of one kind, from outside: loads do not push out the run of a script
-	huntHitsPerSource     = 10 // of one kind, from one source
+	huntHitsPerCallback   = 10 // of one kind, from outside: loads do not push out the run of a script
+	huntHitsPerSource     = 5  // of one kind, from one source
 	huntHitsTotal         = 20000
 
 	HuntCallbackIDLen = 24
@@ -55,10 +55,13 @@ type HuntCallback struct {
 	ExpiresAt int64  `json:"expires_at"`
 	LastHit   int64  `json:"last_hit"`
 	// More says that hits beyond the limits arrived and were not kept.
-	More bool              `json:"more"`
+	More bool `json:"more"`
+	// Hits are in the order of what they prove: runs of the script, other hits from
+	// outside, the hunt's own; each oldest first.
 	Hits []HuntCallbackHit `json:"hits"`
-	// own are the addresses the engine's own requests come from.
-	own []string
+
+	own    []string // the addresses the engine's own requests come from
+	readTo int64    // the last hit the hunt has read
 }
 
 // HuntCallbackHit is one request that arrived.
@@ -87,6 +90,7 @@ var huntCallbackSchema = []string{
 		expires_at BIGINT NOT NULL,
 		last_hit BIGINT NOT NULL DEFAULT 0,
 		more INTEGER NOT NULL DEFAULT 0,
+		read_to BIGINT NOT NULL DEFAULT 0,
 		told INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_callbacks_owner ON hunt_callbacks(owner)`,
@@ -179,12 +183,12 @@ func CreateHuntCallback(owner, note string, own []string, now time.Time) (HuntCa
 		cb.ID, cb.Owner, cb.Note, strings.Join(own, ","), cb.CreatedAt, cb.ExpiresAt)
 }
 
-const huntCallbackCols = `id, owner, note, own, created_at, expires_at, last_hit, more`
+const huntCallbackCols = `id, owner, note, own, created_at, expires_at, last_hit, more, read_to`
 
 func scanHuntCallback(r rowScanner) (cb HuntCallback, err error) {
 	var own string
 	var more int
-	err = r.Scan(&cb.ID, &cb.Owner, &cb.Note, &own, &cb.CreatedAt, &cb.ExpiresAt, &cb.LastHit, &more)
+	err = r.Scan(&cb.ID, &cb.Owner, &cb.Note, &own, &cb.CreatedAt, &cb.ExpiresAt, &cb.LastHit, &more, &cb.readTo)
 	cb.own, cb.More, cb.Hits = strings.Split(own, ","), more != 0, []HuntCallbackHit{}
 	return cb, err
 }
@@ -252,9 +256,8 @@ func AddHuntCallbackHit(cb HuntCallback, h HuntCallbackHit) error {
 	return c.exec(`DELETE FROM hunt_callback_hits WHERE id <= (SELECT MAX(id) FROM hunt_callback_hits) - ?`, huntHitsTotal)
 }
 
-// ReadHuntCallback returns an address with its hits, oldest first, for the hunt
-// that owns it. Once the hunt has read a hit from outside, the owner gets no
-// message about this address any more.
+// ReadHuntCallback returns an address with its hits for the hunt that owns it. The
+// owner gets no message about what the hunt has read.
 func ReadHuntCallback(id, owner string) (cb HuntCallback, ok bool, err error) {
 	cb, ok, err = GetHuntCallback(id)
 	if err != nil || !ok || owner == "" || cb.Owner != owner {
@@ -264,22 +267,24 @@ func ReadHuntCallback(id, owner string) (cb HuntCallback, ok bool, err error) {
 	if err != nil {
 		return cb, false, err
 	}
-	if err := huntCallbackHits(c, &cb); err != nil {
-		return cb, false, err
+	last, err := huntCallbackHits(c, &cb, 0)
+	if err == nil && last > cb.readTo {
+		err = c.exec(`UPDATE hunt_callbacks SET read_to = ? WHERE id = ?`, last, id)
 	}
-	if slices.ContainsFunc(cb.Hits, func(h HuntCallbackHit) bool { return !h.Own }) {
-		err = c.exec(`UPDATE hunt_callbacks SET told = 1 WHERE id = ? AND told = 0`, id)
-	}
-	return cb, true, err
+	return cb, err == nil, err
 }
 
-func huntCallbackHits(c triageConn, cb *HuntCallback) error {
-	return c.query(`SELECT data, own FROM hunt_callback_hits WHERE callback_id = ? ORDER BY id`, func(r rowScanner) error {
+// huntCallbackHits adds the hits after the given one to cb and returns the last.
+func huntCallbackHits(c triageConn, cb *HuntCallback, after int64) (last int64, err error) {
+	return last, c.query(`SELECT id, data, own FROM hunt_callback_hits WHERE callback_id = ? AND id > ?
+		ORDER BY own, CASE kind WHEN 'page' THEN 0 ELSE 1 END, id`, func(r rowScanner) error {
+		var id int64
 		var data string
 		var own int
-		if err := r.Scan(&data, &own); err != nil {
+		if err := r.Scan(&id, &data, &own); err != nil {
 			return err
 		}
+		last = max(last, id)
 		var h HuntCallbackHit
 		if err := json.Unmarshal([]byte(data), &h); err != nil {
 			return err
@@ -287,7 +292,7 @@ func huntCallbackHits(c triageConn, cb *HuntCallback) error {
 		h.Own = own != 0
 		cb.Hits = append(cb.Hits, h)
 		return nil
-	}, cb.ID)
+	}, cb.ID, after)
 }
 
 // HitHuntCallbacks returns the addresses something arrived at, the latest first,
@@ -297,7 +302,7 @@ func HitHuntCallbacks(limit int, now time.Time) (list []HuntCallback, waiting in
 	if err != nil {
 		return nil, 0, err
 	}
-	list, err = huntCallbacksWhere(c, `id IN (SELECT callback_id FROM hunt_callback_hits) ORDER BY last_hit DESC, id LIMIT ?`, limit)
+	list, err = huntCallbacksWhere(c, false, `id IN (SELECT callback_id FROM hunt_callback_hits) ORDER BY last_hit DESC, id LIMIT ?`, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -307,14 +312,15 @@ func HitHuntCallbacks(limit int, now time.Time) (list []HuntCallback, waiting in
 }
 
 // UntoldHuntCallbacks returns the addresses with a hit from outside that arrived
-// before the given time and that neither the hunt nor its owner knows about.
+// before the given time and that neither the hunt nor its owner knows about, and
+// of their hits those the hunt has not read.
 func UntoldHuntCallbacks(before time.Time) ([]HuntCallback, error) {
 	c, err := huntCallbackDB()
 	if err != nil {
 		return nil, err
 	}
-	return huntCallbacksWhere(c, `told = 0 AND last_hit > 0 AND id IN
-		(SELECT callback_id FROM hunt_callback_hits WHERE own = 0 AND at <= ?) ORDER BY created_at, id`, before.Unix())
+	return huntCallbacksWhere(c, true, `told = 0 AND EXISTS (SELECT 1 FROM hunt_callback_hits h
+		WHERE h.callback_id = hunt_callbacks.id AND h.own = 0 AND h.at <= ? AND h.id > read_to) ORDER BY created_at, id`, before.Unix())
 }
 
 // ToldHuntCallbacks notes that the owner got a message about these addresses.
@@ -331,7 +337,7 @@ func ToldHuntCallbacks(list []HuntCallback) error {
 	return nil
 }
 
-func huntCallbacksWhere(c triageConn, where string, args ...any) ([]HuntCallback, error) {
+func huntCallbacksWhere(c triageConn, unread bool, where string, args ...any) ([]HuntCallback, error) {
 	var list []HuntCallback
 	err := c.query(`SELECT `+huntCallbackCols+` FROM hunt_callbacks WHERE `+where, func(r rowScanner) error {
 		cb, err := scanHuntCallback(r)
@@ -342,9 +348,14 @@ func huntCallbacksWhere(c triageConn, where string, args ...any) ([]HuntCallback
 		return nil, err
 	}
 	for i := range list {
-		if err := huntCallbackHits(c, &list[i]); err != nil {
+		after := int64(0)
+		if unread {
+			after = list[i].readTo
+		}
+		if _, err := huntCallbackHits(c, &list[i], after); err != nil {
 			return nil, err
 		}
 	}
-	return list, nil
+	// A flood can have pushed the last hit of one out in the meantime.
+	return slices.DeleteFunc(list, func(cb HuntCallback) bool { return len(cb.Hits) == 0 }), nil
 }

@@ -36,7 +36,7 @@ const (
 	huntHitValue   = 300 // one header, a path, a page
 	huntHitNames   = 20  // headers named without their value
 	huntNoteMax    = 300
-	huntHitsShown  = 100
+	huntHitsShown  = 50 // addresses on the page
 	huntCallbackNS = 3 * time.Second
 
 	// huntCallbackPatience is how long a running hunt has to read a hit itself
@@ -130,6 +130,8 @@ var publicOriginSeen sync.Map // origins looked at since the start
 
 // notePublicOrigin remembers the address an admin opens AutoAR at when it is a
 // public one. Without a login anybody could name one, so nothing is learned then.
+// The page of the hunts asks again and again, so a name that did not resolve gets
+// its next chance.
 func notePublicOrigin(c *gin.Context) {
 	base := mcpBaseURL(c)
 	if os.Getenv("AUTOAR_PUBLIC_URL") != "" || !requestIsAdmin(c) || currentUsername(c) == "" {
@@ -141,6 +143,7 @@ func notePublicOrigin(c *gin.Context) {
 	go func() {
 		defer utils.RecoverPanic("public-origin")
 		if _, why := publicAddrs(context.Background(), base); why != "" {
+			publicOriginSeen.Delete(base)
 			return
 		}
 		if err := db.SetSetting(publicOriginKey, base); err != nil {
@@ -369,18 +372,8 @@ func tellHuntCallbacks(now time.Time) error {
 
 func sendHuntCallback(owner string, cbs []db.HuntCallback) {
 	// A script that ran says more than any other hit.
-	var h db.HuntCallbackHit
-	var note string
-	for _, cb := range cbs {
-		for _, x := range cb.Hits {
-			if !x.Own && (h.Kind == "" || x.Kind == db.HuntHitPage && h.Kind != db.HuntHitPage) {
-				h, note = x, cb.Note
-			}
-		}
-	}
-	if h.Kind == "" {
-		return
-	}
+	i := max(0, slices.IndexFunc(cbs, func(cb db.HuntCallback) bool { return cb.Hits[0].Kind == db.HuntHitPage }))
+	h, note := cbs[i].Hits[0], cbs[i].Note
 	name, _ := huntCallbackOwner(owner)
 	quote := func(s string) string { return "`" + strings.ReplaceAll(clipRunes(s, 200), "`", "'") + "`" }
 	what := h.Method + " request"
