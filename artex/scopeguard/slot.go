@@ -221,11 +221,15 @@ func (s *slot) scope() (*sandbox.EgressPolicy, error) {
 		if err == nil {
 			err = errors.New("it has no scope")
 		}
-		return nil, err
+		return nil, unchecked{err}
 	}
 	s.policy, s.policyAt = p, time.Now()
 	return p, nil
 }
+
+// unchecked is the reason of a refusal that says nothing about the host: the hunt
+// is paused or over, or its scope cannot be read.
+type unchecked struct{ error }
 
 func (s *slot) nameOf(a netip.Addr) string {
 	s.mu.Lock()
@@ -264,14 +268,14 @@ func (s *slot) refused(host string, port int, protocol string, why error, backgr
 	if background {
 		key, tell = key+" (background)", tell+" (background)"
 	}
-	r := Refusal{Time: time.Now(), Host: host, Port: port, Reason: reason(why), Background: background}
+	r := Refusal{Time: time.Now(), Host: host, Port: port, Reason: reason(why), Background: background, Unchecked: errors.As(why, new(unchecked))}
 	s.mu.Lock()
 	old, seen := s.refusals[key]
 	if len(s.refusals) > maxRefusals {
 		clear(s.refusals)
 	}
 	s.refusals[key] = r
-	first := !s.told[tell] && len(s.told) < maxRefusals
+	first := !r.Unchecked && !s.told[tell] && len(s.told) < maxRefusals
 	if first {
 		s.told[tell] = true
 	}
@@ -328,6 +332,9 @@ func reason(err error) string {
 
 // Message is what an agent is told about a refusal.
 func Message(r Refusal) string {
+	if r.Unchecked {
+		return fmt.Sprintf("REFUSED: nothing was sent to %s: %s. This says nothing about the host or the scope.", r.Host, r.Reason)
+	}
 	return fmt.Sprintf("REFUSED: %s is out of scope for this hunt: %s. Nothing was sent to it. Do not try again and do not look for another way to reach it: every program and every address is checked the same way.", r.Host, r.Reason)
 }
 

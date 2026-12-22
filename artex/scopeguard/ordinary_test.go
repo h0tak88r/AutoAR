@@ -2,6 +2,7 @@ package scopeguard
 
 import (
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // serveOn puts a server on addr of the small internet; the slot knows it as shop.test.
@@ -147,5 +150,25 @@ func TestOwnRateLimitIsMarked(t *testing.T) {
 				t.Errorf("recorded %v: got %q", record, got)
 			}
 		}
+	}
+}
+
+// A pause says nothing about a host in scope.
+func TestPauseIsNoVerdictOnTheHost(t *testing.T) {
+	s, _ := newSlot(t, true)
+	var told []Refusal
+	s.hooks.Refused = func(_ Owner, r Refusal) { told = append(told, r) }
+	policy := s.hooks.Policy
+	s.hooks.Policy = func(Owner) (*sandbox.EgressPolicy, error) { return nil, errors.New("this hunt is paused") }
+	if got := proxied(t, s, "http://shop.test/"); !strings.Contains(got, "this hunt is paused") || strings.Contains(got, "out of scope") {
+		t.Errorf("got %q", got)
+	}
+	if rs := s.refusalsSince(time.Time{}); len(rs) != 1 || !rs[0].Unchecked || len(told) != 0 {
+		t.Errorf("refusals %v, told %v", rs, told)
+	}
+	s.hooks.Policy = policy
+	_ = proxied(t, s, "http://outside.test/")
+	if rs := s.refusalsSince(time.Time{}); len(told) != 1 || told[0].Unchecked {
+		t.Errorf("refusals %v, told %v", rs, told)
 	}
 }

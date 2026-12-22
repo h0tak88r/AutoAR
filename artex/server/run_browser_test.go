@@ -109,3 +109,14 @@ func TestBrowserSkillUnlocksTheBrowser(t *testing.T) {
 		t.Errorf("the skill names the servers %v", sk.MCPs)
 	}
 }
+
+// The refusals of a hunt's browsers are kept for all of them. A new browser reports
+// what happens from now on, not what others were refused hours ago.
+func TestRunBrowserReportsNoOldRefusals(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	before := time.Now()
+	if b := newRunBrowser(ctx, &db.MCPServer{Name: "browser"}, ExecPrivilege{}); b.noted.Before(before) {
+		t.Errorf("the first answer lists every refusal since %v", b.noted)
+	}
+}
