@@ -260,6 +260,9 @@ func TestCaptureSwitchKeepsChecksQueueAndHand(t *testing.T) {
 	if !taskExecutionPaused(abortCaptureOff) {
 		t.Error("a check the switch cuts off is not open again")
 	}
+	// The restarts below bring back every hunt of the database: hunts that other tests
+	// left running would take the two places.
+	isolateTimeoutTestDB(t)
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
