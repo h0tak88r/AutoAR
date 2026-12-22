@@ -1220,8 +1220,10 @@ export const api = {
     const a = document.createElement("a");
     a.href = url;
     a.download = "artex-extension.zip";
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    a.remove();
+    URL.revokeObjectURL(url);
   },
   signInToken: () => autoar<{ token: string }>("/auth/token", { method: "POST" }),
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
