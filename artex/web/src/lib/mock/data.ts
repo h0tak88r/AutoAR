@@ -50,6 +50,8 @@ import type {
   WorkingAgent,
 } from "@/lib/types";
 
+import type { TaskJepaView } from "../api";
+
 const T = (iso: string) => iso; // readability helper for timestamps
 
 // ── Tasks ──────────────────────────────────────────────────────────────────
@@ -4530,6 +4532,57 @@ export function llmRecordDetail(id: number, records = llmRecords) {
     ].join("\n"),
   };
 }
+
+// ── World model card (Overview tab) ──
+const worldModelCounters = {
+  observed: 412,
+  advised: 96,
+  pruned_noop: 0,
+  pruned_block: 0,
+  surprises: 3,
+  suppressed: 11,
+};
+export const worldModel: TaskJepaView = {
+  status: {
+    mode: "shadow",
+    recording: true,
+    service: "closed",
+    failures: 0,
+    model: "demo-world-model",
+    trained: true,
+    timeout_ms: 800,
+    transitions_written: 1840,
+    transitions_dropped: 0,
+    exchanges_dropped: 0,
+    totals: worldModelCounters,
+  },
+  counters: worldModelCounters,
+  calibration: {
+    compared: 88,
+    noop_hit: 41,
+    noop_miss: 6,
+    noop_false: 4,
+    block_hit: 19,
+    block_miss: 3,
+    block_false: 2,
+    uncertainty_sum: 17.6,
+    surprise_sum: 12.3,
+  },
+  surprises: [
+    {
+      id: 1,
+      created_at: T("2026-11-03T02:41:00Z"),
+      asset_id: 2,
+      actor: "worker-i3",
+      endpoint: "GET /api/users",
+      exchange_id: "ex-1041",
+      code: "status_shift",
+      surprise: 0.91,
+      uncertainty: 0.12,
+      node_id: null,
+    },
+  ],
+};
 
 // ── AutoAR programs (New task) ──
 export const huntPrograms: HuntProgram[] = [
