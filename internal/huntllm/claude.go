@@ -59,16 +59,24 @@ func (g *Gateway) claude(ctx context.Context, req *request, out *output) (why st
 	call := brain.ClaudeCall{Model: req.model, System: conv.systemPrompt(), Blocks: conv.blocks, Schema: conv.replySchema(), Feature: req.feature}
 	deadline := time.Now().Add(g.claudeLimit)
 	var total brain.ClaudeReply
+	// A first reply that only talks is good enough when the second try fails.
+	talk, usable := "", false
+	giveUp := func(why string) (string, error) {
+		if usable {
+			return "", sendClaude(req, out, total, talk, nil)
+		}
+		return why, nil
+	}
 	for attempt := 0; ; attempt++ {
 		if call.Timeout = time.Until(deadline); call.Timeout <= 0 {
-			return "it did not answer in time", nil
+			return giveUp("it did not answer in time")
 		}
 		rep, err := brain.RunClaudeCode(brain.WithAdmin(ctx), call)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		if err != nil {
-			return g.claudeFailed(req.model, err), nil
+			return giveUp(g.claudeFailed(req.model, err))
 		}
 		total.Model, total.StopReason = rep.Model, rep.StopReason
 		total.PromptTokens += rep.PromptTokens
@@ -79,8 +87,9 @@ func (g *Gateway) claude(ctx context.Context, req *request, out *output) (why st
 			return "", sendClaude(req, out, total, text, calls)
 		}
 		if attempt > 0 {
-			return "its reply could not be used (" + clip(perr.Error(), 200) + ")", nil
+			return giveUp("its reply could not be used (" + clip(perr.Error(), 200) + ")")
 		}
+		talk, usable = text, perr == errNoCall
 		call.Blocks = append(append([]string(nil), conv.blocks...),
 			line(entry{Role: "assistant", Content: said(rep)})+
 				line(entry{Role: "system", Content: "That reply was not accepted: " + perr.Error() + ". Write the whole reply again, correctly, and do not mention this note."}))

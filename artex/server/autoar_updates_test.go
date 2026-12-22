@@ -185,6 +185,14 @@ func TestRecordLeakedSecretOnce(t *testing.T) {
 			t.Errorf("AutoAR does not read it again: %+v", got[0])
 		}
 	}
+	// One value that cannot be decrypted does not hold up the others.
+	both := rows()
+	if _, err := s.m.pg.Exec(`UPDATE leaked_secrets SET secret=left(secret,-6)||'AAAAAA' WHERE id=$1`, both[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if left := rows(); len(left) != 1 || left[0].ID != both[1].ID {
+		t.Errorf("after one value broke: %+v", left)
+	}
 }
 
 // The value is stored encrypted, so the words beside it must not hold it: they are

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -230,7 +231,8 @@ func sameLeak(ctx context.Context, tx *sql.Tx, in LeakedSecret) (*LeakedSecret, 
 }
 
 // LeakedSecrets returns those after the one with id after, and the id to
-// continue from, like CoverageUpdates: only the ones older than age.
+// continue from, like CoverageUpdates: only the ones older than age. A value that
+// cannot be decrypted is left out, or it would hold up all later ones.
 func (d *DB) LeakedSecrets(ctx context.Context, after int64, age time.Duration, limit int) ([]LeakedSecret, int64, error) {
 	var last int64
 	if err := d.QueryRowContext(ctx, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM leaked_secrets_id_seq`).Scan(&last); err != nil {
@@ -251,10 +253,12 @@ WHERE id>$1 AND created_at <= now()-make_interval(secs => $2) ORDER BY id LIMIT 
 		if err := rows.Scan(&l.ID, &l.TaskID, &l.Kind, &l.Name, &l.Location, &l.Login, &l.Secret, &l.Note, &l.Reach, &l.Opened); err != nil {
 			return nil, 0, err
 		}
+		after = l.ID
 		if l.Secret, err = openSecret(colLeaked, l.Secret); err != nil {
-			return nil, 0, err
+			log.Printf("[autoar] leaked secret %d of task %d stays here: %v", l.ID, l.TaskID, err)
+			continue
 		}
-		out, after = append(out, l), l.ID
+		out = append(out, l)
 	}
 	return out, after, rows.Err()
 }

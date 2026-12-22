@@ -847,6 +847,21 @@ func TestClaudeRetriesBadToolCallOnce(t *testing.T) {
 	}
 }
 
+// A plan that only talked first still answers when the second try fails.
+func TestClaudeKeepsItsFirstTextWhenTheRetryFails(t *testing.T) {
+	for name, second := range map[string]string{"crash": "exit 3", "bad call": claudeAnswers("", `[{"name":"rm","arguments":{}}]`), "too slow": "exec sleep 30"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply)})
+			r.claudeLimit = 3 * time.Second
+			dir := fakeClaude(t, claudeSays("I will look at the invoices next."), second)
+			a := r.post(t, "admin", claudeReq(`"tool_choice":"auto",`))
+			if a.status != 200 || a.text != "I will look at the invoices next." || runs(t, dir) != 2 || r.calls() != "" {
+				t.Fatalf("answer = %+v after %d runs, worker %q", a, runs(t, dir), r.calls())
+			}
+		})
+	}
+}
+
 func TestToolChoice(t *testing.T) {
 	call, done := claudeAnswers("", `[{"name":"note","arguments":"{\"a\":1}"}]`), claudeSays("done")
 	for _, c := range []struct {
