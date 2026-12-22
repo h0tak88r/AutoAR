@@ -39,8 +39,11 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   paused. `start.sh` ends what a crashed engine left running. After a restart, and when a model answers again, the report writer starts
   once more, with ARTEX's own message, for findings of the last three days without a report (`server/autoar_reports.go`).
 - **Retention** (`server/autoar_retention.go`, `traffic/autoar_cap.go`): a cap on recorded traffic, and old working data of ended tasks.
+- **Browser extension** (`extension/embed.go`, `server/traffic_ingest.go`): `GET /api/traffic/extension` hands it out as a zip, and the Traffic
+  page has a button with the steps and a token. What it records is stored as in the original.
 - **Wording**: pages, notes and errors a person reads say "hunt" where the original says "task".
-- The check for new ARTEX releases is off. The original's installers, compose files and benchmarks are not included.
+- The check for new ARTEX releases is off. The original's installers, compose files and benchmarks are not included; Ghidra and the
+  world model are in AutoAR's `docker-compose.yml`.
 
 ## Below the agents
 
@@ -59,6 +62,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Identity** (`server/request_identity.go`, `intercept/identity.go`, `egress/window.go`): the header, User-Agent and rate a program demands,
   on every request of a task.
 - **Pace** (`egress/pace.go`): a burst passes without jitter, for race tests.
+- **Rewrite rules and hooks** (`traffic/rewrite_flow.go`): a request they changed has to be in scope once more before it leaves.
+- **Ghidra and the world model** (`server/scopeguard.go`): their addresses are closed to every scope.
+- **bbot** (`Dockerfile`): the programs of its modules are linked into the home of the user who starts it, screenshots use the Chromium of
+  Playwright, and the modules `legba` and `medusa`, which guess passwords, are left out.
 - **Recording proxy**: an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`), and the proxy keeps
   `Connection: close` to itself (`traffic/pace.go`).
 

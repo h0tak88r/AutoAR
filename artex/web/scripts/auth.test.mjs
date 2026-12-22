@@ -164,6 +164,19 @@ test("HAR export keeps the active company and other traffic filters", async () =
   }
 });
 
+test("the browser extension comes from the engine and its token from AutoAR", async () => {
+  const b = browser((url) => ({ status: 200, body: url.endsWith("/token") ? '{"token":"synthetic-30-days"}' : "zip" }));
+  await b.api.downloadTrafficExtension();
+  assert.equal(b.requests[0].url, "/hunt/api/traffic/extension");
+  assert.equal(b.downloads[0].download, "artex-extension.zip");
+  assert.equal(b.downloads[0].clicked, true);
+
+  assert.equal((await b.api.signInToken()).token, "synthetic-30-days");
+  assert.equal(b.requests[1].url, "/api/auth/token");
+  assert.equal(b.requests[1].init.method, "POST");
+  assert.equal(b.requests[1].init.headers.Authorization, "Bearer synthetic-session");
+});
+
 test("apiFetch sends the bearer token and keeps the caller's headers", async () => {
   const b = browser(() => ({ status: 200, body: "{}" }));
   const r = await b.apiFetch("/intercept/tool-config", {
@@ -219,6 +232,7 @@ const callers = {
   downloadFindingTrafficBody: (b) => b.api.downloadFindingTrafficBody("1", "2", "request"),
   trafficBlob: (b) => b.api.trafficBlob("abc"),
   trafficExportHAR: (b) => b.api.trafficExportHAR(),
+  downloadTrafficExtension: (b) => b.api.downloadTrafficExtension(),
   report: (b) => b.api.report(),
   chatUpload: (b) => b.api.chatUpload("task", "1", []),
   uploadSkill: (b) => b.api.uploadSkill({ name: "s.zip" }),

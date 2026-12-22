@@ -499,8 +499,15 @@ func (s *sink) Request(f *mproxy.Flow) {
 		return
 	}
 	if res.Changed {
-		r := f.Request
+		r, asked := f.Request, f.Request.URL.String()
 		r.Method, r.URL, r.Header, r.Body = res.Request.Method, res.Request.URL, res.Request.Header, res.Request.Body
+		// The scope guard let the address through that the client asked for. The one a
+		// rule or a hook made of it can be one the program excludes.
+		if cc := f.ConnContext; cc != nil && r.URL.String() != asked {
+			if gate := s.t.requestGate(cc.ClientConn); gate != nil {
+				s.t.guardRequest(f, gate)
+			}
+		}
 	}
 }
 

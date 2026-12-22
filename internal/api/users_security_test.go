@@ -48,6 +48,7 @@ func buildSelfServiceEngine() *gin.Engine {
 	auth := supabaseJWTAuth()
 	r.POST("/api/auth/logout", auth, apiLocalAuthLogout)
 	r.GET("/api/auth/me", auth, apiAuthMe)
+	r.POST("/api/auth/token", auth, apiAuthToken)
 	r.GET("/api/scans/:id/logs/stream", auth, func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 	return r
 }
@@ -416,6 +417,58 @@ func TestChangePasswordRevokesThrottlesAudits(t *testing.T) {
 	}
 	if ev, _ := db.ListAuditEvents(50, "", "auth.change_password_failed"); len(ev) != loginMaxFails {
 		t.Errorf("failed change-password audit events = %d, want %d", len(ev), loginMaxFails)
+	}
+}
+
+// The token for the hunt engine's browser extension is a sign-in of its person: it
+// lasts a month, may do what the person may, and ends when their sessions end.
+func TestTokenForAnotherProgram(t *testing.T) {
+	setupUsersTestDB(t)
+	mustCreateUser(t, "adm", "adm-pass-12", roleAdmin)
+	r := buildSelfServiceEngine()
+	if w := req(t, r, http.MethodPost, "/api/auth/token", "", nil); w.Code != http.StatusUnauthorized {
+		t.Errorf("without a sign-in = %d, want 401", w.Code)
+	}
+	ends := map[string]func(id int64) error{
+		"new password": func(id int64) error { return db.SetUserTokensValidAfter(id, time.Now().Unix()+1) },
+		"disabled":     func(id int64) error { return db.SetUserDisabled(id, true) },
+		"removed":      db.DeleteUser,
+	}
+	for name, end := range ends {
+		user := strings.ReplaceAll(name, " ", "-")
+		id := mustCreateUser(t, user, fixturePW("mem"), roleMember)
+		day, _ := issueLocalJWTWithRole(user, roleMember)
+		w := req(t, r, http.MethodPost, "/api/auth/token", day, nil)
+		var resp struct {
+			Token     string `json:"token"`
+			ExpiresIn int    `json:"expires_in"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK || resp.Token == "" {
+			t.Fatalf("%s: token = %d %s", name, w.Code, w.Body.String())
+		}
+		claims := jwt.MapClaims{}
+		if _, _, err := jwt.NewParser().ParseUnverified(resp.Token, claims); err != nil {
+			t.Fatal(err)
+		}
+		exp, _ := claims.GetExpirationTime()
+		if left := time.Until(exp.Time); left < 29*24*time.Hour || resp.ExpiresIn != 30*24*3600 {
+			t.Errorf("%s: the token lasts %s (expires_in %d), want a month", name, left, resp.ExpiresIn)
+		}
+		if w := req(t, r, http.MethodGet, "/api/ping", resp.Token, nil); w.Code != http.StatusOK {
+			t.Errorf("%s: before it = %d, want 200", name, w.Code)
+		}
+		if w := req(t, r, http.MethodGet, "/api/users", resp.Token, nil); w.Code != http.StatusForbidden {
+			t.Errorf("%s: a member's token on an admin route = %d, want 403", name, w.Code)
+		}
+		if err := end(id); err != nil {
+			t.Fatal(err)
+		}
+		if w := req(t, r, http.MethodGet, "/api/ping", resp.Token, nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: after it = %d, want 401", name, w.Code)
+		}
+	}
+	if ev, _ := db.ListAuditEvents(50, "", "auth.token"); len(ev) != len(ends) {
+		t.Errorf("auth.token audit events = %d, want %d", len(ev), len(ends))
 	}
 }
 

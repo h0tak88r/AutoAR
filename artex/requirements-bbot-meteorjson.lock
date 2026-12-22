@@ -1,0 +1,14 @@
+# orjson <= 3.13.0 is unpatched (CVE-2026-111182, CVE-2026-111186,
+# CVE-2026-111189). Install Trail of Bits' drop-in fork and its opt-in
+# `import orjson` compatibility hook. The hook is a .pth file, so it is active
+# before bbot starts and shadows bbot's own `import orjson`.
+#
+# Hashes cover the Linux targets the image builds (linux/amd64, linux/arm64,
+# CPython 3.12). Regenerate with the same hashed-lock tool used for
+# requirements-bbot.lock (for example:
+#   uv pip compile --generate-hashes --python-version 3.12 <input> -o <output>).
+meteorjson==3.13.0 \
+    --hash=sha256:5cb4b32a622e6f07a97792dfc81bc7cc8a1cbb2dfb71da63d9ddf396ea81e16c \
+    --hash=sha256:2cebda4463266ab9fa4cb7d6131412c4d3f3e99575a324b26e14648a8c7f196d
+meteorjson-orjson==0.1.0 \
+    --hash=sha256:a6fb3a285d6a8388b5aaf9de3ff721acedcb3b195a98c9767f4ede9998e6db40

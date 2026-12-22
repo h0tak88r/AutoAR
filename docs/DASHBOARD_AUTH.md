@@ -48,6 +48,7 @@ If no users exist and the env pair is **not** set, the dashboard runs without lo
 - **Sign out** ends all sessions of *your* account only (every device). Other users are unaffected.
 - Changing your password ends your other sessions; the dashboard receives a fresh token and stays signed in.
 - An admin resetting a password, disabling a user or changing their role ends that user's sessions.
+- The hunt engine's browser extension and MCP server sign in with a token of your account. `POST /api/auth/token` makes one (Hunts ▸ Traffic ▸ Record your browser does it for you): your role, 30 days, and it ends with your other sessions.
 - Revocation is stored per user (`users.tokens_valid_after`, unix seconds) and survives restarts. Precision is one second: a token issued in the same second as the revocation stays valid.
 - Tokens obtained while no login was configured ("open" mode) stop working as soon as authentication is turned on.
 

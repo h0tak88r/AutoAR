@@ -62,8 +62,9 @@ type fakeEngine struct {
 func newFakeEngine(t *testing.T) *fakeEngine {
 	t.Helper()
 	e := &fakeEngine{nextID: 1, keys: map[int64]string{}, mcpEnv: map[int64]map[string]string{}, visible: map[string]bool{},
-		settings: map[string]any{"traffic_capture": false, "agent_traffic_binding": false, "workers": 5.0, "global_proxy": "keep", "noise_profile": "off"},
-		posts:    map[string][]map[string]any{}, traffic: map[string]map[string]any{}, fail: map[string]int{}, hits: map[string]int{}}
+		settings: map[string]any{"traffic_capture": false, "agent_traffic_binding": false, "workers": 5.0, "global_proxy": "keep", "noise_profile": "off",
+			huntLinksSetting: ""},
+		posts: map[string][]map[string]any{}, traffic: map[string]map[string]any{}, fail: map[string]int{}, hits: map[string]int{}}
 	e.pending = []map[string]any{{"id": 1, "task_id": 1}, {"id": 2, "task_id": 1}}
 	for i, k := range []string{"goals", "planner", "mainagent", "worker", "auto", "pentest"} {
 		e.agents = append(e.agents, map[string]any{"id": strconv.Itoa(i + 1), "key": k, "name": strings.ToUpper(k), "llm_profile_id": nil})
@@ -1287,6 +1288,50 @@ func TestHuntEngineSetup(t *testing.T) {
 	if len(e.profiles) != 3 || e.server("autoar") == nil || e.agent("planner") != e.profileID("AutoAR planner") {
 		t.Errorf("new engine: %v %v", e.profiles, e.agents)
 	}
+}
+
+// The links in the engine's notifications and in its chat bot open AutoAR's Hunt
+// pages, wherever AutoAR is reached. An address an admin typed there stays.
+func TestHuntLinksOpenAutoAR(t *testing.T) {
+	huntTestDB(t)
+	t.Setenv("AUTOAR_PUBLIC_URL", "")
+	e := newFakeEngine(t)
+	var b huntBridge
+	now := time.Now()
+	round := func(want string) {
+		t.Helper()
+		now = now.Add(huntTick)
+		b.round(now)
+		if got := e.settings[huntLinksSetting]; got != want || b.lastErr != "" || e.settings["noise_profile"] != "balanced" {
+			t.Fatalf("links start with %q, want %q (%s)", got, want, b.lastErr)
+		}
+	}
+	round("") // AutoAR does not know its address yet
+	_ = db.SetSetting(publicOriginKey, "https://203.0.113.68")
+	round("https://203.0.113.68/hunts")
+	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example.com/")
+	round("https://autoar.example.com/hunts")
+	t.Setenv("AUTOAR_PUBLIC_URL", "autoar.example.com") // the engine would refuse it
+	round("https://autoar.example.com/hunts")
+
+	for _, typed := range []string{"https://hunt.example.com", ""} {
+		e.settings[huntLinksSetting] = typed
+		t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar"+strconv.Itoa(len(typed))+".example.com")
+		round(typed)
+	}
+
+	// Typed before AutoAR set any, as in an engine that was there before.
+	st, err := loadHuntSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(st.Settings, huntLinksSetting)
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	e.settings[huntLinksSetting] = "https://hunt.example.com"
+	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example.com")
+	round("https://hunt.example.com")
 }
 
 // v7.0.0 gave the chat the planner's model and showed AutoAR's tools to every agent.
