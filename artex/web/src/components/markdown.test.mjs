@@ -25,9 +25,9 @@ test("an external image renders as a link with its alt text and URL, not an <img
 test("same-origin images under /api/ and /uploads/ render", () => {
   assert.match(
     render("![shot](/api/tasks/1/files/a.png)"),
-    /<img [^>]*src="\/api\/tasks\/1\/files\/a\.png"[^>]*alt="shot"/,
+    /<img [^>]*src="\/hunt\/api\/tasks\/1\/files\/a\.png"[^>]*alt="shot"/,
   );
-  assert.match(render("![up](/uploads/x.png?v=2)"), /<img [^>]*src="\/uploads\/x\.png\?v=2"/);
+  assert.match(render("![up](/uploads/x.png?v=2)"), /<img [^>]*src="\/hunt\/uploads\/x\.png\?v=2"/);
 });
 
 test("tricky image URLs do not render an <img>", () => {
@@ -46,6 +46,8 @@ test("tricky image URLs do not render an <img>", () => {
     "/apix/a.png",
     "/static/a.png",
     "/logo.png",
+    "/hunt/logo.png",
+    "/hunts/api/a.png",
   ]) {
     assert.doesNotMatch(render(`![a](${src})`), /<img/, src);
   }
@@ -54,11 +56,13 @@ test("tricky image URLs do not render an <img>", () => {
 test("sameOriginImageSrc allows only same-origin /api/ and /uploads/ paths", () => {
   const origin = "http://127.0.0.1:8080";
   const allow = md.sameOriginImageSrc;
-  assert.equal(allow("/api/a.png", origin), "/api/a.png");
-  assert.equal(allow("/uploads/a.png#x", origin), "/uploads/a.png#x");
-  assert.equal(allow("http://127.0.0.1:8080/api/a.png", origin), "/api/a.png");
-  assert.equal(allow("/uploads/../api/a.png", origin), "/api/a.png");
-  assert.equal(allow("/api/a.png", undefined), "/api/a.png");
+  assert.equal(allow("/api/a.png", origin), "/hunt/api/a.png");
+  assert.equal(allow("/hunt/api/a.png", origin), "/hunt/api/a.png");
+  assert.equal(allow("/hunt/../api/a.png", origin), "/hunt/api/a.png");
+  assert.equal(allow("/uploads/a.png#x", origin), "/hunt/uploads/a.png#x");
+  assert.equal(allow("http://127.0.0.1:8080/api/a.png", origin), "/hunt/api/a.png");
+  assert.equal(allow("/uploads/../api/a.png", origin), "/hunt/api/a.png");
+  assert.equal(allow("/api/a.png", undefined), "/hunt/api/a.png");
 
   for (const src of [
     undefined,

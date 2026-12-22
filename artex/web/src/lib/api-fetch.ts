@@ -1,10 +1,6 @@
 import { t } from "@/i18n";
-import { clearSession } from "@/lib/auth";
-
-export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
-}
+import { getToken, goToLogin } from "@/lib/auth";
+import { withBasePath } from "@/lib/base-path";
 
 // ApiError is what http() throws for a non-2xx response: the message is the
 // server's {error} (or "METHOD path: status"), and status lets callers tell
@@ -40,16 +36,32 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
   return fallback;
 }
 
-// apiFetch sends a request to /api<path> with the session token. Every API
-// call goes through it, so a 401 and a 403 are handled in one place:
-//   - 401: the session is gone. clearSession() sends the browser to /login
-//     and the call throws. /auth/login is the exception: its 401 means bad
-//     credentials, so the caller gets the server message and the session stays.
+// allowedOr gives fallback for data only an admin may read, so one refused
+// request does not empty a page that shows more. Other failures still throw.
+export function allowedOr<T, F>(request: Promise<T>, fallback: F): Promise<T | F> {
+  return request.catch((error: unknown) => {
+    if (error instanceof ForbiddenError) return fallback;
+    throw error;
+  });
+}
+
+// apiFetch sends a request to the engine, /hunt/api<path>.
+export function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  return send(withBasePath(`/api${path}`), path, init);
+}
+
+// autoarFetch sends a request to AutoAR's own API, /api<path>, with the same token.
+export function autoarFetch(path: string, init?: RequestInit): Promise<Response> {
+  return send(`/api${path}`, path, init);
+}
+
+// Every API call goes through send, so a 401 and a 403 are handled in one place:
+//   - 401: the session is gone. The tab goes to AutoAR's login and the call throws.
 //   - 403: throws ForbiddenError with the server's message.
 // Any other response is returned for the caller to read.
-export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+async function send(url: string, path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
-  const r = await fetch(`/api${path}`, {
+  const r = await fetch(url, {
     ...init,
     credentials: "same-origin",
     redirect: "error",
@@ -59,35 +71,18 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     },
   });
   if (r.status === 401) {
-    // /auth/login answers 401 for bad credentials; every other 401 is an
-    // expired session. A wrong current password on change-password is a 403.
-    if (path === "/auth/login") {
-      throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
-    }
-    clearSession();
+    goToLogin();
     throw new Error(t("Unauthorized"));
   }
   if (r.status === 403) {
-    throw new ForbiddenError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`));
+    throw new ForbiddenError(forbiddenMessage(await errorMessage(r, ""), init?.method, path));
   }
   return r;
 }
 
-// signOut revokes the server session (POST /api/auth/logout), then drops the
-// token and the route-guard cookie and goes to /login. A failed or slow logout
-// (given up after SIGN_OUT_TIMEOUT_MS) still signs out here: the token leaves
-// this browser either way.
-const SIGN_OUT_TIMEOUT_MS = 5000;
-
-export async function signOut(): Promise<void> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), SIGN_OUT_TIMEOUT_MS);
-  try {
-    await apiFetch("/auth/logout", { method: "POST", signal: ctl.signal });
-  } catch {
-    // Ignored, see above.
-  } finally {
-    clearTimeout(timer);
-  }
-  clearSession();
+// A bare "Forbidden" tells the reader nothing, so it is replaced; a server
+// message that says more is kept.
+function forbiddenMessage(message: string, method = "GET", path: string): string {
+  if (message && message.toLowerCase() !== "forbidden") return message;
+  return t("Only an admin can do this ({request}).", { request: `${method} ${path.split("?")[0]}` });
 }

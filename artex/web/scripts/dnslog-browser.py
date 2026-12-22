@@ -1,6 +1,6 @@
 """Playwright/Chromium regression against an isolated non-mock static build.
 All /api requests are intercepted; no DNSLog server or production API is used.
-ARTEX_TEST_URL=http://127.0.0.1:18956 python3 scripts/dnslog-browser.py
+ARTEX_TEST_URL=http://127.0.0.1:18956/hunt python3 scripts/dnslog-browser.py
 """
 import json
 import os
@@ -12,7 +12,7 @@ with sync_playwright() as p:
     browser = p.chromium.launch(channel='chromium', headless=True, args=['--no-sandbox'])
     for width in [375, 1440]:
         context = browser.new_context(viewport={'width': width, 'height': 900})
-        context.add_init_script("localStorage.setItem('artex_token','x.eyJzdWIiOiJkbnNsb2ctdGVzdCJ9.x')")
+        context.add_init_script("localStorage.setItem('autoar_local_token','x.eyJzdWIiOiJkbnNsb2ctdGVzdCJ9.x')")
         config = {'enabled': False, 'server': '', 'domain': '', 'token_set': False}
         writes = []
         probes = []
@@ -40,6 +40,8 @@ with sync_playwright() as p:
                 probes.append(True)
                 route.fulfill(status=502 if fail['test'] else 200, json={'error': 'DNSLog connection failed'} if fail['test'] else {'ok': True})
                 return
+            elif path == 'me':
+                data = {'username': 'fixture', 'role': 'admin'}
             elif path == 'settings':
                 data = {'workers': 3, 'traffic_capture': True, 'noise_profile': 'off'}
             elif path == 'settings/noise':
@@ -50,7 +52,7 @@ with sync_playwright() as p:
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
-        page.goto(os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18956') + '/system/settings/', wait_until='domcontentloaded')
+        page.goto(os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18956/hunt') + '/system/settings/', wait_until='domcontentloaded')
         card = page.get_by_test_id('dnslog-settings')
         expect(card.get_by_role('alert')).to_contain_text('unavailable')
         save = card.get_by_role('button', name='Save', exact=True)

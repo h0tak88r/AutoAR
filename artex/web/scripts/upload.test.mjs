@@ -14,7 +14,11 @@ const transpile = (file) =>
   }).outputText;
 const output = transpile("src/lib/api.ts");
 // api.ts sends its requests through these two modules; they run for real.
-const helpers = { "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"), "@/lib/auth": transpile("src/lib/auth.ts") };
+const helpers = {
+  "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
+  "@/lib/auth": transpile("src/lib/auth.ts"),
+  "@/lib/base-path": transpile("src/lib/base-path.ts"),
+};
 const MiB = 1024 * 1024;
 
 function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ attachments: [] }) })) {
@@ -77,7 +81,7 @@ for (const scope of ["task", "session", "staging"]) {
       const result = await s.api.chatUpload(scope, "42", files);
       assert.equal(result.attachments.length, 0);
       assert.equal(s.requests.length, 1);
-      assert.equal(s.requests[0].url, "/api/chat/upload?scope=" + scope + "&id=42");
+      assert.equal(s.requests[0].url, "/hunt/api/chat/upload?scope=" + scope + "&id=42");
       assert.equal(s.requests[0].init.method, "POST");
       assert.equal(s.requests[0].init.body, s.forms[0]);
       assert.deepEqual(
@@ -123,8 +127,8 @@ test("workspace list and file reads forward cancellation and preserve encoded pa
   const controller = new AbortController();
   await s.api.workspaceList("my folder", controller.signal);
   await s.api.workspaceRead("my folder/#1.txt", controller.signal);
-  assert.equal(s.requests[0].url, "/api/workspace/list?path=my%20folder");
-  assert.equal(s.requests[1].url, "/api/workspace/read?path=my%20folder%2F%231.txt");
+  assert.equal(s.requests[0].url, "/hunt/api/workspace/list?path=my%20folder");
+  assert.equal(s.requests[1].url, "/hunt/api/workspace/read?path=my%20folder%2F%231.txt");
   for (const request of s.requests) assert.equal(request.init.signal, controller.signal);
 });
 
@@ -132,7 +136,7 @@ test("workspaceImage loads the file through the download route and types the Blo
   const { response } = download([2, 1], { "Content-Length": "3", "Content-Type": "text/html" });
   const s = setup(false, () => response);
   const blob = await s.api.workspaceImage("tasks/3/shot.png", "image/png", 3);
-  assert.equal(s.requests[0].url, "/api/workspace/download?path=tasks%2F3%2Fshot.png");
+  assert.equal(s.requests[0].url, "/hunt/api/workspace/download?path=tasks%2F3%2Fshot.png");
   assert.equal(blob.type, "image/png");
   assert.equal(blob.size, 3);
 });
@@ -162,7 +166,7 @@ test("workspaceTail asks for the last bytes with a suffix range", async () => {
   const { response } = download([2, 2], { "Content-Length": "4", "Content-Range": "bytes 96-99/100" });
   const s = setup(false, () => ({ ...response, status: 206 }));
   const bytes = await s.api.workspaceTail("tasks/3/big.log", 4);
-  assert.equal(s.requests[0].url, "/api/workspace/download?path=tasks%2F3%2Fbig.log");
+  assert.equal(s.requests[0].url, "/hunt/api/workspace/download?path=tasks%2F3%2Fbig.log");
   assert.equal(s.requests[0].init.headers.Range, "bytes=-4");
   assert.deepEqual([...bytes], [7, 7, 7, 7]);
 });

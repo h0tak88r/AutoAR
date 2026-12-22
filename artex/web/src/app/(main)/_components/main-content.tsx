@@ -4,15 +4,14 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { usePathname } from "next/navigation";
 
-import { X } from "lucide-react";
-
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { cn } from "@/lib/utils";
+import { useCompanyStore } from "@/stores/company/company-store";
 
+import { AdminGate } from "./admin-gate";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 
@@ -31,13 +30,25 @@ function isFullBleed(pathname: string) {
   return normalized.startsWith("/function/tasks/");
 }
 
-const RELEASES_URL = "https://github.com/BaaRai/ARTEX/releases";
-const UPDATE_DISMISSED_KEY = "artex-update-dismissed";
+// CompanyFilterNotice stands in for the sidebar's company switcher inside AutoAR:
+// a company picked earlier still narrows the lists, and must stay visible and removable.
+function CompanyFilterNotice() {
+  const companyId = useCompanyStore((s) => s.companyId);
+  const companyName = useCompanyStore((s) => s.companyName);
+  const setCompany = useCompanyStore((s) => s.setCompany);
+  if (companyId === null) return null;
+  return (
+    <div className="flex shrink-0 items-center justify-center gap-2 border-b bg-muted/50 px-4 py-1 text-xs">
+      {t("Showing only {name}", { name: companyName || `#${companyId}` })}
+      <button type="button" className="font-medium underline underline-offset-2" onClick={() => setCompany(null)}>
+        {t("Show all companies")}
+      </button>
+    </div>
+  );
+}
 
-export function MainContent({ children }: { children: ReactNode }) {
+export function MainContent({ children, framed }: { children: ReactNode; framed: boolean }) {
   const pathname = usePathname();
-  // Only set when the backend has the opt-in update check on (ARTEX_UPDATE_CHECK) and found a newer release.
-  const [latest, setLatest] = useState("");
   // Set when the server started with agent isolation degraded (server/isolation.go): the self-test failure.
   const [degraded, setDegraded] = useState<string | null>(null);
 
@@ -45,8 +56,6 @@ export function MainContent({ children }: { children: ReactNode }) {
     api
       .health()
       .then((h) => {
-        const l = h.latest_version ?? "";
-        setLatest(l && getLocalStorageValue(UPDATE_DISMISSED_KEY) !== l ? l : "");
         setDegraded(h.isolation?.mode === "degraded" ? (h.isolation.reason ?? "") : null);
       })
       .catch(() => undefined);
@@ -66,31 +75,21 @@ export function MainContent({ children }: { children: ReactNode }) {
       </div>
     ) : null;
 
-  const updateBanner = latest ? (
-    <div className="flex shrink-0 items-center justify-center gap-2 border-b bg-muted/50 px-4 py-1 text-xs">
-      <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="underline-offset-2 hover:underline">
-        {t("ARTEX {version} is available. See the release notes.", { version: latest })}
-      </a>
-      <button
-        type="button"
-        aria-label={t("Dismiss update notice")}
-        className="text-muted-foreground hover:text-foreground"
-        onClick={() => {
-          setLocalStorageValue(UPDATE_DISMISSED_KEY, latest);
-          setLatest("");
-        }}
-      >
-        <X className="size-3.5" />
-      </button>
-    </div>
-  ) : null;
+  const notices = (
+    <>
+      {isolationBanner}
+      <TargetGatePostureBanner />
+      {framed && <CompanyFilterNotice />}
+    </>
+  );
+  // Inside AutoAR the top bar is gone; the page search still opens with ⌘J / Ctrl+J.
+  const framedSearch = framed && <SearchDialog trigger={false} />;
 
   if (isFullBleed(pathname)) {
     return (
       <>
-        {isolationBanner}
-        <TargetGatePostureBanner />
-        {updateBanner}
+        {notices}
+        {framedSearch}
         {children}
       </>
     );
@@ -98,28 +97,30 @@ export function MainContent({ children }: { children: ReactNode }) {
 
   return (
     <>
-      {isolationBanner}
-      <TargetGatePostureBanner />
-      {updateBanner}
-      <header
-        className={cn(
-          "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
-          "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
-        )}
-      >
-        <div className="flex w-full items-center justify-between px-4 lg:px-6">
-          <div className="flex items-center gap-1 lg:gap-2">
-            <SidebarTrigger className="-ml-1" />
-            <Separator
-              orientation="vertical"
-              className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
-            />
-            <SearchDialog />
+      {notices}
+      {framed ? (
+        framedSearch
+      ) : (
+        <header
+          className={cn(
+            "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
+            "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
+          )}
+        >
+          <div className="flex w-full items-center justify-between px-4 lg:px-6">
+            <div className="flex items-center gap-1 lg:gap-2">
+              <SidebarTrigger className="-ml-1" />
+              <Separator
+                orientation="vertical"
+                className="mx-2 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center"
+              />
+              <SearchDialog />
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
       <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
-        {children}
+        <AdminGate>{children}</AdminGate>
       </div>
     </>
   );

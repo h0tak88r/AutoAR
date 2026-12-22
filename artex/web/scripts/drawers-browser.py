@@ -1,5 +1,5 @@
 """Run against an isolated NEXT_PUBLIC_MOCK=1 server; never a production API.
-ARTEX_TEST_URL=http://127.0.0.1:18943 python3 scripts/drawers-browser.py
+ARTEX_TEST_URL=http://127.0.0.1:18943/hunt python3 scripts/drawers-browser.py
 Requires Playwright + Chromium. Drafts intentionally last only while the page is mounted.
 """
 import json
@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
-base = os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18943')
+base = os.environ.get('ARTEX_TEST_URL', 'http://127.0.0.1:18943/hunt')
 results = []
 cases = [
     ('/system/llm', 'Create'),

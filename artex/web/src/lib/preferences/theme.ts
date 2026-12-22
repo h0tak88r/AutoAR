@@ -1,62 +1,66 @@
 import { t } from "@/i18n";
 
-export const THEME_MODE_OPTIONS = [
+// The three AutoAR themes. The choice belongs to AutoAR and is shared with it:
+// localStorage["autoar_theme"], plus a message while AutoAR shows this app in a frame.
+export const THEME_STORAGE_KEY = "autoar_theme";
+
+export const THEME_OPTIONS = [
   { label: t("Light"), value: "light" },
-  { label: t("Dark"), value: "dark" },
-  { label: t("System"), value: "system" },
+  { label: t("Graphite"), value: "graphite" },
+  { label: t("Midnight"), value: "midnight" },
 ] as const;
 
-export const THEME_MODE_VALUES = THEME_MODE_OPTIONS.map((o) => o.value);
-export type ThemeMode = (typeof THEME_MODE_VALUES)[number];
-export type ResolvedThemeMode = "light" | "dark";
+export type Theme = (typeof THEME_OPTIONS)[number]["value"];
 
-// --- generated:themePresets:start ---
+// parseTheme reads a stored or received value the way AutoAR does: nothing saved
+// is light, and any other unknown value is graphite.
+export function parseTheme(raw: string | null | undefined): Theme {
+  if (!raw) return "light";
+  return raw === "light" || raw === "midnight" ? raw : "graphite";
+}
 
-export const THEME_PRESET_OPTIONS = [
-  {
-    label: t("Default"),
-    value: "default",
-    primary: {
-      light: "oklch(0.205 0 0)",
-      dark: "oklch(0.922 0 0)",
-    },
-  },
-  {
-    label: "Brutalist",
-    value: "brutalist",
-    primary: {
-      light: "oklch(0.6489 0.237 26.9728)",
-      dark: "oklch(0.7044 0.1872 23.1858)",
-    },
-  },
-  {
-    label: "Neon",
-    value: "neon",
-    primary: {
-      light: "#00685f",
-      dark: "#54eccd",
-    },
-  },
-  {
-    label: "Soft Pop",
-    value: "soft-pop",
-    primary: {
-      light: "oklch(0.5106 0.2301 276.9656)",
-      dark: "oklch(0.6801 0.1583 276.9349)",
-    },
-  },
-  {
-    label: "Tangerine",
-    value: "tangerine",
-    primary: {
-      light: "oklch(0.64 0.17 36.44)",
-      dark: "oklch(0.64 0.17 36.44)",
-    },
-  },
-] as const;
+export function readStoredTheme(): Theme {
+  try {
+    return parseTheme(localStorage.getItem(THEME_STORAGE_KEY));
+  } catch {
+    // Storage blocked: keep what the document already shows.
+    return parseTheme(document.documentElement.getAttribute("data-theme"));
+  }
+}
 
-export const THEME_PRESET_VALUES = THEME_PRESET_OPTIONS.map((p) => p.value);
+export function saveTheme(theme: Theme): void {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    // Storage blocked: the choice lasts until the page is closed.
+  }
+}
 
-export type ThemePreset = (typeof THEME_PRESET_OPTIONS)[number]["value"];
+export function applyTheme(theme: Theme): void {
+  const root = document.documentElement;
+  if (root.getAttribute("data-theme") === theme && root.classList.contains("dark") === (theme !== "light")) return;
+  root.classList.add("disable-transitions");
+  root.setAttribute("data-theme", theme);
+  root.classList.toggle("dark", theme !== "light");
+  root.style.colorScheme = theme === "light" ? "light" : "dark";
+  requestAnimationFrame(() => root.classList.remove("disable-transitions"));
+}
 
-// --- generated:themePresets:end ---
+// subscribeToTheme reports a theme picked in AutoAR: the storage event covers every
+// other page of this origin, the message covers a browser that blocks storage.
+export function subscribeToTheme(onChange: (theme: Theme) => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === THEME_STORAGE_KEY) onChange(parseTheme(event.newValue));
+  };
+  const onMessage = (event: MessageEvent) => {
+    if (event.origin !== window.location.origin) return;
+    const data = event.data as { type?: unknown; theme?: unknown } | null;
+    if (data?.type === "autoar-theme" && typeof data.theme === "string") onChange(parseTheme(data.theme));
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("message", onMessage);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("message", onMessage);
+  };
+}

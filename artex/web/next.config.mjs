@@ -1,16 +1,22 @@
 import { fileURLToPath } from "node:url";
 
+// AutoAR serves the app and its API under this path; src/lib/base-path.ts has the same value.
+const basePath = "/hunt";
+
 // Static export: `NEXT_EXPORT=1 next build` produces a pure static directory at web/out,
-// ready to drop into an nginx web root. Dev (next dev) leaves the variable unset, keeping the /api reverse proxy and hot reload.
+// embedded by the engine. Dev (next dev) leaves the variable unset, keeping the API reverse proxy and hot reload.
 const isExport = process.env.NEXT_EXPORT === "1";
-// Vercel demo: the whole site runs on mock, no backend, no /api reverse proxy needed.
+// Demo: the whole site runs on mock, no backend, no reverse proxy needed.
 const isMock = process.env.NEXT_PUBLIC_MOCK === "1";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  basePath,
   // Prevent a parent directory's lockfile from affecting root inference and asset path generation.
   turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
   reactCompiler: true,
+  // Keep `next dev` from writing an AGENTS.md into the repository.
+  agentRules: false,
   // Allow accessing dev resources (HMR) from LAN IPs; add or remove as needed.
   // In dev, allow any IPv4 origin to access /_next/* and HMR (unaffected by LAN IP changes).
   // Note: Next forbids a bare "*" for security; use segmented wildcards — "*.*.*.*" matches any IPv4.
@@ -27,14 +33,26 @@ const nextConfig = {
       }
     : isMock
       ? {
-          // Vercel mock demo: no backend, no /api reverse proxy needed.
           images: { unoptimized: true },
         }
       : {
-          // Dev: reverse-proxy /api/* to the Go backend (default :8787, override with AUTOPENTEST_API).
+          // Gzip would hold back SSE frames, which go through the rewrites below.
+          compress: false,
+          // AutoAR's pages end in "/"; without this Next redirects /ui/ to /ui and AutoAR redirects it back.
+          skipTrailingSlashRedirect: true,
+          // Dev: AutoAR (default :8000, override with AUTOAR_API) serves its own pages, the login and both APIs.
+          // Open http://localhost:3000/ui/ to sign in, then http://localhost:3000/hunt/.
+          // AUTOPENTEST_API sends the engine's API straight to an engine that runs without AUTOAR_HUNT_SECRET.
           async rewrites() {
-            const backend = process.env.AUTOPENTEST_API ?? "http://localhost:8787";
-            return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
+            const autoar = process.env.AUTOAR_API ?? "http://localhost:8000";
+            const engine = process.env.AUTOPENTEST_API ?? `${autoar}${basePath}`;
+            return [
+              { source: `${basePath}/api/:path*`, destination: `${engine}/api/:path*`, basePath: false },
+              { source: "/api/:path*", destination: `${autoar}/api/:path*`, basePath: false },
+              // Its own rule: with an empty path the one below would ask for /ui, which AutoAR redirects to /ui/.
+              { source: "/ui/", destination: `${autoar}/ui/`, basePath: false },
+              { source: "/ui/:path*", destination: `${autoar}/ui/:path*`, basePath: false },
+            ];
           },
         }),
 };

@@ -2,14 +2,12 @@ import { t } from "@/i18n";
 
 import packageJson from "../../package.json";
 
-const currentYear = new Date().getFullYear();
-
 export const APP_CONFIG = {
-  name: "ARTEX",
+  name: "AutoAR Hunt",
   version: packageJson.version,
-  copyright: `© ${currentYear}, ARTEX.`,
+  engineUrl: "https://github.com/BaaRai/ARTEX",
+  sourceUrl: "https://github.com/h0tak88r/AutoAR",
   meta: {
-    title: t("ARTEX — Autonomous Penetration Testing Console"),
-    description: t("Console for the LLM-driven autonomous penetration testing system"),
+    description: t("Hunt pages of AutoAR"),
   },
 };

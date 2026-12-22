@@ -38,6 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { withBasePath } from "@/lib/base-path";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import type {
@@ -78,7 +79,7 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
   }
   return href ? (
     <a
-      href={href}
+      href={withBasePath(href)}
       className="text-primary underline-offset-4 hover:underline"
       aria-label={t("Locate the source of approval #{id}: {label}", { id: row.id, label })}
       aria-busy={locating}
@@ -90,7 +91,7 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
         setLocating(true);
         try {
           await api.interceptExecution(row.id, row.conversation_id ?? undefined);
-          window.location.assign(href);
+          window.location.assign(withBasePath(href));
         } catch (error) {
           toast.error((error as Error).message || t("Unable to locate the corresponding execution"));
           setLocating(false);
@@ -170,9 +171,9 @@ function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; show
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {source(row) === "model" ? (
-        <Badge variant="outline">
+        <Badge variant="outline" className="max-w-full justify-start">
           <BotIcon />
-          {t("Model decision")}
+          <span className="truncate">{t("Model decision")}</span>
         </Badge>
       ) : (
         <span className="truncate">{row.rule_name || t("Rule not recorded or deleted")}</span>
@@ -790,7 +791,7 @@ function ApprovalTable({
           <TableHead className="hidden md:table-cell">{t("Source")}</TableHead>
           <TableHead className="hidden lg:table-cell">{t("Matched rule")}</TableHead>
           <TableHead className="hidden xl:table-cell">{t("Arguments")}</TableHead>
-          <TableHead className="w-24">{t("Status")}</TableHead>
+          <TableHead className="w-32">{t("Status")}</TableHead>
           <TableHead className="hidden w-24 lg:table-cell">{t("Decided by")}</TableHead>
           <TableHead className="hidden w-36 lg:table-cell">{t("Requested at")}</TableHead>
           <TableHead className="hidden w-36 xl:table-cell">{t("Decided at")}</TableHead>

@@ -53,6 +53,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useRecordedModel } from "@/hooks/use-recorded-model";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
@@ -60,6 +61,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { setVisibleInterval } from "@/lib/polling";
+import { configuredName, sessionLane } from "@/lib/session-model";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
 import type {
@@ -81,13 +83,6 @@ import {
   type SessionStore,
   sessionsTabReducer,
 } from "../_state/sessions-tab.reducer";
-
-// resolutionLabel names the LLM a session runs on. The badge shows this alone and
-// keeps the model id in its tooltip. Env-backed configs can arrive without a name,
-// so fall back to the model id rather than rendering an empty badge.
-function resolutionLabel(r: TaskLLMResolution): string {
-  return r.name || r.model || t("Unnamed config");
-}
 
 // ── Reliability model (see docs/task-session-history-sse-remediation.md) ──────────
 // The task's activity is NO LONGER one unbounded `allActivity` array replayed from
@@ -1138,6 +1133,7 @@ export function SessionsTab({
   };
 
   const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;
+  const recorded = useRecordedModel(sessionLane(active), active.source_task_id ?? taskId);
   const side = useSideQuestions(
     active.role === "mainagent"
       ? `/api/tasks/${taskId}/chat`
@@ -1278,6 +1274,7 @@ export function SessionsTab({
   );
 
   const activeTokens = tokenForSession(activeKey);
+  const answeredModel = sessionTokens[activeKey]?.model || recorded;
   const tokenTotal = {
     i: activeTokens.input_tokens,
     o: activeTokens.output_tokens,
@@ -1414,6 +1411,11 @@ export function SessionsTab({
     return llmResolutions.worker;
   };
   const activeResolution = resolutionForSession(active);
+  const configuredLabel = activeResolution?.available
+    ? configuredName(activeResolution) || t("Unnamed config")
+    : t("Model unavailable");
+  // What the badge shows: the model that really answered, else the configured one.
+  const sessionModel = answeredModel || (activeResolution && configuredLabel);
   const activeAssets =
     active.role === "worker" && active.intent_id ? intentAssetsByID.get(active.intent_id) : undefined;
 
@@ -1623,27 +1625,34 @@ export function SessionsTab({
                 );
               })()}
               <SideQuestionButton side={side} />
-              {activeResolution && (
+              {sessionModel && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Badge
                       variant="outline"
-                      className="max-w-28 shrink-0 font-normal"
+                      className={cn("shrink-0 font-normal", answeredModel ? "max-w-52 font-mono" : "max-w-28")}
                       aria-label={
-                        activeResolution.available
-                          ? t("Current config: {name}", { name: resolutionLabel(activeResolution) })
-                          : t("Model unavailable")
+                        answeredModel
+                          ? t("Answered by {model}", { model: answeredModel })
+                          : t("Current config: {name}", { name: configuredLabel })
                       }
                     >
-                      <span className="truncate">
-                        {activeResolution.available ? resolutionLabel(activeResolution) : t("Model unavailable")}
-                      </span>
+                      <span className="truncate">{sessionModel}</span>
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
-                    {activeResolution.available
-                      ? [resolutionLabel(activeResolution), activeResolution.model].filter(Boolean).join(" / ")
-                      : activeResolution.reason || t("No available LLM config")}
+                    {answeredModel && <p>{t("Answered by {model}", { model: answeredModel })}</p>}
+                    {activeResolution && (
+                      <p>
+                        {activeResolution.available
+                          ? t("Set to {model}", {
+                              model: [...new Set([configuredLabel, activeResolution.model])]
+                                .filter(Boolean)
+                                .join(" / "),
+                            })
+                          : activeResolution.reason || t("No available LLM config")}
+                      </p>
+                    )}
                   </TooltipContent>
                 </Tooltip>
               )}

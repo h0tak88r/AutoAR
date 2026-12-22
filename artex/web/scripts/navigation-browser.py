@@ -2,7 +2,7 @@ import json, os, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
-base=os.environ.get('ARTEX_TEST_URL','http://127.0.0.1:18791')
+base=os.environ.get('ARTEX_TEST_URL','http://127.0.0.1:18791/hunt')
 results=[]
 with sync_playwright() as p:
     browser=p.chromium.launch(headless=True)

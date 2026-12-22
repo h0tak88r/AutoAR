@@ -17,7 +17,10 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
+import { withBasePath } from "@/lib/base-path";
+import { canOpen } from "@/lib/roles";
 import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
@@ -68,8 +71,6 @@ function getAvailableItems(items: SearchItem[]) {
   return items.filter((item) => !item.disabled && !item.url.includes("coming-soon"));
 }
 
-const recommendations = getAvailableItems(searchItems);
-
 function groupBy(items: SearchItem[]) {
   const groups = [...new Set(items.map((item) => item.group))];
   return groups.map((group) => ({
@@ -78,7 +79,10 @@ function groupBy(items: SearchItem[]) {
   }));
 }
 
-export function SearchDialog() {
+// trigger={false} leaves out the button; the keyboard shortcut still works.
+export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
+  const { role } = useCurrentUser();
+  const items = getAvailableItems(searchItems).filter((item) => canOpen(item.url, role));
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const router = useRouter();
@@ -103,7 +107,7 @@ export function SearchDialog() {
     if (item.disabled) return;
     handleOpenChange(false);
     if (item.newTab) {
-      window.open(item.url, "_blank", "noopener,noreferrer");
+      window.open(withBasePath(item.url), "_blank", "noopener,noreferrer");
     } else {
       router.push(item.url);
     }
@@ -133,23 +137,25 @@ export function SearchDialog() {
 
   return (
     <>
-      <Button
-        onClick={() => handleOpenChange(true)}
-        variant="link"
-        className="px-0! font-normal text-muted-foreground hover:no-underline"
-      >
-        <Search data-icon="inline-start" />
-        {t("Search")}
-        <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
-          <span className="text-xs">⌘</span>J
-        </kbd>
-      </Button>
+      {trigger && (
+        <Button
+          onClick={() => handleOpenChange(true)}
+          variant="link"
+          className="px-0! font-normal text-muted-foreground hover:no-underline"
+        >
+          <Search data-icon="inline-start" />
+          {t("Search")}
+          <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
+            <span className="text-xs">⌘</span>J
+          </kbd>
+        </Button>
+      )}
       <CommandDialog open={open} onOpenChange={handleOpenChange}>
         <Command>
           <CommandInput placeholder={t("Search dashboards, users, and more…")} value={query} onValueChange={setQuery} />
           <CommandList>
             <CommandEmpty>{t("No results found.")}</CommandEmpty>
-            {query ? renderGroups(searchItems) : renderGroups(recommendations)}
+            {renderGroups(items)}
           </CommandList>
         </Command>
       </CommandDialog>

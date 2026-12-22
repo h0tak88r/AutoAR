@@ -110,9 +110,9 @@ export const sidebarItems: NavGroup[] = [
     id: 5,
     label: t("Guardrails"),
     items: [
-      { id: "intercept", title: t("Interception Rules"), url: "/system/intercept", icon: ShieldAlert },
+      { id: "approvals", title: t("Approval Records"), url: "/system/intercept", icon: ClipboardList },
+      { id: "intercept", title: t("Interception Rules"), url: "/system/intercept/rules", icon: ShieldAlert },
       { id: "asset-intercept", title: t("Asset Interception"), url: "/system/intercept/assets", icon: Ban },
-      { id: "approvals", title: t("Approval Records"), url: "/system/intercept/approvals", icon: ClipboardList },
     ],
   },
   {

@@ -16,6 +16,9 @@ import type {
   Edge,
   Finding,
   FindingAsset,
+  HuntProgram,
+  HuntProgramDetail,
+  HuntTestAccount,
   InterceptApprovalRow,
   InterceptAudit,
   InterceptPending,
@@ -4314,7 +4317,7 @@ export const llmRecords = [
   {
     id: 1,
     ts: T("2026-11-03T02:10:02Z"),
-    model: "claude-opus-4-8",
+    model: "deepseek-v4.1-flash",
     profile_name: "Default",
     session_id: "exp1-worker-i12",
     task_id: "t-001",
@@ -4329,7 +4332,7 @@ export const llmRecords = [
   {
     id: 2,
     ts: T("2026-11-03T02:11:40Z"),
-    model: "claude-opus-4-8",
+    model: "claude-opus-5-6",
     profile_name: "Default",
     session_id: "exp1-planner",
     task_id: "t-001",
@@ -4344,7 +4347,7 @@ export const llmRecords = [
   {
     id: 3,
     ts: T("2026-11-03T02:15:20Z"),
-    model: "claude-opus-4-8",
+    model: "deepseek-v4.1-flash",
     profile_name: "Default",
     session_id: "exp1-worker-i18",
     task_id: "t-001",
@@ -4359,7 +4362,7 @@ export const llmRecords = [
   {
     id: 4,
     ts: T("2026-11-03T02:16:05Z"),
-    model: "claude-opus-4-8",
+    model: "deepseek-v4.1-flash",
     profile_name: "Default",
     session_id: "exp1-worker-i18",
     task_id: "t-001",
@@ -4461,3 +4464,27 @@ export function llmRecordDetail(id: number, records = llmRecords) {
     ].join("\n"),
   };
 }
+
+// ── AutoAR programs (New task) ──
+export const huntPrograms: HuntProgram[] = [
+  { platform: "h1", handle: "acme", name: "Acme", in_scope: 12, paused: false },
+  { platform: "ywh", handle: "example-shop", name: "Example Shop", in_scope: 2, paused: false },
+  { platform: "bc", handle: "acme-legacy", name: "Acme Legacy", in_scope: 4, paused: true },
+];
+
+export function huntProgramDetail(program: HuntProgram): HuntProgramDetail {
+  const domain = `${program.handle}.example.com`;
+  const names = ["*", "www", "api", "admin", "app", "auth", "cdn", "docs", "mail", "pay", "shop", "status"];
+  return {
+    ...program,
+    url: `https://example.com/${program.handle}`,
+    in_scope: names.slice(0, program.in_scope).map((name) => `${name}.${domain}`),
+    out_of_scope: [`blog.${domain}`, `careers.${domain}`],
+    policy_notes: ["No denial of service.", "Use only your own test accounts."],
+  };
+}
+
+export const huntTestAccounts: HuntTestAccount[] = [
+  { id: 1, host: "app.acme.example.com", login: "hunter+a", role: "user", note: "attacker" },
+  { id: 2, host: "app.acme.example.com", login: "hunter+b", role: "user", note: "victim" },
+];

@@ -85,28 +85,12 @@ test("saved Chinese preference wins and sets the document and Intl locale", () =
   assert.equal(api.t("{count} tasks", Object.create({ count: 3 })), "{count} 个任务");
 });
 
-test("Chinese browser tags, fallback languages, invalid preferences and blocked storage", () => {
-  for (const tag of ["zh", "zh-CN", "zh-SG", "zh-Hans-CN", "ZH-cn"]) {
-    assert.equal(load({ languages: [tag] }).api.locale, "zh-CN");
+test("without a saved choice the pages are in English, whatever the browser language", () => {
+  for (const tag of ["zh-CN", "zh-TW", "pt-BR", "fr-FR", "tr-TR", "vi", "en-GB", "de-DE"]) {
+    assert.equal(load({ languages: [tag], language: tag }).api.locale, "en");
+    assert.equal(load({ saved: "invalid", languages: [tag] }).api.locale, "en");
+    assert.equal(load({ blocked: true, languages: [tag] }).api.locale, "en");
   }
-  assert.equal(load({ saved: "invalid", languages: ["de-DE", "zh-CN"] }).api.locale, "zh-CN");
-  assert.equal(load({ blocked: true, languages: ["zh-CN"] }).api.locale, "zh-CN");
-  assert.equal(load({ languages: null, language: "zh-CN" }).api.locale, "zh-CN");
-  assert.equal(load({ languages: [], language: "zh-CN" }).api.locale, "en");
-  assert.equal(load({ languages: ["de-DE"] }).api.locale, "en");
-});
-
-test("Traditional Chinese browser tags use the Taiwan dictionary", () => {
-  for (const tag of ["zh-TW", "zh-Hant", "zh-Hant-TW", "ZH-hk", "zh-MO", "zh-Hant-HK"]) {
-    const { api, document } = load({ languages: ["de-DE", tag] });
-    assert.equal(api.locale, "zh-TW");
-    assert.equal(api.intlLocale, "zh-TW");
-    assert.equal(document.documentElement.lang, "zh-TW");
-    assert.equal(api.t("Language"), "語言");
-    assert.equal(api.t("{count} tasks", { count: 3 }), "3 個任務");
-  }
-  assert.equal(load({ languages: ["zh-Hans-TW"] }).api.locale, "zh-CN");
-  assert.equal(load({ saved: "zh-CN", languages: ["zh-TW"] }).api.locale, "zh-CN");
   assert.equal(load({ saved: "zh-TW", languages: ["zh-CN"] }).api.locale, "zh-TW");
 });
 
@@ -122,16 +106,6 @@ test("saved Brazilian Portuguese preference wins and sets the document and Intl 
   assert.equal(api.t("__proto__"), "__proto__");
 });
 
-test("Portuguese browser tags, fallback languages and blocked storage", () => {
-  for (const tag of ["pt", "pt-BR", "pt-PT", "PT-br"]) {
-    assert.equal(load({ languages: [tag] }).api.locale, "pt-BR");
-  }
-  assert.equal(load({ saved: "invalid", languages: ["de-DE", "pt-BR"] }).api.locale, "pt-BR");
-  assert.equal(load({ blocked: true, languages: ["pt-BR"] }).api.locale, "pt-BR");
-  assert.equal(load({ languages: null, language: "pt-BR" }).api.locale, "pt-BR");
-  assert.equal(load({ languages: [], language: "pt-BR" }).api.locale, "en");
-});
-
 test("saved French preference wins and sets the document and Intl locale", () => {
   const { api, document } = load({ saved: "fr", languages: ["tr-TR"] });
   assert.equal(api.locale, "fr");
@@ -144,16 +118,6 @@ test("saved French preference wins and sets the document and Intl locale", () =>
   assert.equal(api.t("__proto__"), "__proto__");
 });
 
-test("French browser tags, fallback languages and blocked storage", () => {
-  for (const tag of ["fr", "fr-FR", "fr-CA", "fr-BE", "FR-ch"]) {
-    assert.equal(load({ languages: [tag] }).api.locale, "fr");
-  }
-  assert.equal(load({ saved: "invalid", languages: ["de-DE", "fr-FR"] }).api.locale, "fr");
-  assert.equal(load({ blocked: true, languages: ["fr-FR"] }).api.locale, "fr");
-  assert.equal(load({ languages: null, language: "fr-FR" }).api.locale, "fr");
-  assert.equal(load({ languages: [], language: "fr-FR" }).api.locale, "en");
-});
-
 test("existing English and Turkish preferences and formatting are preserved", () => {
   const english = load({ saved: "en", languages: ["zh-CN"] }).api;
   const turkish = load({ saved: "tr", languages: ["zh-CN"] }).api;
@@ -162,7 +126,6 @@ test("existing English and Turkish preferences and formatting are preserved", ()
   assert.equal(turkish.locale, "tr");
   assert.equal(turkish.intlLocale, "tr-TR");
   assert.equal(turkish.t("Language"), "Dil");
-  assert.equal(load({ languages: ["tr-TR"] }).api.locale, "tr");
 });
 
 test("switching persists the existing storage key and reloads once", () => {

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import {
   DndContext,
@@ -120,13 +121,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { appPath } from "@/lib/autoar";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
+import { canOpen } from "@/lib/roles";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
   Company,
@@ -143,6 +147,8 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { ProgramPicker } from "./_components/program-picker";
+import { ProgramTaskFields } from "./_components/program-task-fields";
 import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
@@ -152,6 +158,7 @@ import {
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
 import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
+import { initialProgramTaskState, programTaskInput, programTaskReducer } from "./_state/program-task.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 
@@ -295,6 +302,7 @@ function compareTasks(left: Task, right: Task, field: TaskSortField, direction: 
 export default function TasksPage() {
   // The sidebar's company switcher: the server returns only the tasks scoped to it.
   const companyId = useActiveCompanyID();
+  const { role } = useCurrentUser();
   const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
   const [state, dispatch] = React.useReducer(tasksPageReducer, undefined, () =>
     initTasksPageState(Math.floor(Date.now() / 1000)),
@@ -910,7 +918,7 @@ export default function TasksPage() {
                   <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
                 </>
               )}
-              <ConcurrencySettingsDialog />
+              {canOpen("/system/settings", role) && <ConcurrencySettingsDialog />}
               <CategoryManagementSheet
                 categories={categories}
                 tasks={tasks}
@@ -3213,6 +3221,10 @@ function CreateTaskSheet({
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
   // Template controls unmount with the sheet content; keep their drafts here.
   const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
+  // With a program chosen the task goes through AutoAR, which adds the scope and the hunting rules.
+  const [programTask, dispatchProgram] = React.useReducer(programTaskReducer, initialProgramTaskState);
+  const { role } = useCurrentUser();
+  const router = useRouter();
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
@@ -3247,6 +3259,34 @@ function CreateTaskSheet({
     } finally {
       dispatch({ type: "request/finished", key: "upload" });
       if (fileInputRef.current) fileInputRef.current.value = ""; // allow re-picking the same file
+    }
+  }
+
+  async function createProgramTask() {
+    const { input, problem } = programTaskInput(programTask);
+    if (!input) {
+      toast.error(
+        {
+          goal: t("Please fill in the goal"),
+          scope: t("This program's scope is not loaded"),
+          targets: t("Tick at least one asset"),
+        }[problem],
+      );
+      return;
+    }
+    dispatch({ type: "request/started", key: "create" });
+    try {
+      const created = await api.createHuntTask(input);
+      toast.success(t("Task created"));
+      dispatchProgram({ type: "taskCreated" });
+      dispatch({ type: "openChanged", open: false });
+      onCreated();
+      const path = appPath(created.path);
+      if (path) router.push(path);
+    } catch (e) {
+      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
+    } finally {
+      dispatch({ type: "request/finished", key: "create" });
     }
   }
 
@@ -3325,7 +3365,21 @@ function CreateTaskSheet({
         </SheetHeader>
 
         <div className="flex-1 overflow-y-auto p-6">
-          <div className="grid gap-5">
+          <div className="mb-5 border-b pb-5">
+            <ProgramPicker
+              program={programTask.program}
+              onChange={(program) => dispatchProgram({ type: "programChosen", program })}
+            />
+          </div>
+          {programTask.program && (
+            <ProgramTaskFields
+              key={`${programTask.program.platform}/${programTask.program.handle}`}
+              state={programTask}
+              dispatch={dispatchProgram}
+              admin={role === "admin"}
+            />
+          )}
+          <div className={programTask.program ? "hidden" : "grid gap-5"}>
             <TaskTemplateControls
               drafts={templateDrafts}
               description={description}
@@ -3727,7 +3781,7 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button onClick={programTask.program ? createProgramTask : createTask} disabled={creating || uploading}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}
           </Button>
