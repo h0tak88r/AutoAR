@@ -533,10 +533,27 @@ func TestRetestReachesWhatItsHuntReaches(t *testing.T) {
 	asks("another port of an approved host", retest, "https://pay.example.net:8443/")
 	asks("a host the hunt never had", retest, "https://other.example.net/")
 	asks("a chat that retests nothing", scopeOf(chat.ID), "https://shop.example.com/")
+	// Behind the scope guard, which decides on a command in the hunt's scope. Without a
+	// hunt it would refuse the command for good, so the command asks.
+	curl := toolInput(t, map[string]string{"command": `curl https://shop.example.com/api/orders/1 -H 'Origin: https://other.example.net'`})
+	commandAsks := func(what string, scope TargetScope, want int) {
+		t.Helper()
+		ic.SetNetworkGuarded(func() bool { return true })
+		ic.SetRequestsWatched(func() bool { return true })
+		defer ic.SetNetworkGuarded(nil)
+		reqs, res := ic.CheckTargets(t.Context(), scope, "Bash", curl)
+		if res.Code != "" || len(reqs) != want || want == 1 && reqs[0].Host != "shop.example.com" {
+			t.Errorf("a command of %s: requests=%+v result=%+v, want %d", what, reqs, res, want)
+		}
+	}
+	commandAsks("a hunt", hunt, 0)
+	commandAsks("its retest", retest, 0)
+	commandAsks("a chat that retests nothing", scopeOf(chat.ID), 1)
 
 	if err := d.DeleteTask(taskID); err != nil {
 		t.Fatal(err)
 	}
 	asks("the scope of a deleted hunt", retest, "https://shop.example.com/api/orders/1")
 	asks("a host approved in a deleted hunt", retest, "https://pay.example.net/")
+	commandAsks("a retest whose hunt was deleted", retest, 1)
 }
