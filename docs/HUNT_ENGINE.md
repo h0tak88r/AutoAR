@@ -87,6 +87,11 @@ after you added credit, press **Test** there.
 Choose a program in **New hunt** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
 the instructions, and what the policy demands of every request. MCP `hunt_runs action=create` takes the same.
 
+The rest of ARTEX's form stays as it is: templates, files, linked hunts, companies, rules, accounts you type, mode and the
+advanced settings. Nothing you add there widens the program's scope: AutoAR refuses an allow rule, an account, a company or a
+linked hunt that goes beyond it, and names the entry. Turbo starts off. A template keeps its program, but no accounts,
+instructions or limits.
+
 **Limits** is a plain list of what the agents must not do: load tests, guessing other people's passwords, bulk sign-ups
 and social engineering, changing what does not belong to the test accounts, reading on in a stranger's data. Edit it before
 the start, or later under Constraints on the hunt's Overview. The agents read it as part of their task. An empty list
@@ -133,6 +138,7 @@ retest works under the scope, rules and pace of the hunt that found the bug.
 
 The guard uses firewall rules inside its own container, which needs the capability `NET_ADMIN` and Linux 5.2 or newer.
 Without it no hunt starts. `AUTOAR_HUNT_SCOPE_GUARD=off` in `.env` runs hunts unprotected.
+On a program they then keep the target gate on and Turbo off.
 
 **Deleting.** Each request that deletes, cancels, revokes or archives something passes only when the recorded answers of
 that host show that the hunt made the object itself, or that a declared test account owns it. A change (another owner, role,
