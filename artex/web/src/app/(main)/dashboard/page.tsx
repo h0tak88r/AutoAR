@@ -121,7 +121,7 @@ export default function DashboardPage() {
   const [state, dispatch] = React.useReducer(dashboardPageReducer, initialDashboardPageState);
   const { tasks, live, system, tokenView } = state;
   const { findings, stats, settings, pending, activity, convTokens } = live;
-  const { traffic, assetCounts, tools, llmProfiles, usageStats } = system;
+  const { traffic, trafficCount, assetCounts, tools, llmProfiles, usageStats } = system;
   const { version: tokenVersion, tab: tokenTab, days: tokenDays } = tokenView;
 
   // The task list is the most expensive dashboard source. Poll it independently
@@ -219,6 +219,7 @@ export default function DashboardPage() {
           type: "systemLoaded",
           system: {
             traffic: traf.exchanges ?? [],
+            trafficCount: traf.count ?? 0,
             assetCounts: counts ?? {},
             agents: agentList,
             mcpServers: mcpList,
@@ -540,7 +541,7 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <ActivityIcon className="size-3" /> {t("Traffic exchanges")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{trafficCount}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             {settings?.traffic_capture ? (
@@ -935,8 +936,10 @@ export default function DashboardPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px] font-semibold">{f.vulnclass}</span>
-                      {f.task_description && (
-                        <span className="truncate text-[10px] text-muted-foreground">{f.task_description}</span>
+                      {(f.task_name || f.task_description) && (
+                        <span className="truncate text-[10px] text-muted-foreground">
+                          {f.task_name || f.task_description}
+                        </span>
                       )}
                     </div>
                     <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-muted-foreground">
@@ -995,7 +998,7 @@ export default function DashboardPage() {
                   <tr key={t.id} className="border-b last:border-0 transition-colors hover:bg-muted/30">
                     <td className="max-w-xs px-4 py-3">
                       <Link href={`/function/tasks/detail?id=${t.id}`} className="group flex flex-col">
-                        <span className="truncate font-medium group-hover:underline">{t.description}</span>
+                        <span className="truncate font-medium group-hover:underline">{t.name || t.description}</span>
                         <span className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{t.id}</span>
                       </Link>
                     </td>

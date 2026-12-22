@@ -445,7 +445,7 @@ export default function ToolsPage() {
                     : t("(no system tools yet, waiting for the backend seed)")}
                 </p>
               ) : (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {systemTools.map((t) => (
                     <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
                   ))}
@@ -486,7 +486,7 @@ export default function ToolsPage() {
                     : t("(no custom tools yet; click 'Create custom tool' in the top right)")}
                 </p>
               ) : (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {customTools.map((t) => (
                     <ToolGridCard key={t.key} tool={t} onClick={() => dispatch({ type: "toolOpened", tool: t })} />
                   ))}
