@@ -142,13 +142,26 @@ func TestWorkingAgents(t *testing.T) {
 		t.Fatalf("after the judge = %+v", got)
 	}
 
-	// The status is the one the task pages show.
+	// The status is the one the task pages show, and a pause ends the round of a
+	// planner that was in the middle of a tool.
+	call(blockingModel{model: "plan-model"}, fmt.Sprintf("exp%d-planner", task.Store.ID()))
+	if _, err := task.Store.AppendActivity(db.Activity{Worker: "planner", Kind: "tool_use", Tool: "graph_overview", Summary: "graph_overview {}"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := agents("admin"); got[0].Role != "planner" || got[0].Tool != "graph_overview" {
+		t.Fatalf("planner in a tool = %+v", got)
+	}
 	if err := m.ApplyTaskPause(task.ID); err != nil {
 		t.Fatal(err)
 	}
 	var out reply
 	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.Status != "paused" {
 		t.Fatalf("status of a paused task = %q", out.Status)
+	}
+	for _, a := range out.Agents {
+		if a.Role != "worker" {
+			t.Fatalf("%s at work in a paused task", a.Role)
+		}
 	}
 
 	// The model of one session, kept in the database.
