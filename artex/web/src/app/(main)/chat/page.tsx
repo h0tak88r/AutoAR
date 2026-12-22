@@ -54,6 +54,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useQueryState } from "@/hooks/use-query-state";
+import { useRecordedModel } from "@/hooks/use-recorded-model";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -509,6 +510,7 @@ function ChatView({
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const answeredModel = useRecordedModel(`conv-${conv.id}`);
 
   async function changeProfile(id: number | null) {
     try {
@@ -765,6 +767,15 @@ function ChatView({
         )}
         {agent?.description && (
           <span className="text-muted-foreground min-w-0 truncate text-xs">{agent.description}</span>
+        )}
+        {answeredModel && (
+          <Badge
+            variant="outline"
+            className="max-w-52 shrink-0 font-mono font-normal"
+            title={t("Answered by {model}", { model: answeredModel })}
+          >
+            <span className="truncate">{answeredModel}</span>
+          </Badge>
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
