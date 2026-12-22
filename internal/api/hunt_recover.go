@@ -7,6 +7,7 @@ package api
 // scan_resume.go).
 
 import (
+	"sync"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -19,6 +20,7 @@ import (
 var (
 	huntResumeDelay = 30 * time.Second // lets the server finish starting
 	huntResumePoll  = 2 * time.Second
+	huntResumes     sync.WaitGroup // done when the resumed runs have ended
 )
 
 // RecoverInterruptedHuntRuns gives the built-in engine's runs a truthful status
@@ -35,7 +37,9 @@ func RecoverInterruptedHuntRuns() {
 	if len(waiting) == 0 {
 		return
 	}
+	huntResumes.Add(1)
 	utils.SafeGo("hunt:resume-after-restart", func() {
+		defer huntResumes.Done()
 		time.Sleep(huntResumeDelay)
 		resumeHuntRuns(waiting)
 	})
