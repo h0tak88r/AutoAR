@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/scopeguard"
 )
 
@@ -37,6 +38,8 @@ func linkBrowser(string, func() bool, func(cdpTransport)) (string, func(), error
 }
 
 func makeBrowserFiles(ExecPrivilege, scopeguard.Owner) (string, error) { return "", errExecUnsupported }
+
+func runWorkDir(agent.RunInfo) string { return "" }
 
 func shareRestoredTaskDir(p ExecPrivilege, taskDir string) error { return nil }
 

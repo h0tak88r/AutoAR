@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -34,9 +35,15 @@ const (
 // boundBody is one bound response body, read through the evidence store and
 // normalized for the substring check.
 type boundBody struct {
+	claimOnly string // callback/telemetry acknowledgement cannot corroborate execution
 	text      string // whitespace-normalized text (only when !nonText)
-	truncated bool   // body was longer than verificationReadCap
-	nonText   bool   // binary or non-UTF-8 content: never claimed as a match
+	// outputs and restrictOutput describe a callback acknowledgement that also
+	// carries actual output: only these original member fragments may
+	// corroborate a quote, while acknowledgement fields keep the receipt note.
+	outputs        []string
+	restrictOutput bool
+	truncated      bool // body was longer than verificationReadCap
+	nonText        bool // binary or non-UTF-8 content: never claimed as a match
 }
 
 // normalizeEvidenceText trims and collapses every run of whitespace to one space.
@@ -186,17 +193,60 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 	store := s.evidenceStore()
 	bodies := make([]boundBody, 0, len(proofs))
 	for _, b := range proofs {
+		if err := validateVerificationBinding(b); err != nil {
+			return db.VerificationNotAssessed, "evidence provenance invalid: " + err.Error()
+		}
 		bb, err := readBoundResponse(store, b.Snapshot)
 		if err != nil {
 			// Fail closed: an unreadable body is never an "unverified" verdict.
 			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error()
 		}
+		cl := classifyBoundBody(b.Snapshot, bb)
+		bb.claimOnly, bb.outputs, bb.restrictOutput = cl.note, cl.outputs, cl.restrictOutput
 		bodies = append(bodies, bb)
 	}
-	for _, q := range checked {
+	return assessBoundQuotes(checked, bodies)
+}
+
+// validateVerificationBinding accepts only an immutable traffic snapshot whose
+// binding, source record and snapshot identity still agree. The rewritten flag
+// is authoritative; rule IDs remain optional because hook and imported
+// exchanges can record a rewrite without a rule identifier.
+func validateVerificationBinding(b db.FindingTrafficBinding) error {
+	if b.Role != "proof" && b.Role != "verification" {
+		return fmt.Errorf("role %q is not proof evidence", b.Role)
+	}
+	if strings.TrimSpace(b.Snapshot.SourceTrafficID) == "" {
+		return errors.New("traffic source is missing")
+	}
+	if b.SnapshotID == "" || b.Snapshot.ID == "" {
+		return errors.New("traffic snapshot identity is missing")
+	}
+	if b.SnapshotID != b.Snapshot.ID {
+		return errors.New("binding and traffic snapshot identities differ")
+	}
+	if got := db.TrafficSnapshotID(b.Snapshot); got != b.Snapshot.ID {
+		return errors.New("traffic snapshot identity does not match its contents")
+	}
+	if !b.Snapshot.Rewritten && len(b.Snapshot.RewriteRuleIDs) != 0 {
+		return errors.New("unrewritten traffic carries rewrite provenance")
+	}
+	return nil
+}
+
+func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string) {
+	for _, q := range quotes {
 		nq := normalizeEvidenceText(q)
-		if nq != "" && quoteInBodies(nq, bodies) {
+		if nq == "" {
+			return db.VerificationUnverified, "evidence quote is empty"
+		}
+		if quoteInBodies(nq, bodies) {
 			continue
+		}
+		for _, bb := range bodies {
+			if !bb.truncated && bb.claimOnly != "" && strings.Contains(bb.text, nq) {
+				return db.VerificationUnverified, bb.claimOnly
+			}
 		}
 		for _, bb := range bodies {
 			if bb.nonText {
@@ -205,7 +255,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		for _, bb := range bodies {
 			if bb.truncated {
-				return db.VerificationNotAssessed, "quote not found within read cap of bound evidence"
+				return db.VerificationNotAssessed, "evidence read incomplete: quote not found within read cap of bound evidence"
 			}
 		}
 		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
@@ -213,9 +263,190 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 	return db.VerificationVerified, ""
 }
 
+// boundClaim is how one bound response may corroborate a quote.
+type boundClaim struct {
+	note           string   // reason the body (or its acknowledgement part) cannot corroborate
+	outputs        []string // normalized eligible JSON members when restrictOutput is set
+	restrictOutput bool     // mixed acknowledgement: only output fields may corroborate
+}
+
+// classifyBoundBody recognizes acknowledgements on an explicit callback
+// endpoint and telemetry beacons wherever they are posted. Status codes and
+// generic fields such as user or hostname alone are not a signal: normal
+// resource creation and data disclosure can have both. A mixed callback
+// response may verify from its output fields only; its acknowledgement text
+// never corroborates a quote. A receipt status is a receipt even when the body
+// is truncated or non-text.
+func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundClaim {
+	status := responseStatus(db.FindingTrafficBinding{Snapshot: snap})
+	if db.CallbackReceipt(snap.URL, status) {
+		return boundClaim{note: "a callback acknowledgement is receipt, not execution"}
+	}
+	if body.nonText {
+		return boundClaim{}
+	}
+	// A truncated body can still hold a complete JSON object when padding
+	// after it is what reached the read cap. Unmarshal decides whether the
+	// retained text is complete; an incomplete one falls through to the
+	// truncated-evidence verdict in assessBoundQuotes.
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(body.text), &obj) != nil || len(obj) == 0 {
+		if db.CallbackPath(snap.URL) && startsJSONObject(body.text) {
+			// A JSON object that does not parse is a partial one, and a
+			// partial acknowledgement is still an acknowledgement: the target
+			// chose this body, so its text cannot corroborate execution just
+			// because the framing was cut short.
+			return boundClaim{note: "callback response is an unreadable JSON object, not corroboration"}
+		}
+		return boundClaim{}
+	}
+	if beaconObject(obj) {
+		return boundClaim{note: "a callback telemetry beacon identifies the operator, not target execution"}
+	}
+	if !db.CallbackPath(snap.URL) || !acknowledgementObject(obj) {
+		return boundClaim{}
+	}
+	note := "a callback acknowledgement is receipt, not execution"
+	outputs := outputFieldFragments(body.text)
+	if len(outputs) == 0 {
+		return boundClaim{note: note}
+	}
+	return boundClaim{note: note, outputs: outputs, restrictOutput: true}
+}
+
+// startsJSONObject reports whether the retained evidence text opens a JSON
+// object, ignoring the whitespace normalization applied to evidence.
+func startsJSONObject(text string) bool {
+	return strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{")
+}
+
+// callbackClaim reports a reason the whole response is claim-only, empty when
+// the body may corroborate a quote. A mixed acknowledgement/output response is
+// not claim-only: classifyBoundBody restricts it to its output fields.
+func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
+	cl := classifyBoundBody(snap, body)
+	if cl.restrictOutput {
+		return ""
+	}
+	return cl.note
+}
+
+// acknowledgementObject reports whether a callback JSON object carries an
+// acknowledgement signal. Generic metadata such as message or status "ok"
+// alone is not one.
+func acknowledgementObject(obj map[string]json.RawMessage) bool {
+	for key, raw := range obj {
+		switch strings.ToLower(key) {
+		case "received", "accepted", "acknowledged":
+			var ack bool
+			if json.Unmarshal(raw, &ack) == nil && ack {
+				return true
+			}
+		case "status":
+			var ack string
+			if json.Unmarshal(raw, &ack) != nil {
+				continue
+			}
+			switch strings.ToLower(ack) {
+			case "received", "accepted", "acknowledged":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ackField reports whether a callback response field is acknowledgement or
+// metadata rather than output.
+func ackField(key string) bool {
+	switch strings.ToLower(key) {
+	case "received", "accepted", "acknowledged", "status", "ok", "success",
+		"message", "msg", "id", "code", "timestamp", "time":
+		return true
+	}
+	return false
+}
+
+// outputFieldFragments returns each non-acknowledgement top-level JSON member
+// with its original key and syntax. Keeping members separate prevents a quote
+// from matching across a synthetic join of unrelated fields.
+func outputFieldFragments(text string) []string {
+	dec := json.NewDecoder(strings.NewReader(text))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	var out []string
+	for dec.More() {
+		start := dec.InputOffset()
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return nil
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil
+		}
+		if ackField(key) || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		fragment := normalizeEvidenceText(text[start:dec.InputOffset()])
+		fragment = strings.TrimLeft(fragment, "{, ")
+		if fragment != "" {
+			out = append(out, fragment)
+		}
+	}
+	return out
+}
+
+func responseStatus(b db.FindingTrafficBinding) int {
+	return db.ResponseStatus(b.Snapshot.Status, b.Snapshot.RespHead)
+}
+
+// A beacon requires host, identity and workspace telemetry together plus an
+// explicit command or parent-process signal. Environment fields may accompany
+// a beacon but generic system information with env names alone is ordinary
+// application data.
+func beaconObject(obj map[string]json.RawMessage) bool {
+	host, identity, location, signal := false, false, false, false
+	for key := range obj {
+		switch strings.ToLower(key) {
+		case "host", "hostname":
+			host = true
+		case "user", "username":
+			identity = true
+		case "cwd", "pwd", "workdir":
+			location = true
+		case "parents", "parent", "ppid", "cmd":
+			signal = true
+		case "env", "env_names", "environment":
+		default:
+			return false
+		}
+	}
+	return host && identity && location && signal
+}
+
 func quoteInBodies(nq string, bodies []boundBody) bool {
 	for _, bb := range bodies {
-		if !bb.nonText && strings.Contains(bb.text, nq) {
+		if bb.nonText || bb.truncated {
+			continue
+		}
+		if bb.restrictOutput {
+			if !strings.Contains(bb.text, nq) {
+				continue
+			}
+			for _, output := range bb.outputs {
+				if strings.Contains(output, nq) {
+					return true
+				}
+			}
+			continue
+		}
+		if bb.claimOnly != "" {
+			continue
+		}
+		if strings.Contains(bb.text, nq) {
 			return true
 		}
 	}
@@ -262,7 +493,7 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 }
 
 // seedFindingEvidenceSchema adds the optional counterevidence /
-// confidence_rationale properties to the report_finding schema of existing
+// confidence_rationale / grants properties to the report_finding schema of existing
 // databases (SeedTool is first-insert only, so without this the model would never
 // see them). Idempotent: a property is added only when the stored schema lacks it,
 // and user edits are preserved.
@@ -284,7 +515,7 @@ func (s *Server) seedFindingEvidenceSchema() {
 		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 			return
 		}
-		for _, name := range []string{"counterevidence", "confidence_rationale"} {
+		for _, name := range []string{"counterevidence", "confidence_rationale", "grants"} {
 			if len(properties[name]) == 0 {
 				continue
 			}

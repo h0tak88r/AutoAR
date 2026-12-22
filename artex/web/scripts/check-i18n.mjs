@@ -1,4 +1,4 @@
-import { literalTranslationKeys } from "./i18n-keys.mjs";
+import { duplicateDictionaryKeys, literalTranslationKeys } from "./i18n-keys.mjs";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,10 +7,18 @@ import { fileURLToPath } from "node:url";
 // dynamic entries, while retaining the existing literal-call coverage check.
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const localeDir = join(root, "src/i18n/locales");
+const errors = [];
 const dictionaries = readdirSync(localeDir)
   .filter((name) => name.endsWith(".json"))
   .sort()
-  .map((name) => [name, JSON.parse(readFileSync(join(localeDir, name), "utf8"))]);
+  .map((name) => {
+    const source = readFileSync(join(localeDir, name), "utf8");
+    const dict = JSON.parse(source);
+    for (const key of duplicateDictionaryKeys(name, source)) {
+      errors.push(`${name}: duplicate key ${JSON.stringify(key)}`);
+    }
+    return [name, dict];
+  });
 
 const files = [];
 function walk(dir) {
@@ -38,7 +46,6 @@ function placeholders(s) {
 }
 
 const allKeys = new Set(dictionaries.flatMap(([, dict]) => Object.keys(dict)));
-const errors = [];
 if (!dictionaries.length) errors.push("No locale dictionaries found");
 for (const [name, dict] of dictionaries) {
   for (const key of new Set([...allKeys, ...calls.keys()])) {

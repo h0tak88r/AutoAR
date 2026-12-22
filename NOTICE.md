@@ -15,14 +15,14 @@ Releases up to and including v6.2.1 were published under the MIT license and sta
 ## Hunt engine: ARTEX
 
 The directory [`artex/`](artex/) and the container image `autoar-hunt` hold a modified copy of
-[ARTEX](https://github.com/BaaRai/ARTEX) of 21 December 2026 (commit `521e0121694664128d6d6bde0832a51fe9b12a84`,
-160 commits after v0.7.2).
+[ARTEX](https://github.com/BaaRai/ARTEX) of 22 December 2026 (commit `2338f72fc146c3f50eaf97ef935900c2418b7dd1`,
+304 commits after v0.7.2).
 
 - Copyright: Autumn-27 (original author) and the BaaRai/ARTEX contributors
 - License: AGPL-3.0, see [`artex/LICENSE`](artex/LICENSE)
 - Modified by the AutoAR project since December 2026: sign-in, model access and appearance follow AutoAR,
-  and the image carries fewer tools. The git history of `artex/` shows every change; the commits named
-  "Import ..." bring in the unmodified copies.
+  and the image carries fewer tools. [`artex/AUTOAR_CHANGES.md`](artex/AUTOAR_CHANGES.md) lists the changes and the git
+  history of `artex/` shows every one; [`artex/UPSTREAM`](artex/UPSTREAM) holds the id of the original's commit.
 
 Its web app is built on a dashboard template, copyright (c) 2024 Mohammed Arham Khan, MIT license, see
 [`artex/web/LICENSE`](artex/web/LICENSE).

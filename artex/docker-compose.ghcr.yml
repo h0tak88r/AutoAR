@@ -13,8 +13,9 @@
 # explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
 # ARTEX_IMAGE_TAG=latest to opt back into floating images). The image carries the
 # built-in /app/skills; this file does not mount a host skills/ directory. To use
-# custom skills, copy them into a host directory and add
-# `- ./skills:/app/skills` to the artex volumes.
+# custom skills, copy them into a host directory, add `- ./skills:/app/skills` to
+# the artex volumes and `- ./skills:/app/skills:ro` to the artex-runner volumes,
+# so sandboxed commands see the same skills as the panel.
 # Log rotation for the long-running services: Docker's default json-file driver
 # keeps container logs without a size limit, so a chatty task can fill the disk
 # (on Docker Desktop, a full VM disk turns the whole VM read-only).
@@ -101,6 +102,7 @@ services:
       # first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
       ARTEX_TRUSTED_PROXIES: ${ARTEX_TRUSTED_PROXIES:-}
+      ARTEX_FRAME_ANCESTORS: ${ARTEX_FRAME_ANCESTORS:-}
       # Untrusted-output boundary: on by default (empty = on); set 0 to disable.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
       ARTEX_UPDATE_CHECK: ${ARTEX_UPDATE_CHECK:-}

@@ -361,6 +361,12 @@ func callMatchesArgv(w *argvWalk, argv []callWord, depth int) bool {
 	case prog == "su" || prog == "runuser" || prog == "script":
 		return runnerMatchesArgv(w, prog, rest, depth)
 
+	case prog == "sg":
+		return sgMatchesArgv(w, rest, depth)
+
+	case prog == "tmux":
+		return tmuxMatchesArgv(w, rest, depth)
+
 	case prog == "source" || prog == ".":
 		return len(rest) > 0 && feedMatches(w, scriptFeed(rest[0], w.stdin), depth)
 
@@ -943,6 +949,379 @@ func runnerMatchesArgv(w *argvWalk, prog string, args []callWord, depth int) boo
 	}
 	if !hasCommand {
 		return feedMatches(w, w.stdin, depth)
+	}
+	return false
+}
+
+// sgMatchesArgv handles sg [-] [group [-c] command], which executes command via
+// /bin/sh -c (with or without an explicit -c flag) and otherwise starts a shell
+// reading stdin.
+func sgMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	i := 0
+	if i < len(args) && args[i].Literal && args[i].Value == "-" {
+		i++
+	}
+	if i >= len(args) {
+		return feedMatches(w, w.stdin, depth)
+	}
+	if !args[i].Literal {
+		w.possible = true
+	}
+	i++ // group name
+	if i >= len(args) {
+		return feedMatches(w, w.stdin, depth)
+	}
+	if !args[i].Literal {
+		w.possible = true
+		return false
+	}
+	tok := args[i].Value
+	if tok == "-c" {
+		if i+1 >= len(args) {
+			w.possible = true
+			return false
+		}
+		return nestedWordMatches(w, args[i+1], depth)
+	}
+	if strings.HasPrefix(tok, "-c") {
+		return nestedMatches(w, tok[2:], depth)
+	}
+	// shadow-utils sg accepts `sg group command` without -c and runs it via sh -c.
+	if nestedWordMatches(w, args[i], depth) {
+		return true
+	}
+	if i+1 < len(args) {
+		payload, opaque := evalPayload(args[i:])
+		if opaque {
+			w.possible = true
+		}
+		if nestedMatches(w, payload, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// tmuxMatchesArgv unwraps tmux global options (including -c shell-command) and
+// command-executing subcommands (separated by literal ";"), failing closed on
+// non-literal subcommands, unknown options, or runtime payloads.
+func tmuxMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
+	// Global options before the first subcommand:
+	// no-arg: 2 8 C D l N u v V (-V prints version and exits)
+	// 1-arg:  c (shell-command), f (config), L (socket name), S (socket path), T (features)
+	i := 0
+	for i < len(args) {
+		if !args[i].Literal {
+			w.possible = true
+			return false
+		}
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			break
+		}
+		flags := tok[1:]
+		consumedNext := false
+		for j := 0; j < len(flags); j++ {
+			ch := flags[j]
+			switch ch {
+			case 'V':
+				return false
+			case '2', '8', 'C', 'D', 'l', 'N', 'u', 'v':
+				continue
+			case 'c':
+				if j+1 < len(flags) {
+					if nestedMatches(w, flags[j+1:], depth) {
+						return true
+					}
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						w.possible = true
+						return false
+					}
+					if nestedWordMatches(w, args[i+1], depth) {
+						return true
+					}
+					consumedNext = true
+				}
+			case 'f', 'L', 'S', 'T':
+				if j+1 < len(flags) {
+					if ch == 'f' && tmuxConfigMatches(w, callWord{Value: flags[j+1:], Literal: true}, depth) {
+						return true
+					}
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						return false
+					}
+					if ch == 'f' && tmuxConfigMatches(w, args[i+1], depth) {
+						return true
+					}
+					consumedNext = true
+				}
+			default:
+				w.possible = true
+				return false
+			}
+		}
+		if consumedNext {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	if i >= len(args) {
+		return false
+	}
+	// tmux separates chained subcommands with a literal ";" argument.
+	rest := args[i:]
+	start := 0
+	for idx := 0; idx <= len(rest); idx++ {
+		if idx == len(rest) || (rest[idx].Literal && rest[idx].Value == ";") {
+			if idx > start {
+				if tmuxSubcmdMatchesArgv(w, rest[start:idx], depth) {
+					return true
+				}
+			}
+			start = idx + 1
+		}
+	}
+	return false
+}
+
+func tmuxStripSubcmdOpts(w *argvWalk, args []callWord, shortNoArg, shortArg string) (pos []callWord, flagsSeen map[byte]bool, ok bool) {
+	flagsSeen = map[byte]bool{}
+	i := 0
+	for i < len(args) {
+		if !args[i].Literal {
+			break
+		}
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			break
+		}
+		flags := tok[1:]
+		consumedNext := false
+		for j := 0; j < len(flags); j++ {
+			ch := flags[j]
+			switch {
+			case strings.IndexByte(shortNoArg, ch) >= 0:
+				flagsSeen[ch] = true
+			case strings.IndexByte(shortArg, ch) >= 0:
+				flagsSeen[ch] = true
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						return nil, flagsSeen, false
+					}
+					consumedNext = true
+				}
+			default:
+				w.possible = true
+				return nil, flagsSeen, false
+			}
+		}
+		if consumedNext {
+			i += 2
+		} else {
+			i++
+		}
+	}
+	return args[i:], flagsSeen, true
+}
+
+func tmuxShellOrExecMatches(w *argvWalk, cmd []callWord, depth int) bool {
+	if len(cmd) == 0 {
+		return false
+	}
+	if len(cmd) == 1 {
+		// A single positional argument is executed by tmux via `sh -c`.
+		return nestedWordMatches(w, cmd[0], depth)
+	}
+	// Multiple positional arguments are passed directly to execvp.
+	return callMatchesArgv(w, cmd, depth)
+}
+
+func tmuxSubcmdMatchesArgv(w *argvWalk, sub []callWord, depth int) bool {
+	if len(sub) == 0 {
+		return false
+	}
+	if !sub[0].Literal {
+		w.possible = true
+		return false
+	}
+	name := sub[0].Value
+	rest := sub[1:]
+	switch name {
+	case "new-session", "new":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "AdDEPX", "cefFnstxy")
+		return ok && tmuxShellOrExecMatches(w, pos, depth)
+
+	case "new-window", "neww":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "abdkPS", "ceFnt")
+		return ok && tmuxShellOrExecMatches(w, pos, depth)
+
+	case "split-window", "splitw":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "bdfhIPvZ", "ceFlpt")
+		return ok && tmuxShellOrExecMatches(w, pos, depth)
+
+	case "respawn-pane", "respawnp", "respawn-window", "respawnw":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "k", "cet")
+		return ok && tmuxShellOrExecMatches(w, pos, depth)
+
+	case "display-popup", "popup":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "BCE", "bcdehsStTwxy")
+		return ok && tmuxShellOrExecMatches(w, pos, depth)
+
+	case "run-shell", "run":
+		pos, flags, ok := tmuxStripSubcmdOpts(w, rest, "bC", "cdt")
+		if !ok || len(pos) == 0 {
+			return false
+		}
+		if flags['C'] {
+			// -C executes a tmux command string; fail closed if non-literal and
+			// inspect literal command tokens as a tmux subcommand.
+			if !pos[0].Literal {
+				w.possible = true
+				return false
+			}
+			return nestedMatches(w, "tmux "+pos[0].Value, depth)
+		}
+		return nestedWordMatches(w, pos[0], depth)
+
+	case "if-shell", "if":
+		pos, flags, ok := tmuxStripSubcmdOpts(w, rest, "bF", "t")
+		if !ok || len(pos) == 0 {
+			return false
+		}
+		if !flags['F'] {
+			if nestedWordMatches(w, pos[0], depth) {
+				return true
+			}
+		}
+		for _, branch := range pos[1:] {
+			if !branch.Literal {
+				w.possible = true
+				continue
+			}
+			if nestedMatches(w, "tmux "+branch.Value, depth) {
+				return true
+			}
+		}
+		return false
+
+	case "pipe-pane", "pipep":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "IOo", "t")
+		if !ok || len(pos) == 0 {
+			return false
+		}
+		return nestedWordMatches(w, pos[0], depth)
+
+	case "send-keys", "send":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "FHlMRX", "cNt")
+		if !ok || len(pos) == 0 {
+			return false
+		}
+		var sb strings.Builder
+		for _, k := range pos {
+			if !k.Literal {
+				w.possible = true
+				sb.WriteString(" $__opaque ")
+				continue
+			}
+			switch k.Value {
+			case "Enter", "C-m", "C-j", "KP+":
+				sb.WriteByte('\n')
+			case "Space":
+				sb.WriteByte(' ')
+			default:
+				if nestedMatches(w, k.Value, depth) {
+					return true
+				}
+				sb.WriteString(k.Value)
+			}
+		}
+		return nestedMatches(w, sb.String(), depth)
+
+	case "source-file", "source":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "Fnqv", "")
+		if !ok {
+			return false
+		}
+		for _, f := range pos {
+			if tmuxConfigMatches(w, f, depth) {
+				return true
+			}
+		}
+		return false
+
+	case "bind-key", "bind":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "nr", "NTt")
+		if !ok || len(pos) < 2 {
+			return false
+		}
+		return tmuxSubcmdMatchesArgv(w, pos[1:], depth)
+
+	case "set-hook":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "agpRuw", "t")
+		if !ok || len(pos) < 2 {
+			return false
+		}
+		if !pos[1].Literal {
+			w.possible = true
+			return false
+		}
+		return nestedMatches(w, "tmux "+pos[1].Value, depth)
+
+	case "set-option", "set":
+		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "agopquUwF", "t")
+		if !ok || len(pos) < 2 {
+			return false
+		}
+		if !pos[0].Literal {
+			w.possible = true
+			return false
+		}
+		switch pos[0].Value {
+		case "default-command", "default-shell", "lock-command":
+			return nestedWordMatches(w, pos[1], depth)
+		}
+		return false
+	}
+	return false
+}
+
+// tmuxConfigMatches checks a tmux config file passed to -f or source-file.
+// /dev/null runs nothing; a literal process substitution is inspected line by
+// line as tmux subcommands; any other file counts as a possible match.
+func tmuxConfigMatches(w *argvWalk, file callWord, depth int) bool {
+	if feed := scriptFeed(file, w.stdin); feed != nil {
+		if !feed.literal {
+			w.possible = true
+			return false
+		}
+		for line := range strings.SplitSeq(feed.text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if nestedMatches(w, "tmux "+line, depth) {
+				return true
+			}
+		}
+		return false
+	}
+	if !file.Literal || file.Value != "/dev/null" {
+		w.possible = true
 	}
 	return false
 }

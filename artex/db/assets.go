@@ -96,6 +96,16 @@ func (d *DB) Assets() *AssetStore {
 	return &AssetStore{db: d, company: d.Companies()}
 }
 
+// WithTx returns a store that writes on tx and does not commit it.
+func (s *AssetStore) WithTx(tx *sql.Tx) *AssetStore {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.tx = tx
+	return &cp
+}
+
 // Companies returns the company store associated with this asset store.
 func (s *AssetStore) Companies() *CompanyStore { return s.company }
 
@@ -1337,6 +1347,7 @@ FROM assets WHERE $1 = ANY(task_ids)`, taskID)
 // both task_ids ownership and exploration anchors so legacy seeded assets (which
 // were anchor-only) are covered. Protection is host-wide: if another live task
 // references any asset for a candidate host, that host's global traffic remains.
+// So does the traffic of a host that the task has only because AutoAR knows it.
 func (s *AssetStore) HostsForTaskDeletion(taskID, explorationID int64) ([]string, error) {
 	return hostsForTaskDeletion(s.db, taskID, explorationID)
 }
@@ -1352,7 +1363,7 @@ type rowsQuerier interface {
 func hostsForTaskDeletion(q rowsQuerier, taskID, explorationID int64) ([]string, error) {
 	rows, err := q.Query(`
 WITH current_assets AS (
-  SELECT id FROM assets WHERE $1 = ANY(task_ids)
+  SELECT a.id FROM assets a WHERE $1 = ANY(a.task_ids) AND NOT `+onlyAutoARKnows+`
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
@@ -1596,6 +1607,7 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 		}
 		if len(extraRaw) > 0 {
 			_ = json.Unmarshal(extraRaw, &a.Extra)
+			delete(a.Extra, "autoar") // the engine's own mark, see onlyAutoARKnows
 		}
 		out = append(out, a)
 	}

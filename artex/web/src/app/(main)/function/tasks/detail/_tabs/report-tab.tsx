@@ -57,7 +57,7 @@ function ReportContents({
   return (
     <nav
       aria-label={t("Table of contents")}
-      className="flex @3xl:h-(--reader-height) @3xl:w-60 min-w-0 @3xl:shrink-0 flex-col gap-2 @3xl:border-r border-b @3xl:border-b-0 bg-muted/25 p-3"
+      className="flex @3xl:h-(--reader-height) @3xl:w-60 min-w-0 @3xl:shrink-0 flex-col gap-2 @3xl:border-e border-b @3xl:border-b-0 bg-muted/25 p-3"
     >
       <div className="@3xl:flex hidden items-center gap-2 px-2 py-1 font-medium text-muted-foreground text-xs">
         <ListTreeIcon className="size-4" /> {t("Table of contents")}
@@ -81,10 +81,10 @@ function ReportContents({
             aria-current={index === active ? "location" : undefined}
             title={title}
             className={cn(
-              "block w-full rounded-md border-transparent border-l-2 px-2 py-1.5 text-left text-[0.8125rem] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
+              "block w-full rounded-md border-transparent border-s-2 px-2 py-1.5 text-start text-[0.8125rem] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
               level <= 3 ? "font-medium" : "text-muted-foreground text-xs",
-              level === 3 && "pl-4",
-              level >= 4 && "pl-7",
+              level === 3 && "ps-4",
+              level >= 4 && "ps-7",
               index === active && "border-primary bg-primary/10 font-medium text-primary",
             )}
             onClick={() => jump(index)}

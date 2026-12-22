@@ -74,7 +74,7 @@ func TestDirectoryGrantValidation(t *testing.T) {
 		{"directory", dir, nil},
 		{"regular file", file, unix.ENOTDIR},
 		{"intermediate file", intermediate, unix.ENOTDIR},
-		{"missing directory", missing, unix.ENOENT},
+		{"absent directory grants nothing", missing, nil},
 		{"final symlink", link, unix.ELOOP},
 		{"intermediate symlink", filepath.Join(link, "sys"), unix.ELOOP},
 	} {

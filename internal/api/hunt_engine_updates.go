@@ -14,18 +14,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
 // What the engine's workers tested goes into AutoAR's Coverage, the credentials they
-// wrote on the assets of a target into Found Secrets, and a hunt that waits for a
-// person says so.
+// wrote on the assets of a target into Found Secrets, the accounts they registered into
+// Test accounts, and a hunt that waits for a person says so.
 
 const (
 	huntCoverageCursorKey = "hunt_engine.coverage_after"
 	huntSecretsCursorKey  = "hunt_engine.secrets_after"
+	huntAccountsCursorKey = "hunt_engine.accounts_after"
 	huntWaitingKey        = "hunt_engine.waiting"
 	huntUpdatePagesMax    = 20
 	huntCoverageSource    = "autoar-hunt"
@@ -41,6 +43,7 @@ type huntCoverageUpdate struct {
 	Evidence string   `json:"evidence"`
 	Reason   string   `json:"reason"`
 	Hosts    []string `json:"hosts"`
+	Unproven bool     `json:"unproven"` // nothing the hunt recorded shows the result
 }
 
 type huntLeakedSecret struct {
@@ -51,6 +54,16 @@ type huntLeakedSecret struct {
 	Secret   string `json:"secret"`
 }
 
+type huntSavedAccount struct {
+	TaskID   int64  `json:"task_id"`
+	Domain   string `json:"domain"` // in the agent's own words
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Note     string `json:"note"`
+	Again    bool   `json:"again"` // the hunt had this password before
+	At       int64  `json:"at"`    // microseconds since 1970
+}
+
 type huntQuestion struct {
 	ID       string `json:"id"`
 	TaskID   int64  `json:"task_id"`
@@ -59,8 +72,8 @@ type huntQuestion struct {
 	Question string `json:"question"`
 }
 
-// syncHuntUpdates copies the coverage and the leaked secrets recorded since the
-// last round and tells about new secrets, questions and approvals.
+// syncHuntUpdates copies the coverage, the leaked secrets and the accounts recorded since
+// the last round and tells about new secrets, questions and approvals.
 func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	hide, err := huntAccountMask()
 	if err != nil {
@@ -75,6 +88,10 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 		return err
 	}
 	secretsAfter, _ := strconv.ParseInt(saved, 10, 64)
+	if saved, err = db.GetSetting(huntAccountsCursorKey); err != nil {
+		return err
+	}
+	accountsAfter, _ := strconv.ParseInt(saved, 10, 64)
 	programs := map[int64]*huntProgram{}
 	var questions []huntQuestion
 	var found []*db.FoundSecret
@@ -90,13 +107,32 @@ pages:
 			Next      int64                `json:"coverage_next"`
 			Secrets   []huntLeakedSecret   `json:"secrets"`
 			SecretsTo int64                `json:"secrets_next"`
+			Accounts  []huntSavedAccount   `json:"accounts"`
+			AccountTo int64                `json:"accounts_next"`
 			More      bool                 `json:"more"`
 			Questions []huntQuestion       `json:"questions"`
 		}
-		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d", after, secretsAfter), nil, &out); err != nil {
+		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d&accounts_after=%d", after, secretsAfter, accountsAfter), nil, &out); err != nil {
 			return err
 		}
 		questions = out.Questions
+		for _, a := range out.Accounts {
+			if err := storeHuntAccount(a, huntTaskProgram(programs, a.TaskID)); err != nil {
+				failed = fmt.Errorf("test account of task %d: %w", a.TaskID, err)
+				break pages
+			}
+		}
+		if len(out.Accounts) > 0 { // what comes with them can quote their passwords
+			if hide, err = huntAccountMask(); err != nil {
+				return err
+			}
+		}
+		if out.AccountTo > accountsAfter {
+			accountsAfter = out.AccountTo
+			if err := db.SetSetting(huntAccountsCursorKey, strconv.FormatInt(accountsAfter, 10)); err != nil {
+				return err
+			}
+		}
 		for _, u := range out.Coverage {
 			cell, ok := huntCoverageCell(u, huntTaskProgram(programs, u.TaskID), hide)
 			if !ok {
@@ -165,6 +201,64 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) (*db.FoundSecret, error
 	auditActor("autoar-hunt", "found_secret.add", strconv.FormatInt(id, 10), "hunt "+strconv.FormatInt(l.TaskID, 10))
 	in.ID = id
 	return &in, nil
+}
+
+// storeHuntAccount puts an account that an agent saved in its hunt into the test accounts.
+// There it stays when the hunt is deleted, so that a person can sign in later and show what
+// the hunt made. One that can never be stored is left out; any other failure is returned, so
+// that the next round brings it again. Neither the log nor the audit holds the password. p is
+// the hunt's program, when AutoAR has its scope.
+func storeHuntAccount(a huntSavedAccount, p *huntProgram) error {
+	in := db.TargetTestAccount{Host: huntAccountPlace(a.Domain), Login: a.Username, Secret: a.Password, Note: a.Note, Role: huntAccountRole(a.Username + " " + a.Note),
+		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(a.TaskID)}
+	if u, err := url.Parse(in.Host); err == nil && (u.Scheme == "http" || u.Scheme == "https") && len(u.Path) > 1 {
+		in.LoginURL = bareURL(u)
+	}
+	if err := in.Clean(); err != nil {
+		log.Printf("[hunt-engine] a test account of task %d cannot be stored, left out: %v", a.TaskID, err)
+		return nil
+	}
+	t, ok, err := db.GetHuntEngineTask(a.TaskID)
+	if err != nil {
+		return err
+	}
+	names := []string{t.Handle}
+	if p != nil {
+		names = append(names, p.Name)
+	}
+	if in.Platform, in.Program = t.Platform, t.Handle; !ok {
+		m := resolveHostProgramCached(in.Host)
+		in.Platform, in.Program, names = m.Platform, m.Program, nil
+	}
+	id, created, changed, err := db.CopyTargetTestAccount(in, a.At, a.Again, names...)
+	if err != nil || !changed {
+		return err
+	}
+	action := "test_account.update"
+	if created {
+		action = "test_account.add"
+	}
+	if row, err := db.GetTargetTestAccount(id); err == nil {
+		in = *row
+	}
+	auditActor("autoar-hunt", action, testAccountAuditTarget(&in), huntCoverageSession(a.TaskID))
+	return nil
+}
+
+// huntAccountRole is the side of a two-account test an account is for, when the agent's
+// words name one and not both.
+func huntAccountRole(words string) string {
+	role := ""
+	for _, w := range strings.FieldsFunc(strings.ToLower(words), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		if w != "attacker" && w != "victim" || w == role {
+			continue
+		}
+		if role != "" {
+			return ""
+		}
+		role = w
+	}
+	return role
 }
 
 const leakedKeyNotifKind = "leaked_key"
@@ -261,6 +355,10 @@ func huntCoverageCell(u huntCoverageUpdate, p *huntProgram, hide *strings.Replac
 		detail = []string{"Does not apply. " + detail[0]}
 	default:
 		cell.Result = db.CoveragePartial
+	}
+	if u.Unproven && cell.Result != db.CoveragePartial {
+		cell.Result = db.CoveragePartial
+		detail = append(detail, "Nothing the hunt recorded shows this result yet.")
 	}
 	if e := strings.TrimSpace(u.Evidence); e != "" {
 		detail = append(detail, "Evidence: "+e)

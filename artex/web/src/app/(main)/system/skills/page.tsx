@@ -226,18 +226,18 @@ function SkillsOverview({
                 key={s.name}
                 type="button"
                 onClick={() => onSelect(s.name)}
-                className="group flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left hover:bg-muted"
+                className="group flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-start hover:bg-muted"
               >
                 <span className="w-40 shrink-0 truncate font-mono text-xs" title={s.name}>
                   {s.name}
                 </span>
                 <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-muted">
                   <span
-                    className="absolute inset-y-0 left-0 rounded-full bg-primary/70"
+                    className="absolute inset-y-0 start-0 rounded-full bg-primary/70"
                     style={{ width: `${agg.topCalls > 0 ? (s.calls / agg.topCalls) * 100 : 0}%` }}
                   />
                 </span>
-                <span className="w-16 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                <span className="w-16 shrink-0 text-end text-xs tabular-nums text-muted-foreground">
                   {t("{count} calls", { count: s.calls })}
                 </span>
               </button>
@@ -259,7 +259,7 @@ function SkillsOverview({
                   key={s.name}
                   type="button"
                   onClick={() => onSelect(s.name)}
-                  className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-muted"
+                  className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-start hover:bg-muted"
                 >
                   <span className="min-w-0 flex-1 truncate font-mono text-xs" title={s.name}>
                     {s.name}
@@ -277,7 +277,7 @@ function SkillsOverview({
         <div className="space-y-2">
           <Label className="text-xs text-muted-foreground">
             {t("Unused skills")}
-            {agg.neverUsed.length > 0 && <span className="ml-1 font-normal"> ({agg.neverUsed.length})</span>}
+            {agg.neverUsed.length > 0 && <span className="ms-1 font-normal"> ({agg.neverUsed.length})</span>}
           </Label>
           {agg.neverUsed.length === 0 ? (
             <p className="text-muted-foreground text-xs">{t("All skills have been called.")}</p>
@@ -514,6 +514,8 @@ export default function SkillsPage() {
     }
     const c = creatingRef.current;
     const name = newEntryRef.current.trim();
+    creatingRef.current = null;
+    newEntryRef.current = "";
     dispatch({ type: "inlineCreateEnded" });
     if (!c || !name) return;
 
@@ -537,6 +539,8 @@ export default function SkillsPage() {
 
   function cancelCreate() {
     cancelRef.current = true;
+    creatingRef.current = null;
+    newEntryRef.current = "";
     dispatch({ type: "inlineCreateEnded" });
   }
 
@@ -657,7 +661,11 @@ export default function SkillsPage() {
   // Defined as a plain function returning JSX so React never sees a new component type.
   function inlineInputJSX(indent: number) {
     return (
-      <div key="__inline_create__" className="flex items-center gap-1 py-0.5 pr-2" style={{ paddingLeft: indent }}>
+      <div
+        key="__inline_create__"
+        className="flex items-center gap-1 py-0.5 pe-2"
+        style={{ paddingInlineStart: indent }}
+      >
         {creating?.kind === "dir" ? (
           <FolderIcon className="size-3.5 shrink-0 text-amber-500" />
         ) : (
@@ -699,8 +707,8 @@ export default function SkillsPage() {
               role="treeitem"
               aria-expanded={open}
               tabIndex={0}
-              className="group relative flex cursor-pointer select-none items-center gap-1 rounded py-0.5 pr-1 text-sm hover:bg-muted"
-              style={{ paddingLeft: baseIndent }}
+              className="group relative flex cursor-pointer select-none items-center gap-1 rounded py-0.5 pe-1 text-sm hover:bg-muted"
+              style={{ paddingInlineStart: baseIndent }}
               onClick={() => dispatch({ type: "nodeToggled", key })}
               onKeyDown={(e) => {
                 if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
@@ -719,7 +727,7 @@ export default function SkillsPage() {
               </span>
               {/* Absolute so a long name can never push the actions out of view */}
               {admin && (
-                <span className="absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded bg-muted pl-1 group-hover:flex">
+                <span className="absolute inset-y-0 end-1 hidden items-center gap-0.5 rounded bg-muted ps-1 group-hover:flex">
                   <Button
                     size="icon"
                     variant="ghost"
@@ -781,10 +789,10 @@ export default function SkillsPage() {
           aria-selected={isSelected}
           tabIndex={0}
           className={cn(
-            "group relative flex cursor-pointer select-none items-center gap-1 rounded py-0.5 pr-1 text-sm",
+            "group relative flex cursor-pointer select-none items-center gap-1 rounded py-0.5 pe-1 text-sm",
             isSelected ? "bg-accent text-accent-foreground" : "hover:bg-muted",
           )}
-          style={{ paddingLeft: baseIndent + 16 }}
+          style={{ paddingInlineStart: baseIndent + 16 }}
           onClick={() => dispatch({ type: "selected", selected: { skill, path: node.path } })}
           onKeyDown={(e) => {
             if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
@@ -799,7 +807,7 @@ export default function SkillsPage() {
           {admin && (
             <span
               className={cn(
-                "absolute inset-y-0 right-1 hidden items-center rounded pl-1 group-hover:flex",
+                "absolute inset-y-0 end-1 hidden items-center rounded ps-1 group-hover:flex",
                 isSelected ? "bg-accent" : "bg-muted",
               )}
             >
@@ -837,7 +845,7 @@ export default function SkillsPage() {
         {missing.length > 0 && (
           <Popover>
             <PopoverTrigger asChild>
-              <Button size="sm" variant="outline" className="ml-auto">
+              <Button size="sm" variant="outline" className="ms-auto">
                 <AlertTriangleIcon className="size-3.5 text-amber-500" />
                 {t("{count} missed calls", { count: missing.length })}
               </Button>
@@ -867,7 +875,7 @@ export default function SkillsPage() {
       </div>
       <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
         {/* ── left file tree ── */}
-        <div className="flex h-72 w-full shrink-0 flex-col border-b md:h-auto md:w-64 md:border-r md:border-b-0">
+        <div className="flex h-72 w-full shrink-0 flex-col border-b md:h-auto md:w-64 md:border-e md:border-b-0">
           {admin && (
             <div className="flex flex-col gap-2 border-b p-2">
               <Button
@@ -956,7 +964,7 @@ export default function SkillsPage() {
                       {admin && (
                         <span
                           className={cn(
-                            "absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded pl-1 group-hover:flex",
+                            "absolute inset-y-0 end-1 hidden items-center gap-0.5 rounded ps-1 group-hover:flex",
                             isSkillSelected ? "bg-accent" : "bg-muted",
                           )}
                         >
@@ -1117,7 +1125,7 @@ export default function SkillsPage() {
                             <Badge variant="outline" className="font-normal">
                               {c.agent_key || "—"}
                             </Badge>
-                            <span className="ml-auto text-muted-foreground">
+                            <span className="ms-auto text-muted-foreground">
                               {c.task_id > 0
                                 ? t("Hunt #{id}", { id: c.task_id })
                                 : c.session_id
@@ -1141,7 +1149,7 @@ export default function SkillsPage() {
                     <div className="space-y-2">
                       <Label className="text-xs text-muted-foreground">
                         {t("Linked MCP")}
-                        <span className="ml-1 font-normal">
+                        <span className="ms-1 font-normal">
                           {" "}
                           {t("(tools are disclosed/unlocked only when the skill loads)")}
                         </span>
@@ -1210,7 +1218,7 @@ export default function SkillsPage() {
                 {admin && (
                   <Button
                     size="sm"
-                    className="ml-auto"
+                    className="ms-auto"
                     onClick={saveFile}
                     disabled={!dirty || fileLoading || fileSave.isPending}
                   >
@@ -1284,7 +1292,7 @@ export default function SkillsPage() {
               <TabsTrigger value="mcp">
                 {t("Linked MCP")}
                 {newMcps.length > 0 && (
-                  <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
+                  <span className="ms-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
                     {newMcps.length}
                   </span>
                 )}
@@ -1292,7 +1300,7 @@ export default function SkillsPage() {
               <TabsTrigger value="visibility">
                 {t("Visibility")}
                 {newVisibility.length > 0 && (
-                  <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
+                  <span className="ms-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
                     {newVisibility.length}
                   </span>
                 )}

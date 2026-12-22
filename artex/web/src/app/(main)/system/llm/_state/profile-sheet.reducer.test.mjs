@@ -1,5 +1,13 @@
 import { catalogNeedsBaseUrl, MODEL_CATALOG, profileWindow, suggestedBaseUrlFor } from "./model-catalog.ts";
-import { createProfileSheetState, profileAffinityModes, profileSheetReducer } from "./profile-sheet.reducer.ts";
+import {
+  createProfileSheetState,
+  profileAffinityModes,
+  profileSheetReducer,
+  profileTimeoutConfirmed,
+  profileTimeoutInput,
+  profileTimeoutSaveStatus,
+  profileTimeoutUpdate,
+} from "./profile-sheet.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -21,6 +29,7 @@ const form = {
   streaming: true,
   maxTokens: "0",
   maxTokensField: "none",
+  requestTimeout: "0",
   ...profileAffinityModes(),
   sessionHeaderKey: "",
   userAgent: "",
@@ -194,7 +203,7 @@ test("opened replaces the form and drops the model list", () => {
 });
 
 test("affinity changes preserve output caps and reopening resets all policy modes", () => {
-  const configured = { ...form, maxTokens: "32768", maxTokensField: "max_completion_tokens" };
+  const configured = { ...form, maxTokens: "32768", maxTokensField: "max_completion_tokens", requestTimeout: "300" };
   const edited = reduce([
     { type: "opened", form: configured, keyHint: "" },
     { type: "formFieldChanged", patch: { sessionHeaderMode: "custom", sessionHeaderKey: "x-session-id" } },
@@ -206,11 +215,64 @@ test("affinity changes preserve output caps and reopening resets all policy mode
   assert.equal(edited.form.promptCacheKeyMode, "session");
   assert.equal(edited.form.maxTokens, "32768");
   assert.equal(edited.form.maxTokensField, "max_completion_tokens");
+  assert.equal(edited.form.requestTimeout, "300");
   const reopened = reduce([{ type: "opened", form: { ...form }, keyHint: "new" }], edited);
   assert.equal(reopened.form.sessionHeaderMode, "off");
   assert.equal(reopened.form.sessionRecoveryMode, "off");
   assert.equal(reopened.form.promptCacheKeyMode, "off");
   assert.equal(reopened.form.sessionHeaderKey, "");
+});
+
+test("new and existing profiles inherit both server timeouts unless overridden", () => {
+  assert.equal(profileTimeoutInput(null), "0");
+  assert.equal(profileTimeoutInput({}), "0");
+  assert.equal(profileTimeoutInput({ request_timeout_seconds: 0 }), "0");
+  assert.equal(profileTimeoutInput({ request_timeout_seconds: -1 }), "-1");
+  assert.equal(profileTimeoutInput({ request_timeout_seconds: 600 }), "600");
+});
+
+test("saving other fields leaves a concurrent timeout change intact", () => {
+  const opened = { request_timeout_seconds: 600 };
+  assert.equal(profileTimeoutUpdate(opened, 600), undefined);
+  assert.equal(profileTimeoutUpdate({}, 0), undefined);
+  assert.equal(profileTimeoutUpdate(opened, 0), 0);
+  assert.equal(profileTimeoutUpdate(opened, -1), -1);
+  assert.equal(profileTimeoutUpdate({ request_timeout_seconds: -1 }, 600), 600);
+  assert.equal(profileTimeoutUpdate(null, 600), 600);
+});
+
+test("a timeout needs confirmation only when explicitly submitted", () => {
+  assert.equal(profileTimeoutConfirmed(undefined, 90), true);
+  assert.equal(profileTimeoutConfirmed(0, undefined), false);
+  assert.equal(profileTimeoutConfirmed(600, undefined), false);
+  assert.equal(profileTimeoutConfirmed(600, 90), false);
+  assert.equal(profileTimeoutConfirmed(-1, -1), true);
+  assert.equal(profileTimeoutConfirmed(600, 600), true);
+});
+
+test("a saved timeout can differ from a tested draft when another editor updated it", () => {
+  assert.equal(profileTimeoutSaveStatus(600, undefined, 90), "changed");
+  assert.equal(profileTimeoutSaveStatus(-1, undefined, 0), "changed");
+  assert.equal(profileTimeoutSaveStatus(600, undefined, 600), "saved");
+  assert.equal(profileTimeoutSaveStatus(600, 600, undefined), "unconfirmed");
+  assert.equal(profileTimeoutSaveStatus(0, 0, 90), "unconfirmed");
+});
+
+test("mock tests confirm the draft without overwriting the saved timeout", async () => {
+  const { mockHandle } = await import("@/lib/mock/handler");
+  const post = (path, body) => mockHandle("POST", path, JSON.stringify(body));
+  const saved = await post("/llm/profiles", { id: 1, request_timeout_seconds: 600 });
+  assert.equal(saved.active_profile_reload, "applied");
+  assert.equal((await post("/llm/profiles/reload", {})).active_profile_reload, "applied");
+  assert.equal(saved.request_timeout_seconds, 600);
+  const draft = await post("/llm/test", { profile_id: 1, request_timeout_seconds: -1 });
+  assert.equal(draft.request_timeout_seconds, -1);
+  const { profiles } = await mockHandle("GET", "/llm/profiles");
+  assert.equal(profiles.find((p) => p.id === "1").request_timeout_seconds, 600);
+  assert.equal((await post("/llm/profiles", { id: 1 })).request_timeout_seconds, 600);
+  assert.equal((await post("/llm/test", { profile_id: 1 })).request_timeout_seconds, 600);
+  assert.equal((await post("/llm/profiles", { id: 1, request_timeout_seconds: 0 })).request_timeout_seconds, 0);
+  assert.equal((await post("/llm/profiles", {})).request_timeout_seconds, 0);
 });
 
 test("affinity requires opt-in for new and legacy profiles and preserves explicit modes", () => {

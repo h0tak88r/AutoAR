@@ -106,15 +106,15 @@ func (a *autoarMode) mac(text string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// callAutoAR asks AutoAR about callback addresses with the engine's token.
-func (a *autoarMode) callAutoAR(ctx context.Context, method, path string, in, out any) error {
+// callAutoAR asks AutoAR with the engine's token.
+func (a *autoarMode) callAutoAR(ctx context.Context, wait time.Duration, method, path string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callbackWait)
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(a.origin.String(), "/")+callbacksPath+path, bytes.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(a.origin.String(), "/")+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func (a *autoarMode) callAutoAR(ctx context.Context, method, path string, in, ou
 	r.Header.Set("Authorization", "Bearer ahe_"+a.mac("autoar-hunt/engine-token/v1"))
 	resp, err := callbackClient.Do(r)
 	if err != nil {
-		log.Printf("[autoar] callbacks: %v", err)
+		log.Printf("[autoar] no answer: %v", err)
 		return errors.New("AutoAR does not answer right now")
 	}
 	defer resp.Body.Close()
@@ -182,9 +182,9 @@ func (s *Server) callbackTool(ctx context.Context, action, id string, attr dnslo
 	switch action {
 	case "create":
 		attr = normalizeDNSLogAttribution(attr)
-		err = s.autoar.callAutoAR(ctx, http.MethodPost, "", map[string]string{"owner": owner, "note": callbackNote(attr)}, &cb)
+		err = s.autoar.callAutoAR(ctx, callbackWait, http.MethodPost, callbacksPath, map[string]string{"owner": owner, "note": callbackNote(attr)}, &cb)
 	case "poll":
-		err = s.autoar.callAutoAR(ctx, http.MethodGet, "/"+url.PathEscape(id)+"?owner="+url.QueryEscape(owner), nil, &cb)
+		err = s.autoar.callAutoAR(ctx, callbackWait, http.MethodGet, callbacksPath+"/"+url.PathEscape(id)+"?owner="+url.QueryEscape(owner), nil, &cb)
 	case "close": // the address stays open: a late hit still counts
 		return jsonResult(map[string]bool{"closed": true})
 	default:
@@ -237,7 +237,7 @@ func (s *Server) pollCallbacks(ctx context.Context) {
 		var out struct {
 			Callbacks []callback `json:"callbacks"`
 		}
-		if err := s.autoar.callAutoAR(ctx, http.MethodGet, "?owner="+url.QueryEscape(owner), nil, &out); err != nil {
+		if err := s.autoar.callAutoAR(ctx, callbackWait, http.MethodGet, callbacksPath+"?owner="+url.QueryEscape(owner), nil, &out); err != nil {
 			continue // callAutoAR logged it; the hits stay unread
 		}
 		for _, cb := range out.Callbacks {

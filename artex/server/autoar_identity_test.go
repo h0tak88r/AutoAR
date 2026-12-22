@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -540,4 +541,71 @@ func TestSpawnedTaskStarter(t *testing.T) {
 func TestAutoARStartWithoutADatabase(t *testing.T) {
 	(*autoarMode)(nil).start(&Server{}) // upstream mode changes nothing
 	testAutoARMode("http://api:8000").start(&Server{})
+}
+
+// The upload in parts keeps the rules of POST /api/workspace/upload: a member writes
+// into the files of tasks and chats only, and a file that is there keeps its owner.
+func TestWorkspaceUploadInParts(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"tasks/1", "evidence"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "evidence"), filepath.Join(root, "tasks/1/link")); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestWorkspaceServer(root)
+	s.autoar = testAutoARMode("")
+	h := s.Handler()
+	call := func(role, method, path, body string) (int, map[string]any) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, signAs(httptest.NewRequest(method, "/api/uploads/"+path, strings.NewReader(body)), "alice", role, time.Now()))
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	for _, c := range []struct {
+		role, path string
+		ok         bool
+	}{
+		{"member", "tasks/1", true},
+		{"member", "", false},
+		{"member", "tasks", false},
+		{"member", "evidence", false},
+		{"member", "tasks/../evidence", false},
+		{"member", "tasks/1/link", false},
+		{"admin", "evidence", true},
+	} {
+		body := fmt.Sprintf(`{"target":"workspace","path":%q,"filename":"a.txt","totalSize":3}`, c.path)
+		code, got := call(c.role, "POST", "init", body)
+		if (code == 200) != c.ok {
+			t.Errorf("%s in %q: %d %v", c.role, c.path, code, got)
+		}
+	}
+
+	file := filepath.Join(root, "tasks/1/notes.txt")
+	if err := os.WriteFile(file, []byte("of the agent"), 0o660); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got := call("member", "POST", "init", `{"target":"workspace","path":"tasks/1","filename":"notes.txt","totalSize":3}`)
+	id, _ := got["uploadId"].(string)
+	if code, got := call("member", "PUT", id+"/chunks/0", "new"); code != 200 {
+		t.Fatalf("part: %d %v", code, got)
+	}
+	if code, got := call("member", "POST", id+"/complete", ""); code != 200 {
+		t.Fatalf("complete: %d %v", code, got)
+	}
+	after, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := os.ReadFile(file)
+	if string(text) != "new" || !os.SameFile(before, after) || after.Mode() != before.Mode() {
+		t.Fatalf("%q, the same file: %t, mode %v, was %v", text, os.SameFile(before, after), after.Mode(), before.Mode())
+	}
 }

@@ -34,6 +34,70 @@ type sandboxIdentity struct {
 
 type sandboxIdentityKey struct{}
 
+// sandboxIdentities is the multi-address form used by the browser egress
+// policy, which validates every resolved address before the connection tries
+// them in order. It carries the same guarantees as sandboxIdentity: the name
+// is the identity the target gate approves, and only addresses validated for
+// it can match.
+type sandboxIdentities struct {
+	host string
+	ips  []netip.Addr
+}
+
+type sandboxIdentitiesKey struct{}
+
+// WithSandboxIdentities records that host was resolved once to ips and every
+// address was validated for this dial. Each address is unmapped and the list
+// is deduplicated; invalid addresses are rejected. A host that normalizes to
+// an IP or CIDR literal is dropped like WithSandboxIdentity.
+func WithSandboxIdentities(ctx context.Context, host string, ips []netip.Addr) context.Context {
+	kind, host, ok := normalizeHost(host, true)
+	if !ok || kind != TargetDomain || host == "" {
+		return ctx
+	}
+	clean := make([]netip.Addr, 0, len(ips))
+	seen := make(map[netip.Addr]bool, len(ips))
+	for _, ip := range ips {
+		if !ip.IsValid() {
+			continue
+		}
+		ip = ip.Unmap().WithZone("")
+		if !seen[ip] {
+			seen[ip] = true
+			clean = append(clean, ip)
+		}
+	}
+	if len(clean) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, sandboxIdentitiesKey{}, sandboxIdentities{host: host, ips: clean})
+}
+
+// sandboxIdentitiesFor returns the hostname and validated addresses recorded
+// by WithSandboxIdentities when addr's host is one of them. The comparison
+// unmaps both sides first.
+func sandboxIdentitiesFor(ctx context.Context, addr string) (host string, ips []netip.Addr, ok bool) {
+	v, has := ctx.Value(sandboxIdentitiesKey{}).(sandboxIdentities)
+	if !has {
+		return "", nil, false
+	}
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", nil, false
+	}
+	a, err := netip.ParseAddr(h)
+	if err != nil {
+		return "", nil, false
+	}
+	a = a.Unmap().WithZone("")
+	for _, ip := range v.ips {
+		if ip == a {
+			return v.host, v.ips, true
+		}
+	}
+	return "", nil, false
+}
+
 // WithSandboxIdentity records that the sandbox egress policy already resolved
 // host to ip and approved that address for this dial. ip must be the exact
 // address the connection this ctx carries is about to be made to. host is

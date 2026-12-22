@@ -87,11 +87,12 @@ test("an expanded Collapsible (sidebar group) does not block the overlay close",
   assert.equal(blocked([{ "aria-expanded": "true", "data-state": "open", "data-slot": "collapsible-trigger" }]), false);
 });
 
-function clipboardFallback(t, outcome) {
+function clipboardFallback(t, outcome, text = "copied fixture") {
   const previousDocument = globalThis.document;
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const nodes = [];
+  const clipboard = {};
   const button = {
     isConnected: true,
     focus() {
@@ -116,6 +117,10 @@ function clipboardFallback(t, outcome) {
       textarea = {
         value: "",
         style: {},
+        listeners: {},
+        addEventListener(type, fn) {
+          this.listeners[type] = fn;
+        },
         focus() {
           document.activeElement = this;
         },
@@ -130,9 +135,16 @@ function clipboardFallback(t, outcome) {
     },
     execCommand(command) {
       assert.equal(command, "copy");
-      assert.equal(textarea.value, "copied fixture");
+      assert.equal(textarea.value, text);
       assert.equal(textarea.selected, true);
       if (outcome instanceof Error) throw outcome;
+      let prevented = false;
+      textarea.listeners.copy?.({
+        clipboardData: { setData: (type, data) => (clipboard[type] = data) },
+        preventDefault: () => (prevented = true),
+      });
+      // Without a handler the browser copies the textarea value, which has only LF line endings.
+      if (!prevented) clipboard["text/plain"] = textarea.value.replace(/\r\n?/g, "\n");
       return outcome;
     },
   };
@@ -148,7 +160,7 @@ function clipboardFallback(t, outcome) {
       else delete globalThis[key];
     }
   });
-  return { nodes, button };
+  return { nodes, button, clipboard };
 }
 
 for (const [name, outcome, expected] of [
@@ -163,3 +175,10 @@ for (const [name, outcome, expected] of [
     assert.equal(document.activeElement, fixture.button, "keyboard focus returns to the caller");
   });
 }
+
+test("clipboard fallback keeps CRLF and CR line endings", async (t) => {
+  const text = "GET / HTTP/1.1\r\nHost: example.test\r\rbody\n";
+  const fixture = clipboardFallback(t, true, text);
+  assert.equal(await copyText(text), true);
+  assert.equal(fixture.clipboard["text/plain"], text);
+});

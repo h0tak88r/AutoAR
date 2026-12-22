@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
@@ -59,7 +60,10 @@ func TestHuntCoverageSync(t *testing.T) {
 		row(6, "https://app.acme.example/pay", "race", "not_applicable", "", "no payments"),
 		row(7, "https://app.acme.example/up", "file-upload", "needs_follow_up", "", "blocked by a WAF"),
 		row(8, "https://elsewhere.test/x", "xss", "ruled_out", "fact 9", ""),
+		row(9, "https://app.acme.example/pdf", "ssrf", "no_issue_found", "looked at it", ""),
+		row(10, "https://app.acme.example/csv", "ssrf", "reported", "a finding", ""),
 	}
+	e.coverage[8]["unproven"], e.coverage[9]["unproven"] = true, true // a hunt in coverage mode: no record shows them
 	huntUpdates(t)
 	cells := huntCells(t)
 	for key, want := range map[string]string{
@@ -69,6 +73,8 @@ func TestHuntCoverageSync(t *testing.T) {
 		"app.acme.example/pay race":         db.CoverageSkipped,
 		"app.acme.example/up file-upload":   db.CoveragePartial,
 		"elsewhere.test/x xss":              db.CoverageClean,
+		"app.acme.example/pdf ssrf":         db.CoveragePartial,
+		"app.acme.example/csv ssrf":         db.CoveragePartial,
 	} {
 		c := cells[key]
 		if c == nil || c.Result != want {
@@ -82,16 +88,36 @@ func TestHuntCoverageSync(t *testing.T) {
 			t.Errorf("%s: program %q", key, c.Program)
 		}
 	}
-	if len(cells) != 6 {
-		t.Errorf("%d cells, want 6: %v", len(cells), cells)
+	if len(cells) != 8 {
+		t.Errorf("%d cells, want 8: %v", len(cells), cells)
 	}
 	if c := cells["app.acme.example/api/login sqli"]; c != nil && strings.Contains(c.Detail, secret) {
 		t.Error("the password of a test account is in the coverage")
 	}
 	// The next round starts after the last row, and nothing is counted twice.
 	huntUpdates(t)
-	if e.coverageAfter != 8 || huntCells(t)["app.acme.example/search xss"].Runs != 1 {
+	if e.coverageAfter != 10 || huntCells(t)["app.acme.example/search xss"].Runs != 1 {
 		t.Errorf("asked again from %d", e.coverageAfter)
+	}
+}
+
+// An account and the texts that quote its password can come in one round.
+func TestHuntUpdatesHideThePasswordOfANewAccount(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = nil
+	sent := huntCatchNotifications(t)
+	pass := "horse-battery-" + strings.Repeat("9", 2) // built at runtime: no real credential
+	e.accounts = []map[string]any{huntSavedRow(7, "app.acme.example", "victim@example.com", pass, "", time.Now())}
+	e.coverage = []map[string]any{{"id": 1, "task_id": 7, "surface": "https://app.acme.example/login", "risk_area": "sqli", "outcome": "no_issue_found",
+		"actor": "victim@example.com / " + pass, "evidence": "signed in with " + pass, "reason": ""}}
+	e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "question": "Does " + pass + " still work?"}}
+	huntUpdates(t)
+	if c := huntCells(t)["app.acme.example/login sqli"]; c == nil || c.Detail != "Evidence: signed in with (hidden)\nTested as: victim@example.com / (hidden)" {
+		t.Errorf("coverage: %+v", c)
+	}
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], "Does (hidden) still work?") {
+		t.Errorf("told: %q", *sent)
 	}
 }
 

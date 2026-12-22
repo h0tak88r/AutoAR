@@ -233,6 +233,118 @@ func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
 	}
 }
 
+func TestDreamerCompletedSettlementClearsSettling(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	owner, marked := s.engine.markSettling(task.ID)
+	if !marked {
+		t.Fatal("could not mark settling")
+	}
+	if s.dreamerTaskEligible(task) {
+		t.Fatal("actively settling task was Dreamer-eligible")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	s.engine.settleTaskMarked(ctx, task, false, owner)
+	if s.engine.isSettling(task.ID) {
+		t.Fatal("finished settlement left the settling marker set")
+	}
+	if !s.dreamerTaskEligible(task) {
+		t.Fatal("completed task after settlement was not Dreamer-eligible")
+	}
+}
+
+func TestSettlingOwnershipSurvivesRevival(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	oldOwner, marked := s.engine.markSettling(task.ID)
+	if !marked {
+		t.Fatal("could not mark settling")
+	}
+	// A revival clears the old barrier and a new settlement claims its own.
+	s.engine.resetSettledRun(task.ID)
+	newOwner, marked := s.engine.markSettling(task.ID)
+	if !marked || newOwner == oldOwner {
+		t.Fatal("new settlement did not get a distinct owner")
+	}
+	s.engine.clearSettling(task.ID, oldOwner)
+	if !s.engine.isSettling(task.ID) {
+		t.Fatal("stale settlement cleared the successor's barrier")
+	}
+	s.engine.clearSettling(task.ID, newOwner)
+	if s.engine.isSettling(task.ID) {
+		t.Fatal("owner could not clear its barrier")
+	}
+}
+
+func TestStaleSettlementDoesNotOverwriteRevivedRun(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	oldOwner, marked := s.engine.markSettling(task.ID)
+	if !marked {
+		t.Fatal("could not mark settling")
+	}
+	s.engine.resetSettledRun(task.ID)
+	if err := s.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	s.engine.settleTaskMarked(ctx, task, false, oldOwner)
+	if got := s.m.TaskStatus(task.ID); got != "running" {
+		t.Fatalf("stale settlement overwrote revived status: %q", got)
+	}
+}
+
+func TestDreamerCompletedTaskPass(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.dreamerTaskEligible(task) {
+		t.Fatal("completed task was not Dreamer-eligible")
+	}
+	ctx := context.Background()
+	profile, _, err := s.m.pg.DreamerModel(ctx, id)
+	if err != nil || profile == nil {
+		t.Fatal("completed task model", profile, err)
+	}
+	record, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "completed task record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+	if err != nil || claim == nil {
+		t.Fatal("completed task claim", claim, err)
+	}
+	body := fmt.Sprintf(`{"proposals":[{"kind":"candidate_fact","text":"Recovered completed task record.","evidence":[{"kind":"activity","id":%d,"quote":"completed task record"}]}]}`, record)
+	provider := dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(body)}}, "end_turn", llm.Usage{InputTokens: 7, OutputTokens: 5}, nil
+	}}
+	s.runDreamerPass(s.dreamerPassContext(ctx, task), task, *claim, provider)
+	batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
+	if err != nil || len(batches) != 1 {
+		t.Fatal("completed task candidate batch", batches, err)
+	}
+	state, err := s.m.pg.DreamerSettings(ctx, id)
+	if err != nil || state.Cursor != record || state.InputTokens != 7 || state.OutputTokens != 5 {
+		t.Fatal("completed task cursor or usage", state, err)
+	}
+	if err := s.m.SetTaskStatus(task.ID, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if s.dreamerTaskEligible(task) {
+		t.Fatal("failed task was Dreamer-eligible")
+	}
+}
+
 func TestDreamerSourceProjection(t *testing.T) {
 	s, task, _ := dreamerFixture(t)
 	id := mustTaskID(t, task.ID)

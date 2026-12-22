@@ -2,12 +2,30 @@
 
 import * as React from "react";
 
+import { create } from "zustand";
+
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
-import type { TaskStatus, WorkingAgents } from "@/lib/types";
+import type { TaskStatus, WorkerQuestion, WorkingAgents } from "@/lib/types";
 
 const BUSY_MS = 3_000;
 const IDLE_MS = 20_000; // someone can still chat with the main agent of a paused or finished task
+
+const NO_QUESTIONS: readonly WorkerQuestion[] = [];
+
+// What each hunt asks a person, from its newest answer. The strip of agents points to the band
+// on top of the page: they ask at their own times, but both show this, so they change together.
+export const useQuestionStore = create<Record<string, readonly WorkerQuestion[]>>(() => ({}));
+
+export const useOpenQuestions = (taskId: string) => useQuestionStore((all) => all[taskId] ?? NO_QUESTIONS);
+
+// askWorkingAgents gets who works on a task and what it asks a person.
+export async function askWorkingAgents(taskId: string): Promise<WorkingAgents> {
+  const answer = await api.workingAgents(taskId);
+  const now = answer.questions ?? NO_QUESTIONS;
+  useQuestionStore.setState((all) => (JSON.stringify(all[taskId]) === JSON.stringify(now) ? all : { [taskId]: now }));
+  return answer;
+}
 
 // useWorkingAgents polls who works on a task. It keeps the last good answer when a
 // poll fails; stale tells that the latest polls did. taskStatus is the status the page
@@ -31,7 +49,7 @@ export function useWorkingAgents(
       if (asking) return;
       asking = true;
       try {
-        const next = await api.workingAgents(taskId);
+        const next = await askWorkingAgents(taskId);
         if (alive) setState({ taskId, answer: next, misses: 0 });
       } catch {
         if (alive) {

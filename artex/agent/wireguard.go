@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -38,6 +40,7 @@ func (t guardedWire) Call(ctx context.Context, in json.RawMessage, tc *actool.To
 type wireAsk struct {
 	in    *rawHTTPInput
 	times int
+	host  string // the Host header the tool writes over its own, or ""
 }
 
 // checkWire asks Send for every request of a call and returns the input with the
@@ -54,13 +57,13 @@ func (g *NetworkGuard) checkWire(ctx context.Context, tool string, raw json.RawM
 		call = in
 		rounds := max(in.Rounds, 1)
 		for i := range in.Requests {
-			asks = append(asks, wireAsk{&in.Requests[i], rounds})
+			asks = append(asks, wireAsk{in: &in.Requests[i], times: rounds})
 		}
 		if in.Single != nil {
-			asks = append(asks, wireAsk{in.Single, in.Count * rounds})
+			asks = append(asks, wireAsk{in: in.Single, times: cmp.Or(in.Count, 2) * rounds}) // the tool's default
 		}
 		if in.BetweenRounds != nil {
-			asks = append(asks, wireAsk{in.BetweenRounds, rounds - 1})
+			asks = append(asks, wireAsk{in: in.BetweenRounds, times: rounds - 1})
 		}
 	} else {
 		in := &rawHTTPInput{}
@@ -68,22 +71,40 @@ func (g *NetworkGuard) checkWire(ctx context.Context, tool string, raw json.RawM
 			return nil, fmt.Errorf("invalid %s input: %w", tool, err)
 		}
 		call = in
-		if p := in.DesyncProbe; p != nil {
+		// Which mode a call has is decided as in the tool, which ignores one that holds
+		// empty fields only. What it would refuse is refused here, never let through.
+		switch p, w := in.DesyncProbe, in.WAFDifferential; {
+		case !p.isPlaceholder():
 			if p.Carrier == nil || p.Smuggled == nil || p.Follower == nil {
-				return raw, nil // the tool refuses it
+				return nil, errors.New("RawHTTP desync_probe requires carrier, smuggled and follower")
 			}
 			n := len(p.Variants)
 			if n == 0 {
 				n = len(wire.DefaultDesyncVariants)
 			}
 			origin = p.Carrier.URL
-			asks = append(asks, wireAsk{p.Carrier, n}, wireAsk{p.Smuggled, n}, wireAsk{p.Follower, n + 1})
-		} else if len(in.Requests) > 0 {
-			for i := range in.Requests {
-				asks = append(asks, wireAsk{&in.Requests[i], 1})
+			asks = append(asks, wireAsk{in: p.Carrier, times: n}, wireAsk{in: p.Smuggled, times: n, host: strings.TrimSpace(p.SmuggledHost)},
+				wireAsk{in: p.Follower, times: n + 1})
+		case !w.isPlaceholder():
+			if w.BenignBaseline == nil || w.BlockedProbe == nil {
+				return nil, errors.New("RawHTTP waf_differential requires benign_baseline and blocked_probe")
 			}
-		} else {
-			asks = append(asks, wireAsk{in, 1})
+			variants, err := wire.CompileWAFDifferential(wire.WAFDifferentialRequest{
+				BenignBaseline: w.BenignBaseline.toRequest(), BlockedProbe: w.BlockedProbe.toRequest(), Variants: w.Variants})
+			if err != nil {
+				return nil, err
+			}
+			asks = append(asks, wireAsk{in: w.BenignBaseline}, wireAsk{in: w.BlockedProbe})
+			// The tool makes the variants of the blocked probe, with the headers it got here.
+			for _, v := range variants {
+				asks = append(asks, wireAsk{in: &rawHTTPInput{URL: v.Request.URL, RawWire: string(v.Wire)}})
+			}
+		case rawHTTPRequestsActive(in.Requests):
+			for i := range in.Requests {
+				asks = append(asks, wireAsk{in: &in.Requests[i]})
+			}
+		default:
+			asks = append(asks, wireAsk{in: in})
 		}
 	}
 	total := 0
@@ -113,6 +134,9 @@ func (g *NetworkGuard) askWire(ctx context.Context, a wireAsk, origin string, to
 		return err
 	}
 	for i, p := range wireRequestsIn(string(head) + string(body)) {
+		if i == 0 && a.host != "" {
+			p.header.Set("Host", a.host)
+		}
 		var sent http.Header
 		for range a.times {
 			sent = p.header.Clone()

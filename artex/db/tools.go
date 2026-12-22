@@ -27,8 +27,8 @@ const toolCols = `key, system, description, schema, agents, enabled, kind, exec,
 // SeedTool inserts a built-in tool's code-defined defaults ONCE. ON CONFLICT DO
 // NOTHING: an existing row (possibly edited in the UI) is never overwritten on
 // startup — that's what keeps page edits from being wiped every restart. Use
-// UpsertToolForce for an explicit "reset to code default". A text of v7.0.0
-// (v700Texts) is no edit: it is replaced.
+// UpsertToolForce for an explicit "reset to code default". A text of an
+// earlier version (earlierTexts) is no edit: it is replaced.
 func (d *DB) SeedTool(key, desc string, schema, agents json.RawMessage) error {
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -42,7 +42,7 @@ VALUES ($1, true, $2, $3, $4, true)
 ON CONFLICT (key) DO UPDATE SET
 	description=CASE WHEN `+hashOf("tools.description")+`=ANY($5) THEN EXCLUDED.description ELSE tools.description END,
 	schema=CASE WHEN `+hashOf("tools.schema::text")+`=ANY($5) THEN EXCLUDED.schema ELSE tools.schema END
-WHERE tools.system AND (`+hashOf("tools.description")+`=ANY($5) OR `+hashOf("tools.schema::text")+`=ANY($5))`, key, desc, schema, agents, v700Texts)
+WHERE tools.system AND (`+hashOf("tools.description")+`=ANY($5) OR `+hashOf("tools.schema::text")+`=ANY($5))`, key, desc, schema, agents, earlierTexts)
 	return err
 }
 

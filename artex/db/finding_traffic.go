@@ -74,6 +74,51 @@ func ValidTrafficRole(role string) bool {
 	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
 }
 
+// ResponseStatus returns the captured HTTP status. A zero column falls back to
+// the status line in respHead, which is how older captures stored it.
+func ResponseStatus(status int, respHead string) int {
+	if status != 0 {
+		return status
+	}
+	line, _, _ := strings.Cut(respHead, "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// CallbackPath reports whether rawURL names an explicit callback, beacon or
+// telemetry endpoint. An ordinary resource path is not one of those.
+func CallbackPath(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	for _, part := range strings.Split(strings.ToLower(u.Path), "/") {
+		switch part {
+		case "callback", "callbacks", "beacon", "telemetry":
+			return true
+		}
+	}
+	return false
+}
+
+// CallbackReceipt reports whether this response only acknowledges delivery on
+// a callback endpoint. 201, 202 and 204 there are not evidence of execution.
+func CallbackReceipt(rawURL string, status int) bool {
+	switch status {
+	case 201, 202, 204:
+		return CallbackPath(rawURL)
+	default:
+		return false
+	}
+}
+
 type TrafficEvidenceSnapshot struct {
 	ID              string    `json:"id"`
 	SourceTrafficID string    `json:"source_traffic_id"`

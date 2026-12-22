@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -41,6 +42,12 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 	if _, err := m.Assets().AddAgentScope(mustTaskID(t, task.ID), "subdomain", "old-0c3f.ctf.local", "seed", "manual"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.Assets().AddOperatorScope(mustTaskID(t, task.ID), "exact_host", "old-0c3f.ctf.local", "combined"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Assets().AddOperatorScope(mustTaskID(t, task.ID), "ip", "203.0.113.9", "independent address"); err != nil {
+		t.Fatal(err)
+	}
 	staleID, err := task.Store.AddIntent(map[string]any{"summary": "Poll https://old-0c3f.ctf.local/api/v1/estate"}, 0, nil, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +56,9 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	scope := db.TargetScopeRef{TaskID: mustTaskID(t, task.ID)}
+	oldReq := openTargetRow(t, m.pg, scope, "old-0c3f.ctf.local", "203.0.113.9")
+	keepReq := openTargetRow(t, m.pg, scope, "keep.example.test", "203.0.113.10")
 
 	res, stopped, err := s.RetargetTask(ctx, task.ID, "old-0c3f.ctf.local", "https://new-4791.ctf.local")
 	if err != nil {
@@ -82,7 +92,7 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var newScoped bool
+	var newScoped, keptIP bool
 	for _, sc := range scopes {
 		if sc.Domain == "old-0c3f.ctf.local" {
 			t.Fatalf("old host is still in task scope after retarget: %+v", scopes)
@@ -90,9 +100,40 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 		if sc.Kind == "subdomain" && sc.Domain == "new-4791.ctf.local" {
 			newScoped = true
 		}
+		if sc.Kind == "ip" && strings.HasPrefix(sc.Net, "203.0.113.9") {
+			keptIP = true
+		}
 	}
 	if !newScoped {
 		t.Fatalf("new host has no subdomain scope row after retarget: %+v", scopes)
+	}
+	if !keptIP {
+		t.Fatalf("independent address grant was removed: %+v", scopes)
+	}
+	oldRow, err := m.pg.GetInterceptPending(oldReq)
+	if err != nil || oldRow == nil || oldRow.Status != "denied" || oldRow.DecidedBy != "system" {
+		t.Fatalf("retired target request = %+v %v, want system denial", oldRow, err)
+	}
+	keepRow, err := m.pg.GetInterceptPending(keepReq)
+	if err != nil || keepRow == nil || keepRow.Status != "pending" {
+		t.Fatalf("unrelated target request = %+v %v, want pending", keepRow, err)
+	}
+	called := false
+	_, ok, err := m.pg.ResolveTargetRequestWith(oldReq, true, "op", "127.0.0.1", nil, func(_ *sql.Tx, _ int64, _ db.InterceptTarget) error {
+		called = true
+		return nil
+	})
+	if err != nil || ok || called {
+		t.Fatalf("retired request stayed decidable: ok=%v called=%v err=%v", ok, called, err)
+	}
+	scopes, err = m.Assets().ListTaskScope(mustTaskID(t, task.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sc := range scopes {
+		if sc.Domain == "old-0c3f.ctf.local" {
+			t.Fatalf("deciding the retired request restored its scope: %+v", scopes)
+		}
 	}
 }
 

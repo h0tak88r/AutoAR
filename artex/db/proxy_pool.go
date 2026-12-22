@@ -156,9 +156,12 @@ func normalizeProxyPoolLabel(label string) (string, error) {
 	return label, nil
 }
 
-// proxyPoolKeyMu orders pool writes against a key rotation in this process
-// (proxyPoolTx, RotateSecretKey).
-var proxyPoolKeyMu sync.RWMutex
+// secretKeyMu orders writes that seal under the active secret key against a key
+// rotation in this process (proxyPoolTx, creation-time task-credential sealing,
+// RotateSecretKey). Writers hold it shared through their commit so they never
+// seal under a box the rotation is about to retire; RotateSecretKey holds it
+// exclusively from before its transaction until the new box is published.
+var secretKeyMu sync.RWMutex
 
 // proxyPoolHashDomain separates the address-hash key from the secret key it
 // is derived from.
@@ -275,13 +278,13 @@ func (d *DB) GetProxyPoolEntry(id int64) (ProxyPoolEntry, error) {
 // proxyPoolTx runs fn with the table locked against concurrent writers, so the
 // limit count and the row fn reads cannot change before it commits.
 //
-// It also holds proxyPoolKeyMu shared through commit. RotateSecretKey holds it
+// It also holds secretKeyMu shared through commit. RotateSecretKey holds it
 // exclusively from before its transaction until the new box is published, so
 // a write in this process never runs between the rotation's commit (which
 // releases the table lock) and the key swap.
 func (d *DB) proxyPoolTx(fn func(tx *sql.Tx) error) error {
-	proxyPoolKeyMu.RLock()
-	defer proxyPoolKeyMu.RUnlock()
+	secretKeyMu.RLock()
+	defer secretKeyMu.RUnlock()
 	tx, err := d.Begin()
 	if err != nil {
 		return err

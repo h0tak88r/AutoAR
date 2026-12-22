@@ -291,7 +291,7 @@ export function AssetTree({
         type="button"
         onClick={() => onSelect(null)}
         className={cn(
-          "flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm",
+          "flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-sm",
           selected === null ? "bg-accent font-medium" : "hover:bg-accent/50",
         )}
       >
@@ -299,7 +299,7 @@ export function AssetTree({
         <span className="text-xs tabular-nums text-muted-foreground">{findingTotal}</span>
       </button>
 
-      <div className="max-h-[24rem] min-h-0 flex-1 overflow-y-auto pr-2 lg:max-h-[calc(100vh-16rem)]">
+      <div className="max-h-[24rem] min-h-0 flex-1 overflow-y-auto pe-2 lg:max-h-[calc(100vh-16rem)]">
         <div className="flex flex-col">
           {rows}
           {rows.length === 0 && <p className="px-2 py-8 text-center text-xs text-muted-foreground">{emptyHint}</p>}
@@ -336,10 +336,10 @@ function AssetTreeRow({
   return (
     <div
       className={cn(
-        "group flex items-center gap-1 rounded-md pr-1 text-sm",
+        "group flex items-center gap-1 rounded-md pe-1 text-sm",
         selected ? "bg-accent" : "hover:bg-accent/50",
       )}
-      style={{ paddingLeft: `${node.depth * 10}px` }}
+      style={{ paddingInlineStart: `${node.depth * 10}px` }}
     >
       {hasChildren ? (
         <button
@@ -357,7 +357,7 @@ function AssetTreeRow({
       <button
         type="button"
         onClick={onSelect}
-        className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left"
+        className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-start"
         title={`${KIND_LABEL[node.kind] ?? node.kind} · ${node.label}`}
       >
         <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

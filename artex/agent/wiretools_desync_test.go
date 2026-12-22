@@ -336,3 +336,27 @@ func TestRawHTTPDesyncProbeNotifiesTransportErrorOnceOnVariantFailures(t *testin
 		t.Fatalf("transport error notifications = %d (%v), want 1", len(transport), transport)
 	}
 }
+
+func TestRawHTTPIgnoresPlaceholderSiblingModes(t *testing.T) {
+	addr, got, closeFn := desyncTestServer(t, 1, func(int) string {
+		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+	})
+	defer closeFn()
+	ctx := wireTestContext("88", []string{"127.0.0.1/32"}, &fakeTransportRecorder{})
+	input, _ := json.Marshal(map[string]any{
+		"method":           "GET",
+		"url":              "http://" + addr + "/single",
+		"timeout_ms":       -1,
+		"requests":         []map[string]any{{}},
+		"desync_probe":     map[string]any{},
+		"waf_differential": map[string]any{},
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, input, &actool.ToolContext{})
+	if err != nil {
+		t.Fatalf("unexpected Go error: %v", err)
+	}
+	<-got
+	if res.IsError {
+		t.Fatalf("single request with placeholder siblings failed: %s", res.Flatten())
+	}
+}

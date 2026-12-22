@@ -121,6 +121,72 @@ func TestConcurrentExecStreamsStayIsolated(t *testing.T) {
 	}
 }
 
+// The exec start request must ask only for the upgrade. "Connection: close"
+// next to "Connection: Upgrade" made OrbStack's Docker socket drop the stream
+// right after the 101, before the command started, so every worker exec failed
+// with "cannot prove exec completed".
+func TestExecStartAsksUpgradeWithoutClose(t *testing.T) {
+	var mu sync.Mutex
+	var closeAsked, upgrades int
+	f := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/exec"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		case p == "/exec/exec-1/start":
+			mu.Lock()
+			if r.Close {
+				closeAsked++
+			}
+			if strings.EqualFold(r.Header.Get("Upgrade"), "tcp") {
+				upgrades++
+			}
+			mu.Unlock()
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", http.StatusInternalServerError)
+				return
+			}
+			conn, buf, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			fmt.Fprintf(buf, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			_, _ = buf.Write([]byte{1, 0, 0, 0, 0, 0, 0, 2, 'o', 'k'})
+			_ = buf.Flush()
+		case p == "/exec/exec-1/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": 0, "Running": false})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "net-1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	const n = 3
+	for i := 0; i < n; i++ {
+		res, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 10000})
+		if err != nil {
+			t.Fatalf("exec %d: %v", i, err)
+		}
+		if res.Stdout != "ok" {
+			t.Fatalf("exec %d stdout = %q, want %q", i, res.Stdout, "ok")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if closeAsked != 0 {
+		t.Fatalf("exec start sent Connection: close on %d of %d requests; a proxied Docker socket then drops the hijacked stream", closeAsked, n)
+	}
+	if upgrades != n {
+		t.Fatalf("exec start must request the upgrade: %d of %d did", upgrades, n)
+	}
+}
+
 // The panel to runner link must not reuse a connection across exec calls:
 // worker output was seen inside a later response status line (issue 1191),
 // and a fresh connection per call makes that class of cross-talk impossible.

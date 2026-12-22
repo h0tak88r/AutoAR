@@ -30,6 +30,7 @@ type fakeKubeAPI struct {
 	// container of every exec, parallel to execs
 	execContainers []string
 	nextIP         int
+	svcCreated     string            // creationTimestamp of new Services; default: second nextIP
 	podMode        map[string]string // pod name -> "ready" (default) | "pull-error" | "pending"
 
 	// execFn answers an exec; default echoes argv to stdout with exit 0. denyFn
@@ -207,6 +208,11 @@ func (f *fakeKubeAPI) finalize(kind, name string, o map[string]any) {
 	case "services":
 		f.nextIP++
 		o["spec"].(map[string]any)["clusterIP"] = fmt.Sprintf("10.43.0.%d", f.nextIP)
+		created := fmt.Sprintf("2026-12-21T10:00:%02dZ", f.nextIP)
+		if f.svcCreated != "" {
+			created = f.svcCreated
+		}
+		o["metadata"].(map[string]any)["creationTimestamp"] = created
 	case "pods":
 		switch f.podMode[name[:max(0, len(name)-7)]] { // keyed by name without the generation
 		case "pull-error":

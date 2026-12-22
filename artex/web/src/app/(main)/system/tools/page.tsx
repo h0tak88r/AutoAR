@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlayIcon, PlusIcon, RotateCcwIcon, SaveIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -264,7 +265,7 @@ function ToolEditor({
             <div
               key={(r.parentKey ?? "") + "." + r.name}
               className={
-                r.parentKey ? "border-l-2 border-muted ml-3 pl-3 grid gap-2 py-2" : "grid gap-2 rounded-md border p-3"
+                r.parentKey ? "border-s-2 border-muted ms-3 ps-3 grid gap-2 py-2" : "grid gap-2 rounded-md border p-3"
               }
             >
               <div className="flex flex-wrap items-center gap-2">
@@ -330,7 +331,7 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
     <button
       type="button"
       onClick={onClick}
-      className="hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-ring flex flex-col gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none"
+      className="hover:border-primary/50 hover:bg-muted/40 focus-visible:ring-ring flex flex-col gap-2 rounded-lg border p-4 text-start transition-colors focus-visible:ring-2 focus-visible:outline-none"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-sm font-medium">{tool.key}</span>
@@ -355,7 +356,7 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
         )}
         <Badge
           variant="secondary"
-          className="ml-auto px-1.5 py-0 text-[10px] tabular-nums"
+          className="ms-auto px-1.5 py-0 text-[10px] tabular-nums"
           title={t("{count} calls in total", { count: tool.calls ?? 0 })}
         >
           {t("{count} calls", { count: tool.calls ?? 0 })}
@@ -440,9 +441,9 @@ export default function ToolsPage() {
           </p>
         </div>
         <div className="relative w-64">
-          <SearchIcon className="text-muted-foreground absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
+          <SearchIcon className="text-muted-foreground absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2" />
           <Input
-            className="h-8 pl-8 text-sm"
+            className="h-8 ps-8 text-sm"
             placeholder={t("Search tool name, description, agent…")}
             value={query}
             onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
@@ -726,6 +727,7 @@ function CustomToolDialog({
   }
   async function del() {
     if (!tool || !canDelete) return;
+    if (!(await confirmDelete(tool.key))) return;
     try {
       await api.deleteCustomTool(tool.key);
       toast.success(t("Deleted"));

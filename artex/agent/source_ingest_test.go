@@ -201,7 +201,7 @@ func TestSourceSurfaceCellsMappingAndCap(t *testing.T) {
 	if !hasCell("https://app.example.test", "source:hardcoded_secret", "secrets_leakage", "") {
 		t.Fatalf("missing base-anchored hardcoded_secret cell: %+v", cells)
 	}
-	if !hasCell("https://app.example.test/api/users/{id}", "", "idor_bola", "alice") {
+	if !hasCell("https://app.example.test/api/users/{id}", "http:get", "idor_bola", "alice") {
 		t.Fatalf("missing actor-scoped idor_bola route cell: %+v", cells)
 	}
 

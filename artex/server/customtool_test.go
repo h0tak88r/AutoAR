@@ -10,8 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
@@ -63,7 +66,11 @@ func TestScalarStr(t *testing.T) {
 		{true, "true", true},
 		{float64(80), "80", true},   // integer-valued float → no decimal
 		{float64(1.5), "1.5", true}, // real float
-		{[]any{1, 2}, "", false},    // array → not scalar
+		{json.Number("9007199254740993"), "9007199254740993", true},
+		{json.Number("80.0"), "80", true},
+		{json.Number("1e3"), "1000", true},
+		{json.Number("1.50"), "1.5", true},
+		{[]any{1, 2}, "", false}, // array → not scalar
 		{map[string]any{}, "", false},
 	}
 	for _, c := range cases {
@@ -258,5 +265,81 @@ func TestHTTPToolTruncatesLargeBody(t *testing.T) {
 	out := res.Flatten()
 	if len(out) >= 40000 {
 		t.Fatalf("oversized http body was not truncated: len=%d", len(out))
+	}
+}
+
+// A numeric tool parameter must reach the rendered request as the number the
+// model sent: integers above 2^53 must not be rounded and large integers must
+// not be printed in exponent notation.
+func TestCustomToolRendersNumericParamsVerbatim(t *testing.T) {
+	var mu sync.Mutex
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotQuery = r.URL.RawQuery
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL + "/item?id={id}"})
+	tool := (&Server{}).buildCustomTool(&db.Tool{
+		Key:    "get_item",
+		Kind:   "http",
+		Exec:   execRaw,
+		Schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"integer"}}}`),
+	})
+
+	for _, id := range []string{"9007199254740993", "1234567890123456789", "100000000000000000000000"} {
+		res, err := tool.Call(context.Background(), json.RawMessage(`{"id":`+id+`}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("id %s: call failed: %v %s", id, err, res.Flatten())
+		}
+		mu.Lock()
+		q := gotQuery
+		mu.Unlock()
+		if q != "id="+id {
+			t.Errorf("id %s rendered as %q, want %q", id, q, "id="+id)
+		}
+	}
+}
+
+func TestCustomToolRendersScalarParams(t *testing.T) {
+	var mu sync.Mutex
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotQuery = r.URL.RawQuery
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL + "/item?id={id}"})
+	tool := (&Server{}).buildCustomTool(&db.Tool{
+		Key:    "get_item",
+		Kind:   "http",
+		Exec:   execRaw,
+		Schema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}}}`),
+	})
+
+	cases := []struct{ input, want string }{
+		{`{"id":42}`, "id=42"},
+		{`{"id":1.5}`, "id=1.5"},
+		{`{"id":80.0}`, "id=80"},
+		{`{"id":true}`, "id=true"},
+		{`{"id":"hello"}`, "id=hello"},
+	}
+	for _, c := range cases {
+		res, err := tool.Call(context.Background(), json.RawMessage(c.input), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("%s: call failed: %v %s", c.input, err, res.Flatten())
+		}
+		mu.Lock()
+		q := gotQuery
+		mu.Unlock()
+		if q != c.want {
+			t.Errorf("%s rendered as %q, want %q", c.input, q, c.want)
+		}
 	}
 }

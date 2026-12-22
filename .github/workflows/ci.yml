@@ -136,11 +136,16 @@ jobs:
           fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
+  # In three parts at the same time: one after the other they took 13 minutes.
   hunt-engine:
     needs: hunt-engine-changes
     if: needs.hunt-engine-changes.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [server, db, rest]
     defaults:
       run:
         working-directory: artex
@@ -177,6 +182,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ripgrep
 
       - name: Gofmt
+        if: matrix.part == 'rest'
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -185,16 +191,24 @@ jobs:
           fi
 
       - name: Vet
+        if: matrix.part == 'rest'
         run: go vet ./...
 
       - name: Test
         env:
           ARTEX_PG_DSN: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/artex_test?sslmode=disable
-        run: go test -p=1 -timeout 20m ./...
+        run: |
+          case "${{ matrix.part }}" in
+            server) packages=./server ;;
+            db) packages="./db ./traffic ./sandbox" ;;
+            rest) packages=$(go list ./... | grep -vE '/artex/(server|db|traffic|sandbox)$') ;;
+          esac
+          go test -p=1 -timeout 20m $packages
 
       # The hunts' firewall, their users and the rights of their files. These tests
       # start programs as other users, so theirs goes where everybody may run it.
       - name: Test what needs root
+        if: matrix.part == 'rest'
         env:
           ARTEX_PG_DSN: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/artex_test?sslmode=disable
         run: |
@@ -209,6 +223,7 @@ jobs:
           ! grep -E '^ *--- SKIP' "$RUNNER_TEMP/root.log"
 
       - name: Test the start script
+        if: matrix.part == 'rest'
         run: SH=dash bash scripts/test-start-sh.sh
 
   hunt-engine-web:
@@ -264,9 +279,13 @@ jobs:
         with:
           submodules: false
 
-      # The image is about 5.3 GB unpacked, next to its build layers.
+      # The image is about 5.3 GB unpacked, next to its build layers. Most runners have the
+      # room, and removing these takes nearly two minutes.
       - name: Free runner disk
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc || true
+        run: |
+          df -h /
+          [ "$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)" -ge 40 ] \
+            || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
 
       - name: Create its database and settings
         run: |

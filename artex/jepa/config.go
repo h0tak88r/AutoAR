@@ -35,7 +35,9 @@ func (c Config) Enabled() bool {
 }
 
 // FromEnv reads the configuration from the ARTEX_JEPA_* variables. Without
-// any of them the model is off and nothing is recorded.
+// any of them the model is off and nothing is recorded. When the mode is off,
+// recording stays off by default; a deployment that wants the archive without
+// the service must opt in with an explicit ARTEX_JEPA_RECORD=true.
 func FromEnv() (Config, error) {
 	c := Config{Mode: ModeOff, Timeout: 200 * time.Millisecond, TauSurprise: 1, TauUncertain: 0.5}
 	switch m := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_JEPA_MODE"))); m {
@@ -53,12 +55,16 @@ func FromEnv() (Config, error) {
 	if strings.Contains(c.Token, "$(") || strings.Contains(c.Token, "${") {
 		return c, errors.New("ARTEX_JEPA_TOKEN holds an unexpanded $( or ${: set it to what the command prints, not to the command")
 	}
-	if v := strings.TrimSpace(os.Getenv("ARTEX_JEPA_RECORD")); v != "" {
-		on, err := strconv.ParseBool(v)
+	record := strings.TrimSpace(os.Getenv("ARTEX_JEPA_RECORD"))
+	if record != "" {
+		on, err := strconv.ParseBool(record)
 		if err != nil {
 			return c, errors.New("ARTEX_JEPA_RECORD must be true or false")
 		}
 		c.Record = on
+	}
+	if c.Mode == ModeOff && record == "" {
+		c.Record = false
 	}
 	if v := strings.TrimSpace(os.Getenv("ARTEX_JEPA_TIMEOUT")); v != "" {
 		d, err := time.ParseDuration(v)

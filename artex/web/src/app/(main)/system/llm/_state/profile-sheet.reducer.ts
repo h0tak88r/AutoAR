@@ -2,6 +2,24 @@ import type { LLMModelLimits, LLMProfile, LLMRetryOverride } from "@/lib/types";
 
 import { type ModelPreset, modelLimitsFor } from "./model-catalog";
 
+export function profileTimeoutInput(profile: Partial<LLMProfile> | null): string {
+  return String(profile?.request_timeout_seconds ?? 0);
+}
+
+export function profileTimeoutUpdate(profile: Partial<LLMProfile> | null, seconds: number): number | undefined {
+  // An unchanged field must not overwrite a newer value from another editor.
+  return profile && seconds === (profile.request_timeout_seconds ?? 0) ? undefined : seconds;
+}
+
+export function profileTimeoutConfirmed(sent: number | undefined, received: number | undefined): boolean {
+  return sent === undefined || received === sent;
+}
+
+export function profileTimeoutSaveStatus(draft: number, sent: number | undefined, received: number | undefined) {
+  if (!profileTimeoutConfirmed(sent, received)) return "unconfirmed";
+  return received !== undefined && received !== draft ? "changed" : "saved";
+}
+
 export function profileAffinityModes(
   profile?: Partial<LLMProfile> | null,
 ): Pick<ProfileForm, "sessionHeaderMode" | "sessionRecoveryMode" | "promptCacheKeyMode"> {
@@ -46,6 +64,8 @@ export type ProfileForm = {
   maxTokens: string;
   /** Which field name carries the cap; the "none" sentinel = max_tokens. */
   maxTokensField: string;
+  /** Per-request HTTP timeout in seconds; 0 = inherit server limits, -1 = no timeout. */
+  requestTimeout: string;
   /** Additional top-level OpenAI Responses arguments as a JSON object. */
   extraBody: string;
   sessionHeaderMode: NonNullable<LLMProfile["session_header_mode"]>;

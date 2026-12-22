@@ -73,6 +73,7 @@ func (p *huntProgram) checkWithEngine(in huntTaskOptions, get func(path string, 
 		for _, e := range scope {
 			switch {
 			case e.Kind == "domain" && p.opens(firstNonEmptyStr(e.Domain, e.Value)):
+			case e.Kind == "exact_host" && p.verdict(firstNonEmptyStr(e.Domain, e.Value)) == "in": // opens nothing below it
 			case (e.Kind == "ip" || e.Kind == "cidr") && p.verdict(firstNonEmptyStr(e.Net, e.Value)) == "in":
 			case e.Kind == "icp" || e.Kind == "keyword": // finds assets, opens none
 			default:

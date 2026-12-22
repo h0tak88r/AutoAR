@@ -52,8 +52,8 @@ func (t *Traffic) PinTask(ctx context.Context, local net.Addr, taskID, auth stri
 // PinParts is PinTask for a browser's connection to a host out of scope, which
 // may only give the scripts, styles, fonts and images of a page in scope.
 // Nothing is dialled before gate lets a request through, and nothing is
-// recorded or rewritten: it is no traffic of the hunt. Cookies and credentials
-// are taken out, and a part larger than MaxPagePart is cut off.
+// recorded or rewritten: it is no traffic of the hunt. gate takes cookies and
+// credentials out, and a part larger than MaxPagePart is cut off.
 func (t *Traffic) PinParts(ctx context.Context, local net.Addr, dial PinDial, gate PartGate) (release func(), err error) {
 	if gate == nil {
 		return nil, errors.New("pin parts: no request check")

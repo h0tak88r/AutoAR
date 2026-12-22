@@ -6,6 +6,7 @@ import { isCancelledError, useMutation, useQuery, useQueryClient } from "@tansta
 import { BotIcon, ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -325,7 +326,7 @@ function JudgeCard() {
                 placeholder={t("Leave empty to use the built-in template")}
                 spellCheck={false}
               />
-              <p className="text-right text-[11px] text-muted-foreground">
+              <p className="text-end text-[11px] text-muted-foreground">
                 {t("{count} chars", { count: cfg.prompt.length })}
               </p>
             </CardContent>
@@ -552,6 +553,7 @@ export default function InterceptPage() {
 
   async function handleDelete(id: number) {
     if (!rulesRead.seen) return;
+    if (!(await confirmDelete(rules.find((rule) => rule.id === id)?.name ?? ""))) return;
     try {
       await api.deleteInterceptRule(id);
       toast.success(t("Rule deleted"));
@@ -766,6 +768,8 @@ export default function InterceptPage() {
                                 size="icon"
                                 variant="ghost"
                                 className="h-7 w-7"
+                                aria-label={t("Edit")}
+                                title={t("Edit")}
                                 onClick={() => dispatch({ type: "editRuleOpened", rule })}
                                 disabled={!rulesFresh}
                               >
@@ -775,6 +779,8 @@ export default function InterceptPage() {
                                 size="icon"
                                 variant="ghost"
                                 className="h-7 w-7 text-destructive hover:text-destructive"
+                                aria-label={t("Delete")}
+                                title={t("Delete")}
                                 disabled={!rulesRead.seen}
                                 onClick={() => handleDelete(rule.id)}
                               >

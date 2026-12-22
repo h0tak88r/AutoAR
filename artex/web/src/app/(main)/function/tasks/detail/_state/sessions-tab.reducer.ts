@@ -62,6 +62,9 @@ export type SessionsNav = {
   selectedSessionId: string;
   /** A located archived/older session, kept selectable after leaving focus mode. */
   locatedSession?: { taskId: string; session: Session };
+  /** Set once the user or a ?session= deep link chose the session, so a boot keeps it
+   * rather than snapping to the current main segment. */
+  explicitSelection: boolean;
   // On mobile (<lg) the session list is collapsed by default: screen height is already tight, and a fixed 10~15rem list
   // would squeeze the transcript below down to just the header and input. Collapsed, the transcript gets nearly all the height;
   // tapping the title bar expands it to pick a session, collapsing again after choosing. Desktop is unaffected (always expanded from lg up).
@@ -209,7 +212,7 @@ const initialMainSegments = (): MainSegment[] => [{ seq: 0, created_at: "" }];
 
 export function initSessionsTabState(mainId: string): SessionsTabState {
   return {
-    nav: { selectedSessionId: mainId, locatedSession: undefined, listOpen: false },
+    nav: { selectedSessionId: mainId, locatedSession: undefined, listOpen: false, explicitSelection: false },
     main: { segs: initialMainSegments(), currentSeg: 0, confirmNew: false, chatRunning: null },
     store: {},
     workers: {
@@ -289,7 +292,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       // Picking a session collapses the mobile list and drops any unsent worker message.
       return {
         ...state,
-        nav: { ...state.nav, selectedSessionId: action.id, listOpen: false },
+        nav: { ...state.nav, selectedSessionId: action.id, listOpen: false, explicitSelection: true },
         workerChat: { ...state.workerChat, message: "", requestId: "" },
       };
     case "navChanged":
@@ -301,7 +304,7 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       // A stale worker id / caches from the previous task must not leak in.
       return {
         ...state,
-        nav: { ...state.nav, selectedSessionId: action.mainId },
+        nav: { ...state.nav, selectedSessionId: action.mainId, explicitSelection: false },
         main: { ...state.main, segs: initialMainSegments(), currentSeg: 0 },
         store: {},
         workers: {
@@ -319,10 +322,21 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
 
     case "mainSegmentsResolved": {
       const next = patchSession(state, action.key, (s) => ({ ...s, loading: true }));
+      // Point the selection at the current main segment on a default boot, but keep a
+      // selection the user or a ?session= deep link made explicit (including an older
+      // main segment), which resolves after boot.
+      const keepSelection = next.nav.explicitSelection || !next.nav.selectedSessionId.startsWith("s-main-");
+      // Main segments are append-only, so union the discovered list with any segment
+      // already present. A discovery snapshot taken before a segment was created would
+      // otherwise drop it and strand an explicit selection on an unresolvable id.
+      const bySeq = new Map<number, MainSegment>();
+      for (const seg of next.main.segs) bySeq.set(seg.seq, seg);
+      for (const seg of action.segs) bySeq.set(seg.seq, seg);
+      const segs = [...bySeq.values()].sort((a, b) => b.seq - a.seq);
       return {
         ...next,
-        nav: { ...next.nav, selectedSessionId: action.id },
-        main: { ...next.main, segs: action.segs, currentSeg: action.current },
+        nav: { ...next.nav, selectedSessionId: keepSelection ? next.nav.selectedSessionId : action.id },
+        main: { ...next.main, segs, currentSeg: Math.max(action.current, next.main.currentSeg) },
       };
     }
     case "mainChanged":
@@ -331,7 +345,9 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
       const { segment } = action;
       return {
         ...state,
-        nav: { ...state.nav, selectedSessionId: action.id, listOpen: false },
+        // Creating a session is an explicit choice, so a later stale boot snapshot
+        // (mainSegmentsResolved) must not revert the selection to its current segment.
+        nav: { ...state.nav, selectedSessionId: action.id, listOpen: false, explicitSelection: true },
         main: {
           ...state.main,
           segs: [segment, ...state.main.segs.filter((m) => m.seq !== segment.seq)],

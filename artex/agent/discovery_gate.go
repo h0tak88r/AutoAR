@@ -190,7 +190,7 @@ func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText str
 	if ts == nil {
 		return false
 	}
-	nodes, err := ts.ListByKind(db.KindFact, 500)
+	nodes, err := ts.FactsBySubtype(db.FactSubtypeDiscoveryCoverage)
 	if err != nil {
 		return false
 	}

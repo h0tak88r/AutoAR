@@ -30,8 +30,15 @@ func (o *planningOutcome) set(w planningWait) { o.mu.Lock(); defer o.mu.Unlock()
 func (o *planningOutcome) get() *planningWait { o.mu.Lock(); defer o.mu.Unlock(); return o.wait }
 
 type PlanningNoProgressError struct {
-	Detail    string
-	Retryable bool
+	Detail              string
+	Retryable           bool
+	FrontierGatePayload string
+	// TimedOut marks a round that ended by its own run budget (the harness
+	// terminal reason ReasonTimeout) rather than by a dead end. It is a
+	// timeout, so the round is retried with backoff instead of parking the
+	// task in needs_attention, but it is not Retryable: the next attempt waits
+	// for its scheduled check, it does not start immediately.
+	TimedOut bool
 }
 
 func (e *PlanningNoProgressError) Error() string {
@@ -145,6 +152,25 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			err = ctx.Err()
 			break
 		}
+		var veto *FrontierCompletenessVetoError
+		if errors.As(err, &veto) {
+			if attempt == 1 {
+				// Defensive bound: never loop past one retry per round, and do
+				// not stall cells whose guidance was never delivered yet.
+				p.unmarkFrontierSpotsPrompted(taskID, ts, veto.Spots)
+				return false, reason, nil
+			}
+			if emit != nil {
+				emit(db.Activity{
+					Worker:  "planner",
+					Kind:    "text",
+					Summary: fmt.Sprintf("Frontier completeness gate vetoed early stop (%d uncovered blind spots); retrying once", len(veto.Spots)),
+					Detail:  veto.Payload,
+				})
+			}
+			triggers = append(append([]TriggerEvent(nil), triggers...), TriggerEvent{Kind: "uncovered_frontier_gate", Detail: veto.Payload})
+			continue
+		}
 		var empty *PlanningNoProgressError
 		if !errors.As(err, &empty) || !empty.Retryable || attempt == 1 {
 			break
@@ -153,6 +179,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Empty planning round detected; retrying once with the observed queue and tool failures", Detail: err.Error()})
 		}
 		triggers = append(append([]TriggerEvent(nil), triggers...), TriggerEvent{Kind: "planning_recovery", Detail: err.Error()})
+		if empty.FrontierGatePayload != "" {
+			triggers = append(triggers, TriggerEvent{Kind: "uncovered_frontier_gate", Detail: empty.FrontierGatePayload})
+		}
 	}
 	if parentCtx.Err() != nil {
 		return false, reason, parentCtx.Err()
@@ -181,7 +210,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	var empty *PlanningNoProgressError
 	if errors.As(err, &empty) {
 		state = "stalled"
-		if !empty.Retryable {
+		switch {
+		case empty.TimedOut:
+			// The round ran out of its run budget: that is a timeout, not a
+			// dead end. RecordPlanningRetry stores the row with its next
+			// check, so the engine wakes the task again instead of parking
+			// it in needs_attention with no timer.
+			state = "retrying"
+			nextPtr = nil
+		case !empty.Retryable:
 			state = "needs_attention"
 			nextPtr = nil
 		}
@@ -236,9 +273,13 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		return ts.SavePlanningProgress(ctx, after, "active", "Verified runnable/running work or worker completion", nil)
 	}
 	if w := tools.planningOutcome.get(); w != nil {
-		next, err := ts.ValidatePlanningWait(ctx, w.IDs, w.Reason, time.Now())
+		now := time.Now()
+		next, hasScheduled, err := ts.ValidatePlanningWaitKind(ctx, w.IDs, w.Reason, now)
 		if err == nil {
-			return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+			if hasScheduled {
+				return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+			}
+			return ts.WaitForPerson(ctx, after, w.Reason, now) // AutoAR: the question outlives the checks
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}
@@ -255,7 +296,7 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted), TimedOut: !refused && terminal == harness.ReasonTimeout}
 }
 
 const planningRoundContract = `

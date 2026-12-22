@@ -81,6 +81,9 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// Capture carries the recording proxy CA/token while traffic capture is on,
+	// matching ExecRequest, so a task's MCP browser trusts the MITM CA.
+	Capture *ExecCapture `json:"capture,omitempty"`
 }
 
 type MCPTool struct {
@@ -119,12 +122,12 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
-	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules}
+	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules, Capture: req.Capture}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
 		return
 	}
-	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.Capture = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules, scope.Capture
 	b, ok := rs.backend.(MCPRunner)
 	if !ok {
 		writeRunnerErr(w, 400, "task-scoped stdio MCP requires the Docker backend")

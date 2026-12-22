@@ -70,6 +70,13 @@ func usesRunBrowser(m *db.MCPServer) bool {
 	return isSharedBrowserMCP(m) && !sandboxBlocksStdioMCP(m) && agent.NetworkGuarded()
 }
 
+// runsOwnBrowsers reports whether the server named "browser" is that one. An admin may
+// have entered another under the name.
+func (s *Server) runsOwnBrowsers() bool {
+	list, err := s.m.PG().ListMCP()
+	return err == nil && slices.ContainsFunc(list, func(m *db.MCPServer) bool { return m.Name == browserMCPName && usesRunBrowser(m) })
+}
+
 // browserPlaces holds one token per running browser.
 var browserPlaces = sync.OnceValue(func() chan struct{} {
 	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(envMaxBrowsers)))
@@ -353,8 +360,9 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 			return nil, err
 		}
 	}
-	// It works at the run's home, and what it saves by itself goes where the run can
-	// read it: an answer names the file.
+	// It works in the run's own directory, like its shell: the run gives it files from
+	// there and reads there what it asked to save. What the browser saves by itself
+	// goes to another place that the run can read: an answer names the file.
 	work, files := home, filepath.Join(home, "files")
 	if b.priv.FileGID != 0 {
 		run := b.owner
@@ -362,8 +370,8 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 		if files, err = makeBrowserFiles(b.priv, run); err != nil {
 			return nil, err
 		}
-		if h := runHome(run); h != "" {
-			work = h
+		if d := runWorkDir(agent.RunInfoFrom(b.ctx)); d != "" {
+			work = d
 		}
 	}
 	env, args := jsonStrMap(b.m.Env), jsonStrSlice(b.m.Args)

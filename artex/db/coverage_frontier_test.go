@@ -216,11 +216,13 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/v1/orders",
-		RiskArea: "idor_bola",
-		Actor:    "anon",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#101",
+		Surface:       "https://api.example.test/v1/orders",
+		RiskArea:      "idor_bola",
+		Actor:         "anon",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#101",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -299,11 +301,13 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 	// Close one cell while running; release must leave it verified_clean and
 	// return the rest to untested.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/v1/orders",
-		RiskArea: "injection",
-		IntentID: intentID,
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#202",
+		Surface:       "https://api.example.test/v1/orders",
+		RiskArea:      "injection",
+		IntentID:      intentID,
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#202",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -325,11 +329,13 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 	// 4. Confirmed vulnerability (OutcomeReported) under an actor still promotes
 	// the actor-agnostic cell.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/v1/orders",
-		RiskArea: "idor_bola",
-		Actor:    "charlie",
-		Outcome:  OutcomeReported,
-		Evidence: "finding#9",
+		Surface:       "https://api.example.test/v1/orders",
+		RiskArea:      "idor_bola",
+		Actor:         "charlie",
+		Outcome:       OutcomeReported,
+		Evidence:      "finding#9",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -400,11 +406,13 @@ func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t
 	// Recording a clean generic check with an explicit actor must close the seeded
 	// actor='' cell without leaving it open or inserting an orphan actor='alice' row.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/search",
-		RiskArea: "injection",
-		Actor:    "alice",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#501",
+		Surface:       "https://api.example.test/search",
+		RiskArea:      "injection",
+		Actor:         "alice",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#501",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -422,11 +430,13 @@ func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t
 	// Contrast: on an actor-scoped class (idor_bola), an actor-labeled clean result
 	// must still NEVER close a seeded actor='' cell.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  "https://api.example.test/search",
-		RiskArea: "idor_bola",
-		Actor:    "bob",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#502",
+		Surface:       "https://api.example.test/search",
+		RiskArea:      "idor_bola",
+		Actor:         "bob",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#502",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -540,6 +550,7 @@ func TestFrontierVectorActorDeviceAndLedgerPG(t *testing.T) {
 		Actor:    "app:com.attacker",
 		Outcome:  OutcomeNoIssueFound,
 		Evidence: "fact#1",
+		Proven:   true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -571,6 +582,7 @@ func TestFrontierVectorActorDeviceAndLedgerPG(t *testing.T) {
 		Actor:    "app:com.attacker",
 		Outcome:  OutcomeNoIssueFound,
 		Evidence: "fact#2",
+		Proven:   true,
 	}); err != nil {
 		t.Fatal(err)
 	}

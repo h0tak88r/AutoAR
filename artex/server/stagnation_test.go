@@ -234,3 +234,79 @@ func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	e.WarnTask("7", "Endpoint POST /login repeated the same response structure 25 times (warning tier 25, archived exchange 1700000000-0001).")
+	h := steerHooks{warnFor: func(name string, input []byte) (string, bool) { return e.drainWarnForTool(42, name, input) }}
+
+	// Structured wire compilers, OOB allocation, and write-back tools must NOT be
+	// blocked by a stagnation warning accumulated on Bash/curl.
+	exempt := []struct {
+		name  string
+		input string
+	}{
+		{"RawHTTP", `{"desync_probe":{"carrier":{"url":"http://10.0.0.1/login","method":"POST"}}}`},
+		{"RawHTTP", `{"waf_differential":{"benign_baseline":{"url":"http://10.0.0.1/","method":"GET"},"blocked_probe":{"url":"http://10.0.0.1/admin","method":"GET"}}}`},
+		{"RaceHTTP", `{"requests":[{"url":"http://10.0.0.1/transfer","method":"POST"}]}`},
+		{"oob_probe", `{"label":"ssti"}`},
+		{"record_fact", `{"facts":[{"summary":"negative"}]}`},
+		{"report_finding", `{"vulnclass":"sqli","name":"x","severity":"high","summary":"x"}`},
+		{"traffic_search", `{"host":"10.0.0.1"}`},
+		{"lease_status", `{}`},
+	}
+	for _, tc := range exempt {
+		if blocked, msg, _ := h.PreToolUse(context.Background(), tc.name, []byte(tc.input)); blocked {
+			t.Fatalf("stagnation warning must not block %s (%s), got: %q", tc.name, tc.input, msg)
+		}
+	}
+
+	// Plain RawHTTP with an empty desync_probe placeholder or Bash still receives
+	// the queued warning (it was preserved, not dropped).
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "RawHTTP", []byte(`{"desync_probe":{},"raw_wire":{"url":"http://10.0.0.1/login","raw":"GET / HTTP/1.1\r\n\r\n"}}`)); !blocked || !strings.HasPrefix(msg, "[Stagnation detector] ") {
+		t.Fatalf("expected plain RawHTTP to receive preserved stagnation warning, got blocked=%v msg=%q", blocked, msg)
+	}
+
+	// Target health warnings still block structured wire probes, while allowing
+	// write-back tools so the worker can record the outage.
+	e.WarnTask("7", "[Target health] Target host 10.0.0.1:80 returned 15 consecutive gateway/failure responses.")
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "record_fact", []byte(`{"facts":[{"summary":"target down"}]}`)); blocked {
+		t.Fatalf("target health warning must not block record_fact, got: %q", msg)
+	}
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "RawHTTP", []byte(`{"desync_probe":{"carrier":{"url":"http://10.0.0.1/login"}}}`)); !blocked || !strings.HasPrefix(msg, "[Target health] ") {
+		t.Fatalf("target health warning must still block RawHTTP desync_probe, got blocked=%v msg=%q", blocked, msg)
+	}
+	e.detachWork(42)
+}
+
+func TestSteerWorkDoesNotCancelWritebackAndTargetHealthEvictsStagnation(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	if err := e.SteerWork(42, "pivot to /admin after recording current findings"); err != nil {
+		t.Fatalf("SteerWork: %v", err)
+	}
+	h := steerHooks{
+		drain:   func() (string, bool) { return e.drainSteer(42) },
+		warnFor: func(name string, input []byte) (string, bool) { return e.drainWarnForTool(42, name, input) },
+	}
+	for _, tool := range []string{"report_finding", "record_fact", "update_finding_report", "record_coverage", "insert_assets"} {
+		if blocked, msg, _ := h.PreToolUse(context.Background(), tool, nil); blocked {
+			t.Fatalf("steer_work must not cancel %s, got: %q", tool, msg)
+		}
+	}
+	// The steer message stays queued and is delivered on the very next probe call.
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "Bash", nil); !blocked || !strings.HasPrefix(msg, "[Planner real-time steering] ") {
+		t.Fatalf("expected steer_work on Bash after write-back calls, got blocked=%v msg=%q", blocked, msg)
+	}
+
+	// Fill warnBox to capacity (8) with stagnation warnings, then queue a target-health warning.
+	for i := 0; i < 8; i++ {
+		e.WarnTask("7", fmt.Sprintf("Endpoint GET /a repeated %d times", 25+i))
+	}
+	e.WarnTask("7", "[Target health] Target host 10.0.0.1:80 returned 15 consecutive gateway/failure responses.")
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "RaceHTTP", nil); !blocked || !strings.HasPrefix(msg, "[Target health] ") {
+		t.Fatalf("target-health warning evicted by full stagnation queue: blocked=%v msg=%q", blocked, msg)
+	}
+	e.detachWork(42)
+}

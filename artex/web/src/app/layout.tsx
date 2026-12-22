@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { Metadata } from "next";
 
+import { AppDirectionProvider } from "@/components/app-direction-provider";
 import { AutoarBridge } from "@/components/autoar-bridge";
 import { QueryProvider } from "@/components/query-provider";
 import { Toaster } from "@/components/ui/sonner";
@@ -23,6 +24,8 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
   return (
     <html
       lang="en"
+      dir="ltr"
+      className={fontVars}
       data-theme="light"
       data-content-layout={content_layout}
       data-navbar-style={navbar_style}
@@ -35,17 +38,19 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         {/* Applies theme and layout preferences on load to avoid flicker and unnecessary server rerenders. */}
         <ThemeBootScript />
       </head>
-      <body className={`${fontVars} min-h-screen antialiased`}>
-        <QueryProvider>
-          <TooltipProvider>
-            <PreferencesStoreProvider contentLayout={content_layout} navbarStyle={navbar_style} font={font}>
-              <AutoarBridge />
-              {children}
-              {/* At the bottom right a message covers the buttons that send and pause. */}
-              <Toaster position="top-center" />
-            </PreferencesStoreProvider>
-          </TooltipProvider>
-        </QueryProvider>
+      <body className="min-h-screen antialiased">
+        <AppDirectionProvider>
+          <QueryProvider>
+            <TooltipProvider>
+              <PreferencesStoreProvider contentLayout={content_layout} navbarStyle={navbar_style} font={font}>
+                <AutoarBridge />
+                {children}
+                {/* At the bottom right a message covers the buttons that send and pause. */}
+                <Toaster position="top-center" />
+              </PreferencesStoreProvider>
+            </TooltipProvider>
+          </QueryProvider>
+        </AppDirectionProvider>
       </body>
     </html>
   );

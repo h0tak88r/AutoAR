@@ -231,7 +231,7 @@ function AssetCard({
             {start}–{end} / {total}
           </span>
           {pageCount > 1 ? (
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ms-auto flex items-center gap-2">
               <Button
                 variant="outline"
                 size="icon-sm"
@@ -326,7 +326,7 @@ function AddTaskAssetsSheet({
           />
           <p className="pt-3 text-muted-foreground text-sm">
             {t(
-              "A hunt keeps the scope it started with. To test a host outside it, start a new hunt, or also allow the host on Overview, under Operation constraints and under Hunt-level asset intercept / allow.",
+              "A host outside the hunt's scope is tested once you also allow it on Overview, under Operation constraints. A host the program excludes stays refused.",
             )}
           </p>
         </div>

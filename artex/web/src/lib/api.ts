@@ -9,6 +9,7 @@ import { ApiError, apiFetch, autoarFetch, errorMessage } from "@/lib/api-fetch";
 import { getToken, goToLogin } from "@/lib/auth";
 import { withBasePath } from "@/lib/base-path";
 import type { ChatMention } from "@/lib/chat-mentions";
+import { shouldUseChunkedUpload, type UploadOptions, uploadFilesChunked } from "@/lib/chunked-upload";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
@@ -392,6 +393,8 @@ export type TaskJepaView = {
   surprises: TaskJepaSurprise[];
 };
 
+type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -444,6 +447,13 @@ export const api = {
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/test-accounts?${new URLSearchParams({ program: handle })}`, {
       signal,
     }).then((r) => arr(r.accounts)),
+  // The saved accounts that the hunt does not have yet, and adding one of them to it.
+  savedTaskAccounts: (id: string) =>
+    autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/tasks/${id}/test-accounts`).then((r) => arr(r.accounts)),
+  addSavedTaskAccount: (id: string, account: number) =>
+    autoar(`/hunt/engine/tasks/${id}/test-accounts`, { method: "POST", body: JSON.stringify({ id: account }) }),
+  huntSignups: (signal?: AbortSignal) =>
+    autoar<{ available: boolean }>("/hunt/engine/signups", { signal }).then((r) => r.available),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>
@@ -602,14 +612,21 @@ export const api = {
       id: number;
       state: "paused" | "open" | "deleted" | "";
       deleted?: { intents: number; facts: number; findings: number; activities: number };
-    }>(`/tasks/${taskId}/intents/${intentId}/control`, { action, reason: reason ?? "", mode: mode ?? "soft" }),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/control`, {
+      action,
+      reason: reason ?? "",
+      mode: mode ?? "soft",
+    }),
   sendWorkerMessage: (taskId: string, intentId: string, message: string, requestId: string) =>
     post<{
       id: number;
       state: "running";
       accepted: true;
       request_id: string;
-    }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
+    }>(`/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/messages`, {
+      message,
+      request_id: requestId,
+    }),
   taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
   // Rerun an intent that did not succeed (blocked/exhausted/stopped): set back to open, and a worker re-claims and reruns it from scratch.
   rerunIntent: (taskId: string, intentId: string) =>
@@ -713,8 +730,20 @@ export const api = {
     post<{ ok: boolean; path: string }>(`/workspace/write`, { path, content }),
   workspaceMkdir: (path: string) => post<{ ok: boolean; path: string }>(`/workspace/mkdir`, { path }),
   workspaceDelete: (path: string) => del<{ ok: boolean }>(`/workspace/delete?path=${encodeURIComponent(path)}`),
-  workspaceUpload: async (dir: string, files: File[]) => {
+  workspaceUpload: async (dir: string, files: File[], options?: UploadOptions) => {
+    const totalSize = files.reduce((total, file) => total + file.size, 0);
+    if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
+      throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
+    }
     if (MOCK) return { uploaded: files.length };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ uploaded: number }>(
+        { target: "workspace", path: dir },
+        files,
+        options,
+      );
+      return { uploaded: results.reduce((sum, r) => sum + (r.uploaded ?? 1), 0) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/workspace/upload?path=${encodeURIComponent(dir)}`, {
@@ -1365,7 +1394,7 @@ export const api = {
     post<{ reply: string; mode: string }>(`/chat${tq(task)}`, { message, attachments, seg }),
   chatStatus: (taskId: string) => get<{ running: boolean }>(`/tasks/${taskId}/chat/status`),
   // Option 1, file upload: lands in the session/task working directory uploads/, returning a relative path the agent can Read.
-  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[]) => {
+  chatUpload: async (scope: "task" | "session" | "staging", id: string, files: File[], options?: UploadOptions) => {
     const totalSize = files.reduce((total, file) => total + file.size, 0);
     if (totalSize > MAX_CHAT_UPLOAD_BYTES) {
       throw new Error(t("Files exceed the 512 MiB upload limit (combined size)."));
@@ -1379,6 +1408,14 @@ export const api = {
           abs: `/mock/${f.name}`,
         })),
       };
+    if (shouldUseChunkedUpload(files, options?.threshold)) {
+      const results = await uploadFilesChunked<{ attachment: ChatAttachment }>(
+        { target: "chat", scope, id },
+        files,
+        options,
+      );
+      return { attachments: results.map((r) => r.attachment) };
+    }
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const r = await apiFetch(`/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
@@ -1416,6 +1453,11 @@ export const api = {
     proxy = "",
     context_window_k = 0,
   ) => post("/llm", { provider, model, base_url, proxy, api_key, rate_per_second, rate_per_minute, context_window_k }),
+  testSavedLLMProfile: (profile_id: number) =>
+    post<{ ok: boolean; error?: string; request_timeout_seconds?: number; latency_ms?: number; model?: string }>(
+      "/llm/test",
+      { profile_id },
+    ),
   testLLM: (
     provider: string,
     model: string,
@@ -1432,6 +1474,7 @@ export const api = {
     max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
     affinity?: Pick<LLMProfile, "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode">,
     extra_body?: string, // JSON object merged into OpenAI Responses requests; omitted = use the stored profile's value
+    request_timeout_seconds?: number, // 0 = inherit server limits, -1 = no timeout; omitted = use the stored profile's value
   ) =>
     // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed
     post<{
@@ -1440,6 +1483,7 @@ export const api = {
       latency_ms?: number;
       model?: string;
       reply?: string;
+      request_timeout_seconds?: number;
       policy?: { platform: string; session_header: string; prompt_cache_key: boolean; recover_session: boolean };
     }>("/llm/test", {
       provider,
@@ -1457,6 +1501,7 @@ export const api = {
       max_tokens_field,
       ...affinity,
       extra_body,
+      request_timeout_seconds,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
@@ -1482,6 +1527,7 @@ export const api = {
     streaming?: boolean; // true (default) = streaming | false = non-streaming
     max_tokens?: number; // output cap per reply; 0 = not sent, the server default decides
     max_tokens_field?: string; // ""=max_tokens (default) | "max_completion_tokens" (openai format only)
+    request_timeout_seconds?: number; // 0 = inherit server limits, -1 = no timeout, >0 = seconds
     extra_body?: string; // JSON object merged into top-level OpenAI Responses requests
     session_header_mode?: LLMProfile["session_header_mode"];
     session_recovery_mode?: LLMProfile["session_recovery_mode"];
@@ -1491,9 +1537,10 @@ export const api = {
     custom_headers?: string; // static Bedrock gateway headers; values are write-only
     clear_custom_headers?: boolean;
     retry?: LLMRetryOverride; // this profile's retry override; all zeros = follow the global retry policy
-  }) => post<{ id: number }>("/llm/profiles", p),
+  }) => post<ProfileReload & { id: number; request_timeout_seconds?: number }>("/llm/profiles", p),
   deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
-  activateLLMProfile: (id: string) => post<{ ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
+  activateLLMProfile: (id: string) => post<ProfileReload & { ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
+  reloadActiveLLMProfile: () => post<ProfileReload>("/llm/profiles/reload"),
   // The pool chain's actual order + each profile's breaker state.
   llmPool: () => get<LLMPoolStatus>("/llm/pool"),
   // Clear the breaker so the next call retries this profile immediately; no id = clear all.
@@ -1730,11 +1777,19 @@ export const api = {
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
-  interceptDecide: (id: number, decision: "allowed" | "denied") =>
-    post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
+  interceptDecide: (id: number, decision: "allowed" | "denied", allowEgress = false) =>
+    post<{ ok: boolean; egress_granted?: string[]; egress_error?: string }>(`/intercept/pending/${id}/decide`, {
+      decision,
+      ...(allowEgress ? { allow_egress: true } : {}),
+    }),
   // 200 even on partial failure: each id carries its own ok/error.
-  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied") =>
-    post<import("@/lib/types").InterceptBatchDecideResult>("/intercept/pending/batch-decide", { ids, decision }),
+  // allow_egress writes task scope only for target approvals in this batch.
+  interceptBatchDecide: (ids: number[], decision: "allowed" | "denied", allowEgress = false) =>
+    post<import("@/lib/types").InterceptBatchDecideResult>("/intercept/pending/batch-decide", {
+      ids,
+      decision,
+      ...(allowEgress ? { allow_egress: true } : {}),
+    }),
   // No body: the server derives the rule from the stored request, which stays pending.
   interceptAlwaysAllow: (id: number) =>
     post<{ rule: InterceptRule; created: boolean }>(`/intercept/pending/${id}/always-allow`),

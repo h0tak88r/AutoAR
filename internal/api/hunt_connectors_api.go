@@ -1,11 +1,12 @@
 package api
 
 // Settings ▸ Hunt Connectors: the MCP servers an admin gives the hunts. They are
-// saved as settings; hunt_engine_setup.go hands them to the engine.
+// saved as settings, encrypted; hunt_engine_setup.go hands them to the engine.
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 const (
 	connectorSettingPrefix = "hunt_conn_"
 	huntBadEndpoint        = "the endpoint must be an http:// or https:// address, or stdio: and a command"
+	huntNoConnectorKey     = "The connector was not saved: AutoAR has no key to encrypt it with. Set AUTOAR_HUNT_SECRET, at least 32 characters, in AutoAR's .env, start AutoAR again and save the connector then."
 )
 
 type ConnectorConfig struct {
@@ -47,17 +49,81 @@ func (cc *ConnectorConfig) hideSecrets() {
 	}
 }
 
+// storeConnector encrypts a connector: its token, and the address, which can hold one too.
+// Without AUTOAR_HUNT_SECRET there is no key, and nothing is stored.
+func storeConnector(cc ConnectorConfig) error {
+	keys, err := huntengine.Keys()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(cc)
+	if err != nil {
+		return err
+	}
+	name := connectorSettingPrefix + cc.ID
+	sealed, err := keys.Seal(name, string(raw))
+	if err != nil {
+		return err
+	}
+	return db.SetSetting(name, sealed)
+}
+
+// sealPlainConnectors encrypts the connectors an older AutoAR saved as plain text. One that
+// cannot be written stays as it is, and so does one that is saved or deleted meanwhile.
+func sealPlainConnectors() error {
+	keys, err := huntengine.Keys()
+	if err != nil {
+		return nil // no key yet
+	}
+	all, err := db.GetAllSettings()
+	if err != nil {
+		return err
+	}
+	var failed error
+	for name, plain := range all {
+		if !strings.HasPrefix(name, connectorSettingPrefix) || plain == "" || huntengine.IsSealed(plain) {
+			continue
+		}
+		sealed, err := keys.Seal(name, plain)
+		if err == nil {
+			err = db.ReplaceSetting(name, plain, sealed)
+		}
+		if err != nil {
+			failed = fmt.Errorf("%s is still plain text: %w", name, err)
+		}
+	}
+	return failed
+}
+
+// readConnector is a connector from the setting name. One saved by an older AutoAR is
+// plain text.
+func readConnector(name, saved string) (cc ConnectorConfig, err error) {
+	defer func() { cc.ID = strings.TrimPrefix(name, connectorSettingPrefix) }()
+	if huntengine.IsSealed(saved) {
+		keys, err := huntengine.Keys()
+		if err != nil {
+			return cc, err
+		}
+		if saved, err = keys.Open(name, saved); err != nil {
+			return cc, err
+		}
+	}
+	err = json.Unmarshal([]byte(saved), &cc)
+	return cc, err
+}
+
 // huntFillSavedConnector completes a connector that is saved or tested again without
 // a token: the saved secrets stay, but never go to another address. It returns the
 // saved connector.
 func huntFillSavedConnector(cc *ConnectorConfig) (ConnectorConfig, error) {
-	var old ConnectorConfig
-	saved, err := db.GetSetting(connectorSettingPrefix + cc.ID)
+	name := connectorSettingPrefix + cc.ID
+	saved, err := db.GetSetting(name)
 	if err != nil {
-		return old, err
+		return ConnectorConfig{}, err
 	}
-	if json.Unmarshal([]byte(saved), &old) != nil || old.Endpoint != cc.Endpoint {
-		return old, nil
+	old, err := readConnector(name, saved)
+	if err != nil || old.Endpoint != cc.Endpoint {
+		return old, nil // nothing to keep
 	}
 	if cc.AuthToken == "" {
 		cc.AuthToken = old.AuthToken
@@ -76,14 +142,15 @@ func apiHuntListConnectors(c *gin.Context) {
 	}
 	var out []ConnectorConfig
 	for k, v := range all {
-		if !strings.HasPrefix(k, connectorSettingPrefix) {
+		if !strings.HasPrefix(k, connectorSettingPrefix) || v == "" {
 			continue
 		}
-		var cc ConnectorConfig
-		if json.Unmarshal([]byte(v), &cc) == nil {
-			cc.hideSecrets()
-			out = append(out, cc)
+		cc, err := readConnector(k, v)
+		if err != nil {
+			cc = ConnectorConfig{ID: cc.ID, Kind: "mcp_server", Description: "Edit it and enter its address and token again: " + err.Error()}
 		}
+		cc.hideSecrets()
+		out = append(out, cc)
 	}
 	c.JSON(http.StatusOK, gin.H{"connectors": out, "sensitive_allowed": huntSensitiveAllowed()})
 }
@@ -105,12 +172,15 @@ func apiHuntSaveConnector(c *gin.Context) {
 			return
 		}
 	}
+	if _, err := huntengine.Keys(); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": huntNoConnectorKey})
+		return
+	}
 	if _, err := huntFillSavedConnector(&cc); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	raw, _ := json.Marshal(cc)
-	if err := db.SetSetting(connectorSettingPrefix+cc.ID, string(raw)); err != nil {
+	if err := storeConnector(cc); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

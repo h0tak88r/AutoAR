@@ -82,7 +82,7 @@
  <span>AI Agent</span>
  </div>
 
- <!-- Hunt: the pages of the hunt engine in its own order and groups (pages/hunt-engine.js). -->
+ <!-- Hunt: the pages of the hunt engine in its own order and groups (pages/hunt-engine.js); Test accounts is AutoAR's own. -->
  <div class="nav-group" id="nav-hunt-section">
  <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span>
@@ -103,6 +103,7 @@
  <div class="nav-subitem" data-hunt-path="/function/assets/" data-label="Assets" role="menuitem">Assets</div>
  <div class="nav-subitem" data-hunt-path="/function/sync/" data-label="Asset Sync" role="menuitem">Asset Sync</div>
  <div class="nav-subitem" data-hunt-path="/function/workspace/" data-label="Workspace" role="menuitem">Workspace</div>
+ <div class="nav-subitem" id="nav-test-accounts" data-label="Test accounts" role="menuitem">Test accounts</div>
  </div>
  <div class="nav-group-head nav-subhead" id="hunt-group-evidence" aria-expanded="false"><span>Evidence</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
  <div class="nav-subitems" role="menu" aria-label="Evidence">
@@ -1287,6 +1288,18 @@
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
  </div><!-- /view-coverage -->
 
+ <!-- VIEW: Test accounts (accounts on targets, from people and from hunts) -->
+ <div class="view" id="view-test-accounts">
+ <div class="view-header"><h1 class="view-title">Test accounts</h1></div>
+ <div class="eg-toolbar">
+ <input type="search" id="ta-search" placeholder="Search" aria-label="Search test accounts" autocomplete="off" spellcheck="false">
+ <button type="button" class="tri-chip" id="ta-program" data-ta="all" hidden></button>
+ <span class="eg-spacer"></span>
+ <button type="button" class="btn btn-primary btn-sm" id="ta-add" data-ta="add" hidden>Add account</button>
+ </div>
+ <div id="ta-list"><div class="empty-state"><div class="empty-title"><span class="t-shimmer" data-text="Loading…">Loading…</span></div></div></div>
+ </div><!-- /view-test-accounts -->
+
  <div class="view" id="view-blind-xss">
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
  </div><!-- /view-blind-xss -->
@@ -1482,6 +1495,7 @@
 <script defer src="/ui/pages/money.js"></script>
 <script defer src="/ui/pages/tasks.js"></script>
 <script defer src="/ui/pages/coverage.js"></script>
+<script defer src="/ui/pages/hunt-accounts.js"></script>
 <script defer src="/ui/pages/blind-xss.js"></script>
 <script defer src="/ui/pages/announcements.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>

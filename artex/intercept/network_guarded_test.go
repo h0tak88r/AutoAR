@@ -48,6 +48,33 @@ func TestScopeGuardReplacesTheTextCheck(t *testing.T) {
 	}
 }
 
+// What a call types or runs in the open page of a browser behind the guard names hosts
+// as data, for example in a payload: nobody is asked. A call that opens an address is.
+func TestScopeGuardReplacesTheTextCheckInAPage(t *testing.T) {
+	g := newGate(t)
+	guarded := true
+	g.ic.SetNetworkGuarded(func() bool { return true })
+	g.ic.SetBrowserGuarded(func() bool { return guarded })
+	g.ic.SetRequestsWatched(func() bool { return true })
+	const js = `{"tool_name":"mcp__browser__browser_evaluate","params":{"function":"() => fetch('/api', {method:'POST', body:'<a href=https://made-up.invalid/>'})"}}`
+	g.passes("a name in a script", g.check("ExecuteExtraTool", js))
+	g.passes("a name typed into a form", g.check("mcp__browser__browser_type", `{"target":"e5","text":"https://made-up.invalid/"}`))
+	for name, v := range map[string]verdict{
+		"opening it":          g.check("ExecuteExtraTool", `{"tool_name":"mcp__browser__browser_navigate","params":{"url":"https://made-up.invalid/"}}`),
+		"opening it in a tab": g.check("mcp__browser__browser_tabs", `{"action":"new","url":"https://made-up.invalid/"}`),
+		"arguments as text":   g.check("ExecuteExtraTool", `{"tool_name":"mcp__browser__browser_type","params":"{\"text\":\"https://made-up.invalid/\"}"}`),
+		"another browser":     g.check("mcp__playwright__browser_type", `{"text":"https://made-up.invalid/"}`),
+	} {
+		if len(v.reqs) != 1 {
+			t.Errorf("%s: %+v, want one request to a person", name, v)
+		}
+	}
+	guarded = false
+	if v := g.check("ExecuteExtraTool", js); len(v.reqs) != 1 {
+		t.Errorf("a browser outside the guard: %+v", v)
+	}
+}
+
 // A callback address typed into a page is a value, not a host the call talks to. It
 // must not ask a person to open AutoAR to the hunt.
 func TestCallbackAddressIsNoTarget(t *testing.T) {

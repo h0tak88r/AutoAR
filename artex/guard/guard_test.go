@@ -422,3 +422,32 @@ func TestActionRankOrdersDenyAskAllow(t *testing.T) {
 }
 
 var _ = hook.PreToolUse
+
+// The audit command of a call is what it types or runs: every input field of
+// shell_send that reaches the session, and the command of Monitor.
+func TestPreToolUseAuditCommandCoversTypedInput(t *testing.T) {
+	for _, c := range []struct {
+		name, tool, input, want string
+	}{
+		{"bash", "Bash", `{"command":"id"}`, "id"},
+		{"shell_open", "shell_open", `{"command":"bash"}`, "bash"},
+		{"monitor", "Monitor", `{"command":"tail -f /var/log/app.log","description":"app log"}`, "tail -f /var/log/app.log"},
+		{"text", "shell_send", `{"session_id":"s","text":"whoami","submit":true}`, "whoami"},
+		{"paste only", "shell_send", `{"session_id":"s","paste":"rm -rf /srv/app"}`, "rm -rf /srv/app"},
+		{"text and paste", "shell_send", `{"session_id":"s","text":"y","paste":"rm -rf /srv/app"}`, "y\nrm -rf /srv/app"},
+		{"hex only", "shell_send", `{"session_id":"s","hex":["0x69","0x64","0x0a"]}`, "id\n"},
+		{"text, hex and paste", "shell_send", `{"session_id":"s","text":"a","hex":["0x62"],"paste":"c"}`, "a\nb\nc"},
+		{"keys only", "shell_send", `{"session_id":"s","keys":["ctrl+c"]}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := New()
+			if block, _, _ := g.Hooks().PreToolUse(context.Background(), c.tool, []byte(c.input)); block {
+				t.Fatal("unexpected block")
+			}
+			audit := g.Audit()
+			if len(audit) != 1 || audit[0].Command != c.want {
+				t.Fatalf("audit=%+v, want one row with command %q", audit, c.want)
+			}
+		})
+	}
+}

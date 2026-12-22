@@ -51,7 +51,7 @@ import type {
   InterceptReviewInput,
   InterceptRisk,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 import { approvalRecordsReducer, initialApprovalRecordsState } from "./_state/approval-records.reducer";
 
@@ -77,6 +77,7 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
     href = `/chat?${query}`;
   } else if (row.task_id) {
     query.set("id", row.task_id);
+    query.set("tab", "sessions"); // or "Cancel locate" ends on the graph, the page's first tab
     href = `/function/tasks/detail?${query}`;
   }
   return href ? (
@@ -191,12 +192,8 @@ function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; show
 
 function CodeBlock({ label, text, truncated = false }: { label: string; text: string; truncated?: boolean }) {
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success(t("Copied"));
-    } catch {
-      toast.error(t("Copy failed; select the content manually to copy"));
-    }
+    if (await copyText(text)) toast.success(t("Copied"));
+    else toast.error(t("Copy failed; select the content manually to copy"));
   }
   return (
     <section className="flex min-w-0 flex-col gap-2" aria-label={label}>
@@ -364,20 +361,99 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
   );
 }
 
-type Decide = (id: number, decision: "allowed" | "denied") => Promise<void>;
+type Decide = (id: number, decision: "allowed" | "denied", allowEgress?: boolean) => Promise<void>;
 
-function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; busy: boolean; decide: Decide }) {
-  if (row.status !== "pending") return null;
+export function egressGrantLines(targets: { host: string; resolved_ips?: string[] | null }[] | undefined): string[] {
+  if (!targets?.length) return [];
+  return targets.map((target) => {
+    const addresses = (target.resolved_ips ?? []).map((ip) => ip.trim()).filter(Boolean);
+    if (!addresses.length) return t("{host}: no address was shown", { host: target.host });
+    return t("{host}: {addresses}", { host: target.host, addresses: addresses.join(", ") });
+  });
+}
+
+// Behind the scope guard only the host is written: it follows the name itself
+// (server/target_egress_grant.go).
+export function EgressOptIn({
+  checked,
+  disabled,
+  onCheckedChange,
+  lines,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onCheckedChange: (value: boolean) => void;
+  lines: string[];
+}) {
+  const id = React.useId();
+  const noteID = React.useId();
   return (
-    <div className="flex flex-wrap gap-2">
-      <Button size="sm" disabled={busy} onClick={() => void decide(row.id, "allowed")}>
-        <CheckIcon data-icon="inline-start" />
-        {t("Allow")}
-      </Button>
-      <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row.id, "denied")}>
-        <XIcon data-icon="inline-start" />
-        {t("Deny")}
-      </Button>
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <div className="flex items-start gap-2">
+        <Checkbox
+          id={id}
+          aria-describedby={noteID}
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={(value) => onCheckedChange(value === true)}
+        />
+        <label htmlFor={id}>{t("Also allow this target for the hunt's egress")}</label>
+      </div>
+      {lines.map((line, index) => (
+        <p key={`${index}-${line}`} className="ps-6">
+          {line}
+        </p>
+      ))}
+      <p id={noteID} className="ps-6">
+        {t(
+          "Checking this writes the exact host. The row stays until you withdraw it. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port.",
+        )}
+      </p>
+    </div>
+  );
+}
+
+function DecisionActions({
+  row,
+  busy,
+  decide,
+  allowEgress: allowEgressProp,
+  onAllowEgressChange,
+  grantTargets,
+}: {
+  row: InterceptApprovalRow;
+  busy: boolean;
+  decide: Decide;
+  allowEgress?: boolean;
+  onAllowEgressChange?: (value: boolean) => void;
+  grantTargets?: { host: string; resolved_ips?: string[] | null }[];
+}) {
+  const [ownEgress, setOwnEgress] = React.useState(false);
+  const allowEgress = onAllowEgressChange ? allowEgressProp === true : ownEgress;
+  const setAllowEgress = onAllowEgressChange ?? setOwnEgress;
+  if (row.status !== "pending") return null;
+  const canGrantEgress = row.decision_source === "target" && Boolean(row.task_id);
+  const grantLines = egressGrantLines(grantTargets);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={busy} onClick={() => void decide(row.id, "allowed", allowEgress)}>
+          <CheckIcon data-icon="inline-start" />
+          {t("Allow")}
+        </Button>
+        <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row.id, "denied")}>
+          <XIcon data-icon="inline-start" />
+          {t("Deny")}
+        </Button>
+      </div>
+      {canGrantEgress ? (
+        <EgressOptIn
+          checked={allowEgress}
+          disabled={busy}
+          onCheckedChange={setAllowEgress}
+          lines={grantLines.length ? grantLines : row.reason ? [row.reason] : []}
+        />
+      ) : null}
     </div>
   );
 }
@@ -423,6 +499,8 @@ export function ApprovalDetail({
   readOnly = false,
   defaultExpanded = false,
   onResolved,
+  allowEgress,
+  onAllowEgressChange,
 }: {
   row: InterceptApprovalRow;
   busy: boolean;
@@ -431,6 +509,8 @@ export function ApprovalDetail({
   readOnly?: boolean;
   defaultExpanded?: boolean;
   onResolved?: (status: "allowed" | "denied" | "timeout") => void;
+  allowEgress?: boolean;
+  onAllowEgressChange?: (value: boolean) => void;
 }) {
   // The rule it creates applies to every task, so only an admin may add it.
   const admin = isAdmin(useCurrentUser().role);
@@ -499,7 +579,7 @@ export function ApprovalDetail({
             {t("Execution result:")} <span className="text-foreground">{detail ? execution : t("Loading…")}</span>
           </p>
         </div>
-        <div className="flex min-w-0 flex-col gap-4 lg:border-l lg:pl-5">
+        <div className="flex min-w-0 flex-col gap-4 lg:border-s lg:ps-5">
           <h3 className="font-medium text-muted-foreground text-xs">
             {current.status === "pending" ? t("Review status") : t("Approval decision")}
           </h3>
@@ -536,7 +616,7 @@ export function ApprovalDetail({
                     <span className="text-muted-foreground">{row.risk.score}/100</span>
                   </span>
                   {row.risk.reasons.length ? (
-                    <ul className="list-disc pl-4">
+                    <ul className="list-disc ps-4">
                       {row.risk.reasons.map((reason) => (
                         <li key={reason}>{reason}</li>
                       ))}
@@ -558,7 +638,18 @@ export function ApprovalDetail({
               </>
             ) : null}
           </dl>
-          {!readOnly ? <DecisionActions row={current} busy={busy} decide={decide} /> : null}
+          {!readOnly ? (
+            <DecisionActions
+              row={current}
+              busy={busy}
+              decide={decide}
+              allowEgress={allowEgress}
+              onAllowEgressChange={onAllowEgressChange}
+              grantTargets={
+                (audit as { targets?: { host: string; resolved_ips?: string[] | null }[] } | null | undefined)?.targets
+              }
+            />
+          ) : null}
           {admin && !readOnly && current.status === "pending" && row.tool_name === "Bash" ? (
             <AlwaysAllowAction id={row.id} prefix={detail?.always_allow_prefix} />
           ) : null}
@@ -907,6 +998,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const request = React.useRef(0);
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
+  const [allowEgress, setAllowEgress] = React.useState(false);
   const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by);
 
   // A task can stay mounted while the user switches between task details.
@@ -970,12 +1062,12 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     dispatch({ type: "filterChanged", filter: next });
   };
 
-  const decide: Decide = async (id, decision) => {
+  const decide: Decide = async (id, decision, allowEgress) => {
     if (decisionLock.current) return;
     decisionLock.current = true;
     dispatch({ type: "request/started", key: "decide" });
     try {
-      await api.interceptDecide(id, decision);
+      await api.interceptDecide(id, decision, allowEgress);
       // Invalidate a list request started before this decision.
       request.current++;
       // Optimistically drop the decided item from the independent pending queue
@@ -1034,9 +1126,15 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     try {
       for (let start = 0; start < ids.length; start += batchDecideMax) {
         try {
-          const res = await api.interceptBatchDecide(ids.slice(start, start + batchDecideMax), decision);
+          const res = await api.interceptBatchDecide(
+            ids.slice(start, start + batchDecideMax),
+            decision,
+            decision === "allowed" && allowEgress,
+          );
           decided += res.decided;
-          for (const r of res.results) if (!r.ok) failed.push({ id: r.id, error: r.error || t("Not decided") });
+          for (const r of res.results) {
+            if (!r.ok) failed.push({ id: r.id, error: r.error || t("Not decided") });
+          }
         } catch (e) {
           const error = t("Not sent: {error}", { error: (e as Error).message || t("request failed") });
           for (const id of ids.slice(start)) failed.push({ id, error });
@@ -1065,6 +1163,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       decisionLock.current = false;
       dispatch({ type: "request/finished", key: "decide" });
       dispatch({ type: "batchChanged", patch: { decision: null } });
+      setAllowEgress(false);
       await latestLoad.current(true);
     }
   };
@@ -1187,7 +1286,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         <Alert variant="destructive">
           <AlertDescription>
             <p>{t("{count} selected request(s) were not decided and stay pending:", { count: batchErrors.length })}</p>
-            <ul className="list-disc pl-4">
+            <ul className="list-disc ps-4">
               {batchErrors.map((f) => (
                 <li key={f.id}>
                   #{f.id}: {f.error}
@@ -1239,7 +1338,10 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       <AlertDialog
         open={batchDecision != null}
         onOpenChange={(open) => {
-          if (!open && !deciding) dispatch({ type: "batchChanged", patch: { decision: null } });
+          if (!open && !deciding) {
+            dispatch({ type: "batchChanged", patch: { decision: null } });
+            setAllowEgress(false);
+          }
         }}
       >
         <AlertDialogContent>
@@ -1256,6 +1358,17 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
               {t("Each request is decided on its own; one that cannot be decided stays pending and is listed.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {batchDecision === "allowed" &&
+          selectedRows.some((row) => row.decision_source === "target" && row.task_id) ? (
+            <EgressOptIn
+              checked={allowEgress}
+              disabled={deciding}
+              onCheckedChange={setAllowEgress}
+              lines={selectedRows
+                .filter((row) => row.decision_source === "target" && row.task_id && row.reason)
+                .map((row) => row.reason)}
+            />
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deciding}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction

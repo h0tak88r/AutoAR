@@ -28,7 +28,7 @@ This is an optional service, and it is off by default. Without it ARTEX runs exa
 
 An invalid value is a startup error.
 
-**Start with `shadow` and `ARTEX_JEPA_RECORD=true`.** This is the recommended first mode, and what the Compose overlay and the Helm chart set by default: the panel records the archive a model is trained on, compares every prediction with what happened, and nothing acts on the result. Switch to `active` only once a model is trained and the calibration of a few tasks reads well (see [Status](#status)).
+**Start with `shadow` and `ARTEX_JEPA_RECORD=true`.** This is the recommended first mode: the panel records the archive a model is trained on, compares every prediction with what happened, and nothing acts on the result. The Helm chart keeps recording by default when the sidecar is enabled; with Compose, set `ARTEX_JEPA_RECORD=true` explicitly because the overlay now defaults recording to `false`. Switch to `active` only once a model is trained and the calibration of a few tasks reads well (see [Status](#status)).
 
 `active` changes nothing while the model is untrained. As long as the service answers "untrained" (no checkpoint, or one it could not load), the panel raises no hint and holds no call, in `active` exactly as in `shadow`: it only counts the exchanges it saw.
 
@@ -67,7 +67,7 @@ Use the tag of the panel image (`ARTEX_IMAGE_TAG`): the two come from the same c
 
 The overlay starts the `jepa` service on a dedicated `jepa-internal` network marked `internal: true`, which the panel also joins. Its bridge is isolated like the bridge of a task ([SANDBOX.md](SANDBOX.md)): the IPv4 and IPv6 gateway modes are `isolated` and the bridge gets no IPv4 address, so on that network the service reaches the panel and nothing else, the Docker host included. Like the task bridges, this needs Docker Engine 28 or later. The service publishes no host port and is attached to no other network. It runs as uid 10002 with `read_only: true`, a bounded `tmpfs` for `/tmp`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 2g` and `cpus: 1.0`, and mounts the checkpoint volume `jepa-model` read-only at `/data/jepa`.
 
-The overlay sets the panel's `ARTEX_JEPA_URL=http://jepa:8790`, passes `ARTEX_JEPA_TOKEN` (Compose stops with an error when it is unset), and defaults `ARTEX_JEPA_MODE` to `shadow` and `ARTEX_JEPA_RECORD` to `true`. A value in `.env` wins. Keep these two defaults for the first tasks (see [Modes](#modes)).
+The overlay sets the panel's `ARTEX_JEPA_URL=http://jepa:8790`, passes `ARTEX_JEPA_TOKEN` (Compose stops with an error when it is unset), and defaults `ARTEX_JEPA_MODE` to `shadow` and `ARTEX_JEPA_RECORD` to `false`. A value in `.env` wins. Set `ARTEX_JEPA_RECORD=true` explicitly to keep the archive for the first tasks (see [Modes](#modes)).
 
 ## Configuration
 
@@ -78,7 +78,7 @@ The overlay sets the panel's `ARTEX_JEPA_URL=http://jepa:8790`, passes `ARTEX_JE
 | `ARTEX_JEPA_MODE` | `off` (default), `shadow` or `active` (see [Modes](#modes)). Any other value is a startup error. |
 | `ARTEX_JEPA_URL` | `http://host:port`, `https://host:port` or `unix:///absolute/path/to/socket`. No credentials, path or query. Required when the mode is not `off`. |
 | `ARTEX_JEPA_TOKEN` | The shared secret. Required when the mode is not `off`. A value that holds `$(` or `${` is a startup error: it is a command or a variable that nothing expanded. Removed from the environment of every child process, never logged or returned by the API. |
-| `ARTEX_JEPA_RECORD` | `true` or `false` (default `false`). Keep the archive of transitions the trainer reads. Works in every mode, `off` included. |
+| `ARTEX_JEPA_RECORD` | `true` or `false` (default `false`). Keep the archive of transitions the trainer reads. Works in every mode; with `ARTEX_JEPA_MODE=off` it records only when set explicitly to `true`. |
 | `ARTEX_JEPA_TIMEOUT` | Deadline of one call, a Go duration from `1ms` to `1s` (default `200ms`). |
 | `ARTEX_JEPA_TAU_SURPRISE` | Surprise from which a signal counts (default `1`). |
 | `ARTEX_JEPA_TAU_UNCERTAIN` | Highest uncertainty at which a surprise still counts (default `0.5`). |
@@ -99,7 +99,7 @@ The service runs as `python -m jepa_service.serve` and listens on TCP port 8790.
 
 ## Collecting data and training
 
-**Record.** With `ARTEX_JEPA_RECORD=true` the panel appends one line per recorded exchange of a task to `<data dir>/jepa/transitions-YYYYMMDD.jsonl` (`./data/jepa/` with Compose). The directory has mode 0700 and the files 0600. When a shard reaches 256 MiB the writer rotates to `transitions-YYYYMMDD-1.jsonl`, then `-2`, and so on, without truncating or deleting earlier shards. On Linux and macOS the directory and every file the panel appends to must also belong to the uid the panel runs as, and such a file must have a single name: a hard link would send the same lines to a file elsewhere. A bounded queue writes them: under pressure it drops lines and counts them rather than slow the proxy down. This archive is what the trainer reads, and recording is how training data is collected before any model exists: it works in every mode, `off` included. To record without calling the service, keep the overlay and set `ARTEX_JEPA_MODE=off` in `.env`.
+**Record.** With `ARTEX_JEPA_RECORD=true` the panel appends one line per recorded exchange of a task to `<data dir>/jepa/transitions-YYYYMMDD.jsonl` (`./data/jepa/` with Compose). The directory has mode 0700 and the files 0600. When a shard reaches 256 MiB the writer rotates to `transitions-YYYYMMDD-1.jsonl`, then `-2`, and so on, without truncating or deleting earlier shards. On Linux and macOS the directory and every file the panel appends to must also belong to the uid the panel runs as, and such a file must have a single name: a hard link would send the same lines to a file elsewhere. A bounded queue writes them: under pressure it drops lines and counts them rather than slow the proxy down. This archive is what the trainer reads, and recording is how training data is collected before any model exists: it works in every mode, `off` included. To record without calling the service, keep the overlay and set `ARTEX_JEPA_MODE=off` and `ARTEX_JEPA_RECORD=true` in `.env`; with the mode off, recording stays off unless that explicit opt-in is set.
 
 Traffic capture must be on, otherwise there is nothing to record (see [Limits](#limits)). A line holds the shapes the model is trained on, plus the host name and the task id, which the trainer uses to balance hosts and to tell cells apart. It holds no URL path, header value, cookie or body, but it does say which hosts a task talked to: treat the directory as engagement data. The workspace file manager does not list it. If the panel cannot create the directory or narrow it to 0700, or finds it owned by another uid, as on a restored or reused volume, it leaves it as it is, logs the reason, starts anyway and records nothing. A file of the day that another uid owns, or that has a second name, is not appended to: its lines are dropped and counted (`transitions_dropped` in the status) until the file is put right.
 

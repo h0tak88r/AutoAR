@@ -204,6 +204,13 @@ func digestInput(input []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+// digestBytes hashes the exact bytes without JSON canonicalisation, for
+// composite digests whose concatenated parts are not themselves one JSON value.
+func digestBytes(input []byte) string {
+	h := sha256.Sum256(input)
+	return hex.EncodeToString(h[:])
+}
+
 func bounded(s string, limit int) (string, bool) {
 	if len(s) <= limit {
 		return s, false

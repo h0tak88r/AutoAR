@@ -365,7 +365,7 @@ func TestResumeAfterARestartWaitsForTheGoals(t *testing.T) {
 }
 
 // A task the queue starts is running like one that never waited: the
-// brainstormer works on running tasks only.
+// brainstormer leaves out a created one.
 func TestQueuedTaskStartsAsRunning(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {

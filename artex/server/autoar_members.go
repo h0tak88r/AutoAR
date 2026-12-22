@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"unicode"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
@@ -82,6 +85,78 @@ func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// credentialFor is a test account as the caller may read it. masked hides the passwords and
+// tokens it knows; a note that speaks of another one is left out whole, and so are a link
+// that signs in by itself in the place of the domain and a key in that of the login, as on
+// AutoAR's own page (internal/api/hunt_accounts_api.go: keep noteNamesSecret, keyAsLogin and
+// what they use alike).
+func credentialFor(r *http.Request, c db.TaskCredential) db.TaskCredential {
+	if !isMember(r) {
+		return c
+	}
+	if noteNamesSecret(c.Note) {
+		c.Note = secretMask
+	}
+	if at := accountDomain.FindStringSubmatch(c.Domain); at[2] != "" || strings.ContainsAny(at[4], "?#%;") || pathNamesSecret(at[4]) {
+		c.Domain = at[1] + at[3] + "/" + secretMask
+	}
+	for _, w := range (db.TaskCredential{Note: c.Username}).Secrets() {
+		if hasRun(keyAsLogin, w, 16) {
+			c.Username = strings.ReplaceAll(c.Username, w, secretMask)
+		}
+	}
+	return c
+}
+
+// accountDomain parts what an agent saved as the domain: scheme, who signs in, host, the rest.
+var accountDomain = regexp.MustCompile(`(?s)^(\w+://)?([^/?#]*@)?([^/?#]*)(.*)$`)
+
+// keyAsLogin is a key that somebody saved as the login. Letters and digits take turns in it
+// more often than in a name with a number.
+var keyAsLogin = regexp.MustCompile(`[A-Za-z0-9]*[A-Za-z][0-9]+[A-Za-z]+[0-9][A-Za-z0-9]*`)
+
+func hasRun(run *regexp.Regexp, s string, least int) bool {
+	return slices.ContainsFunc(run.FindAllString(s, -1), func(s string) bool { return len(s) >= least })
+}
+
+// secretWord is a word a password, a token or a code stands next to.
+var secretWord = regexp.MustCompile(`(?i)passw|passphrase|passcode|(?:^|[^a-z])(?:pass|pwd?|psw|pin|otp|totp|[2m]fa|jwt|sid|keys?|codes?|cookies?|session|secrets?|tokens?|bearer|credentials?|recovery|seed)(?:[^a-z]|$)` +
+	`|باس|كلم[ةه] (?:ال)?(?:سر|مرور)|السري|رمز|توكن|كود`)
+
+// noteNamesSecret reports whether a note speaks of a secret, or has a word that looks like a
+// password, or a link that can sign in by itself.
+func noteNamesSecret(note string) bool {
+	return secretWord.MatchString(note) || slices.ContainsFunc(strings.Fields(note), func(w string) bool {
+		_, link, isLink := strings.Cut(w, "://")
+		if !isLink {
+			link = w
+		}
+		if _, path, _ := strings.Cut(link, "/"); pathNamesSecret(path) {
+			return true
+		}
+		if isLink {
+			return strings.ContainsAny(w, "?#@%")
+		}
+		return passwordLike(w) && !(strings.Contains(w, "@") && strings.Contains(w, "."))
+	})
+}
+
+// passwordLike reports capital and small letters with a digit, or a digit with one of !#$%^&*.
+func passwordLike(w string) bool {
+	return len(w) >= 6 && strings.ContainsFunc(w, unicode.IsDigit) &&
+		(strings.ContainsFunc(w, unicode.IsUpper) && strings.ContainsFunc(w, unicode.IsLower) || strings.ContainsAny(w, "!#$%^&*"))
+}
+
+// pathCode is where letters and digits take turns, as in 9f8a7b6c and not in order17.
+var pathCode = regexp.MustCompile(`[A-Za-z0-9]*(?:[A-Za-z][0-9]+[A-Za-z]|[0-9][A-Za-z]+[0-9])[A-Za-z0-9]*`)
+
+// pathNamesSecret reports whether what follows the host of an address may hold a token.
+func pathNamesSecret(path string) bool {
+	return strings.Contains(path, "=") || slices.ContainsFunc(strings.Split(path, "/"), func(part string) bool {
+		return passwordLike(part) || hasRun(pathCode, part, 8) || len((db.TaskCredential{Note: part}).Secrets()) > 0
+	})
 }
 
 // privateAddress is the refusal of publicDial.

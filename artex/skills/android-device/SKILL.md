@@ -161,8 +161,10 @@ adb shell getprop ro.product.cpu.abilist
 ## 3. Evidence that closes each seeded cell
 
 Reuse the seeded `surface`, `risk_area`, `vector` and `actor` verbatim in
-`record_coverage`. `no_issue_found` needs `evidence` (the fact id of the test);
-`ruled_out` and `not_applicable` need `reason`; a finding uses `reported`.
+`record_coverage`. Every result needs `evidence` that something recorded shows:
+`fact <id>` of an observed fact that names the surface and quotes the tool
+output, or the traffic id of an exchange. `ruled_out` and `not_applicable` also
+need `reason`; a finding uses `reported`. Without it the cell stays open.
 
 | Seeded cell (risk_area, vector) | Test that closes it | Section |
 |---|---|---|

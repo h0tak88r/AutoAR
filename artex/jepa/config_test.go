@@ -24,6 +24,21 @@ func TestFromEnvDefaultsToOff(t *testing.T) {
 	}
 }
 
+func TestFromEnvOffRecordingRequiresExplicitOptIn(t *testing.T) {
+	setEnv(t, map[string]string{"ARTEX_JEPA_MODE": ModeOff})
+	if c, err := FromEnv(); err != nil || c.Record || c.Enabled() {
+		t.Fatalf("mode=off without ARTEX_JEPA_RECORD: %+v, %v; want recording off", c, err)
+	}
+	setEnv(t, map[string]string{"ARTEX_JEPA_MODE": ModeOff, "ARTEX_JEPA_RECORD": "false"})
+	if c, err := FromEnv(); err != nil || c.Record || c.Enabled() {
+		t.Fatalf("mode=off with record=false: %+v, %v; want recording off", c, err)
+	}
+	setEnv(t, map[string]string{"ARTEX_JEPA_MODE": ModeOff, "ARTEX_JEPA_RECORD": "true"})
+	if c, err := FromEnv(); err != nil || !c.Record || !c.Enabled() {
+		t.Fatalf("mode=off with explicit record=true: %+v, %v; want recording on", c, err)
+	}
+}
+
 func TestFromEnvReadsEveryVariable(t *testing.T) {
 	setEnv(t, map[string]string{
 		"ARTEX_JEPA_MODE": " Active ", "ARTEX_JEPA_URL": "http://jepa:8790", "ARTEX_JEPA_TOKEN": testToken,

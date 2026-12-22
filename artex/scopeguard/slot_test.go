@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -32,6 +33,7 @@ type world struct {
 	seen    []string // Host and path of every request that arrived
 	secrets string   // cookies and credentials that arrived
 	listen  map[string]string
+	silent  string // an address that does not answer at all
 	paced   int
 	refuse  bool // no more turns
 }
@@ -46,7 +48,11 @@ func (w *world) dial(ctx context.Context, network, addr string) (net.Conn, error
 	w.mu.Lock()
 	w.dialed = append(w.dialed, addr)
 	to, ok := w.listen[addr]
+	silent := addr == w.silent
 	w.mu.Unlock()
+	if silent {
+		return nil, context.DeadlineExceeded
+	}
 	if !ok {
 		return nil, errors.New("connection refused")
 	}
@@ -136,11 +142,10 @@ func newSlot(t *testing.T, record bool) (*slot, *world) {
 	g := &Guard{cfg: Config{ProxyAddr: proxy}, slots: map[Owner]*slot{}}
 	g.SetHooks(Hooks{
 		Policy: func(Owner) (*sandbox.EgressPolicy, error) {
-			p, err := sandbox.NewEgressPolicy("7", []string{"wild.test"}, nil, nil)
+			p, err := sandbox.NewEgressPolicy("7", []string{"wild.test", "=shop.test"}, nil, nil)
 			if err != nil {
 				return nil, err
 			}
-			p.ExactDomains = map[string]bool{"shop.test": true}
 			p.Never = Never()
 			p.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
 				if ip := names[host]; ip != "" {
@@ -312,7 +317,7 @@ func TestScopeOfEveryConnection(t *testing.T) {
 }
 
 func TestOtherProtocols(t *testing.T) {
-	s, _ := newSlot(t, true)
+	s, w := newSlot(t, true)
 	read := func(c net.Conn) string { b, err := io.ReadAll(c); return fmt.Sprint(string(b), err) }
 	if got := read(connect(t, s, "203.0.113.10:22")); strings.Contains(got, "SSH") {
 		t.Errorf("an address nobody resolved was reached: %q", got)
@@ -339,6 +344,31 @@ func TestOtherProtocols(t *testing.T) {
 	}
 	if code, _ := socks("outside.test", 22); code != 2 {
 		t.Errorf("SOCKS to another host: %d", code)
+	}
+	// A port scan takes 5 for proof of a closed port.
+	w.silent = "203.0.113.10:24"
+	if code, _ := socks("shop.test", 24); code != 6 {
+		t.Errorf("SOCKS to a port that does not answer: %d", code)
+	}
+	if code, _ := socks("gone.wild.test", 22); code != 4 {
+		t.Errorf("SOCKS to a name without an address: %d", code)
+	}
+}
+
+// A scope that lists whole networks opens private addresses, but no metadata service.
+func TestNoScopeOpensMetadata(t *testing.T) {
+	p, err := sandbox.NewEgressPolicy("7", nil, []string{"0.0.0.0/0", "::/0"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Never = Never()
+	if err := p.CheckName(t.Context(), "10.0.0.5", 80); err != nil {
+		t.Errorf("a private address of the scope: %v", err)
+	}
+	for _, a := range append(managementnet.MetadataEndpoints(), netip.MustParseAddr("2002:a9fe:a9fe::1")) {
+		if p.CheckName(t.Context(), a.String(), 80) == nil {
+			t.Errorf("%s is open", a)
+		}
 	}
 }
 

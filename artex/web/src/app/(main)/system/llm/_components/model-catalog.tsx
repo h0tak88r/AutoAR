@@ -45,7 +45,7 @@ export function ModelCatalog({ onPick }: { onPick: (preset: ModelPreset) => void
                   <div className="font-medium">
                     {preset.name}
                     {preset.deprecated && (
-                      <span className="ml-1 text-muted-foreground text-xs">({t("Deprecated")})</span>
+                      <span className="ms-1 text-muted-foreground text-xs">({t("Deprecated")})</span>
                     )}
                   </div>
                   <div className="truncate font-mono text-muted-foreground text-xs">{preset.id}</div>

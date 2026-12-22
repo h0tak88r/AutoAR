@@ -168,9 +168,11 @@ jobs:
       - name: Free runner disk
         if: runner.environment == 'github-hosted'
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghc || true
-          sudo docker image prune -af >/dev/null 2>&1 || true
           df -h /
+          # Most runners have the room, and this takes a minute and a half.
+          [ "$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)" -ge 40 ] \
+            || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghc
+          sudo docker image prune -af >/dev/null 2>&1 || true
 
       # On the VPS runner the daemon's own builder keeps the layer cache (the
       # deploy script prunes it); a docker-container builder there would grow a
@@ -261,9 +263,11 @@ jobs:
       - name: Free runner disk
         if: runner.environment == 'github-hosted'
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghc || true
-          sudo docker image prune -af >/dev/null 2>&1 || true
           df -h /
+          # Most runners have the room, and this takes a minute and a half.
+          [ "$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)" -ge 40 ] \
+            || sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghc
+          sudo docker image prune -af >/dev/null 2>&1 || true
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

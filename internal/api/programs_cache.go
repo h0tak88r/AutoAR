@@ -55,8 +55,11 @@ type programsCachePayload struct {
 	// HasSASource is whether bugbounty.sa has a Notion source configured. It
 	// is not a token: the platform has no API, so "configured" means the
 	// Notion token AND database id are both set.
-	HasSASource bool      `json:"has_sa_source"`
-	GeneratedAt time.Time `json:"generated_at"`
+	HasSASource bool `json:"has_sa_source"`
+	// Failed names the platforms that gave no programs in this refresh and why
+	// (see programsFailure).
+	Failed      map[string]string `json:"failed,omitempty"`
+	GeneratedAt time.Time         `json:"generated_at"`
 }
 
 var (
@@ -106,6 +109,12 @@ func buildProgramsPayload() programsCachePayload {
 	var all []ProgramSummary
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	failed := map[string]string{}
+	fail := func(platform string, err error) {
+		mu.Lock()
+		failed[platform] = programsFailure(err)
+		mu.Unlock()
+	}
 
 	wg.Add(1)
 	go func() {
@@ -114,6 +123,7 @@ func buildProgramsPayload() programsCachePayload {
 		progs, err := fetchH1Programs(true, true) // bbpOnly, includeScope
 		if err != nil {
 			log.Printf("[PROGRAMS] H1 fetch failed: %v", err)
+			fail("h1", err)
 			return
 		}
 		mu.Lock()
@@ -128,6 +138,7 @@ func buildProgramsPayload() programsCachePayload {
 		progs, err := fetchBCPrograms(true, true)
 		if err != nil {
 			log.Printf("[PROGRAMS] BC fetch failed: %v", err)
+			fail("bc", err)
 			return
 		}
 		mu.Lock()
@@ -142,6 +153,7 @@ func buildProgramsPayload() programsCachePayload {
 		progs, err := fetchITPrograms(true, true)
 		if err != nil {
 			log.Printf("[PROGRAMS] Intigriti fetch failed: %v", err)
+			fail("it", err)
 			return
 		}
 		mu.Lock()
@@ -158,6 +170,7 @@ func buildProgramsPayload() programsCachePayload {
 		progs, err := fetchYWHPrograms(true, true)
 		if err != nil {
 			log.Printf("[PROGRAMS] YesWeHack fetch failed: %v", err)
+			fail("ywh", err)
 			return
 		}
 		mu.Lock()
@@ -175,6 +188,7 @@ func buildProgramsPayload() programsCachePayload {
 		progs, err := fetchHackAdvisorPrograms(true)
 		if err != nil {
 			log.Printf("[PROGRAMS] HackAdvisor fetch failed: %v", err)
+			fail("ha", err)
 			return
 		}
 		mu.Lock()
@@ -192,6 +206,7 @@ func buildProgramsPayload() programsCachePayload {
 		progs, err := fetchSAPrograms(true)
 		if err != nil {
 			log.Printf("[PROGRAMS] bugbounty.sa fetch failed: %v", err)
+			fail("sa", err)
 			return
 		}
 		mu.Lock()
@@ -216,6 +231,7 @@ func buildProgramsPayload() programsCachePayload {
 		HasYWHToken: accounts.Count("ywh") > 0,
 		HasHAToken:  hasHackAdvisorToken(),
 		HasSASource: hasSASource(),
+		Failed:      failed,
 		GeneratedAt: time.Now().UTC(),
 	}
 }

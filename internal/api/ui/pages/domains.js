@@ -299,6 +299,7 @@
  const pageSize = 500;
  let page = 1;
  const all = [];
+ const load = async () => {
  for (;;) {
  const data = await window.apiFetch(`/api/subdomains?page=${page}&limit=${pageSize}&search=${q}${filterQs}`);
  const batch = data.subdomains || [];
@@ -308,11 +309,10 @@
  page += 1;
  if (page > 2000) break;
  }
- if (!all.length) {
- window.showToast('error', 'Nothing to copy', 'No subdomains match the current filters.');
- return;
- }
- await window.copyToClipboard(all.map((s) => s.host || s.subdomain).join('\n'));
+ if (!all.length) throw new Error('No subdomains match the current filters.');
+ return all.map((s) => s.host || s.subdomain).join('\n');
+ };
+ await window.copyToClipboard(load());
  window.showToast('success', 'Copied!', `${all.length} subdomains copied to clipboard`);
  } catch (e) {
  window.showToast('error', 'Copy failed', e.message || String(e));

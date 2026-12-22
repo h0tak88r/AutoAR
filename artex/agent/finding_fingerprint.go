@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -46,11 +47,11 @@ func FindingFingerprint(in db.RecordFindingInput) string {
 		return ""
 	}
 	corpus := strings.Join([]string{in.Name, in.Summary, in.Evidence}, "\n")
-	assetKey := canonicalFindingAssetKey(in.AssetIDs, corpus)
+	assetKey, assetHost := canonicalFindingAssetKey(in.AssetIDs, corpus)
 	if assetKey == "" {
 		return ""
 	}
-	endpointKey := canonicalFindingEndpointKey(corpus)
+	endpointKey := canonicalFindingEndpointKey(corpus, assetHost)
 	if endpointKey == "" {
 		return ""
 	}
@@ -67,7 +68,12 @@ func normalizeFingerprintToken(s string) string {
 	return strings.Trim(s, "_")
 }
 
-func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
+// canonicalFindingAssetKey returns the asset axis and, when the axis comes
+// from the corpus instead of declared asset IDs, the host it was taken from.
+// The endpoint axis is then read only from URLs of that same host, so a path
+// lifted from another host's URL in the same finding cannot pair one asset
+// with another asset's endpoint.
+func canonicalFindingAssetKey(assetIDs []int64, corpus string) (key string, host string) {
 	if len(assetIDs) > 0 {
 		seen := make(map[int64]struct{}, len(assetIDs))
 		ids := make([]int64, 0, len(assetIDs))
@@ -85,7 +91,7 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
 			for i, id := range ids {
 				parts[i] = strconv.FormatInt(id, 10)
 			}
-			return "ids:" + strings.Join(parts, ",")
+			return "ids:" + strings.Join(parts, ","), ""
 		}
 	}
 	for _, raw := range fpURLRe.FindAllString(corpus, 4) {
@@ -94,12 +100,48 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
 		if err != nil || strings.TrimSpace(u.Host) == "" {
 			continue
 		}
-		return "host:" + strings.ToLower(strings.TrimSuffix(u.Host, "."))
+		host = canonicalURLHost(u)
+		if host == "" {
+			return "", ""
+		}
+		return "host:" + host, host
 	}
-	return ""
+	return "", ""
 }
 
-func canonicalFindingEndpointKey(corpus string) string {
+// canonicalURLHost returns the lower-case host of u without a trailing dot or
+// the default port of its scheme. An IPv6 host keeps its brackets and a dot that
+// ends its zone.
+func canonicalURLHost(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	ipv6 := strings.Contains(host, ":")
+	if !ipv6 {
+		host = strings.TrimSuffix(host, ".")
+	}
+	if host == "" {
+		return ""
+	}
+	scheme, port := strings.ToLower(u.Scheme), u.Port()
+	if n, err := strconv.Atoi(port); err == nil {
+		port = strconv.Itoa(n)
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if ipv6 {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+// canonicalFindingEndpointKey returns the endpoint axis. host, when not empty,
+// is the host the asset axis was taken from: only URLs of that host may supply
+// the path, because a path from another host's URL describes another asset.
+// Method and bare-path matches carry no host and stay eligible.
+func canonicalFindingEndpointKey(corpus string, host string) string {
 	var pathSig string
 	var paramNames []string
 
@@ -108,6 +150,9 @@ func canonicalFindingEndpointKey(corpus string) string {
 		raw = strings.TrimRight(raw, ".,;:!?)")
 		u, err := url.Parse(raw)
 		if err != nil {
+			continue
+		}
+		if host != "" && canonicalURLHost(u) != host {
 			continue
 		}
 		p := normalizeEndpointPath(u.Path)
@@ -147,6 +192,13 @@ func canonicalFindingEndpointKey(corpus string) string {
 		}
 	}
 	paramNames = dedupSortedStrings(paramNames)
+	if pathSig == "" && host != "" {
+		// The asset axis came from a corpus host, and no path of that host was
+		// found. A parameter name alone cannot scope the endpoint: the ones left
+		// come from URLs of other hosts, which this finding is not about, so two
+		// different foreign paths would fingerprint alike.
+		return ""
+	}
 	if pathSig == "" && len(paramNames) == 0 {
 		return ""
 	}

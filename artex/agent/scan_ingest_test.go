@@ -445,7 +445,7 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 </ports></host></nmaprun>`
 		s := parseScan(t, "nmap-xml", xml)
 		checkScanFacts(t, s)
-		if want := "nmap: host 198.51.100.11 has 0 open ports: "; s.Facts[0].Summary != want {
+		if want := "nmap: host 198.51.100.11 has 0 open ports; 999 closed"; s.Facts[0].Summary != want {
 			t.Fatalf("summary = %q, want %q", s.Facts[0].Summary, want)
 		}
 		if len(s.Assets) != 1 || s.Assets[0].Type != "ip" || s.Assets[0].IP != "198.51.100.11" {
@@ -549,7 +549,7 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 </host></nmaprun>`
 		s := parseScan(t, "nmap-xml", xml)
 		checkScanFacts(t, s)
-		if want := "nmap: host 198.51.100.15 has 0 open ports: "; s.Facts[0].Summary != want {
+		if want := "nmap: host 198.51.100.15 has 0 open ports"; s.Facts[0].Summary != want {
 			t.Fatalf("summary = %q, want %q", s.Facts[0].Summary, want)
 		}
 		d := decodeScanDetail(t, s.Facts[0])
@@ -586,7 +586,7 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 </host></nmaprun>`
 		s := parseScan(t, "nmap-xml", xml)
 		checkScanFacts(t, s)
-		if want := "nmap: host 198.51.100.17 has 0 open ports: "; s.Facts[0].Summary != want {
+		if want := "nmap: host 198.51.100.17 has 0 open ports"; s.Facts[0].Summary != want {
 			t.Fatalf("summary = %q, want %q", s.Facts[0].Summary, want)
 		}
 		if len(s.Assets) != 1 || s.Assets[0].Type != "ip" {
@@ -614,7 +614,7 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 		if s.Ports != 1 {
 			t.Fatalf("s.Ports = %d, want 1", s.Ports)
 		}
-		if want := "nmap: host 198.51.100.18 has 1 open ports: 80/tcp"; s.Facts[0].Summary != want {
+		if want := "nmap: host 198.51.100.18 has 1 open ports: 80/tcp; 1 closed: 82/tcp"; s.Facts[0].Summary != want {
 			t.Fatalf("summary = %q, want %q", s.Facts[0].Summary, want)
 		}
 		d := decodeScanDetail(t, s.Facts[0])
@@ -622,4 +622,45 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 			t.Fatalf("duplicate filtered port inflated count: %+v", d)
 		}
 	})
+}
+
+// A scanner line that carries no response status must not become a fact that
+// claims one: httpx and ffuf both emit entries without a status when the request
+// never produced a response, and "status 0" reads as a measured answer.
+func TestScanIngestNoInventedStatus(t *testing.T) {
+	httpxNoStatus := `{"url":"https://no-status.example.com/","title":"t","content_length":0}`
+	s := parseScan(t, "httpx-jsonl", httpxNoStatus+"\n")
+	checkScanFacts(t, s)
+	if len(s.Facts) != 1 {
+		t.Fatalf("facts = %d, want 1", len(s.Facts))
+	}
+	if strings.Contains(s.Facts[0].Summary, "status 0") {
+		t.Fatalf("httpx summary invents a status: %q", s.Facts[0].Summary)
+	}
+
+	ffufNoStatus := `{"results":[{"input":{"FUZZ":"app"},"status":0,"url":"https://no-status.example.com/app"}]}`
+	s2 := parseScan(t, "ffuf-json", ffufNoStatus)
+	checkScanFacts(t, s2)
+	if len(s2.Facts) != 1 {
+		t.Fatalf("ffuf facts = %d, want 1", len(s2.Facts))
+	}
+	if strings.Contains(s2.Facts[0].Summary, "status 0") {
+		t.Fatalf("ffuf summary invents a status: %q", s2.Facts[0].Summary)
+	}
+
+	// The notable-URL line carries the status as a suffix, so it must not carry
+	// one the scanner never gave: "url 0" reads as a measured answer.
+	for _, s := range []*scanIngest{s, s2} {
+		for _, entry := range s.Notable["urls"] {
+			if strings.HasSuffix(entry, " 0") {
+				t.Fatalf("notable URL invents a status: %q", entry)
+			}
+			if !strings.HasPrefix(entry, "https://") {
+				t.Fatalf("notable URL is not a URL: %q", entry)
+			}
+		}
+		if len(s.Notable["urls"]) == 0 {
+			t.Fatal("no notable URL recorded for the input")
+		}
+	}
 }

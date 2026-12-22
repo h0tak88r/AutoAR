@@ -502,22 +502,7 @@ func assetDisplayName(typ, domain, ip, url, appName, bundleID string) string {
 //     notes on RecordNotificationEventTx), so when notified=false the status change has
 //     already succeeded and the caller must not report an error for it.
 func (d *DB) SetFindingStatusWithNotify(ctx context.Context, id int64, status string) (from string, found bool, notified bool, err error) {
-	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		var changed bool
-		var txErr error
-		from, found, changed, notified, txErr = SetFindingStatusTx(ctx, tx, id, status)
-		if txErr != nil {
-			return txErr
-		}
-		if found && changed {
-			return syncLessonsForFindingTx(ctx, tx, id)
-		}
-		return nil
-	})
-	if err != nil {
-		return from, found, false, err
-	}
-	return from, found, notified, nil
+	return d.PatchFinding(ctx, id, FindingPatch{Status: &status})
 }
 
 // FindingStatusBatchResult is one id's outcome in a bulk status update.

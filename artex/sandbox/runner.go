@@ -204,6 +204,10 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrWorkerReplaced):
+		// Its own status, so that the panel does not read a healthy runner's
+		// answer as an outage. A panel that does not know it reads it as before.
+		writeRunnerErr(w, http.StatusGone, err.Error())
 	case errors.Is(err, ErrBadRequest):
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotFound):

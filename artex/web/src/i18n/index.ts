@@ -12,6 +12,23 @@
 
 export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
 
+export type Direction = "ltr" | "rtl";
+
+// Writing direction of each locale. Every locale shipped today is left-to-right;
+// a future RTL locale (for example Arabic or Hebrew) sets "rtl" here, and the
+// document and Radix primitives follow it.
+const DIRECTIONS: Record<Locale, Direction> = {
+  tr: "ltr",
+  en: "ltr",
+  es: "ltr",
+  fr: "ltr",
+  id: "ltr",
+  "pt-BR": "ltr",
+  "zh-CN": "ltr",
+  "zh-TW": "ltr",
+  vi: "ltr",
+};
+
 // AutoAR is in English, so its hunt pages are too until the reader picks another
 // language. The browser language is not used.
 export const DEFAULT_LOCALE: Locale = "en";
@@ -85,7 +102,13 @@ async function loadDictionary(): Promise<Dictionary | null> {
 const loaded = await loadDictionary();
 const dict = loaded ?? {};
 
-if (typeof document !== "undefined") document.documentElement.lang = loaded ? locale : "en";
+/** Active writing direction; Radix primitives read it through DirectionProvider. */
+export const direction: Direction = loaded ? DIRECTIONS[locale] : "ltr";
+
+if (typeof document !== "undefined") {
+  document.documentElement.lang = loaded ? locale : "en";
+  document.documentElement.dir = direction;
+}
 
 export type TVars = Record<string, string | number>;
 

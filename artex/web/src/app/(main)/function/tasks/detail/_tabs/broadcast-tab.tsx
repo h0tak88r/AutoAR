@@ -314,7 +314,7 @@ function RelatedList({
                   <HoverCardTrigger asChild>
                     <button
                       type="button"
-                      className="flex min-w-0 cursor-help items-center gap-2 text-left hover:underline"
+                      className="flex min-w-0 cursor-help items-center gap-2 text-start hover:underline"
                     >
                       <KindChip kind={viewKind(node)} />
                       <span className="truncate">{summaryOf(node) || t("Node #{id}", { id: node.id })}</span>
@@ -364,7 +364,7 @@ function BroadcastRow({
   return (
     <div className={cn("relative grid grid-cols-[4.5rem_1.75rem_1fr] gap-x-2", fresh && "bg-primary/5")}>
       {/* Time column */}
-      <div className="py-3 text-right text-xs text-muted-foreground tabular-nums">
+      <div className="py-3 text-end text-xs text-muted-foreground tabular-nums">
         <div>{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</div>
         <div className="text-[11px] opacity-70">{relTime(ts, now)}</div>
       </div>
@@ -383,11 +383,11 @@ function BroadcastRow({
       </div>
 
       {/* Content column */}
-      <div className="min-w-0 border-b py-3 pr-1 last:border-b-0">
+      <div className="min-w-0 border-b py-3 pe-1 last:border-b-0">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex w-full min-w-0 items-start gap-2 text-left"
+          className="flex w-full min-w-0 items-start gap-2 text-start"
         >
           <ChevronRightIcon
             className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -405,7 +405,7 @@ function BroadcastRow({
                   {t("New")}
                 </span>
               )}
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground">{node.origin || "system"}</span>
+              <span className="ms-auto shrink-0 text-xs text-muted-foreground">{node.origin || "system"}</span>
             </div>
             <p className={cn("mt-1 text-sm", !open && "line-clamp-2")}>{summary || t("Node #{id}", { id: node.id })}</p>
             {(factScopeChips.length > 0 || factScope.warning) && (
@@ -432,7 +432,7 @@ function BroadcastRow({
         </button>
 
         {open && (
-          <div className="mt-2 ml-5 flex flex-col gap-3 rounded-md border bg-muted/30 p-3">
+          <div className="mt-2 ms-5 flex flex-col gap-3 rounded-md border bg-muted/30 p-3">
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>
                 {t("Node")} <code className="font-mono">#{node.id}</code>
@@ -444,7 +444,7 @@ function BroadcastRow({
             {node.state === "deleted" && node.delete_reason && (
               <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs">
                 <span className="font-medium text-destructive">{t("Deletion reason")}</span>
-                <span className="ml-2 break-words text-muted-foreground">{node.delete_reason}</span>
+                <span className="ms-2 break-words text-muted-foreground">{node.delete_reason}</span>
               </div>
             )}
             <AssetList assets={assets[node.id] ?? []} />
@@ -579,12 +579,12 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
         <div className="relative w-full sm:w-64">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="absolute top-1/2 start-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={queryInput}
             onChange={(e) => dispatch({ type: "queryInputChanged", queryInput: e.target.value })}
             placeholder={t("Search content / source / node id")}
-            className="h-8 pl-8"
+            className="h-8 ps-8"
             aria-label={t("Search broadcasts")}
           />
         </div>
@@ -620,7 +620,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
             </Button>
           )}
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ms-auto flex items-center gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -682,7 +682,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         ) : (
           groups.map((group) => (
             <div key={group.day}>
-              <div className="py-2 pl-[6.25rem] text-xs font-medium text-muted-foreground">{group.day}</div>
+              <div className="py-2 ps-[6.25rem] text-xs font-medium text-muted-foreground">{group.day}</div>
               {group.rows.map((node) => (
                 <BroadcastRow
                   key={node.id}
@@ -722,7 +722,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         <span className="tabular-nums">
           {start}–{end} / {total}
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ms-auto flex items-center gap-2">
           <Button
             variant="outline"
             size="icon-sm"

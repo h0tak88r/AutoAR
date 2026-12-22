@@ -141,11 +141,12 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	return res
 }
 
-// toolAuditCommand is the shell-command surface for the audit log: Bash and
-// shell_open's command, shell_send's text. Other tools record an empty command.
+// toolAuditCommand is the shell-command surface for the audit log: Bash,
+// shell_open and Monitor's command, shell_send's text, hex and paste, one per
+// line in the order they are typed. Other tools record an empty command.
 func toolAuditCommand(ev hook.Event) string {
 	switch ev.ToolName {
-	case "Bash", "shell_open":
+	case "Bash", "shell_open", "Monitor":
 		var in struct {
 			Command string `json:"command"`
 		}
@@ -153,14 +154,18 @@ func toolAuditCommand(ev hook.Event) string {
 		return in.Command
 	case "shell_send":
 		var in struct {
-			Text  string `json:"text"`
-			Paste string `json:"paste"`
+			Text  string   `json:"text"`
+			Paste string   `json:"paste"`
+			Hex   []string `json:"hex"`
 		}
 		_ = json.Unmarshal(ev.Input, &in)
-		if in.Text != "" {
-			return in.Text
+		var typed []string
+		for _, s := range []string{in.Text, intercept.DecodeShellHex(in.Hex), in.Paste} {
+			if s != "" {
+				typed = append(typed, s)
+			}
 		}
-		return in.Paste
+		return strings.Join(typed, "\n")
 	}
 	return ""
 }
@@ -266,9 +271,11 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if rules {
 		if dec, ok := g.interceptor.Match(ev.ToolName, ev.Input); ok {
 			d.consider(dec, ev.ToolName, ev.Input, true)
-		} else if !d.ok {
+		} else if !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
 			// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
-			// or unwired, keep current behavior and allow.
+			// or unwired, keep current behavior and allow. Tools that own their
+			// permission review (path_access) skip this generic judge: their
+			// implementation decides after validating the request.
 			dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
 			d.consider(dec, ev.ToolName, ev.Input, true)
 		}

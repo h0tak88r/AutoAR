@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -252,10 +253,27 @@ func (h *healthSync) loop(ctx context.Context) {
 // poolMember builds one chain member from a profile, reusing the per-profile
 // provider cache so every agent pointing at the same profile shares one provider
 // (hence one rate limiter). Returns nil when the profile can't be built.
-func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
-	prov, cfg, ok := s.providerForProfile(p.ID)
+func (s *Server) poolMember(p *db.LLMProfile, rank int, retry db.LLMRetryPolicy, next map[int64]*provEntry) *llmpool.Member {
+	want, ok := configFromProfile(p)
 	if !ok {
 		return nil
+	}
+	want.Retry = resolveRetry(p.Retry, retry)
+	var prov llm.Provider
+	if next != nil {
+		entry := s.prepareProfileProvider(p, want)
+		if entry == nil {
+			return nil
+		}
+		next[p.ID] = entry
+		prov = entry.prov
+	} else {
+		// A bound chat must not install a pending edit ahead of a reload.
+		cached, cfg, ok := s.providerForProfile(p.ID)
+		if !ok || cfg != want {
+			return nil
+		}
+		prov = cached
 	}
 	return &llmpool.Member{
 		ID: p.ID, Name: p.Name, Model: p.Model, Format: p.Format,
@@ -263,7 +281,7 @@ func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
 		// Actual window, not CompactionWindow(): that helper floors at 32K for
 		// compaction math, which would let an 8K profile accept a 16K request
 		// and then 400 without failover.
-		WindowTokens: cfg.ContextWindowTokens(), Prov: prov,
+		WindowTokens: want.ContextWindowTokens(), Prov: prov,
 	}
 }
 
@@ -298,13 +316,18 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 			return nil
 		}
 	}
+	return s.poolFromProfiles(head, headProv, headCfg, profs, nil)
+}
+
+func (s *Server) poolFromProfiles(head *db.LLMProfile, headProv llm.Provider, headCfg agent.Config, profs []*db.LLMProfile, next map[int64]*provEntry) *llmpool.Pool {
 	members := []*llmpool.Member{{
 		ID: head.ID, Name: head.Name, Model: head.Model, Format: head.Format,
 		Priority: head.Priority, Active: head.IsDefault, Rank: llmpool.RankActive,
 		WindowTokens: headCfg.ContextWindowTokens(), Prov: headProv,
 	}}
+	retry := s.retryPolicy()
 	for _, p := range profs {
-		if p.ID == headID {
+		if p.ID == head.ID {
 			continue
 		}
 		// The globally active profile outranks the others when it isn't the head
@@ -313,7 +336,7 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 		if p.IsDefault {
 			rank = llmpool.RankActive - 1
 		}
-		if m := s.poolMember(p, rank); m != nil {
+		if m := s.poolMember(p, rank, retry, next); m != nil {
 			members = append(members, m)
 		}
 	}
@@ -323,10 +346,34 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 	return llmpool.New(members, s.llmHealth)
 }
 
-// poolForActive wraps the globally-active provider in the failover chain. Returns
-// prov unchanged when failover is off or there's nothing to fall back to.
-func (s *Server) poolForActive(activeID int64, prov llm.Provider, cfg agent.Config) llm.Provider {
-	pool := s.poolChain(activeID, prov, cfg)
+// Read and validate the pool before replacing any cached provider or chat.
+func (s *Server) activePoolProfiles(active *db.LLMProfile) ([]*db.LLMProfile, error) {
+	// A read failure is not an instruction to disable an installed pool.
+	enabled, _, err := s.m.pg.GetSetting(settingLLMPoolOn)
+	if err != nil {
+		return nil, err
+	}
+	if enabled != "true" && enabled != "1" {
+		return nil, nil
+	}
+	profs, err := s.m.pg.PoolProfiles()
+	if err != nil {
+		return nil, err
+	}
+	// PoolProfiles returns the active profile first. It must still match
+	// the row whose provider and timeout we are about to publish.
+	if len(profs) == 0 || *profs[0] != *active {
+		return nil, errors.New("active profile changed while loading the pool")
+	}
+	return profs, nil
+}
+
+func (s *Server) poolForActive(active *db.LLMProfile, prov llm.Provider, cfg agent.Config, profs []*db.LLMProfile, next map[int64]*provEntry) llm.Provider {
+	if len(profs) < 2 {
+		return prov
+	}
+	// A broken fallback must not prevent the active profile from reloading.
+	pool := s.poolFromProfiles(active, prov, cfg, profs, next)
 	if pool == nil {
 		return prov
 	}

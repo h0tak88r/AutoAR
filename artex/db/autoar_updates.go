@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -23,6 +24,8 @@ type CoverageUpdate struct {
 	Reason   string    `json:"reason"`
 	Hosts    []string  `json:"hosts"` // hosts of the assets the intent was about
 	At       time.Time `json:"at"`
+	// In coverage mode: the result closed no cell, as nothing recorded shows it.
+	Unproven bool `json:"unproven,omitempty"`
 }
 
 // CoverageUpdates returns up to limit calls after the one with id after, and the
@@ -41,8 +44,10 @@ func (d *DB) CoverageUpdates(ctx context.Context, after int64, limit int) ([]Cov
 	rows, err := d.QueryContext(ctx, `
 SELECT h.id, h.task_id, h.surface, h.risk_area, COALESCE(h.actor,''), h.outcome, h.evidence, h.reason, h.recorded_at,
   COALESCE((SELECT string_agg(DISTINCT COALESCE(NULLIF(a.domain,''), a.ip), ' ') FROM exploration_anchors x JOIN assets a ON a.id=x.asset_id
-        WHERE x.node_id=h.intent_id), '')
-FROM coverage_ledger_history h
+        WHERE x.node_id=h.intent_id), ''),
+  t.task_mode='coverage' AND h.outcome NOT IN ('','needs_follow_up') AND NOT EXISTS (SELECT 1 FROM coverage_frontier f WHERE f.task_id=h.task_id
+        AND f.surface=h.surface AND f.risk_area=h.risk_area AND f.vector=h.vector AND f.actor IN ('',COALESCE(h.actor,'')) AND f.state NOT IN ('untested','running'))
+FROM coverage_ledger_history h JOIN tasks t ON t.id=h.task_id
 WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, 0, err
@@ -52,7 +57,7 @@ WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT
 	for rows.Next() {
 		var u CoverageUpdate
 		var hosts string
-		if err := rows.Scan(&u.ID, &u.TaskID, &u.Surface, &u.RiskArea, &u.Actor, &u.Outcome, &u.Evidence, &u.Reason, &u.At, &hosts); err != nil {
+		if err := rows.Scan(&u.ID, &u.TaskID, &u.Surface, &u.RiskArea, &u.Actor, &u.Outcome, &u.Evidence, &u.Reason, &u.At, &hosts, &u.Unproven); err != nil {
 			return nil, 0, err
 		}
 		u.Hosts = strings.Fields(hosts)
@@ -164,7 +169,8 @@ func (d *DB) LeakedSecrets(ctx context.Context, after int64, limit int) (out []L
 	out, next = []LeakedSecret{}, after
 	// The last seconds are left for the next call, as in CoverageUpdates.
 	rows, err := d.QueryContext(ctx, `
-SELECT COALESCE(task_ids[cardinality(task_ids)],0), COALESCE(url,domain,ip,''), array_to_json(auth)::text, (extract(epoch FROM updated_at)*1000000)::bigint
+SELECT COALESCE((SELECT max(t) FROM unnest(task_ids) t WHERE NOT EXISTS (
+  SELECT 1 FROM task_asset_links l WHERE l.asset_id=assets.id AND l.task_id=t AND l.source='autoar')),0), COALESCE(url,domain,ip,''), array_to_json(auth)::text, (extract(epoch FROM updated_at)*1000000)::bigint
 FROM assets WHERE cardinality(auth)>0 AND updated_at>to_timestamp($1/1000000.0) AND updated_at<now()-interval '5 seconds'
 ORDER BY updated_at, id LIMIT $2`, after, limit)
 	if err != nil {
@@ -201,6 +207,54 @@ ORDER BY updated_at, id LIMIT $2`, after, limit)
 		return slices.ContainsFunc(own, func(s TaskSecret) bool { return s.Password == l.Secret })
 	})
 	return out, next, n == limit, nil
+}
+
+// SavedAccount is a test account an agent saved with save_task_credential.
+type SavedAccount struct {
+	TaskID   int64  `json:"task_id"`
+	Domain   string `json:"domain"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Note     string `json:"note"`
+	Again    bool   `json:"again"` // the password is the one the hunt already had
+	At       int64  `json:"at"`    // microseconds since 1970
+}
+
+// SavedAccounts lists what agents saved after the time after, in microseconds since
+// 1970, oldest first, and the time to continue from. The accounts of a hunt that was
+// deleted since are among them. more is set when limit was reached.
+func (d *DB) SavedAccounts(ctx context.Context, after int64, limit int) (out []SavedAccount, next int64, more bool, err error) {
+	out, next = []SavedAccount{}, after
+	// The last seconds are left for the next call, as in CoverageUpdates. A save that
+	// replaces a password puts the old one here too, at the same time (0039).
+	rows, err := d.QueryContext(ctx, `
+SELECT h.task_id, h.domain, h.username, h.password, COALESCE(h.note,''), (extract(epoch FROM h.created_at)*1000000)::bigint,
+  COALESCE((SELECT o.password FROM task_credential_history o
+    WHERE o.task_id=h.task_id AND o.username=h.username AND o.created_at=h.created_at AND o.domain IS NULL LIMIT 1), '')
+FROM task_credential_history h
+WHERE h.domain IS NOT NULL AND h.created_at>to_timestamp($1/1000000.0) AND h.created_at<now()-interval '5 seconds'
+ORDER BY h.created_at, h.id LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var a SavedAccount
+		var before string
+		if err := rows.Scan(&a.TaskID, &a.Domain, &a.Username, &a.Password, &a.Note, &a.At, &before); err != nil {
+			return nil, 0, false, err
+		}
+		n, next = n+1, a.At
+		if a.Password, err = openSecret(colCredHistory, a.Password); err != nil {
+			log.Printf("[autoar] a test account of task %d cannot be read: %v", a.TaskID, err)
+			continue
+		}
+		before, err = openSecret(colCredHistory, before)
+		a.Again = err == nil && before == a.Password
+		out = append(out, a)
+	}
+	return out, next, n == limit, rows.Err()
 }
 
 func authField(a map[string]any, names ...string) string {

@@ -109,7 +109,7 @@ export function CompanySwitcher({ compact = false }: { compact?: boolean }) {
                     <LayersIcon className="size-4" />
                   </div>
                 )}
-                <div className="grid flex-1 text-left leading-tight">
+                <div className="grid flex-1 text-start leading-tight">
                   <span className="truncate font-medium text-sm">{companyName || t("All companies")}</span>
                   <span className="truncate text-muted-foreground text-xs">
                     {companyId === null
@@ -119,7 +119,7 @@ export function CompanySwitcher({ compact = false }: { compact?: boolean }) {
                         : t("Company")}
                   </span>
                 </div>
-                <ChevronsUpDown className="ml-auto size-4 shrink-0 opacity-60" />
+                <ChevronsUpDown className="ms-auto size-4 shrink-0 opacity-60" />
               </SidebarMenuButton>
             )}
           </PopoverTrigger>

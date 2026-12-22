@@ -75,6 +75,16 @@ func apiRunRootPipeline(c *gin.Context) {
 	var req RootPipelineReq
 	_ = c.ShouldBindJSON(&req) // all fields optional — ignore bind errors
 
+	// Say so now: the run itself needs the template only after hours of collecting.
+	if !req.CollectOnly {
+		_, cleanup, _, err := resolvePipelineTemplate(req.Template)
+		cleanup()
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+	}
+
 	newOnly := true
 	if req.NewRootsOnly != nil {
 		newOnly = *req.NewRootsOnly
@@ -424,7 +434,8 @@ func resolvePipelineTemplate(template string) (path string, cleanup func(), name
 		f.Close()
 		return f.Name(), func() { os.Remove(f.Name()) }, "Custom Raw Template", nil
 	}
-	return t, cleanup, t, nil
+	path, err = nucleiTemplatePath(t)
+	return path, cleanup, t, err
 }
 
 func isDir(path string) bool {

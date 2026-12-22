@@ -177,6 +177,16 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 		}
 		schema = repairCoverageSchema(schema)
 	}
+	if t.Name() == "node_detail" {
+		if desc == legacyNodeDetailDescription || desc == legacyNodeDetailDescriptionAssets {
+			desc = t.Description()
+		}
+		schema = repairNodeDetailSchema(schema)
+	}
+	if t.Name() == "get_worker_trace" {
+		desc = traceStepLimit.Replace(desc)
+		schema = repairWorkerTraceSchema(schema)
+	}
 	return &overriddenTool{CoreTool: t, desc: desc, schema: schema}
 }
 
@@ -201,15 +211,15 @@ func (o *overriddenTool) AcceptsRawInput() bool {
 }
 
 func (o *overriddenTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	return o.CoreTool.Call(ctx, injectDefaults(in, o.schema), tc)
+	return o.CoreTool.Call(ctx, o.injectDefaults(in), tc)
 }
 
 // injectDefaults fills scalar parameter defaults declared in the (possibly edited)
 // schema into the input JSON whenever the model omitted the field or left it empty/
 // null. Structure (names/types/required) is untouched — only default values are
 // merged in.
-func injectDefaults(in json.RawMessage, schema map[string]any) json.RawMessage {
-	defs := scalarDefaults(schema)
+func (o *overriddenTool) injectDefaults(in json.RawMessage) json.RawMessage {
+	defs := scalarDefaults(o.schema)
 	if len(defs) == 0 {
 		return in
 	}
@@ -221,7 +231,13 @@ func injectDefaults(in json.RawMessage, schema map[string]any) json.RawMessage {
 	}
 	changed := false
 	for k, dv := range defs {
-		if cur, ok := m[k]; !ok || isEmptyJSON(cur) {
+		cur, provided := m[k]
+		// Only omission may opt into a catalog default for this flag.
+		// Leave explicit null and empty strings for the handler to reject.
+		if provided && k == "include_detail" && o.Name() == "search_all_worker_traces" {
+			continue
+		}
+		if !provided || isEmptyJSON(cur) {
 			m[k] = dv
 			changed = true
 		}

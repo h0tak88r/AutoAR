@@ -18,6 +18,10 @@ export type ProgramTaskState = {
   workers: string;
   /** The agents are not told what AutoAR already found. */
   blind: boolean;
+  /** AutoAR has a Gmail for sign-ups. */
+  signupsOffered: boolean;
+  /** The hunt may sign up with it. */
+  signups: boolean;
 };
 
 type TextField = "instructions" | "limits" | "workers";
@@ -32,6 +36,8 @@ export type ProgramTaskAction =
   | { type: "accountTicked"; id: number; ticked: boolean }
   | { type: "fieldChanged"; field: TextField; value: string }
   | { type: "blindTicked"; ticked: boolean }
+  | { type: "signupsLoaded"; offered: boolean }
+  | { type: "signupsTicked"; ticked: boolean }
   | { type: "taskCreated" };
 
 export const initialProgramTaskState: ProgramTaskState = {
@@ -46,6 +52,8 @@ export const initialProgramTaskState: ProgramTaskState = {
   limits: null,
   workers: "",
   blind: false,
+  signupsOffered: false,
+  signups: false,
 };
 
 function ticked<T>(set: ReadonlySet<T>, values: readonly T[], on: boolean): ReadonlySet<T> {
@@ -96,6 +104,10 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
       return { ...state, [action.field]: action.value };
     case "blindTicked":
       return { ...state, blind: action.ticked };
+    case "signupsLoaded":
+      return { ...state, signupsOffered: action.offered, signups: action.offered && state.signups };
+    case "signupsTicked":
+      return { ...state, signups: action.ticked };
     case "taskCreated":
       return initialProgramTaskState;
   }
@@ -139,6 +151,7 @@ export function programTaskInput(state: ProgramTaskState): { input?: HuntTaskInp
       test_account_ids: [...state.accountIDs],
       workers,
       blind: state.blind,
+      signups: state.signups,
     },
   };
 }

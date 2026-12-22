@@ -4,6 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCcwIcon } from "lucide-react";
 
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
@@ -17,6 +18,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import type { FindingRetest } from "@/lib/types";
 
 const statusLabels = {
@@ -61,41 +64,27 @@ export function FindingRetestPanel({
   readOnly?: boolean;
   onCompleted?: () => void;
 }) {
-  const [items, setItems] = React.useState<FindingRetest[] | null>(null);
-  const [error, setError] = React.useState("");
   const [open, setOpen] = React.useState(false);
-  const requestSeq = React.useRef(0);
-  const previousItems = React.useRef<FindingRetest[]>([]);
-
-  const load = React.useCallback(async () => {
-    const seq = ++requestSeq.current;
-    try {
-      const rows = await api.findingRetests(findingId);
-      if (seq !== requestSeq.current) return;
-      const completed = previousItems.current.some(
-        (item) => active(item) && rows.some((row) => row.id === item.id && !active(row)),
-      );
-      previousItems.current = rows;
-      setItems(rows);
-      setError("");
-      if (completed) onCompleted?.();
-    } catch (e) {
-      if (seq === requestSeq.current) setError((e as Error).message);
+  const queryClient = useQueryClient();
+  const retestsKey = queryKeys.findingRetests(findingId);
+  const retests = useQuery({
+    queryKey: retestsKey,
+    queryFn: () => api.findingRetests(findingId),
+    refetchInterval: (query) => (query.state.status !== "error" && query.state.data?.some(active) ? 3000 : false),
+    ...POLL,
+  });
+  const items = retests.data ?? null;
+  const error = retests.isError ? retests.error.message : "";
+  const watching = React.useRef(new Set<number>());
+  React.useEffect(() => {
+    if (!items) return;
+    let completed = false;
+    for (const item of items) {
+      if (active(item)) watching.current.add(item.id);
+      else if (watching.current.delete(item.id)) completed = true;
     }
-  }, [findingId, onCompleted]);
-
-  React.useEffect(() => {
-    void load();
-    return () => {
-      requestSeq.current++;
-    };
-  }, [load]);
-
-  React.useEffect(() => {
-    if (error || !items?.some(active)) return;
-    const timer = setTimeout(() => void load(), 3000);
-    return () => clearTimeout(timer);
-  }, [error, items, load]);
+    if (completed) onCompleted?.();
+  }, [items, onCompleted]);
 
   const running = items?.find(active);
 
@@ -128,7 +117,7 @@ export function FindingRetestPanel({
           <Alert variant="destructive">
             <AlertDescription>
               {t("Failed to load retest records: {error}", { error })}
-              <Button variant="outline" size="sm" onClick={() => void load()}>
+              <Button variant="outline" size="sm" onClick={() => void retests.refetch()}>
                 {t("Retry")}
               </Button>
             </AlertDescription>
@@ -158,7 +147,7 @@ export function FindingRetestPanel({
                     #{item.id} · {new Date(item.created_at).toLocaleString(intlLocale)}
                   </span>
                   {item.conversation_id != null ? (
-                    <Button asChild variant="ghost" size="sm" className="ml-auto">
+                    <Button asChild variant="ghost" size="sm" className="ms-auto">
                       <Link href={`/chat?c=${item.conversation_id}`}>{t("View session")}</Link>
                     </Button>
                   ) : (
@@ -194,13 +183,14 @@ export function FindingRetestPanel({
           findingId={findingId}
           findingName={findingName}
           onClose={() => setOpen(false)}
-          onStarted={(retest) => {
-            requestSeq.current++;
-            const rows = [retest, ...previousItems.current.filter((item) => item.id !== retest.id)];
-            previousItems.current = rows;
-            setItems(rows);
-            setError("");
-            void load();
+          onStarted={async (retest) => {
+            watching.current.add(retest.id);
+            await queryClient.cancelQueries({ queryKey: retestsKey });
+            void writeQueryData<FindingRetest[]>(queryClient, retestsKey, (rows = []) => [
+              retest,
+              ...rows.filter((item) => item.id !== retest.id),
+            ]);
+            void refreshQueries(queryClient, { queryKey: retestsKey });
           }}
         />
       ) : null}

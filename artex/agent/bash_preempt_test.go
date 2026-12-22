@@ -81,7 +81,7 @@ func TestBashToolPreemptionUsesCancelExecPreservesPartialOutputAndDigest(t *test
 	baseCtx := context.Background()
 	ctx := WithSandboxRunInfo(baseCtx, SandboxRunInfo{TaskID: "77", TaskDir: "/data/tasks/77"})
 	ctx = WithBashLoopHooks(ctx, BashLoopHooks{
-		Begin: func(taskID string, cancel func()) BashLoopSession {
+		Begin: func(taskID string, _ int64, cancel func()) BashLoopSession {
 			call := guard.BeginBashCall(taskID, cancel)
 			if callToken.Load() == nil {
 				callToken.Store(call.Token())
@@ -163,7 +163,7 @@ func TestBashToolPreemptionFallsBackCleanlyWhenCancelExecFails(t *testing.T) {
 	var callToken atomic.Value
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "78", TaskDir: "/data/tasks/78"})
 	ctx = WithBashLoopHooks(ctx, BashLoopHooks{
-		Begin: func(taskID string, cancel func()) BashLoopSession {
+		Begin: func(taskID string, _ int64, cancel func()) BashLoopSession {
 			call := guard.BeginBashCall(taskID, cancel)
 			callToken.Store(call.Token())
 			return BashLoopSession{CallToken: call.Token(), Finish: call.Finish}
@@ -258,7 +258,7 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 	activeTokens := []string{}
 	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 55})
 	ctx = WithBashLoopHooks(ctx, BashLoopHooks{
-		Begin: func(taskID string, cancel func()) BashLoopSession {
+		Begin: func(taskID string, _ int64, cancel func()) BashLoopSession {
 			call := guard.BeginBashCall(taskID, cancel)
 			tok := call.Token()
 			muTok.Lock()

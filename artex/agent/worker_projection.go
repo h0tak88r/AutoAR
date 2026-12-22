@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -162,6 +164,13 @@ func isHostTokenChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
 }
 
+// startsWithHostRune is isHostTokenChar for the first rune of s, which may also
+// be an underscore, or a letter, mark or digit of an internationalized host name.
+func startsWithHostRune(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return s != "" && (isHostTokenChar(s[0]) || r == '_' || unicode.In(r, unicode.L, unicode.M, unicode.N))
+}
+
 func isIPv6TokenChar(b byte) bool {
 	return isHostTokenChar(b) || b == ':' || b == '%'
 }
@@ -190,6 +199,7 @@ func ipv6AddrMatchesText(target netip.Addr, lower string) bool {
 // hostMatchesBoundary checks whether any target host appears in text bounded by
 // non-hostname characters, preventing substring collisions such as matching
 // api.alpha.test inside evil-api.alpha.test or 2001:db8::1 inside 2001:db8::1:2.
+// A trailing full stop is accepted when not followed by another hostname char.
 func hostMatchesBoundary(hosts []string, text string) bool {
 	if len(hosts) == 0 || text == "" {
 		return false
@@ -214,7 +224,8 @@ func hostMatchesBoundary(hosts []string, text string) bool {
 			start := idx + pos
 			end := start + len(h)
 			leftOK := start == 0 || !isHostTokenChar(lower[start-1])
-			rightOK := end == len(lower) || !isHostTokenChar(lower[end])
+			rightOK := end == len(lower) || !isHostTokenChar(lower[end]) ||
+				(lower[end] == '.' && !startsWithHostRune(lower[end+1:]))
 			if leftOK && rightOK {
 				return true
 			}

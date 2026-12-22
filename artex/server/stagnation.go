@@ -175,6 +175,24 @@ func (m *Manager) startStagnation() {
 	m.traffic.AddTransportObserver(l.observedTransport)
 }
 
+// bashLoopHooks registers the Bash calls of an intent with the recording proxy.
+func bashLoopHooks(tr *traffic.Traffic) agent.BashLoopHooks {
+	return agent.BashLoopHooks{Begin: func(taskID string, intentID int64, cancel func()) agent.BashLoopSession {
+		call := tr.BashLoopGuard().BeginBashCallForIntent(taskID, intentID, cancel)
+		if call == nil {
+			return agent.BashLoopSession{}
+		}
+		tok := call.Token()
+		return agent.BashLoopSession{
+			CallToken: tok,
+			ProxyURL: func(rawURL string) string {
+				return tr.BashCallProxyURL(rawURL, taskID, tok)
+			},
+			Finish: call.Finish,
+		}
+	}}
+}
+
 // markStartupTask records a task loaded from persistence at server startup so
 // its existing egress audit history is skipped; tasks created after startup are
 // read from offset zero by scanEgressAudit.
@@ -249,7 +267,7 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 		return
 	}
 	ev := l.tracker.Observe(traffic.StagnationSample{
-		TaskID: o.TaskID, Host: host, Method: o.Method, Template: o.Template,
+		TaskID: o.TaskID, IntentID: o.IntentID, Host: host, Method: o.Method, Template: o.Template,
 		ExchangeID: o.ID, StatusCode: o.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
 		ContentType: contentType, Body: o.RespBody, BodyTruncated: o.RespBodyTruncated,
 	})
@@ -406,9 +424,37 @@ func (l *stagnationLink) handleStagnation(ev traffic.StagnationEvent) {
 		// queued; do not veto a later call with a stale warning.
 		return
 	}
-	if e := l.m.engine.Load(); e != nil {
+	e := l.m.engine.Load()
+	switch {
+	case e == nil:
+	case ev.Key.IntentID > 0:
+		// Only the intent that repeats itself. An error means that it has ended.
+		_ = e.WarnWork(ev.Key.IntentID, msg)
+	default:
 		e.WarnTask(ev.Key.TaskID, msg)
 	}
+}
+
+// intentStarted gives an intent that starts running a clean budget on every
+// endpoint. The samples that no intent could be found for can only be its own from
+// now on when it runs alone, so their streak starts again as well; while others
+// run it goes on, or a new intent would hide their loop.
+func (l *stagnationLink) intentStarted(taskID string, intentID int64, alone bool) {
+	if l == nil {
+		return
+	}
+	l.tracker.ForgetIntent(taskID, intentID)
+	if alone {
+		l.tracker.ForgetIntent(taskID, 0)
+	}
+}
+
+// intentEnded drops the streaks of an intent that stopped running.
+func (l *stagnationLink) intentEnded(taskID string, intentID int64) {
+	if l == nil {
+		return
+	}
+	l.tracker.ForgetIntent(taskID, intentID)
 }
 
 func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {

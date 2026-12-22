@@ -166,18 +166,35 @@ func (i *Interceptor) runtimeEgressMayOwnCall(ctx context.Context, scope TargetS
 	return true, TargetResult{}
 }
 
+type ownProxyHostsKey struct{}
+
+// WithOwnProxyHosts lets the gate exempt the addresses the runner last reported
+// for a task's egress proxy, besides its name. An address arrives with a
+// command's response and changes when the proxy restarts, so hosts is called at
+// each check.
+func WithOwnProxyHosts(ctx context.Context, hosts func(taskID int64) []string) context.Context {
+	return context.WithValue(ctx, ownProxyHostsKey{}, hosts)
+}
+
 // ownProxyExemptions are the HTTP and SOCKS ports of the task's own egress
-// proxy, for a call the sandbox runs for that task. The worker reaches the
-// network only through that proxy, which enforces the task's egress policy
-// itself, and its name resolves only on the task network: an approval for it
-// could never succeed.
+// proxy, by name and by reported address, for a call the sandbox runs for that
+// task. The worker reaches the network only through that proxy, which enforces
+// the task's egress policy itself, and its name resolves only on the task
+// network: an approval for it could never succeed.
 func ownProxyExemptions(ctx context.Context, ref db.TargetScopeRef) []string {
 	enabled, _ := ctx.Value(runtimeEgressKey{}).(bool)
 	if !enabled || ref.TaskID <= 0 {
 		return nil
 	}
-	name := sandbox.ProxyName(strconv.FormatInt(ref.TaskID, 10))
-	return []string{db.TargetKey(name, sandbox.DefaultProxyPort), db.TargetKey(name, sandbox.DefaultSocksPort)}
+	hosts := []string{sandbox.ProxyName(strconv.FormatInt(ref.TaskID, 10))}
+	if lookup, _ := ctx.Value(ownProxyHostsKey{}).(func(int64) []string); lookup != nil {
+		hosts = append(hosts, lookup(ref.TaskID)...)
+	}
+	keys := make([]string, 0, 2*len(hosts))
+	for _, h := range hosts {
+		keys = append(keys, db.TargetKey(h, sandbox.DefaultProxyPort), db.TargetKey(h, sandbox.DefaultSocksPort))
+	}
+	return keys
 }
 
 // workerCommandExemptions returns all derived target keys exempt for a worker

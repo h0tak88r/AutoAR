@@ -11,7 +11,7 @@
     <service name="http" method="table"></service>
    </port>
    <port protocol="tcp" portid="81">
-    <state state="inconclusive" reason="proxy-refused"></state>
+    <state state="closed" reason="conn-refused"></state>
     <service name="hosts2-ns" method="table"></service>
    </port>
   </ports>
@@ -22,11 +22,11 @@
   <hostnames></hostnames>
   <ports>
    <port protocol="tcp" portid="80">
-    <state state="inconclusive" reason="proxy-refused"></state>
+    <state state="inconclusive" reason="proxy-denied"></state>
     <service name="http" method="table"></service>
    </port>
    <port protocol="tcp" portid="81">
-    <state state="inconclusive" reason="proxy-refused"></state>
+    <state state="inconclusive" reason="proxy-denied"></state>
     <service name="hosts2-ns" method="table"></service>
    </port>
   </ports>

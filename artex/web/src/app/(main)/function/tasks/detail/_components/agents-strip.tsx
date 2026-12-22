@@ -124,7 +124,7 @@ function AgentCard({
         </span>
         <span className="flex min-w-0 flex-1 flex-col leading-tight">
           {/* The time and the session button lie over the end of this line. */}
-          <span className={cn("truncate font-semibold text-[13px]", session ? "pr-16" : "pr-10")}>{name}</span>
+          <span className={cn("truncate font-semibold text-[13px]", session ? "pe-16" : "pe-10")}>{name}</span>
           <ModelName model={agent.model} answered={agent.answered} />
         </span>
       </span>
@@ -143,12 +143,12 @@ function AgentCard({
         title={[step.tool, step.text].filter(Boolean).join(" ")}
       >
         {step.kind === "thinking" && <ThinkingDots />}
-        {step.tool && <span className="mr-1 font-medium font-mono text-[11px] text-foreground">{step.tool}</span>}
+        {step.tool && <span className="me-1 font-medium font-mono text-[11px] text-foreground">{step.tool}</span>}
         {step.text}
       </span>
     </>
   );
-  const box = "flex size-full min-w-0 flex-col px-3 py-2 text-left";
+  const box = "flex size-full min-w-0 flex-col px-3 py-2 text-start";
   return (
     <li
       className={cn(
@@ -171,7 +171,7 @@ function AgentCard({
       ) : (
         <div className={box}>{content}</div>
       )}
-      <div className="pointer-events-none absolute top-1.5 right-2 flex h-5 items-center gap-1 text-muted-foreground">
+      <div className="pointer-events-none absolute end-2 top-1.5 flex h-5 items-center gap-1 text-muted-foreground">
         {step.kind !== "waiting" && <Elapsed since={agent.since} />}
         {session && (
           <button
@@ -213,7 +213,7 @@ function ModelName({ model, answered }: { model: string; answered: boolean }) {
 
 function ThinkingDots() {
   return (
-    <span aria-hidden className="mr-1.5 inline-flex gap-0.5 align-middle">
+    <span aria-hidden className="me-1.5 inline-flex gap-0.5 align-middle">
       {[0, 200, 400].map((delay) => (
         <span
           key={delay}

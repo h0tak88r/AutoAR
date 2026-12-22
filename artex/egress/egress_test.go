@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
@@ -145,9 +146,282 @@ func TestBackoff(t *testing.T) {
 	if d, ok := g.backoff(h, 0); !ok || d <= 0 || d > 2*time.Second {
 		t.Fatalf("HTTP-date Retry-After: %s, %v", d, ok)
 	}
+	// Digits that overflow before an invalid character are not a number.
+	if d, ok := g.backoff(http.Header{"Retry-After": {"99999999999999999999abc"}}, 0); !ok || d != open.BaseDelay {
+		t.Fatalf("malformed Retry-After: %s %v, want the base delay", d, ok)
+	}
 	// A huge second count used to wrap Duration and look like an immediate retry.
 	if d, ok := g.backoff(http.Header{"Retry-After": {"9223372036854775807"}}, 0); ok || d != 0 {
 		t.Fatalf("overflow Retry-After: %s %v, want refuse", d, ok)
+	}
+}
+
+// A 429 whose Retry-After (in seconds) exceeds MaxDelay is not retried, but the
+// host must still be paused, as it is for the HTTP-date form of the same value.
+func TestRetryAfterBeyondMaxDelayStillPausesHost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value func() string
+	}{
+		{"seconds", func() string { return "3600" }},
+		{"seconds beyond int64", func() string { return "99999999999999999999" }},
+		{"http-date", func() string { return time.Now().Add(time.Hour).UTC().Format(http.TimeFormat) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := New(open)
+			s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", tc.value())
+				w.WriteHeader(http.StatusTooManyRequests)
+			})
+			if code, _ := do(t, g, context.Background(), "GET", s.URL); code != 429 {
+				t.Fatalf("status %d, want 429", code)
+			}
+			u, _ := url.Parse(s.URL)
+			pause := time.Until(g.host(HostKey(u)).notBefore)
+			if pause < open.MaxDelay/2 {
+				t.Fatalf("Retry-After %s: host paused for %s, want about MaxDelay (%s)", tc.name, pause, open.MaxDelay)
+			}
+		})
+	}
+}
+
+func TestRetryAfterPauseControls(t *testing.T) {
+	t.Run("503 beyond MaxDelay pauses without retry", func(t *testing.T) {
+		g := New(open)
+		s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		if code, _ := do(t, g, context.Background(), "GET", s.URL); code != 503 || s.hits.Load() != 1 {
+			t.Fatalf("status %d, hits %d; want 503 after one hit", code, s.hits.Load())
+		}
+		u, _ := url.Parse(s.URL)
+		if pause := time.Until(g.host(HostKey(u)).notBefore); pause < open.MaxDelay/2 {
+			t.Fatalf("host paused for %s, want about MaxDelay (%s)", pause, open.MaxDelay)
+		}
+	})
+
+	t.Run("POST within MaxDelay pauses without retry", func(t *testing.T) {
+		g := New(open)
+		s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		if code, _ := do(t, g, context.Background(), "POST", s.URL); code != 429 || s.hits.Load() != 1 {
+			t.Fatalf("status %d, hits %d; want 429 after one hit", code, s.hits.Load())
+		}
+		u, _ := url.Parse(s.URL)
+		if pause := time.Until(g.host(HostKey(u)).notBefore); pause < time.Second/2 || pause > 3*time.Second/2 {
+			t.Fatalf("host paused for %s, want about 1s", pause)
+		}
+	})
+
+	t.Run("GET Retry-After zero retries without pause", func(t *testing.T) {
+		g := New(open)
+		s := newServer(t, 0, func(n int64, w http.ResponseWriter, r *http.Request) {
+			if n == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusTooManyRequests)
+			}
+		})
+		if code, _ := do(t, g, context.Background(), "GET", s.URL); code != 200 || s.hits.Load() != 2 {
+			t.Fatalf("status %d, hits %d; want 200 after retry", code, s.hits.Load())
+		}
+		u, _ := url.Parse(s.URL)
+		if pause := time.Until(g.host(HostKey(u)).notBefore); pause > 100*time.Millisecond {
+			t.Fatalf("host paused for %s, want no pause", pause)
+		}
+	})
+}
+
+// A request that already waits for a global slot must respect a pause that
+// another response records for its host in the meantime.
+func TestAcquireRechecksPauseAfterGlobalSlot(t *testing.T) {
+	setup := func(t *testing.T, ctx context.Context) (g *Governor, h *hostState, done chan error) {
+		p := open
+		p.MaxGlobal, p.RPS, p.Burst = 1, 0.001, 5
+		g = New(p)
+		releaseOther, err := g.acquire(context.Background(), "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done = make(chan error, 1)
+		go func() {
+			release, err := g.acquire(ctx, "paused")
+			if err == nil {
+				release()
+			}
+			done <- err
+		}()
+		synctest.Wait() // the request now waits for the global slot
+		h = g.host("paused")
+		g.mu.Lock()
+		h.notBefore = time.Now().Add(2 * time.Second)
+		g.mu.Unlock()
+		releaseOther()
+		synctest.Wait()
+		return g, h, done
+	}
+
+	t.Run("waits without the global slot", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			g, h, done := setup(t, context.Background())
+			if n := len(g.global); n != 0 {
+				t.Errorf("%d global slots held during the pause, want 0", n)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d < 2*time.Second {
+				t.Errorf("sent after %s, want the 2s pause", d)
+			}
+			if h.tokens < 3.9 || h.tokens > 4.1 || h.sent != 1 {
+				t.Errorf("tokens %.2f, sent %d; want one of 5 tokens used and one request", h.tokens, h.sent)
+			}
+		})
+	})
+
+	t.Run("honors cancellation", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			g, h, done := setup(t, ctx)
+			if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want deadline exceeded", err)
+			}
+			if h.tokens < 4.9 {
+				t.Errorf("tokens %.2f after the cancellation, want the token back", h.tokens)
+			}
+			if len(g.global) != 0 || len(h.slots) != 0 || h.sent != 0 {
+				t.Errorf("global %d, host slots %d, sent %d; want all free and nothing sent", len(g.global), len(h.slots), h.sent)
+			}
+		})
+	})
+}
+
+// A canceled request must not free capacity that a later request already
+// counts on: with one token per second, B, C and D may not share a second.
+func TestCanceledRequestKeepsLaterReservations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := open
+		p.RPS, p.Burst = 1, 1
+		g := New(p)
+		start := time.Now()
+		sent := make(chan time.Duration, 3)
+		request := func(ctx context.Context) {
+			go func() {
+				if release, err := g.acquire(ctx, "h"); err == nil {
+					sent <- time.Since(start)
+					release()
+				}
+			}()
+			synctest.Wait()
+		}
+		request(context.Background()) // A, at once
+		ctxB, cancelB := context.WithCancel(context.Background())
+		request(ctxB)                 // B, for 1s
+		request(context.Background()) // C, for 2s
+		time.Sleep(500 * time.Millisecond)
+		cancelB()
+		synctest.Wait()
+		request(context.Background()) // D, for 3s
+		for i, want := range []time.Duration{0, 2 * time.Second, 3 * time.Second} {
+			if got := (<-sent).Round(time.Millisecond); got != want {
+				t.Errorf("request %d sent at %s, want %s", i+1, got, want)
+			}
+		}
+	})
+}
+
+// A pause moves the turns of the waiting requests, so they keep their pace after
+// it instead of all being sent when it ends.
+func TestPauseKeepsPaceOfWaitingRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := open
+		p.RPS, p.Burst = 1, 1
+		g := New(p)
+		start := time.Now()
+		sent := make(chan time.Duration, 4)
+		request := func() {
+			go func() {
+				release, err := g.acquire(context.Background(), "h")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				sent <- time.Since(start)
+				release()
+			}()
+			synctest.Wait()
+		}
+		request() // A, at once
+		request() // B, for 1s
+		request() // C, for 2s
+		time.Sleep(500 * time.Millisecond)
+		g.pause(g.host("h"), 2*time.Second) // until 2.5s
+		request()                           // D, during the pause, for 3s
+		for i, want := range []time.Duration{0, 3 * time.Second, 4 * time.Second, 5 * time.Second} {
+			if got := (<-sent).Round(time.Millisecond); got != want {
+				t.Errorf("request %d sent at %s, want %s", i+1, got, want)
+			}
+		}
+	})
+}
+
+// Requests that hold burst tokens still go together when the pause ends.
+func TestPauseKeepsBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := open
+		p.RPS, p.Burst = 1, 2
+		g := New(p)
+		start := time.Now()
+		g.pause(g.host("h"), 2*time.Second)
+		for range 2 {
+			release, err := g.acquire(context.Background(), "h")
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if d := time.Since(start).Round(time.Millisecond); d != 2*time.Second {
+				t.Errorf("sent at %s, want 2s", d)
+			}
+		}
+	})
+}
+
+// endsAtGlobalSlot is a context that ends just before acquire waits for the
+// global slot: the host slot and the pace wait before it still see it alive.
+type endsAtGlobalSlot struct {
+	context.Context
+	dones, errs int
+}
+
+func (c *endsAtGlobalSlot) Done() <-chan struct{} {
+	if c.dones++; c.dones == 1 {
+		return nil
+	}
+	return c.Context.Done()
+}
+
+func (c *endsAtGlobalSlot) Err() error {
+	if c.errs++; c.errs == 1 {
+		return nil
+	}
+	return c.Context.Err()
+}
+
+// With the context ended and the global slot free, select picks at random:
+// acquire must refuse either way and hold nothing.
+func TestAcquireRefusesEndedContext(t *testing.T) {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 200 {
+		g := New(open)
+		_, err := g.acquire(&endsAtGlobalSlot{Context: ended}, "h")
+		if h := g.host("h"); !errors.Is(err, context.Canceled) || len(g.global) != 0 || len(h.slots) != 0 {
+			t.Fatalf("err = %v, %d global and %d host slots held; want canceled and none", err, len(g.global), len(h.slots))
+		}
 	}
 }
 

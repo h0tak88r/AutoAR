@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -147,8 +148,31 @@ func TestEgressErrorClassification(t *testing.T) {
 		t.Fatal("dns failure must be 502 / 0x04")
 	}
 	up := errors.Join(errors.New("ctx"), ErrEgressUpstream)
-	if egressErrorStatus(up) != http.StatusBadGateway || socksReplyCode(up) != 0x05 {
-		t.Fatal("upstream failure must be 502 / 0x05")
+	if egressErrorStatus(up) != http.StatusBadGateway {
+		t.Fatal("upstream failure must be 502")
+	}
+	// Only a target that actually refused reads 0x05, so a SOCKS client
+	// (the task-proxy nmap scan) can tell a closed port from a filtered
+	// or unreachable one; an unclassified upstream failure is a general
+	// failure, never a refusal (#1918).
+	for _, tc := range []struct {
+		name string
+		err  error
+		want byte
+	}{
+		{"refused", fmt.Errorf("egress: %w to 203.0.113.10:81: %w", ErrEgressUpstream,
+			&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), 0x05},
+		{"refused text", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, errors.New("connection refused")), 0x05},
+		{"refused windows text", fmt.Errorf("egress: %w: %w", ErrEgressUpstream,
+			errors.New("connectex: No connection could be made because the target machine actively refused it.")), 0x05},
+		{"timeout", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, context.DeadlineExceeded), 0x06},
+		{"host unreachable", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, syscall.EHOSTUNREACH), 0x04},
+		{"network unreachable", fmt.Errorf("egress: %w: %w", ErrEgressUpstream, syscall.ENETUNREACH), 0x03},
+		{"unclassified", up, 0x01},
+	} {
+		if c := socksReplyCode(tc.err); c != tc.want {
+			t.Errorf("%s upstream socks = 0x%02x, want 0x%02x", tc.name, c, tc.want)
+		}
 	}
 }
 

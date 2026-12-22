@@ -37,11 +37,38 @@ func waitForGoroutinesToSettle(t *testing.T, maxAllowed int) {
 func TestLLMTimeoutEnvParsing(t *testing.T) {
 	t.Setenv("ARTEX_LLM_RESPONSE_HEADER_TIMEOUT", "")
 	t.Setenv("ARTEX_LLM_STREAM_IDLE_TIMEOUT", "")
+	t.Setenv("ARTEX_LLM_REQUEST_TIMEOUT", "")
 	if got := LLMResponseHeaderTimeout(); got != DefaultLLMResponseHeaderTimeout {
 		t.Fatalf("default header timeout = %v, want %v", got, DefaultLLMResponseHeaderTimeout)
 	}
 	if got := LLMStreamIdleTimeout(); got != DefaultLLMStreamIdleTimeout {
 		t.Fatalf("default stream idle timeout = %v, want %v", got, DefaultLLMStreamIdleTimeout)
+	}
+	if got := LLMRequestTimeout(); got != 0 {
+		t.Fatalf("default request timeout = %v, want 0 (unset)", got)
+	}
+
+	t.Setenv("ARTEX_LLM_REQUEST_TIMEOUT", "2m")
+	if got := LLMRequestTimeout(); got != 2*time.Minute {
+		t.Fatalf("request timeout = %v, want 2m", got)
+	}
+	// One bound for both timers, ahead of the separate settings.
+	t.Setenv("ARTEX_LLM_RESPONSE_HEADER_TIMEOUT", "45s")
+	t.Setenv("ARTEX_LLM_STREAM_IDLE_TIMEOUT", "90s")
+	if h, i := (Config{}).ResponseTimeouts(); h != 2*time.Minute || i != 2*time.Minute {
+		t.Fatalf("response timeouts = %v/%v, want 2m/2m from ARTEX_LLM_REQUEST_TIMEOUT", h, i)
+	}
+	// A profile's own timeout still wins.
+	if h, i := (Config{RequestTimeout: 10 * time.Second}).ResponseTimeouts(); h != 10*time.Second || i != 10*time.Second {
+		t.Fatalf("profile timeouts = %v/%v, want 10s/10s", h, i)
+	}
+	// An invalid single bound falls back to the separate settings.
+	t.Setenv("ARTEX_LLM_REQUEST_TIMEOUT", "not-a-duration")
+	if got := LLMRequestTimeout(); got != 0 {
+		t.Fatalf("invalid request timeout = %v, want 0", got)
+	}
+	if h, i := (Config{}).ResponseTimeouts(); h != 45*time.Second || i != 90*time.Second {
+		t.Fatalf("fallback timeouts = %v/%v, want 45s/90s", h, i)
 	}
 
 	t.Setenv("ARTEX_LLM_RESPONSE_HEADER_TIMEOUT", "45s")
@@ -128,6 +155,57 @@ func TestLLMTransportResponseHeaderTimeout(t *testing.T) {
 	}
 
 	waitForGoroutinesToSettle(t, baseline+4)
+}
+
+// A provider endpoint that accepts the connection and never answers must fail
+// within the configured bound, not hang the caller (#1565).
+func TestLLMRequestTimeoutBoundsASilentEndpoint(t *testing.T) {
+	t.Setenv("ARTEX_LLM_REQUEST_TIMEOUT", "100ms")
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+
+	cfg := ConfigFrom("openai", "gpt-4o", srv.URL+"/v1", "synthetic-key", "")
+	cfg.Retry.ConnectAttempts = -1 // fail on the first attempt: no retry delay in the measured bound
+	prov, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	var gotErr error
+	for _, err := range prov.Stream(context.Background(), llm.CompletionRequest{
+		Messages: []llm.Message{llm.UserText("ping")},
+	}) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+	}
+	elapsed := time.Since(start)
+
+	if gotErr == nil {
+		t.Fatal("a silent endpoint returned no error")
+	}
+	if !errors.Is(gotErr, ErrLLMResponseHeaderTimeout) {
+		t.Fatalf("err = %v, want errors.Is(ErrLLMResponseHeaderTimeout)", gotErr)
+	}
+	var ne net.Error
+	if !errors.As(gotErr, &ne) || !ne.Timeout() {
+		t.Fatalf("err = %v, want a net.Error reporting Timeout()", gotErr)
+	}
+	if elapsed < 80*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("elapsed = %v, want ~100ms from ARTEX_LLM_REQUEST_TIMEOUT", elapsed)
+	}
 }
 
 func TestLLMTransportStreamIdleTimeout(t *testing.T) {

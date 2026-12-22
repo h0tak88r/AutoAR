@@ -17,6 +17,7 @@ const sources = {
   "@/lib/auth": transpile("../src/lib/auth.ts"),
   "@/lib/base-path": transpile("../src/lib/base-path.ts"),
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
+  "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 

@@ -120,6 +120,7 @@ type kubeTask struct {
 	proxyPod       string
 	proxyUID       string
 	proxyIP        string // ClusterIP of the per-task proxy Service
+	proxyCreated   int64  // the Service's creation time, which orders its ClusterIPs
 	// verified is set once this process has applied the task's policies and
 	// probed its network; adopted tasks (Recover) are re-checked on first use.
 	verified bool
@@ -480,9 +481,11 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	svcIP := map[string]string{}
+	svcCreated := map[string]int64{}
 	for _, s := range svcs.Items {
 		if h := s.Metadata.Labels[LabelTaskHash]; s.Metadata.Name == "artex-p-"+h && net.ParseIP(s.Spec.ClusterIP) != nil {
 			svcIP[h] = s.Spec.ClusterIP
+			svcCreated[h] = s.Metadata.createdNano()
 		}
 	}
 	b.mu.Lock()
@@ -497,7 +500,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			map[string]string{"w": ComponentWorker, "p": ComponentProxy}[m[1]] != p.Metadata.Labels[LabelComponent] {
 			continue
 		}
-		kt := &kubeTask{taskID: tid, hash: kubeTaskHash(tid), proxyIP: svcIP[kubeTaskHash(tid)]}
+		kt := &kubeTask{taskID: tid, hash: kubeTaskHash(tid), proxyIP: svcIP[kubeTaskHash(tid)], proxyCreated: svcCreated[kubeTaskHash(tid)]}
 		if cur := b.tasks[tid]; cur != nil {
 			cp := *cur
 			kt = &cp
@@ -1166,6 +1169,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 			return fmt.Errorf("proxy service %s has no ClusterIP", svcName)
 		}
 		kt.proxyIP = svc.Spec.ClusterIP
+		kt.proxyCreated = svc.Metadata.createdNano()
 	}
 
 	// Every task pod except the kept ones goes first (found by label, deleted
@@ -1409,13 +1413,14 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		}
 	}
 	return ApplyLandlockHint(ExecResponse{
-		ExitCode:   code,
-		Stdout:     stdout,
-		Stderr:     stderr,
-		Truncated:  truncated,
-		TimedOut:   timedOut,
-		DurationMS: time.Since(start).Milliseconds(),
-		ProxyHosts: []string{kt.proxyIP},
+		ExitCode:      code,
+		Stdout:        stdout,
+		Stderr:        stderr,
+		Truncated:     truncated,
+		TimedOut:      timedOut,
+		DurationMS:    time.Since(start).Milliseconds(),
+		ProxyHosts:    []string{kt.proxyIP},
+		ProxyRevision: kt.proxyCreated,
 	}, b.LandlockMode()), nil
 }
 

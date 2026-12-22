@@ -4,6 +4,7 @@ import { Suspense, useEffect } from "react";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
+import { ConfirmDelete } from "@/components/autoar-confirm-delete";
 import { APP_CONFIG } from "@/config/app-config";
 import { appPath, isFramed, NAVIGATE_MESSAGE, ROUTE_MESSAGE, routePath } from "@/lib/autoar";
 import { withBasePath } from "@/lib/base-path";
@@ -11,11 +12,15 @@ import { pageTitle } from "@/lib/page-title";
 
 // AutoarBridge sets the page title and, while AutoAR shows this app in a
 // frame, reports every route change to it and follows its navigate messages.
+// The question before a delete is here too: it is one for all pages.
 export function AutoarBridge() {
   return (
-    <Suspense fallback={<title>{APP_CONFIG.name}</title>}>
-      <Bridge />
-    </Suspense>
+    <>
+      <Suspense fallback={<title>{APP_CONFIG.name}</title>}>
+        <Bridge />
+      </Suspense>
+      <ConfirmDelete />
+    </>
   );
 }
 

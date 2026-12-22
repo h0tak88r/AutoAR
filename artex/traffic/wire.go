@@ -18,6 +18,7 @@ import (
 // ambiguous framing stays readable in the SQLite body row.
 type WireExchange struct {
 	TaskID       string
+	IntentID     int64 // intent whose tool call sent it; 0 when unknown
 	Method       string
 	URL          string
 	Status       int
@@ -164,7 +165,7 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 	if storedTaskID != "" {
 		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
-			t.observeWithGen(id, storedTaskID, rq, rs, nil, w.DurationMS, causalGen)
+			t.observeForIntent(id, storedTaskID, w.IntentID, rq, rs, nil, w.DurationMS, causalGen)
 		}
 	}
 	return id, nil

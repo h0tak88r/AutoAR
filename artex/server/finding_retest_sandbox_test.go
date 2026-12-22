@@ -315,3 +315,38 @@ func TestRetestSandboxModelFailureAndSealedFollowup(t *testing.T) {
 		t.Fatalf("followup calls=%d cleanup=%v", calls.Load(), stub.deletes)
 	}
 }
+
+func TestRetestSandboxDoesNotInheritPathGrants(t *testing.T) {
+	s, fid, _ := newSandboxRetestServer(t)
+	s.m.interceptor = intercept.New(s.m.pg)
+	task, err := s.m.pg.CreateTaskWithOptions("retest path source", "", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteTask(task.ID) })
+	if _, err := s.m.pg.Exec("UPDATE findings SET task_id=$1 WHERE id=$2", task.ID, fid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Assets().AddOperatorPathScopeContext(t.Context(), task.ID, "/srv/retest-source", "read", "operator grant"); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, err := s.m.pg.CreateFindingRetest(t.Context(), fid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cleanup, err := s.retestSandboxContext(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	info, ok := agent.SandboxRunInfoFromContext(ctx)
+	if !ok {
+		t.Fatal("missing retest sandbox info")
+	}
+	if info.PinPathGrants != nil {
+		t.Fatal("retest inherited source path grants")
+	}
+	if info.ReviewPathAccess == nil || info.PathAccessReviewCurrent == nil {
+		t.Fatalf("retest missing path access reviewer wiring: %+v", info)
+	}
+}

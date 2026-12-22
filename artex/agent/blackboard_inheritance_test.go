@@ -367,7 +367,7 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 }
 
 // TestGetWorkerTraceStepIDsDegradeGracefully pins the over-cap behaviour: instead
-// of erroring, get_worker_trace returns the first 5 requested steps and tells the
+// of erroring, get_worker_trace returns the first maxTraceStepIDs steps and tells the
 // model which ids it deferred, after de-duplicating and dropping invalid ids.
 func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
 	d := testDB(t)
@@ -385,7 +385,7 @@ func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
 	}
 
 	var stepIDs []int64
-	for i := range 6 {
+	for i := range maxTraceStepIDs + 1 {
 		sid, err := store.AppendActivity(db.Activity{
 			NodeID: &intent, Worker: "w", Kind: "result", Tool: "HTTP",
 			Summary: fmt.Sprintf("step %d", i), Detail: fmt.Sprintf("detail %d", i),
@@ -399,32 +399,32 @@ func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
 	tools := NewToolSet(store, "worker")
 	tools.SetAssetStore(d.Assets(), d.Companies())
 
-	// Request 7 ids: a duplicate of the first, an invalid 0, then all 6 real ids.
-	// After dedup/cleanup that is 6 valid ids — one over the cap.
-	requested := []int64{stepIDs[0], stepIDs[0], 0, stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4], stepIDs[5]}
+	// Request a duplicate of the first, an invalid 0, then all the real ids.
+	// After dedup/cleanup that is one over the cap.
+	requested := append([]int64{stepIDs[0], 0}, stepIDs...)
 	input, _ := json.Marshal(map[string]any{"intent_id": intent, "step_ids": requested})
 	res := callReadJSON(t, tools.getWorkerTrace(), string(input)).(map[string]any)
 
 	returned, _ := res["returned_step_ids"].([]any)
-	if len(returned) != 5 {
-		t.Fatalf("returned_step_ids=%v, want the first 5", res["returned_step_ids"])
+	if len(returned) != maxTraceStepIDs {
+		t.Fatalf("returned_step_ids=%v, want the first %d", res["returned_step_ids"], maxTraceStepIDs)
 	}
-	// First 5 distinct valid ids, in request order.
-	wantReturned := []int64{stepIDs[0], stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4]}
+	// The first distinct valid ids, in request order.
+	wantReturned := stepIDs[:maxTraceStepIDs]
 	for i, raw := range returned {
 		if int64(raw.(float64)) != wantReturned[i] {
 			t.Fatalf("returned[%d]=%v, want %d", i, raw, wantReturned[i])
 		}
 	}
 	omitted, _ := res["omitted_step_ids"].([]any)
-	if len(omitted) != 1 || int64(omitted[0].(float64)) != stepIDs[5] {
-		t.Fatalf("omitted_step_ids=%v, want [%d]", res["omitted_step_ids"], stepIDs[5])
+	if len(omitted) != 1 || int64(omitted[0].(float64)) != stepIDs[maxTraceStepIDs] {
+		t.Fatalf("omitted_step_ids=%v, want [%d]", res["omitted_step_ids"], stepIDs[maxTraceStepIDs])
 	}
 	if notice, _ := res["notice"].(string); notice == "" {
 		t.Fatalf("notice missing — model would not know a step was deferred")
 	}
-	if steps, _ := res["steps"].([]any); len(steps) != 5 {
-		t.Fatalf("steps=%d, want 5 detail rows", len(steps))
+	if steps, _ := res["steps"].([]any); len(steps) != maxTraceStepIDs {
+		t.Fatalf("steps=%d, want %d detail rows", len(steps), maxTraceStepIDs)
 	}
 
 	// At or under the cap: no notice, no omitted list.

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -243,5 +244,42 @@ func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
 	got := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
 	if got != "chinese-skill" {
 		t.Fatalf("name = %q, want chinese-skill", got)
+	}
+}
+
+// Uploaded skills must be readable and traversable by the unprivileged executor
+// (0755 directories, 0644 files), matching skills created via the panel.
+func TestUploadSkillPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "demo/SKILL.md", body: "---\nname: demo\ndescription: test\n---\nbody\n", method: zip.Deflate},
+		zipFile{name: "demo/scripts/hello.py", body: "print('hi')\n", method: zip.Deflate},
+		zipFile{name: "demo/references/nested/guide.md", body: "notes\n", method: zip.Deflate},
+	)
+	rr, _ := uploadZip(t, dir, "demo.zip", data)
+	if rr.Code != 201 {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+	}
+
+	for _, rel := range []string{"demo", "demo/scripts", "demo/references", "demo/references/nested"} {
+		fi, err := os.Stat(filepath.Join(dir, rel))
+		if err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		}
+		if got := fi.Mode().Perm(); got != 0o755 {
+			t.Errorf("%s mode = %04o, want 0755", rel, got)
+		}
+	}
+	for _, rel := range []string{"demo/SKILL.md", "demo/scripts/hello.py", "demo/references/nested/guide.md"} {
+		fi, err := os.Stat(filepath.Join(dir, rel))
+		if err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		}
+		if got := fi.Mode().Perm(); got != 0o644 {
+			t.Errorf("%s mode = %04o, want 0644", rel, got)
+		}
 	}
 }

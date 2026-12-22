@@ -133,10 +133,10 @@ export function NoiseProfileCard() {
             <TableHeader>
               <TableRow>
                 <TableHead>{t("Host")}</TableHead>
-                <TableHead className="text-right">RPM</TableHead>
-                <TableHead className="text-right">{t("Peak RPM")}</TableHead>
-                <TableHead className="text-right">{t("In flight (peak)")}</TableHead>
-                <TableHead className="text-right">{t("Duplicates")}</TableHead>
+                <TableHead className="text-end">RPM</TableHead>
+                <TableHead className="text-end">{t("Peak RPM")}</TableHead>
+                <TableHead className="text-end">{t("In flight (peak)")}</TableHead>
+                <TableHead className="text-end">{t("Duplicates")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -145,12 +145,12 @@ export function NoiseProfileCard() {
                   <TableCell className="max-w-48 truncate font-mono text-xs" title={h.host}>
                     {h.host}
                   </TableCell>
-                  <TableCell className="text-right">{h.rpm}</TableCell>
-                  <TableCell className="text-right">{h.peak_rpm}</TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="text-end">{h.rpm}</TableCell>
+                  <TableCell className="text-end">{h.peak_rpm}</TableCell>
+                  <TableCell className="text-end">
                     {h.inflight} ({h.peak_inflight})
                   </TableCell>
-                  <TableCell className="text-right">{h.duplicates_avoided}</TableCell>
+                  <TableCell className="text-end">{h.duplicates_avoided}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

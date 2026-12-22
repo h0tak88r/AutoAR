@@ -75,6 +75,7 @@ function applyRoleNav(me) {
  }
  if (window.HuntEnginePage) window.HuntEnginePage.clearSessionState();
  if (window.AnnouncementsPage) window.AnnouncementsPage.clearSessionState();
+ if (window.TestAccountsPage) window.TestAccountsPage.clearSessionState();
  // Keep only the public config; the full payload is re-fetched after sign-in.
  if (state.config) {
  state.config = { version: state.config.version, auth_enabled: state.config.auth_enabled, auth_provider: state.config.auth_provider, public: true };

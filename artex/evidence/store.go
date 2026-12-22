@@ -265,7 +265,19 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 }
 
 func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
-	return s.bind(ctx, findingID, refs, false)
+	return s.bind(ctx, findingID, refs, false, 0)
+}
+
+var errFindingOfAnotherTask = errors.New("the finding belongs to another task")
+
+// BindForTask is Bind for a caller that acts for one task: a finding that
+// another task owns, or that no task owns, is refused before any of its traffic
+// is looked at. Binding an exchange the finding already holds changes nothing.
+func (s *Store) BindForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
+	if taskID <= 0 {
+		return nil, errors.New("binding for a task needs the task")
+	}
+	return s.bind(ctx, findingID, refs, false, taskID)
 }
 
 // BindAllowUnowned is the operator/manual binding path: the finding's own task
@@ -274,10 +286,12 @@ func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef)
 // never accepted. Unassigned findings (task_id IS NULL) may bind only unowned
 // complete exchanges.
 func (s *Store) BindAllowUnowned(ctx context.Context, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
-	return s.bind(ctx, findingID, refs, true)
+	return s.bind(ctx, findingID, refs, true, 0)
 }
 
-func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef, allowUnowned bool) (out *db.FindingTraffic, err error) {
+// bind adds refs to a finding. callerTaskID, when positive, is the only task
+// whose finding is accepted.
+func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef, allowUnowned bool, callerTaskID int64) (out *db.FindingTraffic, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
 			return err
@@ -297,6 +311,9 @@ func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef,
 			ownerTaskID = taskID.Int64
 		} else if !allowUnowned {
 			return errors.New("finding has no owning task")
+		}
+		if callerTaskID > 0 && ownerTaskID != callerTaskID {
+			return errFindingOfAnotherTask
 		}
 		prepared, err := s.prepare(ctx, ownerTaskID, refs, allowUnowned)
 		if err != nil {

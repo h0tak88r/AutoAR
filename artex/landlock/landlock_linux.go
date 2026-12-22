@@ -4,6 +4,7 @@ package landlock
 
 import (
 	"fmt"
+	"os"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -133,9 +134,12 @@ func restrict(abi int, p Policy) error {
 			// Image paths such as /bin may be symlinks.
 			fd, err = unix.Open(rule.Path, flags, 0)
 		}
-		if !rule.directoryOnly && (err == unix.ENOENT || err == unix.ENOTDIR) {
-			// Image paths can be optional. An explicit grant must resolve
-			// to an existing directory, even when merged into a base rule.
+		if err == unix.ENOENT || (!rule.directoryOnly && err == unix.ENOTDIR) {
+			// No inode means no rights. Never substitute a parent or retry
+			// the lookup. A file or symlink in a grant still fails closed.
+			if rule.directoryOnly {
+				fmt.Fprintf(os.Stderr, "landlock: skipping absent directory grant %q\n", rule.Path)
+			}
 			continue
 		}
 		if err != nil {

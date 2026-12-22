@@ -71,6 +71,20 @@ func LLMStreamIdleTimeout() time.Duration {
 	return parseLLMTimeoutEnv("ARTEX_LLM_STREAM_IDLE_TIMEOUT", DefaultLLMStreamIdleTimeout)
 }
 
+// LLMRequestTimeout returns the single per-request bound from
+// ARTEX_LLM_REQUEST_TIMEOUT, or 0 when it is unset. Set, it replaces both the
+// header and the idle timeout, so one value bounds a whole LLM HTTP request
+// (headers and a stalled body alike). It is deliberately not http.Client.Timeout:
+// a wall-clock whole-request deadline would abort a healthy long-running stream,
+// while these two timers only fire on silence.
+func LLMRequestTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_LLM_REQUEST_TIMEOUT"))
+	if raw == "" {
+		return 0
+	}
+	return parseLLMTimeoutEnv("ARTEX_LLM_REQUEST_TIMEOUT", 0)
+}
+
 func parseLLMTimeoutEnv(key string, fallback time.Duration) time.Duration {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {

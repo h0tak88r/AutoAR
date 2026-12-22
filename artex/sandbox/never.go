@@ -13,13 +13,38 @@ import (
 // reach the proxy's own host, and IPv4-mapped IPv6. Each backend adds its own
 // networks and the NAT64 forms of the denied IPv4 ranges (withNAT64Never).
 var neverCIDRs = func() []string {
-	cidrs := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32",
-		"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10", "fd00:ec2::254/128", "fd20:ce::254/128"}
+	cidrs := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
+		"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10"}
+	// Every cloud metadata destination, from the one list the other guards read:
+	// the list was missed here one address at a time, so it is enumerated.
+	for _, addr := range managementnet.MetadataEndpoints() {
+		bits := 128
+		if addr.Is4() {
+			bits = 32
+			// A 6to4 address (2002::/16) carries an IPv4 address in its next 32
+			// bits, so 2002:a9fe:a9fe:: reaches 169.254.169.254 without ever
+			// naming it. NAT64 forms come per denied IPv4 range from
+			// withNAT64Never; the 6to4 forms of the metadata addresses are added
+			// here, since those are never reachable whatever a scope says.
+			cidrs = append(cidrs, sixToFour(addr).String())
+		}
+		cidrs = append(cidrs, netip.PrefixFrom(addr, bits).String())
+	}
 	for _, p := range managementnet.Prefixes() {
 		cidrs = append(cidrs, p.String())
 	}
 	return cidrs
 }()
+
+// sixToFour returns the 2002::/16 prefix that carries v4: a 6to4 relay
+// connects 2002:<v4>::/48 to the IPv4 address v4.
+func sixToFour(v4 netip.Addr) netip.Prefix {
+	b := v4.As4()
+	var addr [16]byte
+	addr[0], addr[1] = 0x20, 0x02
+	copy(addr[2:6], b[:])
+	return netip.PrefixFrom(netip.AddrFrom16(addr), 48)
+}
 
 // nat64WKP is the NAT64 well-known prefix (RFC 6052): a NAT64 gateway connects
 // 64:ff9b::a.b.c.d to the IPv4 address a.b.c.d.

@@ -60,8 +60,13 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
-// of piling up a second row. An account the user declared stays declared.
+// of piling up a second row. An account the user declared stays declared. What an
+// agent saves is also kept for AutoAR (SavedAccounts).
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
+	return upsertTaskCredential(context.Background(), d, taskID, in)
+}
+
+func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	in, err := in.normalize()
 	if err != nil {
 		return TaskCredential{}, err
@@ -71,7 +76,9 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		return TaskCredential{}, err
 	}
 	var c TaskCredential
-	err = d.QueryRow(`
+	err = q.QueryRowContext(ctx, `
+		WITH kept AS (INSERT INTO task_credential_history (task_id, domain, username, password, note)
+			SELECT $1::bigint, $2::text, $3::text, $4::text, $6::text WHERE $5::text = 'agent')
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE

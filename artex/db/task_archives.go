@@ -162,6 +162,9 @@ func scanTaskArchive(sc interface{ Scan(...any) error }) (*TaskArchive, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !IsTerminal(item.OriginalStatus) {
+		item.OriginalStatus = "paused" // AutoAR: only a paused or a finished task is archived, and a paused one keeps "running" in its row
+	}
 	if item.ArchivePath != "" {
 		item.Storage = "local"
 		if strings.HasPrefix(item.ArchivePath, "s3://") {
@@ -214,9 +217,11 @@ func (d *DB) ListTaskArchives(search, state string, page, size int) (TaskArchive
 	if size <= 0 || size > 100 {
 		size = 20
 	}
-	search = strings.TrimSpace(search)
+	if search = strings.TrimSpace(search); search != "" {
+		search = likeContains(search)
+	}
 	state = strings.TrimSpace(state)
-	where := `WHERE ($1='' OR task_id::text ILIKE '%'||$1||'%' OR task_name ILIKE '%'||$1||'%' OR task_description ILIKE '%'||$1||'%')
+	where := `WHERE ($1='' OR task_id::text ILIKE $1 OR task_name ILIKE $1 OR task_description ILIKE $1)
 AND ($2='' OR state=$2)`
 	var out TaskArchivePage
 	out.Page, out.Size = page, size
@@ -588,6 +593,12 @@ const archiveDreamerState = `SELECT task_id,enabled,revision,cursor_id,
 '' AS lease_token,NULL::timestamptz AS lease_until,next_at,budget_day,passes_today,
 input_tokens,output_tokens,last_error,last_run_at FROM task_dreamer_state WHERE task_id=$1`
 
+// Preserve the request and its decision, never a process-local review claim.
+const archivePathScope = `SELECT id,task_id,path,access,source,request_reason,reason,
+approved_by_operator,decided_by,decision_reason,decision_audit,reviewed_at,created_at,
+'' AS review_claim,NULL::timestamptz AS review_claimed_at
+FROM task_path_scope WHERE task_id=$1 ORDER BY id`
+
 func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchiveSnapshot, error) {
 	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -624,6 +635,7 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		{"task_dreamer_activity", `SELECT * FROM task_dreamer_activity WHERE task_id=$1 ORDER BY activity_id`, []any{taskID}},
 		{"task_dreamer_batches", `SELECT * FROM task_dreamer_batches WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"task_scope", `SELECT * FROM task_scope WHERE task_id=$1 ORDER BY id`, []any{taskID}},
+		{"task_path_scope", archivePathScope, []any{taskID}},
 		{"findings", `SELECT * FROM findings WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"finding_traffic_bindings", `SELECT b.* FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE f.task_id=$1 ORDER BY b.finding_id,b.position,b.id`, []any{taskID}},
 		{"traffic_evidence_snapshots", `SELECT s.* FROM traffic_evidence_snapshots s WHERE EXISTS(SELECT 1 FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id WHERE b.snapshot_id=s.id AND f.task_id=$1) ORDER BY s.id`, []any{taskID}},

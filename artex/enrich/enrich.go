@@ -144,9 +144,10 @@ type Engine struct {
 }
 
 const (
-	cooldown    = 5 * time.Minute
-	httpTimeout = 12 * time.Second
-	queueSize   = 1024
+	cooldown     = 5 * time.Minute
+	httpTimeout  = 12 * time.Second
+	queueSize    = 1024
+	maxProbeBody = 1 << 20 // bytes of a response body the HTTP probe reads
 )
 
 // New builds the engine. proxy() returns the recording-proxy address to route HTTP
@@ -569,20 +570,33 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		return
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // cap 1 MiB
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
 	statusCode := resp.StatusCode
-	bodyLen := int64(len(body))
 	title := extractTitle(body)
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:             rawURL,
 		StatusCode:      &statusCode,
-		ContentLength:   &bodyLen,
+		ContentLength:   probedLength(resp.ContentLength, len(body), readErr),
 		PageTitle:       title,
 		IP:              attributionIPFromContext(ctx),
 		TaskID:          taskIDFromContext(ctx),
 		ObservationOnly: true,
 		OriginCompanyID: originCompanyFromContext(ctx),
 	})
+}
+
+// probedLength returns the size of a probed body: the declared length when there
+// is one, else the bytes read when they are the whole body. A body cut by the
+// read cap or by an error has no known size, so it returns nil.
+func probedLength(declared int64, read int, readErr error) *int64 {
+	if declared >= 0 {
+		return &declared
+	}
+	if readErr != nil || read >= maxProbeBody {
+		return nil
+	}
+	n := int64(read)
+	return &n
 }
 
 func extractTitle(body []byte) string {

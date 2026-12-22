@@ -114,6 +114,10 @@ const (
 	WorkerUID = 10001
 	WorkerGID = 10001
 
+	// WorkerSkillsDir is the panel image's default skill dir, the path the
+	// Skill tool names to the agent.
+	WorkerSkillsDir = "/app/skills"
+
 	// WorkerPycachePrefix is prebuilt by Dockerfile.worker on the read-only rootfs.
 	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
 
@@ -142,6 +146,13 @@ var (
 	// context error too, through errors.Is(err, context.DeadlineExceeded) or
 	// context.Canceled.
 	ErrRunnerCanceled = errors.New("sandbox runner request canceled")
+	// ErrWorkerReplaced marks a command that ended because the worker container
+	// of its task was removed under it: another command of the task timed out or
+	// was canceled, and that removes the worker with everything running in it.
+	// The runner is healthy and the next command gets a new worker, so
+	// IsUnavailable is false for it: the caller sees a failed command, and the
+	// task is not paused as for a runner outage.
+	ErrWorkerReplaced = errors.New("sandbox worker was replaced while the command ran")
 	// ErrWorkerPolicy marks a worker command that cannot start under the
 	// configured policy (required mode on a host that cannot enforce it). The
 	// Docker backend reports the same situation as an ordinary exit-126 result,
@@ -239,6 +250,11 @@ type ExecResponse struct {
 	// ProxyHosts are the name and address the task's egress proxy answers on
 	// inside the task network: platform infrastructure, never a target.
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`
+	// ProxyRevision orders ProxyHosts across responses: the proxy's start time
+	// in Unix nanoseconds (Docker container start, Kubernetes Service creation),
+	// which grows whenever its address can change. 0 (an older runner) means
+	// unknown.
+	ProxyRevision int64 `json:"proxy_revision,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.

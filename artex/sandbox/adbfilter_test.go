@@ -326,8 +326,9 @@ func TestADBFilterDeniesForwardAndHostWithoutSerial(t *testing.T) {
 		}
 	}
 
-	_, client2, br2 := newFilterPair(t, "")
-	sendADB(t, client2, "host:version")
+	// The filter refuses an empty serial without reading a request, and the
+	// connection closes right after, so sending one here could hit a reset.
+	_, _, br2 := newFilterPair(t, "")
 	if st := readStatus(t, br2); st != "FAIL" {
 		t.Fatalf("missing serial status = %q", st)
 	}

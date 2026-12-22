@@ -99,10 +99,15 @@ export function dashboardPageReducer(state: DashboardPageState, action: Dashboar
       return action.tasks === state.tasks ? state : { ...state, tasks: action.tasks };
     case "liveLoaded":
       return JSON.stringify(action.live) === JSON.stringify(state.live) ? state : { ...state, live: action.live };
-    case "systemLoaded":
+    case "systemLoaded": {
+      const { tab } = state.tokenView;
+      if (typeof tab === "number" && !action.system.llmProfiles.some((profile) => Number(profile.id) === tab)) {
+        return { ...state, system: action.system, tokenView: { ...state.tokenView, tab: "all" } };
+      }
       return JSON.stringify(action.system) === JSON.stringify(state.system)
         ? state
         : { ...state, system: action.system };
+    }
     case "tokenViewChanged":
       return setSlice(state, "tokenView", mergePatch(state.tokenView, action.patch));
   }

@@ -154,6 +154,31 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
   assert.equal(s.nav.listOpen, true);
 });
 
+test("mainSegmentsResolved points a default boot at the current segment but keeps an explicit main selection", () => {
+  const segs = [{ seq: 2, created_at: "x" }];
+  const boot = reduce([{ type: "mainSegmentsResolved", segs, current: 2, key: "main:2", id: "s-main-2" }]);
+  assert.equal(boot.nav.selectedSessionId, "s-main-2");
+  const explicit = reduce([
+    { type: "sessionSelected", id: "s-main-0" },
+    { type: "mainSegmentsResolved", segs, current: 2, key: "main:2", id: "s-main-2" },
+  ]);
+  assert.equal(explicit.nav.selectedSessionId, "s-main-0");
+});
+
+test("mainSegmentsResolved merges rather than drops a concurrently created segment", () => {
+  const s = reduce([
+    { type: "mainSessionCreated", segment: { seq: 1, created_at: "c" }, current: 1, key: "main:1", id: "s-main-1" },
+    // A discovery snapshot taken before the creation still lists only segment 0.
+    { type: "mainSegmentsResolved", segs: [{ seq: 0, created_at: "z" }], current: 0, key: "main:0", id: "s-main-0" },
+  ]);
+  assert.deepEqual(
+    s.main.segs.map((m) => m.seq),
+    [1, 0],
+  );
+  assert.equal(s.main.currentSeg, 1);
+  assert.equal(s.nav.selectedSessionId, "s-main-1");
+});
+
 test("creating a main session prepends it, seeds the cache and clears the input", () => {
   const s = reduce([
     { type: "sessionListToggled" },

@@ -61,7 +61,7 @@ hunts stay in the `artex` database.
 |---|---|---|---|
 | Goal Decomposer | breaks the goal of a hunt into checkable sub-goals | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
 | Planner | decides what the workers do next | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
-| Dreamer | off until you switch it on in a hunt (tab **Dreamer**): reads the notes of the running hunt in the background and adds facts and open questions the others missed, no tests | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
+| Dreamer | off until you switch it on in a hunt (tab **Dreamer**): reads the notes of the hunt in the background, also those left when it is finished, and adds facts and open questions the others missed, no tests | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
 | Worker | takes one step with the tools and records facts and findings | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
 | Main | the chat of a hunt | same | same |
 | Auto | manages hunts, assets, skills and tools from a chat | same | same |
@@ -91,7 +91,12 @@ after you added credit, press **Test** there.
 ## A hunt on a program
 
 Choose a program in **New hunt** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
-the instructions, and what the policy demands of every request. MCP `hunt_runs action=create` takes the same.
+the instructions, and what the policy demands of every request. MCP `hunt_runs action=create` takes the same, and
+`action=resume` with `instructions` gives a paused hunt other ones.
+
+**Test accounts** are on a page of their own in the menu: the ones you save, and the ones hunts registered. Tick those a hunt may
+use when you start it. While it runs or is paused, the tab **Credentials** on its page gives it one more: **Add a saved
+account**. The password goes from AutoAR to the engine, not through the page.
 
 **The scope is today's.** Before a hunt starts, AutoAR reads the program's scope again from HackerOne, Bugcrowd, Intigriti or
 YesWeHack, unless it did so in the last 30 minutes. If that fails or takes longer than 20 seconds, the hunt goes by the stored
@@ -106,9 +111,58 @@ linked hunt that goes beyond it, and names the entry. Turbo starts off. A templa
 instructions or limits.
 
 **Limits** is a plain list of what the agents must not do: load tests, guessing other people's passwords, bulk sign-ups
-and social engineering, changing what does not belong to the test accounts, reading on in a stranger's data. Edit it before
-the start, or later under Constraints on the hunt's Overview. The agents read it as part of their task. An empty list
-means no limits beyond the scope.
+and social engineering, changing what does not belong to the test accounts, reading on in a stranger's data, cleaning up.
+What a hunt makes in your test accounts stays there, because it is the proof of its findings. Edit the list before the start,
+or later under Constraints on the hunt's Overview. The agents read it as part of their task. An empty list means no limits
+beyond the scope.
+
+### What AutoAR and a hunt copy from each other
+
+A hunt has among its assets what AutoAR's scans know about its hosts, and AutoAR gets the hosts that the hunt finds. AutoAR makes
+three calls to the engine for this. The last two are closed to members.
+
+| Call | |
+|---|---|
+| `POST /api/tasks` with `"known_hosts": [host, ...]` | A new hunt has these hosts before its first agent starts. |
+| `POST /api/autoar/assets` `{"task_id": 12, "hosts": [host, ...]}` | Gives them to a hunt that is there. The answer `{"hosts": 41, "added": 95, "refused": 1, "reasons": ["..."]}` counts the hosts taken, the assets that are new in the hunt and the hosts refused, and says why for the first ten. |
+| `GET /api/autoar/assets?after=<cursor>` | What hunts recorded or changed since the cursor: `{"assets": [asset, ...], "next": "<cursor>", "more": true}`. |
+
+A host looks the same in both directions. Only `host`, a name or an address, is always there:
+
+```json
+{"host": "api.example.com", "live": true, "seen_at": "2026-12-20T10:00:00Z",
+ "urls": [{"url": "https://api.example.com", "status": 200, "title": "API", "technologies": ["nginx"]}],
+ "cnames": ["x.cdn.example.net"], "ips": ["203.0.113.7"], "ports": [{"port": 8443, "service": "https"}],
+ "endpoints": [{"method": "GET", "url": "https://api.example.com/v1/users"}]}
+```
+
+To the hunt:
+
+- `live` says whether the host answered the last time; leave it out when nobody looked. `seen_at` is when it last answered, or when it
+  was found if it never did; left out, it is now. The hunt lists the newest first, and hosts of the same time in the order of
+  the call. `urls` are the ones that answered, `ports` the open ones, with a `service` only when it is known.
+- A call takes up to 5,000 hosts that become up to 20,000 assets. Beyond that it answers 400 and takes none; more calls add more.
+  Of one host it keeps 10 urls, 100 ports, 200 endpoints, 100 names and addresses, and 30 technologies of a url. 404 means that
+  there is no such hunt, 409 that it is being deleted or that the engine stops.
+- It writes assets with the source `autoar` and nothing else: no scope, step, approval or coverage, no request to a target, no call of
+  a model. A host that the hunt's rules forbid is refused, the others are taken. Agents find them with their tool `list_assets`. They
+  count as work once an agent records one of them or an intent is about it.
+- The same call again changes nothing, as long as it says `seen_at`: after an error or a timeout, send it again. A later one adds and
+  updates. It deletes nothing and replaces nothing by an empty value. Of an asset that a hunt recorded itself, the later observation
+  counts, and its ports and technologies stay.
+
+From the hunt:
+
+- An asset has an `id`, a `type`, `root` (the registrable domain of a name), `tasks` (the hunts that recorded it) and the fields of a host
+  that this one asset knows, so one host comes as several assets. The type `subdomain` can have `cnames`, `service` its one port in `ports`
+  and on the web also `urls`, `endpoint` its `endpoints`, and all three the `ips` of the name. `ip` has its `ports` and the `names` that
+  point to it. `root_domain` has no more.
+- `live` is true for a url with a status and left out otherwise. It is never false.
+- `tasks` can be empty: the hunts were deleted, they had the asset from AutoAR first, or a person or Asset Sync added it.
+- A page has up to 500 assets, the oldest change first. Without a cursor it begins with the first asset of all, and with `more` the
+  next page is there already. Store `next` once the page is copied: after a crash the page comes again. An asset also comes again
+  whenever it is written again, so copying it twice has to change nothing. The last five seconds are left for the next call.
+- What only AutoAR knows is not in it. Neither are apps, credentials and parameters.
 
 What comes back, within a minute:
 
@@ -120,7 +174,42 @@ What comes back, within a minute:
 - **Coverage.** What the workers recorded as tested, with their evidence.
 - **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
   how many and where, without the values. Members do not see them. Read them with MCP `found_secrets` and an admin token.
+- **Test accounts.** Every account the agents registered and saved, with the hunt that made it. It stays when the hunt is
+  deleted, and nothing in it is cleaned up: you can sign in later and show what the hunt made. An older password never
+  replaces one that you changed in AutoAR. When a hunt saves a newer one, **Show** has the one before it too, under **Before**.
+  An account you saved for another program stays as it is.
 - **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the monitoring channel.
+
+What is said about a finding in AutoAR goes to the hunt's own pages, within a minute too. It can be said on the Findings page, for one
+or for many, with the MCP tools, or by the platform (tab **Collabs**).
+
+| In AutoAR | Status in the hunt | Report stage in the hunt |
+|---|---|---|
+| **New**, when somebody sets it (`discovered`, `not_reviewed`, `needs_manual_review`) | Pending | Not submitted |
+| **Reportable** (`validated`, `drafted`, `approved`, `true_positive`, `likely`) | Confirmed | Not submitted |
+| **Reported** (`submitted`) | Confirmed | Submitted |
+| `resolved` | Resolved | Accepted |
+| `dup` | Confirmed, for the bug is real | Duplicate report |
+| `wontfix` | Risk accepted | Rejected |
+| **Not reportable** (`rejected`, `false_positive`) | False positive | Not submitted |
+| `needs_more_impact` | Ignored | Not submitted |
+| `fixed` | Fixed | |
+| The platform's answer: `submitted`, `needs_info` | | Submitted |
+| `triaged`, `resolved`, `paid` | | Accepted |
+| `duplicate` | | Duplicate report |
+| `informative`, `na` | | Rejected |
+
+An empty field stays as it is in the hunt. The platform's answer counts before the report stage of the other lines, and when a status
+and a label do not fit, the one counts that the Findings page shows.
+
+- **Who wins.** On the hunt's pages the last word: what AutoAR says goes there once, and what a person changes there later stays until
+  somebody says something else in AutoAR. In AutoAR a person's label stays, whatever the hunt says. The report stage of the
+  hunt's pages is not copied to AutoAR.
+- What the copy or an AI review wrote in AutoAR is nobody's word and is not sent. The first time, for a finding from before v7.2 or a
+  bug AutoAR had before the hunt, it fills in only what is still **Pending** or **Not submitted** there.
+- A finding in AutoAR that stands for those of several hunts goes to all of them, and to a hunt in the archive when it is back.
+- No work starts in a hunt that has ended. The engine writes a missing report later, for findings of the last three days, so one without
+  a report that is closed in such a hunt is opened again only after these days, or when the hunt runs.
 
 ## Notifications and the Telegram bot
 
@@ -135,8 +224,8 @@ An address you type under **Notifications** yourself stays.
   Agent, Skill, Tools, Interception Rules and Asset Interception without changing them. A key an admin typed there is shown
   to them as `[hidden]` when the engine recognises it as one, as in `password: ...`; it cannot know every key.
 - **Admins only**: LLM, MCP, Notifications, Chat bot, Logs and System Settings, every stored secret, how a custom tool runs,
-  choosing the test accounts or the model of a hunt, the model of a chat, and the Claude plan.
-  Passwords of test accounts are masked for members everywhere.
+  choosing the test accounts or the model of a hunt, its sign-ups with the Gmail, the model of a chat, and the Claude plan.
+  Passwords of test accounts are masked for members everywhere, and a note or link that may hold one is hidden.
 - Nobody signs in to the engine directly. It publishes no port and accepts only requests signed by AutoAR.
 
 ## What the agents can reach
@@ -190,8 +279,10 @@ passwords are not included, and its port scan needs rights an agent does not hav
 
 **The browser.** Worker, Penetration Testing and Vulnerability Retest have a headless Chromium with Playwright's tools: the
 original's MCP server `browser`, switched on. Each run has its own, which ends with the run or after 15 minutes without use.
-One needs about 300 MB, and at most 6 run at once (`AUTOAR_HUNT_MAX_BROWSERS`). A page in scope may load scripts, styles,
-fonts and images from other public hosts; opening or posting to a host out of scope stays refused.
+One needs about 300 MB, and at most 6 run at once (`AUTOAR_HUNT_MAX_BROWSERS`). It works in the folder of its agent, which can
+hand it a file from there, such as a saved session, and finds the screenshots it named there. A page in scope may load scripts,
+styles, fonts and images from other public hosts, and read its feature flags from the services Split, LaunchDarkly, GrowthBook,
+Optimizely and ConfigCat: without them many apps stay blank. Opening or posting to a host out of scope stays refused.
 
 The page **Browser** lists the open ones. Choose one to watch it. **Take over** lets you use it yourself, to sign in or to pass
 a human check, and the agent's browser tools wait until **Hand back**. The scope holds for you as well, and the requests are
@@ -211,6 +302,35 @@ and one for a script tag. When a DNSLog server is set in the engine's settings, 
   **From hunts**; **Own test** marks what the hunt itself opened.
 - AutoAR keeps the time, the sender, method, path, a few headers and the start of the body, no cookies and no page content.
   DNS lookups alone are not seen.
+
+## Sign-ups with your Gmail
+
+A hunt can make its own test accounts on the target, with addresses of a Gmail you connect. It is off until you do three things:
+
+1. Set `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in `.env` and run `docker compose up -d autoar-api`.
+2. Open **Settings ▸ Gmail for sign-ups**. The card says how to make an OAuth client in your own Google account and which redirect
+   address it needs. Paste its ID and secret before you close Google's window, which shows the secret only once. Press **Connect** and
+   allow it at Google. In a project you already have, set the app to "In production" there: in "Testing" Google ends the connection
+   after 7 days.
+3. Tick **Let this hunt sign up with my Gmail (at most 5 accounts)** in **New hunt**, for each hunt again. Only an admin sees the box,
+   and MCP `hunt_runs` does not have it.
+
+A target can write a mail with any text, and a text can talk an agent into things. So a hunt gets two things of the mailbox and nothing
+else, whatever its agents ask for:
+
+- a new address, your own with a plus and ten random letters and digits, for a sign-up on a host in its scope, at most 5;
+- the 5 newest mails sent to such an address since then: sender, subject, time, the first 4000 characters of text, and the links. No
+  other mail, no search, no attachments, no sending.
+
+Each address given and each look at the mails is in the activity log. What the agents read goes to the AI models and is in the hunt's
+transcript, which members can open too. The accounts are kept on the page **Test accounts**, also when the hunt is deleted.
+
+AutoAR solves no CAPTCHA and no phone check. The agent asks you, and you take over its browser. Some sites refuse an address with a
+plus, or drop what comes after it; the agent sees no mail then and asks you too. Some send the confirmation link through a host of
+their mail service. The scope guard keeps that host closed, so the agent asks you to open the link from the mailbox.
+
+AutoAR asks Google for the permission `gmail.readonly` only. The client's secret and Google's token are encrypted in the database with a
+key that is made from `AUTOAR_HUNT_SECRET`; when you change that, connect again. **Disconnect** ends the permission at Google as well.
 
 ## Your own MCP servers
 
@@ -324,6 +444,10 @@ docker compose cp hunt:/app/data ./hunt-data
 ```
 
 Keep `hunt-keys` as private as a password: without `secret.key` the secrets stored in the database cannot be read.
+
+Keep `AUTOAR_HUNT_SECRET` as well. AutoAR encrypts the passwords of the saved test accounts and the hunt connectors with it:
+after a change they do not open until the old one is back, or until you save the account with its password, or the connector with
+its address and token, again.
 
 ## Updates
 

@@ -53,7 +53,7 @@ func (s *Server) listTaskCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(list))
 	for _, c := range list {
-		out = append(out, taskCredentialDTO(c))
+		out = append(out, taskCredentialDTO(credentialFor(r, c)))
 	}
 	writeJSON(w, 200, out)
 }
@@ -85,7 +85,7 @@ func (s *Server) addTaskCredential(w http.ResponseWriter, r *http.Request) {
 	if task, ok := s.m.Task(r.PathValue("id")); ok {
 		task.Notify()
 	}
-	writeJSON(w, 201, taskCredentialDTO(c))
+	writeJSON(w, 201, taskCredentialDTO(credentialFor(r, c)))
 }
 
 func (s *Server) deleteTaskCredential(w http.ResponseWriter, r *http.Request) {

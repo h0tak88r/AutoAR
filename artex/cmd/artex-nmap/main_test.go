@@ -183,13 +183,15 @@ func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	if states["80"] != "open proxy-connect" {
 		t.Fatalf("approved 203.0.113.10:80 not reported open through the proxy: %q\n%s", states["80"], out)
 	}
-	if states["81"] != "inconclusive proxy-refused" || !strings.Contains(approved, "INCONCLUSIVE") {
-		t.Fatalf("approved but not listening port 81 must read inconclusive:\n%s", out)
+	if states["81"] != "closed conn-refused" {
+		t.Fatalf("approved but not listening port 81 must read closed: %q\n%s", states["81"], out)
 	}
-	if s := portStates(refused); s["80"] != "inconclusive proxy-refused" || s["81"] != "inconclusive proxy-refused" {
+	if s := portStates(refused); s["80"] != "inconclusive proxy-denied" || s["81"] != "inconclusive proxy-denied" {
 		t.Fatalf("out-of-scope 198.51.100.20 must read inconclusive: %v\n%s", s, out)
 	}
-	noClosedOrFiltered(t, out)
+	if !strings.Contains(refused, "INCONCLUSIVE") {
+		t.Fatalf("out-of-scope host must stay inconclusive:\n%s", out)
+	}
 	tp.waitDecision(t, "203.0.113.10", 80, "allow")
 	tp.waitDecision(t, "198.51.100.20", 80, "deny")
 
@@ -218,8 +220,8 @@ func TestTaskProxyScanOutOfScopeAndDenylistedRefused(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 			}
-			if s := portStates(out)["80"]; s != "inconclusive proxy-refused" {
-				t.Fatalf("%s:80 = %q, want inconclusive proxy-refused:\n%s", target, s, out)
+			if s := portStates(out)["80"]; s != "inconclusive proxy-denied" {
+				t.Fatalf("%s:80 = %q, want inconclusive proxy-denied:\n%s", target, s, out)
 			}
 			noClosedOrFiltered(t, out)
 			tp.waitDecision(t, target, 80, "deny")
@@ -368,11 +370,11 @@ func TestTaskProxyScanBounded(t *testing.T) {
 	}
 
 	code, out, errOut := scanWith(tp.env, "-sT", "-Pn", "-n", "-p", "1000-1299", "203.0.113.10")
-	if code != 0 || !strings.Contains(out, "Not shown: 300 inconclusive tcp ports (300 proxy-refused)") {
+	if code != 0 || !strings.Contains(out, "Not shown: 300 closed tcp ports (300 conn-refused)") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
 	if len(out) > 4096 || len(portStates(out)) != 0 {
-		t.Fatalf("300 inconclusive ports must collapse into one line, got %d bytes:\n%s", len(out), out)
+		t.Fatalf("300 closed ports must collapse into one line, got %d bytes:\n%s", len(out), out)
 	}
 
 	code, out, errOut = scanWith(tp.env, "-sT", "-Pn", "-n", "203.0.113.11")
@@ -385,6 +387,100 @@ func TestTaskProxyScanBounded(t *testing.T) {
 	if took := time.Since(start); code != 0 || took < 190*time.Millisecond {
 		t.Fatalf("--max-rate 20 not honoured for 5 connections: exit %d in %v\n%s\n%s", code, took, out, errOut)
 	}
+}
+
+// Every SOCKS5 reply code maps to one state: only 0x00 is open and only
+// 0x05 (connection refused by the target) is closed. A ruleset denial
+// (0x02, out of scope or denylisted) and every other code stay
+// inconclusive, never closed (#1918).
+func TestReplyStateMapping(t *testing.T) {
+	for _, tc := range []struct {
+		code          byte
+		state, reason string
+	}{
+		{0x00, stateOpen, "proxy-connect"},
+		{0x01, stateUnknown, "proxy-error"},
+		{0x02, stateUnknown, "proxy-denied"},
+		{0x03, stateUnknown, "net-unreach"},
+		{0x04, stateUnknown, "host-unreach"},
+		{0x05, stateClosed, "conn-refused"},
+		{0x06, stateUnknown, "proxy-timeout"},
+		{0x07, stateUnknown, "proxy-error"},
+		{0x08, stateUnknown, "proxy-error"},
+	} {
+		if state, reason := replyState(tc.code); state != tc.state || reason != tc.reason {
+			t.Errorf("reply 0x%02x = %s %s, want %s %s", tc.code, state, reason, tc.state, tc.reason)
+		}
+	}
+}
+
+// probe() itself carries the reply code through: a proxy answering 0x05
+// reads closed, 0x02 and 0x06 read inconclusive.
+func TestProbeReplyCodes(t *testing.T) {
+	for _, tc := range []struct {
+		code          byte
+		state, reason string
+	}{
+		{0x00, stateOpen, "proxy-connect"},
+		{0x02, stateUnknown, "proxy-denied"},
+		{0x05, stateClosed, "conn-refused"},
+		{0x06, stateUnknown, "proxy-timeout"},
+	} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			buf := make([]byte, 64)
+			if _, err := c.Read(buf[:3]); err != nil { // greeting
+				return
+			}
+			_, _ = c.Write([]byte{0x05, 0x00})
+			if _, err := c.Read(buf); err != nil { // CONNECT request
+				return
+			}
+			_, _ = c.Write([]byte{0x05, tc.code, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		}()
+		state, reason, reached := probe(context.Background(), ln.Addr().String(), "203.0.113.10", 80)
+		_ = ln.Close()
+		if state != tc.state || reason != tc.reason || !reached {
+			t.Errorf("reply 0x%02x: probe = %s %s reached=%v, want %s %s reached=true",
+				tc.code, state, reason, reached, tc.state, tc.reason)
+		}
+	}
+}
+
+// A host whose scanned ports are all closed was still reached: the normal
+// output says so without an inconclusive verdict, and the XML marks the
+// host up so ingest_scan_output keeps the closed-port evidence (#1918).
+func TestTaskProxyScanClosedOnlyHostUp(t *testing.T) {
+	useServices(t)
+	tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, nil)
+	xmlPath := filepath.Join(t.TempDir(), "scan.xml")
+	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "203.0.113.10", "-oX", xmlPath)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	states := portStates(out)
+	if states["80"] != "closed conn-refused" || states["81"] != "closed conn-refused" {
+		t.Fatalf("closed-only host ports = %v, want closed conn-refused:\n%s", states, out)
+	}
+	if strings.Contains(out, "INCONCLUSIVE") {
+		t.Fatalf("a reached host with only closed ports is not inconclusive:\n%s", out)
+	}
+	raw, err := os.ReadFile(xmlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `<status state="up" reason="conn-refused">`) {
+		t.Fatalf("closed-only host must be up in the XML:\n%s", raw)
+	}
+	tp.waitDecision(t, "203.0.113.10", 80, "error")
 }
 
 // The worker image puts this scan on the PATH as nmap.

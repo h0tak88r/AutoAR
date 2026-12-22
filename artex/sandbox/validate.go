@@ -295,10 +295,20 @@ func joinedLen(entries []string) int {
 }
 
 func canonScopeDomain(d string) (string, bool) {
-	if len(d) == 0 || len(d) > 253 {
+	if len(d) == 0 || len(d) > 254 {
 		return d, false
 	}
 	s := d
+	// "=" marks one exact host. The marker stays in the returned value so the
+	// egress policy does not treat the name as a suffix.
+	if strings.HasPrefix(s, "=") {
+		s = s[1:]
+		if s == "" || len(s) > 253 || strings.Contains(s, "=") || strings.HasPrefix(s, "*.") {
+			return d, false
+		}
+	} else if len(d) > 253 {
+		return d, false
+	}
 	if strings.HasPrefix(s, "*.") {
 		s = s[2:]
 	}
@@ -315,7 +325,9 @@ func canonScopeDomain(d string) (string, bool) {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 0x80 {
-			return d, scopeDomainRE.MatchString(d)
+			// s has no "=" marker. The regex rejects the marker, so the check
+			// uses the hostname and the returned value keeps the marker.
+			return d, scopeDomainRE.MatchString(s)
 		}
 		if c == '.' {
 			if labelLen == 0 {

@@ -81,7 +81,7 @@ func renderWorkerCoverageFrontier(rep *db.CoverageFrontierReport, env dataEnvelo
 		fmt.Fprintf(&b, "\n\n[Seeded open coverage frontier cells (reference for record_coverage; open %d / total %d)]:\n",
 			rep.OpenCount, rep.TotalCount)
 	}
-	b.WriteString("Stay on your assigned intent. When calling record_coverage for any cell below, reuse its exact seeded surface, risk_area, vector, and actor verbatim instead of inventing custom variants. Cells marked [device] require runtime device/emulator evidence.\n")
+	b.WriteString("Stay on your assigned intent. When calling record_coverage for any cell below, reuse its exact seeded surface, risk_area, vector, and actor verbatim instead of inventing custom variants. A vector http:<method> is one HTTP method of the surface: a test of another method does not cover it. A cell closes only when evidence cites what shows the result: the traffic id of a recorded exchange with that surface and method, or an observed fact tied to recorded tool output (for reported, the finding). Cells marked [device] require runtime device/emulator evidence.\n")
 	b.WriteString(env.wrap(coverageFrontierField, strings.Join(lines, "\n")))
 	if rem := rep.OpenCount - len(rep.TopUncovered); rem > 0 {
 		fmt.Fprintf(&b, "\n- and %d more open frontier cells", rem)
@@ -169,7 +169,7 @@ func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool
 	for _, c := range rep.TopUncovered {
 		lines = append(lines, "- "+c.String())
 	}
-	b.WriteString("\nTop uncovered blind spots (dispatch intents targeting these and record outcomes via record_coverage):\n")
+	b.WriteString("\nTop uncovered blind spots (dispatch intents targeting these and record outcomes via record_coverage; a cell closes only on cited recorded proof, and vector=http:<method> is one HTTP method):\n")
 	b.WriteString(env.wrap(coverageFrontierField, strings.Join(lines, "\n")))
 	if rem := rep.OpenCount - len(rep.TopUncovered); rem > 0 {
 		fmt.Fprintf(&b, "\n- and %d more uncovered cells", rem)

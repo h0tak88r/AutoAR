@@ -7,12 +7,15 @@
 //
 // This command runs the TCP connect scan itself, one SOCKS5 CONNECT through
 // the task proxy named by ALL_PROXY per target and port, so the proxy still
-// decides every connection. A port is open only when the proxy reports the
-// connection made. The proxy answers the same refusal for an out-of-scope or
-// denylisted address and for a closed, filtered or unreachable port, so every
-// other port is reported inconclusive, never closed or filtered. Raw SYN, UDP,
-// ICMP and other raw-packet modes are refused: the worker cannot send raw
-// packets. A run is bounded in connections, in flight, per probe and in total.
+// decides every connection. The proxy answers with distinct RFC 1928 reply
+// codes, and the scan reports what each one proves: 0x00 (connection made)
+// is open, 0x05 (the target refused the connection) is closed, and every
+// other code is inconclusive, never closed or filtered. That includes 0x02
+// (not allowed by ruleset: out of scope or denylisted), so a denied target
+// cannot be told from a filtered one and neither is reported as closed.
+// Raw SYN, UDP, ICMP and other raw-packet modes are refused: the worker
+// cannot send raw packets. A run is bounded in connections, in flight, per
+// probe and in total.
 //
 // The engine image has it too (/app/guard-bin/nmap) for commands behind the scope
 // guard, where a direct connection always succeeds up to the guard.
@@ -41,8 +44,9 @@ const (
 	maxProbes       = 1024 // connections through the proxy per run
 	defaultInFlight = 16
 	defaultTopPorts = 1000
-	listThreshold   = 25 // inconclusive ports listed one by one up to this count
+	listThreshold   = 25 // non-open ports listed one by one up to this count
 	stateOpen       = "open"
+	stateClosed     = "closed"
 	stateUnknown    = "inconclusive"
 )
 
@@ -439,8 +443,32 @@ func scan(proxy string, o *options) []result {
 	return jobs
 }
 
+// replyState maps a SOCKS5 CONNECT reply code (RFC 1928) to the port state
+// it proves. Only 0x00 means the target port accepted and only 0x05 means
+// the target refused, so only those read open and closed. A ruleset denial
+// (0x02: out of scope or denylisted) and every other code (unreachable,
+// timeout, general failure) prove nothing about the port and stay
+// inconclusive.
+func replyState(code byte) (state, reason string) {
+	switch code {
+	case 0x00:
+		return stateOpen, "proxy-connect"
+	case 0x02:
+		return stateUnknown, "proxy-denied"
+	case 0x03:
+		return stateUnknown, "net-unreach"
+	case 0x04:
+		return stateUnknown, "host-unreach"
+	case 0x05:
+		return stateClosed, "conn-refused"
+	case 0x06:
+		return stateUnknown, "proxy-timeout"
+	}
+	return stateUnknown, "proxy-error"
+}
+
 // probe makes one SOCKS5 CONNECT through the proxy (RFC 1928, no
-// authentication). Only a success reply means the target port accepted.
+// authentication) and reports the state its reply code proves.
 func probe(ctx context.Context, proxy, target string, port int) (state, reason string, reached bool) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -502,10 +530,8 @@ func probe(ctx context.Context, proxy, target string, port int) (state, reason s
 	if buf[0] != 0x05 {
 		return stateUnknown, "proxy-error", true
 	}
-	if buf[1] != 0x00 {
-		return stateUnknown, "proxy-refused", true
-	}
-	return stateOpen, "proxy-connect", true
+	state, reason = replyState(buf[1])
+	return state, reason, true
 }
 
 func serviceName(services map[int]string, port int) string {
@@ -515,27 +541,30 @@ func serviceName(services map[int]string, port int) string {
 	return "unknown"
 }
 
-const inconclusiveNote = "INCONCLUSIVE: these ports got no connection through the task proxy. The proxy refuses an out-of-scope or denylisted address, a closed port, a filtered port and an unreachable host alike, so they are unknown, not closed or filtered."
+const inconclusiveNote = "INCONCLUSIVE: these ports got no connection through the task proxy and no refusal from the target. The proxy denies an out-of-scope or denylisted address and cannot reach a filtered or unreachable host, so they are unknown, not closed or filtered."
 
 func renderNormal(proxy string, o *options, results []result, services map[int]string, took time.Duration, reachedProxy bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Starting nmap (ARTEX task-proxy TCP connect scan) through the task proxy %s\n", proxy)
 	hostsOpen := 0
 	for _, t := range o.targets {
-		var open, unknown []result
+		var open, closed, unknown []result
 		for _, r := range results {
 			if r.target != t {
 				continue
 			}
-			if r.state == stateOpen {
+			switch r.state {
+			case stateOpen:
 				open = append(open, r)
-			} else {
+			case stateClosed:
+				closed = append(closed, r)
+			default:
 				unknown = append(unknown, r)
 			}
 		}
 		fmt.Fprintf(&b, "Nmap scan report for %s\n", t)
 		listed := open
-		if !o.openOnly && len(unknown) <= listThreshold {
+		if !o.openOnly && len(closed)+len(unknown) <= listThreshold {
 			listed = results[:0:0]
 			for _, r := range results {
 				if r.target == t {
@@ -543,17 +572,25 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 				}
 			}
 		}
-		if len(listed) < len(open)+len(unknown) && len(unknown) > 0 {
-			counts := map[string]int{}
-			for _, r := range unknown {
-				counts[r.reason]++
+		if len(listed) < len(open)+len(closed)+len(unknown) {
+			for _, group := range []struct {
+				state string
+				ports []result
+			}{{stateClosed, closed}, {stateUnknown, unknown}} {
+				if len(group.ports) == 0 {
+					continue
+				}
+				counts := map[string]int{}
+				for _, r := range group.ports {
+					counts[r.reason]++
+				}
+				var parts []string
+				for reason, n := range counts {
+					parts = append(parts, fmt.Sprintf("%d %s", n, reason))
+				}
+				sort.Strings(parts)
+				fmt.Fprintf(&b, "Not shown: %d %s tcp ports (%s)\n", len(group.ports), group.state, strings.Join(parts, ", "))
 			}
-			var parts []string
-			for reason, n := range counts {
-				parts = append(parts, fmt.Sprintf("%d %s", n, reason))
-			}
-			sort.Strings(parts)
-			fmt.Fprintf(&b, "Not shown: %d inconclusive tcp ports (%s)\n", len(unknown), strings.Join(parts, ", "))
 		}
 		if len(listed) > 0 {
 			fmt.Fprintf(&b, "%-9s %-12s %-15s %s\n", "PORT", "STATE", "SERVICE", "REASON")
@@ -564,10 +601,15 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 		if len(unknown) > 0 {
 			fmt.Fprintf(&b, "%d port(s) %s\n", len(unknown), inconclusiveNote)
 		}
-		if len(open) == 0 {
-			fmt.Fprintf(&b, "No port of %s was reached as open through the task proxy. This scan is INCONCLUSIVE for %s: it is not evidence that the host is down or that its ports are closed or filtered.\n", t, t)
-		} else {
+		switch {
+		case len(open) > 0:
 			hostsOpen++
+		case len(closed) > 0 && len(unknown) == 0:
+			fmt.Fprintf(&b, "No scanned port of %s was open: the host was reached through the task proxy and refused every scanned port, so those ports are closed.\n", t)
+		case len(closed) > 0:
+			fmt.Fprintf(&b, "No scanned port of %s was open: the host was reached through the task proxy and refused %d scanned port(s), so those ports are closed; the rest stay inconclusive.\n", t, len(closed))
+		default:
+			fmt.Fprintf(&b, "No port of %s was reached as open through the task proxy. This scan is INCONCLUSIVE for %s: it is not evidence that the host is down or that its ports are closed or filtered.\n", t, t)
 		}
 		b.WriteString("\n")
 	}
@@ -623,8 +665,10 @@ type xRun struct {
 }
 
 // renderXML writes nmap-style XML that ingest_scan_output reads. A host is
-// "up" only when one of its ports was reached as open; a host with no open
-// port carries status "unknown", so ingestion records no "0 open ports" fact
+// "up" when one of its ports was reached as open or refused as closed: a
+// refusal proves the host answered, so a closed-only host still ingests
+// with its closed-port evidence. A host with only inconclusive ports
+// carries status "unknown", so ingestion records no "0 open ports" fact
 // for it. A host name target has no address: the proxy resolved it.
 func renderXML(o *options, results []result, services map[int]string) []byte {
 	run := xRun{Scanner: "artex-nmap", Args: strings.Join(append([]string{"nmap"}, o.args...), " "), Version: "task-proxy-connect"}
@@ -648,6 +692,8 @@ func renderXML(o *options, results []result, services map[int]string) []byte {
 			p.Service.Name, p.Service.Method = serviceName(services, r.port), "table"
 			if r.state == stateOpen {
 				h.Status = xState{State: "up", Reason: "proxy-connect"}
+			} else if r.state == stateClosed && h.Status.State != "up" {
+				h.Status = xState{State: "up", Reason: "conn-refused"}
 			}
 			h.Ports = append(h.Ports, p)
 		}

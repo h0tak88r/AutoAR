@@ -22,6 +22,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/traffic"
@@ -64,14 +65,7 @@ func StartScopeGuard(sandboxMode string, p ExecPrivilege, proxyAddr string, port
 		}
 		return nil, ""
 	}
-	cfg := scopeguard.Config{UID: p.UID, GID: p.GID}
-	for _, a := range ports {
-		if _, port, err := net.SplitHostPort(a); err == nil {
-			if n, err := strconv.ParseUint(port, 10, 16); err == nil {
-				cfg.Ports = append(cfg.Ports, uint16(n))
-			}
-		}
-	}
+	cfg := scopeguard.Config{UID: p.UID, GID: p.GID, Ports: enginePorts(ports)}
 	if proxyAddr == "" {
 		proxyAddr = "127.0.0.1:8788" // nobody listens there, the guard answers for it
 	}
@@ -95,6 +89,19 @@ func StartScopeGuard(sandboxMode string, p ExecPrivilege, proxyAddr string, port
 	}
 	log.Print("[scope] the scope guard is on: agent commands reach the hosts of their hunt's scope only")
 	return g, ""
+}
+
+// enginePorts are the ports of these addresses and that of the callback listener, where
+// a command could report the callback of its own blind probe.
+func enginePorts(addrs []string) (ports []uint16) {
+	for _, a := range append(slices.Clone(addrs), os.Getenv(oob.EnvHTTPAddr)) {
+		if _, port, err := net.SplitHostPort(strings.TrimSpace(a)); err == nil {
+			if n, err := strconv.ParseUint(port, 10, 16); err == nil {
+				ports = append(ports, uint16(n))
+			}
+		}
+	}
+	return ports
 }
 
 // WithScopeGuard passes on the result of StartScopeGuard.
@@ -124,6 +131,7 @@ func (s *Server) startScopeGuard() {
 		agent.SetNetworkGuard(nil)
 		egress.SetFallback(egress.Profile{})
 		s.m.interceptor.SetNetworkGuarded(nil)
+		s.m.interceptor.SetBrowserGuarded(nil)
 		s.m.interceptor.SetRequestsWatched(nil)
 		intercept.SetRequestCheck(nil)
 		return
@@ -170,6 +178,7 @@ func (s *Server) startScopeGuard() {
 		},
 	})
 	s.m.interceptor.SetNetworkGuarded(func() bool { return true })
+	s.m.interceptor.SetBrowserGuarded(s.runsOwnBrowsers)
 	s.m.interceptor.SetGuardLets(func(conversationID int64) func(string, int) bool {
 		p, err := s.scopePolicy(scopeguard.Owner{ConversationID: conversationID}, never)
 		return func(host string, port int) bool {
@@ -398,13 +407,12 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 			suffix[h] = true
 		}
 	}
-	domains, names := append([]string(nil), extra...), map[string]bool{}
+	domains := slices.Clone(extra)
 	for _, d := range info.ScopeDomains {
 		if exact[d] && !suffix[d] {
-			names[d] = true
-		} else {
-			domains = append(domains, d)
+			d = "=" + d // this name only
 		}
+		domains = append(domains, d)
 	}
 	p, err := sandbox.NewEgressPolicy(id, domains, info.ScopeCIDRs, nil)
 	if err != nil {
@@ -419,7 +427,7 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 	if err := p.SetDeny(deny); err != nil {
 		return nil, err
 	}
-	p.ExactDomains, p.Never = names, never
+	p.Never = never
 	for _, pin := range pins {
 		// Turbo's own approvals are the model's, not a person's.
 		if pin.Status == "active" && pin.DecidedBy != db.DecidedByTurbo {

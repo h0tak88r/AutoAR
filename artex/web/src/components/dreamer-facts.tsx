@@ -84,7 +84,7 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
           {batch.proposals.map((proposal, index) => (
             <details key={`${batch.id}-${index}`} className="rounded-md border p-3">
               <summary className="cursor-pointer break-words text-sm">
-                <span className="mr-2 rounded bg-muted px-1.5 text-xs">
+                <span className="me-2 rounded bg-muted px-1.5 text-xs">
                   {proposal.kind === "relation"
                     ? t("Inferred connection")
                     : proposal.kind === "candidate_fact"
@@ -109,7 +109,7 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
                 return (
                   <div
                     key={`${evidence.kind}-${evidence.id}-${i}`}
-                    className="mt-2 min-w-0 space-y-1 border-l-2 pl-3 text-xs"
+                    className="mt-2 min-w-0 space-y-1 border-s-2 ps-3 text-xs"
                   >
                     <p>
                       {evidence.kind === "fact" ? t("Fact") : t("Activity")} #{evidence.id} · {source?.origin}

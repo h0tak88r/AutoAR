@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // ChatMention is a lightweight search result. Details are read again on send.
@@ -65,7 +64,7 @@ func (d *DB) SearchChatMentionsPage(ctx context.Context, kind, query, cursor str
 			return page, ErrInvalidChatMentionCursor
 		}
 	}
-	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(query) + "%"
+	pattern := likeContains(query)
 	rows, err := d.QueryContext(ctx, `
 SELECT kind, id, left(label, 160), left(description, 240) FROM (
  (SELECT 'finding' AS kind, id, COALESCE(NULLIF(name,''), vulnclass) AS label,

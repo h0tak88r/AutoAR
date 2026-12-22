@@ -1304,8 +1304,8 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 
 	// Raw YAML templates are written to a durable per-scan file (instead of a
 	// deleted temp file) so the scan can be RE-RUN later via /api/scans/:id/rescan —
-	// the stored command records the template path. Path/ID templates are stored
-	// verbatim (nuclei resolves them against its template dir).
+	// the stored command records the template path. A path/ID is stored as the file
+	// it names inside the template folders.
 	templateForRun := template
 	if strings.Contains(template, "\n") || strings.HasPrefix(template, "id:") {
 		persistDir := filepath.Join(utils.GetResultsDir(), target, "templates")
@@ -1320,6 +1320,11 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 		// and CWD-independence both depend on it.
 		if abs, err := filepath.Abs(templateForRun); err == nil {
 			templateForRun = abs
+		}
+	} else {
+		var err error
+		if templateForRun, err = nucleiTemplatePath(template); err != nil {
+			return "", "", err
 		}
 	}
 
@@ -1460,7 +1465,10 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		stdLog(scanID, "[INFO] Using custom raw YAML template")
 		templateNameForLog = "Custom Raw Template"
 	} else {
-		templatePath = template
+		// A rescan and a resume bring the name from the old scan's command.
+		if templatePath, err = scanTemplatePath(template); err != nil {
+			return err
+		}
 		cleanupTemplate = func() {}
 		templateNameForLog = template
 	}

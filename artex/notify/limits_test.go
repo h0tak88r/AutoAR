@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -195,5 +196,41 @@ func TestTelegramLongEscapedSummaryEndsWithEllipsis(t *testing.T) {
 		if !strings.HasSuffix(text, ellipsis) {
 			t.Fatalf("pad=%d: a message cut at the Telegram limit must end with an ellipsis, got tail %q", pad, text[len(text)-20:])
 		}
+	}
+}
+
+func telegramUTF16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+func TestTelegramDigestFitsUTF16Limit(t *testing.T) {
+	m := batchMsg(200)
+	text, kept := telegramHTML(m)
+	if kept == 0 {
+		t.Fatal("digest should keep at least one item")
+	}
+	if n := telegramUTF16Len(text); n > telegramTextLimit {
+		t.Fatalf("digest of %d items is %d UTF-16 units, over the limit of %d", kept, n, telegramTextLimit)
+	}
+}
+
+func TestTelegramEmojiMessageFitsUTF16Limit(t *testing.T) {
+	m := Message{
+		Items:  []Item{{Severity: "high", Name: "title", Summary: strings.Repeat("😀", 3000)}},
+		Limits: &Limits{},
+	}
+	text, kept := telegramHTML(m)
+	if kept != 1 {
+		t.Fatalf("kept = %d, want 1", kept)
+	}
+	if n := telegramUTF16Len(text); n > telegramTextLimit {
+		t.Fatalf("emoji message is %d UTF-16 units, over the limit of %d", n, telegramTextLimit)
+	}
+	if !strings.Contains(text, ellipsis) {
+		t.Fatal("oversized emoji message should be truncated")
 	}
 }

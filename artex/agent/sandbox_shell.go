@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -154,13 +156,71 @@ func sandboxShellExec(ctx context.Context, argv []string, tc *actool.ToolContext
 	if timeoutMS <= 0 {
 		timeoutMS = 10000
 	}
+	// tmux can outlive the request. Its server, panes and cleanup must
+	// never inherit or require temporary task directory approvals.
+	if info, ok := SandboxRunInfoFromContext(ctx); ok {
+		info.PinPathGrants = nil
+		ctx = context.WithValue(ctx, sandboxCtxKey{}, info)
+	}
 	resp, err := ExecInSandbox(ctx, argv, workDir, timeoutMS, env)
 	if err == nil && strings.Contains(resp.Stderr, landlock.DegradedNotice) {
 		if flag, ok := ctx.Value(shellDegradedKey{}).(*atomic.Bool); ok {
 			flag.Store(true)
 		}
+		noteWorkerDegradation(ctx)
 	}
 	return resp, err
+}
+
+// sandboxRefusal reports the worker wrapper's own refusal when the command never
+// ran, so a stricter mode on a host that cannot enforce it is not reported as a
+// missing tmux session. It returns nil for an ordinary tmux result.
+func sandboxRefusal(resp sandbox.ExecResponse) error {
+	if !strings.Contains(resp.Stderr, landlock.RefusedNotice) {
+		return nil
+	}
+	line := strings.TrimSpace(resp.Stderr)
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	if line == "" {
+		line = "the worker refused to run the command"
+	}
+	return errors.New(line)
+}
+
+// degradedNoticeLog keeps the per-task warning to one line. Interactive tmux
+// results drop stderr (the pane is the payload), so without this the operator
+// would never learn that a worker on an incapable host runs unconfined; the
+// warning goes to the panel log, never into the terminal contents. The set is
+// bounded so a long runner lifetime cannot grow it without limit.
+var degradedNoticeLog = struct {
+	mu    sync.Mutex
+	seen  map[string]bool
+	order []string
+}{seen: map[string]bool{}}
+
+const degradedNoticeLimit = 512
+
+func noteWorkerDegradation(ctx context.Context) {
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok {
+		return
+	}
+	l := &degradedNoticeLog
+	l.mu.Lock()
+	if l.seen[info.TaskID] {
+		l.mu.Unlock()
+		return
+	}
+	l.seen[info.TaskID] = true
+	l.order = append(l.order, info.TaskID)
+	if len(l.order) > degradedNoticeLimit {
+		delete(l.seen, l.order[0])
+		l.order = l.order[1:]
+	}
+	l.mu.Unlock()
+	log.Printf("[sandbox] task %s: the worker cannot enforce the filesystem policy; its commands run without confinement (set ARTEX_LANDLOCK=required to fail closed)", info.TaskID)
 }
 
 func sandboxShellTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
@@ -255,6 +315,9 @@ func hasSandboxTmuxSession(ctx context.Context, sock, sid string, tc *actool.Too
 	if err != nil {
 		return false, err
 	}
+	if refusal := sandboxRefusal(resp); refusal != nil {
+		return false, refusal
+	}
 	return resp.ExitCode == 0, nil
 }
 
@@ -310,6 +373,9 @@ func captureSandboxTmuxPane(ctx context.Context, sock, sid string, tc *actool.To
 	}, tc, 5000)
 	if err != nil {
 		return "", false, nil, false, err
+	}
+	if refusal := sandboxRefusal(stResp); refusal != nil {
+		return "", false, nil, false, refusal
 	}
 	if stResp.ExitCode != 0 || strings.TrimSpace(stResp.Stdout) == "" {
 		return "", false, nil, false, fmt.Errorf("session not found: %s", sid)
@@ -731,6 +797,9 @@ func newSandboxShellClose() actool.CoreTool {
 		resp, err := sandboxShellExec(ctx, []string{"tmux", "-S", sock, "kill-session", "-t", exactSessionTarget(a.SessionID)}, tc, 5000)
 		if err != nil {
 			return actool.Errorf("failed to close session: " + err.Error()), nil
+		}
+		if refusal := sandboxRefusal(resp); refusal != nil {
+			return actool.Errorf("failed to close session: " + refusal.Error()), nil
 		}
 		if resp.ExitCode != 0 {
 			return actool.Errorf("session not found: " + a.SessionID), nil

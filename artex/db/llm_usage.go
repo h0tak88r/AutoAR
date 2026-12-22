@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"math"
 	"sort"
@@ -31,11 +32,13 @@ type LLMUsage struct {
 	Status        string `json:"status"` // ok | error
 }
 
-// EnsureLLMUsageTable creates the llm_usage metering table if it does not exist,
-// by re-running the idempotent migration 0002_llm_usage.sql (see
-// EnsureLLMRecordsTable for the locking rule).
+//go:embed llm_usage_repair.sql
+var llmUsageRepairSQL string
+
+// EnsureLLMUsageTable repairs the existing usage schema after Open. Replaying
+// migration 0002 would also recreate the obsolete task-only index.
 func (d *DB) EnsureLLMUsageTable() error {
-	return d.execEmbeddedMigration(llmUsageMigration)
+	return d.execSchemaDDL(llmUsageRepairSQL)
 }
 
 // TaskLLMSpend is the token and turn total the in-memory task ledger would

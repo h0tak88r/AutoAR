@@ -45,6 +45,7 @@ type huntFinding struct {
 	Name         string `json:"name"`
 	Severity     string `json:"severity"`
 	Status       string `json:"status"`
+	ReportState  string `json:"report_state"`
 	Summary      string `json:"summary"`
 	Evidence     string `json:"evidence"`
 	Verification string `json:"verification_status"`
@@ -142,6 +143,7 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 		return err
 	}
 	var firstErr error
+	listed := map[string]huntFinding{}
 	for page := 1; page <= huntFindingPagesMax; page++ {
 		var out struct {
 			Items []huntFinding `json:"items"`
@@ -163,7 +165,9 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 			if at, err := time.Parse(time.RFC3339, f.Created); err == nil {
 				f.Created = at.UTC().Format(time.RFC3339)
 			}
-			m, ok := known[db.HuntEngineFindingKey(f.id(), f.Created)]
+			key := db.HuntEngineFindingKey(f.id(), f.Created)
+			m, ok := known[key]
+			listed[key], f = f.listedState(), f.own(m.Sent)
 			if ok && m.Linked && m.FindingID > 0 {
 				hidden, err := huntHiddenBehind(f, m.FindingID)
 				if err != nil {
@@ -190,7 +194,7 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 			break
 		}
 	}
-	return firstErr
+	return errors.Join(firstErr, sendHuntStates(ctx, cl, listed))
 }
 
 func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding, hide *strings.Replacer) error {
@@ -703,14 +707,23 @@ func huntNoteTokens(note string) []string {
 // huntAccountMask hides the passwords and tokens of the saved test accounts wherever
 // a finding repeats one.
 func huntAccountMask() (*strings.Replacer, error) {
-	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Limit: 1000})
-	if err != nil {
-		return nil, err
+	var list []*db.TargetTestAccount
+	for total := 1; len(list) < total; {
+		some, n, err := db.ListTargetTestAccounts(db.TestAccountFilter{Limit: 1000, Offset: len(list)})
+		if err != nil {
+			return nil, err
+		}
+		if len(some) == 0 {
+			break
+		}
+		list, total = append(list, some...), n
 	}
 	var secrets []string
 	for _, a := range list {
-		if len(a.Secret) >= 6 { // a shorter one would blank out ordinary words
-			secrets = append(secrets, a.Secret)
+		for _, s := range append(a.Former, a.Secret) {
+			if len(s) >= 6 { // a shorter one would blank out ordinary words
+				secrets = append(secrets, s)
+			}
 		}
 		secrets = append(secrets, huntNoteTokens(a.Note)...)
 	}

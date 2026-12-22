@@ -1,14 +1,17 @@
 package api
 
-// Find a bundled nuclei template by its id, and keep template reads inside the
+// Find a nuclei template by its path or id, and keep template reads inside the
 // folders they may come from (scan_template_api.go shows what a scan ran).
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 var tplIDLineRE = regexp.MustCompile(`(?mi)^\s*id:\s*["']?([A-Za-z0-9._-]+)`)
@@ -54,4 +57,79 @@ func withinAny(p string, roots ...string) bool {
 		}
 	}
 	return false
+}
+
+// realPath is p as an absolute path with every link followed.
+func realPath(p string) (string, error) {
+	p, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// nucleiTemplateDirs are the folders a named template may come from: AutoAR's own
+// set, the library GET /api/nuclei/templates lists, and in the home folder the
+// operator's set (what a root pipeline without a template runs) and nuclei's own
+// copy of the library.
+func nucleiTemplateDirs() []string {
+	root := utils.GetRootDir()
+	dirs := []string{filepath.Join(root, "nuclei_templates"), filepath.Join(root, "nuclei-templates")}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, "nuclei-templates-custom"), filepath.Join(home, "nuclei-templates"))
+	}
+	var out []string
+	for _, d := range dirs {
+		if real, err := realPath(d); err == nil {
+			out = append(out, real)
+		}
+	}
+	return out
+}
+
+// nucleiTemplatePath finds the file or folder a person named as a template: a path
+// as the library lists it, or a template's id. Whoever sees the scan can read the
+// file it ran, so a name that leads out of the template folders is refused like one
+// that does not exist. The admin has the same rule: any other template is pasted.
+func nucleiTemplatePath(name string) (string, error) {
+	dirs := nucleiTemplateDirs()
+	inside := func(p string) (string, bool) {
+		if p == "" {
+			return "", false
+		}
+		p, err := realPath(p)
+		return p, err == nil && withinAny(p, dirs...)
+	}
+	tries := []string{name}
+	if !filepath.IsAbs(name) {
+		tries[0] = filepath.Join(utils.GetRootDir(), name)
+		for _, d := range dirs {
+			tries = append(tries, filepath.Join(d, name))
+		}
+	}
+	for _, p := range tries {
+		if p, ok := inside(p); ok {
+			return p, nil
+		}
+	}
+	if !strings.Contains(name, "/") { // an id
+		for _, d := range dirs {
+			if p, ok := inside(templatePathByID(d, name)); ok {
+				return p, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no template %q in the template folders: use its path in the library (http/cves/2024/CVE-2024-1234.yaml) or its id, or paste its YAML", name)
+}
+
+// scanTemplatePath is nucleiTemplatePath for the template a scan's command recorded,
+// which can also be one AutoAR saved for a run: a pasted YAML or a staged folder.
+func scanTemplatePath(ref string) (string, error) {
+	saved, err := realPath(filepath.Join(utils.GetResultsDir(), "global-subdomains", "templates"))
+	if err == nil {
+		if p, err := realPath(ref); err == nil && p != saved && withinAny(p, saved) {
+			return p, nil
+		}
+	}
+	return nucleiTemplatePath(ref)
 }

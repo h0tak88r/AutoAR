@@ -1,4 +1,4 @@
 package version
 
 // Version is the application semantic version.
-const Version = "7.1.3"
+const Version = "7.2.0"

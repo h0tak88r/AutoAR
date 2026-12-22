@@ -30,7 +30,7 @@ type testAccountRow struct {
 func redactTestAccount(a *db.TargetTestAccount) testAccountRow {
 	return testAccountRow{
 		ID: a.ID, Host: a.Host, Program: a.Program, Platform: a.Platform, Role: a.Role, Login: a.Login,
-		HasSecret: a.Secret != "", LoginURL: a.LoginURL, Note: a.Note, Agent: a.Agent, UpdatedAt: a.Updated,
+		HasSecret: a.Secret != "" || a.Locked, LoginURL: a.LoginURL, Note: a.Note, Agent: a.Agent, UpdatedAt: a.Updated,
 	}
 }
 
@@ -79,9 +79,9 @@ func mcpAddTestAccount(args map[string]any) map[string]any {
 	msg := fmt.Sprintf("%s test account #%d: %s on %s (role %s, password %s). Read it back with test_accounts action=reveal id=%d",
 		verb, id, a.Login, a.Host, a.Role, password, id)
 	if a.Program == "" {
-		msg += ". No program matched this host, so it shows in no Programs drawer: save it again with program=<handle> to link it"
+		msg += ". No program matched this host: save it again with program=<handle> to link it"
 	} else {
-		msg += fmt.Sprintf(" (program %s: listed in its Programs drawer)", a.Program)
+		msg += fmt.Sprintf(" (program %s)", a.Program)
 	}
 	return mcpText(msg)
 }
@@ -108,6 +108,9 @@ func mcpRevealTestAccount(id int64) map[string]any {
 	a, err := db.GetTargetTestAccount(id)
 	if err != nil {
 		return mcpErr(err)
+	}
+	if a.Locked {
+		return mcpErr(db.ErrTestAccountLocked)
 	}
 	mcpAudit("test_account.reveal", testAccountAuditTarget(a), "fields: login,secret")
 	return mcpText(mcpJSON(a))

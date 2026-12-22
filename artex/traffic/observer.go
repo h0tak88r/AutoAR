@@ -24,6 +24,7 @@ const maxObservedBody = 64 << 10
 type Observed struct {
 	ID                string // id of the recorded exchange
 	TaskID            string
+	IntentID          int64 // intent whose tool call sent it; 0 when unknown
 	Method            string
 	URL               string
 	Host              string // host of the URL, with its port when the URL names one
@@ -163,11 +164,50 @@ func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, li
 	t.observeWithGen(id, taskID, rq, rs, lines, durationMs, t.causalGen.Load())
 }
 
+func requestPhaseRewritten(lines []rewrite.TraceLine) bool {
+	for _, l := range lines {
+		if l.Phase == rewrite.PhaseRequest && l.Outcome == rewrite.OutcomeApplied {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Traffic) indexOOB(taskID, id string, rq requestView) {
+	if rq.url == nil {
+		return
+	}
+	st := t.oob.Load()
+	if st == nil {
+		return
+	}
+	originHost := rq.url.Host
+	if originHost != "" && rq.url.Port() == "" {
+		port := "80"
+		if strings.EqualFold(rq.url.Scheme, "https") || strings.EqualFold(rq.url.Scheme, "wss") {
+			port = "443"
+		}
+		originHost = net.JoinHostPort(rq.url.Hostname(), port)
+	}
+	st.IndexOutgoing(taskID, id, rq.method, rq.url.String(), originHost, db.TemplatePath(rq.url.EscapedPath()), rq.header, rq.body)
+}
+
 func (t *Traffic) observeWithGen(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine, durationMs int64, causalGen uint64) {
+	t.observeForIntent(id, taskID, 0, rq, rs, lines, durationMs, causalGen)
+}
+
+// observeForIntent is observeWithGen for an exchange that a tool call of intentID
+// sent (0 when unknown).
+func (t *Traffic) observeForIntent(id, taskID string, intentID int64, rq requestView, rs responseView, lines []rewrite.TraceLine, durationMs int64, causalGen uint64) {
 	if id == "" || taskID == "" || rq.url == nil || rq.unavailable {
 		return
 	}
 	if rewritten, _ := appliedRules(lines); rewritten {
+		// Response-only rules do not alter the request the target received, so
+		// OOB token correlation still has a known, unchanged emitting exchange.
+		if !requestPhaseRewritten(lines) {
+			t.indexOOB(taskID, id, rq)
+		}
 		return
 	}
 	reqHost := strings.TrimSpace(rq.rawHost)
@@ -177,7 +217,7 @@ func (t *Traffic) observeWithGen(id, taskID string, rq requestView, rs responseV
 	makeObserved := func() Observed {
 		respBody, respTruncated := observedBodyWithTruncation(rs.header, rs.body)
 		return Observed{
-			ID: id, TaskID: taskID, Method: rq.method, URL: rq.url.String(),
+			ID: id, TaskID: taskID, IntentID: intentID, Method: rq.method, URL: rq.url.String(),
 			Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
 			DurationMS: durationMs, ReqHost: reqHost, At: time.Now(),
 			ReqHeader: reqHeaderClone(rq.header), ReqBody: observedBody(rq.header, rq.body),
@@ -200,6 +240,7 @@ func (t *Traffic) observeWithGen(id, taskID string, rq requestView, rs responseV
 		}
 		t.causalPublishMu.Unlock()
 	}
+	t.indexOOB(taskID, id, rq)
 }
 
 func reqHeaderClone(h http.Header) http.Header {

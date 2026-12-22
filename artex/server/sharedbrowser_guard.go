@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 
@@ -50,6 +52,78 @@ func browserMCPProxy(args []string, env map[string]string) (proxy string, caCert
 		caCertPath = strings.TrimSpace(env["NODE_EXTRA_CA_CERTS"])
 	}
 	return proxy, caCertPath
+}
+
+// browserMCPRowWithProxy returns a per-run copy of the browser MCP row whose
+// --proxy-server is replaced with proxyURL. The copy is never persisted, so
+// task-scoped credentials do not enter the stored/listed MCP configuration.
+func browserMCPRowWithProxy(m *db.MCPServer, proxyURL string) *db.MCPServer {
+	if m == nil || strings.TrimSpace(proxyURL) == "" {
+		return m
+	}
+	cp := *m
+	args := stripProxyArgs(decodeStrSlice(m.Args))
+	args = append(args, "--proxy-server", proxyURL)
+	cp.Args = encodeJSON(args)
+	return &cp
+}
+
+// browserMCPRowWithCaptureCAPin returns a per-run copy of the Playwright MCP
+// row that trusts the recording CA by its SPKI pin via PLAYWRIGHT_MCP_CONFIG.
+// Chromium ignores Node's NODE_EXTRA_CA_CERTS; without the pin HTTPS navigation
+// fails when capture is on. An administrator-supplied config is left untouched.
+func browserMCPRowWithCaptureCAPin(m *db.MCPServer) (*db.MCPServer, func(), error) {
+	if m == nil {
+		return m, nil, nil
+	}
+	env := decodeStrMap(m.Env)
+	caPath := strings.TrimSpace(env["NODE_EXTRA_CA_CERTS"])
+	if caPath == "" || strings.TrimSpace(env["PLAYWRIGHT_MCP_CONFIG"]) != "" {
+		return m, nil, nil
+	}
+	for _, a := range jsonStrSlice(m.Args) {
+		if a == "--config" || strings.HasPrefix(a, "--config=") {
+			return m, nil, nil
+		}
+	}
+	spki, err := certSPKIHash(caPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := json.Marshal(map[string]any{
+		"browser": map[string]any{
+			"launchOptions": map[string]any{
+				"args": []string{"--ignore-certificate-errors-spki-list=" + spki},
+			},
+		},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := os.CreateTemp("", "artex-playwright-mcp-*.json")
+	if err != nil {
+		return nil, nil, err
+	}
+	name := f.Name()
+	cleanup := func() { _ = os.Remove(name) }
+	if _, err := f.Write(cfg); err != nil {
+		_ = f.Close()
+		cleanup()
+		return nil, nil, err
+	}
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		cleanup()
+		return nil, nil, err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	cp := *m
+	env["PLAYWRIGHT_MCP_CONFIG"] = name
+	cp.Env = encodeJSON(env)
+	return &cp, cleanup, nil
 }
 
 // isPreparedSharedBrowserMCP reports whether the row is the known Playwright
@@ -164,7 +238,8 @@ func blockedSharedBrowserTool(name string) bool {
 		name = name[i+2:]
 	}
 	switch name {
-	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop":
+	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop",
+		"browser_pdf_save", "browser_start_tracing", "browser_stop_tracing":
 		return true
 	}
 	return false
@@ -187,6 +262,9 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 	if blockedSharedBrowserTool(t.Name()) {
 		return actool.Errorf("tool is disabled for the shared browser"), nil
 	}
+	if err := rejectSharedBrowserFilesystemArgs(t.Name(), in); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
@@ -198,6 +276,74 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		}
 	}
 	return t.CoreTool.Call(ctx, in, tc)
+}
+
+// rejectSharedBrowserFilesystemArgs refuses any non-empty filesystem-path
+// argument on shared-browser MCP tools. Playwright MCP runs on the panel host
+// (cwd /app) under the executor uid, so relative or absolute paths like
+// filename="data/exec-home/..." would write attacker-controlled bytes outside
+// the task sandbox. Omitting filename returns snapshots, screenshots, and
+// network/console captures inline.
+func rejectSharedBrowserFilesystemArgs(toolName string, raw json.RawMessage) error {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var parsed any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return fmt.Errorf("shared browser tool input must be valid JSON: %w", err)
+	}
+	isCookieTool := strings.Contains(strings.ToLower(toolName), "cookie")
+	var walk func(v any) error
+	walk = func(v any) error {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				if isSharedBrowserFilesystemKey(k, isCookieTool) && sharedBrowserArgNonEmpty(val) {
+					return fmt.Errorf("shared browser tool argument %q is disabled: panel filesystem paths are not allowed (omit %q to receive output inline)", k, k)
+				}
+				if err := walk(val); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for _, item := range x {
+				if err := walk(item); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(parsed)
+}
+
+func isSharedBrowserFilesystemKey(key string, isCookieTool bool) bool {
+	norm := strings.ToLower(strings.TrimSpace(key))
+	norm = strings.ReplaceAll(norm, "-", "_")
+	switch norm {
+	case "filename", "file_name", "filepath", "file_path", "paths",
+		"output", "output_path", "outputpath", "output_file", "outputfile",
+		"output_dir", "outputdir", "save_path", "savepath",
+		"download_path", "downloadpath", "directory", "dir":
+		return true
+	case "path", "file":
+		return !isCookieTool
+	}
+	return false
+}
+
+func sharedBrowserArgNonEmpty(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x) != ""
+	case []any:
+		return len(x) > 0
+	default:
+		return true
+	}
 }
 
 // sandboxCheckBrowserInput extracts every URL argument from a browser MCP tool
@@ -283,7 +429,11 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 	args := jsonStrSlice(m.Args)
 	proxy, caCertPath := browserMCPProxy(args, jsonStrMap(m.Env))
 	scope := browserProfileScope(ri)
-	if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
+	taskID := ""
+	if ri.TaskID != 0 {
+		taskID = fmt.Sprint(ri.TaskID)
+	}
+	if err := b.EnsureTask(ctx, scope, proxy, caCertPath, holder, taskID); err != nil {
 		if b.cfg.Headed {
 			// Explicit headed mode must not silently run the stock private
 			// headless browser when the shared display/browser is unavailable.

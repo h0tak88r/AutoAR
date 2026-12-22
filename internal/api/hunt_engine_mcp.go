@@ -33,7 +33,7 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		}
 		in := huntTaskInput{Name: argStr(args, "name"), Goal: mcpHuntGoal(args), Platform: argStr(args, "platform"), Handle: argStr(args, "program"),
 			Targets: mcpStrings(args["targets"]), Instructions: argStr(args, "instructions"), TimeoutMinutes: argInt(args, "timeout_minutes", 0),
-			TestAccountIDs: mcpHuntIDs(args["test_account_ids"]), Blind: argBool(args, "blind"),
+			TestAccountIDs: mcpHuntIDs(args["test_account_ids"]), Blind: argBool(args, "blind"), Workers: argInt(args, "workers", 0),
 			huntTaskOptions: huntTaskOptions{TaskMode: argStr(args, "mode"), CoverageProfile: argStr(args, "profile"),
 				PlanHeartbeatSeconds: argInt(args, "heartbeat", 0) * 60, Turbo: argBool(args, "turbo")}}
 		for _, id := range mcpHuntIDs(args["linked_hunts"]) {

@@ -799,31 +799,6 @@ func zerodaysScopedHosts(domain string) []string {
 	return hosts
 }
 
-// hostsFromDomainsFile reads a domains file as verifier hosts (https:// added
-// to bare names), at most 50k; nil when it cannot be read.
-func hostsFromDomainsFile(path string) []string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		log.Printf("[ZERODAYS] domains file %s unreadable for the verifiers: %v", path, err)
-		return nil
-	}
-	var hosts []string
-	for _, l := range strings.Split(string(data), "\n") {
-		l = strings.TrimSpace(l)
-		if l == "" || strings.HasPrefix(l, "#") {
-			continue
-		}
-		if !strings.Contains(l, "://") {
-			l = "https://" + l
-		}
-		hosts = append(hosts, l)
-		if len(hosts) >= 50000 {
-			break
-		}
-	}
-	return hosts
-}
-
 // ── Backup ────────────────────────────────────────────────────────────────────
 
 func scanBackup(c *gin.Context) {
@@ -926,48 +901,29 @@ func scanZerodays(c *gin.Context) {
 	hasCore := len(cves) == 0 || cvesHasAny(cves, "CVE-2025-55182", "CVE-2025-14847", zerodaysmod.WP2ShellCVE)
 
 	noDomain := req.Domain == nil || *req.Domain == ""
-	noFile := req.DomainsFile == nil || *req.DomainsFile == ""
-	if noDomain && noFile && !(anyVerifier && !hasCore) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Either domain or domains_file is required"})
-		return
-	}
-	if !noDomain && !noFile {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot use both domain and domains_file"})
+	if noDomain && !(anyVerifier && !hasCore) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "domain is required"})
 		return
 	}
 
 	opts := zerodaysmod.Options{}
-	var target, php2Target string
+	target := "global-subdomains"
 	var scopedHosts []string
 	// corpusVerifiers: the folded verifiers may sweep every live host. Only a
-	// verifier-only run with no target asks for that. A domain or domains-file
-	// run keeps them on its own hosts, and runs them on none rather than on the
-	// whole corpus when it has none (a domain with no live rows used to fall
-	// through to a corpus-wide sweep, including smarty's cache write).
-	corpusVerifiers := false
-	switch {
-	case !noDomain:
+	// verifier-only run with no target asks for that. A domain run keeps them on
+	// its own hosts, and runs them on none rather than on the whole corpus when
+	// it has none (a domain with no live rows used to fall through to a
+	// corpus-wide sweep, including smarty's cache write).
+	corpusVerifiers := noDomain
+	if !noDomain {
 		target = *req.Domain
 		opts.Domain = target
-		php2Target = target
 		if badTarget(c, target) {
 			return
 		}
 		if anyVerifier {
 			scopedHosts = zerodaysScopedHosts(target)
 		}
-	case !noFile:
-		target = *req.DomainsFile
-		opts.DomainsFile = target
-		if anyVerifier {
-			scopedHosts = hostsFromDomainsFile(target)
-		}
-		php2Target = "" // php2shell takes one domain or the corpus: not run on a file
-	default:
-		// verifier-only corpus run (no target)
-		target = "global-subdomains"
-		php2Target = "global-subdomains"
-		corpusVerifiers = true
 	}
 
 	if req.Threads != nil && *req.Threads > 0 {
@@ -1011,10 +967,6 @@ func scanZerodays(c *gin.Context) {
 			utils.RecordScanWarning(scanID, "[ZERODAYS] no hosts in scope for the CVE verifiers (%s has no live hosts on record) — verifiers skipped, never run on the whole corpus for a scoped scan", target)
 			wantSmarty, wantZammad = false, false
 		}
-		if wantPhp2 && php2Target == "" {
-			utils.RecordScanWarning(scanID, "[ZERODAYS] php2shell verifier needs one domain or a target-less corpus run; skipped for a domains-file run")
-			wantPhp2 = false
-		}
 		if wantSmarty {
 			if n, err := runSmartyScan(scanID, smartyRunReq{Hosts: scopedHosts}, true); err != nil {
 				utils.RecordScanWarning(scanID, "[ZERODAYS] smarty verifier failed: %v", err)
@@ -1030,7 +982,7 @@ func scanZerodays(c *gin.Context) {
 			}
 		}
 		if wantPhp2 {
-			if n, err := runPhp2ShellSweep(scanID, php2Target, false, 0, true); err != nil {
+			if n, err := runPhp2ShellSweep(scanID, target, false, 0, true); err != nil {
 				utils.RecordScanWarning(scanID, "[ZERODAYS] php2shell verifier failed: %v", err)
 			} else {
 				total += n
@@ -1045,6 +997,16 @@ func scanZerodays(c *gin.Context) {
 }
 
 // ── ASR ───────────────────────────────────────────────────────────────────────
+
+// inWordlists reports whether path is a file of the Wordlists folder, links followed.
+func inWordlists(path string) bool {
+	lists, err := realPath(filepath.Join(utils.GetRootDir(), "Wordlists"))
+	if err != nil {
+		return false
+	}
+	path, err = realPath(path)
+	return err == nil && withinAny(path, lists)
+}
 
 func scanASR(c *gin.Context) {
 	var req ScanRequest
@@ -1076,6 +1038,11 @@ func scanASR(c *gin.Context) {
 	}
 	if req.Resolvers != nil && *req.Resolvers != "" {
 		opts.Resolvers = *req.Resolvers
+		// A scan that starts again after a restart was checked when it was launched.
+		if !requestIsAdmin(c) && replayScanID(c) == "" && !inWordlists(opts.Resolvers) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "resolvers must be a file in AutoAR's Wordlists folder; other files on the server are the admin's"})
+			return
+		}
 	}
 
 	scanID := generateScanID(c)
@@ -1431,8 +1398,8 @@ func runInProcessRescan(scanType, target, command, createdBy string) (newScanID 
 			return "", false
 		}
 		// Absolute paths are the per-scan persisted raw-YAML templates; if the file
-		// is gone the scan is not replayable. Relative values are nuclei template
-		// IDs/paths resolved by nuclei itself, so they pass through unchecked.
+		// is gone the scan is not replayable. Relative values are template IDs/paths
+		// of older scans, which the run looks up (scanTemplatePath).
 		if filepath.IsAbs(template) {
 			if _, err := os.Stat(template); err != nil {
 				log.Printf("[rescan] nuclei template file %s no longer exists: %v", template, err)

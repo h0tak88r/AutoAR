@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,15 @@ const (
 	passiveSignalPerHostLimit    = 100
 	passiveSignalTotalBudget     = 2 * time.Second
 	passiveSignalMinPerHostSlice = 350 * time.Millisecond
+	// Bounded wire-tool history inspected when deciding whether an unconsumed
+	// causal lead was already exercised. The planner only needs recent calls;
+	// hitting the bound is reported as unknown instead of reactivating old work.
+	passiveSignalWireActivityLimit = 10000
+	passiveSignalWireQueryTimeout  = 2 * time.Second
+)
+
+var (
+	dirtySignalRouteRe = regexp.MustCompile(`\b([A-Z]+)\s+(\S+)\s+\(\d+\)\s+->\s+([A-Z]+)\s+([^;\s]+)`)
 )
 
 type declaredSignalTarget struct {
@@ -163,7 +173,202 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		}
 		return collected[i].Key < collected[j].Key
 	})
+	var wireCalls []agent.WireCallCoverage
+	wireLoaded, wireComplete := false, false
+	oobCtx, oobCancel := context.WithTimeout(context.Background(), passiveSignalWireQueryTimeout)
+	defer oobCancel()
+	for i := range collected {
+		kind := strings.TrimSpace(collected[i].Kind)
+		if !strings.EqualFold(collected[i].Severity, "high") {
+			continue
+		}
+		switch {
+		case strings.EqualFold(kind, "DIRTY_STATE_MUTATION"):
+			if !wireLoaded {
+				wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
+				wireLoaded = true
+			}
+			applyDirtyCoverageStatus(&collected[i], wireCalls, wireComplete)
+		case strings.EqualFold(kind, "OOB_INTERACTION_CONFIRMED"):
+			if s.oobSignalConsumed(oobCtx, taskID, collected[i].SampleID) {
+				collected[i].Consumed = true
+				collected[i].CoverageUnknown = false
+			}
+		}
+	}
 	return collected
+}
+
+// oobSignalConsumed reports whether a finding of taskID already binds the
+// emitting exchange as traffic evidence, ending the unconsumed causal lead.
+func (s *Server) oobSignalConsumed(ctx context.Context, taskID int64, originExchangeID string) bool {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 || strings.TrimSpace(originExchangeID) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var exists bool
+	err := s.m.pg.QueryRowContext(ctx, `
+SELECT EXISTS(
+  SELECT 1
+  FROM finding_traffic_bindings b
+  JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
+  JOIN findings f ON f.id = b.finding_id
+  WHERE f.task_id = $1 AND s.source_traffic_id = $2
+)`, taskID, strings.TrimSpace(originExchangeID)).Scan(&exists)
+	return err == nil && exists
+}
+
+// applyDirtyCoverageStatus keeps positive execution evidence as consumed even
+// when history is partial, and records unknown coverage otherwise instead of
+// reactivating an already-exercised dirty lead as unconsumed.
+func applyDirtyCoverageStatus(sig *agent.PassiveSignalSummary, calls []agent.WireCallCoverage, complete bool) {
+	if sig == nil || !strings.EqualFold(strings.TrimSpace(sig.Kind), "DIRTY_STATE_MUTATION") ||
+		!strings.EqualFold(strings.TrimSpace(sig.Severity), "high") {
+		return
+	}
+	if dirtySignalConsumed(calls, *sig) {
+		sig.Consumed = true
+		sig.CoverageUnknown = false
+		return
+	}
+	if !complete {
+		sig.CoverageUnknown = true
+	}
+}
+
+// taskWireCallCoverage reads the bounded RawHTTP/RaceHTTP tool_use/tool_result
+// history of the task and keeps only the routes and virtual hosts whose calls
+// actually executed (successful result or per-request recorded exchange IDs on
+// partial failure). Rejected, hook-blocked and unsent calls contribute nothing.
+// complete is false when the history could not be read in full (timeout, query
+// error or the activity bound hit); callers must preserve an unknown state
+// rather than treating missing evidence as "untested".
+func (s *Server) taskWireCallCoverage(taskID int64) (calls []agent.WireCallCoverage, complete bool) {
+	if s == nil || s.m == nil || s.m.pg == nil || taskID <= 0 {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), passiveSignalWireQueryTimeout)
+	defer cancel()
+	var expID int64
+	if err := s.m.pg.QueryRowContext(ctx, `SELECT exploration_id FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil || expID <= 0 {
+		return nil, false
+	}
+	rows, err := s.m.pg.QueryContext(ctx, `
+SELECT u.tool,
+       COALESCE(NULLIF(u.detail,''), u.summary, ''),
+       r.is_error,
+       COALESCE(NULLIF(r.detail,''), r.summary, '')
+FROM activity u
+JOIN activity r
+  ON r.exploration_id=u.exploration_id
+ AND r.kind='tool_result'
+ AND r.tool_use_id=u.tool_use_id
+WHERE u.exploration_id=$1 AND u.kind='tool_use'
+  AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
+  AND COALESCE(u.tool_use_id,'') <> ''
+ORDER BY u.id DESC LIMIT $2`, expID, passiveSignalWireActivityLimit+1)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	complete = true
+	count := 0
+	for rows.Next() {
+		count++
+		if count > passiveSignalWireActivityLimit {
+			complete = false
+			break
+		}
+		var tool, input, result string
+		var isError bool
+		if err := rows.Scan(&tool, &input, &isError, &result); err != nil {
+			continue
+		}
+		cov := agent.ParseExecutedWireCallCoverage(tool, input, result, isError)
+		if len(cov.Routes) == 0 && len(cov.Vhosts) == 0 {
+			continue
+		}
+		calls = append(calls, cov)
+	}
+	if err := rows.Err(); err != nil {
+		complete = false
+	}
+	return calls, complete
+}
+
+type dirtySignalRouteTarget struct {
+	method   string
+	template string
+}
+
+// dirtySignalMutatorTargets returns the mutating route of a DIRTY_STATE_MUTATION
+// lead (from the detail pair when available). Repeating only the read route in
+// a RaceHTTP burst does not exercise the race window.
+func dirtySignalMutatorTargets(sig agent.PassiveSignalSummary) []dirtySignalRouteTarget {
+	seen := map[string]bool{}
+	var out []dirtySignalRouteTarget
+	add := func(method, template string) {
+		method = strings.ToUpper(strings.TrimSpace(method))
+		template = strings.TrimSpace(template)
+		if template == "" {
+			return
+		}
+		if !strings.HasPrefix(template, "/") {
+			template = "/" + template
+		}
+		key := method + " " + template
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, dirtySignalRouteTarget{method: method, template: template})
+	}
+	if m := dirtySignalRouteRe.FindStringSubmatch(sig.Detail); len(m) == 5 {
+		add(m[1], m[2])
+		if len(out) > 0 {
+			return out
+		}
+		add(m[3], m[4])
+	}
+	add(sig.Method, sig.Template)
+	return out
+}
+
+func dirtySignalConsumed(calls []agent.WireCallCoverage, sig agent.PassiveSignalSummary) bool {
+	if !strings.EqualFold(strings.TrimSpace(sig.Kind), "DIRTY_STATE_MUTATION") ||
+		!strings.EqualFold(strings.TrimSpace(sig.Severity), "high") {
+		return false
+	}
+	targets := dirtySignalMutatorTargets(sig)
+	if len(targets) == 0 {
+		return false
+	}
+	for _, call := range calls {
+		if !strings.EqualFold(strings.TrimSpace(call.Tool), "RaceHTTP") {
+			continue
+		}
+		for _, target := range targets {
+			if call.CoversRoute(sig.Host, target.method, target.template) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func wireCoverageTestedVhosts(calls []agent.WireCallCoverage, candidates []string, asset string) []string {
+	var tested []string
+	for _, candidate := range candidates {
+		for _, call := range calls {
+			if call.TestsVhostOnAsset(candidate, asset) {
+				tested = append(tested, candidate)
+				break
+			}
+		}
+	}
+	return tested
 }
 
 // taskProxyStacks returns the task's bounded passive topology for declared
@@ -182,6 +387,25 @@ func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
 		if causalHostInDeclaredScope(stack.Asset, targets) {
 			out = append(out, stack)
 		}
+	}
+	if len(out) == 0 {
+		return out
+	}
+	var wireCalls []agent.WireCallCoverage
+	wireLoaded, wireComplete := false, false
+	for i := range out {
+		if len(out[i].CandidateVhosts) == 0 {
+			continue
+		}
+		if !wireLoaded {
+			wireCalls, wireComplete = s.taskWireCallCoverage(taskID)
+			wireLoaded = true
+		}
+		if !wireComplete {
+			out[i].VhostCoverageUnknown = true
+			continue
+		}
+		out[i].TestedVhosts = wireCoverageTestedVhosts(wireCalls, out[i].CandidateVhosts, out[i].Asset)
 	}
 	return out
 }

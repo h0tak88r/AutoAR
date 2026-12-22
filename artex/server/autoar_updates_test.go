@@ -3,16 +3,24 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// byAutoAR is r as AutoAR itself sends it.
+func byAutoAR(r *http.Request) *http.Request {
+	return withPrincipal(r, Principal{Username: "autoar", Method: AuthAutoAR, Role: roleService})
+}
 
 func TestAutoarUpdates(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
@@ -35,7 +43,7 @@ func TestAutoarUpdates(t *testing.T) {
 	get := func(after int64) (out answer) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		s.autoarUpdates(rec, httptest.NewRequest("GET", fmt.Sprintf("/api/autoar/updates?coverage_after=%d", after), nil))
+		s.autoarUpdates(rec, byAutoAR(httptest.NewRequest("GET", fmt.Sprintf("/api/autoar/updates?coverage_after=%d", after), nil)))
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 {
 			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
@@ -54,7 +62,7 @@ func TestAutoarUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, o := range []string{db.OutcomeNeedsFollowUp, db.OutcomeNoIssueFound} {
-		if err := m.assets.RecordCoverage(id, db.CoverageEntry{Surface: "GET /api/orders/{id}", RiskArea: "IDOR", Outcome: o, Evidence: "sent k1a2b3c4d5", IntentID: intent}); err != nil {
+		if err := m.assets.RecordCoverage(id, db.CoverageEntry{Surface: "GET /api/orders/{id}", RiskArea: "IDOR", Outcome: o, Evidence: "sent k1a2b3c4d5", Actor: "a@example.test with k1a2b3c4d5", IntentID: intent}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -66,12 +74,41 @@ func TestAutoarUpdates(t *testing.T) {
 	}
 	got := get(start)
 	if len(got.Coverage) != 2 || got.Coverage[1].Outcome != db.OutcomeNoIssueFound || got.Coverage[1].RiskArea != "idor_bola" ||
-		got.Coverage[1].Evidence != "sent [hidden]" ||
+		got.Coverage[1].Evidence != "sent [hidden]" || got.Coverage[1].Actor != "a@example.test with [hidden]" ||
 		fmt.Sprint(got.Coverage[0].Hosts) != fmt.Sprintf("[u%d.example.test]", intent) || got.Next != got.Coverage[1].ID {
 		t.Fatalf("%+v", got)
 	}
 	if again := get(got.Next); len(again.Coverage) != 0 || again.Next != got.Next {
 		t.Errorf("a row came twice: %+v", again)
+	}
+	// In coverage mode a result needs a proof from the records. In goal mode nothing checks it.
+	if slices.ContainsFunc(got.Coverage, func(u db.CoverageUpdate) bool { return u.Unproven }) {
+		t.Errorf("a hunt for goals is asked for the proof of its coverage: %+v", got.Coverage)
+	}
+	if _, err := m.pg.Exec(`UPDATE tasks SET task_mode='coverage' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []db.CoverageEntry{
+		{Surface: "https://a.example.test/one", RiskArea: "ssrf", Outcome: db.OutcomeNoIssueFound, Evidence: "looked at it"},
+		{Surface: "https://a.example.test/two", RiskArea: "ssrf", Outcome: db.OutcomeNoIssueFound, Evidence: "traffic 7", Proven: true},
+		{Surface: "https://a.example.test/three", RiskArea: "ssrf", Outcome: db.OutcomeNeedsFollowUp},
+		{Surface: "https://a.example.test/four", RiskArea: "ssrf", Outcome: db.OutcomeReported, Evidence: "a finding"},
+	} {
+		if err := m.assets.RecordCoverage(id, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.pg.Exec(`UPDATE coverage_ledger_history SET recorded_at=now()-interval '1 minute' WHERE task_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	var unproven []string
+	for _, u := range get(got.Next).Coverage {
+		if u.TaskID == id && u.Unproven {
+			unproven = append(unproven, path.Base(u.Surface))
+		}
+	}
+	if fmt.Sprint(unproven) != "[one four]" {
+		t.Errorf("results without a proof: %v", unproven)
 	}
 	// The id of another database is ahead of this one.
 	if again := get(got.Next + 1_000_000); len(again.Coverage) == 0 {
@@ -139,7 +176,7 @@ func TestAutoarUpdatesTellOfLeakedSecrets(t *testing.T) {
 	get := func(after int64) (out answer) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		s.autoarUpdates(rec, httptest.NewRequest("GET", fmt.Sprintf("/api/autoar/updates?secrets_after=%d", after), nil))
+		s.autoarUpdates(rec, byAutoAR(httptest.NewRequest("GET", fmt.Sprintf("/api/autoar/updates?secrets_after=%d", after), nil)))
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 {
 			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
@@ -161,5 +198,104 @@ func TestAutoarUpdatesTellOfLeakedSecrets(t *testing.T) {
 	}
 	if again := get(got.Next); len(again.Secrets) != 0 {
 		t.Errorf("an asset that did not change came twice: %+v", again)
+	}
+}
+
+// An account an agent saved reaches AutoAR with its password, also when the hunt is
+// deleted before AutoAR asks. One a person typed in does not, until an agent registered
+// it. The passwords are for AutoAR alone and stay sealed in the database.
+func TestAutoarUpdatesTellOfSavedAccounts(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode("")}
+	task, id := resumeTestTask(t, m)
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM task_credential_history WHERE task_id=$1`, id) })
+	byPerson := func(login, password string) {
+		t.Helper()
+		if _, err := m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "shop.acme.test", Username: login, Password: password, Source: "user", Note: "typed in"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := agent.NewToolSet(task.Store, "worker")
+	tools.SetTaskID(id)
+	list := tools.WorkerTools()
+	save := list[slices.IndexFunc(list, func(tool actool.CoreTool) bool { return tool.Name() == "save_task_credential" })]
+	byAgent := func(login, password, note string) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"domain": "shop.acme.test", "username": login, "password": password, "note": note})
+		if res, err := save.Call(t.Context(), in, nil); err != nil || res.IsError {
+			t.Fatal(err, res.Flatten())
+		}
+	}
+	type answer struct {
+		Accounts []db.SavedAccount `json:"accounts"`
+		Next     int64             `json:"accounts_next"`
+	}
+	get := func(after int64) (out answer) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.autoarUpdates(rec, byAutoAR(httptest.NewRequest("GET", fmt.Sprintf("/api/autoar/updates?accounts_after=%d", after), nil)))
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		out.Accounts = slices.DeleteFunc(out.Accounts, func(a db.SavedAccount) bool { return a.TaskID != id })
+		return out
+	}
+
+	byPerson("typed@example.test", "typed-pass-1")
+	byPerson("given@example.test", "given-pass-1")
+	byPerson("declared@example.test", "") // an agent is to register it
+	byAgent("attacker@example.test", "agent-pass-1", "attacker account, made at /signup")
+	byAgent("declared@example.test", "agent-pass-2", "")
+	byAgent("attacker@example.test", "agent-pass-1", "holds order 7") // the password it has
+	byAgent("given@example.test", "given-pass-1", "")
+	byAgent("attacker@example.test", "agent-pass-3", "") // a new one
+	if got := get(0); len(got.Accounts) != 0 {
+		t.Fatalf("rows of the last seconds were given out: %+v", got)
+	}
+	var clear int
+	if err := m.pg.QueryRow(`SELECT count(*) FROM task_credential_history WHERE task_id=$1 AND password NOT LIKE 'enc:v1:%'`, id).Scan(&clear); err != nil || clear != 0 {
+		t.Errorf("%d passwords are stored in clear text (%v)", clear, err)
+	}
+	if err := m.pg.DeleteTask(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`UPDATE task_credential_history SET created_at=created_at-interval '1 minute' WHERE task_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	got := get(0)
+	var have []string
+	for _, a := range got.Accounts {
+		if a.Domain != "shop.acme.test" || a.At == 0 {
+			t.Errorf("%+v", a)
+		}
+		have = append(have, fmt.Sprintf("%s %s %q %v", a.Username, a.Password, a.Note, a.Again))
+	}
+	if want := []string{
+		`attacker@example.test agent-pass-1 "attacker account, made at /signup" false`,
+		`declared@example.test agent-pass-2 "" false`,
+		`attacker@example.test agent-pass-1 "holds order 7" true`,
+		`given@example.test given-pass-1 "" true`,
+		`attacker@example.test agent-pass-3 "" false`,
+	}; !slices.Equal(have, want) {
+		t.Fatalf("got %q\nwant %q", have, want)
+	}
+	if again := get(got.Next); len(again.Accounts) != 0 {
+		t.Errorf("an account came twice: %+v", again)
+	}
+	if part := get(got.Accounts[3].At); len(part.Accounts) != 1 || part.Accounts[0].Password != "agent-pass-3" {
+		t.Errorf("after the fourth: %+v", part)
+	}
+
+	for _, role := range []string{roleAdmin, roleMember} {
+		rec := httptest.NewRecorder()
+		s.autoarUpdates(rec, withPrincipal(httptest.NewRequest("GET", "/api/autoar/updates", nil), Principal{Username: "ann", Method: AuthAutoAR, Role: role}))
+		if rec.Code != 403 || strings.Contains(rec.Body.String(), "agent-pass") {
+			t.Errorf("%s gets %d %s", role, rec.Code, rec.Body)
+		}
 	}
 }

@@ -9,5 +9,7 @@ func registerHuntEngineRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	registerHuntProxyRoutes(r, auth)  // the engine's pages and API under /hunt
 	registerHuntGatewayRoutes(r)      // the models the engine's agents run on
 	registerHuntCallbackRoutes(r)     // addresses that prove blind bugs
+	registerGmailRoutes(r, auth)      // the Gmail for sign-ups, in Settings
+	registerHuntSignupRoutes(r, auth) // addresses of it for a hunt, and their mails
 	registerHuntBridgeRoutes(r, auth) // status, programs, new hunts
 }

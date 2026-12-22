@@ -3,18 +3,95 @@ package sandbox
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 )
+
+const capturePlaywrightConfigFile = "playwright-mcp.json"
 
 type mcpContainer struct {
 	id, fingerprint string
 	gate            chan struct{} // one in-flight call per stateful MCP session
+}
+
+// isPlaywrightMCPProfile reports whether an administrator MCP profile launches
+// Playwright MCP, whose Chromium ignores Node's NODE_EXTRA_CA_CERTS and needs
+// the recording CA SPKI pin in its launch options.
+func isPlaywrightMCPProfile(p MCPProfile) bool {
+	line := p.Command + " " + strings.Join(p.Args, " ")
+	return strings.Contains(line, "playwright-mcp") || strings.Contains(line, "@playwright/mcp")
+}
+
+func captureCASPki(certPEM []byte) (string, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", errors.New("no certificate PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return base64.StdEncoding.EncodeToString(sum[:]), nil
+}
+
+func playwrightCaptureConfig(spki string) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"browser": map[string]any{
+			"launchOptions": map[string]any{
+				"args": []string{"--ignore-certificate-errors-spki-list=" + spki},
+			},
+		},
+	})
+}
+
+// writeCapturePlaywrightConfig writes Playwright MCP's config for the task's
+// capture CA next to the mounted CA. Chromium trusts only the recording CA's
+// SPKI pin (--ignore-certificate-errors-spki-list), not NODE_EXTRA_CA_CERTS.
+func (b *DockerBackend) writeCapturePlaywrightConfig(taskID string, certPEM []byte) error {
+	spki, err := captureCASPki(certPEM)
+	if err != nil {
+		return fmt.Errorf("parse capture CA: %w", err)
+	}
+	data, err := playwrightCaptureConfig(spki)
+	if err != nil {
+		return err
+	}
+	dir := b.localCaptureDir(taskID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, capturePlaywrightConfigFile)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
+		return nil
+	}
+	tmp, err := os.CreateTemp(dir, ".playwright-capture-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) (out MCPResponse, err error) {
@@ -41,9 +118,22 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}
 	epoch := tc.mcpEpoch
 	b.mu.Unlock()
-	// The request's block rules are part of the proxy policy, as for Exec: a
-	// call without them would replace the task's proxy by one with no rule.
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch); err != nil {
+	// The request's block rules and capture state are part of the proxy policy,
+	// as for Exec: a call without them would replace the task's proxy by one
+	// with no rule or no recording chain.
+	capture := req.Capture != nil
+	if capture && b.cfg.CaptureUpstream != "" {
+		if err := b.writeCaptureCA(taskID, req.Capture.CACertPEM); err != nil {
+			return out, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	capReq := &captureRequest{}
+	if capture {
+		capReq.on = true
+		capReq.token = req.Capture.Token
+	}
+	tc, err = b.ensureTaskStateCapture(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, capReq)
+	if err != nil {
 		return out, err
 	}
 	// The rules are the proxy's; the bridge in the MCP container has no use
@@ -72,6 +162,9 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	if err != nil {
 		return out, err
 	}
+	// Capture state configured the container/proxy above; it must not travel
+	// further into the MCP bridge payload or child-process arguments.
+	req.Capture = nil
 	cleanup := func(ctx context.Context) error {
 		tc.cleanupMu.Lock()
 		defer tc.cleanupMu.Unlock()
@@ -131,7 +224,28 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		return "", err
 	}
 	config, _ := json.Marshal(p)
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(config))
+	captureMounted := tc.capture && b.cfg.CaptureUpstream != ""
+	playwrightCapture := captureMounted && isPlaywrightMCPProfile(p)
+	fingerprintSeed := append([]byte(nil), config...)
+	if captureMounted {
+		fingerprintSeed = append(fingerprintSeed, []byte("|capture=true")...)
+		if playwrightCapture {
+			caPEM, err := os.ReadFile(filepath.Join(b.localCaptureDir(tc.taskID), captureCAFile))
+			if err != nil {
+				return "", fmt.Errorf("read capture CA for Playwright config: %w", err)
+			}
+			if err := b.writeCapturePlaywrightConfig(tc.taskID, caPEM); err != nil {
+				return "", fmt.Errorf("write Playwright capture config: %w", err)
+			}
+			cfgRaw, err := os.ReadFile(filepath.Join(b.localCaptureDir(tc.taskID), capturePlaywrightConfigFile))
+			if err != nil {
+				return "", fmt.Errorf("read Playwright capture config: %w", err)
+			}
+			fingerprintSeed = append(fingerprintSeed, []byte("|playwright-capture=")...)
+			fingerprintSeed = append(fingerprintSeed, cfgRaw...)
+		}
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(fingerprintSeed))
 	if m.id != "" {
 		if m.fingerprint == fingerprint && b.startContainer(ctx, m.id) == nil {
 			return m.id, nil
@@ -143,6 +257,17 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	}
 	proxy := ProxyName(tc.taskID)
 	env := mcpContainerEnv(proxy)
+	binds := []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"}
+	if captureMounted {
+		caPath := WorkerCaptureDir + "/" + captureCAFile
+		for _, k := range captureEnvNames {
+			env = append(env, k+"="+caPath)
+		}
+		if playwrightCapture {
+			env = append(env, "PLAYWRIGHT_MCP_CONFIG="+WorkerCaptureDir+"/"+capturePlaywrightConfigFile)
+		}
+		binds = append(binds, b.hostCaptureDir(ctx, tc.taskID)+":"+WorkerCaptureDir+":ro")
+	}
 	if len(b.cfg.ADBAllowEndpoints) > 0 {
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxy, DefaultSocksPort)
 		env = append(env, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
@@ -157,7 +282,7 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 			"Init":           true, // reap orphaned MCP children; Docker owns container teardown
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
 			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
-			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
+			"NetworkMode": tc.netName, "Binds": binds,
 			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
 		},
 	})

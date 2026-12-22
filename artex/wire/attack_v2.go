@@ -209,11 +209,12 @@ var DefaultDesyncVariants = []string{
 // only connected/validated target; Host headers on all three requests may name
 // an internal virtual host because they do not change the pinned socket.
 type DesyncProbeRequest struct {
-	Carrier   RawHTTPRequest `json:"carrier"`
-	Smuggled  RawHTTPRequest `json:"smuggled"`
-	Follower  RawHTTPRequest `json:"follower"`
-	Variants  []string       `json:"variants,omitempty"`
-	SendCheck func() error   `json:"-"`
+	Carrier      RawHTTPRequest `json:"carrier"`
+	Smuggled     RawHTTPRequest `json:"smuggled"`
+	Follower     RawHTTPRequest `json:"follower"`
+	SmuggledHost string         `json:"smuggled_host,omitempty"` // optional Host header forced on smuggled only
+	Variants     []string       `json:"variants,omitempty"`
+	SendCheck    func() error   `json:"-"`
 }
 
 // DesyncCompiled is the exact wire bytes compiled for one variant.
@@ -338,6 +339,106 @@ func normalizeDesyncPart(req RawHTTPRequest, carrierBase *url.URL, role string) 
 	return out, nil
 }
 
+// applyDesyncSmuggledHost forces the Host header of the smuggled request only.
+// The socket stays pinned to the carrier URL; this changes routing metadata
+// inside the smuggled bytes (for example a candidate internal vhost).
+func applyDesyncSmuggledHost(req RawHTTPRequest, host string) (RawHTTPRequest, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return req, nil
+	}
+	if !validHeaderText(host) || strings.ContainsAny(host, " \t\r\n\x00/?#@") {
+		return RawHTTPRequest{}, fmt.Errorf("invalid Host value %q", host)
+	}
+	if len(req.RawWire) > 0 {
+		raw, err := rewriteRawWireHost(req.RawWire, host)
+		if err != nil {
+			return RawHTTPRequest{}, err
+		}
+		req.RawWire = raw
+		return req, nil
+	}
+	headers := make([]Header, 0, len(req.Headers)+1)
+	replaced := false
+	for _, h := range req.Headers {
+		if strings.EqualFold(strings.TrimSpace(h.Name), "host") {
+			if !replaced {
+				headers = append(headers, Header{Name: "Host", Value: host})
+				replaced = true
+			}
+			continue
+		}
+		headers = append(headers, h)
+	}
+	if !replaced {
+		headers = append([]Header{{Name: "Host", Value: host}}, headers...)
+	}
+	req.Headers = headers
+	return req, nil
+}
+
+// rewriteRawWireHost replaces (or inserts) the Host header line in raw_wire
+// while leaving every other byte and line ending untouched. A blank-line
+// request-head terminator is detected in this loop (rather than through
+// findHeadEnd, which only recognizes uniform line endings) so a Host override
+// is never appended inside an unterminated header value and mixed custom line
+// endings still work.
+func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
+	head, body := rawWireHeadBody(raw)
+	if len(head) == 0 {
+		return nil, errors.New("smuggled raw_wire has no request head for smuggled_host")
+	}
+	// Detect the line ending from the request line; preserve it on the Host line.
+	eol := "\r\n"
+	if i := bytes.IndexByte(head, '\n'); i >= 0 && (i == 0 || head[i-1] != '\r') {
+		eol = "\n"
+	}
+	var out bytes.Buffer
+	replaced, terminated := false, false
+	for len(head) > 0 {
+		idx := bytes.IndexByte(head, '\n')
+		line := head
+		next := []byte(nil)
+		if idx >= 0 {
+			line = head[:idx+1]
+			next = head[idx+1:]
+		}
+		content := strings.TrimRight(string(line), "\r\n")
+		ending := string(line[len(content):])
+		if content == "" {
+			if !replaced && out.Len() > 0 {
+				out.WriteString("Host: " + host + eol)
+				replaced = true
+			}
+			// Stop at the first blank line: any bytes after it belong to the
+			// request body (or a splitter edge case) and must stay verbatim.
+			out.Write(line)
+			out.Write(next)
+			terminated = true
+			head = nil
+			break
+		}
+		if name, _, ok := strings.Cut(content, ":"); ok && strings.EqualFold(strings.TrimSpace(name), "host") {
+			if !replaced {
+				out.WriteString("Host: " + host + ending)
+				replaced = true
+			}
+			head = next
+			continue
+		}
+		out.Write(line)
+		head = next
+	}
+	if !terminated {
+		return nil, errors.New("smuggled raw_wire request head has no blank line terminator for smuggled_host")
+	}
+	if !replaced {
+		return nil, errors.New("smuggled raw_wire has no request head for smuggled_host")
+	}
+	out.Write(body)
+	return out.Bytes(), nil
+}
+
 func cloneCarrierForVariant(carrier RawHTTPRequest, base *url.URL, headers []Header, body []byte) (RawHTTPRequest, []byte, []byte, targetInfo, error) {
 	out := carrier
 	out.Headers = headers
@@ -397,6 +498,9 @@ func CompileDesyncProbe(req DesyncProbeRequest) ([]DesyncCompiled, error) {
 	smuggled, err := normalizeDesyncPart(req.Smuggled, carrierURL, "smuggled")
 	if err != nil {
 		return nil, err
+	}
+	if smuggled, err = applyDesyncSmuggledHost(smuggled, req.SmuggledHost); err != nil {
+		return nil, fmt.Errorf("desync_probe smuggled_host: %w", err)
 	}
 	follower, err := normalizeDesyncPart(req.Follower, carrierURL, "follower")
 	if err != nil {
@@ -601,6 +705,7 @@ func DesyncProbe(ctx context.Context, req DesyncProbeRequest, dial DialContext) 
 	baseSkeleton, _, _ := wireResponseShape(baseline)
 	out := DesyncProbeResult{Baseline: baseline}
 	smuggled, _ := normalizeDesyncPart(req.Smuggled, carrierURL, "smuggled")
+	smuggled, _ = applyDesyncSmuggledHost(smuggled, req.SmuggledHost)
 	carrierNorm, _ := normalizeDesyncPart(req.Carrier, carrierURL, "carrier")
 	checkAll := combinedSendChecks(req.SendCheck, []RawHTTPRequest{carrierNorm, smuggled, follower})
 	carrierMethod := requestMethodForWire(carrierNorm, compiled[0].CarrierHead)

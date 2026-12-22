@@ -275,7 +275,7 @@ func sourceSurfaceCells(s *sourceintel.Surface, baseURL, actor string) ([]db.Sou
 			if isSourceActorScopedRisk(ra) {
 				cellActor = actor
 			}
-			if !add(surface, "", ra, cellActor) {
+			if !add(surface, db.CoverageMethodVector(r.Method, ra), ra, cellActor) {
 				break
 			}
 		}

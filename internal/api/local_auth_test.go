@@ -12,6 +12,8 @@ func TestRedactTokenInPath(t *testing.T) {
 		"/x?a=1&token=secret":                        "/x?a=1&token=REDACTED",
 		"/x?y=1":                                     "/x?y=1",
 		"/plain":                                     "/plain",
+		"/settings?state=abc&code=4%2F0abc&scope=x":  "/settings?state=REDACTED&code=REDACTED&scope=x",
+		"/api/audit?status_code=200":                 "/api/audit?status_code=200",
 	}
 	for in, want := range cases {
 		if got := redactTokenInPath(in); got != want {

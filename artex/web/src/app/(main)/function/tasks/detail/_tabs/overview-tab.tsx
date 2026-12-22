@@ -21,6 +21,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -84,6 +85,7 @@ const SCOPE_KIND_LABELS: Record<TaskScopeRow["kind"], string> = {
   company: t("Company"),
   root_domain: t("Root domain"),
   subdomain: t("Subdomain"),
+  exact_host: t("Exact host"),
   ip: "IP",
   cidr: "CIDR",
   icp: "ICP",
@@ -205,6 +207,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeGoal = async (g: TaskGoal) => {
+    if (!(await confirmDelete(g.text))) return;
     dispatch({ type: "goalRemoved", id: g.id });
     try {
       await api.deleteGoal(taskId, g.id);
@@ -280,6 +283,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeConstraint = async (c: TaskConstraint) => {
+    if (!(await confirmDelete(c.text))) return;
     dispatch({ type: "constraintRemoved", id: c.id });
     try {
       await api.deleteConstraint(taskId, c.id);
@@ -309,6 +313,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   };
 
   const removeScope = async (row: TaskScopeRow) => {
+    if (!(await confirmDelete(scopeValue(row)))) return;
     dispatch({ type: "scopeRemoved", id: row.id });
     try {
       await api.deleteTaskScope(taskId, row.id);
@@ -980,7 +985,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             {coverage.gaps && (
               <div className="text-xs">
                 <span className="font-medium">{t("Coverage gaps: {count}", { count: coverage.gaps.length })}</span>
-                <ul className="text-muted-foreground mt-1 list-disc pl-4">
+                <ul className="text-muted-foreground mt-1 list-disc ps-4">
                   {coverage.gaps.map((g, i) => (
                     <li key={i}>
                       {t(g.kind)} {g.surface ? g.surface + " " : ""}
@@ -1034,26 +1039,26 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-muted-foreground border-b text-left text-xs">
-                      <th className="py-1.5 pr-3 font-medium">{t("Model")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Calls")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Input")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Output")}</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">{t("Cache read")}</th>
-                      <th className="py-1.5 text-right font-medium">{t("Hit rate")}</th>
+                    <tr className="text-muted-foreground border-b text-start text-xs">
+                      <th className="py-1.5 pe-3 font-medium">{t("Model")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Calls")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Input")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Output")}</th>
+                      <th className="py-1.5 pe-3 text-end font-medium">{t("Cache read")}</th>
+                      <th className="py-1.5 text-end font-medium">{t("Hit rate")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {modelTokens.map((m) => (
                       <tr key={m.model} className="border-b last:border-0">
-                        <td className="max-w-[16rem] truncate py-1.5 pr-3 font-mono text-xs" title={m.model}>
+                        <td className="max-w-[16rem] truncate py-1.5 pe-3 font-mono text-xs" title={m.model}>
                           {m.model}
                         </td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{m.calls}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{formatTokens(m.input_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{formatTokens(m.output_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{formatTokens(m.cache_read_tokens)}</td>
-                        <td className="py-1.5 text-right tabular-nums text-emerald-500">
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{m.calls}</td>
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{formatTokens(m.input_tokens)}</td>
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{formatTokens(m.output_tokens)}</td>
+                        <td className="py-1.5 pe-3 text-end tabular-nums">{formatTokens(m.cache_read_tokens)}</td>
+                        <td className="py-1.5 text-end tabular-nums text-emerald-500">
                           {cacheHitRate(m.cache_read_tokens, m.input_tokens)}
                         </td>
                       </tr>
@@ -1135,7 +1140,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               {scope.map((row) => (
                 <div key={row.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                   <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
-                    {SCOPE_KIND_LABELS[row.kind]}
+                    {SCOPE_KIND_LABELS[row.kind] ?? row.kind}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
@@ -1808,6 +1813,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   async function remove(r: AssetInterceptRule) {
+    if (!(await confirmDelete(r.pattern))) return;
     dispatch({ type: "ruleRemoved", id: r.id });
     try {
       await api.deleteTaskInterceptRule(taskId, r.id);

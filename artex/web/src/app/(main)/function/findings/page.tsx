@@ -4,6 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRightIcon,
   BugIcon,
@@ -20,6 +21,7 @@ import {
 import { toast } from "sonner";
 
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
@@ -46,14 +48,19 @@ import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
-import { setVisibleInterval } from "@/lib/polling";
+import { OPENED_RECORD, POLL, refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
+import { useLastData } from "@/lib/query/use-last-data";
 import { statusMeta } from "@/lib/status";
 import type {
   ActiveFindingRetest,
   Finding,
   FindingGroup,
+  FindingQuery,
   FindingReportState,
   FindingStatus,
+  FindingsPage as FindingsPageData,
   Severity,
   VerificationStatus,
 } from "@/lib/types";
@@ -62,8 +69,12 @@ import { useActiveCompany } from "@/stores/company/company-store";
 
 import { AssetTree, assetPathOf } from "./_components/asset-tree";
 import {
+  FINDING_PATCH_KEY,
   FINDING_REPORT_STATES,
   FINDING_STATUSES,
+  type FindingEdit,
+  type FindingPatch,
+  type FindingReport,
   FindingsTable,
   findingRowKey,
   isSameFinding,
@@ -75,6 +86,8 @@ import {
 } from "./_components/findings-table";
 import {
   createInitialFindingsPageState,
+  DEFAULT_GROUP_PAGE,
+  EMPTY_STATS,
   type ExportFormat,
   type ExportScope,
   FINDING_VIEWS,
@@ -82,12 +95,102 @@ import {
   type FindingListPreferences,
   type FindingView,
   findingsPageReducer,
+  type GroupPage,
 } from "./_state/findings-page.reducer";
 
 const FINDING_LIST_PREFERENCE_KEY = "artex_finding_list_preferences";
 
 function findingGroupKey(group: FindingGroup) {
   return group.task_id === null ? UNASSIGNED_TASK : String(group.task_id);
+}
+
+const RESULT_SET_KEYS = [
+  "severity",
+  "status",
+  "reportState",
+  "verificationStatus",
+  "vulnclass",
+  "task",
+  "query",
+  "sort",
+  "company",
+  "assetScope",
+] as const;
+
+function sameResultSet(a: Partial<FindingQuery>, b: Partial<FindingQuery>) {
+  return RESULT_SET_KEYS.every((key) => JSON.stringify(a[key]) === JSON.stringify(b[key]));
+}
+
+function filteredOut(filters: Partial<FindingQuery>, confirmed: Partial<FindingQuery>) {
+  return (Object.keys(confirmed) as (keyof FindingQuery)[]).some(
+    (key) => filters[key] && filters[key] !== "all" && filters[key] !== confirmed[key],
+  );
+}
+
+const NO_ACTIVE_RETESTS: Record<string, ActiveFindingRetest> = {};
+
+function activeRetestsByFinding(rows: ActiveFindingRetest[]): Record<string, ActiveFindingRetest> {
+  return Object.fromEntries(rows.map((item) => [item.finding_id, item]));
+}
+
+type FindingRowProps = Omit<React.ComponentProps<typeof FindingsTable>, "items" | "selectAllLabel">;
+
+function FindingGroupFindings({
+  groupKey,
+  groupPage,
+  filterQuery,
+  onPageChange,
+  rowProps,
+}: {
+  groupKey: string;
+  groupPage: GroupPage;
+  filterQuery: Omit<FindingQuery, "page" | "pageSize">;
+  onPageChange: (next: GroupPage) => void;
+  rowProps: FindingRowProps;
+}) {
+  const params = { ...groupPage, ...filterQuery, task: groupKey };
+  const groupQuery = useQuery({
+    queryKey: queryKeys.findingsPage(params),
+    queryFn: () => api.findingsPage(params),
+    placeholderData: keepPreviousData,
+    refetchInterval: 5000,
+    ...POLL,
+  });
+  const data = groupQuery.data;
+  const fetching = groupQuery.isFetching;
+
+  React.useEffect(() => {
+    if (!data || fetching) return;
+    const lastPage = Math.max(1, Math.ceil(data.total / groupPage.pageSize));
+    if (groupPage.page > lastPage) onPageChange({ page: lastPage, pageSize: groupPage.pageSize });
+  }, [data, fetching, groupPage, onPageChange]);
+
+  return (
+    <CardContent className="@container px-0">
+      {groupQuery.isError && (
+        <div className="p-6">
+          <ReadErrorNotice error={groupQuery.error} onRetry={() => void groupQuery.refetch()} />
+        </div>
+      )}
+      {fetching && !data && (
+        <div className="flex min-h-36 items-center justify-center">
+          <Spinner />
+        </div>
+      )}
+      {data && (!groupQuery.isError || data.items.length > 0) && (
+        <>
+          <FindingsTable items={data.items} selectAllLabel={t("Select all on this page in this group")} {...rowProps} />
+          <TablePagination
+            page={groupPage.page}
+            pageSize={groupPage.pageSize}
+            total={data.total}
+            onPageChange={(nextPage) => onPageChange({ page: nextPage, pageSize: groupPage.pageSize })}
+            onPageSizeChange={(nextSize) => onPageChange({ page: 1, pageSize: nextSize })}
+          />
+        </>
+      )}
+    </CardContent>
+  );
 }
 
 export default function FindingsPage() {
@@ -106,70 +209,118 @@ export default function FindingsPage() {
     dispatch({ type: "viewChanged", view: urlView as FindingView });
   }, [urlView]);
   const view = urlView as FindingView;
-  const { filters, flat, asset, grouped, exportDialog, deepen, retest, expandedRow, reports, requests } = state;
+  const { filters, asset, grouped, exportDialog, deepen, retest, expandedRow } = state;
   const { severity, status, reportState, verificationStatus, vulnclass, task, sort, search, query } = filters;
   const { page: flatPage, size: flatPageSize } = state.pagination;
-  const { tree: assetTree, scope: assetScope } = asset;
-  const { groups, groupTotal, expanded: expandedGroups, findings: groupFindings } = grouped;
+  const { scope: assetScope } = asset;
+  const { expanded: expandedGroups, pages: groupPages } = grouped;
   const { page, size: pageSize } = state.groupPagination;
-  const { data: stats, loaded: statsLoaded } = state.stats;
   const { preferencesHydrated } = state;
   const selectedIds = state.selection;
-  const bulkBusy = requests.bulkUpdate.pending;
   const { key: expanded, edit } = expandedRow;
-  const saving = requests.save.pending;
-  const exporting = requests.export.pending;
   const deepenFinding = deepen.finding;
-  const deepening = requests.deepen.pending;
   const retestFinding = retest.finding;
-  const activeRetests = retest.active;
+
+  const queryClient = useQueryClient();
+  const filterQuery = { severity, status, reportState, verificationStatus, vulnclass, query, sort, company, task };
+
+  // The asset view's right-hand list = the flat list + a filter for the selected subtree, so both views share one list state.
+  const activeAssetScope = view === "asset" ? assetScope : null;
+
+  // The flat view's current page; the task filter goes to the backend, sharing the same filter set as the grouped view.
+  const flatParams = {
+    page: flatPage,
+    pageSize: flatPageSize,
+    ...filterQuery,
+    assetScope: activeAssetScope ?? undefined,
+  };
+  const flatKey = queryKeys.findingsPage(flatParams);
+  const flatQuery = useQuery({
+    queryKey: flatKey,
+    queryFn: () => api.findingsPage(flatParams),
+    enabled: preferencesHydrated && view !== "grouped",
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && sameResultSet(previousQuery.queryKey[1], flatParams) ? previous : undefined,
+    ...(view === "flat" ? { refetchInterval: 5000, ...POLL } : {}),
+  });
+  const flatItems = flatQuery.data?.items ?? [];
+  const flatTotal = flatQuery.data?.total ?? 0;
+
+  // The whole asset tree. The tree doesn't change with the selected node (otherwise picking one would collapse it
+  // into a single chain), so no picked node here. Queried on view entry / filter change (plus actively re-pulled
+  // after this page mutates a finding); no polling.
+  const assetTreeQuery = useQuery({
+    queryKey: queryKeys.findingAssetTree(filterQuery),
+    queryFn: () => api.findingAssetTree(filterQuery),
+    enabled: preferencesHydrated && view === "asset",
+  });
+  const assetTree = assetTreeQuery.data;
+
+  const groupsParams = { page, pageSize, ...filterQuery };
+  const groupsQuery = useQuery({
+    queryKey: queryKeys.findingGroups(groupsParams),
+    queryFn: () => api.findingGroups(groupsParams),
+    enabled: preferencesHydrated && view === "grouped",
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && sameResultSet(previousQuery.queryKey[1], groupsParams) ? previous : undefined,
+    refetchInterval: 5000,
+    ...POLL,
+  });
+  const groups = groupsQuery.data?.items ?? [];
+  const groupTotal = useLastData(groupsQuery.data?.total, JSON.stringify(filterQuery)) ?? 0;
+  const groupsSettled = groupsQuery.isSuccess && !groupsQuery.isPlaceholderData && !groupsQuery.isFetching;
+
+  // Whole-table aggregates (stat cards + vuln-class options) — independent of the
+  // current page, so they stay exact.
+  const statsQuery = useQuery({
+    queryKey: queryKeys.findingStats(company),
+    queryFn: () => api.findingStats(company),
+    refetchInterval: 5000,
+    ...POLL,
+  });
+  const stats = statsQuery.data ?? EMPTY_STATS;
+  const statsLoaded = statsQuery.data !== undefined;
+  const statsFresh = useReadState(queryKeys.findingStats(company)).fresh;
+  const refreshStats = () => void refreshQueries(queryClient, { queryKey: queryKeys.findingStats(company) });
+
+  // One lightweight request covers all rows/views, avoiding per-row fetches of full retest history.
+  const activeRetestsQuery = useQuery({
+    queryKey: queryKeys.activeFindingRetests(),
+    queryFn: api.activeFindingRetests,
+    select: activeRetestsByFinding,
+    refetchInterval: 3000,
+    ...POLL,
+  });
+  const activeRetests = activeRetestsQuery.data ?? NO_ACTIVE_RETESTS;
+  const retestsFailed = React.useRef(false);
+  React.useEffect(() => {
+    if (activeRetestsQuery.dataUpdatedAt) retestsFailed.current = false;
+  }, [activeRetestsQuery.dataUpdatedAt]);
+  React.useEffect(() => {
+    if (!activeRetestsQuery.error || !activeRetestsQuery.errorUpdatedAt || retestsFailed.current) return;
+    retestsFailed.current = true;
+    toast.error(t("Failed to load retest status: {error}", { error: activeRetestsQuery.error.message }));
+  }, [activeRetestsQuery.error, activeRetestsQuery.errorUpdatedAt]);
   const activeRetestFingerprint = Object.values(activeRetests)
     .map((item) => item.id)
     .join(",");
-  const retestRefreshVersion = React.useRef(0);
-  const filterFingerprint = JSON.stringify([
-    severity,
-    status,
-    reportState,
-    verificationStatus,
-    vulnclass,
-    task,
-    sort,
-    query,
-    company,
-  ]);
-  const activeFilterFingerprint = React.useRef(filterFingerprint);
-  activeFilterFingerprint.current = filterFingerprint;
 
-  // One lightweight request covers all rows/views, avoiding per-row fetches of full retest history; wait for the previous round to finish before polling again.
-  React.useEffect(() => {
-    let disposed = false;
-    let failed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function refreshRetests() {
-      const version = retestRefreshVersion.current;
-      try {
-        const rows = await api.activeFindingRetests();
-        if (disposed || version !== retestRefreshVersion.current) return;
-        dispatch({
-          type: "activeRetestsLoaded",
-          active: Object.fromEntries(rows.map((item) => [item.finding_id, item])),
-        });
-        failed = false;
-      } catch (error) {
-        if (!disposed && !failed)
-          toast.error(t("Failed to load retest status: {error}", { error: (error as Error).message }));
-        failed = true;
-      } finally {
-        if (!disposed) timer = setTimeout(() => void refreshRetests(), 3000);
-      }
-    }
-    void refreshRetests();
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-    };
-  }, []);
+  // The inline expanded detailed report: long-form Markdown the list query doesn't include, so it is fetched once by
+  // finding_id on expand; done with empty text = no report yet.
+  const reportFindingId = expanded ? expandedRow.findingId : null;
+  const reportQuery = useQuery({
+    queryKey: queryKeys.getFinding(reportFindingId ?? ""),
+    queryFn: () => api.getFinding(reportFindingId as string),
+    enabled: !!reportFindingId,
+    select: ({ report, traffic_count, report_stale }) => ({ report, traffic_count, report_stale }),
+    ...OPENED_RECORD,
+  });
+  const reports: Record<string, FindingReport> = {};
+  if (expanded && reportFindingId) {
+    if (reportQuery.isError) reports[expanded] = { status: "error" };
+    else if (reportQuery.data === undefined) reports[expanded] = { status: "loading" };
+    else reports[expanded] = { status: "done", ...reportQuery.data };
+  }
 
   React.useEffect(() => {
     const raw = getLocalStorageValue(FINDING_LIST_PREFERENCE_KEY);
@@ -234,10 +385,37 @@ export default function FindingsPage() {
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  // setFindings rewrites the same finding in both view caches at once, so switching views never shows stale state.
-  const setFindings = React.useCallback((update: (current: Finding[]) => Finding[]) => {
-    dispatch({ type: "findingsUpdated", update });
-  }, []);
+  // setFindings rewrites the same finding in every cached page of both views at once, so switching views never shows stale state.
+  const setFindings = (finding: Finding, update: (current: Finding[]) => Finding[]) => {
+    return writeQueriesData<FindingsPageData>(
+      queryClient,
+      {
+        queryKey: queryKeys.findingsPageAll(),
+        predicate: (query) =>
+          !!(query.state.data as FindingsPageData | undefined)?.items.some((x) => isSameFinding(x, finding)),
+      },
+      (current) => (current ? { ...current, items: update(current.items) } : current),
+      { restart: false },
+    );
+  };
+
+  const removeFinding = (finding: Finding, confirmed?: Partial<FindingQuery>) =>
+    writeQueriesData<FindingsPageData>(
+      queryClient,
+      {
+        queryKey: queryKeys.findingsPageAll(),
+        predicate: (query) => !confirmed || filteredOut(query.queryKey[1] as Partial<FindingQuery>, confirmed),
+      },
+      (current) =>
+        current?.items.some((x) => isSameFinding(x, finding))
+          ? {
+              ...current,
+              items: current.items.filter((x) => !isSameFinding(x, finding)),
+              total: Math.max(0, current.total - 1),
+            }
+          : current,
+      { restart: false },
+    );
 
   const toggleSelected = React.useCallback((id: string, checked: boolean) => {
     dispatch({ type: "selectionToggled", ids: [id], checked });
@@ -247,327 +425,52 @@ export default function FindingsPage() {
     dispatch({ type: "selectionToggled", ids, checked });
   }, []);
 
-  // When opening the export dialog, default the scope to "Selected" if any rows are checked, else "Current filter".
-
-  async function doExport() {
-    dispatch({ type: "request/started", key: "export" });
-    try {
-      await api.exportFindings({
+  const exportFindings = useMutation({
+    mutationFn: () =>
+      api.exportFindings({
         format: exportDialog.format,
         scope: exportDialog.scope,
-        filters: {
-          severity,
-          status,
-          reportState,
-          verificationStatus,
-          vulnclass,
-          task,
-          query,
-          sort,
-          assetScope: activeAssetScope ?? undefined,
-          company,
-        },
+        filters: { ...filterQuery, assetScope: activeAssetScope ?? undefined },
         ids: [...selectedIds],
-      });
+      }),
+    onSuccess: () => {
       dispatch({ type: "exportDialogChanged", patch: { open: false } });
       toast.success(t("Export download started"));
-    } catch (e) {
-      toast.error(t("Export failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "export" });
-    }
-  }
-
-  const flatRequest = React.useRef(0);
-  const assetTreeRequest = React.useRef(0);
-  const groupRequests = React.useRef<Record<string, number>>({});
-  const groupsRequest = React.useRef(0);
-  const flatStateRef = React.useRef(flat);
-  const expandedGroupsRef = React.useRef(expandedGroups);
-  const groupFindingsRef = React.useRef(groupFindings);
-  const visibleGroupKeysRef = React.useRef<Set<string>>(new Set());
-  flatStateRef.current = flat;
-  expandedGroupsRef.current = expandedGroups;
-  groupFindingsRef.current = groupFindings;
-  visibleGroupKeysRef.current = new Set(groups.map(findingGroupKey));
-
-  // The asset view's right-hand list = the flat list + a filter for the selected subtree, so both views share one list state.
-  const activeAssetScope = view === "asset" ? assetScope : null;
-
-  // loadFlat fetches the flat view's current page; the task filter goes to the backend, sharing the same filter set as the grouped view.
-  const loadFlat = React.useCallback(async () => {
-    const requestFilter = filterFingerprint;
-    if (activeFilterFingerprint.current !== requestFilter) return;
-    const request = ++flatRequest.current;
-    dispatch({ type: "list/loadStarted" });
-    try {
-      const result = await api.findingsPage({
-        page: flatPage,
-        pageSize: flatPageSize,
-        severity,
-        status,
-        reportState,
-        verificationStatus,
-        vulnclass,
-        task,
-        query,
-        sort,
-        assetScope: activeAssetScope ?? undefined,
-        company,
-      });
-      if (request !== flatRequest.current || activeFilterFingerprint.current !== requestFilter) return;
-      dispatch({ type: "list/loaded", items: result.items, total: result.total });
-      dispatch({ type: "list/loadFinished" });
-    } catch {
-      if (request !== flatRequest.current || activeFilterFingerprint.current !== requestFilter) return;
-      // Polling keeps the last successful snapshot visible; a failed first load keeps showing the spinner.
-      dispatch({ type: "list/loadFailed" });
-    }
-  }, [
-    activeAssetScope,
-    company,
-    filterFingerprint,
-    flatPage,
-    flatPageSize,
-    severity,
-    status,
-    reportState,
-    verificationStatus,
-    vulnclass,
-    task,
-    query,
-    sort,
-  ]);
-
-  // loadAssetTree fetches the whole asset tree. The tree doesn't change with the selected node (otherwise
-  // picking one would collapse it into a single chain), so no picked node here — only the active company.
-  const loadAssetTree = React.useCallback(async () => {
-    const requestFilter = filterFingerprint;
-    if (activeFilterFingerprint.current !== requestFilter) return;
-    const request = ++assetTreeRequest.current;
-    dispatch({ type: "assetTreeLoadStarted" });
-    try {
-      const result = await api.findingAssetTree({
-        severity,
-        status,
-        reportState,
-        verificationStatus,
-        vulnclass,
-        task,
-        query,
-        sort,
-        company,
-      });
-      if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
-      dispatch({
-        type: "assetTreeLoaded",
-        nodes: result.nodes ?? [],
-        findingTotal: result.finding_total ?? 0,
-        truncated: Boolean(result.truncated),
-        droppedKinds: result.dropped_kinds ?? [],
-      });
-    } catch (e) {
-      if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
-      dispatch({ type: "assetTreeLoadFailed" });
-      toast.error(t("Failed to load the asset tree: {error}", { error: (e as Error).message }));
-    }
-  }, [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, task, query, sort]);
-
-  const refreshGroups = React.useCallback(async () => {
-    const requestFilter = filterFingerprint;
-    if (activeFilterFingerprint.current !== requestFilter) return;
-    const request = ++groupsRequest.current;
-    try {
-      const result = await api.findingGroups({
-        page,
-        pageSize,
-        severity,
-        status,
-        reportState,
-        verificationStatus,
-        vulnclass,
-        task,
-        query,
-        sort,
-        company,
-      });
-      if (request !== groupsRequest.current || activeFilterFingerprint.current !== requestFilter) return;
-      dispatch({
-        type: "groupsLoaded",
-        groups: result.items,
-        groupTotal: result.total,
-        findingTotal: result.finding_total,
-      });
-    } catch {
-      // Polling keeps the last successful snapshot visible.
-    }
-  }, [
-    company,
-    filterFingerprint,
-    page,
-    pageSize,
-    reportState,
-    severity,
-    status,
-    verificationStatus,
-    vulnclass,
-    task,
-    query,
-    sort,
-  ]);
-
-  const loadGroup = React.useCallback(
-    async (key: string, groupPage: number, groupPageSize: number) => {
-      const request = (groupRequests.current[key] ?? 0) + 1;
-      const requestFilter = filterFingerprint;
-      if (activeFilterFingerprint.current !== requestFilter) return;
-      groupRequests.current[key] = request;
-      dispatch({ type: "groupLoadStarted", key, page: groupPage, pageSize: groupPageSize });
-      try {
-        const result = await api.findingsPage({
-          page: groupPage,
-          pageSize: groupPageSize,
-          severity,
-          status,
-          reportState,
-          verificationStatus,
-          vulnclass,
-          task: key,
-          query,
-          sort,
-          company,
-        });
-        if (groupRequests.current[key] !== request || activeFilterFingerprint.current !== requestFilter) return;
-        dispatch({
-          type: "groupLoaded",
-          key,
-          items: result.items,
-          total: result.total,
-          page: result.page,
-          pageSize: result.page_size,
-        });
-      } catch {
-        if (groupRequests.current[key] !== request || activeFilterFingerprint.current !== requestFilter) return;
-        dispatch({ type: "groupLoadFailed", key, page: groupPage, pageSize: groupPageSize });
-      }
     },
-    [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, query, sort],
-  );
+    onError: (e) => toast.error(t("Export failed: {error}", { error: e.message })),
+  });
+  const exporting = exportFindings.isPending;
+
+  const refreshFindings = () => {
+    void refreshQueries(queryClient, { queryKey: queryKeys.findingsPageAll() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.findingGroupsAll() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.findingAssetTreeAll() });
+  };
+
+  // A started or finished retest may change triage status (and asset counts under the status filter): refresh the current view.
+  const lastRetestFingerprint = React.useRef(activeRetestFingerprint);
+  React.useEffect(() => {
+    if (lastRetestFingerprint.current === activeRetestFingerprint) return;
+    lastRetestFingerprint.current = activeRetestFingerprint;
+    refreshFindings();
+  });
 
   React.useEffect(() => {
-    for (const [key, state] of Object.entries(groupFindings)) {
-      if (!state.loaded || state.loading) continue;
-      const lastPage = Math.max(1, Math.ceil(state.total / state.pageSize));
-      if (state.page > lastPage) void loadGroup(key, lastPage, state.pageSize);
-    }
-  }, [groupFindings, loadGroup]);
-
-  const toggleGroup = React.useCallback(
-    (key: string) => {
-      const opening = !expandedGroups.has(key);
-      dispatch({ type: "groupToggled", key, open: opening });
-      const state = groupFindings[key];
-      if (opening && !state?.loaded && !state?.loading) {
-        void loadGroup(key, state?.page ?? 1, state?.pageSize ?? 10);
-      }
-    },
-    [expandedGroups, groupFindings, loadGroup],
-  );
-
-  // Refresh the current view after an inline mutation: the flat view reloads its page, the grouped view refreshes group headers + the finding's group.
-  const refreshAfterMutation = React.useCallback(
-    (finding: Finding, removed = false) => {
-      if (view === "asset") {
-        // The asset view doesn't poll, so recount the tree after a mutation too.
-        void loadFlat();
-        void loadAssetTree();
-        return;
-      }
-      if (view === "flat") {
-        // When the last page is emptied, the out-of-range correction effect rolls the page number back and reloads.
-        void loadFlat();
-        return;
-      }
-      void refreshGroups();
-      const key = finding.task_id ?? UNASSIGNED_TASK;
-      const state = groupFindingsRef.current[key];
-      if (state?.loaded) {
-        const nextTotal = Math.max(0, state.total - (removed ? 1 : 0));
-        const lastPage = Math.max(1, Math.ceil(nextTotal / state.pageSize));
-        void loadGroup(key, Math.min(state.page, lastPage), state.pageSize);
-      }
-    },
-    [loadAssetTree, loadFlat, loadGroup, refreshGroups, view],
-  );
-
-  // The asset tree is queried once on view entry / filter change (plus actively re-pulled by
-  // refreshAfterMutation after this page mutates a finding); no polling.
-  React.useEffect(() => {
-    if (!preferencesHydrated || view !== "asset") return;
-    void activeRetestFingerprint; // a finished retest may change asset counts under the status filter.
-    void loadAssetTree();
-  }, [activeRetestFingerprint, loadAssetTree, preferencesHydrated, view]);
-
-  // Poll only the current view: the flat view refreshes its page, the grouped view refreshes group headers and every expanded group (their paginations are independent).
-  // The asset view queries once (see the return below); its left tree is a navigation structure, no need to recompute it every 5 seconds.
-  // Wait for preferences to hydrate before the first request, otherwise one fetch fires with the default view/filters for nothing.
-  React.useEffect(() => {
-    if (!preferencesHydrated) return;
-    void activeRetestFingerprint; // including the non-polling asset view, refresh triage status after a retest finishes.
-    const refresh = () => {
-      if (view === "flat" || view === "asset") {
-        if (!flatStateRef.current.loading) void loadFlat();
-        return;
-      }
-      void refreshGroups();
-      for (const key of expandedGroupsRef.current) {
-        if (!visibleGroupKeysRef.current.has(key)) continue;
-        const state = groupFindingsRef.current[key];
-        if (state?.loaded && !state.loading) void loadGroup(key, state.page, state.pageSize);
-      }
-    };
-    refresh();
-    if (view === "asset") return;
-    const stopPolling = setVisibleInterval(refresh, 5000);
-    return stopPolling;
-  }, [activeRetestFingerprint, loadFlat, loadGroup, preferencesHydrated, refreshGroups, view]);
-
-  React.useEffect(() => {
+    if (!groupsSettled) return;
     const lastPage = Math.max(1, Math.ceil(groupTotal / pageSize));
     if (page > lastPage)
       dispatch({ type: "groupPagination", action: { type: "pagination/pageChanged", page: lastPage } });
-  }, [groupTotal, page, pageSize]);
+  }, [groupTotal, groupsSettled, page, pageSize]);
 
+  const flatSettled = flatQuery.isSuccess && !flatQuery.isPlaceholderData && !flatQuery.isFetching;
   React.useEffect(() => {
-    if (!flat.loaded) return;
-    const lastPage = Math.max(1, Math.ceil(flat.total / flatPageSize));
+    if (!flatSettled) return;
+    const lastPage = Math.max(1, Math.ceil(flatTotal / flatPageSize));
     if (flatPage > lastPage) dispatch({ type: "pagination/pageChanged", page: lastPage });
-  }, [flat.loaded, flat.total, flatPage, flatPageSize]);
-
-  // Whole-table aggregates (stat cards + vuln-class options) — independent of the
-  // current page, so they stay exact.
-  React.useEffect(() => {
-    let alive = true;
-    const load = () => {
-      api
-        .findingStats(company)
-        .then((s) => {
-          if (alive) dispatch({ type: "statsLoaded", stats: s });
-        })
-        .catch(() => {
-          // Keep the previous aggregate snapshot until the next poll.
-        });
-    };
-    load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
-  }, [company]);
+  }, [flatSettled, flatTotal, flatPage, flatPageSize]);
 
   React.useEffect(() => {
-    if (!statsLoaded) return;
+    if (!statsFresh) return;
     if (vulnclass !== "all" && !stats.vulnclasses.includes(vulnclass)) {
       dispatch({ type: "filterChanged", patch: { vulnclass: "all" } });
     }
@@ -578,206 +481,146 @@ export default function FindingsPage() {
     ) {
       dispatch({ type: "filterChanged", patch: { task: "all" } });
     }
-  }, [stats, statsLoaded, task, vulnclass]);
+  }, [stats, statsFresh, task, vulnclass]);
 
-  // updateStatus optimistically flips one finding's triage state, reverting on error.
-  const updateStatus = React.useCallback(
-    async (f: Finding, next: FindingStatus) => {
-      if (!f.finding_id || next === f.status) return;
-      const prev = f.status;
-      setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: next } : x)));
-      try {
-        await api.setFindingStatus(f.finding_id, next);
-        toast.success(t('Marked as "{label}"', { label: statusMeta("finding", next).label }));
-        // refresh stat cards (pending count) and drop the row if it no longer matches the status filter
-        api
-          .findingStats(company)
-          .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
-          .catch(() => {
-            // The row update remains valid even if the aggregate refresh fails.
-          });
-        if (status !== "all" && next !== status) {
-          setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
-          dispatch({ type: "findingTotalsDecremented" });
-        }
-        refreshAfterMutation(f);
-      } catch (e) {
-        setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: prev } : x)));
-        toast.error(t("Update failed: {error}", { error: (e as Error).message }));
+  const patchFinding = useMutation({
+    mutationKey: FINDING_PATCH_KEY,
+    scope: { id: "patch-finding" },
+    mutationFn: async ({ finding, patch }: { finding: Finding; patch: FindingPatch }) => {
+      const id = finding.finding_id as string;
+      if ("status" in patch) await api.setFindingStatus(id, patch.status);
+      else if ("report_state" in patch) await api.setFindingReportState(id, patch.report_state);
+    },
+    onSuccess: async (_, { finding, patch }) => {
+      await setFindings(finding, (cur) => cur.map((x) => (isSameFinding(x, finding) ? { ...x, ...patch } : x)));
+      refreshStats();
+      if ("status" in patch) {
+        toast.success(t('Marked as "{label}"', { label: statusMeta("finding", patch.status).label }));
+        // drop the row if it no longer matches the status filter
+        await removeFinding(finding, { status: patch.status });
+      } else if ("report_state" in patch) {
+        toast.success(t('Report stage set to "{label}"', { label: REPORT_STATE_META[patch.report_state].label }));
+        await removeFinding(finding, { reportState: patch.report_state });
       }
     },
-    [refreshAfterMutation, setFindings, status, company],
-  );
+    onError: (e) => toast.error(t("Update failed: {error}", { error: e.message })),
+    onSettled: refreshFindings,
+  });
 
-  const updateReportState = React.useCallback(
-    async (f: Finding, next: FindingReportState) => {
-      if (!f.finding_id || next === (f.report_state ?? "none")) return;
-      const prev = f.report_state ?? "none";
-      setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: next } : x)));
-      try {
-        await api.setFindingReportState(f.finding_id, next);
-        toast.success(t('Report stage set to "{label}"', { label: REPORT_STATE_META[next].label }));
-        api
-          .findingStats(company)
-          .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
-          .catch(() => {
-            // The row update remains valid even if the aggregate refresh fails.
-          });
-        if (reportState !== "all" && next !== reportState) {
-          setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
-          dispatch({ type: "findingTotalsDecremented" });
-        }
-        refreshAfterMutation(f);
-      } catch (e) {
-        setFindings((cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: prev } : x)));
-        toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-      }
-    },
-    [refreshAfterMutation, reportState, setFindings, company],
-  );
+  const updateStatus = (f: Finding, next: FindingStatus) => {
+    if (f.finding_id && next !== f.status) patchFinding.mutate({ finding: f, patch: { status: next } });
+  };
 
-  // applyBulkStatus sets the same triage status on every selected finding, then
-  // reloads the current view so rows hidden by the status filter disappear.
-  const applyBulkStatus = React.useCallback(
-    async (next: FindingStatus) => {
-      if (selectedIds.size === 0 || bulkBusy) return;
-      dispatch({ type: "request/started", key: "bulkUpdate" });
-      try {
-        const r = await api.bulkSetFindingStatus([...selectedIds], next);
-        dispatch({ type: "selection/cleared" });
-        const label = statusMeta("finding", next).label;
-        toast.success(t('Marked {count} findings as "{label}"', { count: r.updated, label }));
-        void loadFlat();
-        if (view === "asset") void loadAssetTree();
-        api
-          .findingStats(company)
-          .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
-          .catch(() => {
-            // The list reload remains valid even if the aggregate refresh fails.
-          });
-      } catch (e) {
-        toast.error(t("Bulk update failed: {error}", { error: (e as Error).message }));
-      } finally {
-        dispatch({ type: "request/finished", key: "bulkUpdate" });
-      }
-    },
-    [bulkBusy, loadAssetTree, loadFlat, selectedIds, view, company],
-  );
+  const updateReportState = (f: Finding, next: FindingReportState) => {
+    if (f.finding_id && next !== (f.report_state ?? "none"))
+      patchFinding.mutate({ finding: f, patch: { report_state: next } });
+  };
 
-  const applyBulkReportState = React.useCallback(
-    async (next: FindingReportState) => {
-      if (selectedIds.size === 0 || bulkBusy) return;
-      dispatch({ type: "request/started", key: "bulkUpdate" });
-      try {
-        const r = await api.bulkSetFindingReportState([...selectedIds], next);
-        dispatch({ type: "selection/cleared" });
-        const label = REPORT_STATE_META[next].label;
-        toast.success(t('Set report stage of {count} findings to "{label}"', { count: r.updated, label }));
-        void loadFlat();
-        if (view === "asset") void loadAssetTree();
-        api
-          .findingStats(company)
-          .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
-          .catch(() => {
-            // The list reload remains valid even if the aggregate refresh fails.
-          });
-      } catch (e) {
-        toast.error(t("Bulk update failed: {error}", { error: (e as Error).message }));
-      } finally {
-        dispatch({ type: "request/finished", key: "bulkUpdate" });
+  // bulkUpdate sets the same triage status or report stage on every selected finding, then
+  // reloads the current view so rows hidden by the filter disappear.
+  const bulkUpdate = useMutation({
+    mutationFn: async (change: { status: FindingStatus } | { reportState: FindingReportState }) => {
+      const ids = [...selectedIds];
+      if ("status" in change) {
+        const r = await api.bulkSetFindingStatus(ids, change.status);
+        const label = statusMeta("finding", change.status).label;
+        return t('Marked {count} findings as "{label}"', { count: r.updated, label });
       }
+      const r = await api.bulkSetFindingReportState(ids, change.reportState);
+      const label = REPORT_STATE_META[change.reportState].label;
+      return t('Set report stage of {count} findings to "{label}"', { count: r.updated, label });
     },
-    [bulkBusy, loadAssetTree, loadFlat, selectedIds, view, company],
-  );
+    onSuccess: (message) => {
+      dispatch({ type: "selection/cleared" });
+      toast.success(message);
+      refreshFindings();
+      refreshStats();
+    },
+    onError: (e) => toast.error(t("Bulk update failed: {error}", { error: e.message })),
+  });
+  const bulkBusy = bulkUpdate.isPending;
+  const applyBulkStatus = (next: FindingStatus) => {
+    if (selectedIds.size === 0 || bulkBusy) return;
+    bulkUpdate.mutate({ status: next });
+  };
+  const applyBulkReportState = (next: FindingReportState) => {
+    if (selectedIds.size === 0 || bulkBusy) return;
+    bulkUpdate.mutate({ reportState: next });
+  };
 
   // Inline editable buffer: the expanded row's name/category/severity, initialized from the row on expand and cleared on collapse.
   // Only one row expands at a time, so one buffer suffices.
   // FindingsTable's onEditChange takes a SetStateAction (it uses functional updates); the reducer applies it to the current buffer.
   const setEdit = React.useCallback((next: FindingEditUpdate) => dispatch({ type: "editChanged", edit: next }), []);
 
-  // Reload the report on expand so the text and its evidence status come from the same snapshot.
-  const toggleRow = React.useCallback(
-    (f: Finding) => {
-      const key = findingRowKey(f);
-      const willOpen = expanded !== key;
-      if (!willOpen) {
-        dispatch({ type: "rowCollapsed" });
-        return;
-      }
-      dispatch({
-        type: "rowExpanded",
-        key,
-        edit: { name: f.name ?? "", vulnclass: f.vulnclass, severity: f.severity },
-      });
-      if (!f.finding_id || reports[key]?.status === "loading") return;
-      const fid = f.finding_id;
-      dispatch({ type: "reportLoadStarted", key });
-      api
-        .getFinding(fid)
-        .then((finding) => dispatch({ type: "reportLoaded", key, finding }))
-        .catch(() => dispatch({ type: "reportLoadFailed", key }));
-    },
-    [expanded, reports],
-  );
+  // toggle expands/collapses a row; a fresh expand initializes the edit buffer and shows that finding's report.
+  const toggleRow = (f: Finding) => {
+    const key = findingRowKey(f);
+    if (expanded === key) {
+      dispatch({ type: "rowCollapsed" });
+      return;
+    }
+    const edit = { name: f.name ?? "", vulnclass: f.vulnclass, severity: f.severity };
+    editBase.current = edit;
+    dispatch({ type: "rowExpanded", key, findingId: f.finding_id ?? null, edit });
+  };
 
   // saveEdit saves the expanded row's name/category/severity, writes back to the local list and refreshes stats (the category dropdown / severity counts may change).
-  const saveEdit = React.useCallback(
-    async (f: Finding) => {
-      if (!f.finding_id || !edit) return;
-      dispatch({ type: "request/started", key: "save" });
-      try {
-        const updated = await api.updateFinding(f.finding_id, {
-          name: edit.name.trim(),
-          vulnclass: edit.vulnclass.trim(),
-          severity: edit.severity,
-        });
-        setFindings((cur) =>
-          cur.map((x) =>
-            isSameFinding(x, f)
-              ? { ...x, name: updated.name, vulnclass: updated.vulnclass, severity: updated.severity }
-              : x,
-          ),
-        );
-        toast.success(t("Saved"));
-        api
-          .findingStats(company)
-          .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
-          .catch(() => {
-            // The edit remains valid even if the aggregate refresh fails.
-          });
-        refreshAfterMutation(f);
-      } catch (e) {
-        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-      } finally {
-        dispatch({ type: "request/finished", key: "save" });
-      }
+  const editBase = React.useRef<FindingEdit | null>(null);
+  const save = useMutation({
+    mutationFn: ({ finding, fields }: { finding: Finding; fields: Partial<FindingEdit> }) =>
+      api.updateFinding(finding.finding_id as string, fields),
+    onSuccess: async (updated, { finding: f }) => {
+      await setFindings(f, (cur) =>
+        cur.map((x) =>
+          isSameFinding(x, f)
+            ? { ...x, name: updated.name, vulnclass: updated.vulnclass, severity: updated.severity }
+            : x,
+        ),
+      );
+      await removeFinding(f, { severity: updated.severity, vulnclass: updated.vulnclass });
+      toast.success(t("Saved"));
+      refreshStats();
+      refreshFindings();
     },
-    [edit, refreshAfterMutation, setFindings, company],
-  );
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+  const saving = save.isPending;
+  const saveEdit = (f: Finding) => {
+    const base = editBase.current;
+    if (!f.finding_id || !edit || !base) return;
+    const fields: Partial<FindingEdit> = {};
+    if (edit.name.trim() !== base.name) fields.name = edit.name.trim();
+    if (edit.vulnclass.trim() !== base.vulnclass) fields.vulnclass = edit.vulnclass.trim();
+    if (edit.severity !== base.severity) fields.severity = edit.severity;
+    if (Object.keys(fields).length === 0) return;
+    save.mutate(
+      { finding: f, fields },
+      {
+        onSuccess: () => {
+          if (editBase.current !== base) return;
+          editBase.current = { ...base, ...fields };
+        },
+      },
+    );
+  };
 
   // deleteFinding deletes one vulnerability (with confirmation): on success it removes it from the list, collapses the row, and refreshes stats.
-  const deleteFinding = React.useCallback(
-    async (f: Finding) => {
-      if (!f.finding_id) return;
-      try {
-        await api.deleteFinding(f.finding_id);
-        setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
-        const rowKey = findingRowKey(f);
-        dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
-        toast.success(t("Vulnerability deleted"));
-        api
-          .findingStats(company)
-          .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
-          .catch(() => {
-            // The deletion remains valid even if the aggregate refresh fails.
-          });
-        refreshAfterMutation(f, true);
-      } catch (e) {
-        toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
-      }
-    },
-    [refreshAfterMutation, setFindings, company],
-  );
+  const deleteFinding = async (f: Finding) => {
+    if (!f.finding_id) return;
+    try {
+      await api.deleteFinding(f.finding_id);
+      queryClient.removeQueries({ queryKey: queryKeys.getFindingAll(f.finding_id) });
+      await removeFinding(f);
+      const rowKey = findingRowKey(f);
+      dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
+      toast.success(t("Vulnerability deleted"));
+      refreshStats();
+      refreshFindings();
+    } catch (e) {
+      toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
+    }
+  };
 
   const openDeepen = React.useCallback((f: Finding) => {
     dispatch({ type: "deepenOpened", finding: f });
@@ -791,24 +634,33 @@ export default function FindingsPage() {
     dispatch({ type: "assetScopeSelected", scope });
   }, []);
 
-  async function submitDeepen() {
-    if (!deepenFinding?.finding_id || !deepen.description.trim() || deepening) return;
-    dispatch({ type: "request/started", key: "deepen" });
-    try {
-      const result = await api.deepenFinding(deepenFinding.finding_id, deepen.description.trim());
+  const deepenRequest = useMutation({
+    mutationFn: ({ finding, description }: { finding: Finding; description: string }) =>
+      api.deepenFinding(finding.finding_id as string, description),
+    onSuccess: (result) => {
       toast.success(
         result.queued
           ? t("Deepen intent #{id} has entered the hunt queue", { id: result.intent_id })
           : t("Created high-priority worker intent #{id}", { id: result.intent_id }),
       );
-      refreshAfterMutation(deepenFinding);
+      refreshFindings();
       dispatch({ type: "deepenClosed" });
-    } catch (error) {
-      toast.error(t("Submit failed: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "deepen" });
-    }
-  }
+    },
+    onError: (error) => toast.error(t("Submit failed: {error}", { error: error.message })),
+  });
+  const deepening = deepenRequest.isPending;
+  const submitDeepen = () => {
+    if (!deepenFinding?.finding_id || !deepen.description.trim() || deepening) return;
+    deepenRequest.mutate({ finding: deepenFinding, description: deepen.description.trim() });
+  };
+
+  const markRetestStarted = async (retest: ActiveFindingRetest) => {
+    await queryClient.cancelQueries({ queryKey: queryKeys.activeFindingRetests() });
+    void writeQueryData<ActiveFindingRetest[]>(queryClient, queryKeys.activeFindingRetests(), (rows = []) => [
+      ...rows.filter((item) => item.finding_id !== retest.finding_id),
+      retest,
+    ]);
+  };
 
   const statCards = [
     { label: t("Total findings"), value: stats.total, icon: BugIcon },
@@ -823,10 +675,10 @@ export default function FindingsPage() {
 
   // The "current filter" count in the export dialog: both views share the same filters, only the counting source differs.
   // The flat and asset views share the flat list state; the grouped view's figure comes from the group API's finding_total.
-  const filteredTotal = view === "grouped" ? grouped.findingTotal : flat.total;
+  const filteredTotal = view === "grouped" ? (groupsQuery.data?.finding_total ?? 0) : flatTotal;
   const assetPath = React.useMemo(
-    () => (view === "asset" ? assetPathOf(assetTree.nodes, assetScope) : []),
-    [assetScope, assetTree.nodes, view],
+    () => (view === "asset" ? assetPathOf(assetTree?.nodes ?? [], assetScope) : []),
+    [assetScope, assetTree?.nodes, view],
   );
 
   const rowProps = {
@@ -836,6 +688,7 @@ export default function FindingsPage() {
     expandedKey: expanded,
     onToggleRow: toggleRow,
     reports,
+    onRetryReport: () => void reportQuery.refetch(),
     edit,
     onEditChange: setEdit,
     saving,
@@ -849,28 +702,35 @@ export default function FindingsPage() {
   };
 
   // The flat view and the asset view's right side are the same table + pagination, differing only in filter conditions.
+  const flatFailed = flatQuery.isError && flatItems.length === 0;
   const flatListCard = (
     <Card className="gap-0 py-0">
       <CardContent className="@container px-0">
-        {flat.loading && !flat.loaded ? (
-          <div className="flex min-h-36 items-center justify-center">
-            <Spinner />
+        {flatQuery.isError && (
+          <div className="p-6">
+            <ReadErrorNotice error={flatQuery.error} onRetry={() => void flatQuery.refetch()} />
           </div>
-        ) : (
-          <>
-            <FindingsTable items={flat.items} selectAllLabel={t("Select all on this page")} {...rowProps} />
-            <TablePagination
-              page={flatPage}
-              pageSize={flatPageSize}
-              total={flat.total}
-              onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
-              onPageSizeChange={(nextSize) => {
-                dispatch({ type: "pagination/sizeChanged", size: nextSize });
-              }}
-              pageSizeOptions={[10, 20, 50, 100]}
-            />
-          </>
         )}
+        {!flatFailed &&
+          (flatQuery.isPending ? (
+            <div className="flex min-h-36 items-center justify-center">
+              <Spinner />
+            </div>
+          ) : (
+            <>
+              <FindingsTable items={flatItems} selectAllLabel={t("Select all on this page")} {...rowProps} />
+              <TablePagination
+                page={flatPage}
+                pageSize={flatPageSize}
+                total={flatTotal}
+                onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
+                onPageSizeChange={(nextSize) => {
+                  dispatch({ type: "pagination/sizeChanged", size: nextSize });
+                }}
+                pageSizeOptions={[10, 20, 50, 100]}
+              />
+            </>
+          ))}
       </CardContent>
     </Card>
   );
@@ -907,7 +767,7 @@ export default function FindingsPage() {
                   <CardDescription>{stat.label}</CardDescription>
                   <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
                     <StatIcon className="size-5" aria-hidden="true" />
-                    {stat.value}
+                    {statsLoaded ? stat.value : "—"}
                   </CardTitle>
                 </CardHeader>
               </Card>
@@ -1015,6 +875,9 @@ export default function FindingsPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("All types")}</SelectItem>
+              {vulnclass !== "all" && !stats.vulnclasses.includes(vulnclass) && (
+                <SelectItem value={vulnclass}>{vulnclass}</SelectItem>
+              )}
               {stats.vulnclasses.map((vc) => (
                 <SelectItem key={vc} value={vc}>
                   {vc}
@@ -1030,6 +893,11 @@ export default function FindingsPage() {
             <SelectContent>
               <SelectItem value="all">{t("All hunts")}</SelectItem>
               <SelectItem value={UNASSIGNED_TASK}>{t("Unlinked / hunt deleted")}</SelectItem>
+              {task !== "all" &&
+                task !== UNASSIGNED_TASK &&
+                !(stats.tasks ?? []).some((option) => String(option.id) === task) && (
+                  <SelectItem value={task}>{t("Hunt #{id}", { id: task })}</SelectItem>
+                )}
               {(stats.tasks ?? []).map((option) => {
                 const id = String(option.id);
                 const label = option.name || option.description || t("Hunt #{id} (deleted)", { id });
@@ -1063,7 +931,7 @@ export default function FindingsPage() {
             </SelectContent>
           </Select>
 
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ms-auto flex items-center gap-3">
             {selectedIds.size > 0 && (
               <div className="flex items-center gap-2">
                 <span className="text-xs text-muted-foreground tabular-nums">
@@ -1123,20 +991,26 @@ export default function FindingsPage() {
           <div className="grid min-h-0 items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)] xl:grid-cols-[24rem_minmax(0,1fr)]">
             <Card className="gap-0 py-3 lg:sticky lg:top-4">
               <CardContent className="flex flex-col px-3">
-                {assetTree.loading && !assetTree.loaded ? (
+                {assetTreeQuery.isError && (
+                  <div className="py-3">
+                    <ReadErrorNotice error={assetTreeQuery.error} onRetry={() => void assetTreeQuery.refetch()} />
+                  </div>
+                )}
+                {assetTreeQuery.isFetching && !assetTree && (
                   <div className="flex min-h-36 items-center justify-center">
                     <Spinner />
                   </div>
-                ) : (
+                )}
+                {assetTree && (!assetTreeQuery.isError || assetTree.nodes.length > 0) && (
                   <AssetTree
                     nodes={assetTree.nodes}
                     selected={assetScope}
                     onSelect={setAssetScope}
-                    loading={assetTree.loading}
-                    truncated={assetTree.truncated}
-                    droppedKinds={assetTree.droppedKinds}
-                    findingTotal={assetTree.findingTotal}
-                    onRefresh={() => void loadAssetTree()}
+                    loading={assetTreeQuery.isFetching}
+                    truncated={Boolean(assetTree.truncated)}
+                    droppedKinds={assetTree.dropped_kinds ?? []}
+                    findingTotal={assetTree.finding_total}
+                    onRefresh={() => void assetTreeQuery.refetch()}
                   />
                 )}
               </CardContent>
@@ -1166,8 +1040,8 @@ export default function FindingsPage() {
                     </button>
                   </React.Fragment>
                 ))}
-                <span className="ml-auto shrink-0 text-xs tabular-nums">
-                  {t("{count} in total", { count: flat.total })}
+                <span className="ms-auto shrink-0 text-xs tabular-nums">
+                  {t("{count} in total", { count: flatTotal })}
                 </span>
               </div>
               {flatListCard}
@@ -1177,26 +1051,21 @@ export default function FindingsPage() {
 
         {view === "grouped" && (
           <div className="flex flex-col gap-3">
+            {groupsQuery.isError && (
+              <ReadErrorNotice error={groupsQuery.error} onRetry={() => void groupsQuery.refetch()} />
+            )}
             {groups.map((group) => {
               const key = findingGroupKey(group);
               const groupOpen = expandedGroups.has(key);
-              const state = groupFindings[key] ?? {
-                items: [],
-                total: group.count,
-                page: 1,
-                pageSize: 10,
-                loaded: false,
-                loading: false,
-              };
               return (
                 <Card key={key} className="gap-0 py-0">
                   <CardHeader className="px-4 py-3">
                     <div className="flex min-w-0 flex-wrap items-center gap-3">
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        className="flex min-w-0 flex-1 items-center gap-3 text-start"
                         aria-expanded={groupOpen}
-                        onClick={() => toggleGroup(key)}
+                        onClick={() => dispatch({ type: "groupToggled", key: key, open: !expandedGroups.has(key) })}
                       >
                         <ChevronRightIcon
                           className={cn(
@@ -1246,51 +1115,44 @@ export default function FindingsPage() {
                     </div>
                   </CardHeader>
                   {groupOpen && (
-                    <CardContent className="@container px-0">
-                      {state.loading && !state.loaded ? (
-                        <div className="flex min-h-36 items-center justify-center">
-                          <Spinner />
-                        </div>
-                      ) : (
-                        <>
-                          <FindingsTable
-                            items={state.items}
-                            selectAllLabel={t("Select all on this page in this group")}
-                            {...rowProps}
-                          />
-                          <TablePagination
-                            page={state.page}
-                            pageSize={state.pageSize}
-                            total={state.total}
-                            onPageChange={(nextPage) => void loadGroup(key, nextPage, state.pageSize)}
-                            onPageSizeChange={(nextSize) => void loadGroup(key, 1, nextSize)}
-                          />
-                        </>
-                      )}
-                    </CardContent>
+                    <FindingGroupFindings
+                      groupKey={key}
+                      groupPage={groupPages[key] ?? DEFAULT_GROUP_PAGE}
+                      filterQuery={filterQuery}
+                      onPageChange={(next) => dispatch({ type: "groupPageChanged", key, ...next })}
+                      rowProps={rowProps}
+                    />
                   )}
                 </Card>
               );
             })}
-            {groups.length === 0 && (
+            {groups.length === 0 && !groupsQuery.isError && (
               <Card>
                 <CardContent className="py-12 text-center text-sm text-muted-foreground">
-                  {t("No matching findings.")}
+                  {groupsQuery.data ? (
+                    t("No matching findings.")
+                  ) : (
+                    <div className="flex items-center justify-center">
+                      <Spinner />
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             )}
-            <TablePagination
-              page={page}
-              pageSize={pageSize}
-              total={groupTotal}
-              onPageChange={(nextPage) =>
-                dispatch({ type: "groupPagination", action: { type: "pagination/pageChanged", page: nextPage } })
-              }
-              onPageSizeChange={(nextPageSize) => {
-                dispatch({ type: "groupPagination", action: { type: "pagination/sizeChanged", size: nextPageSize } });
-              }}
-              pageSizeOptions={[5, 10, 20]}
-            />
+            {(groupsQuery.data || groupTotal > 0) && (
+              <TablePagination
+                page={page}
+                pageSize={pageSize}
+                total={groupTotal}
+                onPageChange={(nextPage) =>
+                  dispatch({ type: "groupPagination", action: { type: "pagination/pageChanged", page: nextPage } })
+                }
+                onPageSizeChange={(nextPageSize) => {
+                  dispatch({ type: "groupPagination", action: { type: "pagination/sizeChanged", size: nextPageSize } });
+                }}
+                pageSizeOptions={[5, 10, 20]}
+              />
+            )}
           </div>
         )}
       </div>
@@ -1303,14 +1165,13 @@ export default function FindingsPage() {
           onStarted={(retest) => {
             const findingId = retestFinding.finding_id;
             if (!findingId || retest.conversation_id == null || !["pending", "running"].includes(retest.status)) return;
-            retestRefreshVersion.current++;
             const active: ActiveFindingRetest = {
               id: retest.id,
               finding_id: findingId,
               conversation_id: retest.conversation_id,
               status: retest.status === "pending" ? "pending" : "running",
             };
-            dispatch({ type: "retestStarted", retest: active });
+            void markRetestStarted(active);
           }}
           onClose={() => setRetestFinding(null)}
         />
@@ -1440,7 +1301,7 @@ export default function FindingsPage() {
               {t("Cancel")}
             </Button>
             <Button
-              onClick={doExport}
+              onClick={() => exportFindings.mutate()}
               disabled={exporting || (exportDialog.scope === "selected" && selectedIds.size === 0)}
             >
               <DownloadIcon /> {exporting ? t("Exporting…") : t("Export")}

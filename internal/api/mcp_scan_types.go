@@ -5,10 +5,10 @@ package api
 // invoked in-process as the "mcp" actor, so an MCP launch gets exactly the
 // validation (badTarget, required fields) and tracking a dashboard launch gets.
 //
-// Only safe options pass through. Deliberately NOT exposed: domains_file and
-// ffuf wordlist (server file paths), zerodays dos_test / wp2shell SQLi confirm /
-// mongodb_host (DoS, intrusive, arbitrary host), firebase aggressive (write
-// tests), custom resolvers and headers.
+// Only safe options pass through. Deliberately NOT exposed: ffuf wordlist (a
+// server file path), zerodays dos_test / wp2shell SQLi confirm / mongodb_host
+// (DoS, intrusive, arbitrary host), firebase aggressive (write tests), custom
+// resolvers and headers.
 
 import (
 	"encoding/json"

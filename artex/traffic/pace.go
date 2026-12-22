@@ -134,6 +134,14 @@ func (s *sink) ClientConnected(c *mproxy.ClientConn) {
 	}
 }
 
+// ServerDisconnected notes an upstream connection that closed under a live
+// fingerprint request (capture.go).
+func (s *sink) ServerDisconnected(c *mproxy.ConnContext) {
+	if s.t != nil {
+		s.t.upstreamClosed(c)
+	}
+}
+
 // ClientDisconnected forgets a closed connection's mark and route, and asks
 // for a sweep of the request snapshots its flows may have left
 // (rewrite_flow.go).

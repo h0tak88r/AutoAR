@@ -331,7 +331,7 @@ function AssetSheet({
         {node && meta && Icon && (
           <>
             <SheetHeader className="border-b p-4">
-              <div className="flex items-center gap-2.5 pr-8">
+              <div className="flex items-center gap-2.5 pe-8">
                 <span
                   className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg shadow-sm", meta.iconBg)}
                 >
@@ -430,7 +430,7 @@ function FoldSheet({
                     key={n.key}
                     type="button"
                     onClick={() => onPick(n)}
-                    className="hover:bg-accent flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm"
+                    className="hover:bg-accent flex items-center gap-2 rounded-md px-2 py-1.5 text-start text-sm"
                   >
                     <span
                       className={cn(
@@ -638,7 +638,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       <div ref={containerRef} className="h-full w-full bg-[#f0f2f7] dark:bg-neutral-950" />
 
       {/* Legend + stats + refresh (overlay) */}
-      <div className="bg-card/95 pointer-events-auto absolute top-3 left-3 flex max-w-[340px] flex-col gap-2.5 rounded-lg border p-3 text-xs shadow-sm backdrop-blur">
+      <div className="bg-card/95 pointer-events-auto absolute top-3 start-3 flex max-w-[340px] flex-col gap-2.5 rounded-lg border p-3 text-xs shadow-sm backdrop-blur">
         <div className="flex items-center justify-between gap-3">
           {total > 0 ? (
             <span className="text-muted-foreground">

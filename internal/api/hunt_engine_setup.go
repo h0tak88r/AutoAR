@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/hunt"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 	"github.com/h0tak88r/AutoAR/internal/huntllm"
 )
@@ -246,6 +245,7 @@ func setUpHuntEngine(ctx context.Context, cl *huntengine.Client, startOnly bool)
 	sensitive := huntSetSensitiveRules(ctx, cl, servers.Servers)
 	step("tools", huntSetMCPServers(ctx, cl, &st, servers.Servers, sensitive == nil))
 	step("approvals", sensitive)
+	step("connectors", sealPlainConnectors())
 	return firstErr
 }
 
@@ -605,9 +605,13 @@ func huntConnectors() ([]ConnectorConfig, error) {
 	}
 	var out []ConnectorConfig
 	for k, v := range all {
-		var c ConnectorConfig
-		if strings.HasPrefix(k, connectorSettingPrefix) && v != "" && json.Unmarshal([]byte(v), &c) == nil && c.Kind == "mcp_server" {
-			c.ID = strings.TrimPrefix(k, connectorSettingPrefix)
+		if !strings.HasPrefix(k, connectorSettingPrefix) || v == "" {
+			continue
+		}
+		c, err := readConnector(k, v)
+		if err != nil {
+			log.Printf("[hunt-engine] connector %s is left out: %v", c.ID, err)
+		} else if c.Kind == "mcp_server" {
 			out = append(out, c)
 		}
 	}
@@ -641,9 +645,12 @@ func huntConnectorMCP(c ConnectorConfig) (huntWantedMCP, bool) {
 	return w, true
 }
 
-// huntSensitiveAllowed is the switch for connectors that cost money or act for the
-// owner: phone numbers, mailboxes, account creation, payments.
-func huntSensitiveAllowed() bool { return strings.TrimSpace(os.Getenv(hunt.AllowSensitiveEnv)) == "1" }
+const allowSensitiveEnv = "AUTOAR_HUNT_ALLOW_SENSITIVE"
+
+// huntSensitiveAllowed is the switch for what costs money or acts for the owner: the
+// sign-ups of hunts, and connectors for phone numbers, mailboxes, account creation and
+// payments.
+func huntSensitiveAllowed() bool { return strings.TrimSpace(os.Getenv(allowSensitiveEnv)) == "1" }
 
 const huntRulePrefix = "AutoAR: "
 

@@ -129,6 +129,10 @@ test('the search finds the pages of Hunt that the person may open, and opens the
   assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/ui/domains?domain=example.com']);
   window.apiFetch = async () => { throw new Error('offline'); };
   assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);
+  for (const q of ['accounts', 'test accounts', 'engagements', 'hunt']) assert.equal((await find(q)).at(-1), '/ui/test-accounts', `${q}: the entry of the Hunt menu that is AutoAR's own`);
+  opened.length = 0;
+  list.links.at(-1).click();
+  assert.deepEqual(opened, ['test-accounts']);
   await find('nothing');
   assert.match(list.innerHTML, /Search failed/);
 });

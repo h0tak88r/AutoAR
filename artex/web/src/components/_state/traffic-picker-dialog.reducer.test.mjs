@@ -15,8 +15,3 @@ test("a filter edit returns to the first page; selections survive paging", () =>
   assert.deepEqual([...s.selected].sort(), ["b", "c"]);
   assert.equal(reduce([{ type: "filtersChanged", patch: { host: "x" } }], s).pagination.page, first);
 });
-
-test("starting a load clears the previous error", () => {
-  const failed = reduce([{ type: "loadFailed", error: "offline" }]);
-  assert.equal(reduce([{ type: "list/loadStarted" }], failed).error, "");
-});

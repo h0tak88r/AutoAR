@@ -20,12 +20,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -245,8 +247,8 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 		if ctx.Err() != nil {
 			return false // run budget spent: leave the rest for the next round instead of logging every block as failed
 		}
-		p, err := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
-		if err != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
+		p, failure := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
+		if failure != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
 			complete = false
 		}
 	}
@@ -405,12 +407,18 @@ const compactionPrepareConcurrency = 8
 // untouched so a later round can retry it.
 func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, blocks []block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation map[int64]int) ([]db.PreparedDigest, error) {
 	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), 0, err)
 		return nil, err
 	}
 	prepared := make([]db.PreparedDigest, len(blocks))
 	if len(blocks) == 1 {
-		p, err := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
-		if err != nil {
+		p, failure := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
+		if failure != nil {
+			logCompactionBatchAborted(ts, len(blocks), 0, failure.ctxErr)
+			return nil, failure.err
+		}
+		if err := ctx.Err(); err != nil {
+			logCompactionBatchAborted(ts, len(blocks), 1, err)
 			return nil, err
 		}
 		prepared[0] = p
@@ -423,6 +431,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 	var wg sync.WaitGroup
 	var firstErr error
 	var once sync.Once
+	var preparedCount atomic.Int32
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -431,12 +440,19 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 				if runCtx.Err() != nil {
 					return
 				}
-				p, err := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
-				if err != nil {
-					once.Do(func() { firstErr = err; cancel() })
+				p, failure := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
+				if failure != nil {
+					// A canceled sibling must not win the race to record the failure.
+					if failure.ctxErr == nil {
+						once.Do(func() {
+							firstErr = failure.err
+							cancel()
+						})
+					}
 					return
 				}
 				prepared[i] = p
+				preparedCount.Add(1)
 			}
 		}()
 	}
@@ -450,31 +466,57 @@ feed:
 	}
 	close(jobs)
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if firstErr != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), nil)
 		return nil, firstErr
 	}
-	if err := runCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), err)
 		return nil, err
 	}
 	return prepared, nil
 }
 
-func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, error) {
+// Only fixed codes reach the log. Provider errors can contain request or response data.
+func logCompactionBatchAborted(ts *db.ExplorationStore, blocks, prepared int, ctxErr error) {
+	reason, code := "block_error", "compression_failed"
+	switch ctxErr {
+	case context.DeadlineExceeded:
+		reason, code = "run_budget", "deadline_exceeded"
+	case context.Canceled:
+		reason, code = "context_canceled", "canceled"
+	}
+	expID := int64(0)
+	if ts != nil {
+		expID = ts.ID()
+	}
+	slog.Warn("[compaction] batch aborted",
+		"exp", expID,
+		"blocks", blocks,
+		"prepared", prepared,
+		"reason", reason,
+		"err", code)
+}
+
+type compactionBlockFailure struct {
+	err    error
+	ctxErr error // set only when the returned error matches the block context
+}
+
+func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, *compactionBlockFailure) {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
-		// A cancellation from the run budget (or from a sibling block's error
-		// in the same batch) is not a provider compression failure.
-		if ctx.Err() == nil {
-			expID := int64(0)
-			if ts != nil {
-				expID = ts.ID()
-			}
-			slog.Warn("[compaction] compress failed", "exp", expID, "block", b.Members, "err", err)
+		// A concurrent cancellation cannot explain an unrelated provider error.
+		// A provider's own timeout also need not exhaust the run budget.
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			return db.PreparedDigest{}, &compactionBlockFailure{err: err, ctxErr: ctxErr}
 		}
-		return db.PreparedDigest{}, err
+		expID := int64(0)
+		if ts != nil {
+			expID = ts.ID()
+		}
+		slog.Warn("[compaction] compress failed", "exp", expID, "block", b.Members)
+		return db.PreparedDigest{}, &compactionBlockFailure{err: err}
 	}
 	payload := digestPayload(body, b, nodeByID, generation, blockSignature(b, cvers))
 	return db.PreparedDigest{Payload: payload, MemberIDs: b.Members}, nil

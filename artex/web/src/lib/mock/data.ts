@@ -3763,6 +3763,22 @@ interceptHistory.unshift({
   rule_name: "",
 });
 
+// A pending target-gate request, so the approval queue can offer the egress grant.
+interceptHistory.unshift({
+  id: 95,
+  task_id: "t-acme-web",
+  agent_name: "work#2",
+  tool_name: "WebFetch",
+  tool_input: { url: "https://app.example.com/" },
+  status: "pending",
+  decision_source: "target",
+  reason: "target app.example.com:443 is not approved",
+  created_at: T("2026-11-14T09:00:00Z"),
+  conv_title: "",
+  conv_agent_key: "",
+  rule_name: "",
+});
+
 export const interceptDetails: Record<number, InterceptAudit> = {
   94: {
     run_id: "demo-run-report",

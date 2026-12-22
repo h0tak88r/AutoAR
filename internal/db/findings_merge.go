@@ -492,7 +492,9 @@ func HostOf(s string) string {
 			return strings.ToLower(u.Hostname())
 		}
 	}
-	s = strings.SplitN(s, "/", 2)[0]
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
 	if h, _, ok := strings.Cut(s, ":"); ok && !strings.Contains(h, "]") {
 		s = h
 	}

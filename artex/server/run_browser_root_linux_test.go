@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -81,6 +82,10 @@ func newRealBrowsers(t *testing.T) *realBrowsers {
 <a href="/linked" style="position:absolute;left:0;top:200px;width:600px;height:100px">further</a>`, req.URL.Path)
 		if req.URL.Path == "/check" {
 			io.WriteString(w, `<div class="g-recaptcha" style="position:absolute;left:0;top:400px;width:300px;height:80px"></div>`)
+		}
+		if req.URL.Path == "/drop" {
+			io.WriteString(w, `<div id=zone style="position:absolute;left:0;top:400px;width:300px;height:80px" ondragover="event.preventDefault()"
+ondrop="event.preventDefault();event.dataTransfer.files[0].text().then(x=>document.title='Got '+x)">drop</div>`)
 		}
 	}))
 	t.Cleanup(site.Close)
@@ -453,6 +458,49 @@ func TestRealBrowsersWatchTakeOverAndHandBack(t *testing.T) {
 	eventually(t, "nothing of the browser is left", func() bool { _, err := os.Stat(dir); return os.IsNotExist(err) && len(browserPlaces()) == 1 })
 	if s := logs.String(); strings.Contains(s, "secret") || strings.Contains(s, "tab two") {
 		t.Errorf("the log has what mona typed: %s", s)
+	}
+}
+
+// The browser works where the shell of its run works. It takes a file from there, for
+// example a session to sign in with, and what the run asks it to save is there for the
+// run's file tools.
+func TestRealBrowserWorksInTheFolderOfItsRun(t *testing.T) {
+	r := newRealBrowsers(t)
+	b, _ := r.run("Hunt A")
+	dir := runWorkDir(agent.RunInfoFrom(b.ctx))
+	if !strings.HasSuffix(dir, fmt.Sprintf("/tasks/%d/i%d", b.owner.TaskID, b.owner.TaskID*10)) {
+		t.Fatalf("the run works in %q", dir)
+	}
+	mine := filepath.Join(dir, "session.txt")
+	if err := os.WriteFile(mine, []byte("the session"), 0o660); err != nil {
+		t.Fatal(err)
+	}
+	r.use(b, "navigate", `{"url":"`+realSite+`/drop"}`)
+	if out := r.use(b, "drop", `{"target":"#zone","paths":["`+mine+`"]}`); strings.Contains(out, "Error") {
+		t.Errorf("a file of the run: %s", out)
+	}
+	eventually(t, "the page has the file", func() bool {
+		return strings.Contains(r.use(b, "evaluate", `{"function":"() => document.title"}`), "Got the session")
+	})
+	out := r.use(b, "take_screenshot", `{"filename":"shot.png"}`)
+	st, err := os.Stat(filepath.Join(dir, "shot.png"))
+	if err != nil {
+		t.Fatalf("the picture is not in the folder of the run: %v\n%s", err, out)
+	}
+	run := b.owner
+	run.Browser = false
+	group, _ := run.UID()
+	if sys := st.Sys().(*syscall.Stat_t); sys.Gid != group || st.Mode().Perm()&0o040 == 0 {
+		t.Errorf("the run (%d) cannot read the picture: %v, group %d", group, st.Mode(), sys.Gid)
+	}
+	// Another hunt's files stay shut.
+	c, _ := r.run("Hunt B")
+	r.use(c, "navigate", `{"url":"`+realSite+`/drop"}`)
+	if out := r.use(c, "drop", `{"target":"#zone","paths":["`+mine+`"]}`); !strings.Contains(out, "Error") {
+		t.Errorf("a file of another hunt: %s", out)
+	}
+	if out := r.use(c, "evaluate", `{"function":"() => document.title"}`); strings.Contains(out, "Got") {
+		t.Errorf("the page has a file of another hunt: %s", out)
 	}
 }
 

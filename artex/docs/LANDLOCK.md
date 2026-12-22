@@ -174,10 +174,13 @@ and the `sandbox.landlock` value in the Helm chart) selects one of three modes:
 | `required` | confined | refuses to run the command, exit 126, with the cause and the way out |
 | `off` | unconfined | unconfined, no warning |
 
-On a supported kernel, an explicit grant must resolve to an existing directory.
-Both enforcing modes refuse to start the command (exit 126) if a component
-is missing, is a symlink or is a regular file. Optional base image paths
-can still be absent. Extra grants can add read or write access only.
+On a supported kernel, a missing directory adds no rights. Both enforcing
+modes report the omitted grant on stderr and apply the remaining rules.
+The parent directory receives no extra rights. The approval remains on
+record and the next policy installation checks the directory again.
+A symlink or regular file in an explicit grant still stops the command
+(exit 126). Optional base image paths can be absent. Extra grants can add
+read or write access only.
 `off` ignores them. The `required` mode accepts ABI 1 and 2, so it does
 not guarantee [truncation control](#support-boundary).
 
@@ -208,10 +211,10 @@ if the worker reported degraded enforcement during that call. The warning
 stays separate from pane output. Neither its absence nor
 [runner health](#runner-health) proves that a session is confined.
 
-Per-command grants cover direct launches only. In an interactive session,
-even a new pane inherits the filesystem policy of the tmux server that
-creates it. Approving or revoking a path does not change a running
-server's policy.
+Interactive tools use only the base policy, including during session cleanup.
+A tmux server can outlive a request and pass its rights to later panes.
+When upgrading from a draft that passed extra rights to interactive sessions,
+replace the affected workers before relying on the new boundary.
 
 ## Extra paths, approval and audit
 
@@ -268,11 +271,24 @@ GET lists every request and decision as JSON; POST records an approved grant
 for an operator. There is no dedicated path-approval page.
 Only approved rows reach the runner: `approved_by_operator = true` (decided by
 an operator, `decided_by = 'human'`) or `decided_by = 'model'` (approved by the
-automatic review). The panel reads approved rows for each direct launch.
+automatic review). The panel reads approvals for each direct command.
 The runner validates each grant again (`landlock.ValidateGrantPath`) and
 forwards it as `--allow-read=` or `--allow-write=`. The wrapper merges these
-grants with the base policy for that launch only. See the
+grants with the base policy for the process and its descendants. See the
 [interactive session limits](#interactive-sessions).
+
+**Revoking access.** The panel locks the approved rows for the duration of
+the direct runner request. Up to eight such requests per panel can hold
+locks at once. Others wait without holding a database connection and recheck
+approvals before dispatch. Calls without grants do not use those slots.
+
+While a grant is in use, a POST for the same path and access or a DELETE
+of that grant returns HTTP 409. The existing grant and notes stay unchanged.
+Retry the update or removal after the request finishes.
+A successful DELETE prevents later submissions from using that approval.
+It cannot withdraw rights from running processes or their descendants, or
+confirm that a disconnected runner has stopped. Stop the worker if immediate
+containment is required.
 
 At most 16 grants may be approved for a task
 (`sandbox.MaxPathGrants`); automatic review declines a 17th grant into a
@@ -312,7 +328,7 @@ These rollout steps apply to Docker and Kubernetes releases that include #1394.
 
 **Panel upgrades with [#1506](https://github.com/BaaRai/ARTEX/pull/1506).**
 [Back up the database and key directory](OPS.md#3-backup-and-restore)
-before upgrading. The panel applies the migrations included in #1506 on startup.
+before upgrading. The panel applies migrations 0045–0047 on startup.
 A panel without those migrations will refuse to start against the upgraded
 database. The runner changes in #1394 alone require no database migration.
 

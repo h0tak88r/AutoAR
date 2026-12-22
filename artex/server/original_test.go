@@ -3,13 +3,13 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
 )
 
 // The agents are ARTEX's own: the owner compares them with an ARTEX beside this one.
@@ -79,16 +78,9 @@ func TestAgentTablesAreTheOriginals(t *testing.T) {
 	ours := []string{"sees pentest browser", "sees retester browser", "sees worker browser"}
 
 	skipWithoutDSN(t)
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Skip(err)
-	}
-	u.Path += "_original" // of its own: other tests change these tables
-	t.Setenv("ARTEX_PG_DSN", u.String())
+	// Other tests change these tables, and a database that was used before keeps the
+	// texts of the ARTEX it was made with.
+	isolateTimeoutTestDB(t)
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +100,7 @@ func TestAgentTablesAreTheOriginals(t *testing.T) {
 	for _, q := range []string{
 		`SELECT 'agent '||key, to_jsonb(a)-'id'-'created_at'-'updated_at'-'current_prompt_id'||jsonb_build_object('prompt',(SELECT template_text FROM agent_prompts p WHERE p.id=a.current_prompt_id)) FROM agents a`,
 		`SELECT 'variable '||a.key||' '||var_name, to_jsonb(v)-'id'-'agent_id'-'created_at'-'updated_at' FROM agent_prompt_vars v JOIN agents a ON a.id=v.agent_id`,
-		`SELECT 'tool '||key, to_jsonb(t)-'id'-'created_at'-'updated_at' FROM tools t`,
+		`SELECT 'tool '||key, to_jsonb(t)-'id'-'created_at'-'updated_at'||jsonb_build_object('schema',schema::text) FROM tools t`,
 		`SELECT 'trigger '||agent_key||' '||tool_names, to_jsonb(t)-'id'-'created_at'-'updated_at'-'finding_enabled_at'-'goal_enabled_at'-'task_timeout_enabled_at'-'tool_call_enabled_at'-'task_create_enabled_at' FROM agent_triggers t`,
 		`SELECT 'skill '||a.key||' '||skill_name, jsonb_build_object('enabled',v.enabled) FROM agent_skill_visibility v JOIN agents a ON a.id=v.agent_id`,
 		`SELECT 'sees '||a.key||' '||m.name, '{}'::jsonb FROM agent_visibility v JOIN agents a ON a.id=v.agent_id JOIN mcp_servers m ON m.id=v.resource_id`,
@@ -128,10 +120,10 @@ func TestAgentTablesAreTheOriginals(t *testing.T) {
 			if err := json.Unmarshal(raw, &row); err != nil {
 				t.Fatal(err)
 			}
-			for _, k := range []string{"prompt", "description", "schema"} { // long ones
-				if v, ok := row[k]; ok {
-					text, _ := json.Marshal(v)
-					row[k] = fmt.Sprintf("%x", sha256.Sum256(text))
+			for _, k := range []string{"prompt", "description", "schema"} { // long ones, as in db/earlier-texts.txt
+				if text, ok := row[k].(string); ok {
+					sum := sha256.Sum256([]byte(text))
+					row[k] = hex.EncodeToString(sum[:8])
 				}
 			}
 			line, _ := json.Marshal(row)

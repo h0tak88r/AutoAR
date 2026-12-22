@@ -125,6 +125,13 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
 	}
+	info.PinPathGrants = func(ctx context.Context) ([]sandbox.PathGrant, func(), error) {
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if pg == nil || err != nil || tid <= 0 {
+			return nil, nil, errors.New("missing task path policy")
+		}
+		return pg.PinTaskPathGrants(ctx, tid)
+	}
 	info.ResolveDeny = func(ctx context.Context) ([]sandbox.DenyRule, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -196,7 +203,14 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 		d = strings.ToLower(strings.TrimSpace(d))
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
-		if d != "" && !seenDom[d] {
+		// The "=" marker is produced only for an exact_host row. A suffix
+		// value that starts with it is dropped, so it cannot be read as an
+		// exact grant. A suffix that merely contains "=" stays here: the
+		// overlay still rejects it when it is not a hostname.
+		if d == "" || strings.HasPrefix(d, "=") {
+			return
+		}
+		if !seenDom[d] {
 			seenDom[d] = true
 			info.ScopeDomains = append(info.ScopeDomains, d)
 		}
@@ -206,6 +220,21 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 		if c != "" && !seenCIDR[c] {
 			seenCIDR[c] = true
 			info.ScopeCIDRs = append(info.ScopeCIDRs, c)
+		}
+	}
+	// addExact records one hostname. The leading "=" tells the egress policy
+	// to match that name only. A value that is not a single host is dropped,
+	// so a target approval cannot widen into a suffix.
+	addExact := func(d string) {
+		d = strings.ToLower(strings.TrimSpace(d))
+		d = strings.TrimSuffix(d, ".")
+		if d == "" || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+			return
+		}
+		marked := "=" + d
+		if !seenDom[marked] {
+			seenDom[marked] = true
+			info.ScopeDomains = append(info.ScopeDomains, marked)
 		}
 	}
 	seenDeny := map[string]bool{}
@@ -255,6 +284,12 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 						addDom(dom)
 					} else {
 						addDom(val)
+					}
+				case "exact_host":
+					if dom != "" {
+						addExact(dom)
+					} else {
+						addExact(val)
 					}
 				case "cidr", "ip", "ip_range":
 					if netStr != "" {

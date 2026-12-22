@@ -92,19 +92,67 @@ func TruncateHTML(s string, max int) string {
 		suffix = ""
 	}
 	cut := string(runes[:max-utf8.RuneCountInString(suffix)])
-	// If the tail is a fragment starting with `<` (no `>` after the last `<`),
-	// back off to before the `<`.
-	if lt := strings.LastIndex(cut, "<"); lt >= 0 && !strings.Contains(cut[lt:], ">") {
-		cut = cut[:lt]
+	return trimHTMLTail(cut) + suffix
+}
+
+// TruncateHTMLUTF16 truncates an HTML fragment to at most max UTF-16 code
+// units. Telegram measures its 4096-character message limit in UTF-16 code
+// units, so an astral rune (for example an emoji) counts as two characters.
+func TruncateHTMLUTF16(s string, max int) string {
+	if max <= 0 || utf16Size(s) <= max {
+		return s
 	}
-	// Likewise, if the tail is a cut HTML entity (e.g. `&amp;` cut into `&amp`),
-	// back off as well. An entity fragment can get the **whole message** rejected
-	// by a parser that only recognizes entities — oversized digest messages are
-	// common enough that losing the whole notification over this is not worth it.
-	if amp := strings.LastIndex(cut, "&"); amp >= 0 && !strings.Contains(cut[amp:], ";") {
-		cut = cut[:amp]
+	suffix := ellipsis
+	suffixSize := utf16Size(suffix)
+	if max <= suffixSize {
+		suffix = ""
+		suffixSize = 0
 	}
-	return cut + suffix
+	budget := max - suffixSize
+	used := 0
+	cut := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		w := 1
+		if r > 0xffff {
+			w = 2
+		}
+		if used+w > budget {
+			break
+		}
+		used += w
+		i += size
+		cut = i
+	}
+	return trimHTMLTail(s[:cut]) + suffix
+}
+
+// trimHTMLTail backs off from an unclosed tag or cut HTML entity at the end of
+// cut.
+//
+// If the tail is a fragment starting with `<` (no `>` after the last `<`), back
+// off to before the `<`. Likewise, if the tail is a cut HTML entity (e.g.
+// `&amp;` cut into `&amp`), back off as well. An entity fragment can get the
+// **whole message** rejected by a parser that only recognizes entities —
+// oversized digest messages are common enough that losing the whole
+// notification over this is not worth it.
+//
+// Both back offs repeat: backing off one fragment can leave an earlier one at
+// the new end ("&0&1;" cut to "&0&" leaves the dangling "&0"), so a single
+// pass is not enough. cut shrinks on every pass, so this terminates.
+func trimHTMLTail(cut string) string {
+	for {
+		if lt := strings.LastIndex(cut, "<"); lt >= 0 && !strings.Contains(cut[lt:], ">") {
+			cut = cut[:lt]
+			continue
+		}
+		if amp := strings.LastIndex(cut, "&"); amp >= 0 && !strings.Contains(cut[amp:], ";") {
+			cut = cut[:amp]
+			continue
+		}
+		break
+	}
+	return cut
 }
 
 // packItemCount computes how many items fit **wholly** within the budget, so
@@ -120,7 +168,7 @@ func TruncateHTML(s string, max int) string {
 //
 // Parameters: maxSize<=0 means unlimited; reserve is the amount reserved for the
 // message header/footer; size does the measuring (each platform has its own
-// convention: WeCom/DingTalk by bytes, Telegram by characters — the wrong
+// convention: WeCom/DingTalk by bytes, Telegram by UTF-16 units — the wrong
 // convention does not error out, it just crams CJK messages far below the limit);
 // render renders item idx into its actual text — lengths vary by content and
 // cannot be estimated.
@@ -144,11 +192,22 @@ func packItemCount(items []Item, maxSize, reserve int, footer string, size func(
 	return len(items)
 }
 
-// byteSize / runeSize are the two measuring conventions for packItemCount, given
-// names so call sites do not sprout bare func(s string) int closures that hide
-// which convention is in use.
+// byteSize / runeSize / utf16Size are the measuring conventions for packItemCount,
+// given names so call sites do not sprout bare func(s string) int closures that
+// hide which convention is in use.
 func byteSize(s string) int { return len(s) }
 func runeSize(s string) int { return utf8.RuneCountInString(s) }
+func utf16Size(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xffff {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
 
 // assetLine renders an asset list into one line of display text; when there are
 // more than limit assets, the rest are omitted and their count is noted. A

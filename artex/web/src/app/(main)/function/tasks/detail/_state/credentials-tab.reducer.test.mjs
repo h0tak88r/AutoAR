@@ -24,3 +24,18 @@ test("a poll that changes one field of one row updates that row", () => {
   assert.equal(updated.items[1].note, "admin");
   assert.deepEqual(updated.items[0], items[0]);
 });
+
+test("the saved accounts follow each poll; one that fails keeps the hunt's own list", () => {
+  const items = [{ id: 1, domain: "a.example", username: "u" }];
+  const accounts = [{ id: 7, host: "b.example", login: "v", role: "user", note: "" }];
+  const s = [
+    { type: "listLoaded", items },
+    { type: "savedLoaded", accounts },
+  ].reduce(credentialsTabReducer, initialCredentialsTabState);
+  assert.deepEqual(s.saved, accounts);
+  assert.equal(credentialsTabReducer(s, { type: "savedLoaded", accounts: structuredClone(accounts) }), s);
+  assert.deepEqual(credentialsTabReducer(s, { type: "savedLoaded", accounts: [] }).saved, []);
+  const failed = credentialsTabReducer(s, { type: "savedFailed", error: "offline" });
+  assert.deepEqual([failed.items, failed.error, failed.savedError], [items, "", "offline"]);
+  assert.equal(credentialsTabReducer(failed, { type: "savedLoaded", accounts }).savedError, "");
+});

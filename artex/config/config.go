@@ -462,9 +462,19 @@ func hasSplitUserinfoPassword(u *url.URL) bool {
 // k=v&k=v list, with & or ; as the separator and the original separators kept.
 // A key that does not decode is taken as a secret.
 func redactParams(raw string) string {
+	out, _ := redactParamsMatch(raw)
+	return out
+}
+
+// redactParamsMatch is redactParams and whether a secret key was seen. The
+// caller needs the second value: a value that is already "****" leaves the
+// output unchanged, so a comparison of input and output cannot tell a masked
+// secret from one that was never there.
+func redactParamsMatch(raw string) (string, bool) {
 	var out strings.Builder
 	out.Grow(len(raw))
 	start := 0
+	matched := false
 	for i := 0; i <= len(raw); i++ {
 		if i < len(raw) && raw[i] != '&' && raw[i] != ';' {
 			continue
@@ -473,6 +483,7 @@ func redactParams(raw string) string {
 		key, _, _ := strings.Cut(p, "=")
 		if k, err := url.QueryUnescape(key); err != nil || isDSNSecretParam(k) {
 			out.WriteString(key + "=****")
+			matched = true
 		} else {
 			out.WriteString(p)
 		}
@@ -481,7 +492,19 @@ func redactParams(raw string) string {
 		}
 		start = i + 1
 	}
-	return out.String()
+	return out.String(), matched
+}
+
+// redactFragment masks the secret parameters of a fragment. When the query
+// already carried a secret, the fragment may be the tail of its value: a '#' in
+// a password is not encoded in a real DSN, so the URL parser splits the rest of
+// the password into the fragment, where it cannot be told from a real fragment.
+// Such a fragment is masked whole rather than printed.
+func redactFragment(queryHasSecret bool, fragment string) string {
+	if queryHasSecret {
+		return "****"
+	}
+	return redactParams(fragment)
 }
 
 // Redact is a log-safe view of a PostgreSQL DSN, or of another URL. It masks
@@ -512,24 +535,24 @@ func Redact(dsn string) string {
 		}
 		fragment := u.EscapedFragment()
 		u.Fragment, u.RawFragment = "", ""
+		maskedSecret := false
 		if u.RawQuery != "" {
 			q, qerr := url.ParseQuery(u.RawQuery)
 			if qerr != nil {
 				return u.Scheme + "://[redacted]"
 			}
-			masked := false
 			for k := range q {
 				if isDSNSecretParam(k) {
 					q[k] = []string{"****"}
-					masked = true
+					maskedSecret = true
 				}
 			}
-			if masked {
+			if maskedSecret {
 				u.RawQuery = q.Encode()
 			}
 		}
 		if fragment != "" {
-			return u.String() + "#" + redactParams(fragment)
+			return u.String() + "#" + redactFragment(maskedSecret, fragment)
 		}
 		return u.String()
 	}
@@ -573,13 +596,16 @@ func Redact(dsn string) string {
 		var b strings.Builder
 		b.WriteString(prefix)
 		b.WriteString(base)
+		queryHasSecret := false
 		if hasQuery {
+			redacted, matched := redactParamsMatch(query)
+			queryHasSecret = matched
 			b.WriteByte('?')
-			b.WriteString(redactParams(query))
+			b.WriteString(redacted)
 		}
 		if hasFrag {
 			b.WriteByte('#')
-			b.WriteString(redactParams(frag))
+			b.WriteString(redactFragment(queryHasSecret, frag))
 		}
 		dsn = b.String()
 	}

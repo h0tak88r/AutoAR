@@ -22,7 +22,7 @@ var alwaysAllowDenylist = func() map[string]bool {
 		// launchers: run their arguments (or a flag's value) as a command
 		"env command builtin exec eval source . nohup timeout nice ionice stdbuf setsid chroot unshare nsenter " +
 			"systemd-run su sudo doas pkexec runuser setpriv sg watch busybox toybox xargs parallel make gmake " +
-			"mapfile trap script find ssh scp sftp rsync socat ncat nc netcat flock strace ltrace gdb " +
+			"mapfile trap script find ssh ssh-agent sshpass scp sftp rsync socat ncat nc netcat flock strace ltrace gdb " +
 			"taskset chrt unbuffer rlwrap firejail bwrap proot proxychains torsocks tar zip vim vi nvim emacs less more man tmux",
 		// package managers and build tools: run package scripts and hooks
 		"npm npx pnpm yarn bunx corepack pip pipx uv uvx poetry conda composer gem bundle bundler rake cargo go " +
@@ -31,8 +31,9 @@ var alwaysAllowDenylist = func() map[string]bool {
 		"git cmake ctest cpack",
 		// tools whose flags run code chosen by the caller: a prefix covers every flag
 		// (sqlmapapi: sqlmap's REST API server; argvProgramName strips its .py launcher;
-		// ffuf: -input-cmd executes a shell command)
-		"sqlmap sqlmapapi sqlite nmap ffuf",
+		// ffuf: -input-cmd executes a shell command; sort: --compress-program;
+		// split: --filter; install: --strip-program; wget: --use-askpass)
+		"sqlmap sqlmapapi sqlite nmap ffuf sort split install wget",
 		// orchestration: run images, playbooks and plans
 		"docker docker-compose podman nerdctl kubectl helm ansible ansible-playbook terraform pulumi vagrant",
 		// destructive

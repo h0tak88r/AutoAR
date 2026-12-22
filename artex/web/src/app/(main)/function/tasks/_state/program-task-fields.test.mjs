@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { ProgramAccounts, ProgramRules, ProgramScope } = await import(
+const { ProgramAccounts, ProgramRules, ProgramScope, ProgramSignups } = await import(
   "@/app/(main)/function/tasks/_components/program-task-fields"
 );
 const { initialProgramTaskState, programTaskReducer } = await import(
@@ -30,6 +30,16 @@ const show = (part, ...actions) =>
 test("a program has no test accounts only once the answer says so", () => {
   assert.doesNotMatch(show(ProgramAccounts), /No test accounts saved/);
   assert.match(show(ProgramAccounts, { type: "accountsLoaded", accounts: [] }), /No test accounts saved/);
+});
+
+test("sign-ups are offered only with a Gmail, and not ticked", () => {
+  assert.equal(show(ProgramSignups), "");
+  const offered = { type: "signupsLoaded", offered: true };
+  assert.match(
+    show(ProgramSignups, offered),
+    /aria-checked="false".*Let this hunt sign up with my Gmail \(at most 5 accounts\)/s,
+  );
+  assert.match(show(ProgramSignups, offered, { type: "signupsTicked", ticked: true }), /aria-checked="true"/);
 });
 
 test("the standard limits are a text to edit; what the program says can only be read", () => {

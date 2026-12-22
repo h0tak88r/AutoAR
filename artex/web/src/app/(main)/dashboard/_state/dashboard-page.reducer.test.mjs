@@ -23,3 +23,24 @@ test("a poll that changes one nested field updates it", () => {
   next.findings[0].severity = "low";
   assert.equal(dashboardPageReducer(s, { type: "liveLoaded", live: next }).live.findings[0].severity, "low");
 });
+
+test("a profile refresh keeps the selected ID across renames and falls back to All when it disappears", () => {
+  const refresh = (state, llmProfiles) =>
+    dashboardPageReducer(state, { type: "systemLoaded", system: { ...system, llmProfiles } });
+  const profile = { id: "2", name: "Beta" };
+  const selected = dashboardPageReducer(refresh(initialDashboardPageState, [profile]), {
+    type: "tokenViewChanged",
+    patch: { tab: 2, version: "new", days: 7 },
+  });
+  const renamed = refresh(selected, [{ ...profile, name: "Renamed" }]);
+  assert.equal(renamed.tokenView, selected.tokenView);
+  const defaultBucket = dashboardPageReducer(selected, { type: "tokenViewChanged", patch: { tab: null } });
+  assert.equal(refresh(defaultBucket, []).tokenView.tab, null);
+
+  for (const profiles of [[], [{ id: "3", name: "Renamed" }]]) {
+    const next = refresh(renamed, profiles);
+    assert.deepEqual(next.tokenView, { tab: "all", version: "new", days: 7 });
+    assert.deepEqual(next.system.llmProfiles, profiles);
+    assert.equal(refresh(next, [profile]).tokenView.tab, "all");
+  }
+});

@@ -490,11 +490,12 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 	if err != nil {
 		return 0, 0, fmt.Errorf("new secret key: %w", err)
 	}
-	// Held until the new box is published: a pool write in this process
-	// waits for it, so it never seals or hashes under the old key after the
-	// rotation commits (see proxyPoolTx).
-	proxyPoolKeyMu.Lock()
-	defer proxyPoolKeyMu.Unlock()
+	// Held until the new box is published: a seal-under-active-key write in this
+	// process (proxy pool, creation-time task credentials) waits for it, so it
+	// never seals or hashes under the old key after the rotation commits
+	// (see proxyPoolTx and CreateTaskWithContext).
+	secretKeyMu.Lock()
+	defer secretKeyMu.Unlock()
 	err = withSchemaMigrationLock(ctx, d.DB, func(conn *sql.Conn) error {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -507,6 +508,11 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		// write in between would be sealed or hashed under the old key.
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE proxy_pool IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("lock proxy_pool: %w", err)
+		}
+		// Wait for pending task creations before scanning their encrypted
+		// credentials. A plain SELECT would skip uncommitted inserts.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("lock task_credentials: %w", err)
 		}
 
 		for _, c := range secretColumns {

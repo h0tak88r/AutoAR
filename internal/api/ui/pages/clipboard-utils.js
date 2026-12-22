@@ -1,5 +1,14 @@
 (() => {
+ // text may be a promise. Safari lets a page write only in the first seconds after
+ // the click, so what takes longer to load goes to the clipboard as the promise.
  async function copyToClipboard(text) {
+ if (text && text.then) {
+ try {
+ await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })]);
+ return;
+ } catch (e) { /* fallback below */ }
+ text = await text;
+ }
  if (navigator.clipboard && navigator.clipboard.writeText) {
  try {
  await navigator.clipboard.writeText(text);

@@ -252,6 +252,11 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	s.engine.stamped.Store(task.ID, true)
 	s.engine.coordStarted.Store(task.ID, true)
 
+	if _, err := s.admitTask(task, "resume"); err == nil {
+		t.Fatal("terminal task was admitted while its settlement was still active")
+	}
+	// Settlement releases its marker when it returns; revival can proceed after that.
+	s.engine.settling.Delete(task.ID)
 	queued, err := s.admitTask(task, "resume")
 	if err != nil {
 		t.Fatal(err)

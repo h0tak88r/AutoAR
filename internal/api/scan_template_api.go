@@ -8,8 +8,8 @@ package api
 // path or id. This resolves that reference back to the YAML so the scan page,
 // the MCP scan_detail tool and the AI agent can show what actually ran.
 //
-// Reads are confined to the bundled template tree and the results dir, as in
-// nuclei_template_lookup.go, so a crafted command can't read other files.
+// Reads are confined to the template folders and to what AutoAR saved for a run
+// (nuclei_template_lookup.go), so a crafted command can't read other files.
 
 import (
 	"io/fs"
@@ -23,7 +23,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 const (
@@ -105,15 +104,9 @@ func resolveScanTemplate(rec *db.ScanRecord) *scanTemplateInfo {
 		return nil
 	}
 	info := &scanTemplateInfo{Ref: ref, Files: []scanTemplateFile{}}
-	bundled := filepath.Join(utils.GetRootDir(), "nuclei_templates")
-	roots := []string{bundled, utils.GetResultsDir()}
-
-	path := ref
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(bundled, ref)
-	}
-	if !withinAny(path, roots...) {
-		info.Note = "the template sits outside the template and results folders, so it is not shown"
+	path, err := scanTemplatePath(ref)
+	if err != nil {
+		info.Note = "the template is not in the template folders, or no longer on disk, so it is not shown"
 		return info
 	}
 	st, err := os.Stat(path)
@@ -136,15 +129,6 @@ func resolveScanTemplate(rec *db.ScanRecord) *scanTemplateInfo {
 			paths = paths[:scanTemplateMaxFiles]
 		}
 		for _, p := range paths {
-			if f, ok := readTemplateFile(p); ok {
-				info.Files = append(info.Files, f)
-			}
-		}
-	case filepath.IsAbs(ref):
-		info.Note = "the template file is no longer on disk"
-	default:
-		// A bundled template referenced by id rather than path.
-		if p := templatePathByID(bundled, ref); p != "" {
 			if f, ok := readTemplateFile(p); ok {
 				info.Files = append(info.Files, f)
 			}
