@@ -705,6 +705,22 @@ ORDER BY b.position, b.id`, findingID)
 }
 
 func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, report string, version *int64) (n int64, err error) {
+	return d.SaveFindingReport(ctx, nodeID, report, version, nil)
+}
+
+// FindingVerdict is what SetFindingVerification stores.
+type FindingVerdict struct {
+	Status string
+	PoE    int
+	Note   string
+}
+
+// SaveFindingReport stores a report and, when given, its verdict in one step. A
+// report without its verdict would look finished and never be judged again.
+func (d *DB) SaveFindingReport(ctx context.Context, nodeID int64, report string, version *int64, v *FindingVerdict) (n int64, err error) {
+	if v != nil && (!ValidVerificationStatus(v.Status) || v.PoE < 0 || v.PoE > 4) {
+		return 0, fmt.Errorf("invalid verdict %q with POE level %d", v.Status, v.PoE)
+	}
 	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var id int64
 		if err := tx.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id); err != nil {
@@ -720,7 +736,10 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 		if err != nil {
 			return err
 		}
-		n, err = res.RowsAffected()
+		if n, err = res.RowsAffected(); err != nil || v == nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE findings SET verification_status=$2, poe_level=$3, verification_note=$4 WHERE id=$1`, id, v.Status, v.PoE, v.Note)
 		return err
 	})
 	return

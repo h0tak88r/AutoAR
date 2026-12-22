@@ -1194,8 +1194,7 @@ func TestHuntFindingsSync(t *testing.T) {
 	}
 	e.findings = []map[string]any{
 		huntTestFinding(1, "task_id", "5", "severity", "high", "traffic_count", 2),
-		huntTestFinding(2, "evidence", "  "),
-		huntTestFinding(3, "verification_status", "false_positive"),
+		huntTestFinding(2, "evidence", "  ", "ts", time.Now().UTC().Format(time.RFC3339)),
 	}
 	e.traffic["1"] = map[string]any{"bindings": []any{
 		map[string]any{"id": "11", "role": "baseline", "position": 0, "snapshot": map[string]any{"url": "https://app.acme.example/"}},
@@ -1268,8 +1267,8 @@ func TestHuntFindingsSync(t *testing.T) {
 		t.Fatalf("a deleted finding came back (%d)", n)
 	}
 
-	// Evidence that comes later brings the finding in.
-	e.findings[1]["evidence"] = "GET https://app.acme.example/v1/invoices/2 shows it"
+	// Proof that comes later brings the finding in.
+	e.findings[1]["evidence"], e.findings[1]["verification_status"] = "GET https://app.acme.example/v1/invoices/2 shows it", "verified"
 	huntSync(t)
 	if n := len(huntAllFindings(t)); n != 1 {
 		t.Fatalf("%d findings", n)
@@ -1619,8 +1618,12 @@ func TestHuntFindingReport(t *testing.T) {
 		return list
 	}
 	huntSync(t)
-	if list := stage("not_reportable"); huntFindingCount(t) != 1 || len(list) != 1 || !strings.Contains(list[0].AI.Reason, "only one account was used") {
-		t.Fatalf("want only the lead, as not reportable: %+v", list)
+	why := map[string]bool{}
+	for _, x := range stage("not_reportable") {
+		why[x.AI.Reason] = true
+	}
+	if huntFindingCount(t) != 2 || !why["A lead, not ready to report: only one account was used"] || !why["a missing header"] {
+		t.Fatalf("want the lead and the rejected one, as not reportable: %v", why)
 	}
 	f := e.findings[0]
 	f["report_hash"], f["report"], f["name"], f["severity"], f["verification_status"] = "h1", report, "IDOR in GET /a allows any logged-in user to read other customers' invoices", "medium", "verified"
@@ -1645,7 +1648,7 @@ func TestHuntFindingReport(t *testing.T) {
 	l := e.findings[1]
 	l["verification_status"], l["verification_note"], f["status"] = "verified", "", "fixed"
 	huntSync(t)
-	if open, closed := stage("reportable"), stage("not_reportable"); len(open) != 1 || len(closed) != 1 || len(sent) != 2 {
+	if open, closed := stage("reportable"), stage("not_reportable"); len(open) != 1 || len(closed) != 2 || len(sent) != 2 {
 		t.Fatalf("%d reportable, %d not, sent = %d", len(open), len(closed), len(sent))
 	}
 	mine := "my report"
@@ -1706,7 +1709,7 @@ func TestHuntSameBug(t *testing.T) {
 		t.Fatal(err)
 	}
 	for title, want := range map[string]int64{"IDOR in GET /api/users/{id} allows x": read.ID, "IDOR in DELETE /api/users/{id} allows x": 0} {
-		if id, err := existingHuntFinding(&db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}); err != nil || id != want {
+		if id, err := existingHuntFinding(&db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}, huntRankProven); err != nil || id != want {
 			t.Errorf("%s: %d %v, want %d", title, id, err, want)
 		}
 	}

@@ -56,6 +56,11 @@ func (p *huntProgram) known(targets []string) huntKnown {
 		if (f.Platform != "" && !p.id.is(f.Platform, f.Program)) || (f.Status == "discovered" && f.Module != "hunt" && f.ScanID != "") {
 			continue
 		}
+		// What a hunt itself closed is in the coverage. As "already reported" it
+		// would keep the next hunt from looking there.
+		if f.Module == "hunt" && f.Status == "rejected" && huntEntryRank(f) == huntRankClosed {
+			continue
+		}
 		s := huntKnownText(f.Title, 130)
 		if at := huntKnownPath(f.MatchedAt); at != "" && !strings.Contains(s, at) {
 			s += " (" + f.Host + at + ")"

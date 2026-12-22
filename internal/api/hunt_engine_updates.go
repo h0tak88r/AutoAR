@@ -306,6 +306,9 @@ func huntCoverageArea(path string) string {
 // huntFindingCoverage records the endpoint of a finding as tested, and as clean
 // once the finding turned out to be a false positive.
 func huntFindingCoverage(f huntFinding, rec *db.Finding) {
+	if f.dismissed() && (f.Status == "duplicate" || strings.HasPrefix(f.VerifyNote, huntDuplicateStart)) {
+		return // the finding it repeats says what is there
+	}
 	u, err := url.Parse(rec.MatchedAt)
 	if rec.Host == "" || err != nil {
 		return

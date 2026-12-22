@@ -139,7 +139,7 @@ type FindingFilter struct {
 	FKey string // exact scan key (Discord deep links carry it)
 
 	// HideClosed leaves out rejected / duplicate / won't-fix findings unless
-	// Status asks for one of them (the dashboard's default view).
+	// Status or Stage asks for them (the dashboard's default view).
 	HideClosed bool
 
 	// RemindDueBefore > 0 keeps only findings with a reminder at or before that
@@ -553,7 +553,7 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 	}
 	if f.Status != "" {
 		add("f.status = ?", f.Status)
-	} else if f.HideClosed {
+	} else if f.HideClosed && f.Stage == "" {
 		add("f.status NOT IN (" + closedStatusList + ")")
 	}
 	if f.Platform != "" {
