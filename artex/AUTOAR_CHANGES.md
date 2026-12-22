@@ -39,6 +39,9 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
   interactive shell is switched off (`server/autoar_hunt_tools.go`). The planner carries no Edit, MultiEdit, Glob or Grep.
 - **Skills:** `skills/bounty-checks` is AutoAR's own and is shown to workers. `skills/api-recon` says when it is not needed
   and that a hunt with test accounts signs in.
+- **Handed to AutoAR:** workers are asked to record what they tested (`record_coverage`) and get `record_leaked_secret`,
+  whose values are stored encrypted (table `leaked_secrets`) and hidden from members. `GET /api/autoar/updates` gives
+  AutoAR both, and the questions agents asked a person.
 - **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
   has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).
 - **Updates:** the check for new ARTEX releases is always off.
