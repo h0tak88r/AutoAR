@@ -43,6 +43,7 @@ type FindingRetest struct {
 	CreatedAt      time.Time       `json:"created_at"`
 	StartedAt      *time.Time      `json:"started_at"`
 	FinishedAt     *time.Time      `json:"finished_at"`
+	WaitsFor       []string        `json:"waits_for,omitempty"` // retestsWaitFor
 }
 
 const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, error, created_at, started_at, finished_at`
@@ -50,10 +51,33 @@ const retestCols = `id, finding_id, conversation_id, status, verdict, notes, sum
 // ActiveFindingRetest is the small status payload polled by the findings list.
 // Finding IDs use the same string representation as the findings API.
 type ActiveFindingRetest struct {
-	ID             int64  `json:"id"`
-	FindingID      int64  `json:"finding_id,string"`
-	ConversationID int64  `json:"conversation_id"`
-	Status         string `json:"status"`
+	ID             int64    `json:"id"`
+	FindingID      int64    `json:"finding_id,string"`
+	ConversationID int64    `json:"conversation_id"`
+	Status         string   `json:"status"`
+	WaitsFor       []string `json:"waits_for,omitempty"` // retestsWaitFor
+}
+
+// retestsWaitFor is what running retests ask a person to approve, by conversation:
+// the host and port, or the tool a rule asks about.
+func (d *DB) retestsWaitFor(ctx context.Context) (map[int64][]string, error) {
+	rows, err := d.QueryContext(ctx, `SELECT r.conversation_id, COALESCE(regexp_replace(p.target_key, ':0$', ''), 'the tool ' || p.tool_name)
+FROM finding_retests r JOIN intercept_pending p ON p.conversation_id=r.conversation_id AND p.status='pending'
+WHERE r.status='running' ORDER BY p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][]string{}
+	for rows.Next() {
+		var id int64
+		var what string
+		if err := rows.Scan(&id, &what); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], what)
+	}
+	return out, rows.Err()
 }
 
 func (d *DB) ListActiveFindingRetests(ctx context.Context) ([]ActiveFindingRetest, error) {
@@ -71,7 +95,14 @@ func (d *DB) ListActiveFindingRetests(ctx context.Context) ([]ActiveFindingRetes
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil || len(items) == 0 {
+		return items, err
+	}
+	waits, err := d.retestsWaitFor(ctx)
+	for i := range items {
+		items[i].WaitsFor = waits[items[i].ConversationID]
+	}
+	return items, err
 }
 
 func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
@@ -162,7 +193,19 @@ func (d *DB) ListFindingRetests(findingID int64) ([]*FindingRetest, error) {
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, r := range out {
+		if r.Status == "running" && r.ConversationID != nil {
+			waits, err := d.retestsWaitFor(context.Background())
+			if err != nil {
+				return nil, err
+			}
+			r.WaitsFor = waits[*r.ConversationID]
+		}
+	}
+	return out, nil
 }
 
 func (d *DB) FindingRetestForConversation(ctx context.Context, conversationID int64) (*FindingRetest, error) {

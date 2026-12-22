@@ -373,10 +373,19 @@ export function FindingsTable({
                   <div className="flex items-center gap-1">
                     {retest ? (
                       <Button asChild size="sm" variant="ghost">
-                        <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
-                          <Spinner data-icon="inline-start" />
-                          {t("Retesting")}
-                        </Link>
+                        {retest.waits_for?.length ? (
+                          <Link
+                            href="/system/intercept"
+                            title={t("Waits for your approval of {what}", { what: retest.waits_for.join(", ") })}
+                          >
+                            {t("Waiting for your approval")}
+                          </Link>
+                        ) : (
+                          <Link href={`/chat?c=${retest.conversation_id}`} title={t("View the retest in progress")}>
+                            <Spinner data-icon="inline-start" />
+                            {t("Retesting")}
+                          </Link>
+                        )}
                       </Button>
                     ) : null}
                     {!retest && f.finding_id && !f.inherited ? (

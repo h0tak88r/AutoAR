@@ -141,3 +141,37 @@ func TestEndedRetestLeavesNoRequestOpen(t *testing.T) {
 		t.Fatalf("the request of an ended retest: %+v %v", row, err)
 	}
 }
+
+// The pages say what a running retest waits for: the host, or the tool a rule asks about.
+func TestRetestSaysWhatItWaitsFor(t *testing.T) {
+	s, fid := newRetestServer(t)
+	pg := s.m.pg
+	r, conv, _, err := pg.CreateFindingRetest(t.Context(), fid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.StartFindingRetest(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	waits := func(want string) {
+		t.Helper()
+		for name, body := range map[string]string{
+			"this finding": retestRequest(s.listFindingRetests, "GET", fid, "").Body.String(),
+			"all running":  retestRequest(s.listActiveFindingRetests, "GET", 0, "").Body.String(),
+		} {
+			if got := strings.Contains(body, `"waits_for"`); got != (want != "") || !strings.Contains(body, want) {
+				t.Errorf("%s: want %s in %s", name, want, body)
+			}
+		}
+	}
+	waits("")
+	openTargetRow(t, pg, db.TargetScopeRef{ConversationID: conv.ID}, "shop.acme.test", "203.0.113.7")
+	if _, err := pg.CreateInterceptPending(0, conv.ID, "", conv.AgentKey, "Bash", []byte(`{"command":"curl -d pw=s3cret"}`), "a rule asks", nil); err != nil {
+		t.Fatal(err)
+	}
+	waits(`"waits_for":["shop.acme.test:443","the tool Bash"]`)
+	if err := pg.CloseRetestRequests(conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	waits("")
+}

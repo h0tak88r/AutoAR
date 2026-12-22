@@ -30,7 +30,7 @@
     "test:coverage-frontier": "node --import ./scripts/register-alias.mjs --test src/lib/coverage-frontier.test.mjs",
     "test:task-egress-view": "node --import ./scripts/register-alias.mjs --test src/lib/task-egress-view.test.mjs",
     "test:agents-at-work": "node --import ./scripts/register-alias.mjs --test src/lib/agents-at-work.test.mjs src/lib/mock/agents.test.mjs src/components/agents-strip.test.mjs src/components/question-banner.test.mjs",
-    "test:detail-pages": "node --import ./scripts/register-alias.mjs --test src/components/detail-pages.test.mjs",
+    "test:detail-pages": "node --import ./scripts/register-alias.mjs --test src/components/detail-pages.test.mjs src/components/finding-retest-panel.test.mjs",
     "test:activity-merge": "node --test src/lib/activity-merge.test.mjs",
     "test:chat-mentions": "node --test src/lib/chat-mentions.test.mjs",
     "test:format": "node --test src/lib/format.test.mjs",
