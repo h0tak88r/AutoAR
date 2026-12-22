@@ -15,6 +15,8 @@ const nextConfig = {
   // Prevent a parent directory's lockfile from affecting root inference and asset path generation.
   turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
   reactCompiler: true,
+  // Keep `next dev` from writing an AGENTS.md into the repository.
+  agentRules: false,
   // Allow accessing dev resources (HMR) from LAN IPs; add or remove as needed.
   // In dev, allow any IPv4 origin to access /_next/* and HMR (unaffected by LAN IP changes).
   // Note: Next forbids a bare "*" for security; use segmented wildcards — "*.*.*.*" matches any IPv4.
@@ -47,6 +49,8 @@ const nextConfig = {
             return [
               { source: `${basePath}/api/:path*`, destination: `${engine}/api/:path*`, basePath: false },
               { source: "/api/:path*", destination: `${autoar}/api/:path*`, basePath: false },
+              // Its own rule: with an empty path the one below would ask for /ui, which AutoAR redirects to /ui/.
+              { source: "/ui/", destination: `${autoar}/ui/`, basePath: false },
               { source: "/ui/:path*", destination: `${autoar}/ui/:path*`, basePath: false },
             ];
           },
