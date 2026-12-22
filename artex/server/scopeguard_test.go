@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -163,5 +164,38 @@ func TestNoChatWithoutScopeGuard(t *testing.T) {
 	g.s.scopeGuardProblem = ""
 	if g.s.resolveChatAgent(c) == nil {
 		t.Error("a chat got no agent although the guard is up")
+	}
+}
+
+func TestEndedHuntReachesNothing(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"end","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := scopeguard.Owner{TaskID: n}
+	p, err := g.s.scopePolicy(owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.CheckName(t.Context(), "shop.acme.test", 443); err != nil {
+		t.Errorf("the scope of a running hunt: %v", err)
+	}
+	if err := p.CheckName(t.Context(), "other.test", 443); err == nil {
+		t.Error("a host outside the scope was let through")
+	}
+	g.s.engine.paused.Store(id, true)
+	if _, err := g.s.scopePolicy(owner, nil); err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Errorf("a paused hunt: %v", err)
+	}
+	g.s.engine.paused.Delete(id)
+	if err := g.m.SetTaskStatus(id, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.scopePolicy(owner, nil); err == nil || !strings.Contains(err.Error(), "ended") {
+		t.Errorf("a finished hunt: %v", err)
 	}
 }
