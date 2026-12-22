@@ -7,7 +7,9 @@ useDefault = true
 
 # gitleaks matches allowlist paths as regular expressions, not globs — the
 # old "**/README.md" entries made gitleaks panic on load.
-[allowlist]
+# Two or more [[allowlists]] with targetRules need gitleaks 8.25 or newer; the
+# workflows and the pre-commit hook pin 8.30.1.
+[[allowlists]]
 paths = [
   '''(^|/)autoar\.sample\.yaml$''',
   # Detection-rule libraries contain example key syntax, not private keys.
@@ -23,6 +25,40 @@ paths = [
   '''(^|/)internal/scanner/jsscan/jsscan_test\.go$''',
   '''(^|/)internal/utils/pattern_matcher_test\.go$''',
   '''(^|/)internal/utils/webhook_test\.go$''',
+]
+
+# The hunt engine's tests hold fake credentials. Each entry allows one value in one
+# file and nothing else there, so a real key added to the same file is still found.
+[[allowlists]]
+description = "Fake keys the chat bridge must redact"
+condition = "AND"
+targetRules = ["github-pat", "aws-access-token", "curl-auth-user"]
+paths = [ '''^artex/chatbridge/outbound_test\.go$''' ]
+regexTarget = "match"
+regexes = [
+  '''^ghp_1234567890abcdefghijABCDEFGHIJ012345$''',
+  '''^AKIAABCDEFGHIJKLMNOP$''',
+  '''^curl -u admin:Winter2026! https://target\.example/api''',
+]
+
+[[allowlists]]
+description = "Placeholder header in a custom tool command"
+condition = "AND"
+targetRules = ["curl-auth-header"]
+paths = [ '''^artex/db/tools_secrets_test\.go$''' ]
+regexTarget = "match"
+regexes = [ '''^curl -H 'X-Key: tool-cmd-plain'$''' ]
+
+[[allowlists]]
+description = "Commands the target extraction parses; no password in the MongoDB URLs"
+condition = "AND"
+targetRules = ["curl-auth-user", "mongo-uri"]
+paths = [ '''^artex/intercept/target_test\.go$''' ]
+regexTarget = "match"
+regexes = [
+  '''^curl -u admin:1234 $''',
+  '''^mongodb://mongo/test",$''',
+  '''^mongodb\+srv://cluster/db",$''',
 ]
 
 [[rules]]
