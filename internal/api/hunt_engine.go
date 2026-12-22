@@ -8,5 +8,6 @@ import "github.com/gin-gonic/gin"
 func registerHuntEngineRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	registerHuntProxyRoutes(r, auth)  // the engine's pages and API under /hunt
 	registerHuntGatewayRoutes(r)      // the models the engine's agents run on
+	registerHuntCallbackRoutes(r)     // addresses that prove blind bugs
 	registerHuntBridgeRoutes(r, auth) // status, programs, new hunts
 }

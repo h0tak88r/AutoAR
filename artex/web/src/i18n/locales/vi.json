@@ -3024,5 +3024,6 @@
   "No model answers right now. The hunt goes on by itself: next try {time}.": "Hiện không có mô hình nào trả lời. Cuộc săn sẽ tự tiếp tục: lần thử tiếp theo {time}.",
   "The last planning round failed. The next one starts {time}.": "Lượt lập kế hoạch vừa rồi thất bại. Lượt tiếp theo bắt đầu {time}.",
   "The hunt is starting. The first agents show up here in a moment.": "Cuộc săn đang bắt đầu. Các agent đầu tiên sẽ xuất hiện ở đây ngay.",
-  "Search hunt ID, name, or goal": "Tìm theo ID, tên hoặc mục tiêu cuộc săn"
+  "Search hunt ID, name, or goal": "Tìm theo ID, tên hoặc mục tiêu cuộc săn",
+  "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.": "Tắt: các tác vụ dùng địa chỉ callback của chính AutoAR, nếu AutoAR có địa chỉ công khai. Những gì đến đó nằm trên trang Blind XSS của AutoAR."
 }

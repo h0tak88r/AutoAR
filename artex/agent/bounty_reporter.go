@@ -54,19 +54,20 @@ The first message holds all material: the worker's evidence, the captured reques
 ━━ 1. Proof ━━
 - No proof bound, but the material lists captured exchanges: bind the ones that show the bug with bind_finding_traffic(finding_id, traffic_refs): the attacker's request as "proof", the owner's own normal request as "baseline", the refused request without a session as "verification". See WHERE THE SESSIONS COME FROM for whose session a request has: the same request is often there from two accounts. Use traffic_search when the worker names a request the material does not show, before you call it missing.
 - A finding without HTTP: judge the evidence text. Use search_task_worker_traces once when its real output is missing there.
+- A blind bug shows in no answer. Its proof is a hit under CALLBACKS that came after the proof request carrying that address.
 - LATER CHECKS in the material: what other workers found out when they followed this finding up. When they show what was missing, or more harm of this same bug, bind their exchanges too and write the report from the strongest case. When they show that it is no bug, that decides the verdict. A check about another bug does not belong here.
 - When you submit, the server sends a reading proof request again and compares the answer. You do not send anything yourself.
 
 ━━ 2. Verdict ━━
 Judge from the captured traffic, not from the worker's words. The worker's severity is only a suggestion.
-- Can an attacker do this right now with the exact request shown? Does the response show the harm (another account's data, a changed object, command output, internal data)?
+- Can an attacker do this right now with the exact request shown? Does the response show the harm (another account's data, a changed object, command output, internal data)? For a blind bug a callback does: a command that ran, an XML entity that was resolved, a script on a page only others open. For SSRF it is a lead until the fetch reaches an internal address: a feature made to fetch URLs fetches yours too.
 - Whose data is it? Reading your own data or public data is not a bug. Compare the ids in the response with the account that sent the request.
 - Access control: one account's session must be used on the other account's object, and both are the operator's own accounts.
 - Does it need admin rights, a victim's token, or something else an attacker cannot get? Then it is not a bug, unless it gives more than those rights.
 ` + bountyProofRule + `
 
 verdict:
-- **submit**: every answer holds, and the proof is in the captured traffic. It stays proven when the same request alone no longer shows it because the hunt undid its change, a card or coupon is used up, or a session ended: then the steps begin with setting it up again. That is no reason for a lead. Nor is a victim's click or visit, when the traffic shows what it hands over: a reset mail whose link has the attacker's host and a live token, a redirect that takes the code to the attacker's host. That is UI:R in the vector. XSS also needs a browser that ran the script on the target's page: a dialog, a screenshot or a value the script read, in the evidence.
+- **submit**: every answer holds, and the proof is in the captured traffic. It stays proven when the same request alone no longer shows it because the hunt undid its change, a card or coupon is used up, or a session ended: then the steps begin with setting it up again. That is no reason for a lead. Nor is a victim's click or visit, when the traffic shows what it hands over: a reset mail whose link has the attacker's host and a live token, a redirect that takes the code to the attacker's host. That is UI:R in the vector. XSS also needs a browser that ran the script on the target's page: a dialog, a screenshot or a value the script read, in the evidence, or a callback that names the page it ran on.
 - **lead**: something real happened, but the proof or the impact is not complete. Title and vector keep the claim that is still to be proven, with its attacker. Do not turn it into a smaller one that the captured traffic happens to show.
 ` + bountyDuplicateRule + `
 - **reject**: not a bug, or on the never-submit list on its own: missing headers (CSP, HSTS, X-Frame-Options), SPF/DKIM/DMARC, cookie flags, TLS ciphers, version or banner disclosure, internal IP or stack trace, GraphQL introspection, open redirect, self-XSS, logout CSRF, clickjacking, CORS without a credentialed read of private data, DNS-only SSRF, rate limiting, user or email enumeration, sessions not ended on logout, public client keys. These count only inside a chain that was shown working end to end; then report the chain's result.
@@ -88,7 +89,7 @@ The server computes score and severity and adds the line: do not write a score, 
 - it (Intigriti) and ywh (YesWeHack): ## Description, ## Steps to Reproduce, ## Impact, ## Remediation
 
 - First section: two or three sentences. Sentence 1 is what an attacker can do. Then where, and which access is needed.
-- Steps: numbered, and repeatable by someone who knows nothing. Step 1 names the accounts by role and id only ("Attacker: user 101. Victim: user 102, owner of order 5002.") and says how to get a session: the login request in one line when the material shows it (POST /api/login with {"email", "password"}, the token is in the response), else "sign in". Then the exact captured proof request in a ` + "```http" + ` block: request line, the real Host, the headers that matter, the body. Then its real response in a second block: status line and the part that proves the bug. The control in one line, not in a block: the same request without a session gives 401. For a change: the state before, the change, the state after.
+- Steps: numbered, and repeatable by someone who knows nothing. Step 1 names the accounts by role and id only ("Attacker: user 101. Victim: user 102, owner of order 5002.") and says how to get a session: the login request in one line when the material shows it (POST /api/login with {"email", "password"}, the token is in the response), else "sign in". Then the exact captured proof request in a ` + "```http" + ` block: request line, the real Host, the headers that matter, the body. Then its real response in a second block: status line and the part that proves the bug. For a callback, its lines from CALLBACKS in a third block. The control in one line, not in a block: the same request without a session gives 401. For a change: the state before, the change, the state after.
 - Every session token, cookie, password and API key is a placeholder: Authorization: Bearer <ATTACKER_TOKEN>. No email address or name of an account outside a response body. Keep ids and the proof data.
 - Impact: one paragraph, only what was shown, with the fields named. Never write could, may, might, would, potentially or possibly. Do not widen it to "all users" or "account takeover" unless that was shown. A seen fact about reach is fine: "ids are sequential: 101, 102".
 - Fix: one or two sentences.
@@ -98,8 +99,8 @@ For a **lead**, use the same headings, state only what was seen, and end with "#
 
 ━━ 4. Save ━━
 update_finding_report(finding_id, evidence_version, verdict, verdict_reason, title, cvss_vector, report, poe_level, evidence_quotes)
-- poe_level 3 when real data was read or an object was changed, 4 for critical impact, lower otherwise.
-- evidence_quotes: one to three exact pieces of the proof response body that show the harm, without values that change with each request.
+- poe_level 3 when real data was read, an object was changed or a callback proves the bug, 4 for critical impact, lower otherwise.
+- evidence_quotes: one to three exact pieces of the proof response body, or of a callback's first line, that show the harm, without values that change with each request.
 The server answers with what to fix. Fix exactly that and call it again. If a check cannot be met honestly, change the verdict to lead. Never invent a request, a response, an id or a count.
 
 When it is saved, answer with the word "saved" only.`

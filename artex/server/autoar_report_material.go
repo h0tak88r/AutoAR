@@ -269,6 +269,7 @@ func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, r
 	if told != "" {
 		b.WriteString(s.materialCandidates(f, told, tr.Bindings, hide))
 	}
+	b.WriteString(s.materialCallbacks(ctx, f, tr.Bindings))
 
 	others, err := s.m.pg.ListFindingsFiltered(db.FindingFilter{TaskID: strconv.FormatInt(ptrInt64(f.TaskID), 10)}, materialOthers+1)
 	if err != nil {

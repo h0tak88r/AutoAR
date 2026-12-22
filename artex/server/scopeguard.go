@@ -156,6 +156,7 @@ func (s *Server) startScopeGuard() {
 		},
 		Pace: guardPace,
 		Hunt: s.huntOf,
+		Part: s.autoar.markOwnHit,
 		AuditPath: func(o scopeguard.Owner) string {
 			return filepath.Join(s.m.dir, "egress-audit", o.ID(), "egress.jsonl")
 		},

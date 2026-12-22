@@ -38,8 +38,8 @@ discovery. nuclei tells you *where to look*; it does not confirm a vulnerability
    allowlist.
 4. **OOB / interactsh is OFF by default — `-ni`.** The default `interact.sh` is a third party
    the egress allowlist blocks, so blind/OAST polling returns nothing *and* leaks the target
-   host to an outside server. Enable OAST only with a self-hosted `-iserver` the program
-   explicitly permits.
+   host to an outside server. For a blind check take an address from the `dnslog` tool and send
+   the request yourself.
 5. **The recording proxy stays on.** nuclei inherits `HTTP_PROXY` / `HTTPS_PROXY` → the
    recording proxy (`:8788`) and the CA from the worker environment, so every request and
    response it sends is **traced and bindable as evidence**. Do **not** pass `-proxy` to

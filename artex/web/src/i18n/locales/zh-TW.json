@@ -3024,5 +3024,6 @@
   "No model answers right now. The hunt goes on by itself: next try {time}.": "目前沒有模型回應。狩獵會自動繼續：下次嘗試 {time}。",
   "The last planning round failed. The next one starts {time}.": "上一輪規劃失敗。下一輪開始時間：{time}。",
   "The hunt is starting. The first agents show up here in a moment.": "狩獵正在啟動。首批 Agent 稍後會顯示在這裡。",
-  "Search hunt ID, name, or goal": "搜尋狩獵 ID、名稱或目標"
+  "Search hunt ID, name, or goal": "搜尋狩獵 ID、名稱或目標",
+  "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.": "關閉時，只要 AutoAR 有公開位址，任務就使用 AutoAR 自己的回呼位址。收到的內容顯示在 AutoAR 的 Blind XSS 頁面。"
 }

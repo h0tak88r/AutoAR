@@ -378,7 +378,15 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	}
 	var order proofOrder
 	var replay proofReplay
+	byCallback := false
 	if !lead {
+		callbacks, err := s.callbackProof(ctx, f, tr.Bindings, in.Title)
+		if err != nil {
+			return actool.Errorf("report not saved, the callbacks cannot be read: " + err.Error() + ". Call this again in a minute"), nil
+		}
+		var problems []string
+		problems, byCallback = callbacks.check(report, quotes)
+		proof = append(proof, problems...)
 		order = s.checkProofOrder(ctx, tr, quotes, secrets)
 		proof = append(proof, order.refuse...)
 		if q := strings.Join(order.ask, "\n- "); len(proof)+len(style) == 0 && q != "" && s.autoar.reports.ask(f.ID, q) {
@@ -386,7 +394,11 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 				"\nIf that is a step of the attack or its preparation, bind it as supporting and write it into the steps. If it explains the answer, use verdict lead: the check has to be repeated alone. If it has nothing to do with it, call update_finding_report again unchanged."), nil
 		}
 	}
-	if !lead && len(proof) == 0 {
+	switch {
+	case lead || len(proof) > 0:
+	case byCallback:
+		replay.note = "The proof request was not sent again: its proof is a callback, not the answer."
+	default:
 		replay = s.replayProof(ctx, f, tr.Bindings, strings.Join(reportFence.FindAllString(report, -1), "\n"), quotes)
 		replay = replay.after(order.undone)
 		if replay.problem != "" {

@@ -166,7 +166,7 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		}
 	}
 	guarded, seesURLs := i.guardDecides(toolName)
-	text := input
+	text := withoutCallbacks(toolName, input)
 	var lets func(host string, port int) bool
 	if guarded && scope.ConversationID > 0 {
 		hunt, err := i.targets.Hunt(db.TargetScopeRef{ConversationID: scope.ConversationID})
@@ -176,7 +176,7 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		if hunt == 0 {
 			// Little is approved beforehand here, and the guard refuses for good what
 			// nobody approved. So the command asks for the hosts it talks to.
-			guarded, seesURLs, text = false, false, addressed(toolName, input)
+			guarded, seesURLs, text = false, false, addressed(toolName, text)
 			lets = i.guardLets(scope.ConversationID)
 		}
 	}

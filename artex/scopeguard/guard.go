@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"sync"
@@ -114,6 +115,8 @@ type Hooks struct {
 	// Hunt is the hunt the owner's requests are recorded for, 0 for none. For a
 	// retest it is the one that found the bug: what that hunt made may be deleted.
 	Hunt func(Owner) int64
+	// Part may add headers to a request for a part of a page that is let through.
+	Part func(*http.Request)
 	// AuditPath is the owner's audit log file, "" for none.
 	AuditPath func(Owner) string
 	// Refused is called once per owner and host, and once more when a host refused

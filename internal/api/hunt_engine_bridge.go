@@ -154,6 +154,7 @@ func huntStatusReset() {
 }
 
 func apiHuntEngineStatus(c *gin.Context) {
+	notePublicOrigin(c)
 	c.JSON(http.StatusOK, huntEngineStatus())
 }
 
@@ -310,6 +311,9 @@ func StartHuntEngineBridge() {
 			var b huntBridge
 			for {
 				b.round(time.Now())
+				if err := tellHuntCallbacks(time.Now()); err != nil {
+					b.report("callbacks", err)
+				}
 				time.Sleep(huntTick)
 			}
 		}()

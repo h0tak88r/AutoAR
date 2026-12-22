@@ -475,6 +475,7 @@ func SetupAPI() *gin.Engine {
 	gin.DefaultWriter = utils.GetLogger().Out
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(serveHuntCallback) // before the access log
 	// Access log with the ?token= query value redacted so session JWTs passed via
 	// query string (EventSource/downloads) don't land in logs.
 	r.Use(gin.LoggerWithFormatter(func(p gin.LogFormatterParams) string {
@@ -968,6 +969,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.PATCH("/bxss/payloads/:id", apiUpdateBlindXSSPayload)
 		apiGroup.DELETE("/bxss/payloads/:id", apiDeleteBlindXSSPayload)
 		apiGroup.POST("/bxss/payloads/:id/toggle", apiToggleBlindXSSPayload)
+		apiGroup.GET("/bxss/callbacks", apiListHuntCallbacks)
 		apiGroup.GET("/bxss/reports", apiListBlindXSSReports)
 		apiGroup.GET("/bxss/reports/:id", apiGetBlindXSSReport)
 		apiGroup.DELETE("/bxss/reports/:id", apiDeleteBlindXSSReport)

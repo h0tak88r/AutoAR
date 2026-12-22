@@ -3024,5 +3024,6 @@
   "No model answers right now. The hunt goes on by itself: next try {time}.": "目前没有模型响应。狩猎会自动继续：下次尝试 {time}。",
   "The last planning round failed. The next one starts {time}.": "上一轮规划失败。下一轮开始时间：{time}。",
   "The hunt is starting. The first agents show up here in a moment.": "狩猎正在启动。首批 Agent 稍后会显示在这里。",
-  "Search hunt ID, name, or goal": "搜索狩猎 ID、名称或目标"
+  "Search hunt ID, name, or goal": "搜索狩猎 ID、名称或目标",
+  "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.": "关闭时，只要 AutoAR 有公网地址，任务就使用 AutoAR 自己的回调地址。收到的内容显示在 AutoAR 的 Blind XSS 页面。"
 }

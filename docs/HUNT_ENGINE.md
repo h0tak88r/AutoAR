@@ -186,6 +186,23 @@ The engine sets the guard up with firewall rules inside its own container, which
 Linux 5.2 or newer; the rules do not touch the host. If that fails, hunts are refused with the reason.
 `AUTOAR_HUNT_SCOPE_GUARD=off` in `.env` runs them unprotected.
 
+## Callback addresses for blind bugs
+
+Blind SSRF, XXE, a command without output, or a script that runs only in an admin's browser show by a request from the target.
+For each place it tests, a hunt gets an address of its own from AutoAR, such as `https://autoar.example.com/c/<id>`, and one
+for a script tag. There is nothing to install. If a DNSLog server is set in the engine's settings, hunts use that instead.
+
+- **AutoAR needs a public address.** Set `AUTOAR_PUBLIC_URL` in `.env`, or open the hunt pages once at that address as an
+  admin: AutoAR then remembers it. Without one, agents are told that callbacks are unavailable and go on with other checks.
+- An address belongs to its hunt or chat and stays open for 90 days, also after the hunt has ended. What arrives is on the
+  **Blind XSS** page under **From hunts**, with a link to the hunt. A hit the hunt has not read itself also sends a message
+  to the Scans & Hits channel: one per address, however many hits follow, and at most one per hunt and hour.
+- AutoAR keeps the time, the sender, method, path, a few headers and the start of the body. The script tells only the page it
+  ran on, without the query, and the browser: no cookies, storage or page content.
+- **Own test** marks what the hunt's own tools and browser opened; it proves nothing. A callback proves a finding only when it
+  came from outside, after the recorded request that carried the address, and for XSS only when the script ran.
+- DNS lookups alone are not seen, so a place that takes a host name but no URL cannot be tested this way.
+
 ## What comes back to AutoAR
 
 Every minute AutoAR copies from the engine: findings into Findings, what the workers tested into Coverage, and keys a
@@ -291,4 +308,5 @@ untouched ones follow the new version.
 | `password authentication failed` or `permission denied to create database` | Repeat step 1, or correct `AUTOAR_HUNT_DATABASE_URL` |
 | `agent isolation self-test failed` | The line names what an agent could reach. Often Postgres accepts connections without a password (`trust`): change it to `scram-sha-256` |
 | Hunts start, but nothing happens | No model answers: check the keys in **Settings ▸ AI Providers** |
+| `Callbacks are unavailable` in a hunt's activity | The rest of the line says why. Usually `AUTOAR_PUBLIC_URL` is missing, or holds a private address |
 | `abnormal exit (code=137)` under load | The engine ran out of memory: raise `AUTOAR_HUNT_MEMORY` or use fewer workers |

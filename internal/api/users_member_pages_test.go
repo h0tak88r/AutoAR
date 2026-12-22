@@ -71,6 +71,7 @@ func TestMemberReadsOpenedPages(t *testing.T) {
 		"/api/report-templates/export",
 		"/api/bxss/payloads",
 		"/api/bxss/reports",
+		"/api/bxss/callbacks",
 		"/api/triage",
 		"/api/triage/status",
 		"/api/ports",

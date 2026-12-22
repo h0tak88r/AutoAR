@@ -90,7 +90,7 @@ func newSlot(t *testing.T, record bool) (*slot, *world) {
 			_, _ = rw.Write(make([]byte, traffic.MaxPagePart+1<<20))
 			return
 		}
-		_, _ = io.WriteString(rw, "hello from the target")
+		_, _ = io.WriteString(rw, "hello from the target"+r.Header.Get("X-Mark"))
 	})
 	plain, secure := httptest.NewServer(h), httptest.NewTLSServer(h)
 	t.Cleanup(plain.Close)
