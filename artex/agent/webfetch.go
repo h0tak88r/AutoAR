@@ -45,6 +45,9 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
 	}
+	if caCert != "" { // proxy is the recording proxy, not a global one
+		proxy = egress.OwnerProxyURL(proxy, scope.TaskID, scope.ConversationID)
+	}
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect})
 	var wrapped actool.CoreTool = governedFetch{webFetch}

@@ -162,6 +162,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if err != nil {
 		return nil, 0, err
 	}
+	if err := intercept.IdentifyRequest(req); err != nil {
+		return nil, 0, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err

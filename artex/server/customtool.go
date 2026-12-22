@@ -812,6 +812,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if intercept.ApplyAssessmentUserAgent(req) {
 		client.CheckRedirect = assessmentRedirectCheck(client.CheckRedirect)
 	}
+	if err := intercept.IdentifyRequest(req); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	if sbPolicy != nil {
 		client.CheckRedirect = sandboxRedirectCheck(policyFn, client.CheckRedirect)
 	}

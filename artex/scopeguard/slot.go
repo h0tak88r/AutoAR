@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -420,7 +421,7 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 	}
 	var mu sync.Mutex
 	paid := ready != nil
-	gate := func(ctx context.Context, u *url.URL) (int, string) {
+	gate := func(ctx context.Context, u *url.URL, h http.Header) (int, string) {
 		if err := s.checkRequest(u); err != nil {
 			return http.StatusForbidden, err.Error()
 		}
@@ -432,6 +433,9 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 			if err := s.pace(ctx, u.Hostname()); err != nil {
 				return http.StatusTooManyRequests, err.Error()
 			}
+		}
+		if err := intercept.Identify(ctx, s.taskID(), s.owner.ConversationID, h); err != nil {
+			return http.StatusTooManyRequests, err.Error()
 		}
 		return 0, ""
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/intercept"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -40,6 +41,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if egress.IsPaceMarker(auth) {
 		s.paced.Store(id, struct{}{})
 	}
+	if owner := egress.OwnerOf(auth); owner != "" {
+		s.owners.Store(id, owner)
+	}
 	if s.t != nil && s.t.chainedConn(f.ConnContext.ClientConn) {
 		// Bash in a sandbox worker reaches the recording proxy through its
 		// task's egress proxy: paced as local Bash with the marker is.
@@ -68,6 +72,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 			return
 		}
 	}
+	if owner, ok := s.owners.Load(id); ok && !identifyRequest(f, owner.(string)) {
+		return
+	}
 	if _, marked := s.paced.Load(id); marked {
 		pace(f)
 	}
@@ -79,10 +86,29 @@ func guardRequest(f *mproxy.Flow, gate RequestGate) {
 	if raw := f.Request.Raw(); raw != nil {
 		ctx = raw.Context()
 	}
-	if status, text := gate(ctx, f.Request.URL); status != 0 {
-		f.Response = &mproxy.Response{StatusCode: status, Body: []byte(text + "\n"),
-			Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
+	if status, text := gate(ctx, f.Request.URL, f.Request.Header); status != 0 {
+		refuseRequest(f, status, text)
 	}
+}
+
+func refuseRequest(f *mproxy.Flow, status int, text string) {
+	f.Response = &mproxy.Response{StatusCode: status, Body: []byte(text + "\n"),
+		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
+}
+
+// identifyRequest puts on a request of WebFetch what its hunt's program demands
+// (egress.OwnerProxyURL names the hunt). It reports whether the request may go out.
+func identifyRequest(f *mproxy.Flow, owner string) bool {
+	ctx := context.Background()
+	if raw := f.Request.Raw(); raw != nil {
+		ctx = raw.Context()
+	}
+	task, conversation := egress.ParseOwner(owner)
+	if err := intercept.Identify(ctx, task, conversation, f.Request.Header); err != nil {
+		refuseRequest(f, http.StatusTooManyRequests, err.Error())
+		return false
+	}
+	return true
 }
 
 // otherUpstream reports whether a plain-HTTP request names another host:port
@@ -121,6 +147,7 @@ func (s *sink) ClientConnected(c *mproxy.ClientConn) {
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
 	if c != nil {
 		s.paced.Delete(c.Id)
+		s.owners.Delete(c.Id)
 		if s.t != nil {
 			s.t.connClosed(c)
 		}

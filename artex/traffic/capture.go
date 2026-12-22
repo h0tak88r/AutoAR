@@ -323,8 +323,9 @@ func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, dial PinDial)
 }
 
 // RequestGate decides on one request: status 0 sends it, any other status is
-// the answer the client gets instead, with text as its body.
-type RequestGate = func(ctx context.Context, u *url.URL) (status int, text string)
+// the answer the client gets instead, with text as its body. h are the request's
+// headers; the gate may change them.
+type RequestGate = func(ctx context.Context, u *url.URL, h http.Header) (status int, text string)
 
 // PinTask is PinUpstream for a connection the scope guard opened for a process
 // of an agent: its exchanges are recorded for taskID, and gate decides on every

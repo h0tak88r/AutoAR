@@ -1,7 +1,11 @@
 package api
 
 import (
+	"fmt"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -57,5 +61,151 @@ func TestHuntExcludedPageKeepsItsHost(t *testing.T) {
 	// Who asks by host only gets the careful answer, as before.
 	if got := triageScopeFor("www.pages.example"); got.Status != "out" {
 		t.Errorf("scope_check = %+v", got)
+	}
+}
+
+// What the policy demands of every request goes to the engine, filled with the
+// hunter's own name on the platform. Without that name no hunt starts.
+func TestHuntCarriesWhatThePolicyDemands(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	if res, err := importPrograms([]importProgramInput{{Name: "Ident", Handle: "ident", Platform: "HackerOne", Policy: huntTestPolicy, Scope: []importScopeInput{
+		{Asset: "https://www.ident.example/", Type: "URL"}, {Asset: "*.api.ident.example", Type: "WILDCARD"}, {Asset: "192.0.2.0/28", Type: "CIDR"},
+		{Asset: "com.ident.shop", Type: "GOOGLE_PLAY_APP_ID"}, {Asset: "https://git.example.com/ident/tools", Type: "SOURCE_CODE"}, {Asset: "Ident Desktop for macOS", Type: "OTHER"}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatal(res, err)
+	}
+	start := func(instructions string) (int, string) {
+		t.Helper()
+		code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "ident", "instructions": instructions})
+		return code, raw
+	}
+	notes := func() string {
+		t.Helper()
+		_, out, _ := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/ident", nil)
+		return fmt.Sprint(out["policy_notes"])
+	}
+	if code, raw := start(""); code != 409 || len(e.created) != 0 || !strings.Contains(raw, "X-Bug-Bounty") || !strings.Contains(raw, "instructions") {
+		t.Fatalf("without a name: %d %s, %d hunts", code, raw, len(e.created))
+	}
+	if n := notes(); !strings.Contains(n, "AutoAR does not know what to fill in") {
+		t.Errorf("notes = %s", n)
+	}
+	identity := func() string { return fmt.Sprint(e.created[len(e.created)-1]["identity"]) }
+	if code, raw := start("Look at orders first.\nX-Bug-Bounty: hunter-9"); code != 201 {
+		t.Fatalf("with the finished line: %d %s", code, raw)
+	}
+	if got := identity(); got != "map[headers:[map[name:X-Bug-Bounty value:hunter-9]] per_second:3 user_agent:acme-bounty/1.0]" {
+		t.Errorf("identity = %s", got)
+	}
+
+	if _, err := db.UpsertBBPAccount(db.BBPAccount{Platform: "h1", Label: "main", Username: "hunter-7", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if code, raw := start(""); code != 201 || !strings.Contains(identity(), "value:hunter-7") {
+		t.Fatalf("with an account: %d %s, %s", code, raw, identity())
+	}
+	if n := notes(); !strings.Contains(n, "X-Bug-Bounty: hunter-7") || strings.Contains(n, "does not know") {
+		t.Errorf("notes = %s", n)
+	}
+	task := e.created[len(e.created)-1]
+	rules := fmt.Sprint(huntSent(task, "constraints"))
+	for _, want := range []string{"done for you", "X-Bug-Bounty: hunter-7; a User-Agent that ends in acme-bounty/1.0; at most 3 requests a second in all", "Clickjacking on pages with no sensitive actions"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("rules lack %q: %s", want, rules)
+		}
+	}
+	// What no request can reach is no target.
+	goal, list := task["goal"].(string), fmt.Sprint(huntSent(task, "constraints")[0]["text"])
+	test, rest, ok := strings.Cut(goal, "\nThe program also lists these, which this hunt cannot test: ")
+	for _, a := range []string{"com.ident.shop", "git.example.com", "Ident Desktop"} {
+		if !ok || strings.Contains(test, a) || !strings.Contains(rest, a) || strings.Contains(list, a) || strings.Contains(task["description"].(string), a) {
+			t.Errorf("%s: goal %q, targets %q", a, goal, list)
+		}
+	}
+	for _, a := range []string{"https://www.ident.example/", "*.api.ident.example", "192.0.2.0/28"} {
+		if !strings.Contains(test, a) || !strings.Contains(list, a) {
+			t.Errorf("%s is missing: goal %q, targets %q", a, goal, list)
+		}
+	}
+	// A program without such demands sends nothing of the kind.
+	if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"}); code != 201 || e.created[len(e.created)-1]["identity"] != nil {
+		t.Errorf("acme: %d %s", code, raw)
+	}
+	if _, out, _ := huntReq(t, "member", "GET", "/api/hunt/engine/programs/manual/beta", nil); !strings.Contains(fmt.Sprint(out["policy_notes"]), "no policy text") {
+		t.Errorf("a program without a policy: %v", out["policy_notes"])
+	}
+}
+
+// The hosts a program names come first, and a wildcard's parked page fills no list.
+func TestHuntKnownHostsThatMatter(t *testing.T) {
+	huntTestDB(t)
+	if _, err := db.InsertOrGetDomain("acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	titles := map[string]string{"app.acme.example": "Acme Console", "login.acme.example": "Sign in"}
+	for i := range 60 {
+		titles[fmt.Sprintf("auth-%02d.acme.example", i)] = "Domain parked"
+	}
+	for i := range 5 {
+		titles[fmt.Sprintf("status%d.acme.example", i)] = "Status"
+	}
+	for host := range titles {
+		if err := db.InsertSubdomain("acme.example", host, true, "", "https://"+host, 0, 200); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting, err := db.FingerprintBacklog(1000)
+	if err != nil || len(waiting) != len(titles) {
+		t.Fatal(len(waiting), err)
+	}
+	var seen []db.FingerprintResult
+	for _, h := range waiting {
+		seen = append(seen, db.FingerprintResult{ID: h.ID, Title: titles[h.Subdomain]})
+	}
+	if err := db.SaveFingerprints(seen); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := importPrograms([]importProgramInput{{Name: "Acme", Handle: "acme", Platform: "HackerOne", Scope: []importScopeInput{
+		{Asset: "*.acme.example", Type: "WILDCARD"}, {Asset: "login.acme.example", Type: "URL"}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatal(res, err)
+	}
+	p, err := loadHuntProgram("h1", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := p.known(p.allowed()).Hosts
+	parked := 0
+	for _, h := range hosts {
+		if strings.HasPrefix(h, "auth-") {
+			parked++
+		}
+	}
+	all := strings.Join(hosts, "\n")
+	if parked != 2 || !strings.Contains(all, `one of 60 hosts with the same page, "Domain parked"`) || !strings.HasPrefix(all, "login.acme.example 200") ||
+		!strings.Contains(all, "app.acme.example 200") || !strings.Contains(all, "status4.acme.example") {
+		t.Errorf("hosts:\n%s", all)
+	}
+}
+
+type ywhAnswer string
+
+func (a ywhAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(a))), Request: r}, nil
+}
+
+// The rules of a YesWeHack program come with its scope, and a hunt gets them.
+func TestHuntReadsTheRulesOfYesWeHack(t *testing.T) {
+	huntTestDB(t)
+	body := `{"scopes":[{"scope":"https://www.pages.example","scope_type":"web-application"}],"user_agent":"-BugBounty-pages-31337","rules":"## Rules\n\nDo not test the contact form."}`
+	fetchYWHProgramScope(&http.Client{Transport: ywhAnswer(body)}, "t", "pages")
+	if err := db.ReplaceProgramScopeFor("ywh", "pages", []db.ProgramScopeAsset{{Platform: "ywh", Handle: "pages", Asset: "https://www.pages.example", AssetType: "web-application", InScope: true}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadHuntProgram("ywh", "pages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, missing := p.identity(""); id.UserAgent != "-BugBounty-pages-31337" || len(missing) > 0 || !strings.Contains(strings.Join(p.Notes, "\n"), "Do not test the contact form.") {
+		t.Errorf("identity %+v, missing %q, notes %q", id, missing, p.Notes)
 	}
 }

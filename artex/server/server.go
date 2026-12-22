@@ -58,6 +58,8 @@ type Server struct {
 	engine        *Engine
 	ctx           context.Context
 
+	identities requestIdentities // what the requests of each hunt carry (request_identity.go)
+
 	pendingResume sync.Map       // ids of tasks waiting for their start after a restart (autoar_resume.go)
 	resumeWG      sync.WaitGroup // the goroutine that starts them
 
@@ -2074,6 +2076,8 @@ type createTaskReq struct {
 	StartedByRole string `json:"started_by_role,omitempty"`
 	// Workers is how many workers the task may have at once; 0 = the global setting.
 	Workers int `json:"workers,omitempty"`
+	// Identity is what every request of the task carries (request_identity.go).
+	Identity *intercept.Identity `json:"identity,omitempty"`
 }
 
 // maxTaskWorkers bounds createTaskReq.Workers.
@@ -2097,6 +2101,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	by, err := starterFor(r, req.StartedBy, req.StartedByRole)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	identity, err := identityForStore(req.Identity)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -2165,7 +2174,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-		StartedBy: by.User, StartedByRole: by.Role, Workers: req.Workers,
+		StartedBy: by.User, StartedByRole: by.Role, Workers: req.Workers, Identity: identity,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

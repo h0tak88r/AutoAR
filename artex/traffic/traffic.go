@@ -743,6 +743,7 @@ type sink struct {
 	mproxy.BaseAddon
 	t       *Traffic
 	paced   sync.Map // ClientConn.Id of a marked connection -> struct{}
+	owners  sync.Map // ClientConn.Id of a WebFetch connection -> its hunt or chat (egress.OwnerOf)
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 }

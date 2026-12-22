@@ -23,6 +23,7 @@ const (
 	huntKnownHostsMax     = 30
 	huntKnownEndpointsMax = 40
 	huntKnownRootsMax     = 10
+	huntAlikeHosts        = 8 // so many live hosts with one page title are one page
 	// A clean result this old says little about today's application.
 	huntKnownCoverageAge = 120 * 24 * time.Hour
 	// Checking every host of a big program against a long scope takes many
@@ -107,20 +108,51 @@ func (p *huntProgram) known(targets []string) huntKnown {
 			}
 		}
 	}
+	named := map[string]bool{}
+	for _, a := range p.In {
+		if h, _, wild, mid := huntAssetHost(a.Asset); h != "" && !wild && !mid {
+			named[h] = true
+		}
+	}
 	until := time.Now().Add(huntKnownHostsTime)
 	for _, root := range roots {
 		subs, err := db.ListLiveSubdomains(root)
 		note("hosts", err)
-		// Answers with a page first: a wall of 403 and 404 hosts is the least use.
-		slices.SortStableFunc(subs, func(a, b db.SubdomainStatus) int { return huntHostRank(a) - huntHostRank(b) })
+		titles, err := db.LiveHostTitles(root)
+		note("page titles", err)
+		alike := map[string]int{}
+		for _, s := range subs {
+			alike[titles[s.Subdomain]]++
+		}
+		// First the hosts the program names itself, then answers with a page: a wall of
+		// 403 and 404 hosts is the least use.
+		rank := func(s db.SubdomainStatus) int {
+			if named[strings.ToLower(s.Subdomain)] {
+				return -1
+			}
+			return huntHostRank(s)
+		}
+		slices.SortStableFunc(subs, func(a, b db.SubdomainStatus) int { return rank(a) - rank(b) })
+		shown := map[string]int{}
 		for _, s := range subs {
 			if len(k.Hosts) >= huntKnownHostsMax || time.Now().After(until) {
 				break
+			}
+			// A wildcard name shows one page under every name: two of them are enough.
+			title := titles[s.Subdomain]
+			same := title != "" && alike[title] >= huntAlikeHosts && rank(s) >= 0
+			if same && shown[title] >= 2 {
+				continue
 			}
 			if p.verdict(s.Subdomain) != "in" || !huntTargetsCover(targets, s.Subdomain) {
 				continue
 			}
 			line := s.Subdomain
+			if same {
+				if shown[title]++; shown[title] == 2 {
+					line += fmt.Sprintf(" (one of %d hosts with the same page, \"%s\")", alike[title], huntKnownText(title, 60))
+				}
+			}
 			if st := max(s.HTTPSStatus, s.HTTPStatus); st > 0 {
 				line += fmt.Sprintf(" %d", st)
 			}

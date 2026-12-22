@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -88,6 +87,9 @@ type huntProgram struct {
 	In       []db.ProgramScopeAsset
 	Out      []db.ProgramScopeAsset
 	Notes    []string
+
+	policy    string // the policy's text
+	userAgent string // the platform's own field for it
 }
 
 var errHuntNoProgram = errors.New("program not found")
@@ -197,7 +199,7 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		return nil, errHuntNoProgram
 	}
 	p.Name = firstNonEmptyStr(p.Name, id.Handle)
-	p.Notes = huntPolicyNotes(id)
+	p.readPolicy()
 	return p, nil
 }
 
@@ -271,50 +273,38 @@ func searchHuntPrograms(q string, limit int) []map[string]any {
 	return out
 }
 
-// huntPolicyLine picks the policy lines that tell a tester what to do or not to do.
-var huntPolicyLine = regexp.MustCompile(`(?i)\b(must|must not|do not|don't|never|not allowed|not permitted|prohibited|forbidden|only|rate.?limit|requests? per|automated|scanners?|user.?agent|header|test accounts?|denial|brute|social engineering|out of scope|excluded|exclusions?|ineligible)\b`)
-
-const (
-	huntNotesMax    = 40
-	huntNoteLenMax  = 300
-	huntListTextMax = 3000
-)
-
-// huntPolicyNotes are the program's own rules, shortened to what matters while testing.
-func huntPolicyNotes(id huntProgramID) []string {
-	notes := []string{}
-	add := func(s string) {
+// readPolicy reads the program's own rules: what the platform publishes in fields,
+// and the text of its policy.
+func (p *huntProgram) readPolicy() {
+	p.Notes = []string{}
+	add := func(s string, max int) {
 		s = strings.Join(strings.Fields(strings.Trim(strings.TrimSpace(s), "*-•#>| ")), " ")
-		if len(s) >= 8 && len(notes) < huntNotesMax {
-			notes = appendUniqueStr(notes, clipRunes(s, huntNoteLenMax))
+		if len(s) >= 8 && len(p.Notes) < huntNotesMax {
+			p.Notes = appendUniqueStr(p.Notes, clipRunes(s, max))
 		}
 	}
-	for _, plat := range id.platforms {
-		if m, ok, err := db.GetProgramMetrics(plat, id.Handle); err == nil && ok {
-			if m.UserAgent != "" {
-				add("Add this to the User-Agent header: " + m.UserAgent)
-			}
+	for _, plat := range p.id.platforms {
+		if m, ok, err := db.GetProgramMetrics(plat, p.id.Handle); err == nil && ok {
+			p.userAgent = firstNonEmptyStr(p.userAgent, strings.TrimSpace(m.UserAgent))
 			if m.VPNRequired != nil && *m.VPNRequired {
-				add("The program requires its VPN for testing")
+				add("The program requires its VPN for testing", huntNoteLenMax)
 			}
 			if m.AccountAccess != "" {
-				add("Accounts: " + m.AccountAccess)
+				add("Accounts: "+m.AccountAccess, huntNoteLenMax)
 			}
-			for _, n := range m.NonQualifying {
-				add("Not accepted: " + n)
-			}
-		}
-	}
-	for _, plat := range id.platforms {
-		if pol, ok, err := db.GetProgramPolicy(plat, id.Handle); err == nil && ok {
-			for _, line := range strings.Split(pol.Policy, "\n") {
-				if huntPolicyLine.MatchString(line) {
-					add(line)
-				}
+			if len(m.NonQualifying) > 0 {
+				add("Not accepted: "+strings.Join(m.NonQualifying, "; "), huntListLenMax)
 			}
 		}
 	}
-	return notes
+	for _, plat := range p.id.platforms {
+		if pol, ok, err := db.GetProgramPolicy(plat, p.id.Handle); err == nil && ok {
+			p.policy += pol.Policy + "\n"
+			for _, rule := range huntPolicyRules(pol.Policy) {
+				add(rule, huntListLenMax+huntNoteLenMax)
+			}
+		}
+	}
 }
 
 func clipRunes(s string, n int) string {
@@ -442,6 +432,30 @@ func (p *huntProgram) allowed() []string {
 		}
 	}
 	return out
+}
+
+// reachable splits entries of the scope into what a hunt can send a request to and
+// the rest: apps, repositories, programs to install, free text. A list with nothing
+// to reach stays as it is.
+func (p *huntProgram) reachable(entries []string) (reach, rest []string) {
+	kind := map[string]db.ProgramScopeAsset{}
+	for _, a := range p.In {
+		kind[strings.TrimSpace(a.Asset)] = a
+	}
+	for _, e := range entries {
+		a, listed := kind[e]
+		host, _, _, _ := huntAssetHost(e)
+		_, _, isRange := huntAssetRange(e)
+		if isRange || host != "" && (!listed || huntAssetIsWeb(a)) {
+			reach = append(reach, e)
+		} else {
+			rest = append(rest, e)
+		}
+	}
+	if len(reach) == 0 {
+		return entries, nil
+	}
+	return reach, rest
 }
 
 var huntCoveringAssets = db.ProgramScopeAssetsCoveringHost // tests count the calls
