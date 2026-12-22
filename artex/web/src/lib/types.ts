@@ -886,9 +886,16 @@ export interface WorkingAgent {
   since: string;
 }
 
+// What a worker asked a person; it stands still until the answer.
+export interface WorkerQuestion {
+  key: string; // session key of the Sessions tab
+  text: string;
+}
+
 export interface WorkingAgents {
   agents: WorkingAgent[];
   status: TaskStatus;
+  questions?: WorkerQuestion[];
 }
 
 export interface SessionTokenUsage {

@@ -29,6 +29,12 @@ type workingAgent struct {
 	Since    time.Time `json:"since"`             // when that began
 }
 
+// workerQuestion is what a worker asked a person. It waits for the answer.
+type workerQuestion struct {
+	Key  string `json:"key"` // session key of the Sessions tab
+	Text string `json:"text"`
+}
+
 // liveLull is how long an agent without an intent still counts as at work after
 // its last model call or step: a round's calls are only moments apart.
 const liveLull = 20 * time.Second
@@ -171,7 +177,17 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		out = append(out, a)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return agentBefore(out[i], out[j]) })
-	writeJSON(w, 200, map[string]any{"agents": out, "status": status})
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	open, err := openQuestions(r.Context(), s.m.PG(), taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	questions := []workerQuestion{}
+	for _, q := range open {
+		questions = append(questions, workerQuestion{Key: "intent:" + strconv.FormatInt(q.IntentID, 10), Text: hide(q.Question)})
+	}
+	writeJSON(w, 200, map[string]any{"agents": out, "status": status, "questions": questions})
 }
 
 // agentBefore orders the agents by role, and those of one role by the number in their key.

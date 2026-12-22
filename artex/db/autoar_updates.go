@@ -69,16 +69,16 @@ type OperatorQuestion struct {
 	At       time.Time `json:"at"`
 }
 
-// OperatorQuestions lists the open questions of the tasks that are not finished.
-// prefix is what the text of such a question starts with.
-func (d *DB) OperatorQuestions(ctx context.Context, prefix string) ([]OperatorQuestion, error) {
+// OperatorQuestions lists the open questions of the tasks that are not finished,
+// or of one of them. prefix is what the text of such a question starts with.
+func (d *DB) OperatorQuestions(ctx context.Context, prefix string, taskID int64) ([]OperatorQuestion, error) {
 	rows, err := d.QueryContext(ctx, `
 SELECT q.id, t.id, t.name, n.id, q.summary, q.created_at
 FROM exploration_nodes n
 JOIN tasks t ON t.exploration_id=n.exploration_id AND t.deleted_at IS NULL AND t.status NOT IN ('done','failed')
 JOIN LATERAL (SELECT a.id, a.summary, a.created_at FROM activity a
   WHERE a.exploration_id=n.exploration_id AND a.node_id=n.id AND starts_with(a.summary, $1) ORDER BY a.id DESC LIMIT 1) q ON true
-WHERE n.kind='intent' AND n.state='paused' ORDER BY q.id LIMIT 200`, prefix)
+WHERE n.kind='intent' AND n.state='paused' AND ($2::bigint=0 OR t.id=$2) ORDER BY q.id LIMIT 200`, prefix, taskID)
 	if err != nil {
 		return nil, err
 	}

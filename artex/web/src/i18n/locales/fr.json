@@ -3014,5 +3014,9 @@
   "Waiting for your approval": "En attente de votre approbation",
   "Report writer": "Rédacteur du rapport",
   "Writing the report of a finding": "Rédige le rapport d'une vulnérabilité",
-  "Testing a finding again": "Teste à nouveau une vulnérabilité"
+  "Testing a finding again": "Teste à nouveau une vulnérabilité",
+  "A worker waits for your answer:": "Un worker attend votre réponse :",
+  "Answer": "Répondre",
+  "Workers must be a whole number from 1 to {max}, or empty": "Le nombre de workers doit être un entier de 1 à {max}, ou vide",
+  "The time limit must be whole minutes, at most {max}, or empty": "La limite de temps doit être en minutes entières, {max} au plus, ou vide"
 }

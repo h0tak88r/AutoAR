@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,7 +146,7 @@ func TestHuntWaitingIsAnnouncedOnce(t *testing.T) {
 	old := huntNotifyChannel
 	huntNotifyChannel = func(m string) { sent = append(sent, m) }
 	t.Cleanup(func() { huntNotifyChannel = old })
-	e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "question": "Enter the SMS code"}}
+	e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "intent_id": 9, "question": "Enter the SMS code"}}
 	huntUpdates(t)
 	huntUpdates(t)
 	if len(sent) != 2 || !strings.Contains(sent[0], "Hunt Acme: Enter the SMS code") || !strings.Contains(sent[1], "2 new, 2 open") {
@@ -159,6 +160,11 @@ func TestHuntWaitingIsAnnouncedOnce(t *testing.T) {
 		if !strings.HasPrefix(n.Link, "/hunts/") {
 			t.Errorf("link %s", n.Link)
 		}
+	}
+	if !slices.ContainsFunc(list, func(n db.Notification) bool {
+		return n.Link == "/hunts/function/tasks/detail/?id=7&tab=sessions&session=intent:9"
+	}) {
+		t.Errorf("no link to the session with the question: %+v", list)
 	}
 	e.questions = []map[string]any{{"id": "7-2", "task_id": 7, "task": "Hunt Acme", "question": "Solve the CAPTCHA"}}
 	huntUpdates(t)

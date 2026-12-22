@@ -3014,5 +3014,9 @@
   "Waiting for your approval": "等待您的核准",
   "Report writer": "報告撰寫者",
   "Writing the report of a finding": "正在撰寫漏洞報告",
-  "Testing a finding again": "正在複測漏洞"
+  "Testing a finding again": "正在複測漏洞",
+  "A worker waits for your answer:": "有 worker 正在等待你的回答：",
+  "Answer": "回答",
+  "Workers must be a whole number from 1 to {max}, or empty": "Worker 數必須是 1 到 {max} 的整數，或留空",
+  "The time limit must be whole minutes, at most {max}, or empty": "時間限制必須是整數分鐘，最多 {max}，或留空"
 }

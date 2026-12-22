@@ -3014,5 +3014,9 @@
   "Waiting for your approval": "Đang chờ bạn phê duyệt",
   "Report writer": "Người viết báo cáo",
   "Writing the report of a finding": "Đang viết báo cáo cho một phát hiện",
-  "Testing a finding again": "Đang kiểm tra lại một phát hiện"
+  "Testing a finding again": "Đang kiểm tra lại một phát hiện",
+  "A worker waits for your answer:": "Một worker đang chờ câu trả lời của bạn:",
+  "Answer": "Trả lời",
+  "Workers must be a whole number from 1 to {max}, or empty": "Số worker phải là số nguyên từ 1 đến {max}, hoặc để trống",
+  "The time limit must be whole minutes, at most {max}, or empty": "Giới hạn thời gian phải là số phút nguyên, tối đa {max}, hoặc để trống"
 }
