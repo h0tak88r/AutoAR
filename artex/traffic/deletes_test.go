@@ -69,6 +69,8 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 	app := &deletingApp{}
 	srv := httptest.NewServer(app)
 	defer srv.Close()
+	secure := httptest.NewTLSServer(app)
+	defer secure.Close()
 	tr, _, proxyURL := startProxy(t)
 	var refused []string
 	var mu sync.Mutex
@@ -88,7 +90,10 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, func(ctx context.Context, network, _ string, open DialFunc) (net.Conn, error) {
+			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
+				if strings.HasSuffix(to, ":443") {
+					return open(ctx, network, strings.TrimPrefix(secure.URL, "https://"))
+				}
 				return open(ctx, network, strings.TrimPrefix(srv.URL, "http://"))
 			}, func(context.Context, *url.URL) (int, string) { return 0, "" })
 			if err != nil {
@@ -230,6 +235,18 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		name := c.method + " " + c.path + " " + c.body[:min(len(c.body), 90)] + fmt.Sprint(c.header)
 		if sent != c.pass || (status == http.StatusForbidden) == c.pass {
 			t.Errorf("%s: passed=%v (%d), want %v: %s", name, sent, status, c.pass, strings.TrimSpace(text))
+		}
+	}
+	// Inside TLS as well.
+	for id, want := range map[string]int{"66": http.StatusOK, "67": http.StatusForbidden} {
+		req, _ := http.NewRequest("DELETE", "https://app.example/notes/"+id, nil)
+		resp, err := hunt.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("DELETE /notes/%s over TLS: %d, want %d", id, resp.StatusCode, want)
 		}
 	}
 	// What one hunt made is nothing to another one, and a chat deletes nothing.

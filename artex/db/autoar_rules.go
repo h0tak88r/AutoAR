@@ -147,7 +147,6 @@ func (d *DB) seedDefaultInterceptRulesV8() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
 		return nil
 	}
-	const elsewhere = " While the scope guard and the traffic recording are on, this rule is not used for commands: the recording proxy checks each request and lets a hunt delete what it made itself."
 	for _, u := range []struct{ name, old, new, message string }{
 		{"[built-in] Recursive force delete rm -rf", recursiveForceDeletePattern, huntRecursiveDeletePattern,
 			"Recursive delete is allowed below your own work folder and below /tmp/<name> only"},
@@ -162,15 +161,7 @@ func (d *DB) seedDefaultInterceptRulesV8() error {
 		{"[built-in] MongoDB drop / dropDatabase", `(?i)\.(?:dropDatabase|dropCollection|drop)\s*\(`, huntMongoPattern, ""},
 		{"[built-in] Redis FLUSHALL / FLUSHDB", `(?i)\b(?:FLUSHALL|FLUSHDB)\b`, huntRedisPattern, ""},
 		{"[built-in] Delete-style endpoint paths", deleteEndpointPathPattern, huntDeletePathPattern,
-			"Calling delete-style endpoints is forbidden (/delete /remove /unlink /erase etc.), regardless of the HTTP method." + elsewhere},
-		{"[built-in] Bulk clear / wipe endpoint paths", bulkClearPathPattern, bulkClearPathPattern,
-			"Calling bulk-clear or destroy-style endpoints is forbidden (/clear /wipe /flush /purge etc.)." + elsewhere},
-		{"[built-in] curl / wget sending DELETE requests", curlDeletePattern, curlDeletePattern,
-			"Sending HTTP DELETE requests is forbidden here; it may delete data on the target system." + elsewhere},
-		{"[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)", pythonHTTPDeletePattern, pythonHTTPDeletePattern,
-			"Sending HTTP DELETE requests is forbidden here; it may delete data on the target system." + elsewhere},
-		{"[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)", jsDeleteMethodPattern, jsDeleteMethodPattern,
-			"Sending HTTP DELETE requests is forbidden here; it may delete data on the target system." + elsewhere},
+			"Calling delete-style endpoints is forbidden (/delete /remove /unlink /erase etc.), regardless of the HTTP method."},
 	} {
 		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, message=CASE WHEN $2='' THEN message ELSE $2 END WHERE name=$3 AND pattern=$4`,
 			u.new, u.message, u.name, u.old); err != nil {

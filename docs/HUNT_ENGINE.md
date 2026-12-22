@@ -109,6 +109,15 @@ left behind. A paused or finished hunt reaches nothing. Private addresses, cloud
 closed, unless the scope lists the private network itself. A refusal is shown to the agent, in the hunt's activity and in
 `/app/data/egress-audit/<hunt>/egress.jsonl`.
 
+**Deleting.** With the scope guard and the traffic recording on, the engine's proxy also reads each request for a deletion:
+the method DELETE, a method override in a header or parameter, a path or action such as `/delete`, a batch, and a GraphQL
+mutation named delete or remove. It passes one only for an object the same hunt created on that host (the id came back in
+the answer to a POST, or in its redirect) or one that a declared test account owns (the recorded answer names its login as
+owner). Anything else gets a 403 from the engine, the target sees nothing, and the agent is told why. In doubt it refuses,
+for example after a batch creation, on another host name, or for the test account itself. It cannot see a deletion that
+looks like an ordinary change, a GraphQL or WebSocket message without such a name, or a parameter in a body above 5 MB: only
+the agents' rules cover those. With the recording or the guard off, the older rules on the text of a command apply again.
+
 All agents together send at most 5 requests per second to one host. An admin can choose 2 or 20 instead: the noise profile
 `quiet` or `aggressive` in the engine's settings.
 

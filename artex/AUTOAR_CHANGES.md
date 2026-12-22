@@ -63,4 +63,11 @@ upstream v0.7.2.
   checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
   tools and asset probes. A chat reaches only hosts approved in it. The shared browser is not used. No hunt starts without
   the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too.
+- **Text checks behind the guard:** a Bash or shell call is no longer read for target hosts, since the guard decides on the
+  connection (`intercept/watched.go`). A refused host that an allow rule covers becomes an approval request nobody waits
+  for (`server/scope_asks.go`). A call that waits for a person gives back its mutation leases first.
+- **Deletions:** the recording proxy decides on each request that deletes (`traffic/deletes.go`); a hunt deletes what it made
+  itself. The built-in rules on DELETE and delete-style paths stay in the database and apply when the guard or the recording
+  is off, and to tools other than commands.
+- **Built-in rules:** seed v8 replaces the patterns of ten deny rules that matched words, and adds two (`db/autoar_rules.go`).
 - **Updates:** the check for new ARTEX releases is always off.
