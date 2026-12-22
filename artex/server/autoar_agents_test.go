@@ -199,3 +199,18 @@ func TestJudgeCallsBelongToTheirTask(t *testing.T) {
 		t.Fatalf("live calls = %+v", live)
 	}
 }
+
+func TestWorkingAgentsOrder(t *testing.T) {
+	want := []workingAgent{
+		{Role: "mainagent", Key: "main:0"}, {Role: "planner", Key: "plan"},
+		{Role: "worker", Key: "intent:9"}, {Role: "worker", Key: "intent:10"}, {Role: "worker", Key: "intent:11"},
+		{Role: "judge", Key: "judge"},
+	}
+	for i := range want {
+		for j := range want {
+			if agentBefore(want[i], want[j]) != (i < j) {
+				t.Errorf("%s before %s = %v", want[i].Key, want[j].Key, i >= j)
+			}
+		}
+	}
+}

@@ -150,11 +150,19 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		step(&a, last)
 		out = append(out, a)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, rj := agentRank(out[i].Role), agentRank(out[j].Role)
-		return ri < rj || ri == rj && out[i].Key < out[j].Key
-	})
+	sort.SliceStable(out, func(i, j int) bool { return agentBefore(out[i], out[j]) })
 	writeJSON(w, 200, map[string]any{"agents": out, "status": s.resolvedTaskStatus(t)})
+}
+
+// agentBefore orders the agents by role, and those of one role by the number in their key.
+func agentBefore(a, b workingAgent) bool {
+	if ra, rb := agentRank(a.Role), agentRank(b.Role); ra != rb {
+		return ra < rb
+	}
+	if len(a.Key) != len(b.Key) {
+		return len(a.Key) < len(b.Key)
+	}
+	return a.Key < b.Key
 }
 
 func agentRank(role string) int {
