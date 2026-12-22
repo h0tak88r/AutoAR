@@ -80,6 +80,12 @@ func newSlot(t *testing.T, record bool) (*slot, *world) {
 		w.seen = append(w.seen, r.Host+r.URL.Path)
 		w.secrets += r.Header.Get("Cookie") + r.Header.Get("Authorization")
 		w.mu.Unlock()
+		if r.Method == http.MethodPost && r.URL.Path == "/notes" {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(rw, `{"id":5}`)
+			return
+		}
 		if r.URL.Path == "/big" {
 			_, _ = rw.Write(make([]byte, traffic.MaxPagePart+1<<20))
 			return
@@ -455,5 +461,44 @@ func TestOwnerGetsOneSlot(t *testing.T) {
 	}
 	if _, err := g.GID(Owner{}); err == nil {
 		t.Error("a run without an owner got a slot")
+	}
+}
+
+// A retest works with the records of the hunt that found the bug: it may delete what
+// that hunt made, and its own requests count as the hunt's. Any other chat has none.
+func TestRetestDeletesWhatItsHuntMade(t *testing.T) {
+	hunt, w := newSlot(t, true)
+	hunt.g.hooks.Hunt = func(o Owner) int64 {
+		return map[Owner]int64{{TaskID: 7}: 7, {ConversationID: 9}: 7}[o]
+	}
+	chat := func(id int64) *slot {
+		t.Helper()
+		s, err := hunt.g.listen(Owner{ConversationID: id}, int(netip.MustParseAddrPort(freePort(t)).Port()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	retest, other := chat(9), chat(10)
+	send := func(s *slot, method, path string) string {
+		c := connect(t, s, "203.0.113.10:80")
+		defer c.Close()
+		_, _ = io.WriteString(c, method+" "+path+" HTTP/1.1\r\nHost: shop.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return response(c)
+	}
+	if got := send(hunt, "POST", "/notes"); !strings.Contains(got, `{"id":5}`) {
+		t.Fatalf("create: %q", got)
+	}
+	if got := send(other, "DELETE", "/notes/5"); !strings.Contains(got, "REFUSED by the hunt engine") {
+		t.Errorf("another chat deleted it: %q", got)
+	}
+	if got := send(retest, "DELETE", "/notes/6"); !strings.Contains(got, "REFUSED by the hunt engine") {
+		t.Errorf("the retest deleted what the hunt did not make: %q", got)
+	}
+	if got := send(retest, "DELETE", "/notes/5"); !strings.Contains(got, "hello from the target") {
+		t.Errorf("the retest may not delete what its hunt made: %q", got)
+	}
+	if got := w.requests(); len(got) != 2 {
+		t.Errorf("the target saw %q", got)
 	}
 }

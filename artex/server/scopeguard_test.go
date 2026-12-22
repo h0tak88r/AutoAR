@@ -253,6 +253,12 @@ func TestRetestHasTheScopeOfItsHunt(t *testing.T) {
 		}
 	}
 	reach(map[string]bool{"shop.acme.test": true, "pay.acme.test": true, "other.test": false})
+	// Its requests are recorded for the hunt, so that it may delete what that one made.
+	for o, want := range map[scopeguard.Owner]int64{{TaskID: n}: n, {ConversationID: conv.ID}: n, {ConversationID: conv.ID + 1000}: 0} {
+		if got := g.s.huntOf(o); got != want {
+			t.Errorf("the hunt of %s = %d, want %d", o.ID(), got, want)
+		}
+	}
 	if err := pg.DeleteTask(n); err != nil {
 		t.Fatal(err)
 	}

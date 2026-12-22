@@ -499,11 +499,16 @@ func isRefusal(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), "egress denied: ")
 }
 
+// taskID is the hunt the requests of the slot are recorded for, "" for none.
 func (s *slot) taskID() string {
-	if s.owner.TaskID > 0 {
-		return strconv.FormatInt(s.owner.TaskID, 10)
+	id := s.owner.TaskID
+	if s.hooks.Hunt != nil {
+		id = s.hooks.Hunt(s.owner)
 	}
-	return ""
+	if id <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(id, 10)
 }
 
 // recorded releases its pin when it closes.

@@ -108,6 +108,9 @@ type Hooks struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Pace waits for the next turn to send to host. An error means: do not send.
 	Pace func(ctx context.Context, host string) error
+	// Hunt is the hunt the owner's requests are recorded for, 0 for none. For a
+	// retest it is the one that found the bug: what that hunt made may be deleted.
+	Hunt func(Owner) int64
 	// AuditPath is the owner's audit log file, "" for none.
 	AuditPath func(Owner) string
 	// Refused is called once per owner and host, and once more when a host refused
