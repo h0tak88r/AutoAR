@@ -96,6 +96,8 @@ type Refusal struct {
 	// Unchecked says that the hunt is paused or over, or that its scope could not be
 	// read: the host may well be in scope.
 	Unchecked bool
+	// Unreached is no refusal: the host is in scope and no connection to it came about.
+	Unreached bool
 }
 
 // Hooks connect the guard to the engine. All are set before the first slot.

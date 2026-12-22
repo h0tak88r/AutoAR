@@ -436,8 +436,14 @@ func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
 // refusalNote is what the agent reads below the output of its command.
 func refusalNote(rs []scopeguard.Refusal) string {
 	seen := map[string]bool{}
-	var final, other strings.Builder
+	var final, other, dead strings.Builder
 	for _, r := range rs {
+		if r.Unreached {
+			if strings.Count(dead.String(), "\n") < 20 {
+				fmt.Fprintf(&dead, "- %s:%d: %s\n", r.Host, r.Port, r.Reason)
+			}
+			continue
+		}
 		if seen[r.Host] {
 			continue
 		}
@@ -459,6 +465,9 @@ func refusalNote(rs []scopeguard.Refusal) string {
 	}
 	if other.Len() > 0 {
 		note += "\n[Scope guard] Not sent, for a reason that says nothing about the host; try again later:\n" + strings.TrimSuffix(other.String(), "\n")
+	}
+	if dead.Len() > 0 {
+		note += "\n[Scope guard] No connection came about, so a 502 for these is ours and not an answer of the host:\n" + strings.TrimSuffix(dead.String(), "\n")
 	}
 	return note
 }

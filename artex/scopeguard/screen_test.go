@@ -311,11 +311,16 @@ func TestOneTurnQueuePerHost(t *testing.T) {
 	}
 }
 
-// A port nobody listens on must not look like a server that answers 502.
+// A port nobody listens on must not look like a server that answers 502. curl shows
+// nothing but that status when it asked for a tunnel, so the agent hears it as a note.
 func TestUnreachableHostIsNamed(t *testing.T) {
 	s, _ := newSlot(t, true)
+	start := time.Now()
 	got := proxied(t, s, "http://shop.test:9/")
 	if !strings.HasPrefix(got, "502 ") || !strings.Contains(got, "shop.test:9 is in scope but could not be reached") {
 		t.Errorf("got %q", got)
+	}
+	if rs := s.refusalsSince(start); len(rs) != 1 || !rs[0].Unreached || rs[0].Host != "shop.test" || rs[0].Port != 9 || rs[0].Reason == "" {
+		t.Errorf("for the note: %+v", rs)
 	}
 }

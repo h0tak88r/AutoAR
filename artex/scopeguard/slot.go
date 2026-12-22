@@ -837,6 +837,13 @@ func (s *slot) dialFailed(w http.ResponseWriter, t target, err error) {
 		decision = sandbox.EgressDecisionResolveFailed
 	}
 	s.log(t.host, t.port, "", "http-proxy", decision, 0)
+	// Programs drop the text of a refused CONNECT and show a bare 502, which reads as
+	// the host's own answer. The note after the command says whose it is.
+	s.mu.Lock()
+	if len(s.refusals) <= maxRefusals {
+		s.refusals[t.String()+" (unreached)"] = Refusal{Time: time.Now(), Host: clean(t.host), Port: t.port, Reason: reason(err), Unreached: true}
+	}
+	s.mu.Unlock()
 	http.Error(w, fmt.Sprintf("%s is in scope but could not be reached: %v", t, err), http.StatusBadGateway)
 }
 
