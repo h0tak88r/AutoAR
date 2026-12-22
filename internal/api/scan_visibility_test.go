@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -126,5 +128,34 @@ func TestPrivateScanVisibility(t *testing.T) {
 	}
 	if got := filterScansForViewer(visCtx(t, "member", "alice"), in()); len(got) != 3 {
 		t.Fatalf("after sharing again the member sees %d scans, want 3", len(got))
+	}
+}
+
+// A finding of a private scan stays the admin's however a member asks for it:
+// by the search box, and by an id that only starts with its number.
+func TestPrivateFindingStaysHidden(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	r := SetupAPI()
+	f := &db.Finding{Title: "private coupon bug", Host: "b.example.com", ScanID: "scan-private", Severity: "low"}
+	if err := db.CreateFinding(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetScanPrivate("scan-private", "adm", true); err != nil {
+		t.Fatal(err)
+	}
+	const search = "/api/search?q=coupon"
+	if w := req(t, r, http.MethodGet, search, env.admin, nil); !strings.Contains(w.Body.String(), f.Title) {
+		t.Errorf("admin search = %d %s", w.Code, w.Body.String())
+	}
+	if w := req(t, r, http.MethodGet, search, env.member, nil); w.Code != http.StatusOK || strings.Contains(w.Body.String(), f.Title) {
+		t.Errorf("member search = %d %s", w.Code, w.Body.String())
+	}
+	for _, id := range []string{"%d", "%dx", "%d.0", "%%20%d"} {
+		for _, path := range []string{"", "/comments"} {
+			at := "/api/findings/" + fmt.Sprintf(id, f.ID) + path
+			if w := req(t, r, http.MethodGet, at, env.member, nil); w.Code == http.StatusOK {
+				t.Errorf("member GET %s = %d %s", at, w.Code, w.Body.String())
+			}
+		}
 	}
 }

@@ -6097,6 +6097,9 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 
 @media (max-width: 1180px) {
   .fx-tbl .fx-c-added, .fx-tbl .fx-c-report { display: none; }
+  #fx-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #fx-tabs .eg-vtab { flex: none; padding-inline: 6px; }
+  #fx-tabs .eg-vtab.on::after { bottom: -2px; }
 }
 @media (max-width: 900px) {
   /* Search and the buttons on the first line, the filters below */
@@ -6111,9 +6114,6 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
   .fx-tbl :is(.fx-c-check, .fx-c-host, .fx-c-program, .fx-c-with, .fx-c-share) { display: none; }
   .fx-c-severity { width: 88px; }
   .fx-c-status { width: 124px; }
-  #fx-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  #fx-tabs .eg-vtab { flex: none; }
-  #fx-tabs .eg-vtab.on::after { bottom: -2px; }
   .fx-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fx-fields > .fx-ref { grid-column: 1 / -1; }
 }

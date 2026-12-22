@@ -75,6 +75,27 @@ func TestFindingSetStage(t *testing.T) {
 		t.Errorf("setting a label must leave the reminder alone: got %d, want %d", g.RemindAt, soon)
 	}
 
+	// Without proof "reportable" is refused. A finding a person had put aside
+	// stays there; one that its review called reportable is it again.
+	for _, c := range []struct{ key, review, person, want string }{
+		{"k-aside", "", "needs_more_impact", "not_reportable"},
+		{"k-review", "likely", "not_reviewed", "reportable"},
+	} {
+		n := &db.Finding{Title: c.key, FKey: c.key, Status: "discovered", Severity: "low"}
+		if err := db.CreateFinding(n); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertTriage(&db.TriageRecord{ID: c.key, Status: "done", Verdict: c.review, HumanVerdict: c.person}); err != nil {
+			t.Fatal(err)
+		}
+		if _, warns, err := applyFindingStage(n.ID, "reportable"); err != nil || len(warns) != 1 {
+			t.Fatalf("%s: warnings %v, %v", c.key, warns, err)
+		}
+		if refs, err := db.FindingRefs([]int64{n.ID}); err != nil || refs[n.ID].Stage != c.want {
+			t.Errorf("%s: label %q, want %q (%v)", c.key, refs[n.ID].Stage, c.want, err)
+		}
+	}
+
 	// The retired nine-stage vocabulary is no longer settable → 400.
 	for _, dead := range []string{"due", "later", "needs_impact", "needs_review", "true_positive", "false_positive"} {
 		if c := set(dead); c != http.StatusBadRequest {
