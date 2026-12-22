@@ -43,6 +43,13 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	}
 	f.Request.Header.Del("Proxy-Authorization")
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
+		// The guard decided on the CONNECT that opened its connection. One inside
+		// that asks the target to connect to another host.
+		if s.t != nil && f.ConnContext.ServerConn != nil {
+			if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
+				guardRequest(f, gate)
+			}
+		}
 		return
 	}
 	if s.t != nil {
@@ -62,12 +69,8 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	}
 }
 
-// guardRequest asks the gate of a scope guard connection. The guard decided on
-// the CONNECT itself before it opened the connection.
+// guardRequest asks the gate of a scope guard connection.
 func guardRequest(f *mproxy.Flow, gate RequestGate) {
-	if f.Request.Method == http.MethodConnect {
-		return
-	}
 	ctx := context.Background()
 	if raw := f.Request.Raw(); raw != nil {
 		ctx = raw.Context()

@@ -16,6 +16,8 @@ import (
 // hello is what the first bytes of a connection say.
 type hello struct {
 	tls, http bool
+	valid     bool   // the HTTP request can be read
+	unclear   string // TLS that hides which host it is for: the reason to refuse it
 	closed    bool   // the client left without sending anything
 	name      string // the host in the TLS handshake or the Host header
 }
@@ -31,20 +33,42 @@ func sniff(c *peeked, wait time.Duration) hello {
 	}
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	switch {
-	case first[0] == 0x16:
-		var h hello
-		// The recording proxy reads the handshake with the same parser.
-		_ = tls.Server(&peekConn{Conn: c.Conn, r: c.r}, &tls.Config{
-			GetConfigForClient: func(i *tls.ClientHelloInfo) (*tls.Config, error) {
-				h = hello{tls: true, name: i.ServerName}
-				return nil, errors.New("only looking")
-			},
-		}).Handshake()
-		return h
+	case first[0] >= 0x14 && first[0] <= 0x18, first[0] >= 0x80:
+		head, _ := c.r.Peek(4)
+		if len(head) < 4 {
+			return hello{}
+		}
+		if head[0] == 0x16 && head[1] == 3 && head[2] <= 3 {
+			return sniffTLS(c)
+		}
+		if head[0] < 0x80 && head[1] == 3 || head[0] >= 0x80 && head[2] == 1 && head[3] <= 3 {
+			// Servers take it for the start of TLS, the recording proxy does not.
+			return hello{tls: true, unclear: "it starts TLS in a way that cannot be checked"}
+		}
 	case first[0] >= 'A' && first[0] <= 'Z' || first[0] >= 'a' && first[0] <= 'z':
 		return sniffHTTP(c.r)
 	}
 	return hello{}
+}
+
+// sniffTLS reads the handshake a client begins.
+func sniffTLS(c *peeked) hello {
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
+	h := hello{tls: true, unclear: "its TLS handshake cannot be read"}
+	// The recording proxy reads the handshake with the same parser.
+	_ = tls.Server(&peekConn{Conn: c.Conn, r: c.r}, &tls.Config{
+		GetConfigForClient: func(i *tls.ClientHelloInfo) (*tls.Config, error) {
+			h = hello{tls: true, name: i.ServerName}
+			return nil, errors.New("only looking")
+		},
+	}).Handshake()
+	if h.unclear != "" {
+		if _, err := c.r.Peek(c.r.Buffered() + 1); errors.Is(err, io.EOF) {
+			return hello{closed: true}
+		}
+	}
+	return h
 }
 
 func sniffHTTP(r *bufio.Reader) hello {
@@ -55,7 +79,7 @@ func sniffHTTP(r *bufio.Reader) hello {
 				return hello{}
 			}
 			if req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(b))); err == nil {
-				h := hello{http: true, name: strings.Trim(req.Host, "[]")}
+				h := hello{http: true, valid: req.Method != "PRI", name: strings.Trim(req.Host, "[]")}
 				if host, _, err := net.SplitHostPort(req.Host); err == nil {
 					h.name = host
 				}
