@@ -146,7 +146,7 @@ services:
             - /var/run/docker.sock:/var/run/docker.sock
         healthcheck:
             test:
-                ["CMD-SHELL", "curl -fsS http://127.0.1.1:$${API_PORT:-8000}/health >/dev/null || exit 1"]
+                ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${API_PORT:-8000}/health >/dev/null || exit 1"]
             interval: 30s
             timeout: 5s
             retries: 3
@@ -205,7 +205,7 @@ services:
         # Chromium crashes on Docker's default 64 MB.
         shm_size: 1g
         healthcheck:
-            test: ["CMD-SHELL", "curl -fsS http://127.0.1.1:8787/api/health >/dev/null || exit 1"]
+            test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/api/health >/dev/null || exit 1"]
             interval: 30s
             timeout: 5s
             retries: 3
@@ -236,7 +236,7 @@ services:
         # Set POSTGRES_BIND=0.0.0.0 only if you really need remote access (and
         # change POSTGRES_PASSWORD first).
         ports:
-            - "${POSTGRES_BIND:-127.0.1.1}:${POSTGRES_PORT:-5432}:5432"
+            - "${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
         healthcheck:
             test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
             interval: 5s
