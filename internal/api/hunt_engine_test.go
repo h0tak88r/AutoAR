@@ -1022,6 +1022,53 @@ func TestHuntFindingsSync(t *testing.T) {
 	}
 }
 
+// A captured request whose file is gone from the engine's data folder (a disk
+// problem, a database restored without the folder) must not hide its finding.
+func TestHuntFindingWithLostEvidence(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	old := huntNotifyChannel
+	huntNotifyChannel = func(string) {}
+	t.Cleanup(func() { huntNotifyChannel = old })
+	e.findings = []map[string]any{huntTestFinding(1, "verification_status", "verified", "traffic_count", 1,
+		"ts", time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))}
+	e.traffic["1"] = map[string]any{"bindings": []any{map[string]any{"id": "12", "role": "proof", "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2"}}}}
+	e.fail["/traffic/12"] = 422 // what the engine answers for a missing file
+	cl, _ := huntengine.NewClient()
+	if err := syncHuntFindings(context.Background(), cl); err == nil || huntFindingCount(t) != 0 {
+		t.Fatalf("a new finding must be tried again first: %v, %d findings", err, huntFindingCount(t))
+	}
+	e.findings[0]["ts"] = time.Now().Add(-2 * huntEvidenceWait).UTC().Format(time.RFC3339)
+	huntSync(t)
+	list := huntAllFindings(t)
+	if len(list) != 1 || list[0].MatchedAt != "https://app.acme.example/v1/invoices/2" {
+		t.Fatalf("findings = %+v", list)
+	}
+	if _, n, _ := db.ListNotifications(10); n != 1 {
+		t.Fatalf("%d notifications", n)
+	}
+	// Lost after AutoAR copied it: the copy stays, the severity follows.
+	e.findings[0] = huntTestFinding(3, "traffic_count", 1, "ts", "2026-12-01T00:00:00Z", "vulnclass", "ssrf")
+	e.traffic["3"] = e.traffic["1"]
+	e.traffic["3/12"] = map[string]any{"binding": map[string]any{"id": "12", "snapshot": map[string]any{"url": "https://app.acme.example/v1/invoices/2", "method": "GET", "status": 200}},
+		"request": map[string]any{"content": ""}, "response": map[string]any{"content": "KEPT"}}
+	delete(e.fail, "/traffic/12")
+	huntSync(t)
+	e.fail["/traffic/12"] = 422
+	e.findings[0]["severity"] = "critical"
+	huntSync(t)
+	if f, _ := db.GetFinding(huntAllFindings(t)[0].ID); f.Severity != "critical" || !strings.Contains(f.Notes, "KEPT") || !strings.Contains(f.Evidence, "KEPT") {
+		t.Fatalf("after the evidence was lost: %+v", f)
+	}
+	// Being refused is not lost evidence.
+	e.findings = append(e.findings, huntTestFinding(2, "traffic_count", 1, "ts", "2026-12-01T00:00:00Z", "vulnclass", "xss"))
+	e.traffic["2"] = e.traffic["1"]
+	e.fail["/traffic/12"] = 503
+	if err := syncHuntFindings(context.Background(), cl); err == nil || huntFindingCount(t) != 2 {
+		t.Fatalf("a busy engine: %v, %d findings", err, huntFindingCount(t))
+	}
+}
+
 // A finding's identity must not depend on the time zone the engine runs in.
 func TestHuntFindingsSyncSurvivesTimeZone(t *testing.T) {
 	huntTestDB(t)
