@@ -146,3 +146,44 @@ func TestHuntPayloadHostsAreNoTargets(t *testing.T) {
 		t.Errorf("a change on a host nobody has read: %v", err)
 	}
 }
+
+// Workers with different test accounts change things at the same time; those that
+// share one take turns.
+func TestHuntTurnsArePerAccount(t *testing.T) {
+	huntMode(t)
+	g := NewStatefulTargetGuard()
+	g.RecordBaseline("1", "shop.acme.test")
+	run := func(intent int64, accounts ...string) context.Context {
+		return WithStatefulAccounts(WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", intent), accounts)
+	}
+	input := json.RawMessage(`{"command":"curl -X POST http://shop.acme.test/api/orders -d a=1"}`)
+	change := func(ctx context.Context) error {
+		short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		defer cancel()
+		return CheckStatefulTool(short, "Bash", input, "", "")
+	}
+	maya, tomas, both := run(7, "maya"), run(8, "tomas"), run(9, "maya", "tomas")
+	if err := change(maya); err != nil {
+		t.Fatal(err)
+	}
+	if err := change(tomas); err != nil {
+		t.Fatalf("another account had to wait: %v", err)
+	}
+	if err := change(both); err == nil || !strings.Contains(err.Error(), "shop.acme.test as maya is held by intent #7") {
+		t.Fatalf("a run that shares an account: %v", err)
+	}
+	if st := g.LeaseStatuses("1", "shop.acme.test"); len(st) != 2 {
+		t.Errorf("leases on the host = %+v, want 2", st)
+	}
+	if res := g.WaitForMutationLease(both, "1", "shop.acme.test", 9, 300*time.Millisecond, 0); res.Acquired || res.HolderIntentID == 0 {
+		t.Errorf("wait_for_lease gave the turn away: %+v", res)
+	}
+	g.ReleaseIntent("1", 7)
+	g.ReleaseIntent("1", 8)
+	if res := g.WaitForMutationLease(both, "1", "shop.acme.test", 9, 300*time.Millisecond, 0); !res.Acquired || res.HolderIntentID != 9 {
+		t.Errorf("wait_for_lease on a free host: %+v", res)
+	}
+	if err := change(maya); err == nil {
+		t.Error("the run that waited does not hold the account")
+	}
+}

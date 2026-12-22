@@ -155,6 +155,7 @@ type statefulActorKey struct{}
 type StatefulActor struct {
 	TaskID   string
 	IntentID int64
+	Accounts []string // the test accounts of a hunt this run works with; see lanes
 }
 
 func WithStatefulGuard(ctx context.Context, g *StatefulTargetGuard) context.Context {
@@ -385,6 +386,9 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 	if pollInterval <= 0 {
 		pollInterval = 250 * time.Millisecond
 	}
+	if a, ok := StatefulActorFromContext(ctx); ok && g != nil && chost != "" && len(a.Accounts) > 0 && StatefulGuardEnabled() {
+		return g.waitForLanes(ctx, a, chost, maxWait)
+	}
 	if !StatefulGuardEnabled() || g == nil || taskID == "" || chost == "" {
 		ttlS := int64(StatefulLeaseTTL() / time.Second)
 		if g != nil {
@@ -549,7 +553,7 @@ func (g *StatefulTargetGuard) LeaseStatuses(taskID, hostFilter string) []LeaseSt
 			continue
 		}
 		host := strings.TrimPrefix(k, prefix)
-		if filter != "" && host != filter {
+		if filter != "" && host != filter && !strings.HasPrefix(host, filter+laneSep) {
 			continue
 		}
 		st := buildLeaseStatus(host, entry, now, ttl)
@@ -692,9 +696,10 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
+	hosts = lanes(hosts, actor.Accounts)
 	acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, hosts, actor.IntentID)
 	if !acquired && huntLeases.Load() {
-		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts)
+		acquired, conflictHost, st = g.awaitLeases(ctx, actor, hosts, huntLeaseWait)
 	}
 	if !acquired {
 		return fmt.Errorf(

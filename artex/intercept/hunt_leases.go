@@ -12,6 +12,9 @@ import (
 // A bug bounty target is a live product with many users, not a lab machine with
 // one state. The mutation lease still keeps two workers from changing the same
 // test accounts at once, but when AutoAR runs the engine
+//   - the turn is per host and test account: what a change leaves behind belongs to
+//     the account that made it, so workers with different accounts do not wait for
+//     each other,
 //   - requests that only sign in or only ask (GraphQL queries, searches) are free,
 //   - a holder that has changed nothing for a while makes room for the next one,
 //   - a blocked call waits here for its turn instead of failing at once, which
@@ -40,6 +43,49 @@ func (l mutationLease) blocks(now time.Time, ttl time.Duration) bool {
 	return !huntLeases.Load() || nonNegDuration(now.Sub(l.lastChange)) < huntLeaseIdle
 }
 
+// laneSep stands between the host and the account in the name of a lease.
+const laneSep = " as "
+
+// WithStatefulAccounts names the test accounts the run on ctx works with.
+func WithStatefulAccounts(ctx context.Context, accounts []string) context.Context {
+	a, ok := StatefulActorFromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	a.Accounts = accounts
+	return context.WithValue(ctx, statefulActorKey{}, a)
+}
+
+// lanes returns the leases a run needs to change something on hosts: one for each
+// of its accounts, or the host's own when the hunt has no accounts.
+func lanes(hosts, accounts []string) []string {
+	if len(accounts) == 0 {
+		return hosts
+	}
+	out := make([]string, 0, len(hosts)*len(accounts))
+	for _, h := range hosts {
+		for _, a := range accounts {
+			out = append(out, canonicalHost(h)+laneSep+a)
+		}
+	}
+	return out
+}
+
+// waitForLanes is WaitForMutationLease for a run that works with test accounts.
+func (g *StatefulTargetGuard) waitForLanes(ctx context.Context, a StatefulActor, host string, maxWait time.Duration) WaitLeaseResult {
+	began := time.Now()
+	ok, _, st := g.awaitLeases(ctx, a, lanes([]string{host}, a.Accounts), maxWait)
+	return WaitLeaseResult{
+		Acquired:                ok,
+		Host:                    host,
+		HolderIntentID:          st.HolderIntentID,
+		WaitedSeconds:           int64(time.Since(began) / time.Second),
+		LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
+		TTLSeconds:              st.TTLSeconds,
+		Stale:                   st.Stale,
+	}
+}
+
 // changed notes that the holder of the leases on hosts has just changed something.
 func (g *StatefulTargetGuard) changed(taskID string, hosts []string, intentID int64) {
 	if g == nil {
@@ -49,9 +95,11 @@ func (g *StatefulTargetGuard) changed(taskID string, hosts []string, intentID in
 	defer g.mu.Unlock()
 	for _, h := range hosts {
 		key := canonicalGuardKey(taskID, h)
-		if l, ok := g.leases[key]; ok && l.intentID == intentID {
-			l.lastChange = g.clockNow()
-			g.leases[key] = l
+		for k, l := range g.leases {
+			if l.intentID == intentID && (k == key || strings.HasPrefix(k, key+laneSep)) {
+				l.lastChange = g.clockNow()
+				g.leases[k] = l
+			}
 		}
 	}
 }
@@ -78,8 +126,8 @@ func (g *StatefulTargetGuard) targetsOf(taskID string, hosts []string) []string 
 }
 
 // awaitLeases waits for its turn on hosts and returns like AcquireMutationLeasesStatus.
-func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, hosts []string) (bool, string, LeaseStatus) {
-	end := time.Now().Add(huntLeaseWait)
+func (g *StatefulTargetGuard) awaitLeases(ctx context.Context, a StatefulActor, hosts []string, wait time.Duration) (bool, string, LeaseStatus) {
+	end := time.Now().Add(wait)
 	tick := time.NewTicker(huntLeasePoll)
 	defer tick.Stop()
 	for {

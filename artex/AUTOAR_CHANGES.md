@@ -79,7 +79,8 @@ upstream v0.7.2.
   known ones it never sent and the number of accounts (migration `0041`, `traffic/autoar_routes.go`). Known methods come from
   scripts, OpenAPI files, forms, `Allow` headers and facts. "Clean" becomes `needs_follow_up` when an access check lacks a known
   write or a second account, or nothing was sent (`agent/coverage_sent.go`); the planner reads what is missing. A call names one route.
-- **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
+- **Workers on one host:** the mutation lease is per host and test account, read from the text of the intent
+  (`server/hunt_accounts.go`), so workers with different accounts do not wait for each other. Signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
   has changed nothing for 30 seconds makes room, a blocked call waits for its turn, and an address that a command only
   prints or sends needs no baseline (`intercept/hunt_leases.go`).
 - **Scope guard:** with `ARTEX_SANDBOX=off` upstream checks only the text of a tool call. Here every process of a hunt runs
