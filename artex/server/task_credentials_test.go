@@ -88,8 +88,13 @@ func TestTaskCredentialsFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || list[1].Password != "generated-strong-pass" || list[1].Source != "agent" {
+	if len(list) != 2 || list[1].Password != "generated-strong-pass" {
 		t.Fatalf("agent record must update in place, got %+v", list[1])
+	}
+	// The operator named that account, so it stays a declared one: only those count
+	// as the hunt's own when it deletes something (delete_guard.go).
+	if list[1].Source != "user" {
+		t.Fatalf("an account the operator declared became %q when an agent saved its password", list[1].Source)
 	}
 
 	// Manual add + delete through the API.
