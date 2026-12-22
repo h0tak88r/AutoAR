@@ -237,8 +237,8 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	// Lists the pass among the agents at work. Its usage is in the pass itself, so nothing is stored here.
-	provider = llmrec.Wrap(provider, nil, cfg.Model, profile.Name, "", "", func() bool { return false })
+	// Lists the pass among the agents at work and counts it with the calls of the task.
+	provider = llmrec.Wrap(provider, s.m.pg, cfg.Model, profile.Name, "", "", func() bool { return false })
 	call := llmrec.WithWorker(llmrec.WithTaskID(s.taskModelCaller(ctx, t.ID, "dreamer"), t.ID), "dreamer")
 	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, Brainstorm: brainstorm}).Reflect(call, snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens

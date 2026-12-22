@@ -143,6 +143,12 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 	if err != nil || len(batches) != 1 {
 		t.Fatal("real provider did not persist display result", batches, err)
 	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task.ID) })
+	var in, out int
+	if err := s.m.pg.QueryRow(`SELECT COALESCE(sum(input_tokens),0),COALESCE(sum(output_tokens),0) FROM llm_usage
+		WHERE task_id=$1 AND worker='dreamer' AND status='ok'`, task.ID).Scan(&in, &out); err != nil || in != 11 || out != 13 {
+		t.Errorf("the task's usage counts %d+%d tokens of the pass, want 11+13 (%v)", in, out, err)
+	}
 }
 
 func (p dreamerFixtureProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
