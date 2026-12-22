@@ -229,6 +229,47 @@ jobs:
       - name: Static build
         run: npm run build:static
 
+  # Builds the engine's image for the server's CPU type and starts it the way
+  # docs/HUNT_ENGINE.md says, so a broken image shows up here and not in the
+  # release. Nothing is pushed.
+  hunt-engine-image:
+    needs: hunt-engine-changes
+    if: needs.hunt-engine-changes.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      # The image is about 3 GB unpacked, next to its build layers.
+      - name: Free runner disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc || true
+
+      - name: Create its database and settings
+        run: |
+          pw=$(openssl rand -hex 24)
+          cat > .env <<ENV
+          AUTOAR_HUNT_URL=http://hunt:8787
+          AUTOAR_HUNT_SECRET=$(openssl rand -hex 32)
+          AUTOAR_HUNT_DATABASE_URL=postgres://artex:$pw@postgres:5432/artex?sslmode=disable
+          ENV
+          docker compose --profile localdb up -d --wait postgres
+          docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U autoar -d bughunt <<SQL
+          CREATE ROLE artex LOGIN PASSWORD '$pw';
+          CREATE DATABASE artex OWNER artex;
+          SQL
+
+      - name: Build
+        run: docker compose --profile hunt build hunt
+
+      # Healthy means it created its schema and passed its own isolation checks.
+      - name: Start
+        run: |
+          docker compose --profile hunt up -d --no-build --wait hunt \
+            || { docker compose --profile hunt logs hunt; exit 1; }
+
   security:
     runs-on: ubuntu-latest
     steps:
