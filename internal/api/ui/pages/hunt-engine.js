@@ -3,10 +3,9 @@
 // owns the Hunt group in the sidebar, and keeps address, title and menu in step
 // with the frame.
 //
-// History: the frame's own navigations are the back/forward steps, because the
-// browser counts a frame's history as part of the tab's. So while the frame is
-// up this page only ever replaces its address, and pushes one entry when the
-// user arrives from another view.
+// History: the browser counts a frame's own navigations as steps of the tab. So
+// for those this page only replaces its address. For a menu click it is the
+// other way round: this page adds the step, and the engine moves without one.
 (() => {
   const MOUNT = '/hunt';
   const BASE = '/hunts';
@@ -259,12 +258,12 @@
     document.title = `${title} - AutoAR`;
   }
 
-  // navigate moves the loaded frame without reloading it. replace asks the
-  // engine not to add a history entry, for when the tab already has one.
-  function navigate(path, replace) {
+  // navigate moves the loaded frame without reloading it. The engine adds no
+  // history entry for it; the tab already has one.
+  function navigate(path) {
     clearTimeout(navTimer);
     navTimer = setTimeout(() => { if (active()) load(path); }, NAVIGATE_TIMEOUT_MS);
-    frame.contentWindow.postMessage({ type: 'autoar-hunt:navigate', path, replace }, location.origin);
+    frame.contentWindow.postMessage({ type: 'autoar-hunt:navigate', path }, location.origin);
   }
 
   // show makes the frame match the address bar. The router calls it.
@@ -279,7 +278,7 @@
     if (!frame || !framePath) { start(); return; }
     hideState();
     if (samePath(path, framePath)) clearTimeout(navTimer);
-    else navigate(path, true);
+    else navigate(path);
   }
 
   async function start() {
@@ -298,12 +297,6 @@
   // open is a menu click.
   function open(target) {
     const path = safePath(target) || HOME;
-    if (active() && frame && framePath) {
-      if (samePath(path, framePath)) return;
-      highlight(path);
-      navigate(path, false);
-      return;
-    }
     const url = BASE + path;
     if (location.pathname + location.search + location.hash !== url) history.pushState({ view: 'hunt-engine' }, '', url);
     window.navigateTo('hunt-engine', { noHistory: true });

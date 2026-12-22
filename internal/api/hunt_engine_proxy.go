@@ -147,7 +147,7 @@ func huntProxy(c *gin.Context, auth gin.HandlerFunc) {
 			_ = conn.Close()
 			return
 		}
-		panic(http.ErrAbortHandler) // HTTP/2 has no Hijack; net/http resets the stream
+		panic(http.ErrAbortHandler)
 	}()
 	proxy.ServeHTTP(c.Writer, c.Request)
 }

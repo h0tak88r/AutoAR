@@ -186,9 +186,9 @@ test('a menu click moves the loaded frame instead of reloading it', async () => 
   const h = await opened();
   h.item('Chat').click();
   const nav = h.posts.at(-1);
-  assert.deepEqual([nav.type, nav.path, nav.replace, nav.origin], ['autoar-hunt:navigate', '/chat/', false, ORIGIN]);
+  assert.deepEqual([nav.type, nav.path, nav.origin], ['autoar-hunt:navigate', '/chat/', ORIGIN]);
   assert.equal(h.loads.length, 1);
-  assert.equal(h.pushes.length, 0, 'the frame adds the history entry');
+  assert.deepEqual(h.pushes, ['/hunts/chat/'], 'the engine adds no history entry for it');
   h.route('/chat', 'Chat');
   h.fire(4000);
   assert.equal(h.loads.length, 1);
@@ -212,12 +212,12 @@ test('arriving from another view adds one entry, and back restores the page', as
   assert.equal(h.address(), '/scans');
   h.item('Traffic').click();
   assert.deepEqual(h.pushes, ['/hunts/function/traffic/']);
-  assert.equal(h.posts.at(-1).replace, true);
+  assert.equal(h.posts.at(-1).path, '/function/traffic/');
   h.route('/function/traffic/', 'Traffic');
   // Back to an older entry whose address differs from the frame.
   h.setURL('/hunts/chat/');
   h.window.navigateTo('hunt-engine', { noHistory: true });
-  assert.deepEqual([h.posts.at(-1).path, h.posts.at(-1).replace], ['/chat/', true]);
+  assert.equal(h.posts.at(-1).path, '/chat/');
   assert.equal(h.pushes.length, 1);
 });
 

@@ -423,8 +423,12 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 .sidebar.collapsed .nav-group-head .nav-badge:not([hidden]) {
   display: block;
   position: absolute;
-  top: 3px;
-  right: 8px;
+  top: 1px;
+  right: 1px;
+  min-width: 16px;
+  padding: 0 4px;
+  background: var(--accent-primary);
+  color: var(--on-accent);
 }
 
 /* ── Pinned items section ─────────────────────────────────────────────────── */
@@ -2557,7 +2561,9 @@ select option { background: var(--bg-card); color: var(--text-primary); }
     background: rgba(0,0,0,.45);
   }
   .sidebar.mobile-open ~ .sidebar-scrim { display: block; }
-  .topbar { padding-left: 50px; }
+  /* relative: the menu button centres itself on the bar, not on the page. */
+  .topbar { padding-left: 50px; position: relative; }
+  .topbar-time { display: none; }
   #mobile-menu-btn { display: flex !important; }
   .r2-browser { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
