@@ -6,7 +6,8 @@
 #   nohup ./start.sh >artex.log 2>&1 &   run persistently in the background
 #   ./start.sh -addr :9000           extra arguments are passed through to artex as-is
 #
-# It does exactly one thing: run artex and, once the process exits, decide by exit code whether to relaunch it.
+# Inside the AutoAR image it first checks the settings and brings the skills up to date (see below).
+# Then it does one thing: run artex and, once the process exits, decide by exit code whether to relaunch it.
 #
 #   0      user stopped normally  -> exit the loop
 #   other  crash               -> rerun after backoff (1→2→4... up to 60 seconds)
@@ -16,6 +17,56 @@ cd "$(dirname "$0")" || exit 1
 
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }
+
+# AUTOAR_URL marks an engine that belongs to AutoAR. Without the shared secret the
+# engine would fall back to a login of its own, which nobody has set up.
+if [ -n "${AUTOAR_URL:-}" ]; then
+	secret=$(printf '%s' "${AUTOAR_HUNT_SECRET:-}" | tr -d '[:space:]')
+	if [ "${#secret}" -lt 32 ]; then
+		echo "[artex] AUTOAR_HUNT_SECRET is missing or shorter than 32 characters; set the same value here and on AutoAR" >&2
+		exit 1
+	fi
+	unset secret
+fi
+
+tree_sum() { (cd "$1" && find . -type f -exec sha256sum {} + | LC_ALL=C sort | sha256sum | cut -d' ' -f1); }
+
+# Brings the shipped skills into ARTEX_SKILL_DIR on the data volume. STATE holds, per
+# shipped skill, the checksum of the copy it installed: an untouched copy follows the
+# image, one that was edited or deleted in the web app stays as it is, and skills the
+# image never shipped are not looked at.
+sync_skills() {
+	seed=$1 dest=$2 state=$3
+	mkdir -p "$dest" "$state" || return 1
+	for src in "$seed"/*/; do
+		[ -d "$src" ] || continue
+		name=$(basename "$src")
+		new=$(tree_sum "$src")
+		old=$(cat "$state/$name" 2>/dev/null)
+		[ "$new" = "$old" ] && continue
+		if [ -z "$old" ] && [ -e "$dest/$name" ]; then
+			echo "[artex] skill $name: keeping your own version"
+		elif [ -n "$old" ] && { [ ! -d "$dest/$name" ] || [ "$(tree_sum "$dest/$name")" != "$old" ]; }; then
+			echo "[artex] skill $name: changed or deleted here, not updated"
+		else
+			rm -rf "$state/.new" && cp -R "$src" "$state/.new" && rm -rf "${dest:?}/$name" \
+				&& mv "$state/.new" "$dest/$name" || return 1
+		fi
+		printf '%s\n' "$new" >"$state/$name" || return 1
+	done
+	for f in "$state"/*; do
+		[ -f "$f" ] || continue
+		name=$(basename "$f")
+		[ -d "$seed/$name" ] && continue
+		# No longer shipped.
+		if [ -d "$dest/$name" ] && [ "$(tree_sum "$dest/$name")" = "$(cat "$f")" ]; then rm -rf "${dest:?}/$name"; fi
+		rm -f "$f"
+	done
+}
+if [ -d ./skills ] && [ -n "${ARTEX_SKILL_DIR:-}" ] && [ "$ARTEX_SKILL_DIR" != "$PWD/skills" ]; then
+	sync_skills ./skills "$ARTEX_SKILL_DIR" "$(dirname "$ARTEX_SKILL_DIR")/.shipped-skills" \
+		|| echo "[artex] could not update the skills in $ARTEX_SKILL_DIR" >&2
+fi
 
 MAX_DELAY=60
 
