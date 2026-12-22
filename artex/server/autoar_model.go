@@ -377,6 +377,10 @@ func (s *Server) writeMasked(w http.ResponseWriter, r *http.Request, taskID stri
 // streams, because it holds the answer back until h is done.
 func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := w.(*heldResponse); ok { // an outer call does it
+			h(w, r)
+			return
+		}
 		taskID := r.URL.Query().Get("task")
 		if strings.HasPrefix(r.URL.Path, "/api/tasks/") {
 			taskID = r.PathValue("id")

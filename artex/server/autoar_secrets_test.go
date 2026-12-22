@@ -144,6 +144,7 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		}
 	}
 	task.Description = quoted
+	task.Guard.Hooks().PreToolUse(t.Context(), "Bash", input)
 	h := s.Handler()
 	get := func(role, path string) (int, string) {
 		w := httptest.NewRecorder()
@@ -188,6 +189,7 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		fmt.Sprintf("/api/conversations/%d/messages/%d", conv.ID, step),
 		fmt.Sprintf("/api/conversations/%d/side-questions", conv.ID),
 		"/api/side-questions/" + side.ID + "/events",
+		"/api/audit?task=" + task.ID,
 	}
 	bound, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: id, ExplorationID: task.ExpID, Worker: "test", VulnClass: "TEST",
 		Summary: "bound evidence", Name: "Login", Severity: "low"}, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}})

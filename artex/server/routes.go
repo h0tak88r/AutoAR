@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/Autumn-27/artex/server/perm"
 )
@@ -25,7 +26,21 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 		panic("server: route " + pattern + " registered without a permission")
 	}
 	mux.perms[pattern] = p
+	if p == perm.Authenticated && strings.HasPrefix(pattern, "GET ") && !masksItself[pattern] {
+		h = s.masked(h)
+	}
 	mux.HandleFunc(pattern, h)
+}
+
+// masksItself are the routes a member can read whose answer cannot be held back
+// until it is complete: event streams, and what may be too large. They hide the
+// passwords of test accounts on their own; handle does it for all the others.
+var masksItself = map[string]bool{
+	"GET /api/browser/stream":                    true,
+	"GET /api/exploration/activity/stream":       true,
+	"GET /api/side-questions/{requestID}/events": true,
+	"GET /api/traffic/blob":                      true,
+	"GET /api/traffic/export/har":                true,
 }
 
 // requirePerm runs after requireAuth and applies the permission recorded for
