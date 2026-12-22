@@ -30,7 +30,7 @@ func setupProgramAssetsAPITestDB(t *testing.T) {
 	if err := db.EnsureSchema(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.SetDB(nil) })
+	t.Cleanup(func() { db.Close(); db.SetDB(nil) })
 }
 
 func programAssetsTestEngine(role string) *gin.Engine {

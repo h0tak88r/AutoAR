@@ -49,7 +49,7 @@ func findingSearchContract(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTOAR_SILENT", "true")
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
+	t.Cleanup(closeTestDB)
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}

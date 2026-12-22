@@ -7,17 +7,17 @@ import (
 )
 
 // huntEngineTestDBs runs fn on SQLite, and on Postgres when
-// AUTOAR_TEST_DATABASE_URL names a throwaway database.
+// AUTOAR_TEST_PG_URL names a throwaway database.
 func huntEngineTestDBs(t *testing.T, fn func(t *testing.T)) {
 	t.Run("sqlite", func(t *testing.T) {
 		findingsTestDB(t)
-		t.Cleanup(func() { SetDB(nil) })
+		t.Cleanup(closeTestDB)
 		fn(t)
 	})
 	t.Run("postgres", func(t *testing.T) {
-		url := os.Getenv("AUTOAR_TEST_DATABASE_URL")
+		url := os.Getenv("AUTOAR_TEST_PG_URL")
 		if url == "" {
-			t.Skip("AUTOAR_TEST_DATABASE_URL not set")
+			t.Skip("AUTOAR_TEST_PG_URL not set")
 		}
 		SetDB(nil)
 		t.Setenv("DB_TYPE", "postgresql")
@@ -26,7 +26,7 @@ func huntEngineTestDBs(t *testing.T, fn func(t *testing.T)) {
 		if err := Init(); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { SetDB(nil) })
+		t.Cleanup(closeTestDB)
 		if err := InitSchema(); err != nil {
 			t.Fatal(err)
 		}
