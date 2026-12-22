@@ -1143,7 +1143,7 @@
   "Implicit TLS": "Örtük TLS",
   "Import HAR": "HAR içe aktar",
   "Record your browser": "Tarayıcınızı kaydedin",
-  "An extension for Chrome sends the requests of one tab to this page, cookies and passwords included.": "Bir Chrome uzantısı, tek bir sekmenin isteklerini çerezler ve parolalar dahil bu sayfaya gönderir.",
+  "An extension for Chrome copies the requests and answers of one tab to this page, passwords you send included.": "Bir Chrome uzantısı, tek bir sekmenin istek ve yanıtlarını, gönderdiğiniz parolalar dahil, bu sayfaya kopyalar.",
   "Download the extension and unzip it.": "Uzantıyı indirin ve zip dosyasını açın.",
   "Open chrome://extensions, turn on Developer mode, press Load unpacked and choose the folder.": "chrome://extensions sayfasını açın, geliştirici modunu etkinleştirin, Load unpacked düğmesine basın ve klasörü seçin.",
   "Open the extension, paste these two values and save.": "Uzantıyı açın, bu iki değeri yapıştırın ve kaydedin.",

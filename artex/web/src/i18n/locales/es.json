@@ -1143,7 +1143,7 @@
   "Implicit TLS": "TLS implícito",
   "Import HAR": "Importar HAR",
   "Record your browser": "Grabar tu navegador",
-  "An extension for Chrome sends the requests of one tab to this page, cookies and passwords included.": "Una extensión para Chrome envía las solicitudes de una pestaña a esta página, incluidas las cookies y las contraseñas.",
+  "An extension for Chrome copies the requests and answers of one tab to this page, passwords you send included.": "Una extensión para Chrome copia en esta página las solicitudes y respuestas de una pestaña, incluidas las contraseñas que envía.",
   "Download the extension and unzip it.": "Descarga la extensión y descomprímela.",
   "Open chrome://extensions, turn on Developer mode, press Load unpacked and choose the folder.": "Abre chrome://extensions, activa el modo de desarrollador, pulsa Load unpacked y elige la carpeta.",
   "Open the extension, paste these two values and save.": "Abre la extensión, pega estos dos valores y guarda.",

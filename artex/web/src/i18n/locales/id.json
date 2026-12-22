@@ -1143,7 +1143,7 @@
   "Implicit TLS": "TLS implisit",
   "Import HAR": "Impor HAR",
   "Record your browser": "Rekam browser Anda",
-  "An extension for Chrome sends the requests of one tab to this page, cookies and passwords included.": "Sebuah ekstensi Chrome mengirim permintaan dari satu tab ke halaman ini, termasuk cookie dan kata sandi.",
+  "An extension for Chrome copies the requests and answers of one tab to this page, passwords you send included.": "Sebuah ekstensi Chrome menyalin permintaan dan respons dari satu tab ke halaman ini, termasuk kata sandi yang Anda kirim.",
   "Download the extension and unzip it.": "Unduh ekstensi lalu ekstrak zip-nya.",
   "Open chrome://extensions, turn on Developer mode, press Load unpacked and choose the folder.": "Buka chrome://extensions, aktifkan mode developer, tekan Load unpacked, lalu pilih foldernya.",
   "Open the extension, paste these two values and save.": "Buka ekstensi, tempel kedua nilai ini, lalu simpan.",

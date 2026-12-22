@@ -1143,7 +1143,7 @@
   "Implicit TLS": "TLS ngầm định",
   "Import HAR": "Nhập HAR",
   "Record your browser": "Ghi lại trình duyệt của bạn",
-  "An extension for Chrome sends the requests of one tab to this page, cookies and passwords included.": "Một tiện ích cho Chrome gửi các yêu cầu của một thẻ tới trang này, gồm cả cookie và mật khẩu.",
+  "An extension for Chrome copies the requests and answers of one tab to this page, passwords you send included.": "Một tiện ích cho Chrome sao chép các yêu cầu và phản hồi của một thẻ vào trang này, gồm cả mật khẩu bạn gửi.",
   "Download the extension and unzip it.": "Tải tiện ích về rồi giải nén.",
   "Open chrome://extensions, turn on Developer mode, press Load unpacked and choose the folder.": "Mở chrome://extensions, bật chế độ dành cho nhà phát triển, nhấn Load unpacked rồi chọn thư mục.",
   "Open the extension, paste these two values and save.": "Mở tiện ích, dán hai giá trị này rồi lưu.",

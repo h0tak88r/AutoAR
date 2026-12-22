@@ -1143,7 +1143,7 @@
   "Implicit TLS": "隱式 TLS",
   "Import HAR": "匯入 HAR",
   "Record your browser": "錄製你的瀏覽器",
-  "An extension for Chrome sends the requests of one tab to this page, cookies and passwords included.": "一個 Chrome 擴充功能會把某個分頁的請求傳送到此頁面，包括 Cookie 和密碼。",
+  "An extension for Chrome copies the requests and answers of one tab to this page, passwords you send included.": "一個 Chrome 擴充功能會把某個分頁的請求和回應複製到此頁面，包括你送出的密碼。",
   "Download the extension and unzip it.": "下載擴充功能並解壓縮。",
   "Open chrome://extensions, turn on Developer mode, press Load unpacked and choose the folder.": "開啟 chrome://extensions，開啟開發人員模式，按下 Load unpacked 並選擇該資料夾。",
   "Open the extension, paste these two values and save.": "開啟擴充功能，貼上這兩個值並儲存。",

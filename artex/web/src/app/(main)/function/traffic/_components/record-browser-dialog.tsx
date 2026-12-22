@@ -36,7 +36,9 @@ export function RecordBrowserDialog() {
         <DialogHeader>
           <DialogTitle>{t("Record your browser")}</DialogTitle>
           <DialogDescription>
-            {t("An extension for Chrome sends the requests of one tab to this page, cookies and passwords included.")}
+            {t(
+              "An extension for Chrome copies the requests and answers of one tab to this page, passwords you send included.",
+            )}
           </DialogDescription>
         </DialogHeader>
         <Steps />
