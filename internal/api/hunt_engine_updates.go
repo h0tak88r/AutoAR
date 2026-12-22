@@ -38,6 +38,9 @@ type huntCoverageUpdate struct {
 	Outcome  string   `json:"outcome"`
 	Evidence string   `json:"evidence"`
 	Reason   string   `json:"reason"`
+	Methods  string   `json:"methods"` // sent to the route by the whole hunt
+	Missing  string   `json:"missing"` // known for it and never sent
+	Accounts int      `json:"accounts"`
 	Hosts    []string `json:"hosts"`
 }
 
@@ -205,12 +208,44 @@ func huntCoverageCell(u huntCoverageUpdate, p *huntProgram, hide *strings.Replac
 	if e := strings.TrimSpace(u.Evidence); e != "" {
 		detail = append(detail, "Evidence: "+e)
 	}
+	cell.Methods = strings.Join(strings.Fields(u.Methods), " ")
+	if huntNeedsWrites(cell.Class) {
+		cell.Missing = strings.Join(huntWrites(u.Missing), " ")
+	}
+	if cell.Methods != "" {
+		sent := "Sent: " + strings.ReplaceAll(cell.Methods, " ", ", ")
+		if u.Accounts == 1 {
+			sent += ", by one account"
+		} else if u.Accounts > 1 {
+			sent += fmt.Sprintf(", by %d accounts", u.Accounts)
+		}
+		if cell.Missing != "" {
+			sent += ". Never sent: " + strings.ReplaceAll(cell.Missing, " ", ", ")
+		}
+		detail = append(detail, sent+".")
+	}
 	if a := strings.TrimSpace(u.Actor); a != "" && !strings.EqualFold(a, "unspecified") {
 		detail = append(detail, "Tested as: "+a)
 	}
 	cell.Detail = redactHuntText(hide.Replace(strings.TrimSpace(strings.Join(detail, "\n"))))
 	cell.Platform, cell.Program = huntCellProgram(host, p)
 	return cell, true
+}
+
+// huntNeedsWrites reports whether reading alone cannot show that a route is clean
+// for class.
+func huntNeedsWrites(class string) bool {
+	switch class {
+	case "idor", huntWideClass, "mass-assignment", "csrf":
+		return true
+	}
+	return false
+}
+
+func huntWrites(methods string) []string {
+	return slices.DeleteFunc(strings.Fields(methods), func(m string) bool {
+		return m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch && m != http.MethodDelete
+	})
 }
 
 func huntCoverageSession(taskID int64) string { return "hunt " + strconv.FormatInt(taskID, 10) }
@@ -237,11 +272,16 @@ func huntSurface(s string, hosts []string, p *huntProgram) (host, area string) {
 		}
 		h, rest, _ := strings.Cut(w, "/")
 		if h != "" {
+			if path != "" {
+				break
+			}
 			host = huntCoverageHost(h)
 		}
 		if host != "" || h == "" {
-			path = "/" + rest
-			break
+			// "shop.example /api/orders": the path is the next word.
+			if path = "/" + rest; path != "/" {
+				break
+			}
 		}
 	}
 	if host == "" {
@@ -320,6 +360,10 @@ func huntFindingCoverage(f huntFinding, rec *db.Finding) {
 		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(taskID)}
 	if u.Host == "" {
 		cell.Area = ""
+	}
+	// Its verdict is about this request, not about the whole route.
+	if m := huntMethodNote.FindStringSubmatch(rec.Notes); m != nil {
+		cell.Methods = m[1]
 	}
 	if f.Status == "false_positive" || f.Verification == "false_positive" {
 		cell.Result, cell.Detail = db.CoverageClean, "Reported, then found to be a false positive: "+cell.Detail

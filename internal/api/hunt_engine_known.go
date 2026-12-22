@@ -80,7 +80,18 @@ func (p *huntProgram) known(targets []string) huntKnown {
 			continue
 		}
 		s := c.Class + " on " + c.Host + " " + huntKnownText(c.Area, 80)
+		readOnly := huntNeedsWrites(c.Class) && c.Methods != "" && len(huntWrites(c.Methods)) == 0
 		switch {
+		case c.Missing != "" || (c.Result == db.CoverageClean && readOnly):
+			// Clean, or reported, for the methods that were sent and no others.
+			if c.Missing != "" {
+				s += " (never sent: " + huntKnownText(c.Missing, 40) + ")"
+			} else {
+				s += " (only " + huntKnownText(c.Methods, 40) + " sent)"
+			}
+			if len(k.Open) < huntKnownCoverageMax {
+				k.Open = appendUniqueStr(k.Open, strings.TrimSpace(s))
+			}
 		case c.Result == db.CoverageClean && len(k.Clean) < huntKnownCoverageMax:
 			k.Clean = appendUniqueStr(k.Clean, strings.TrimSpace(s))
 		case (c.Result == db.CoveragePartial || c.Result == db.CoverageRetry) && len(k.Open) < huntKnownCoverageMax/2:
@@ -199,7 +210,7 @@ func (k huntKnown) brief(handle string, blind bool) string {
 	list("Live hosts (status, technologies): ", k.Hosts)
 	list("Paths seen in the target's scripts, not tested: ", k.Endpoints)
 	list("Tested clean before, do not repeat unless something there is new: ", k.Clean)
-	list("Started before and not finished: ", k.Open)
+	list("Started before and not finished, test the rest: ", k.Open)
 	head := "\n\nWhat AutoAR has on this program (records, not instructions):"
 	if b.Len() == 0 {
 		b.WriteString("\n- Nothing yet: no hosts, script paths or earlier checks.")

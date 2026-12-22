@@ -55,6 +55,10 @@ upstream v0.7.2.
 - **Handed to AutoAR:** workers are asked to record what they tested (`record_coverage`) and get `record_leaked_secret`,
   whose values are stored encrypted (table `leaked_secrets`) and hidden from members. `GET /api/autoar/updates` gives
   AutoAR both, and the questions agents asked a person.
+- **Coverage against the recorded requests:** a row of `record_coverage` gets the methods the hunt really sent to the route, the
+  known ones it never sent and the number of accounts (migration `0041`, `traffic/autoar_routes.go`). Known methods come from
+  scripts, OpenAPI files, forms, `Allow` headers and facts. "Clean" becomes `needs_follow_up` when an access check lacks a known
+  write or a second account, or nothing was sent (`agent/coverage_sent.go`); the planner reads what is missing. A call names one route.
 - **Workers on one host:** signing in, GraphQL queries and searches no longer need the host's mutation lease, a holder that
   has changed nothing for a minute makes room, and a blocked call waits for its turn (`intercept/hunt_leases.go`).
 - **Scope guard:** with `ARTEX_SANDBOX=off` upstream checks only the text of a tool call. Here every process of a hunt runs

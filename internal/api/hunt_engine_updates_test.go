@@ -217,3 +217,70 @@ func mustAccountSecret(t *testing.T) string {
 	}
 	return list[0].Secret
 }
+
+// A cell says what was really sent, and the next hunt is not told to leave alone
+// what was only read.
+func TestHuntCoverageCarriesMethods(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	e.pending = []map[string]any{}
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	id := 0
+	row := func(surface, class, outcome, methods, missing string, accounts int) {
+		id++
+		e.coverage = append(e.coverage, map[string]any{"id": id, "task_id": 7, "surface": surface, "risk_area": class, "outcome": outcome,
+			"evidence": "fact 1", "reason": "", "methods": methods, "missing": missing, "accounts": accounts})
+	}
+	row("https://shop.example/api/orders/{id}", "idor", "no_issue_found", "GET", "", 2)
+	row("https://shop.example/api/tickets/{id}", "idor", "no_issue_found", "GET", "", 2)
+	row("https://shop.example/api/tickets/9", "idor", "needs_follow_up", "GET", "GET PUT", 2) // the script was read later
+	row("https://shop.example/api/notes/{id}", "idor", "no_issue_found", "GET PATCH", "", 2)
+	row("https://shop.example/api/notes/{id}", "idor", "needs_follow_up", "GET", "PATCH", 1) // covers less
+	row("https://shop.example/api/search", "xss", "no_issue_found", "GET", "POST", 0)
+	row("shop.example /api/orgs/{org}/log", "bac", "no_issue_found", "GET POST", "", 2)
+	huntUpdates(t)
+	cells := huntCells(t)
+	for key, want := range map[string][2]string{
+		"shop.example/api/orders/{id} idor":               {db.CoverageClean, "Sent: GET, by 2 accounts."},
+		"shop.example/api/tickets/{id} idor":              {db.CoveragePartial, "Sent: GET, by 2 accounts. Never sent: PUT."},
+		"shop.example/api/notes/{id} idor":                {db.CoverageClean, "Sent: GET, PATCH, by 2 accounts."},
+		"shop.example/api/search xss":                     {db.CoverageClean, "Sent: GET."},
+		"shop.example/api/orgs/{id}/log " + huntWideClass: {db.CoverageClean, "Sent: GET, POST, by 2 accounts."},
+	} {
+		if c := cells[key]; c == nil || c.Result != want[0] || !strings.Contains(c.Detail, want[1]) {
+			t.Errorf("%s: %+v, want %v", key, c, want)
+		}
+	}
+	if len(cells) != 5 {
+		t.Errorf("%d cells: %v", len(cells), cells)
+	}
+	p, err := loadHuntProgram("h1", "acme")
+	if err != nil || p == nil {
+		t.Fatal(p, err)
+	}
+	text := p.known(nil).brief("acme", false)
+	clean, open, _ := strings.Cut(text, "Started before and not finished")
+	for _, s := range []string{"idor on shop.example /api/orders/{id} (only GET sent)", "idor on shop.example /api/tickets/{id} (never sent: PUT)"} {
+		if !strings.Contains(open, s) || strings.Contains(clean, s) {
+			t.Errorf("not listed as open: %q in %s", s, text)
+		}
+	}
+	for _, s := range []string{"/api/notes/{id}", "/api/search", "/api/orgs/{id}/log"} {
+		if !strings.Contains(clean, s) || strings.Contains(open, s) {
+			t.Errorf("not listed as clean: %q in %s", s, text)
+		}
+	}
+	// Another hunt that does not know the PUT must not close the cell; one that sent it does.
+	row("https://shop.example/api/tickets/{id}", "idor", "no_issue_found", "GET", "", 3)
+	huntUpdates(t)
+	if c := huntCells(t)["shop.example/api/tickets/{id} idor"]; c.Result != db.CoveragePartial || c.Missing != "PUT" {
+		t.Errorf("closed by reads: %+v", c)
+	}
+	row("https://shop.example/api/tickets/{id}", "idor", "no_issue_found", "PUT", "", 2)
+	huntUpdates(t)
+	if c := huntCells(t)["shop.example/api/tickets/{id} idor"]; c.Result != db.CoverageClean || c.Missing != "" || c.Methods != "GET PUT" {
+		t.Errorf("not closed by the write: %+v", c)
+	}
+}
