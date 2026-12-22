@@ -40,7 +40,7 @@ const (
 	materialPerRoute   = 60 // captured exchanges of one route that are looked at
 	materialReadCap    = 1 << 20
 
-	materialChecks    = 5 // later checks of the finding, the newest
+	materialChecks    = 5 // later checks of the finding, see pickLaterChecks
 	materialCheckText = 1500
 
 	proofReplayTimeout = 30 * time.Second
@@ -54,6 +54,7 @@ var (
 	triggerFindingID  = regexp.MustCompile(`"finding_id":\s*"?(\d+)`)
 	replayChangesPath = regexp.MustCompile(`(?i)(?:delete|remove|destroy|logout|signout|sign-out|unsubscribe|deactivate|cancel|confirm|approve|purchase|checkout|transfer|withdraw|reset|revoke)`)
 	replayLoginPath   = regexp.MustCompile(`(?i)login|log-in|signin|sign-in|auth|sso`)
+	replayDenied      = regexp.MustCompile(`(?i)"errors?"\s*:|\b(?:forbidden|unauthori[sz]ed|access denied|permission|not (?:allowed|authori[sz]ed|permitted|found|shared))\b`)
 	replayGraphQLRead = regexp.MustCompile(`(?s)^\s*\{.*"query"\s*:\s*"\s*(?:query\b|\{)`)
 )
 
@@ -120,12 +121,13 @@ func (s *Server) addReportMaterial(ctx context.Context, ids []int64, msg string)
 		if err != nil || f == nil {
 			return msg
 		}
-		text, err := s.reportMaterial(ctx, f)
+		s.autoar.reports.end(id) // one that broke off
+		text, run, err := s.reportMaterial(ctx, f)
 		if err != nil {
 			log.Printf("[autoar] material for the report of finding %d: %v", id, err)
 			return msg // get_finding_traffic answers with the same text
 		}
-		all = append(all, text+s.startReportRun(ctx, f))
+		all = append(all, text+s.startReportRun(f, run))
 	}
 	// The general instructions ask for the calls the material replaces.
 	if head, _, ok := strings.Cut(msg, reporterToolCallMessage); ok {
@@ -136,50 +138,76 @@ func (s *Server) addReportMaterial(ctx context.Context, ids []int64, msg string)
 
 // startReportRun notes what the run that starts now goes by. A finding that is
 // proven and reported can only gain by what is new, and the run is told so.
-func (s *Server) startReportRun(ctx context.Context, f *db.DBFinding) string {
-	var run reportRun
-	news := f.EvidenceVersion > f.ReportEvidenceVersion
-	if checks, err := s.m.pg.LaterChecks(ctx, f.ID, 1); err == nil && len(checks) > 0 {
-		run.check, news = checks[0].ID, news || !checks[0].Seen
-	}
-	if news && f.VerificationStatus == db.VerificationVerified && f.Report != "" {
-		tr, err := s.m.pg.GetFindingTraffic(ctx, f.ID)
-		run.proven = err == nil && hasProof(tr)
-	}
+func (s *Server) startReportRun(f *db.DBFinding, run reportRun) string {
+	closed := strings.HasPrefix(f.Report, "Not reported: ") || strings.HasPrefix(f.Report, "Duplicate: ")
+	news := run.version > f.ReportEvidenceVersion || len(run.checks) > 0
+	run.lead = f.ReportLead
+	run.proven = f.VerificationStatus == db.VerificationVerified && f.Report != "" && !closed && (run.lead || run.proven && news)
 	s.autoar.reports.start(f.ID, run)
-	if !run.proven {
+	switch {
+	case !run.proven:
 		return ""
+	case run.lead:
+		return "\nTHIS FINDING IS PROVEN, but its report is still the one of a lead. Bind the exchange that proves it and save the full report with verdict submit. When no captured exchange proves it, answer \"saved\" without a call.\n"
 	}
 	return fmt.Sprintf("\nTHIS FINDING IS PROVEN AND REPORTED (CVSS %.1f, %s), and there is something new: a later check or bound traffic. When that shows more harm of this same bug, bind its exchange as proof and save the stronger report with verdict submit. "+
 		"A different bug has a finding of its own and does not belong here. When nothing shows more harm, answer \"saved\" without a call.\n", savedScore(f), f.Name)
 }
 
-// reportRunDone closes a run that ended well without a report: a proven finding
-// keeps the one it has. A run that broke off is started again.
+// reportRunDone closes a run that ended well: a proven finding for which it saved
+// nothing keeps the report it has. A run that broke off is started again.
 func (s *Server) reportRunDone(ctx context.Context) {
 	ids, _ := ctx.Value(reportFindingsKey{}).([]int64)
 	for _, id := range ids {
-		run := s.autoar.reports.run(id)
-		if !run.proven {
-			continue
+		if run, _ := s.autoar.reports.run(id); run.proven {
+			if err := s.m.pg.KeepFindingReport(id, run.version, run.checks); err != nil {
+				log.Printf("[autoar] finding %d: %v", id, err)
+				continue
+			}
+			s.autoar.reports.saved(id)
 		}
-		f, err := s.m.pg.GetFinding(id)
-		if err == nil && f != nil {
-			err = s.m.pg.KeepFindingReport(id, f.EvidenceVersion, run.check)
-		}
-		if err != nil {
-			log.Printf("[autoar] finding %d: %v", id, err)
-			continue
-		}
-		s.autoar.reports.saved(id)
+		s.autoar.reports.end(id)
 	}
 }
 
-// reportMaterial is all a report about f is written from.
-func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, error) {
+// pickLaterChecks chooses the later checks a writer is shown: the new ones that show
+// something, the other new ones, then the known ones in the same order. news are the
+// new ones that count as shown. One that shows something and has no room waits for
+// another run.
+func pickLaterChecks(all []db.LaterCheck) (show []db.LaterCheck, news []int64) {
+	order := make([]int, len(all))
+	for i := range order {
+		order[i] = i
+	}
+	rank := func(c db.LaterCheck) (n int) {
+		if c.Outcome != "verified" {
+			n++
+		}
+		if c.Seen {
+			n += 2
+		}
+		return n
+	}
+	slices.SortFunc(order, func(a, b int) int { return cmp.Or(rank(all[a])-rank(all[b]), b-a) })
+	for n, i := range order {
+		if !all[i].Seen && (n < materialChecks || rank(all[i]) > 0) {
+			news = append(news, all[i].ID)
+		}
+	}
+	order = order[:min(len(order), materialChecks)]
+	slices.Sort(order)
+	for _, i := range order {
+		show = append(show, all[i])
+	}
+	return show, news
+}
+
+// reportMaterial is all a report about f is written from, and what a run that reads
+// it has seen. proven only says that there is proof traffic.
+func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, reportRun, error) {
 	tr, err := s.m.pg.GetFindingTraffic(ctx, f.ID)
 	if err != nil {
-		return "", err
+		return "", reportRun{}, err
 	}
 	hide := newSessionNames(tr.Bindings)
 	var b strings.Builder
@@ -221,10 +249,11 @@ func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, e
 		}
 		b.WriteString("\n" + body + "\n")
 	}
-	checks, err := s.m.pg.LaterChecks(ctx, f.ID, materialChecks)
+	later, err := s.m.pg.LaterChecks(ctx, f.ID)
 	if err != nil {
-		return "", err
+		return "", reportRun{}, err
 	}
+	checks, news := pickLaterChecks(later)
 	told := ""
 	if !hasProof(tr) {
 		told = f.Evidence + "\n" + f.Summary + "\n" + f.Counterevidence
@@ -243,7 +272,7 @@ func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, e
 
 	others, err := s.m.pg.ListFindingsFiltered(db.FindingFilter{TaskID: strconv.FormatInt(ptrInt64(f.TaskID), 10)}, materialOthers+1)
 	if err != nil {
-		return "", err
+		return "", reportRun{}, err
 	}
 	b.WriteString("\nOTHER FINDINGS OF THIS TASK\n")
 	n := 0
@@ -266,7 +295,7 @@ func (s *Server) reportMaterial(ctx context.Context, f *db.DBFinding) (string, e
 		b.WriteString("none\n")
 	}
 	b.WriteString(s.materialSessions(hide))
-	return hide.replace(b.String()), nil
+	return hide.replace(b.String()), reportRun{version: tr.Version, checks: news, proven: hasProof(tr)}, nil
 }
 
 // materialSessions shows the captured answers that handed out the sessions of the
@@ -602,6 +631,7 @@ func (n *sessionNames) replace(s string) string {
 // proofReplay is the result of sending a proof request once more.
 type proofReplay struct {
 	problem string // the answer is no longer the proof
+	refused bool   // and it is a refusal, not other data
 	note    string // what a person reads about it otherwise
 }
 
@@ -737,8 +767,21 @@ func compareReplay(want int, res traffic.ReplayResult, body string, quotes, secr
 	case res.Status == http.StatusTooManyRequests, res.Status >= 500:
 		return proofReplay{note: fmt.Sprintf("The proof request was sent again, but the target answered HTTP %d. Repeat it before you submit.", res.Status)}
 	}
-	return proofReplay{problem: fmt.Sprintf("the server sent the proof request again just now and the answer no longer shows the bug: it was HTTP %d with the quoted evidence, now it is HTTP %d, body: %s. Quote a part of the proof that does not change with each answer, or use verdict lead",
+	return proofReplay{refused: res.Status != want || replayDenied.MatchString(now) && !replayDenied.MatchString(was), problem: fmt.Sprintf("the server sent the proof request again just now and the answer no longer shows the bug: it was HTTP %d with the quoted evidence, now it is HTTP %d, body: %s. Quote a part of the proof that does not change with each answer, or use verdict lead",
 		want, res.Status, clipBytes(maskReportSecrets(strings.TrimSpace(body), secrets), 500))}
+}
+
+// after is r in the light of what the hunt changed since the proof.
+func (r proofReplay) after(u undoing) proofReplay {
+	switch {
+	case r.problem == "" || u.by == "":
+	case !r.refused || u.whole:
+		return proofReplay{note: "The proof request was sent again and its answer has changed: after the proof the hunt sent " + u.by + ". Follow the steps from the start before you submit."}
+	case u.given != "":
+		r.problem += ". Before the proof the hunt sent " + u.given + ", which is not in the evidence, and " + u.by + " took it back afterwards. " +
+			"If it gave the account the right to this answer, it is not a bug: use verdict reject. If the bug needs it, bind it as supporting and write it into the steps"
+	}
+	return r
 }
 
 func replayLocation(res traffic.ReplayResult) string {

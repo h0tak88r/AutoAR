@@ -119,7 +119,8 @@ private network itself. A refusal is shown to the agent, in the hunt's activity 
 **A retest** (the button Retest on a finding) works under the hunt that found the bug: the same hosts, exclusions, rules and
 pace, the same test accounts and sign-ins, and the same limits on deleting. It asks for nothing that hunt did not have to ask
 for. When it does need an approval, the finding page says which one and leads to Approvals. If that hunt was deleted, the
-retest asks for each host and has no test accounts.
+retest asks for each host and has no test accounts. A retest that reproduces a lead makes it proven, and the report is written
+again from what the retest saw.
 
 **Deleting.** With the scope guard and the traffic recording on, the engine's proxy also reads each request for a deletion:
 the method DELETE, a method override in a header or parameter, a path or action such as `/delete`, a batch, and a GraphQL

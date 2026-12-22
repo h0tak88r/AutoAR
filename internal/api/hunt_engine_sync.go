@@ -59,8 +59,9 @@ type huntFinding struct {
 	VerifyNote   string `json:"verification_note"`
 	TrafficCount int    `json:"traffic_count"`
 	EvidenceVer  int64  `json:"evidence_version"`
-	ReportHash   string `json:"report_hash"` // "" without a report
-	Report       string `json:"report"`      // only in the answer for one finding
+	ReportHash   string `json:"report_hash"`     // "" without a report
+	Report       string `json:"report"`          // only in the answer for one finding
+	ProofID      string `json:"report_proof_id"` // the exchange that report quotes as its proof
 	TaskID       string `json:"task_id"`
 	Created      string `json:"ts"`
 	Inherited    bool   `json:"inherited"`
@@ -581,9 +582,18 @@ func loadHuntEvidence(ctx context.Context, cl *huntengine.Client, f huntFinding)
 	if len(b) == 0 {
 		return ev, nil
 	}
+	rank := func(i int) int { // the one the report shows, else the first proof
+		switch {
+		case f.ProofID != "" && b[i].ID == f.ProofID:
+			return 0
+		case b[i].Role == "proof":
+			return 1
+		}
+		return 2
+	}
 	sort.SliceStable(b, func(i, j int) bool {
-		if pi, pj := b[i].Role == "proof", b[j].Role == "proof"; pi != pj {
-			return pi
+		if ri, rj := rank(i), rank(j); ri != rj {
+			return ri < rj
 		}
 		return b[i].Position < b[j].Position
 	})

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -401,9 +402,12 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 				if err != nil || f == nil {
 					return actool.Errorf(cmp.Or(err, db.ErrFindingNotFound).Error()), nil
 				}
-				text, err := s.reportMaterial(ctx, f)
+				text, seen, err := s.reportMaterial(ctx, f)
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
+				}
+				if ids, _ := ctx.Value(reportFindingsKey{}).([]int64); slices.Contains(ids, id) {
+					s.autoar.reports.read(id, seen.version, seen.checks)
 				}
 				return actool.Text(text), nil
 			}

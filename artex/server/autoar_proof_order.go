@@ -29,7 +29,14 @@ type proofOrder struct {
 	refuse []string // explains the proof without the bug: the report is not saved as proven
 	ask    []string // the writer says once what it was, then the report is saved
 	note   string   // the ones asked about, for the person who reads the finding
-	undone string   // a change after the proof that explains why its answer differs today
+	undone undoing
+}
+
+// undoing is a change after the proof that explains why its answer differs today.
+type undoing struct {
+	by    string // the change, "" without one
+	whole bool   // it explains a refusal too: it took back a step of the evidence or removed the object
+	given string // instead, it took back this earlier change, which no step of the evidence names
 }
 
 // orderStep is one request of the hunt, in capture order.
@@ -48,6 +55,11 @@ var (
 	mutationName  = regexp.MustCompile(`(?s)mutation[^{]*\{\s*(?:\w+\s*:\s*)?(\w+)`)
 	sessionCookie = regexp.MustCompile(`(?i)sess|sid\b|auth|token|jwt|login`)
 	otherCookie   = regexp.MustCompile(`(?i)csrf|xsrf`)
+	accessSegment = regexp.MustCompile(`(?i)^(?:un)?(?:shar(?:e|es|ing)|members?|memberships?|users?|collaborators?|permissions?|access|grants?|invit\w*|roles?|acls?|guests?|participants?|viewers?|editors?|publish|visibility)$`)
+	accessField   = regexp.MustCompile(`(?i)^(?:shared?(?:_?with)?|visibility|(?:is_?)?(?:public|private|shared)|access(?:_?level)?|permissions?|collaborators?|viewers?|editors?)$`)
+	accessHolder  = regexp.MustCompile(`(?i)^(?:orgs?|organi[sz]ations?|teams?|workspaces?|projects?|accounts?|compan(?:y|ies)|tenants?|groups?|spaces?)$`)
+	removeSegment = regexp.MustCompile(`(?i)^(?:delete|remove|destroy|archive|trash|cancel|close|deactivate)$`)
+	apiRoot       = regexp.MustCompile(`(?i)^(?:api|rest|v[0-9.]+|internal|public|web|app)?$`)
 	secretValue   = regexp.MustCompile(`(?i)([\w.-]*(?:passw|passphrase|pwd|secret|token|otp|api[_-]?key)[\w.\]\[-]*\\?"?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|\\"[^"]*"|[^\s&,})]+)`)
 )
 
@@ -81,7 +93,7 @@ func (s *Server) checkProofOrder(ctx context.Context, tr *db.FindingTraffic, quo
 			l[i] = maskReportSecrets(l[i], secrets)
 		}
 	}
-	out.note, out.undone = maskReportSecrets(out.note, secrets), maskReportSecrets(out.undone, secrets)
+	out.note, out.undone.by, out.undone.given = maskReportSecrets(out.note, secrets), maskReportSecrets(out.undone.by, secrets), maskReportSecrets(out.undone.given, secrets)
 	return out
 }
 
@@ -224,8 +236,9 @@ func (st orderStep) undoneBy(later orderStep) bool {
 	if !later.change {
 		return false
 	}
-	if later.method == http.MethodDelete && (later.path == st.path || strings.HasPrefix(later.path, strings.TrimRight(st.path, "/")+"/")) {
-		return true
+	if later.method == http.MethodDelete {
+		made, below := strings.CutPrefix(later.path, strings.TrimRight(st.path, "/")+"/")
+		return later.path == st.path || st.method == http.MethodPost && below && strings.Count(made, "/") < 2
 	}
 	if later.path != st.path || later.mutation != st.mutation {
 		return false
@@ -266,13 +279,48 @@ func (st orderStep) names(kind, id string) bool {
 		regexp.MustCompile(`(?:^|\W)`+regexp.QuoteMeta(id)+`(?:\W|$)`).MatchString(st.body)
 }
 
-// changedSince names the first change after the proof that touched what the
-// evidence is about: it put back a bound step, or it names an object that a bound
-// request names. A hunt puts back what it changed, so the same request then has
-// another answer, which says nothing against the proof.
-func changedSince(steps []orderStep) string {
+// removes: st deleted the object its path ends with.
+func (st orderStep) removes() bool {
+	kind, id := st.object()
+	path := strings.TrimRight(st.path, "/")
+	if i := strings.LastIndex(path, "/"); st.method == http.MethodPost && i > 0 && removeSegment.MatchString(path[i+1:]) {
+		return strings.HasSuffix(path[:i], "/"+kind+"/"+id)
+	}
+	return id != "" && st.method == http.MethodDelete && strings.HasSuffix(path, "/"+kind+"/"+id)
+}
+
+// within: o is about path or something below it.
+func (st orderStep) within(path string) bool {
+	return st.path == path || strings.HasPrefix(st.path, path+"/")
+}
+
+// accessOf is what the change st decides who may open: /orders/7 for
+// /orders/7/share and for PATCH /orders/7 {"public": true}, or "".
+func (st orderStep) accessOf() string {
+	segs := strings.Split(st.path, "/")
+	for i, seg := range segs {
+		if i > 1 && accessSegment.MatchString(seg) && !apiRoot.MatchString(segs[i-1]) {
+			return strings.Join(segs[:i], "/")
+		}
+	}
+	for k := range st.fields {
+		if accessField.MatchString(k) {
+			return strings.TrimRight(st.path, "/")
+		}
+	}
+	return ""
+}
+
+// changedSince looks for a change after the proof that touched what the evidence is
+// about. A hunt puts back what it changed, so the same request then has another
+// answer, which says nothing against the proof. That holds when the change took back
+// a bound step, a membership a bound step won, or removed the object. When it took
+// back a change nobody bound, that one may have given the right to the answer: the
+// other account shared the object and stopped sharing it.
+func changedSince(steps []orderStep) (out undoing) {
 	proof := -1
 	var bound []orderStep
+	changed := false // a bound step before the proof changed something
 	for i, st := range steps {
 		if st.role == "proof" {
 			proof = i
@@ -281,18 +329,46 @@ func changedSince(steps []orderStep) string {
 			bound = append(bound, st)
 		}
 	}
+	if proof < 0 {
+		return out
+	}
+	for _, st := range steps[:proof] {
+		changed = changed || st.role != "" && st.change
+	}
 	for _, later := range steps[proof+1:] {
-		if proof < 0 || !later.change || later.role != "" {
+		if !later.change || later.role != "" {
 			continue
 		}
+		by := later.method + " " + later.path
+		if slices.ContainsFunc(bound, func(b orderStep) bool { return b.change && b.undoneBy(later) }) {
+			return undoing{by: by, whole: true}
+		}
 		kind, id := later.object()
-		for _, b := range bound {
-			if b.change && b.undoneBy(later) || b.names(kind, id) {
-				return later.method + " " + later.path
+		access := later.accessOf()
+		ofAccess := access != "" && slices.ContainsFunc(bound, func(b orderStep) bool { return b.within(access) })
+		if !ofAccess && !slices.ContainsFunc(bound, func(b orderStep) bool { return b.names(kind, id) }) {
+			continue
+		}
+		found, gone := undoing{by: by}, later.removes() && !accessSegment.MatchString(kind)
+		for i := proof - 1; i >= 0 && found.given == "" && !gone; i-- {
+			if st := steps[i]; st.role == "" && st.change && st.undoneBy(later) {
+				found.given = st.text()
 			}
 		}
+		found.whole = found.given == "" && (gone || ofAccess && changed)
+		if out.by == "" || found.given != "" && out.given == "" || found.whole && !out.whole && out.given == "" {
+			out = found
+		}
 	}
-	return ""
+	return out
+}
+
+// opens: st decides who may open the object o is about. Who belongs to a team or an
+// organization is the usual preparation of a test, so it does not count.
+func (st orderStep) opens(o orderStep) bool {
+	access := orderStep{path: st.accessOf()}
+	kind, id := access.object()
+	return id != "" && strings.HasSuffix(access.path, "/"+id) && !accessHolder.MatchString(kind) && o.names(kind, id)
 }
 
 // creates: a POST that made a new object. Its values live in that object, so the
@@ -393,8 +469,15 @@ func judgeProofOrder(steps []orderStep, quotes []string) (out proofOrder) {
 		}
 		if !st.sameSession(subject) {
 			// Another account can have caused it too, but most often it works on its own.
-			if both != "" && start >= 0 && !st.creates() {
+			switch {
+			case both != "" && start >= 0 && !st.creates():
 				ask(st, fmt.Sprintf("another session sent %s, which sets the %s the proof shows", st.text(), both))
+			case st.role != "" || !st.opens(subject):
+			case refused:
+				out.refuse = append(out.refuse, fmt.Sprintf("the same session was refused this request before (traffic_id %s, HTTP %d), then another session sent %s, which is not in the evidence and decides who may open this object. "+
+					"If it gave the account the right to this answer, it is not a bug: use verdict reject. If it is a step of the attack, bind it as supporting and write it into the steps", steps[start].id, steps[start].status, st.text()))
+			default:
+				ask(st, "another session sent "+st.text()+", which decides who may open this object. If it gave the account of the proof the right to it, this is not a bug")
 			}
 			continue
 		}

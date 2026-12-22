@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -39,6 +40,8 @@ const (
 	reportRetryAtOnce  = 5
 	reportRetryAgent   = "reporter"
 	reportRetryTrigger = "report_finding"
+
+	newEvidence = "new traffic was bound to this finding while you worked: read it with get_finding_traffic, then save the report"
 
 	bountyPromptSetting = "autoar_reporter_prompt" // the prompt useBountyReporter installed last
 )
@@ -108,10 +111,12 @@ type reportTries struct {
 	runs map[int64]reportRun // by finding, the last one that was started
 }
 
-// reportRun is what a run of the report writer goes by.
+// reportRun is what a run of the report writer goes by, until the next one starts.
 type reportRun struct {
-	check  int64 // the newest later check it was shown
-	proven bool  // the finding is proven and reported: only more harm changes that
+	version int64   // of the evidence it has read
+	checks  []int64 // the new later checks it was shown
+	proven  bool    // the finding is proven: a run can only improve its report
+	lead    bool    // that report is still the one of a lead: any proven one is better
 }
 
 func (t *reportTries) start(id int64, r reportRun) {
@@ -123,10 +128,32 @@ func (t *reportTries) start(id int64, r reportRun) {
 	t.runs[id] = r
 }
 
-func (t *reportTries) run(id int64) reportRun {
+func (t *reportTries) run(id int64) (reportRun, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.runs[id]
+	r, ok := t.runs[id]
+	return r, ok
+}
+
+// read notes what the run about the finding has seen since it started.
+func (t *reportTries) read(id, version int64, checks []int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r, ok := t.runs[id]; ok {
+		r.version = max(r.version, version)
+		for _, c := range checks {
+			if !slices.Contains(r.checks, c) {
+				r.checks = append(slices.Clip(r.checks), c)
+			}
+		}
+		t.runs[id] = r
+	}
+}
+
+func (t *reportTries) end(id int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.runs, id)
 }
 
 // ask reports whether q is new for the finding; the same question is asked once.
@@ -168,7 +195,6 @@ func (t *reportTries) saved(id int64) {
 	defer t.mu.Unlock()
 	delete(t.n, id)
 	delete(t.asked, id)
-	delete(t.runs, id)
 }
 
 // due reports whether another report run may start now, and plans the one after
@@ -232,40 +258,49 @@ func hasProof(tr *db.FindingTraffic) bool {
 func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID int64, report string, version *int64, in bountyReportInput, poe int, quotes []string) (actool.Result, error) {
 	in.Verdict, in.Reason = strings.ToLower(strings.TrimSpace(in.Verdict)), strings.TrimSpace(in.Reason)
 	in.Title = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.Title), "#"))
-	if version == nil {
+	run, known := s.autoar.reports.run(f.ID)
+	switch {
+	case version == nil && known:
+		version = &run.version
+	case version == nil:
 		version = &f.EvidenceVersion // read a moment ago; a change in between is refused below
+	case known && *version > run.version:
+		return actool.Errorf(newEvidence), nil
 	}
 	tr, err := s.m.pg.GetFindingTraffic(ctx, f.ID)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	run := s.autoar.reports.run(f.ID)
 	secrets := boundSecrets(tr.Bindings)
 	in.Reason, in.Title = maskReportSecrets(in.Reason, secrets), maskReportSecrets(in.Title, secrets)
 
-	save := func(text, status, note string) error {
-		n, err := s.m.pg.SaveFindingReport(ctx, nodeID, text, version, &db.FindingVerdict{Status: status, PoE: poe, Note: note})
+	save := func(text string, v db.FindingVerdict) error {
+		v.PoE = poe
+		n, err := s.m.pg.SaveFindingReport(ctx, nodeID, text, version, &v)
+		if errors.Is(err, db.ErrEvidenceConflict) {
+			return errors.New(newEvidence)
+		}
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return db.ErrFindingNotFound
 		}
-		if err := s.m.pg.SetChecksSeen(f.ID, run.check); err != nil {
+		if err := s.m.pg.SetChecksShown(f.ID, run.checks); err != nil {
 			return err
 		}
 		s.autoar.reports.saved(f.ID)
 		return nil
 	}
 	keep := func() (actool.Result, error) {
-		if err := s.m.pg.KeepFindingReport(f.ID, *version, run.check); err != nil {
+		if err := s.m.pg.KeepFindingReport(f.ID, *version, run.checks); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
 		s.autoar.reports.saved(f.ID)
 		return actool.Text(fmt.Sprintf("finding %d is proven already and keeps its report: nothing new shows more harm with proof. Nothing is left to do; do not call this again.", f.ID)), nil
 	}
 	if run.proven {
-		if _, score, _, verr := cvss31Score(in.CVSSVector); in.Verdict != verdictSubmit || verr == nil && score <= savedScore(f) {
+		if _, score, _, verr := cvss31Score(in.CVSSVector); in.Verdict != verdictSubmit || !run.lead && verr == nil && score <= savedScore(f) {
 			return keep()
 		}
 	}
@@ -298,7 +333,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 			what = duplicateNote(in.Duplicate)
 		}
 		poe = 0
-		if err := save(what+in.Reason, db.VerificationFalsePositive, what+in.Reason); err != nil {
+		if err := save(what+in.Reason, db.FindingVerdict{Status: db.VerificationFalsePositive, Note: what + in.Reason}); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
 		return actool.Text(fmt.Sprintf("saved: finding %d is closed as %s and is not reported. Nothing is left to do; do not call this again.", f.ID, in.Verdict)), nil
@@ -353,9 +388,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	}
 	if !lead && len(proof) == 0 {
 		replay = s.replayProof(ctx, f, tr.Bindings, strings.Join(reportFence.FindAllString(report, -1), "\n"), quotes)
-		if replay.problem != "" && order.undone != "" {
-			replay = proofReplay{note: "The proof request was sent again and its answer has changed: after the proof the hunt sent " + order.undone + ". Follow the steps from the start before you submit."}
-		}
+		replay = replay.after(order.undone)
 		if replay.problem != "" {
 			proof = append(proof, replay.problem)
 		}
@@ -374,7 +407,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		status, note = s.assessFindingVerification(ctx, f.ID, poe, quotes)
 		note = strings.TrimSpace(note + " " + order.note)
 	}
-	if run.proven && status != db.VerificationVerified {
+	if run.proven && (status != db.VerificationVerified || verr != nil) {
 		if !lead && s.autoar.reports.refused(f.ID) < bountyReportTries {
 			return actool.Errorf("report not saved, the finding keeps the one it has: " + note + ". Bind the proof traffic, declare poe_level 3 or 4 and pass evidence_quotes copied exactly from the proof response body"), nil
 		}
@@ -397,7 +430,11 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	if replay.note != "" {
 		saved = strings.TrimPrefix(note+". "+replay.note, ". ")
 	}
-	if err := save(report, status, saved); err != nil {
+	verdict := db.FindingVerdict{Status: status, Note: saved, Lead: lead}
+	if proof := s.reportedProof(tr.Bindings, strings.Join(reportFence.FindAllString(report, -1), "\n"), quotes); proof != nil {
+		verdict.ProofID = proof.ID
+	}
+	if err := save(report, verdict); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	msg := fmt.Sprintf("finding %d report saved (%d words, CVSS %.1f %s)\nverification: %s", f.ID, len(strings.Fields(report)), score, rating, status)

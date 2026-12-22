@@ -101,7 +101,7 @@ func TestReportMaterialCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	fnd, _ := s.m.pg.GetFinding(f.FindingID)
-	text, err := s.reportMaterial(t.Context(), fnd)
+	text, _, err := s.reportMaterial(t.Context(), fnd)
 	if err != nil || !strings.Contains(text, "--- traffic_id a\n") || !strings.Contains(text, "admin:\tx7") {
 		t.Fatalf("%v\n%s", err, text)
 	}
@@ -137,7 +137,7 @@ func TestReportMaterialShowsTheQuotedRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	fnd, _ := s.m.pg.GetFinding(f.FindingID)
-	text, err := s.reportMaterial(t.Context(), fnd)
+	text, _, err := s.reportMaterial(t.Context(), fnd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestReportMaterialNamesTheSessions(t *testing.T) {
 	}
 	s.autoar = testAutoARMode("")
 	fnd, _ := s.m.pg.GetFinding(f.FindingID)
-	text, err := s.reportMaterial(t.Context(), fnd)
+	text, _, err := s.reportMaterial(t.Context(), fnd)
 	if err != nil || strings.Contains(text, "SECRET") || !strings.Contains(text, "Authorization: Bearer <SESSION_1>") ||
 		!strings.Contains(text, `- <SESSION_1>: POST /api/login HTTP/1.1 {"email":"a@acme.test"`) || !strings.Contains(text, `{"token": "<SESSION_1>", "user_id": 101}`) {
 		t.Fatalf("%v\n%s", err, text)

@@ -1863,3 +1863,49 @@ func TestHuntMaskKeepsStandIns(t *testing.T) {
 		}
 	}
 }
+
+// A lead that a later exchange proves shows that exchange, not the first one.
+func TestHuntEvidenceIsTheOneTheReportShows(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	old := huntNotifyChannel
+	huntNotifyChannel = func(string) {}
+	t.Cleanup(func() { huntNotifyChannel = old })
+	const u = "https://app.acme.example/v1/me/profile"
+	exchange := func(id int, handle string) {
+		e.traffic[fmt.Sprintf("1/%d", id)] = map[string]any{
+			"binding": map[string]any{"id": strconv.Itoa(id), "snapshot": map[string]any{"url": u, "method": "POST", "status": 200, "req_head": "POST /v1/me/profile HTTP/1.1\r\nHost: app.acme.example\r\n", "resp_head": "HTTP/1.1 200 OK\r\n"}},
+			"request": map[string]any{"content": `{"account":"` + handle + `"}`}, "response": map[string]any{"content": `{"handle":"` + handle + `"}`}}
+	}
+	binding := func(id, position int, role string) map[string]any {
+		return map[string]any{"id": strconv.Itoa(id), "role": role, "position": position, "snapshot": map[string]any{"url": u}}
+	}
+	exchange(12, "mara")
+	exchange(13, "tess")
+	exchange(14, "nina")
+	shown := func() string {
+		t.Helper()
+		huntSync(t)
+		f, err := db.GetFinding(huntAllFindings(t)[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.Evidence
+	}
+	e.traffic["1"] = map[string]any{"bindings": []any{binding(12, 0, "proof")}}
+	e.findings = []map[string]any{huntTestFinding(1, "traffic_count", 1, "evidence_version", 1, "report", "a lead", "report_hash", "a", "report_proof_id", "12", "verification_note", "Lead: only the own profile was read")}
+	if got := shown(); !strings.Contains(got, "mara") {
+		t.Fatalf("the lead's exchange is missing:\n%s", got)
+	}
+	e.traffic["1"] = map[string]any{"bindings": []any{binding(12, 0, "proof"), binding(14, 1, "proof"), binding(13, 2, "proof")}}
+	e.findings[0] = huntTestFinding(1, "traffic_count", 3, "evidence_version", 3, "verification_status", "verified", "report", "the victim's handle is tess", "report_hash", "b", "report_proof_id", "13")
+	if got := shown(); !strings.Contains(got, "tess") || strings.Contains(got, "mara") {
+		t.Fatalf("not the exchange the report shows:\n%s", got)
+	}
+	// Taken off the finding since, or a report from before this was noted.
+	e.traffic["1"] = map[string]any{"bindings": []any{binding(14, 1, "supporting"), binding(12, 5, "proof")}}
+	e.findings[0] = huntTestFinding(1, "traffic_count", 2, "evidence_version", 4, "verification_status", "verified", "report", "again", "report_hash", "c", "report_proof_id", "13")
+	if got := shown(); !strings.Contains(got, "mara") {
+		t.Fatalf("not the first proof:\n%s", got)
+	}
+}

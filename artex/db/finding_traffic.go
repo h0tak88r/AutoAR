@@ -708,11 +708,13 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 	return d.SaveFindingReport(ctx, nodeID, report, version, nil)
 }
 
-// FindingVerdict is what SetFindingVerification stores.
+// FindingVerdict is what SaveFindingReport stores with a report.
 type FindingVerdict struct {
-	Status string
-	PoE    int
-	Note   string
+	Status  string
+	PoE     int
+	Note    string
+	Lead    bool  // the report is the one of a lead
+	ProofID int64 // the bound exchange the report quotes, 0 = none
 }
 
 // SaveFindingReport stores a report and, when given, its verdict in one step. A
@@ -739,7 +741,8 @@ func (d *DB) SaveFindingReport(ctx context.Context, nodeID int64, report string,
 		if n, err = res.RowsAffected(); err != nil || v == nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE findings SET verification_status=$2, poe_level=$3, verification_note=$4 WHERE id=$1`, id, v.Status, v.PoE, v.Note)
+		_, err = tx.Exec(`UPDATE findings SET verification_status=$2, poe_level=$3, verification_note=$4, report_lead=$5, report_proof_id=NULLIF($6::bigint, 0) WHERE id=$1`,
+			id, v.Status, v.PoE, v.Note, v.Lead, v.ProofID)
 		return err
 	})
 	return

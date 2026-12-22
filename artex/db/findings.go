@@ -37,6 +37,8 @@ type DBFinding struct {
 	VerificationNote   string // why the status was reached; empty when verified
 	Report             string // detailed report (Markdown); only populated by GetFinding, not by list queries
 	ReportHash         string // MD5 of the report, "" without one; list queries have it too
+	ReportProofID      int64  // the bound exchange the report quotes, 0 = not known
+	ReportLead         bool   // the report is the one of a lead
 	CreatedAt          time.Time
 	TaskDescription    string // populated via LEFT JOIN on tasks
 	TaskName           string // likewise; empty when the task has no name
@@ -137,7 +139,7 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       COALESCE(t.description, '') AS task_description, COALESCE(t.name, '') AS task_name, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
 	       f.counterevidence, f.confidence_rationale,
-	       CASE WHEN COALESCE(f.report, '') = '' THEN '' ELSE md5(f.report) END,
+	       CASE WHEN COALESCE(f.report, '') = '' THEN '' ELSE md5(f.report) END, COALESCE(f.report_proof_id, 0), f.report_lead,
  (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
 
 // scanFindings materializes rows selected via findingSelectCols.
@@ -151,7 +153,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.TaskName, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.ReportHash, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.TaskName, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.ReportHash, &f.ReportProofID, &f.ReportLead, &f.TrafficCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -623,7 +625,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.TaskName, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.ReportHash, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.TaskName, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.ReportHash, &f.ReportProofID, &f.ReportLead, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -765,8 +767,8 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 }
 
 // FindingsWithoutReport returns the open findings registered in the given time
-// that have no report, oldest first, and those since from whose report was written
-// for older evidence: the proof a lead missed can come at any time. A finding
+// that have no report, oldest first, and those whose report was written for older
+// evidence than what was bound since from: the proof a lead missed can come at any time. A finding
 // that was rejected and then confirmed by a person or a retest needs a report
 // too, whatever its age: so far it only has the reason for the rejection. So does
 // one closed as a duplicate of a finding that was then rejected, or stayed a lead
@@ -778,6 +780,8 @@ func (d *DB) FindingsWithoutReport(from, to time.Time) ([]*DBFinding, error) {
 		WHERE f.node_id IS NOT NULL
 		  AND COALESCE(f.status, 'pending') IN ('pending', 'in_progress', 'confirmed')
 		  AND ((f.created_at >= $1 AND CASE WHEN COALESCE(f.report, '') = '' THEN f.created_at <= $2 ELSE f.report_evidence_version <> f.evidence_version END)
+		    OR (COALESCE(f.report, '') <> '' AND f.report_evidence_version <> f.evidence_version
+		      AND EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = f.id AND b.created_at >= $1))
 		    OR ((f.report LIKE 'Not reported: %' OR f.report LIKE 'Duplicate: of finding %')
 		      AND (f.verification_status = 'verified' OR f.status = 'confirmed'))
 		    OR (f.report LIKE 'Duplicate: of finding %' AND f.verification_status = 'false_positive' AND f.status = 'pending' AND EXISTS (
@@ -805,7 +809,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.TaskName, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.ReportHash, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.TaskName, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.ReportHash, &f.ReportProofID, &f.ReportLead, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
