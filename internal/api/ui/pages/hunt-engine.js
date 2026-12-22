@@ -99,8 +99,8 @@
     const pending = enabled ? Number(s?.pending_approvals) || 0 : 0;
     setBadge('hunt-approvals-badge', pending);
     setBadge('hunt-head-badge', pending);
-    // A pinned Hunt Runs copy follows the original. Pins are the admin's.
-    if (enabled !== menuEnabled && isAdmin && window.SidebarCustomize) window.SidebarCustomize.renderPinned();
+    // A pinned Hunt Runs copy follows the original.
+    if (enabled !== menuEnabled && window.SidebarCustomize) window.SidebarCustomize.renderPinned();
     menuEnabled = enabled;
   }
 
@@ -252,7 +252,7 @@
 
   function paint(path) {
     const item = highlight(path);
-    const title = (framePath && frameTitle) || item?.dataset.label || 'Hunt';
+    const title = (framePath && samePath(path, framePath) && frameTitle) || item?.dataset.label || 'Hunt';
     const bar = $('topbar-title');
     if (bar) bar.textContent = title;
     document.title = `${title} - AutoAR`;
