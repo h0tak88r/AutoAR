@@ -633,6 +633,22 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 	if len(desc) > 3000 {
 		t.Errorf("the description has %d bytes", len(desc))
 	}
+
+	// A blind hunt gets the hosts and script paths, and nothing AutoAR found or tested.
+	code, out, raw = huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", "blind": true})
+	if code != 201 {
+		t.Fatalf("blind create = %d %s", code, raw)
+	}
+	desc = e.created[1]["description"].(string)
+	rules = fmt.Sprint(e.posts[out["id"].(string)+"/constraints"])
+	for _, not := range []string{"[IDOR]", "earlier hunt", "/search", "/checkout", "mcp__autoar__coverage"} {
+		if strings.Contains(desc, not) || strings.Contains(rules, not) {
+			t.Errorf("the blind hunt got %q", not)
+		}
+	}
+	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(rules, "this hunt is blind") {
+		t.Errorf("blind hunt: %s %s", desc, rules)
+	}
 }
 
 func TestHuntEngineCreateRefusals(t *testing.T) {

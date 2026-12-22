@@ -176,8 +176,8 @@ func huntKnownText(s string, max int) string {
 }
 
 // brief is the part for the task's description. handle is the program's name in
-// the tools.
-func (k huntKnown) brief(handle string) string {
+// the tools; a blind hunt is not sent to the record of earlier checks.
+func (k huntKnown) brief(handle string, blind bool) string {
 	var b strings.Builder
 	list := func(head string, items []string) {
 		if len(items) > 0 {
@@ -192,7 +192,11 @@ func (k huntKnown) brief(handle string) string {
 	if b.Len() == 0 {
 		b.WriteString("\n- Nothing yet: no hosts, script paths or earlier checks.")
 	}
-	return head + b.String() + fmt.Sprintf("\n- More through ExecuteExtraTool, read only: mcp__autoar__coverage {\"action\":\"list\",\"program\":%q} for earlier checks, "+
-		"mcp__autoar__corpus {\"action\":\"subdomains\",\"domain\":…} for hosts, mcp__autoar__list_scans and mcp__autoar__scan_results for URLs and script endpoints of old scans, "+
-		"mcp__autoar__clientside_results for secrets and sinks in scripts.", handle)
+	checks := fmt.Sprintf("mcp__autoar__coverage {\"action\":\"list\",\"program\":%q} for earlier checks, ", handle)
+	if blind {
+		checks = ""
+	}
+	return head + b.String() + "\n- More through ExecuteExtraTool, read only: " + checks +
+		"mcp__autoar__corpus {\"action\":\"subdomains\",\"domain\":…} for hosts, mcp__autoar__list_scans and mcp__autoar__scan_results for URLs and script endpoints of old scans, " +
+		"mcp__autoar__clientside_results for secrets and sinks in scripts."
 }

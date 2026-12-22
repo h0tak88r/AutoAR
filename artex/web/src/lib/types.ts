@@ -2121,4 +2121,5 @@ export interface HuntTaskInput {
   test_account_ids: number[];
   workers: number;
   timeout_minutes: number;
+  blind: boolean;
 }

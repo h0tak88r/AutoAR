@@ -34,7 +34,14 @@ test("every asset is ticked at first and sent as an empty list", () => {
     test_account_ids: [],
     workers: 0,
     timeout_minutes: 0,
+    blind: false,
   });
+});
+
+test("a blind hunt stays blind when another program is chosen", () => {
+  const state = run(...chosen, { type: "blindTicked", ticked: true });
+  assert.equal(programTaskInput(state).input.blind, true);
+  assert.equal(programTaskReducer(state, { type: "programChosen", program }).blind, true);
 });
 
 test("only the ticked assets are sent, and none ticked never becomes all", () => {

@@ -17,6 +17,8 @@ export type ProgramTaskState = {
   instructions: string;
   workers: string;
   timeoutMin: string;
+  /** The agents are not told what AutoAR already found. */
+  blind: boolean;
 };
 
 type TextField = "name" | "goal" | "instructions" | "workers" | "timeoutMin";
@@ -30,6 +32,7 @@ export type ProgramTaskAction =
   | { type: "targetsTicked"; targets: readonly string[]; ticked: boolean }
   | { type: "accountTicked"; id: number; ticked: boolean }
   | { type: "fieldChanged"; field: TextField; value: string }
+  | { type: "blindTicked"; ticked: boolean }
   | { type: "taskCreated" };
 
 export const initialProgramTaskState: ProgramTaskState = {
@@ -45,6 +48,7 @@ export const initialProgramTaskState: ProgramTaskState = {
   instructions: "",
   workers: "",
   timeoutMin: "",
+  blind: false,
 };
 
 function ticked<T>(set: ReadonlySet<T>, values: readonly T[], on: boolean): ReadonlySet<T> {
@@ -68,6 +72,7 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
         instructions: state.instructions,
         workers: state.workers,
         timeoutMin: state.timeoutMin,
+        blind: state.blind,
         program: action.program,
       };
     case "detailLoaded":
@@ -89,6 +94,8 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
       return { ...state, accountIDs: ticked(state.accountIDs, [action.id], action.ticked) };
     case "fieldChanged":
       return { ...state, [action.field]: action.value };
+    case "blindTicked":
+      return { ...state, blind: action.ticked };
     case "taskCreated":
       return initialProgramTaskState;
   }
@@ -122,6 +129,7 @@ export function programTaskInput(
       test_account_ids: [...state.accountIDs],
       workers: wholeNumber(state.workers),
       timeout_minutes: wholeNumber(state.timeoutMin),
+      blind: state.blind,
     },
   };
 }

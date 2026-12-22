@@ -39,7 +39,7 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		}
 		in := huntTaskInput{Name: argStr(args, "name"), Goal: mcpHuntGoal(args), Platform: argStr(args, "platform"), Handle: argStr(args, "program"),
 			Targets: mcpStrings(args["targets"]), Instructions: argStr(args, "instructions"), TimeoutMinutes: argInt(args, "timeout_minutes", 0),
-			TestAccountIDs: mcpAccountIDs(args["test_account_ids"])}
+			TestAccountIDs: mcpAccountIDs(args["test_account_ids"]), Blind: argBool(args, "blind")}
 		if t := strings.TrimSpace(argStr(args, "target")); t != "" {
 			in.Targets = append([]string{t}, in.Targets...)
 		}

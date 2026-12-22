@@ -136,6 +136,21 @@ export function ProgramTaskFields({
           />
         </div>
       </div>
+
+      {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label. */}
+      <label className="flex cursor-pointer items-start gap-2 text-sm">
+        <Checkbox
+          className="mt-0.5"
+          checked={state.blind}
+          onCheckedChange={(checked) => dispatch({ type: "blindTicked", ticked: checked === true })}
+        />
+        <span>
+          {t("Blind hunt")}
+          <span className="block text-muted-foreground text-xs">
+            {t("The agents are not told what AutoAR already found or tested on this program.")}
+          </span>
+        </span>
+      </label>
     </div>
   );
 }

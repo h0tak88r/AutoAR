@@ -46,6 +46,7 @@ type huntTaskInput struct {
 	TestAccountIDs []int64  `json:"test_account_ids"`
 	Workers        int      `json:"workers"`
 	TimeoutMinutes int      `json:"timeout_minutes"`
+	Blind          bool     `json:"blind"` // the agents are not told what AutoAR already found or tested
 }
 
 // huntError is a refusal or failure with the HTTP status to answer. Its text is
@@ -116,6 +117,9 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 
 	known := p.known(targets)
+	if in.Blind {
+		known.Reported, known.Clean, known.Open = nil, nil, nil
+	}
 	rules, grants, words := p.engineScope()
 	if len(grants) > huntGrantsMax {
 		// The rest is still allowed, the operator approves its first request.
@@ -123,7 +127,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	body := map[string]any{
 		"name":            firstNonEmptyStr(in.Name, "Hunt "+p.Name),
-		"description":     p.description(targets) + known.brief(p.id.Handle),
+		"description":     p.description(targets) + known.brief(p.id.Handle, in.Blind),
 		"goal":            huntGoal(p, in.Goal, targets),
 		"timeout_seconds": in.TimeoutMinutes * 60,
 		"target_gate":     true,  // hosts outside the scope below wait for an approval
@@ -384,6 +388,9 @@ func (p *huntProgram) constraints(in huntTaskInput, words, reported []string) []
 	out = append(out, huntConstraint{"deny", huntRules})
 	list("deny", "From the program's policy (quoted, follow its limits): ", p.Notes)
 	list("deny", "AutoAR already has these findings. Do not report them again or spend a check on them; routes next to them are worth testing: ", reported)
+	if in.Blind {
+		out = append(out, huntConstraint{"deny", "Reading AutoAR's coverage, program record or earlier findings: this hunt is blind and works from the target alone."})
+	}
 	if in.Instructions != "" {
 		out = append(out, huntConstraint{"allow", "Instructions from the operator: " + in.Instructions})
 	}
