@@ -216,6 +216,9 @@ func huntEngineFailure(what string, err error, detail bool) *huntError {
 			st = ae.Status
 		}
 		return huntRefuse(st, "%s: %s", what, clipRunes(ae.Message, 300))
+	case ae.Status == http.StatusServiceUnavailable && detail:
+		// No hunt can start now, for example while traffic capture is off.
+		return huntRefuse(ae.Status, "%s: %s", what, clipRunes(ae.Message, 400))
 	}
 	return huntRefuse(http.StatusBadGateway, "%s: the hunt engine had an error.", what)
 }

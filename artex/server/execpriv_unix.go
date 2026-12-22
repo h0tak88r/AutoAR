@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/scopeguard"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,6 +30,8 @@ const (
 	envExecHome = "ARTEX_EXEC_HOME"
 	// envExecNetGID is the group of the run under the scope guard (ExecPrivilege.NetGID).
 	envExecNetGID = "ARTEX_EXEC_NET_GID"
+	// envExecFileGIDs are the groups of ExecPrivilege.fileGroups, comma-separated.
+	envExecFileGIDs = "ARTEX_EXEC_FILE_GIDS"
 )
 
 // execHomeDir is the executor's home under the data directory. The server's HOME
@@ -75,7 +78,16 @@ func execHomeEnv() []string {
 }
 
 func homeEnv(home string) []string {
-	return []string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, ".cache")}
+	env := []string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, ".cache")}
+	if tmp := filepath.Join(home, homeTmpDir); isDir(tmp) {
+		env = append(env, "TMPDIR="+tmp)
+	}
+	return env
+}
+
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
 }
 
 // prepareExecHome creates the executor's home, owned by the executor, and records
@@ -277,7 +289,11 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 	if !p.Enabled {
 		return nil
 	}
-	if err := os.Chown(path, -1, int(p.GID)); err != nil {
+	gid := p.GID
+	if p.FileGID != 0 {
+		gid = p.FileGID
+	}
+	if err := os.Chown(path, -1, int(gid)); err != nil {
 		return err
 	}
 	return os.Chmod(path, 0o640)
@@ -313,14 +329,20 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 		return nil
 	}
 	gid := int(p.GID)
-	if err := shareRunDirs(dataDir, p.UID, gid); err != nil {
-		return fmt.Errorf("share the run directories with the executor group: %w", err)
+	if p.PerRun {
+		if err := prepareRunOwners(*p, dataDir); err != nil {
+			return fmt.Errorf("give every hunt its own folders: %w", err)
+		}
+	} else {
+		if err := shareRunDirs(dataDir, p.UID, gid); err != nil {
+			return fmt.Errorf("share the run directories with the executor group: %w", err)
+		}
+		agent.SetRunDirMaker(func(base, leaf string) error { return makeRunDir(base, leaf, gid) })
+		agent.SetSpillDirMaker(
+			func(base, dir string) error { return makeSpillDir(base, dir, gid) },
+			func(dir string) error { return shareSpillFiles(dir, gid) },
+		)
 	}
-	agent.SetRunDirMaker(func(base, leaf string) error { return makeRunDir(base, leaf, gid) })
-	agent.SetSpillDirMaker(
-		func(base, dir string) error { return makeSpillDir(base, dir, gid) },
-		func(dir string) error { return shareSpillFiles(dir, gid) },
-	)
 	// The file tools open the paths the agent names inside the server: they do it as
 	// the executor too (agent/filetools_identity.go).
 	if agent.FileToolIdentitySupported() {
@@ -330,9 +352,6 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 	}
 	if err := prepareExecHome(*p, dataDir); err != nil {
 		return fmt.Errorf("prepare the executor home: %w", err)
-	}
-	if err := prepareRunHomes(dataDir); err != nil {
-		return fmt.Errorf("prepare the homes of the runs: %w", err)
 	}
 	scriptDir, err := prepareExecScriptDir(*p, dataDir)
 	if err != nil {
@@ -360,6 +379,10 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 	// Files and directories the server creates from now on are group-writable, so
 	// the executor can write what the server puts in a run directory.
 	syscall.Umask(0o002)
+	if p.PerRun {
+		log.Printf("[exec] every hunt and every chat has a user and folders of its own")
+		return nil
+	}
 	log.Printf("[exec] agent processes run as uid %d gid %d; the run directories under %s are shared with that group", p.UID, p.GID, tasks)
 	return nil
 }
@@ -430,7 +453,7 @@ func setDirOwner(dir string, gid int, mode os.FileMode) error {
 	if err := f.Chown(0, gid); err != nil {
 		return err
 	}
-	return f.Chmod(mode)
+	return chmodForGroup(f, gid, mode)
 }
 
 // makeRunDir creates the run directory leaf below base. Every directory between
@@ -486,6 +509,9 @@ func shareSpillFiles(dir string, gid int) error {
 func shareRestoredSpillDir(p ExecPrivilege, dir string) error {
 	if !p.Enabled {
 		return nil
+	}
+	if p.PerRun {
+		return ownRestoredDir(dir)
 	}
 	gid := int(p.GID)
 	if err := setDirOwner(dir, gid, spillDirMode); err != nil {
@@ -625,6 +651,9 @@ func shareRestoredTaskDir(p ExecPrivilege, taskDir string) error {
 	if !p.Enabled {
 		return nil
 	}
+	if p.PerRun {
+		return ownRestoredDir(taskDir)
+	}
 	return shareTaskDir(taskDir, int(p.GID))
 }
 
@@ -667,7 +696,7 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if info.IsDir() {
 		mode = (info.Mode().Perm() | 0o070) | os.ModeSetgid
 	}
-	if err := f.Chmod(mode); err != nil {
+	if err := chmodForGroup(f, gid, mode); err != nil {
 		return err
 	}
 	if !info.IsDir() {
@@ -789,7 +818,17 @@ func runBashShim(argv []string) {
 		if gid, err = strconv.Atoi(v); err != nil || gid <= 0 {
 			shimFail(fmt.Errorf("bad %s", envExecNetGID))
 		}
-		groups = []int{gid, groups[0]}
+		groups = []int{gid}
+		for s := range strings.SplitSeq(os.Getenv(envExecFileGIDs)+","+os.Getenv(envExecGID), ",") {
+			if s == "" {
+				continue
+			}
+			g, err := strconv.Atoi(s)
+			if err != nil || g <= 0 {
+				shimFail(fmt.Errorf("bad %s", envExecFileGIDs))
+			}
+			groups = append(groups, g)
+		}
 	}
 	if err := enterExecutor(uid, gid, groups); err != nil {
 		shimFail(err)
@@ -820,6 +859,9 @@ func enterExecutor(uid, gid int, groups []int) error {
 				return err
 			}
 		}
+	}
+	if scopeguard.IsOwnerUID(uid) {
+		syscall.Umask(runUmask)
 	}
 	return dropTo(uid, gid, groups)
 }

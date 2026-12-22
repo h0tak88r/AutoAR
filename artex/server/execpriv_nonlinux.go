@@ -2,7 +2,10 @@
 
 package server
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 // PR_SET_NO_NEW_PRIVS is Linux only. The privilege drop is never enabled elsewhere
 // (execPrivilegeSupported is false), so this only keeps the unix code compiling and
@@ -13,3 +16,5 @@ var errNoNewPrivsUnsupported = errors.New("no_new_privs: PR_SET_NO_NEW_PRIVS is 
 func setNoNewPrivileges() error { return errNoNewPrivsUnsupported }
 
 var setNoNewPrivsFn = setNoNewPrivileges
+
+func chmodForGroup(f *os.File, _ int, mode os.FileMode) error { return f.Chmod(mode) }

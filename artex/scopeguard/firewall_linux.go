@@ -19,7 +19,7 @@ import (
 )
 
 // ruleset is the whole table, replaced in one transaction. It matches the uid of
-// the sending socket, so nothing else in the container is affected, and accepts
+// the sending socket, that of a hunt or the one of agents without a hunt, so nothing else in the container is affected, and accepts
 // by name only: what no rule accepts is rejected, whatever the protocol.
 //
 // The nat chain runs before Docker's own rules for its DNS server (priority
@@ -48,7 +48,7 @@ func ruleset(cfg Config) string {
 			engine = append(engine, fmt.Sprint(p))
 		}
 	}
-	return strings.NewReplacer("$UID", fmt.Sprint(cfg.UID), "$SLOTS", slots.String(), "$SAME", same.String(),
+	return strings.NewReplacer("$UIDS", fmt.Sprintf("%d, %d-%d", cfg.UID, firstUID, lastUID), "$SLOTS", slots.String(), "$SAME", same.String(),
 		"$RANGE", engine[0], "$ENGINE", strings.Join(engine, ", ")).Replace(`
 add table inet artex_scope
 delete table inet artex_scope
@@ -79,7 +79,7 @@ table inet artex_scope {
 	}
 	chain nat_output {
 		type nat hook output priority -110; policy accept;
-		meta skuid $UID jump nat_agents
+		meta skuid { $UIDS } jump nat_agents
 	}
 	chain filter_agents {
 		ct direction reply ct mark != 0 meta skgid . ct mark != @same add @foreign { ct mark . tcp sport } reject with tcp reset
@@ -94,8 +94,8 @@ table inet artex_scope {
 	}
 	chain filter_output {
 		type filter hook output priority 10; policy accept;
-		meta skuid $UID jump filter_agents
-		meta skuid != $UID accept
+		meta skuid { $UIDS } jump filter_agents
+		meta skuid != { $UIDS } accept
 		meta l4proto { tcp, udp } ct direction original ct state new reject with icmpx admin-prohibited
 	}
 }
@@ -156,7 +156,7 @@ func killLeftovers(uid uint32) error {
 			if err != nil {
 				continue // it has ended
 			}
-			if u, g, dead := processIDs(string(status)); !dead && u == int(uid) && g >= firstSlot && g <= lastSlot {
+			if u, g, dead := processIDs(string(status)); !dead && (IsOwnerUID(u) || u == int(uid) && g >= firstSlot && g <= lastSlot) {
 				found++
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
@@ -283,7 +283,11 @@ func (g *Guard) probe(gid int, addrs ...string) ([]string, error) {
 	defer cancel()
 	c := exec.CommandContext(ctx, self, append([]string{probeArg}, addrs...)...)
 	c.Dir, c.Env = "/", []string{}
-	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: g.cfg.UID, Gid: uint32(gid), Groups: []uint32{g.cfg.GID}}}
+	uid := g.cfg.UID
+	if gid != int(g.cfg.GID) {
+		uid = lastUID
+	}
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uint32(gid), Groups: []uint32{g.cfg.GID}}}
 	out, err := c.Output()
 	if err != nil {
 		return nil, fmt.Errorf("the self-test process did not run: %w", err)

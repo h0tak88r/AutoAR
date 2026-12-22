@@ -144,6 +144,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if t.localPauseIncomplete {
 		return false, errLocalPauseIncomplete
 	}
+	if problem := s.guardProblem(); problem != "" {
+		return false, errors.New("cannot start task: " + problem)
+	}
 	if !s.engine.beginTaskOperation(t.ID) {
 		return false, fmt.Errorf("task is being deleted")
 	}
@@ -298,6 +301,10 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 func (s *Server) reconcileConcurrency() {
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
+	if s.captureMissing() {
+		s.pauseUnrecorded()
+		return
+	}
 	enabled, limit := s.m.ConcurrencyLimit()
 
 	// A task whose provider chain becomes unavailable cannot do useful work and

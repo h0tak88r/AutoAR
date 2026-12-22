@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+
+	"github.com/Autumn-27/artex/scopeguard"
 )
 
 // Without unix credentials the privilege drop cannot be applied. ResolveExecPrivilege
@@ -25,6 +27,8 @@ func agentProcessEnv(p ExecPrivilege) []string { return os.Environ() }
 func withExecKeep(p ExecPrivilege, env map[string]string) map[string]string { return env }
 
 func prepareExecScript(p ExecPrivilege, path string) error { return nil }
+
+func makeRunHome(string, scopeguard.Owner) error { return errExecUnsupported }
 
 func shareBrowserDir(ExecPrivilege, string) error { return nil }
 

@@ -1,6 +1,9 @@
 package agent
 
-import "sync/atomic"
+import (
+	"context"
+	"sync/atomic"
+)
 
 // File tool identity. The confined file tools (filetools.go) and the ingest tools
 // open the paths the agent names inside the server process, which is root in the
@@ -33,4 +36,26 @@ func RunAsFileToolIdentity(fn func()) error {
 		return nil
 	}
 	return runWithFileIdentity(*id, fn)
+}
+
+// runFileIdentity names the identity of the run in a context.
+var runFileIdentity atomic.Pointer[func(context.Context) (FileToolIdentity, bool)]
+
+// SetRunFileIdentity gives each run an identity of its own, where f knows one.
+func SetRunFileIdentity(f func(context.Context) (FileToolIdentity, bool)) {
+	if f == nil {
+		runFileIdentity.Store(nil)
+		return
+	}
+	runFileIdentity.Store(&f)
+}
+
+// RunAsRunIdentity is RunAsFileToolIdentity for the run in ctx.
+func RunAsRunIdentity(ctx context.Context, fn func()) error {
+	if f := runFileIdentity.Load(); f != nil && fileToolIdentity.Load() != nil {
+		if id, ok := (*f)(ctx); ok {
+			return runWithFileIdentity(id, fn)
+		}
+	}
+	return RunAsFileToolIdentity(fn)
 }

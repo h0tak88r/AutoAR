@@ -682,7 +682,11 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(runCtx, interp, "-P", tmp)
+	argv := []string{interp, "-P", tmp}
+	if priv.FileGID != 0 { // the umask of the other processes of a hunt (runowner.go)
+		argv = append([]string{"/bin/sh", "-c", `umask 007; exec "$0" "$@"`}, argv...)
+	}
+	c := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	c.Dir = workDir
 	// The allowlist as the executor (execenv_unix.go), then the session proxy env.
 	c.Env = append(agentProcessEnv(priv), sessionEnv...)

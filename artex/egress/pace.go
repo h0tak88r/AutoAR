@@ -92,7 +92,10 @@ func (g *Governor) WaitWithin(ctx context.Context, hostKey string, limit time.Du
 		giveBack()
 		return fmt.Errorf("rate limit: too many requests to %s are waiting already. This hunt sends at most %g per second to one host; use fewer threads and a lower rate", hostKey, g.p.RPS)
 	}
-	if err := sleep(ctx, d+g.jitter()); err != nil {
+	if d > 0 {
+		d += g.jitter() // not in a burst: the requests of a race test arrive together
+	}
+	if err := sleep(ctx, d); err != nil {
 		giveBack()
 		return err
 	}

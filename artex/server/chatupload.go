@@ -45,6 +45,9 @@ type chatAttachment struct {
 	Abs string `json:"abs,omitempty"`
 }
 
+// draftsDir holds the files uploaded for a task before it exists.
+const draftsDir = "drafts"
+
 // chatUpload implements method-1 file support: it saves one or more files into a chat's
 // working dir under uploads/, so the agent opens them with its existing Read/Bash tools
 // and the sent message carries their paths. No LLM-layer change, no multimodal.
@@ -67,7 +70,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	case "session":
 		sub = "sessions"
 	case "staging":
-		sub = "drafts"
+		sub = draftsDir
 	default:
 		writeErr(w, 400, "scope must be task / session / staging")
 		return

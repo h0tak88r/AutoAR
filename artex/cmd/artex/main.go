@@ -263,6 +263,12 @@ func run() int {
 		slog.Error("[config] resolve exec privilege failed", "err", err)
 		return 1
 	}
+	sandboxCfg, err := sandbox.PanelConfigFromEnv()
+	if err != nil {
+		slog.Error("[sandbox] invalid configuration", "err", err)
+		return 1
+	}
+	priv.PerRun = priv.Enabled && server.ScopeGuardWanted(sandboxCfg.Mode)
 	if err := server.PrepareExecPrivilege(&priv, *dataDir, config.KeyDir(), config.Path()); err != nil {
 		slog.Error("[config] prepare exec privilege failed", "err", err)
 		return 1
@@ -316,11 +322,6 @@ func run() int {
 		postureCheck.TargetGateOptedOut = posture.ExplicitOptOutTasks > 0
 	}
 
-	sandboxCfg, err := sandbox.PanelConfigFromEnv()
-	if err != nil {
-		slog.Error("[sandbox] invalid configuration", "err", err)
-		return 1
-	}
 	var sandboxClient server.SandboxClient
 	if sandboxCfg.Mode == sandbox.ModeRequired {
 		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)

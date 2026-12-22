@@ -1,66 +1,36 @@
 package server
 
 import (
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/Autumn-27/artex/scopeguard"
 )
 
-// Under the scope guard every hunt and every chat has a home directory of its own.
-// Shells, Python, curl, git and others run or read what they find at home, so in a
-// shared one a hunt could leave code that runs in another hunt, with that hunt's
-// scope. All agent processes have the same uid; the group of the slot tells them
-// apart. So the home belongs to root and to that group.
+// Every hunt and every chat has a home directory of its own. Shells, Python,
+// curl, git and others run or read what they find at home, so in a shared one a
+// hunt could leave code that runs in another hunt, with that hunt's scope. The
+// temp directory of its processes is in it, for the same reason: they cannot
+// write to /tmp (closeSharedTemp).
 
-const runHomesDir = "exec-homes"
+const (
+	runHomesDir = "exec-homes"
+	homeTmpDir  = "tmp"
+)
 
-// runHomes is the directory of these homes, set by prepareRunHomes.
+// runHomes is the directory of these homes, set by prepareRunOwners.
 var runHomes string
 
-// prepareRunHomes closes the homes of earlier runs: the group a home has still may
-// belong to another hunt from now on. runHome opens them again one by one.
-func prepareRunHomes(dataDir string) error {
-	abs, err := filepath.Abs(dataDir)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(abs, runHomesDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	homes, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, h := range homes {
-		if err := os.Chmod(filepath.Join(dir, h.Name()), 0o700); err != nil {
-			return err
-		}
-		if err := os.Lchown(filepath.Join(dir, h.Name()), 0, 0); err != nil {
-			return err
-		}
-	}
-	runHomes = dir
-	return nil
-}
-
-// runHome is the home of the processes of o, which run with the group gid. ""
-// stands for the home all executor processes share.
-func runHome(o scopeguard.Owner, gid uint32) string {
+// runHome is the home of the processes of o. "" stands for the home of the
+// executor, which they cannot open.
+func runHome(o scopeguard.Owner) string {
 	if runHomes == "" {
 		return ""
 	}
 	home := filepath.Join(runHomes, o.ID())
-	err := os.Mkdir(home, 0o700)
-	if err == nil || os.IsExist(err) {
-		if err = os.Lchown(home, 0, int(gid)); err == nil {
-			err = os.Chmod(home, 0o770|fs.ModeSetgid)
-		}
-	}
-	if err != nil {
+	if err := makeRunHome(home, o); err != nil {
 		log.Printf("[exec] no home of its own for %s: %v", o.ID(), err)
 		return ""
 	}
@@ -74,4 +44,23 @@ func removeRunHome(o scopeguard.Owner) {
 	if err := os.RemoveAll(filepath.Join(runHomes, o.ID())); err != nil {
 		log.Printf("[exec] remove the home of %s: %v", o.ID(), err)
 	}
+}
+
+// sourceHunt is the func(conversation) (task, error) that names the hunt whose
+// finding a chat tests again, 0 for any other chat.
+var sourceHunt atomic.Value
+
+// sourceGID is the group of that hunt's folders: a retest works with the files
+// the finding names.
+func sourceGID(o scopeguard.Owner) uint32 {
+	f, _ := sourceHunt.Load().(func(int64) (int64, error))
+	if f == nil || o.ConversationID <= 0 {
+		return 0
+	}
+	id, err := f(o.ConversationID)
+	if err != nil {
+		log.Printf("[exec] the hunt chat %d belongs to: %v", o.ConversationID, err)
+	}
+	gid, _ := scopeguard.Owner{TaskID: id}.UID()
+	return gid
 }

@@ -61,8 +61,8 @@ func LogSandboxOffBanner() {
 // before starting a task in ARTEX_SANDBOX=required mode, and that the scope guard
 // is up where it is needed.
 func (s *Server) checkSandboxReady(ctx context.Context) error {
-	if s.scopeGuardProblem != "" {
-		return errors.New("cannot start task: " + s.scopeGuardProblem)
+	if problem := s.guardProblem(); problem != "" {
+		return errors.New("cannot start task: " + problem)
 	}
 	if s.sandboxMode != sandbox.ModeRequired {
 		return nil

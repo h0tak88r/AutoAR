@@ -89,10 +89,15 @@ An admin changes the three models in **Settings ▸ AI Providers ▸ Hunt models
 
 ## What the agents can reach
 
-Agent commands run inside the engine's container as an unprivileged user (uid 10001). The container has no Docker
+Agent commands run inside the engine's container as an unprivileged user. The container has no Docker
 socket, no AutoAR settings and no provider keys. At every start the engine checks that this user cannot read its keys,
 its environment or its database, and refuses to start if it can. Scope and the hunting rules come from the program in
 AutoAR.
+
+**Hunts are kept apart.** Every hunt and every chat runs as a user of its own, so an agent that a target talks into something
+cannot read, change or stop what belongs to another hunt: its files, saved output, sessions and processes. A retest may also
+read the hunt that found the bug. Temporary files go to a folder of the hunt; the shared `/tmp` is closed to agents. Folders
+from before 7.0.0 are handed over at the first start. One thing stays visible: the command lines of running processes.
 
 **The scope guard** makes the scope a wall, not a rule. Every connection and DNS lookup of an agent's command goes through
 the engine, which lets it reach only:
@@ -106,8 +111,8 @@ the engine, which lets it reach only:
 
 It does not matter how a command connects: without the proxy, by address, over IPv6, after a redirect, or from a process
 left behind. A paused or finished hunt reaches nothing, and its open connections end within seconds. Hunts do not reach each
-other's local servers and have a home directory each. Private addresses, cloud metadata, AutoAR and the database stay
-closed, unless the scope lists the private network itself. A refusal is shown to the agent, in the hunt's activity and in
+other's local servers. Private addresses, cloud metadata, AutoAR and the database stay closed, unless the scope lists the
+private network itself. A refusal is shown to the agent, in the hunt's activity and in
 `/app/data/egress-audit/<hunt>/egress.jsonl`.
 
 **Deleting.** With the scope guard and the traffic recording on, the engine's proxy also reads each request for a deletion:
@@ -119,16 +124,17 @@ for example after a batch creation, on another host name, or for the test accoun
 looks like an ordinary change, a GraphQL or WebSocket message without such a name, or a parameter in a body above 5 MB: only
 the agents' rules cover those. With the recording or the guard off, the older rules on the text of a command apply again.
 
-All agents together send at most 5 requests per second to one host. An admin can choose 2 or 20 instead: the noise profile
-`quiet` or `aggressive` in the engine's settings.
+All agents of all hunts together send 5 requests per second to one host. After two seconds without a request to that host, 10
+may go out at the same moment, which race condition tests need; the next ones wait for their turn again. An admin can choose
+2 per second (4 at once) or 20 (40 at once) instead: the noise profile `quiet` or `aggressive` in the engine's settings.
 
 What this changes for the tools: UDP and ping do not work, and every request must name an allowed host, so a test with a
 foreign `Host` header is one you make yourself, with AutoAR's `raw_http`; agents of a hunt do not have that tool.
 Connections other than HTTP count towards the limit once each.
 
-Leave traffic capture on in the engine's settings, as AutoAR sets it. Without it the guard cannot read requests inside TLS:
-it still decides which addresses and TLS names a hunt reaches, but not on the `Host` header, and it does not slow down
-further requests on an open TLS connection.
+Traffic capture must stay on in the engine (**System Settings → Traffic capture**), as AutoAR sets it. Without it the guard
+cannot read requests inside TLS, so no hunt, chat or retest starts or resumes. When an admin switches it off, running hunts
+pause with that reason and chats stop; resume them after switching it on.
 
 **The browser.** The agents that test (`worker`, `pentest`, `retester`) have a headless Chromium for pages that need
 JavaScript, sign-in forms and the proof that an XSS runs. They load the skill `browser` first; an agent that does not

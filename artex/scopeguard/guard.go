@@ -1,10 +1,10 @@
 // Package scopeguard keeps every process an agent starts inside the scope of its
 // hunt, whatever program it runs and however it connects.
 //
-// Agent processes run as one unprivileged uid. Each hunt (and each chat) gets a
-// group id of its own, its slot, that a process cannot change. Firewall rules in
-// the container's own network namespace (firewall_linux.go) send every TCP
-// connection and DNS query of that uid to the slot's port in this process and
+// Each hunt (and each chat) has a user id of its own (Owner.UID) and gets a group
+// id, its slot, that a process cannot change. Firewall rules in the container's
+// own network namespace (firewall_linux.go) send every TCP connection and DNS
+// query of these users to the slot's port in this process and
 // reject everything else, so there is no way around this package: not with
 // --noproxy, a raw socket, an IP address, IPv6 or a process that outlives its
 // hunt. The slot decides by the hunt's scope as it is at that moment. An allowed
@@ -42,6 +42,32 @@ type Owner struct {
 	ConversationID int64
 	Browser        bool
 }
+
+// The user ids of agent processes. Unlike a slot, the one of a hunt or a chat
+// stays the same for good, so its files remain its own after a restart, and no
+// other hunt can open them or signal its processes.
+const (
+	firstUID = 1 << 28
+	lastUID  = 1<<29 - 1
+)
+
+// UID is the user id of the processes of o; ok is false when there is none.
+func (o Owner) UID() (uid uint32, ok bool) {
+	id, kind := o.TaskID, int64(0)
+	if o.ConversationID > 0 {
+		id, kind = o.ConversationID, 2
+	}
+	if o.Browser {
+		kind++
+	}
+	if !o.valid() || id > (lastUID-firstUID)/4 {
+		return 0, false
+	}
+	return uint32(firstUID + 4*id + kind), true
+}
+
+// IsOwnerUID reports whether uid belongs to a hunt or a chat.
+func IsOwnerUID(uid int) bool { return uid >= firstUID && uid <= lastUID }
 
 func (o Owner) valid() bool { return (o.TaskID > 0) != (o.ConversationID > 0) }
 
@@ -91,7 +117,7 @@ type Hooks struct {
 
 // Config is what the guard needs before the engine is up.
 type Config struct {
-	UID       uint32         // the uid of agent processes
+	UID       uint32         // the uid of agent processes without a hunt or chat
 	GID       uint32         // their group outside a slot; it reaches nothing
 	ProxyAddr netip.AddrPort // the recording proxy, named in the agents' proxy variables
 	Ports     []uint16       // other ports of the engine that agents may not reach
@@ -143,7 +169,7 @@ func (g *Guard) SetHooks(h Hooks) {
 // GID is the group id for the processes of o. On an error the caller must start
 // none, or start them with the plain executor group, which reaches nothing.
 func (g *Guard) GID(o Owner) (uint32, error) {
-	if !o.valid() {
+	if _, ok := o.UID(); !ok {
 		return 0, errors.New("no hunt or chat to work for")
 	}
 	g.mu.Lock()

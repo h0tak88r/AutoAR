@@ -48,6 +48,9 @@ func TestRenderNoiseProfileTable(t *testing.T) {
 			}
 		}
 	}
+	if got := renderNoiseProfile(egress.Profiles["balanced"]); !strings.Contains(got, "up to 10 requests to one host pass at the same moment once nothing was sent to it for 2 seconds") {
+		t.Errorf("nothing about race tests in:\n%s", got)
+	}
 }
 
 // The default must stay identical: with no profile the block is empty and none of

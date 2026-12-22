@@ -98,7 +98,7 @@ func TestNoHuntWithoutScopeGuard(t *testing.T) {
 	if err := s.checkSandboxReady(context.Background()); err == nil || !strings.Contains(err.Error(), "scope guard") {
 		t.Errorf("creating a hunt: %v", err)
 	}
-	e := &Engine{scopeGuardProblem: problem, sandboxMode: "off"}
+	e := &Engine{guardProblem: func() string { return problem }, sandboxMode: "off"}
 	e.Run(context.Background(), &Task{ID: "1"})
 	if !e.IsPaused("1") || e.Started("1") {
 		t.Error("a stored hunt was started")

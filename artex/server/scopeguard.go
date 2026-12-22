@@ -45,16 +45,20 @@ const guardBinDir = "/app/guard-bin"
 // scopeGuardFor is the running guard, for the places that start agent processes.
 var scopeGuardFor atomic.Pointer[scopeguard.Guard]
 
+// ScopeGuardWanted reports whether hunts are to run behind the guard.
+func ScopeGuardWanted(sandboxMode string) bool {
+	return sandboxMode != sandbox.ModeRequired && !strings.EqualFold(strings.TrimSpace(os.Getenv(envScopeGuard)), "off")
+}
+
 // StartScopeGuard installs the guard before the server starts. It returns no
 // guard when none is needed: under ARTEX_SANDBOX=required each task has a network
 // of its own, and ARTEX_SCOPE_GUARD=off is the operator's decision. problem says
 // why the guard is not up although it should be; no hunt may start then.
 func StartScopeGuard(sandboxMode string, p ExecPrivilege, proxyAddr string, ports ...string) (g *scopeguard.Guard, problem string) {
-	if sandboxMode == sandbox.ModeRequired {
-		return nil, ""
-	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(envScopeGuard)), "off") {
-		log.Printf("[scope] WARNING: %s=off: agent commands can reach every host, in scope or not", envScopeGuard)
+	if !ScopeGuardWanted(sandboxMode) {
+		if sandboxMode != sandbox.ModeRequired {
+			log.Printf("[scope] WARNING: %s=off: agent commands can reach every host, in scope or not", envScopeGuard)
+		}
 		return nil, ""
 	}
 	cfg := scopeguard.Config{UID: p.UID, GID: p.GID}
@@ -110,7 +114,7 @@ func guardOwner(ri agent.RunInfo) scopeguard.Owner {
 
 // startScopeGuard connects the guard to the stores and the agents.
 func (s *Server) startScopeGuard() {
-	s.engine.scopeGuardProblem = s.scopeGuardProblem
+	s.engine.guardProblem = s.guardProblem
 	g := s.scopeGuard
 	scopeGuardFor.Store(g)
 	if g == nil {
@@ -123,13 +127,19 @@ func (s *Server) startScopeGuard() {
 	// Bounty programs expect a limit. The setting can change it, not remove it, for
 	// commands and for the engine's own HTTP tools alike: they share one queue.
 	pace, _ := egress.ProfileByName("balanced")
-	pace.Burst, pace.CacheTTL, pace.MaxRetries = 1, 0, 0 // a steady limit and no more
+	pace.CacheTTL, pace.MaxRetries = 0, 0 // the limit and its burst for race tests, no more
 	egress.SetFallback(pace)
 	if egress.ConfiguredProfile().RPS <= 0 {
 		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")
 	}
+	// The logs name the hosts of every hunt.
+	audit := filepath.Join(s.m.dir, "egress-audit")
+	if err := errors.Join(os.MkdirAll(audit, 0o700), os.Chmod(audit, 0o700)); err != nil {
+		log.Printf("[scope] close the connection logs to agents: %v", err)
+	}
 	removeLeftBrowserDirs() // the guard's start has ended their processes
 	never, asked := scopeguard.Never(s.ownAddrs()...), &scopeAsks{}
+	sourceHunt.Store(s.m.PG().RetestSourceTask)
 	g.SetHooks(scopeguard.Hooks{
 		Policy: func(o scopeguard.Owner) (*sandbox.EgressPolicy, error) { return s.scopePolicy(o, never) },
 		Recorder: func() scopeguard.Recorder {
@@ -163,9 +173,11 @@ func (s *Server) startScopeGuard() {
 				log.Printf("[scope] no network for the commands of %s: %v", o.ID(), err)
 				return nil
 			}
-			env := []string{envExecNetGID + "=" + execIDString(gid)}
-			if home := runHome(o, gid); home != "" {
-				env = append(env, envExecHome+"="+home)
+			run := s.execPriv.forOwner(o)
+			env := []string{envExecNetGID + "=" + execIDString(gid), envExecUID + "=" + execIDString(run.UID),
+				envExecFileGIDs + "=" + execIDList(run.fileGroups())}
+			if run.Home != "" {
+				env = append(env, envExecHome+"="+run.Home)
 			}
 			if _, err := os.Stat(filepath.Join(guardBinDir, "nmap")); err == nil {
 				env = append(env, envScanProxy+"=socks5h://"+g.ProxyAddr().String(), "PATH="+guardBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -207,6 +219,9 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	unreadable := func(err error) (*sandbox.EgressPolicy, error) {
 		log.Printf("[scope] read the scope of %s: %v", o.ID(), err)
 		return nil, errors.New("the scope cannot be read right now")
+	}
+	if s.captureMissing() {
+		return nil, errors.New("traffic capture is off") // also what a chat left running
 	}
 	var info agent.SandboxRunInfo
 	var rules taskRules
