@@ -602,18 +602,6 @@ go build -tags netgo -o autoar ./cmd/autoar/
 ./autoar help
 ```
 
-### Option 3 — Go Install
-
-```bash
-go install github.com/h0tak88r/AutoAR/cmd/autoar@latest
-```
-
-> Make sure `$GOPATH/bin` (typically `~/go/bin`) is in your `$PATH`:
->
-> ```bash
-> echo 'export PATH="$PATH:$HOME/go/bin"' >> ~/.bashrc && source ~/.bashrc
-> ```
-
 </details>
 
 ---
