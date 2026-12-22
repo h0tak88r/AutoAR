@@ -460,6 +460,9 @@ func TestTokenForAnotherProgram(t *testing.T) {
 		if w := req(t, r, http.MethodGet, "/api/users", resp.Token, nil); w.Code != http.StatusForbidden {
 			t.Errorf("%s: a member's token on an admin route = %d, want 403", name, w.Code)
 		}
+		if w := req(t, r, http.MethodPost, "/api/auth/token", resp.Token, nil); w.Code != http.StatusForbidden {
+			t.Errorf("%s: the token made the next one = %d, want 403", name, w.Code)
+		}
 		if err := end(id); err != nil {
 			t.Fatal(err)
 		}
@@ -469,6 +472,27 @@ func TestTokenForAnotherProgram(t *testing.T) {
 	}
 	if ev, _ := db.ListAuditEvents(50, "", "auth.token"); len(ev) != len(ends) {
 		t.Errorf("auth.token audit events = %d, want %d", len(ev), len(ends))
+	}
+}
+
+// The same with the login of the environment, before there is a users table to read.
+func TestTokenForAnotherProgramInEnvMode(t *testing.T) {
+	setupUsersTestDB(t)
+	t.Setenv("DASHBOARD_USER", "root")
+	t.Setenv("DASHBOARD_PASSWORD", fixturePW("env"))
+	r := buildSelfServiceEngine()
+	w := req(t, r, http.MethodPost, "/api/auth/token", issueTestToken(t, "root", roleAdmin, tokenModeEnv, time.Now()), nil)
+	var resp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("token = %d %s", w.Code, w.Body.String())
+	}
+	if w := req(t, r, http.MethodGet, "/api/ping", resp.Token, nil); w.Code != http.StatusOK {
+		t.Errorf("the token = %d, want 200", w.Code)
+	}
+	if w := req(t, r, http.MethodPost, "/api/auth/token", resp.Token, nil); w.Code != http.StatusForbidden {
+		t.Errorf("the token made the next one = %d, want 403", w.Code)
 	}
 }
 
