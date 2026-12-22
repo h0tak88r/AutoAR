@@ -36,11 +36,42 @@ func (s r2Store) List(ctx context.Context, prefix string) ([]Object, error) {
 	return out, nil
 }
 
-// pgTools shells out to pg_dump / pg_restore against the configured database.
-type pgTools struct{}
+// HuntDSNEnv is the connection string of the hunt engine's database as AutoAR
+// reaches it. Empty means there is none to back up.
+const HuntDSNEnv = "AUTOAR_HUNT_PG_DSN"
 
-func (pgTools) Dump(ctx context.Context, outPath string) error {
-	ci, err := db.PostgresConnInfo()
+// huntConnInfo reads HuntDSNEnv; ok is false when it is not set. An error never
+// quotes the value, which holds a password.
+func huntConnInfo() (ci db.PGConnInfo, ok bool, err error) {
+	dsn := strings.TrimSpace(os.Getenv(HuntDSNEnv))
+	if dsn == "" {
+		return ci, false, nil
+	}
+	if ci, err = db.ParsePGConnInfo(dsn); err != nil || ci.Database == "" {
+		return db.PGConnInfo{}, true, fmt.Errorf("%s is not a valid Postgres connection string", HuntDSNEnv)
+	}
+	if main, merr := db.PostgresConnInfo(); merr == nil &&
+		ci.Host == main.Host && ci.Port == main.Port && ci.Database == main.Database {
+		return db.PGConnInfo{}, true, fmt.Errorf("%s names AutoAR's own database", HuntDSNEnv)
+	}
+	return ci, true, nil
+}
+
+// pgTools shells out to pg_dump / pg_restore against the database conn
+// describes, or AutoAR's own when conn is nil.
+type pgTools struct {
+	conn func() (db.PGConnInfo, error)
+}
+
+func (t pgTools) connInfo() (db.PGConnInfo, error) {
+	if t.conn != nil {
+		return t.conn()
+	}
+	return db.PostgresConnInfo()
+}
+
+func (t pgTools) Dump(ctx context.Context, outPath string) error {
+	ci, err := t.connInfo()
 	if err != nil {
 		return err
 	}
@@ -52,8 +83,8 @@ func (pgTools) Dump(ctx context.Context, outPath string) error {
 	return nil
 }
 
-func (pgTools) Restore(ctx context.Context, dumpPath string) error {
-	ci, err := db.PostgresConnInfo()
+func (t pgTools) Restore(ctx context.Context, dumpPath string) error {
+	ci, err := t.connInfo()
 	if err != nil {
 		return err
 	}
@@ -84,7 +115,7 @@ func NewService(bucket string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{
+	svc := &Service{
 		Store:    r2Store{b: b},
 		Tools:    pgTools{},
 		Database: ci.Database,
@@ -93,7 +124,31 @@ func NewService(bucket string) (*Service, error) {
 			c, err := db.InstanceCounts()
 			return Counts{Scans: c.Scans, Findings: c.Findings, Programs: c.Programs}, err
 		},
-	}, nil
+	}
+	svc.addHunt()
+	return svc, nil
+}
+
+// addHunt sets up the backup of the hunt engine's database when one is
+// configured. A wrong setting never stops AutoAR's own backup.
+func (s *Service) addHunt() {
+	ci, ok, err := huntConnInfo()
+	if !ok {
+		return
+	}
+	if err != nil {
+		s.HuntErr = err
+		return
+	}
+	s.Hunt = &Service{
+		Store:    s.Store,
+		Tools:    pgTools{conn: func() (db.PGConnInfo, error) { return ci, nil }},
+		Database: ci.Database,
+		Version:  s.Version,
+		TmpDir:   s.TmpDir,
+		Now:      s.Now,
+		kind:     KindHunt,
+	}
 }
 
 // Logf is the logging hook (the api package passes its logger).
@@ -191,6 +246,12 @@ func AutoRestore(ctx context.Context, logf Logf) (bool, error) {
 	defer cancel()
 	if err := svc.Restore(rctx, latest.Key); err != nil {
 		return false, err
+	}
+	if svc.Hunt != nil {
+		// The engine may be running on its database right now, so that is left to a person.
+		if h, herr := svc.Hunt.Latest(ctx); herr == nil && h != nil {
+			logf("[backup] the hunt engine's database is not restored by itself: stop the engine, then run `autoar db restore --key %s --yes --force`", h.Key)
+		}
 	}
 	return true, nil
 }

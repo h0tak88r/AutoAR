@@ -964,7 +964,9 @@ DB_HOST=./bughunt.db
 
 - **Backups:** `autoar db backup --upload-r2` creates a DB dump and (optionally) uploads it to your
   R2 bucket. Schedule it (cron / Dokploy schedule) on any deployment you care about — scan history,
-  subdomains, settings and monitor state all live in the DB.
+  subdomains, settings and monitor state all live in the DB. With `AUTOAR_HUNT_PG_DSN` set, the hunt
+  engine's database is backed up in the same job as its own file; stop the engine and restore it with
+  `autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force`.
 - **Growth:** `subdomains`, `scan_artifacts` and `monitor_changes` grow without bound by design.
   On long-running instances, prune old rows periodically (e.g. delete scans older than N months and
   run `VACUUM`/`pg_repack` on Postgres) — 800k+ subdomain rows are normal for active targets.
