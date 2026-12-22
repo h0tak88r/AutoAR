@@ -2294,7 +2294,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · **Negative conclusions** (not injectable / port closed / no entry found / 403 denied, etc.) state only \"observation + tentative reading\" — state what you actually saw, set outcome=\"negative\", and fill observation_scope ({host, path, method, actor, status_code, untested_dimensions}) so a single-actor or single-method failure is never misread as closing untested identities or methods; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
 		recordFactSchema(),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			a, batch, err := decodeRecordFactInput(in)
 			if err != nil {
 				return actool.Errorf("invalid record_fact input: " + err.Error() + "; no facts were written"), nil
@@ -2312,7 +2312,6 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 
 			ids := make([]int64, len(items))
 			errs, unproven, ask := map[string]string{}, map[string]string{}, map[string]int64{}
-			person := false
 			for i, it := range items {
 				if isRouteExhaustionClaim(it.Summary + " " + it.Detail) {
 					claimTxt := it.Summary + " " + it.Detail + " " + it.Evidence
@@ -2327,7 +2326,9 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 					continue
 				}
 				ids[i] = id
-				person = person || t.signInNeedsPerson(it, id)
+				if t.signInNeedsPerson(it, id) {
+					notePersonSignIn(ctx)
+				}
 				if missed != nil {
 					unproven[strconv.Itoa(i)], ask[missed.key] = missed.why, id
 				}
@@ -2350,9 +2351,6 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			}
 			if len(unproven) > 0 {
 				out["unproven"], out["unproven_instruction"] = unproven, unprovenInstruction
-			}
-			if person {
-				out["sign_in_instruction"] = signInInstruction
 			}
 			result, err := jsonResult(out)
 			result.IsError = len(errs) > 0

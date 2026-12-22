@@ -42,12 +42,16 @@ func TestBlockedSignInGoesToTheOperator(t *testing.T) {
 		{"portal.example.test answers 503", "incomplete", "portal.example.test", false},
 	} {
 		raw, _ := json.Marshal(map[string]any{"facts": []any{map[string]any{"summary": c.summary, "outcome": c.outcome, "observation_scope": map[string]any{"host": c.host}}}})
-		res, err := w.recordFact().Call(t.Context(), raw, nil)
+		got := false
+		res, err := w.recordFact().Call(WithPersonSignIn(t.Context(), func() { got = true }), raw, nil)
 		if err != nil || res.IsError {
 			t.Fatal(err, res.Flatten())
 		}
-		if got := strings.Contains(res.Flatten(), "Call ask_operator now"); got != c.ask {
+		if got != c.ask {
 			t.Errorf("%s: asked %v, want %v", c.summary, got, c.ask)
+		}
+		if strings.Contains(res.Flatten(), "ask_operator") {
+			t.Errorf("an instruction in tool output, which workers do not follow: %s", res.Flatten())
 		}
 	}
 }
