@@ -81,6 +81,7 @@ type claudeCodeResult struct {
 		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
+	ModelUsage map[string]json.RawMessage `json:"modelUsage"` // keyed by model name
 }
 
 // claudeCodeReply runs one `claude -p` completion with every tool, MCP server,
@@ -193,6 +194,7 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 	}
 	u.OK = true
 	emitUsage(u)
+	NoteServed(ctx, p.ID, res.answeredModel(model))
 	text := strings.TrimSpace(res.Result)
 	if opt.JSON {
 		text = stripCodeFence(text)
