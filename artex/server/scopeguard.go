@@ -120,6 +120,7 @@ func (s *Server) startScopeGuard() {
 		// Bounty programs expect a limit. The setting can change it, not remove it.
 		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")
 	}
+	removeLeftBrowserDirs() // the guard's start has ended their processes
 	never := scopeguard.Never(s.ownAddrs()...)
 	g.SetHooks(scopeguard.Hooks{
 		Policy: func(o scopeguard.Owner) (*sandbox.EgressPolicy, error) { return s.scopePolicy(o, never) },
@@ -381,12 +382,16 @@ func (s *Server) ownAddrs() []netip.Addr {
 // scopeRefused records the first refusal of a host in the hunt's activity.
 func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
 	log.Printf("[scope] %s: refused %s (%s)", o.ID(), net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), r.Reason)
-	if o.TaskID <= 0 {
-		return
+	if o.TaskID <= 0 || r.Background {
+		return // what a page asks for by itself is in the audit log only
+	}
+	who := "a command"
+	if o.Browser {
+		who = "the browser"
 	}
 	if t, ok := s.m.Task(strconv.FormatInt(o.TaskID, 10)); ok && t.Store != nil {
 		_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true,
-			Summary: "Out of scope: a command tried to reach " + r.Host + ", nothing was sent. Reason: " + r.Reason})
+			Summary: "Out of scope: " + who + " tried to reach " + r.Host + ", nothing was sent. Reason: " + r.Reason})
 	}
 }
 

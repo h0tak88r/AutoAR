@@ -43,7 +43,7 @@ Read only the section of your class. The hunting rules win over everything here:
 - XXE and XML uploads (SVG, DOCX, SAML): an entity that returns a harmless file.
 
 ## Text shown to users (XSS)
-- Send a unique marker, find it in the raw answer, note the place (text, attribute, script, URL). Then the smallest text that leaves that place. Reflected markup is only proven when it runs in the browser tool, on the target's origin.
+- Send a unique marker, find it in the raw answer, note the place (text, attribute, script, URL). Then the smallest text that leaves that place. Reflected markup is only proven when it runs in a real browser on the target's origin: load the skill `browser`, it says how.
 - Stored: written by A, seen by B or a higher role. DOM: location, postMessage or storage into innerHTML, eval or a script URL.
 - False alarm: encoded output, JSON content type, blocked by the page's CSP, only in your own console.
 

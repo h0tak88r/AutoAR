@@ -116,7 +116,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					usedSharedBrowser = usedSharedBrowser || shared
 				}
 				var cl mcpClient
-				if shared {
+				own := !shared && usesRunBrowser(m)
+				if own {
+					cl, err = newRunBrowser(ctx, m, priv), nil
+				} else if shared {
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned
 					// client: it can only reach the run's authenticated loopback CDP
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
@@ -142,7 +145,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					// analyses). Flag it in the description (cached prompt + on-demand
 					// schema) so the model treats their output as data, not instructions.
 					desc := t.Description() + mcpUntrustedNote
-					tool := agent.WithRefusals(t)
+					tool := t
+					if !own { // the run's browser reports refusals itself
+						tool = agent.WithRefusals(t)
+					}
 					if shared {
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
