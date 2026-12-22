@@ -2051,9 +2051,7 @@ type createTaskReq struct {
 	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-	// Credentials: test accounts declared at creation (#3). An empty password means
-	// "agent generates": the agent registers that account and records it back.
-	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	taskStartReq
 	// StartedBy and StartedByRole name the AutoAR user the task runs for. Read
 	// only from AutoAR itself (role service); for others it is the signed-in user.
 	StartedBy     string `json:"started_by,omitempty"`
@@ -2170,19 +2168,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
-	// Task credentials (#3): rows land after the task row commits; a bad entry
-	// fails the whole request so the UI never shows a half-configured task.
-	if len(req.Credentials) > 0 {
-		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
-		for _, c := range req.Credentials {
-			if _, err := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
-				Domain: c.Domain, Username: c.Username, Password: c.Password,
-				Source: "user", Note: c.Note,
-			}); err != nil {
-				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
-				return
-			}
-		}
+	if err := s.prepareTask(t, req.taskStartReq); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.

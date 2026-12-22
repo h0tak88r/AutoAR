@@ -306,3 +306,46 @@ func TestCreateTaskWorkers(t *testing.T) {
 		t.Errorf("21 workers = %d, want 400", code)
 	}
 }
+
+// A task has its scope, rules and test accounts before its first agent starts,
+// and a refused entry leaves no task behind.
+func TestCreateTaskWithScope(t *testing.T) {
+	g := newGateServer(t)
+	body := `{"description":"scope","goal":"` + gateTestGoal + `","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}],
+"constraints":[{"kind":"deny","text":"No load tests."}],"credentials":[{"domain":"shop.acme.test","username":"alice","password":"pw-1"}]`
+	code, made := g.do(t, "POST", "/api/tasks", body+`}`)
+	id, _ := made["id"].(string)
+	if code != 201 || id == "" {
+		t.Fatalf("create: %d %v", code, made)
+	}
+	g.cleanupTask(t, id)
+	n, _ := strconv.ParseInt(id, 10, 64)
+	rows, err := g.m.Assets().ListTaskScopeWithSources(n)
+	if err != nil || len(rows) != 1 || rows[0].Value != "shop.acme.test" {
+		t.Errorf("scope = %+v, %v", rows, err)
+	}
+	if creds, err := g.m.pg.TaskCredentials(n); err != nil || len(creds) != 1 || creds[0].Password != "pw-1" {
+		t.Errorf("credentials = %+v, %v", creds, err)
+	}
+	if _, list := g.do(t, "GET", "/api/tasks/"+id+"/constraints", ""); !strings.Contains(fmt.Sprint(list), "No load tests.") {
+		t.Errorf("constraints = %v", list)
+	}
+
+	count := func() (n int) {
+		t.Helper()
+		if err := g.m.pg.QueryRow(`SELECT count(*) FROM tasks`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := count()
+	for name, bad := range map[string]string{
+		"scope":      `{"description":"x","goal":"` + gateTestGoal + `","scope":[{"kind":"planet","value":"mars"}]}`,
+		"constraint": `{"description":"x","goal":"` + gateTestGoal + `","constraints":[{"kind":"maybe","text":"x"}]}`,
+		"credential": `{"description":"x","goal":"` + gateTestGoal + `","credentials":[{"domain":"","username":"","password":"p"}]}`,
+	} {
+		if code, out := g.do(t, "POST", "/api/tasks", bad); code != 400 || count() != before {
+			t.Errorf("bad %s: %d %v, %d tasks, want %d", name, code, out, count(), before)
+		}
+	}
+}

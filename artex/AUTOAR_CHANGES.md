@@ -15,6 +15,8 @@ The server changes apply only when `AUTOAR_HUNT_SECRET` is set. Without it the s
 - **Models:** requests to `AUTOAR_URL` carry the task, the agent and the role of the person the work is for. That
   origin is the one private model address, and the one loopback MCP address, that is allowed. Context summaries use
   the worker's model, and the background reviewer has an agent row, `dreamer`, so a model can be chosen for it.
+- **Creating a task:** `POST /api/tasks` also takes `constraints` and `scope`, and stores them with the test accounts before the
+  first agent starts; a refused entry leaves no task behind (`server/autoar_create.go`).
 - **Restarts:** running tasks resume about 20 seconds after a start, one after the other. A task resumed 3 times within
   6 hours without progress is paused with a reason.
 - **Evidence:** workers can link captured traffic to a finding themselves, not only the report writer.
