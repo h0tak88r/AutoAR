@@ -12,8 +12,7 @@ import {
   SIDEBAR_VARIANT_VALUES,
 } from "@/lib/preferences/layout";
 import { readPreferenceAttribute } from "@/lib/preferences/layout-utils";
-import { THEME_MODE_VALUES, THEME_PRESET_VALUES } from "@/lib/preferences/theme";
-import { applyThemeMode, subscribeToSystemTheme } from "@/lib/preferences/theme-utils";
+import { applyTheme, readStoredTheme, subscribeToTheme } from "@/lib/preferences/theme";
 
 import { createPreferencesStore, type PreferencesState } from "./preferences-store";
 
@@ -24,8 +23,6 @@ const FONT_VALUES = Object.keys(fontRegistry) as FontKey[];
 function readDomState(initial: PreferencesState) {
   const root = document.documentElement;
   return {
-    themeMode: readPreferenceAttribute(root, "data-theme-mode", THEME_MODE_VALUES, initial.themeMode),
-    themePreset: readPreferenceAttribute(root, "data-theme-preset", THEME_PRESET_VALUES, initial.themePreset),
     font: readPreferenceAttribute(root, "data-font", FONT_VALUES, initial.font),
     contentLayout: readPreferenceAttribute(root, "data-content-layout", CONTENT_LAYOUT_VALUES, initial.contentLayout),
     navbarStyle: readPreferenceAttribute(root, "data-navbar-style", NAVBAR_STYLE_VALUES, initial.navbarStyle),
@@ -46,23 +43,17 @@ function readDomState(initial: PreferencesState) {
 
 export const PreferencesStoreProvider = ({
   children,
-  themeMode,
-  themePreset,
   font,
   contentLayout,
   navbarStyle,
 }: {
   children: React.ReactNode;
-  themeMode: PreferencesState["themeMode"];
-  themePreset: PreferencesState["themePreset"];
   font: PreferencesState["font"];
   contentLayout: PreferencesState["contentLayout"];
   navbarStyle: PreferencesState["navbarStyle"];
 }) => {
   const [store] = useState<StoreApi<PreferencesState>>(() =>
     createPreferencesStore({
-      themeMode,
-      themePreset,
       font,
       contentLayout,
       navbarStyle,
@@ -70,31 +61,17 @@ export const PreferencesStoreProvider = ({
   );
 
   useEffect(() => {
-    const domState = readDomState(store.getState());
-    store.setState({ ...domState, isSynced: true });
-    let unsubscribeMedia: (() => void) | undefined;
-
-    const applyFromMode = (mode: PreferencesState["themeMode"]) => {
-      unsubscribeMedia?.();
-      const resolved = applyThemeMode(mode);
-      store.setState({ resolvedThemeMode: resolved });
-
-      if (mode === "system") {
-        unsubscribeMedia = subscribeToSystemTheme(() => {
-          const next = applyThemeMode("system");
-          store.setState({ resolvedThemeMode: next });
-        });
-      }
-    };
-
-    applyFromMode(domState.themeMode);
+    const theme = readStoredTheme();
+    applyTheme(theme);
+    store.setState({ ...readDomState(store.getState()), theme, isSynced: true });
 
     const unsubscribeStore = store.subscribe((s, p) => {
-      if (s.themeMode !== p.themeMode) applyFromMode(s.themeMode);
+      if (s.theme !== p.theme) applyTheme(s.theme);
     });
+    const unsubscribeTheme = subscribeToTheme((next) => store.setState({ theme: next }));
 
     return () => {
-      unsubscribeMedia?.();
+      unsubscribeTheme();
       unsubscribeStore();
     };
   }, [store]);

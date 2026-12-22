@@ -14,16 +14,14 @@
 import type { FontKey } from "@/lib/fonts/registry";
 
 import type { ContentLayout, NavbarStyle, SidebarCollapsible, SidebarVariant } from "./layout";
-import type { ThemeMode, ThemePreset } from "./theme";
 
 export type PreferencePersistence = "none" | "client-cookie" | "server-cookie" | "localStorage";
 
 /**
- * All available preference keys and their value types.
+ * All available preference keys and their value types. The theme is not one of
+ * them: it is shared with AutoAR, see theme.ts.
  */
 export type PreferenceValueMap = {
-  theme_mode: ThemeMode;
-  theme_preset: ThemePreset;
   font: FontKey;
   content_layout: ContentLayout;
   navbar_style: NavbarStyle;
@@ -66,8 +64,6 @@ type PreferencePersistenceConfig = {
  * Default preference values on first load.
  */
 export const PREFERENCE_DEFAULTS: PreferenceValueMap = {
-  theme_mode: "light",
-  theme_preset: "default",
   font: "geist",
   content_layout: "full-width",
   navbar_style: "sticky",
@@ -80,8 +76,6 @@ export const PREFERENCE_DEFAULTS: PreferenceValueMap = {
  * You can change these per-key.
  */
 export const PREFERENCE_PERSISTENCE: PreferencePersistenceConfig = {
-  theme_mode: "client-cookie",
-  theme_preset: "client-cookie",
   font: "client-cookie",
   content_layout: "client-cookie",
   navbar_style: "client-cookie",
