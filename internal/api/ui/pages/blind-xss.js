@@ -7,6 +7,8 @@
  const REPORTS_PER_PAGE = 25;
  let selectedPayloadFilter = '';
  let selectedReport = null;
+ let huntCallbacks = [];
+ let huntWaiting = 0;
 
  // window.apiFetch/apiPost/apiPatch/apiDelete return parsed JSON and throw
  // on HTTP errors (they are not fetch()): never call .json() on them.
@@ -20,7 +22,16 @@
  async function loadBlindXSSPage() {
   await loadPayloads();
   await loadReports();
+  await loadHuntCallbacks();
   render();
+ }
+
+ async function loadHuntCallbacks() {
+  try {
+   const data = (await window.apiFetch('/api/bxss/callbacks')) || {};
+   huntCallbacks = data.callbacks || [];
+   huntWaiting = data.waiting || 0;
+  } catch (e) { huntCallbacks = []; huntWaiting = 0; bxssError('Could not load the callbacks of hunts', e); }
  }
 
  async function loadPayloads() {
@@ -70,6 +81,7 @@
      <div id="bxss-report-detail" class="card" style="padding:12px;margin-top:12px;display:${selectedReport ? 'block' : 'none'}">
       ${selectedReport ? renderReportDetail(selectedReport) : ''}
      </div>
+     <div class="card" id="bxss-hunts" style="padding:12px;margin-top:12px">${renderHuntCallbacks()}</div>
     </div>
    </div>
    <div id="bxss-modal-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:1000;align-items:center;justify-content:center">
@@ -112,6 +124,47 @@
    </div>`).join('')}</div>`;
  }
 
+ // Addresses a hunt placed to prove a blind bug, not only XSS. Everything in a
+ // hit is written by whoever sent it.
+ function renderHuntCallbacks() {
+  const waiting = huntWaiting === 1 ? '1 address waits for a first hit.' : `${huntWaiting} addresses wait for a first hit.`;
+  return `<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+    <h3 style="margin:0;font-size:14px;font-weight:600">From hunts</h3>
+    <span style="color:var(--text-muted);font-size:12px">${waiting}</span>
+   </div>
+   ${huntCallbacks.length ? huntCallbacks.map(renderHuntCallback).join('') : '<p style="color:var(--text-muted);font-size:13px">Nothing has arrived for a hunt yet.</p>'}`;
+ }
+
+ function renderHuntCallback(cb) {
+  const hits = cb.hits || [];
+  const best = hits.find(h => h.kind === 'page' && !h.own) || hits.find(h => !h.own) || hits[0] || {};
+  return `<div style="padding:8px;border-radius:6px;border:1px solid var(--border);font-size:12px;margin-bottom:4px">
+   <div style="display:flex;align-items:center;gap:8px">
+    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(huntHitText(best))}">${esc(huntHitText(best))}</span>
+    ${best.own ? '<span class="badge badge-muted" style="font-size:10px" title="The hunt opened it itself, so it proves nothing">Own test</span>' : ''}
+    <a href="${esc(cb.link)}" style="white-space:nowrap">${esc(cb.hunt)}</a>
+    <span style="color:var(--text-muted);white-space:nowrap;font-size:11px">${timeAgo(cb.last_hit)}</span>
+   </div>
+   ${cb.note ? `<div style="color:var(--text-muted);margin-top:4px;word-break:break-word">${esc(cb.note)}</div>` : ''}
+   <details style="margin-top:4px"><summary style="cursor:pointer;color:var(--text-muted)">${hits.length}${cb.more ? '+' : ''} ${hits.length === 1 && !cb.more ? 'hit' : 'hits'}</summary>
+    ${hits.map(h => `<div style="border-top:1px solid var(--border);padding:6px 0;display:grid;grid-template-columns:120px 1fr;gap:4px 12px">
+     ${detailRow('Time', new Date(h.at * 1000).toLocaleString())}
+     ${detailRow('What', huntHitText(h) + (h.own ? ' (own test)' : ''))}
+     ${detailRow('IP', h.source)}
+     ${h.user_agent ? detailRow('User-Agent', h.user_agent) : ''}
+     ${h.headers ? detailRow('Headers', h.headers.join('\n')) : ''}
+     ${h.body ? detailRow('Body', h.body) : ''}
+    </div>`).join('')}
+   </details>
+  </div>`;
+ }
+
+ function huntHitText(h) {
+  if (h.kind === 'page') return `Script ran on ${h.page}`;
+  if (h.kind === 'script') return 'Script loaded';
+  return `${h.method || 'Request'} ${h.path || ''}`;
+ }
+
  function renderPagination() {
   const pages = Math.ceil(reportsTotal / REPORTS_PER_PAGE);
   if (pages <= 1) return '';
@@ -146,7 +199,7 @@
  }
 
  function detailRow(label, val) {
-  return `<div style="color:var(--text-muted);font-weight:600">${esc(label)}</div><div style="word-break:break-all">${esc(val || '-')}</div>`;
+  return `<div style="color:var(--text-muted);font-weight:600">${esc(label)}</div><div style="word-break:break-all;white-space:pre-wrap">${esc(val || '-')}</div>`;
  }
 
  function showModal(html) {
