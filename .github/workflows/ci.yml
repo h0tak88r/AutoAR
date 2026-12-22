@@ -105,6 +105,126 @@ jobs:
           chmod +x autoar
           echo "Build successful!"
 
+  # The hunt engine in artex/ is a Go module and web app of its own, so nothing
+  # above covers it. Its jobs run only when it, or this file, changed.
+  hunt-engine-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Compare with the base
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # No usable base (a new or force-pushed branch): test it.
+          changed=true
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null \
+             && git diff --quiet "$BASE...HEAD" -- artex .github/workflows/ci.yml; then
+            changed=false
+          fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
+
+  hunt-engine:
+    needs: hunt-engine-changes
+    if: needs.hunt-engine-changes.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: artex
+    services:
+      # Without a server the database tests skip themselves. Each package creates a
+      # database of its own next to this one, so the role must be allowed to.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: artex_test
+        ports:
+          - 5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: artex/go.mod
+          cache-dependency-path: artex/go.sum
+
+      - name: Gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on:"; echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        env:
+          ARTEX_PG_DSN: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/artex_test?sslmode=disable
+        run: go test -p=1 -timeout 20m ./...
+
+      - name: Test the start script
+        run: SH=dash bash scripts/test-start-sh.sh
+
+  hunt-engine-web:
+    needs: hunt-engine-changes
+    if: needs.hunt-engine-changes.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: artex/web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: artex/web/package-lock.json
+
+      - name: Install packages
+        run: npm ci --ignore-scripts
+
+      # Every test:* script in package.json, so a new suite needs no edit here.
+      - name: Test
+        run: |
+          suites=$(node -p 'Object.keys(require("./package.json").scripts).filter(k => k.startsWith("test:")).join("\n")')
+          [ -n "$suites" ] || { echo "::error::no test:* scripts found"; exit 1; }
+          failed=0
+          for suite in $suites; do
+            npm run --silent "$suite" || { echo "::error::$suite failed"; failed=1; }
+          done
+          exit $failed
+
+      # Type-checks and builds the pages the engine embeds.
+      - name: Static build
+        run: npm run build:static
+
   security:
     runs-on: ubuntu-latest
     steps:
@@ -154,6 +274,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
+          # .gitleaks.toml needs 8.25 or newer; the action's default is older.
+          GITLEAKS_VERSION: 8.30.1
           # PR comments need pull-requests: write; a 403 there would mask a real
           # finding. The failed check + uploaded report are enough.
           GITLEAKS_ENABLE_COMMENTS: "false"
