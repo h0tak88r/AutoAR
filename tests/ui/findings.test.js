@@ -668,7 +668,7 @@ test('the page has the few things that were asked for and none of the old ones',
   const all = finding({ ai: { verdict: 'likely', confidence: 90, reason: 'because', model: 'm', provider: 'p' }, validation: { verdict: 'confirmed' }, cve: 'CVE-2026-1', cvss: 8, source: 'scan:s1', owner: 'mia',
     poc_ref: 'https://poc.example.com', remind_at: 1766361600, last_seen: 1766361600, report_md: 'Text', scan_id: 's1', module: 'nuclei', template_id: 't', collab: { bounty: 900 } });
   const p = await page({ at: '/findings/5', items: [all] });
-  assert.deepEqual(p.$$('.fx-tbl .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')), ['', 'Finding', 'Host', 'Severity', 'Status', 'Program', 'Report', 'Added']);
+  assert.deepEqual(p.$$('.fx-tbl .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')), ['', 'Finding', 'Host', 'Severity', 'Status', 'Program', 'Report link', 'Added']);
   assert.deepEqual(p.$$('#fx-panel h3').map((e) => e.textContent), ['Report', 'Comments']);
   assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Severity', 'Program', 'Host', 'Report link']);
   assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter(Boolean), ['Send to Discord', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy', 'Edit', 'Comment']);

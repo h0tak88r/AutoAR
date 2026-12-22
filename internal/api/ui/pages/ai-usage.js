@@ -49,7 +49,7 @@
     const i = b.infos.find((x) => x.currency === 'USD') || b.infos[0];
     const sym = i.currency === 'USD' ? '$' : '';
     const unit = i.currency === 'USD' ? '' : ` ${esc(i.currency)}`;
-    const value = `${sym}${esc(i.total)}${unit}`;
+    const value = `${sym}${esc(String(i.total).replace(/^-(?=[0.]*$)/, ''))}${unit}`; // DeepSeek writes -0.00 too
     const sub = b.available
       ? `Topped up ${sym}${esc(i.topped_up)} · granted ${sym}${esc(i.granted)}`
       : '<span class="au-warn">Too low for API calls: top up</span>';

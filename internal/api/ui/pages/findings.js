@@ -16,7 +16,7 @@
     duplicate: ['Duplicate', 'closed'], informative: ['Informative', 'closed'], na: ['N/A', 'closed'],
     resolved: ['Resolved', 'done'], paid: ['Paid', 'done'],
   };
-  const COLUMNS = { title: 'Finding', host: 'Host', severity: 'Severity', status: 'Status', program: 'Program', report: 'Report', added: 'Added' };
+  const COLUMNS = { title: 'Finding', host: 'Host', severity: 'Severity', status: 'Status', program: 'Program', report: 'Report link', added: 'Added' };
   const PAGE_SIZES = [25, 50, 100, 200];
   const NO_PROGRAM = '__none__';
   const NO_FILTER = { q: '', severity: '', platform: '', program: '', target: '', scanId: '' };

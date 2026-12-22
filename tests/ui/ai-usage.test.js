@@ -58,6 +58,8 @@ test('renders tiles, balance, chart and feature breakdown', () => {
   assert.ok(html.includes('$0.0021'), 'today');
   assert.ok(html.includes('$0.0315'), '30 days');
   assert.ok(html.includes('$9.87'), 'live balance');
+  win.AIUsagePage.render({ ...BASE, balance: { available: false, infos: [{ currency: 'USD', total: '-0.00', granted: '0.00', topped_up: '-0.00' }] } });
+  assert.match(els['ai-usage-body'].innerHTML, /au-tile-value">\$0\.00</, 'no money is not less than no money');
   assert.ok(html.includes('AI Agent') && html.includes('(2 failed)'));
   assert.equal((html.match(/class="au-col"/g) || []).length, 2, 'one hover column per day');
   assert.ok(html.includes('<details class="au-details"><summary>Daily table'), 'table view exists');

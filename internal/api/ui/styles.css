@@ -6039,7 +6039,7 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 .fx-c-with { width: 18%; }
 .fx-c-severity { width: 98px; }
 .fx-c-status { width: 132px; }
-.fx-c-report { width: 78px; }
+.fx-c-report { width: 104px; }
 .fx-c-share { width: 96px; }
 .fx-c-added { width: 106px; }
 .fx-c-report a { color: var(--text-accent); text-decoration: none; }
